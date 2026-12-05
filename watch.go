@@ -1,0 +1,1209 @@
+package main
+
+// Watch: one polling tick that tells the live horde leads of a repository about events nobody has taken. launchd
+// runs it every few minutes; recipients are computed from agent-deck on every tick, nothing is subscribed.
+
+import (
+	"encoding/json"
+	"encoding/xml"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+	"unicode"
+)
+
+const (
+	reofferAfter        = 2 * time.Hour
+	stalledAfter        = 15 * time.Minute
+	claimActivityWindow = 5 * time.Minute  // a stop check this close before the last activity belongs to it
+	deliveryWindow      = 30 * time.Minute // agent-deck gives a queued send up after this
+	maxOffers           = 3                // per event and recipient
+	maxFailed           = 3                // attempts that did not arrive, per event and recipient
+	watchInterval       = 300              // seconds between two ticks under launchd
+	watchLabel          = "com.horde.watch"
+	watchUsage          = "usage: horde watch [--plist] --repo <main checkout> | --seed"
+)
+
+type watchEvent struct {
+	id, due, repo, repoPath, text string
+	oneShot                       bool // ex- events: offered until one delivery is proven, no claim needed
+	owner                         bool // ow- events: the same lifecycle, listed under their own heading
+	hint                          string
+}
+
+// watchState is <data dir>/watch.json.
+type watchState struct {
+	Seeded           []string                          `json:"seeded,omitempty"`             // event ids that are never offered
+	SeededRepos      []string                          `json:"seeded_repos,omitempty"`       // canonical repo paths already seeded for ex- events
+	PendingSeedTasks []string                          `json:"pending_seed_tasks,omitempty"` // canonical task dirs that errored during repo seed
+	ExecTasks        map[string]string                 `json:"exec_tasks,omitempty"`         // ex- event id -> canonical task dir
+	OwnerDays        map[string]string                 `json:"owner_days,omitempty"`         // ow- event id -> its local day
+	OwnerChecked     map[string]time.Time              `json:"owner_checked,omitempty"`      // canonical repo path -> its last GitHub check
+	Offers           map[string]map[string]*watchOffer `json:"offers"`                       // event id, then recipient session id
+	Sends            []queuedSend                      `json:"sends,omitempty"`              // queued, outcome not yet known
+}
+
+// watchOffer is what one recipient has had of one event.
+type watchOffer struct {
+	Offered time.Time `json:"offered,omitzero"` // when the last send to it was queued
+	Count   int       `json:"count"`            // offers that arrived or may have
+	Failed  int       `json:"failed"`           // attempts that did not arrive
+	Retry   bool      `json:"retry,omitempty"`  // the last attempt is to be repeated without waiting
+}
+
+// due: never offered, to be repeated, or offered long enough ago; and neither limit reached.
+func (o *watchOffer) due() bool {
+	return o == nil || o.Count < maxOffers && o.Failed < maxFailed && (o.Retry || time.Since(o.Offered) > reofferAfter)
+}
+
+// dueOneShot: never offered, or the last attempt failed/was uncertain and neither limit is reached.
+func (o *watchOffer) dueOneShot() bool {
+	return o == nil || o.Count < maxOffers && o.Failed < maxFailed && o.Retry
+}
+
+// queuedSend is one message in agent-deck's send queue.
+type queuedSend struct {
+	Session string    `json:"session"`
+	Profile string    `json:"profile"`
+	SendID  string    `json:"send_id"`
+	At      time.Time `json:"at"`
+	Events  []string  `json:"events"`
+}
+
+type sendOutcome int
+
+const (
+	arrived  sendOutcome = iota // delivered, or settled without proof either way
+	doubtful                    // may have arrived: counted, and repeated
+	lost                        // nothing was typed: repeated
+)
+
+// runWatch exits 64 on wrong flags. A tick otherwise always exits 0: its errors go to stderr, which launchd logs.
+func runWatch(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("watch", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	repoDir := fs.String("repo", "", "")
+	plist := fs.Bool("plist", false, "")
+	seed := fs.Bool("seed", false, "")
+	err := fs.Parse(args)
+	if err != nil || fs.NArg() > 0 || *seed && (*plist || *repoDir != "") || !*seed && *repoDir == "" {
+		fmt.Fprintln(stderr, watchUsage)
+		return 64
+	}
+	say := func(w io.Writer, format string, a ...any) {
+		fmt.Fprintf(w, "%s watch: %s\n", time.Now().Format(time.RFC3339), fmt.Sprintf(format, a...))
+	}
+	fail := func(format string, a ...any) { say(stderr, format, a...) }
+	if *seed {
+		n, err := seedWatch()
+		if err != nil {
+			fmt.Fprintln(stderr, "horde:", err)
+			return 1
+		}
+		fmt.Fprintf(stdout, "seeded: %d note(s) recorded so far will not be offered\n", n)
+		return 0
+	}
+	common, err := commonDir(*repoDir)
+	if *plist {
+		var text string
+		if err == nil {
+			text, err = watchPlist(filepath.Dir(common))
+		}
+		if err != nil {
+			fmt.Fprintln(stderr, "horde:", err)
+			return 1
+		}
+		fmt.Fprint(stdout, text)
+		return 0
+	}
+	if err == nil {
+		err = watchTick(filepath.Dir(common), func(format string, a ...any) { say(stdout, format, a...) }, fail)
+	}
+	if err != nil {
+		fail("%v", err)
+	}
+	return 0
+}
+
+// lockWatch takes the one lock of watch.json and returns the file's path.
+func lockWatch() (dir, state string, unlock func(), err error) {
+	if dir, err = dataDir(); err != nil {
+		return "", "", nil, err
+	}
+	unlock, err = lockFile(filepath.Join(dir, "watch.lock")) // a manual run may overlap the scheduled one
+	return dir, filepath.Join(dir, "watch.json"), unlock, err
+}
+
+// seedWatch marks every note recorded so far as not to be offered.
+func seedWatch() (int, error) {
+	dir, path, unlock, err := lockWatch()
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
+	state, _ := loadWatchState(path) // a bad state is replaced by this one
+	events, err := feedbackEvents(dir)
+	if err != nil {
+		return 0, err
+	}
+	state.seed(events)
+	return len(events), saveWatchState(path, state)
+}
+
+func (s *watchState) seed(events []watchEvent) {
+	for _, e := range events {
+		if !slices.Contains(s.Seeded, e.id) {
+			s.Seeded = append(s.Seeded, e.id)
+		}
+	}
+}
+
+// watchTick checks what became of the queued sends, then sends every live lead one message listing the events that
+// are due to it.
+func watchTick(main string, say, warn func(string, ...any)) error {
+	dir, path, unlock, err := lockWatch()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	state, bad := loadWatchState(path)
+	fbEvents, err := feedbackEvents(dir)
+	if err != nil {
+		return err
+	}
+	rmAll, err := reminderEvents(dir)
+	if err != nil {
+		return err
+	}
+	allOpen := append(fbEvents, rmAll...)
+	if bad != nil { // what was sent is unknown: stay quiet rather than send the backlog again
+		state.seed(allOpen)
+		if err := saveWatchState(path, state); err != nil {
+			return fmt.Errorf("nothing sent: %w; the state could not be rewritten: %v", bad, err)
+		}
+		return fmt.Errorf("nothing sent: %w; the state is rewritten with all %d current events seeded", bad, len(allOpen))
+	}
+	allOpen = slices.DeleteFunc(allOpen, func(e watchEvent) bool { return slices.Contains(state.Seeded, e.id) })
+	claims, err := readClaims(dir, allOpen)
+	if err != nil {
+		return err
+	}
+	allOpen = slices.DeleteFunc(allOpen, func(e watchEvent) bool { return claims[e.id].DoneAt != nil })
+	events := slices.DeleteFunc(slices.Clone(allOpen), func(e watchEvent) bool {
+		return e.due != "" && e.repoPath != "" && !samePath(e.repoPath, main)
+	})
+	// A tick that cannot remember its sends would repeat them every time, so it proves the state writable first.
+	if err := saveWatchState(path, state); err != nil {
+		return fmt.Errorf("state not writable, nothing sent: %w", err)
+	}
+	state.checkSends(say, warn)
+	repos, repoErr := readRepos()
+	if repoErr != nil {
+		warn("cannot read repos registry: %v", repoErr)
+	}
+	repoTasks, erroredRepos, totalOpen := scanOpenTasks(repos, &state, say, warn)
+	ownerCands := ownerCandidates(repos, &state)
+	if len(events) > 0 || totalOpen > 0 || len(ownerCands) > 0 {
+		wd, derr := readWatchDeck()
+		if derr != nil {
+			state.prune(allOpen, nil, erroredRepos, true)
+			if serr := saveWatchState(path, state); serr != nil {
+				warn("state not saved, the next tick may repeat this one: %v", serr)
+			}
+			return derr
+		}
+		execs, erroredTasks, wtErrRepos := collectExecutorEvents(repoTasks, wd, &state, say, warn)
+		maps.Copy(erroredRepos, wtErrRepos)
+		owners := ownerEvents(ownerCands, wd, &state, warn)
+		openAll := slices.Clone(allOpen)
+		for _, ee := range execs {
+			openAll = append(openAll, ee.event)
+		}
+		state.prune(openAll, erroredTasks, erroredRepos, repoErr != nil)
+		err = offerAll(main, events, claims, execs, owners, wd, &state, say, warn)
+	} else {
+		state.prune(allOpen, nil, erroredRepos, repoErr != nil)
+	}
+	if serr := saveWatchState(path, state); serr != nil {
+		warn("state not saved, the next tick may repeat this one: %v", serr)
+	}
+	return err
+}
+
+// execRepoFromTaskDir extracts <repo> from <repo>/.horde/tasks/<ID>.
+func execRepoFromTaskDir(taskDir string) string {
+	return filepath.Dir(filepath.Dir(filepath.Dir(taskDir)))
+}
+
+// prune forgets every event that is no longer open: its note is gone or seeded, somebody finished it, or its task
+// was shipped/closed. Offers for a task that errored this tick are kept (unless ship.json/closed.json exists).
+func (s *watchState) prune(open []watchEvent, erroredTasks, erroredRepos map[string]bool, keepAllExec bool) {
+	s.forgetOwnerDays()
+	maps.DeleteFunc(s.Offers, func(id string, _ map[string]*watchOffer) bool {
+		if strings.HasPrefix(id, "ow-") { // not in open: kept for its day and the next
+			_, kept := s.OwnerDays[id]
+			return !kept
+		}
+		if slices.ContainsFunc(open, func(e watchEvent) bool { return e.id == id }) {
+			return false
+		}
+		if strings.HasPrefix(id, "ex-") {
+			taskDir := s.ExecTasks[id]
+			if taskDir != "" {
+				if fileExists(filepath.Join(taskDir, "ship.json")) || fileExists(filepath.Join(taskDir, "closed.json")) {
+					return true
+				}
+				if keepAllExec || erroredTasks[taskDir] || erroredRepos[execRepoFromTaskDir(taskDir)] {
+					return false
+				}
+			} else if keepAllExec {
+				return false
+			}
+		}
+		return true
+	})
+	maps.DeleteFunc(s.ExecTasks, func(id, _ string) bool {
+		return s.Offers[id] == nil
+	})
+	s.PendingSeedTasks = slices.DeleteFunc(s.PendingSeedTasks, func(taskDir string) bool {
+		fi, err := os.Stat(taskDir)
+		return err != nil || !fi.IsDir() || fileExists(filepath.Join(taskDir, "ship.json")) || fileExists(filepath.Join(taskDir, "closed.json"))
+	})
+}
+
+// delivered reports whether one delivery of id has already been proven to any recipient.
+func (s *watchState) delivered(id string) bool {
+	for _, o := range s.Offers[id] {
+		if o != nil && o.Count > 0 && !o.Retry {
+			return true
+		}
+	}
+	return false
+}
+
+// checkSends asks agent-deck what became of each queued send. An uncertain one is left alone until agent-deck's
+// delivery window has passed, since it may still land.
+func (s *watchState) checkSends(say, warn func(string, ...any)) {
+	if len(s.Sends) == 0 {
+		return
+	}
+	total := len(s.Sends)
+	var open []queuedSend
+	var delivered, failed, uncertain, unproven int
+	for _, q := range s.Sends {
+		st, err := sendStatus(q)
+		age := time.Since(q.At)
+		old := age > reofferAfter // long past the window: no answer will come
+		var exit *exec.ExitError
+		unknownID := q.SendID == "" || errors.As(err, &exit) && exit.ExitCode() == 2
+		switch {
+		case err != nil && !unknownID && !old:
+			warn("send %s to %s: status unreadable, asking again next tick: %v", q.SendID, q.Session, err)
+			open = append(open, q)
+		case err != nil:
+			warn("send %s to %s: giving up on its status: %v", q.SendID, q.Session, err)
+			unproven++
+			s.record(q.Events, q.Session, arrived, say, warn)
+		case st.State == "landed":
+			delivered++
+			s.record(q.Events, q.Session, arrived, say, warn)
+		case st.State == "failed":
+			warn("send %s to %s failed: %s", q.SendID, q.Session, st.Reason)
+			failed++
+			s.record(q.Events, q.Session, lost, say, warn)
+		case st.State == "uncertain" && age > deliveryWindow:
+			warn("send %s to %s is still uncertain: %s", q.SendID, q.Session, st.Reason)
+			uncertain++
+			s.record(q.Events, q.Session, doubtful, say, warn)
+		case st.State != "uncertain" && (st.Settled || old): // typed or submitted for good, without proof
+			unproven++
+			s.record(q.Events, q.Session, arrived, say, warn)
+		default:
+			open = append(open, q)
+		}
+	}
+	s.Sends = open
+	say("delivery: %d delivered, %d failed, %d uncertain, %d unproven, %d pending of %d queued send(s)",
+		delivered, failed, uncertain, unproven, len(open), total)
+}
+
+// record notes the outcome of a send to session for each of its events that is still tracked, and logs when
+// that reaches a limit (warn for one-shot ex- events, say for regular events).
+func (s *watchState) record(events []string, session string, outcome sendOutcome, say, warn func(string, ...any)) {
+	for _, id := range events {
+		o := s.Offers[id][session]
+		if o == nil {
+			continue
+		}
+		log := say
+		if strings.HasPrefix(id, "ex-") || strings.HasPrefix(id, "ow-") {
+			log = warn
+		}
+		o.Retry = outcome != arrived
+		if outcome == lost {
+			if o.Failed++; o.Failed == maxFailed {
+				log("%s: giving up on session %s after %d failed attempts", id, session, maxFailed)
+			}
+		} else if o.Count++; o.Count == maxOffers {
+			log("%s: offered to session %s %d times, not again", id, session, maxOffers)
+		}
+	}
+}
+
+// track returns the record of an event for one recipient, creating it.
+func (s *watchState) track(id, session string) *watchOffer {
+	if s.Offers[id] == nil {
+		s.Offers[id] = map[string]*watchOffer{}
+	}
+	if s.Offers[id][session] == nil {
+		s.Offers[id][session] = &watchOffer{}
+	}
+	return s.Offers[id][session]
+}
+
+// inFlight says whether a send of the event to the session still has no outcome.
+func (s *watchState) inFlight(id, session string) bool {
+	return slices.ContainsFunc(s.Sends, func(q queuedSend) bool { return q.Session == session && slices.Contains(q.Events, id) })
+}
+
+// offerAll sends every due recipient one message combining feedback/reminder events (for main's live leads) and
+// executor events (for each task's brief lead, or fallback to that task repo's live leads), and records the sends.
+func offerAll(main string, open []watchEvent, claims map[string]takeClaim, execs []execEvent, owners []ownerEvent, wd *watchDeck, state *watchState, say, warn func(string, ...any)) error {
+	var order []deckSession
+	bySession := map[string][]watchEvent{}
+	taskByID := map[string]string{}
+	addFor := func(s deckSession, e watchEvent) {
+		if _, exists := bySession[s.ID]; !exists {
+			order = append(order, s)
+		}
+		if !slices.ContainsFunc(bySession[s.ID], func(x watchEvent) bool { return x.id == e.id }) {
+			bySession[s.ID] = append(bySession[s.ID], e)
+		}
+	}
+
+	var free []watchEvent
+	for _, e := range open {
+		if c, claimed := claims[e.id]; claimed && time.Now().Before(c.LeaseUntil) {
+			live, err := wd.sessionLive(c.Session)
+			if err != nil { // unknown is not dead
+				warn("%s stays with session %s: %v", e.id, c.Session, err)
+			}
+			if live || err != nil {
+				continue
+			}
+		}
+		free = append(free, e)
+	}
+	var leadErr error
+	if len(free) > 0 {
+		leads, err := wd.leadSessions(main, warn)
+		if err != nil {
+			leadErr = fmt.Errorf("lead sessions for %s: %w", main, err)
+		} else {
+			for _, s := range leads {
+				for _, e := range free {
+					if !state.inFlight(e.id, s.ID) && state.Offers[e.id][s.ID].due() {
+						addFor(s, e)
+					}
+				}
+			}
+		}
+	}
+
+	for _, ee := range execs {
+		if slices.Contains(state.Seeded, ee.event.id) || state.delivered(ee.event.id) {
+			continue
+		}
+		recipients, note, ok := resolveExecRecipients(ee, wd, warn)
+		if !ok {
+			continue
+		}
+		ev := ee.event
+		if note != "" {
+			ev.text = fmt.Sprintf("%s (%s)", ev.text, note)
+		}
+		for _, s := range recipients {
+			if ee.kind == "claimed" && ee.hasExec && isClaudeSession(ee.execSess) && ee.execSess.ParentSessionID == s.ID {
+				continue
+			}
+			if !state.inFlight(ev.id, s.ID) && state.Offers[ev.id][s.ID].dueOneShot() {
+				taskByID[ev.id] = ee.taskDir
+				addFor(s, ev)
+			}
+		}
+	}
+
+	for _, oe := range owners {
+		ev := oe.event
+		if slices.Contains(state.Seeded, ev.id) || state.delivered(ev.id) {
+			continue
+		}
+		leads, err := wd.leadSessions(oe.repoMain, warn)
+		if err != nil {
+			warn("%s: lead sessions for %s: %v", ev.id, oe.repoMain, err)
+		}
+		for _, s := range leads {
+			if !state.inFlight(ev.id, s.ID) && state.Offers[ev.id][s.ID].dueOneShot() {
+				addFor(s, ev)
+			}
+		}
+	}
+
+	rememberTask := func(id string) {
+		if dir, ok := taskByID[id]; ok {
+			if state.ExecTasks == nil {
+				state.ExecTasks = map[string]string{}
+			}
+			state.ExecTasks[id] = dir
+		}
+	}
+	offered, sends, queued := map[string]bool{}, 0, 0
+	for _, s := range order {
+		due := bySession[s.ID]
+		if len(due) == 0 {
+			continue
+		}
+		ids := make([]string, len(due))
+		for i, e := range due {
+			ids[i] = e.id
+		}
+		sends++
+		now := time.Now()
+		sendID, err := sendQueued(s, watchMessage(due))
+		if err != nil {
+			warn("send to %s (%s, profile %s) failed: %v", s.ID, s.Title, s.Profile, err)
+			for _, id := range ids {
+				state.track(id, s.ID)
+				rememberTask(id)
+			}
+			state.record(ids, s.ID, lost, say, warn)
+			continue
+		}
+		queued++
+		state.Sends = append(state.Sends, queuedSend{Session: s.ID, Profile: s.Profile, SendID: sendID, At: now, Events: ids})
+		for _, id := range ids {
+			o := state.track(id, s.ID)
+			o.Offered, o.Retry = now, false
+			rememberTask(id)
+			offered[id] = true
+		}
+		say("queued %d event(s) for %s (%s, profile %s): exit 0, send_id %s", len(due), s.ID, s.Title, s.Profile, sendID)
+	}
+	if sends > 0 {
+		say("offered %d event(s): %d of %d send(s) queued", len(offered), queued, sends)
+	}
+	return leadErr
+}
+
+type watchSession struct {
+	deckSession
+	Tool            string `json:"tool"`
+	Command         string `json:"command"`
+	ParentSessionID string `json:"parent_session_id"`
+	Conversation    string `json:"conversation"`
+	ConversationID  string `json:"conversation_id"`
+}
+
+type watchStatusProfile struct {
+	rows map[string]statusProfileRow
+	err  error
+}
+
+type watchDeck struct {
+	*deck
+	leads       map[string]leadsResult
+	sessions    []watchSession
+	statusProfs map[string]watchStatusProfile
+	worktrees   map[string][]worktreeEntry
+}
+
+type leadsResult struct {
+	sessions []deckSession
+	err      error
+}
+
+// leadSessions is the package function once per repository and tick: its warnings are not repeated and every
+// recipient list of the tick is the same one.
+func (wd *watchDeck) leadSessions(main string, warn func(string, ...any)) ([]deckSession, error) {
+	key := canon(main)
+	if c, ok := wd.leads[key]; ok {
+		return c.sessions, c.err
+	}
+	if wd.leads == nil {
+		wd.leads = map[string]leadsResult{}
+	}
+	sessions, err := leadSessions(main, wd.deck, warn)
+	wd.leads[key] = leadsResult{sessions, err}
+	return sessions, err
+}
+
+func readWatchDeck() (*watchDeck, error) {
+	out, err := doneRun(".", "agent-deck", "list", "--json", "-all")
+	if err != nil {
+		return nil, err
+	}
+	var sessions []watchSession
+	if err := json.Unmarshal([]byte(out), &sessions); err != nil {
+		return nil, fmt.Errorf("agent-deck list --json -all: %w", err)
+	}
+	all := make([]deckSession, len(sessions))
+	for i, s := range sessions {
+		all[i] = s.deckSession
+	}
+	return &watchDeck{
+		deck:        &deck{all: all, profiles: map[string]deckProfile{}},
+		sessions:    sessions,
+		statusProfs: map[string]watchStatusProfile{},
+		worktrees:   map[string][]worktreeEntry{},
+	}, nil
+}
+
+func (wd *watchDeck) loadProfile(profile string) watchStatusProfile {
+	if p, ok := wd.statusProfs[profile]; ok {
+		return p
+	}
+	out, err := doneRun(".", "agent-deck", deckArgs(profile, "list", "--json")...)
+	if err != nil {
+		p := watchStatusProfile{err: err}
+		wd.statusProfs[profile] = p
+		wd.deck.profiles[profile] = deckProfile{err: err}
+		return p
+	}
+	var rows []statusProfileRow
+	if err := json.Unmarshal([]byte(out), &rows); err != nil {
+		p := watchStatusProfile{err: err}
+		wd.statusProfs[profile] = p
+		wd.deck.profiles[profile] = deckProfile{err: err}
+		return p
+	}
+	sByID := make(map[string]statusProfileRow, len(rows))
+	dByID := make(map[string]deckRow, len(rows))
+	for _, r := range rows {
+		sByID[r.ID] = r
+		dByID[r.ID] = r.deckRow
+	}
+	p := watchStatusProfile{rows: sByID}
+	wd.statusProfs[profile] = p
+	wd.deck.profiles[profile] = deckProfile{rows: dByID}
+	return p
+}
+
+func (wd *watchDeck) live(s deckSession) (bool, error) {
+	wd.loadProfile(s.Profile)
+	return wd.deck.live(s)
+}
+
+func (wd *watchDeck) statusRow(s watchSession) (statusProfileRow, error) {
+	p := wd.loadProfile(s.Profile)
+	if p.err != nil {
+		return statusProfileRow{}, fmt.Errorf("statuses of profile %s: %w", s.Profile, p.err)
+	}
+	r, ok := p.rows[s.ID]
+	if !ok {
+		return statusProfileRow{}, errors.New("session not listed in profile")
+	}
+	if r.Tool == "" {
+		r.Tool = s.Tool
+	}
+	if r.Command == "" {
+		r.Command = s.Command
+	}
+	if r.Conversation == "" {
+		r.Conversation = s.Conversation
+	}
+	if r.ConversationID == "" {
+		r.ConversationID = s.ConversationID
+	}
+	return r, nil
+}
+
+func (wd *watchDeck) repoWorktrees(repoMain string) ([]worktreeEntry, error) {
+	key := canon(repoMain)
+	if wts, ok := wd.worktrees[key]; ok {
+		return wts, nil
+	}
+	wts, err := listWorktrees(key)
+	if err != nil {
+		return nil, err
+	}
+	wd.worktrees[key] = wts
+	return wts, nil
+}
+
+type execEvent struct {
+	event    watchEvent
+	kind     string // "claimed" or "stalled"
+	taskDir  string
+	repoMain string
+	execSess watchSession
+	hasExec  bool
+}
+
+func isClaudeSession(s watchSession) bool {
+	return s.Tool == "claude" || (s.Tool == "" && s.Claude != "")
+}
+
+func capRunes(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n])
+}
+
+func claimedEventID(taskDir string, sc stopCheck) string {
+	return "ex-" + sum(fmt.Sprintf("%s\n%t\n%t\n%s\n%s", taskDir, sc.OK, sc.GaveUp, sc.ReportSHA256, sc.Head))[:10]
+}
+
+func claimedEventText(taskID, taskDir string, sc stopCheck) string {
+	if sc.OK {
+		return fmt.Sprintf("%s: executor claimed completion, stop check ok; read: horde report check %s", taskID, taskDir)
+	}
+	if len(sc.Problems) > 0 {
+		return fmt.Sprintf("%s: executor claimed completion, stop check refused (%s); read: horde report check %s", taskID, capRunes(sc.Problems[0], 120), taskDir)
+	}
+	return fmt.Sprintf("%s: executor claimed completion, stop check refused; read: horde report check %s", taskID, taskDir)
+}
+
+func stalledEventID(taskDir string, activity time.Time) string {
+	return "ex-" + sum(fmt.Sprintf("%s\nstalled\n%s", taskDir, activity.UTC().Format(time.RFC3339Nano)))[:10]
+}
+
+func stopCheckTime(path string, sc stopCheck, warn func(string, ...any), taskID string) (time.Time, bool) {
+	if sc.CheckedAt != "" {
+		if t, err := time.Parse(time.RFC3339Nano, sc.CheckedAt); err == nil {
+			return t, true
+		}
+		if t, err := time.Parse(time.RFC3339, sc.CheckedAt); err == nil {
+			return t, true
+		}
+		warn("%s: unparseable stop-check.json checked_at %q, falling back to file mtime", taskID, sc.CheckedAt)
+	}
+	if fi, err := os.Stat(path); err == nil {
+		return fi.ModTime(), true
+	}
+	warn("%s: cannot determine stop-check.json time", taskID)
+	return time.Time{}, false
+}
+
+// scanOpenTasks inspects registered repos on disk without calling agent-deck. Repos with no open tasks are
+// seeded immediately so idle ticks do not spawn agent-deck subprocesses.
+func scanOpenTasks(repos []string, state *watchState, say, warn func(string, ...any)) (map[string][]string, map[string]bool, int) {
+	repoTasks := map[string][]string{}
+	erroredRepos := map[string]bool{}
+	seenRepo := map[string]bool{}
+	totalOpen := 0
+	for _, repoPath := range repos {
+		repoCanon := canon(repoPath)
+		if seenRepo[repoCanon] {
+			continue
+		}
+		seenRepo[repoCanon] = true
+		tasksDir := filepath.Join(repoCanon, ".horde", "tasks")
+		entries, err := os.ReadDir(tasksDir)
+		if errors.Is(err, os.ErrNotExist) {
+			if !slices.Contains(state.SeededRepos, repoCanon) {
+				state.SeededRepos = append(state.SeededRepos, repoCanon)
+				say("seeded repo %s: 0 executor event(s)", repoCanon)
+			}
+			continue
+		}
+		if err != nil {
+			warn("repo %s: cannot read tasks: %v", repoCanon, err)
+			erroredRepos[repoCanon] = true
+			continue
+		}
+		var openIDs []string
+		for _, entry := range entries {
+			if !entry.IsDir() {
+				continue
+			}
+			taskID := entry.Name()
+			taskDir := filepath.Join(tasksDir, taskID)
+			if fileExists(filepath.Join(taskDir, "ship.json")) || fileExists(filepath.Join(taskDir, "closed.json")) {
+				continue
+			}
+			openIDs = append(openIDs, taskID)
+		}
+		if len(openIDs) == 0 {
+			if !slices.Contains(state.SeededRepos, repoCanon) {
+				state.SeededRepos = append(state.SeededRepos, repoCanon)
+				say("seeded repo %s: 0 executor event(s)", repoCanon)
+			}
+			continue
+		}
+		repoTasks[repoCanon] = openIDs
+		totalOpen += len(openIDs)
+	}
+	return repoTasks, erroredRepos, totalOpen
+}
+
+// collectExecutorEvents scans open tasks for Source A (claimed completion) and Source B (stalled Antigravity
+// executor). The first time a repo is seen, its current ex- events are seeded without offering and any task that
+// errored is recorded in PendingSeedTasks so its events are seeded (not offered) when its lookup first succeeds.
+func collectExecutorEvents(repoTasks map[string][]string, wd *watchDeck, state *watchState, say, warn func(string, ...any)) ([]execEvent, map[string]bool, map[string]bool) {
+	var open []execEvent
+	erroredTasks := map[string]bool{}
+	erroredRepos := map[string]bool{}
+	repos := slices.Sorted(maps.Keys(repoTasks))
+	sessionByID := make(map[string]watchSession, len(wd.sessions))
+	for _, s := range wd.sessions {
+		sessionByID[s.ID] = s
+	}
+	for _, repoCanon := range repos {
+		wts, err := wd.repoWorktrees(repoCanon)
+		if err != nil {
+			warn("repo %s: git worktrees: %v", repoCanon, err)
+			erroredRepos[repoCanon] = true
+			continue
+		}
+		tasksDir := filepath.Join(repoCanon, ".horde", "tasks")
+		var repoEvents []execEvent
+		var repoErrored []string
+		for _, taskID := range repoTasks[repoCanon] {
+			taskDir := filepath.Join(tasksDir, taskID)
+			markErr := func() {
+				if !erroredTasks[taskDir] {
+					erroredTasks[taskDir] = true
+					repoErrored = append(repoErrored, taskDir)
+				}
+			}
+			scPath := filepath.Join(taskDir, "stop-check.json")
+			scData, scErr := os.ReadFile(scPath)
+			hasSC := scErr == nil
+			if scErr != nil && !errors.Is(scErr, os.ErrNotExist) {
+				warn("%s: unreadable stop-check.json: %v", taskID, scErr)
+				markErr()
+				continue
+			}
+			var sc stopCheck
+			if hasSC {
+				if err := json.Unmarshal(scData, &sc); err != nil {
+					warn("%s: invalid stop-check.json: %v", taskID, err)
+					markErr()
+					continue
+				}
+			}
+			// ponytail: taskExecutorLookup calls done.go's executorSession, which runs one
+			// `agent-deck list --json -all` per open task per tick (N+1); upgrade by passing
+			// the tick's session list into executorSession when done.go may change.
+			deckSess, hasExec, execErr := taskExecutorLookup(taskID, sc, hasSC, wts)
+			var execSess watchSession
+			if execErr != nil {
+				warn("%s: executor session lookup: %v", taskID, execErr)
+				markErr()
+				hasExec = false
+			} else if hasExec {
+				if ws, ok := sessionByID[deckSess.ID]; ok {
+					execSess = ws
+				} else {
+					execSess = watchSession{deckSession: deckSess}
+				}
+			}
+			if hasSC {
+				ev := watchEvent{
+					id:       claimedEventID(taskDir, sc),
+					repo:     filepath.Base(repoCanon),
+					repoPath: repoCanon,
+					text:     claimedEventText(taskID, taskDir, sc),
+					oneShot:  true,
+				}
+				repoEvents = append(repoEvents, execEvent{
+					event: ev, kind: "claimed", taskDir: taskDir, repoMain: repoCanon,
+					execSess: execSess, hasExec: hasExec,
+				})
+			}
+			if execErr == nil && hasExec && (execSess.Tool == "antigravity" || execSess.Tool == "") {
+				row, rowErr := wd.statusRow(execSess)
+				if rowErr != nil {
+					warn("%s: executor status lookup failed: %v", taskID, rowErr)
+					markErr()
+				} else if row.Tool == "antigravity" {
+					mtime, actErr := antigravityActivity(taskID, row)
+					if actErr != nil {
+						warn("%s: antigravity status unknown: %v", taskID, actErr)
+						markErr()
+					} else if time.Since(mtime) > stalledAfter {
+						newerSC := false
+						scTimeErr := false
+						// A claim is not idleness: a check made at most claimActivityWindow before the last activity (or
+						// after it) answers it, the final message landing after the check (#68). An older check, ok or
+						// not, does not: a fix round after it that goes idle is stalled; a claim then rewrites the check.
+						if hasSC {
+							scTime, ok := stopCheckTime(scPath, sc, warn, taskID)
+							if !ok {
+								markErr()
+								scTimeErr = true
+							} else if !scTime.Before(mtime.Add(-claimActivityWindow)) {
+								newerSC = true
+							}
+						}
+						if !newerSC && !scTimeErr {
+							ev := watchEvent{
+								id:       stalledEventID(taskDir, mtime),
+								repo:     filepath.Base(repoCanon),
+								repoPath: repoCanon,
+								text:     fmt.Sprintf("%s: Antigravity executor idle since %s without a completion claim; look: horde status %s", taskID, mtime.Format(time.RFC3339), taskDir),
+								oneShot:  true,
+							}
+							repoEvents = append(repoEvents, execEvent{
+								event: ev, kind: "stalled", taskDir: taskDir, repoMain: repoCanon,
+								execSess: execSess, hasExec: hasExec,
+							})
+						}
+					}
+				}
+			}
+		}
+		if !slices.Contains(state.SeededRepos, repoCanon) {
+			for _, ee := range repoEvents {
+				state.seed([]watchEvent{ee.event})
+			}
+			for _, td := range repoErrored {
+				if !slices.Contains(state.PendingSeedTasks, td) {
+					state.PendingSeedTasks = append(state.PendingSeedTasks, td)
+				}
+			}
+			state.SeededRepos = append(state.SeededRepos, repoCanon)
+			say("seeded repo %s: %d executor event(s)", repoCanon, len(repoEvents))
+			if len(repoErrored) > 0 {
+				warn("repo %s: %d task(s) deferred for per-task seeding on lookup error", repoCanon, len(repoErrored))
+			}
+			continue
+		}
+		for _, ee := range repoEvents {
+			if slices.Contains(state.PendingSeedTasks, ee.taskDir) {
+				state.seed([]watchEvent{ee.event})
+				continue
+			}
+			open = append(open, ee)
+		}
+		state.PendingSeedTasks = slices.DeleteFunc(state.PendingSeedTasks, func(td string) bool {
+			return execRepoFromTaskDir(td) == repoCanon && !erroredTasks[td]
+		})
+	}
+	return open, erroredTasks, erroredRepos
+}
+
+var (
+	leadSessionRe = regexp.MustCompile(`(?m)Lead session:[ \t]*(.*)`)
+	nextFieldRe   = regexp.MustCompile(`\s+Base:`)
+)
+
+func briefLeadSession(path string) (string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	header, _, _ := strings.Cut(string(data), "\n## ")
+	m := leadSessionRe.FindStringSubmatch(header)
+	if m == nil {
+		return "", nil
+	}
+	val := m[1]
+	if loc := nextFieldRe.FindStringIndex(val); loc != nil {
+		val = val[:loc[0]]
+	}
+	return strings.TrimSpace(val), nil
+}
+
+func resolveExecRecipients(ee execEvent, wd *watchDeck, warn func(string, ...any)) ([]deckSession, string, bool) {
+	taskID := filepath.Base(ee.taskDir)
+	leadTitle, err := briefLeadSession(filepath.Join(ee.taskDir, "brief.md"))
+	if err != nil {
+		warn("%s: unreadable brief: %v", taskID, err)
+		return nil, "", false
+	}
+	wts, err := wd.repoWorktrees(ee.repoMain)
+	if err != nil {
+		warn("%s: git worktrees: %v", taskID, err)
+		return nil, "", false
+	}
+	repoProfiles := map[string]bool{}
+	for _, s := range wd.deck.all {
+		if slices.ContainsFunc(wts, func(wt worktreeEntry) bool { return s.Path != "" && samePath(s.Path, wt.path) }) {
+			repoProfiles[s.Profile] = true
+		}
+	}
+	fallback := func(note string) ([]deckSession, string, bool) {
+		leads, err := wd.leadSessions(ee.repoMain, warn)
+		if err != nil {
+			warn("%s: fallback lead lookup failed: %v", taskID, err)
+			return nil, "", false
+		}
+		if len(leads) == 0 {
+			warn("%s: %s and no live non-executor session in %s", taskID, note, ee.repoMain)
+			return nil, "", false
+		}
+		return leads, note, true
+	}
+	if leadTitle == "" {
+		return fallback("lead session not found")
+	}
+	var inRepo, other []deckSession
+	for _, s := range wd.deck.all {
+		if s.Title != leadTitle {
+			continue
+		}
+		if repoProfiles[s.Profile] {
+			inRepo = append(inRepo, s)
+		} else {
+			other = append(other, s)
+		}
+	}
+	liveOf := func(cands []deckSession) ([]deckSession, error) {
+		var live []deckSession
+		for _, s := range cands {
+			ok, err := wd.live(s)
+			if err != nil {
+				return nil, err
+			}
+			if ok {
+				live = append(live, s)
+			}
+		}
+		return live, nil
+	}
+	matches, err := liveOf(inRepo)
+	if err != nil {
+		warn("%s: lead session lookup failed: %v", taskID, err)
+		return nil, "", false
+	}
+	if len(matches) == 1 {
+		return matches, "", true
+	}
+	if len(matches) > 1 {
+		return fallback(fmt.Sprintf("lead session %s ambiguous", leadTitle))
+	}
+	matches, err = liveOf(other)
+	if err != nil {
+		warn("%s: lead session lookup failed: %v", taskID, err)
+		return nil, "", false
+	}
+	if len(matches) == 1 {
+		return matches, "", true
+	}
+	if len(matches) > 1 {
+		return fallback(fmt.Sprintf("lead session %s ambiguous", leadTitle))
+	}
+	return fallback(fmt.Sprintf("lead session %s not found", leadTitle))
+}
+
+// watchKinds are the feedback kinds that are offered; stop-refused and launch-refused are not.
+var watchKinds = map[string]bool{"note": true, "digest": true, "digest-error": true}
+
+// feedbackEvents is the source of events: every row of a kind in watchKinds. A further source is one more
+// function like this one.
+func feedbackEvents(dir string) ([]watchEvent, error) {
+	data, err := os.ReadFile(filepath.Join(dir, "feedback.jsonl"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var events []watchEvent
+	seen := map[string]bool{}
+	for _, line := range strings.SplitAfter(string(data), "\n") {
+		var r feedbackRow
+		if !strings.HasSuffix(line, "\n") || json.Unmarshal([]byte(line), &r) != nil || !watchKinds[r.Kind] {
+			continue
+		}
+		if id := feedbackID(r); !seen[id] {
+			seen[id] = true
+			repo := ""
+			if r.Repo != "" {
+				repo = filepath.Base(r.Repo)
+			}
+			events = append(events, watchEvent{id: id, repo: repo, text: r.Text})
+		}
+	}
+	return events, nil
+}
+
+// reminderEvents is the second source of events: due reminders across all repos.
+func reminderEvents(dir string) ([]watchEvent, error) {
+	rows, err := readReminders(dir)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now()
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+	var events []watchEvent
+	for _, r := range rows {
+		due, err := time.ParseInLocation("2006-01-02", r.Due, time.Local)
+		if err != nil || due.After(today) {
+			continue
+		}
+		repo := ""
+		if r.Repo != "" {
+			repo = filepath.Base(r.Repo)
+		}
+		events = append(events, watchEvent{id: reminderID(r), due: r.Due, repo: repo, repoPath: r.Repo, text: r.Text})
+	}
+	return events, nil
+}
+
+// loadWatchState returns the stored state, or an empty one. A missing file is a first run; a file that cannot be read
+// or does not hold a state is an error, returned with the empty state.
+func loadWatchState(path string) (watchState, error) {
+	empty := watchState{Offers: map[string]map[string]*watchOffer{}}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return empty, nil
+	}
+	if err != nil {
+		return empty, err
+	}
+	var s watchState
+	if err := json.Unmarshal(data, &s); err != nil {
+		return empty, fmt.Errorf("%s is corrupt: %w", path, err)
+	}
+	if s.Offers == nil {
+		return empty, fmt.Errorf("%s is corrupt: it holds no offers", path)
+	}
+	return s, nil
+}
+
+func saveWatchState(path string, s watchState) error {
+	data, err := json.Marshal(s)
+	if err != nil {
+		return err
+	}
+	return writeAtomicMode(path, append(data, '\n'), 0o600)
+}
+
+// watchMessage is typed into another session's prompt, so event text keeps only what prints.
+func watchMessage(events []watchEvent) string {
+	clean := func(s string) string {
+		s = strings.Map(func(r rune) rune {
+			switch {
+			case unicode.IsSpace(r):
+				return ' '
+			case !unicode.IsPrint(r): // control, format, bidi and zero-width characters
+				return -1
+			}
+			return r
+		}, s)
+		return strings.Join(strings.Fields(s), " ")
+	}
+	var regular, execs, owners []watchEvent
+	for _, e := range events {
+		if e.owner {
+			owners = append(owners, e)
+		} else if e.oneShot {
+			execs = append(execs, e)
+		} else {
+			regular = append(regular, e)
+		}
+	}
+	var b strings.Builder
+	if len(regular) > 0 {
+		fmt.Fprintf(&b, "[horde watch] automatic notice, not from the owner: %d new or unclaimed\n", len(regular))
+		for _, e := range regular {
+			text := []rune(clean(e.text))
+			if e.due != "" {
+				fmt.Fprintf(&b, "%s  due %s  %s  %s\n", e.id, clean(e.due), clean(e.repo), string(text[:min(len(text), 100)]))
+			} else {
+				fmt.Fprintf(&b, "%s  %s  %s\n", e.id, clean(e.repo), string(text[:min(len(text), 100)]))
+			}
+		}
+		b.WriteString("Read: horde feedback show <id> | take one: horde take <id> (waiting for the owner: horde take --hold <id>) | finished: horde take --done <id>\n")
+	}
+	if len(execs) > 0 {
+		if len(regular) > 0 {
+			fmt.Fprintf(&b, "\nExecutor updates (%d):\n", len(execs))
+		} else {
+			fmt.Fprintf(&b, "[horde watch] automatic notice, not from the owner: %d executor update(s)\n", len(execs))
+		}
+		for _, e := range execs {
+			fmt.Fprintf(&b, "%s  %s  %s\n", e.id, clean(e.repo), clean(e.text))
+		}
+	}
+	if len(owners) > 0 {
+		if b.Len() > 0 {
+			b.WriteString("\n")
+		} else {
+			b.WriteString("[horde watch] automatic notice, not from the owner\n")
+		}
+		fmt.Fprintf(&b, "Waiting for the owner (%d):\n", len(owners))
+		for _, e := range owners {
+			fmt.Fprintf(&b, "%s  %s  %s\n    list: %s\n", e.id, clean(e.repo), clean(e.text), clean(e.hint))
+		}
+	}
+	return b.String()
+}
+
+// watchPlist is the LaunchAgent that runs a tick for main. launchd gives a job a minimal PATH, so the plist names the
+// directories of agent-deck (found now, and first), horde, and the tmux and git they start.
+func watchPlist(main string) (string, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	agentDeck, err := exec.LookPath("agent-deck")
+	if err != nil {
+		return "", err
+	}
+	if agentDeck, err = filepath.Abs(agentDeck); err != nil {
+		return "", err
+	}
+	dirs := []string{filepath.Dir(agentDeck), filepath.Dir(exe)}
+	for _, name := range []string{"tmux", "git", "gh"} {
+		if p, err := exec.LookPath(name); err == nil && filepath.IsAbs(p) {
+			dirs = append(dirs, filepath.Dir(p))
+		}
+	}
+	var path []string
+	for _, d := range append(dirs, "/usr/bin", "/bin", "/usr/sbin", "/sbin") {
+		if !slices.Contains(path, d) {
+			path = append(path, d)
+		}
+	}
+	data, err := dataDir()
+	if err != nil {
+		return "", err
+	}
+	if data, err = filepath.Abs(data); err != nil { // launchd starts the job in /
+		return "", err
+	}
+	if err := os.MkdirAll(data, 0o700); err != nil {
+		return "", err
+	}
+	str := func(s string) string {
+		var b strings.Builder
+		_ = xml.EscapeText(&b, []byte(s)) // a Builder never fails
+		return "<string>" + b.String() + "</string>"
+	}
+	env := "<key>PATH</key>" + str(strings.Join(path, ":"))
+	if os.Getenv("HORDE_HOME") != "" || os.Getenv("XDG_DATA_HOME") != "" { // the job must see the same data dir
+		env += "<key>HORDE_HOME</key>" + str(data)
+	}
+	log := str(filepath.Join(data, "watch.log"))
+	return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>` + str(watchLabel) + `
+	<key>StartInterval</key><integer>` + fmt.Sprint(watchInterval) + `</integer>
+	<key>ProgramArguments</key>
+	<array>` + str(exe) + str("watch") + str("--repo") + str(main) + `</array>
+	<key>EnvironmentVariables</key>
+	<dict>` + env + `</dict>
+	<key>StandardOutPath</key>` + log + `
+	<key>StandardErrorPath</key>` + log + `
+	<!-- launchd must not kill what agent-deck leaves running to deliver a queued send -->
+	<key>AbandonProcessGroup</key><true/>
+</dict>
+</plist>
+`, nil
+}

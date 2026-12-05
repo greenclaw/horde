@@ -1,0 +1,28 @@
+{
+  "session_id": "{{SESSION}}",
+  "transcript_path": "{{TRANSCRIPT}}",
+  "cwd": "{{CWD}}",
+  "scratchpad_dir": "{{SCRATCH}}",
+  "prompt_id": "prompt-0001",
+  "permission_mode": "bypassPermissions",
+  "agent_id": "{{AGENT}}",
+  "agent_type": "general-purpose",
+  "effort": {
+    "level": "medium"
+  },
+  "hook_event_name": "PostToolUse",
+  "tool_name": "Bash",
+  "tool_input": {
+    "command": "{{COMMAND}}",
+    "description": "Run the check"
+  },
+  "tool_response": {
+    "stdout": "",
+    "stderr": "",
+    "interrupted": false,
+    "isImage": false,
+    "noOutputExpected": false
+  },
+  "tool_use_id": "{{TOOL_USE_ID}}",
+  "duration_ms": 25
+}

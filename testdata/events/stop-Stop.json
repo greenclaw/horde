@@ -1,0 +1,16 @@
+{
+  "session_id": "{{SESSION}}",
+  "transcript_path": "{{TRANSCRIPT}}",
+  "cwd": "{{CWD}}",
+  "scratchpad_dir": "{{SCRATCH}}",
+  "prompt_id": "prompt-0001",
+  "permission_mode": "bypassPermissions",
+  "effort": {
+    "level": "medium"
+  },
+  "hook_event_name": "Stop",
+  "stop_hook_active": false,
+  "last_assistant_message": "{{MESSAGE}}",
+  "background_tasks": [],
+  "session_crons": []
+}

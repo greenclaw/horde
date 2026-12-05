@@ -1,0 +1,363 @@
+// ship: horde's own ship command. Usage (from the main checkout): make ship-bin, then bin/horde-ship <pr>
+// (not `go run`: it turns every non-zero exit of the program into 1, and the exit code carries failure 2 versus unknown 3)
+//
+// Waits for the checks of a pull request, merges it, installs origin/main from a clean scratch worktree and proves that the
+// installed binary is that commit. The last line is DONE on success. Exit codes: 0 done, 2 a real failure, 3 unknown
+// (GitHub unreachable, no checks, timeout). It never touches the main checkout's working tree or its branch.
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+)
+
+const (
+	pollEvery     = 15 * time.Second
+	retryEvery    = 20 * time.Second
+	noChecksLimit = 5 * time.Minute
+	sayEvery      = time.Minute
+	maxFailures   = 5
+)
+
+// Everything outside the process goes through these three variables; tests replace the last two.
+var (
+	run   = func(name string, args ...string) (string, string, int) { return execRun(ctx, name, args...) }
+	sleep = func(d time.Duration) {
+		select {
+		case <-ctx.Done():
+		case <-time.After(d):
+		}
+	}
+	now = time.Now
+)
+
+// ctx is cancelled by SIGINT or SIGTERM; it kills the running child and ends the polling.
+var ctx = context.Background()
+
+func execRun(c context.Context, name string, args ...string) (stdout, stderr string, code int) {
+	var o, e bytes.Buffer
+	cmd := exec.CommandContext(c, name, args...)
+	cmd.Stdout, cmd.Stderr = &o, &e
+	cmd.WaitDelay = 2 * time.Second
+	err := cmd.Run()
+	var ee *exec.ExitError
+	switch {
+	case errors.As(err, &ee):
+		code = ee.ExitCode()
+	case err != nil:
+		code = 127
+		e.WriteString(err.Error())
+	}
+	return o.String(), e.String(), code
+}
+
+func main() {
+	var stop context.CancelFunc
+	ctx, stop = signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	os.Exit(ship(os.Args[1:], os.Stdout))
+}
+
+// ship returns the exit code. Every exit path comes back here, so the scratch worktree is always removed.
+func ship(args []string, out io.Writer) int {
+	code := shipRun(args, out)
+	if ctx.Err() != nil {
+		fmt.Fprintln(out, "INTERRUPTED")
+		return 3
+	}
+	return code
+}
+
+func shipRun(args []string, out io.Writer) (code int) {
+	say := func(format string, a ...any) { fmt.Fprintf(out, "ship: "+format+"\n", a...) }
+	fail := func(msg string, c int) int { fmt.Fprintln(out, msg); return c }
+	if len(args) != 1 || strings.Trim(args[0], "0123456789") != "" || args[0] == "" {
+		return fail("usage: horde-ship <pr>", 64)
+	}
+	pr := args[0]
+	// gh retries a call that gave no answer; ok is false after the fifth failure in a row.
+	gh := func(a ...string) (string, bool) {
+		for n := 1; ctx.Err() == nil; n++ {
+			if o, _, c := run("gh", a...); c == 0 {
+				return strings.TrimSpace(o), true
+			}
+			if n >= maxFailures {
+				return "", false
+			}
+			sleep(retryEvery)
+		}
+		return "", false
+	}
+	unreachable := func() int { return fail("GH UNREACHABLE", 3) }
+
+	common, _, c := run("git", "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if c != 0 {
+		return fail("NOT A REPOSITORY", 2)
+	}
+	root := filepath.Dir(strings.TrimSpace(common))
+	repo, _, c := run("gh", "repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner")
+	if c != 0 {
+		return unreachable()
+	}
+	repo = strings.TrimSpace(repo)
+	state, ok := gh("pr", "view", pr, "-R", repo, "--json", "state", "-q", ".state")
+	if !ok {
+		return unreachable()
+	}
+	if state != "MERGED" {
+		if c := waitForChecks(pr, repo, out); c != 0 {
+			return c
+		}
+		say("merging #%s%s", pr, atHead())
+		margs := []string{"pr", "merge", pr, "-R", repo, "--merge", "--delete-branch"}
+		if h := os.Getenv("HORDE_PR_HEAD"); h != "" {
+			margs = append(margs, "--match-head-commit", h)
+		}
+		if o, e, c := run("gh", margs...); c != 0 {
+			fmt.Fprint(out, o, e)
+			return fail("MERGE FAILED", 2)
+		}
+	}
+	say("checking that the merge is in origin/main")
+	if _, _, c := run("git", "-C", root, "fetch", "-q", "--tags", "origin"); c != 0 {
+		return fail("FETCH FAILED", 3)
+	}
+	sha, ok := gh("pr", "view", pr, "-R", repo, "--json", "mergeCommit", "-q", ".mergeCommit.oid")
+	if !ok {
+		return unreachable()
+	}
+	if _, _, c := run("git", "-C", root, "merge-base", "--is-ancestor", sha, "origin/main"); sha == "" || c != 0 {
+		return fail("MERGE NOT IN MAIN", 2)
+	}
+	pointsAt, _, _ := run("git", "-C", root, "tag", "--points-at", "origin/main")
+	releaseTag := existingSemverTag(pointsAt)
+	if releaseTag == "" {
+		allTags, _, _ := run("git", "-C", root, "tag", "-l", "v*")
+		nextTag := nextSemverTag(allTags)
+		say("creating release %s", nextTag)
+		if o, e, c := run("gh", "release", "create", nextTag, "-R", repo, "--target", sha, "--title", nextTag, "--generate-notes"); c != 0 {
+			fmt.Fprint(out, o, e)
+			return fail("RELEASE FAILED", 2)
+		}
+		if _, _, c := run("git", "-C", root, "fetch", "-q", "--tags", "origin"); c != 0 {
+			return fail("FETCH FAILED", 3)
+		}
+		releaseTag = nextTag
+	}
+	wt, err := os.MkdirTemp("", "horde-ship-")
+	if err != nil {
+		return fail("WORKTREE FAILED", 2)
+	}
+	defer func() {
+		execRun(context.Background(), "git", "-C", root, "worktree", "remove", "--force", wt) // not ctx: it is cancelled when we get here after a signal
+		os.RemoveAll(wt)
+	}()
+	if _, _, c := run("git", "-C", root, "worktree", "add", "-q", "--detach", wt, "origin/main"); c != 0 {
+		return fail("WORKTREE FAILED", 2)
+	}
+	say("installing origin/main from a clean worktree")
+	if o, e, c := run("make", "-C", wt, "install"); c != 0 {
+		fmt.Fprint(out, o, e)
+		return fail("INSTALL FAILED", 2)
+	}
+	home, _ := os.UserHomeDir()
+	bin := filepath.Join(home, ".local", "bin", "horde")
+	ver, _, _ := run(bin, "version")
+	want, _, _ := run("git", "-C", root, "rev-parse", "--short", "origin/main")
+	ver = strings.TrimSpace(ver)
+	want = strings.TrimSpace(want)
+	if want == "" || (ver != want && !(strings.HasPrefix(ver, releaseTag+" ") && strings.HasSuffix(ver, " ("+want+")"))) {
+		return fail("INSTALLED BINARY IS NOT MAIN", 2)
+	}
+	say("updating .horde in the main checkout")
+	// init registers horde's own repository; init --all then refreshes every registered one
+	for _, a := range [][]string{{"init", root}, {"init", "--all"}} {
+		o, e, c := run(bin, a...)
+		fmt.Fprint(out, o, e)
+		if c != 0 {
+			return fail("INIT FAILED", 2)
+		}
+	}
+	if _, _, c := run("git", "-C", root, "merge-base", "--is-ancestor", "origin/main", "main"); c != 0 {
+		fmt.Fprintln(out, "NOTE: local main is behind origin/main; pull when the working tree is free")
+	}
+	fmt.Fprintln(out, "DONE")
+	return 0
+}
+
+func atHead() string {
+	if h := os.Getenv("HORDE_PR_HEAD"); h != "" {
+		return " at " + h
+	}
+	return ""
+}
+
+var semverRe = regexp.MustCompile(`^v(\d+)\.(\d+)\.(\d+)$`)
+
+type semver struct {
+	major, minor, patch int
+}
+
+func parseSemver(s string) (semver, bool) {
+	m := semverRe.FindStringSubmatch(strings.TrimSpace(s))
+	if m == nil {
+		return semver{}, false
+	}
+	maj, err1 := strconv.Atoi(m[1])
+	min, err2 := strconv.Atoi(m[2])
+	pat, err3 := strconv.Atoi(m[3])
+	if err1 != nil || err2 != nil || err3 != nil {
+		return semver{}, false
+	}
+	return semver{maj, min, pat}, true
+}
+
+func (a semver) greater(b semver) bool {
+	if a.major != b.major {
+		return a.major > b.major
+	}
+	if a.minor != b.minor {
+		return a.minor > b.minor
+	}
+	return a.patch > b.patch
+}
+
+// existingSemverTag returns the highest SemVer tag (^v\d+\.\d+\.\d+$) in lines, or "".
+func existingSemverTag(lines string) string {
+	var best semver
+	found := ""
+	for _, line := range strings.Split(lines, "\n") {
+		line = strings.TrimSpace(line)
+		if v, ok := parseSemver(line); ok {
+			if found == "" || v.greater(best) {
+				best = v
+				found = line
+			}
+		}
+	}
+	return found
+}
+
+// nextSemverTag returns the next patch SemVer tag from newline-separated tags, or v0.1.0 if none exist.
+func nextSemverTag(lines string) string {
+	var best semver
+	found := false
+	for _, line := range strings.Split(lines, "\n") {
+		if v, ok := parseSemver(line); ok {
+			if !found || v.greater(best) {
+				best = v
+				found = true
+			}
+		}
+	}
+	if !found {
+		return "v0.1.0"
+	}
+	return fmt.Sprintf("v%d.%d.%d", best.major, best.minor, best.patch+1)
+}
+
+type check struct{ Name, State, Bucket string }
+
+// verdict reads the answer of `gh pr checks --json name,state,bucket` (exit codes 0, 1 and 8 all carry it).
+// green, failed, cancelled, pending, none (no check reported yet), nopass (every check skipped) or unknown (unparsable, an unknown bucket).
+func verdict(stdout, stderr string) (string, int) {
+	var cs []check
+	if err := json.Unmarshal([]byte(stdout), &cs); err != nil {
+		if strings.Contains(stderr, "no checks reported") {
+			return "none", 0
+		}
+		return "unknown", 0
+	}
+	if len(cs) == 0 {
+		return "none", 0
+	}
+	n := map[string]int{}
+	for _, c := range cs {
+		n[c.Bucket]++
+	}
+	switch {
+	case n["fail"] > 0:
+		return "failed", 0
+	case n["cancel"] > 0:
+		return "cancelled", 0
+	case n["pending"] > 0:
+		return "pending", n["pending"]
+	case n["pass"] > 0 && n["pass"]+n["skipping"] == len(cs):
+		return "green", 0
+	case n["skipping"] == len(cs):
+		return "nopass", 0
+	}
+	return "unknown", 0
+}
+
+// waitForChecks polls until the checks are green (0) or returns the exit code of the failure; the whole wait has one deadline.
+func waitForChecks(pr, repo string, out io.Writer) int {
+	limit := 30 * time.Minute
+	if s, err := strconv.Atoi(os.Getenv("SHIP_WAIT_SECONDS")); err == nil && s > 0 {
+		limit = time.Duration(s) * time.Second
+	}
+	start := now()
+	lastSay := start.Add(-sayEvery)
+	unknown := 0
+	for ctx.Err() == nil {
+		o, e, _ := run("gh", "pr", "checks", pr, "-R", repo, "--json", "name,state,bucket")
+		v, pending := verdict(o, e)
+		waiting := ""
+		switch v {
+		case "green":
+			return 0
+		case "failed":
+			fmt.Fprintln(out, "CHECKS FAILED")
+			return 2
+		case "cancelled":
+			fmt.Fprintln(out, "CHECKS CANCELLED")
+			return 2
+		case "nopass":
+			fmt.Fprintln(out, "NO PASSING CHECK")
+			return 3
+		case "none":
+			unknown = 0
+			if now().Sub(start) >= noChecksLimit {
+				fmt.Fprintln(out, "NO CHECKS REPORTED")
+				return 3
+			}
+			waiting = "the first check to be reported"
+		case "pending":
+			unknown = 0
+			waiting = fmt.Sprintf("%d check(s) to finish", pending)
+		default:
+			if unknown++; unknown >= maxFailures {
+				fmt.Fprintln(out, "GH UNREACHABLE")
+				return 3
+			}
+			waiting = "a readable answer from GitHub"
+		}
+		if now().Sub(start) >= limit {
+			fmt.Fprintln(out, "CHECKS TIMED OUT")
+			return 3
+		}
+		if now().Sub(lastSay) >= sayEvery {
+			fmt.Fprintf(out, "ship: waiting for %s on #%s (%s elapsed)\n", waiting, pr, now().Sub(start).Round(time.Second))
+			lastSay = now()
+		}
+		if v == "unknown" {
+			sleep(retryEvery)
+		} else {
+			sleep(pollEvery)
+		}
+	}
+	return 3 // interrupted
+}

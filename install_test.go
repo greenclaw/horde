@@ -1,0 +1,329 @@
+package main
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestDeriveProfileEmptyRepoReturnsVerbatim(t *testing.T) {
+	dir := t.TempDir()
+	if got := deriveProfile(dir, profileMD); got != profileMD {
+		t.Errorf("empty repo should return profileMD verbatim, got diff:\n%s", got)
+	}
+}
+
+func TestDeriveProfileGoAndShipBin(t *testing.T) {
+	mainDir, _ := repo(t)
+	write(t, filepath.Join(mainDir, "go.mod"), "module example\n")
+	if err := os.MkdirAll(filepath.Join(mainDir, "scripts", "ship"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(mainDir, "scripts", "ship", "main.go"), "package main\n")
+
+	if _, err := initRepo(mainDir); err != nil {
+		t.Fatal(err)
+	}
+	got := read(t, filepath.Join(mainDir, ".horde", "profile.md"))
+	for _, want := range []string{
+		"\nTests: go test ./...\n",
+		"\nLint: go vet ./...\n",
+		"\nMigrations: none\n",
+		"Ship command (the lead runs it through `horde ship`; `{pr}` is the pull request number): make -s ship-bin && bin/horde-ship {pr}\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("profile.md missing %q:\n%s", want, got)
+		}
+	}
+}
+
+func TestDeriveProfilePythonAndRuff(t *testing.T) {
+	t.Run("pyproject without ruff", func(t *testing.T) {
+		dir := t.TempDir()
+		write(t, filepath.Join(dir, "pyproject.toml"), "[project]\nname = \"demo\"\n")
+		got := deriveProfile(dir, profileMD)
+		if !strings.Contains(got, "\nTests: uv run pytest -q\n") {
+			t.Errorf("missing pytest:\n%s", got)
+		}
+		if !strings.Contains(got, "\nLint: TODO") {
+			t.Errorf("lint should stay TODO without ruff:\n%s", got)
+		}
+	})
+
+	t.Run("pyproject with ruff", func(t *testing.T) {
+		dir := t.TempDir()
+		write(t, filepath.Join(dir, "pyproject.toml"), "[tool.ruff]\nline-length = 100\n")
+		got := deriveProfile(dir, profileMD)
+		if !strings.Contains(got, "\nTests: uv run pytest -q\n") {
+			t.Errorf("missing pytest:\n%s", got)
+		}
+		if !strings.Contains(got, "\nLint: uv run ruff check .\n") {
+			t.Errorf("missing ruff lint:\n%s", got)
+		}
+	})
+
+	t.Run("ruff in github workflows", func(t *testing.T) {
+		dir := t.TempDir()
+		write(t, filepath.Join(dir, "pyproject.toml"), "[project]\nname = \"demo\"\n")
+		wf := filepath.Join(dir, ".github", "workflows")
+		if err := os.MkdirAll(wf, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		write(t, filepath.Join(wf, "ci.yml"), "run: uv run ruff check .\n")
+		got := deriveProfile(dir, profileMD)
+		if !strings.Contains(got, "\nLint: uv run ruff check .\n") {
+			t.Errorf("missing ruff lint from workflow:\n%s", got)
+		}
+	})
+}
+
+func TestDeriveProfileNodeAndShipWatch(t *testing.T) {
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "package.json"), "{}\n")
+	if err := os.MkdirAll(filepath.Join(dir, ".claude", "scripts"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(dir, ".claude", "scripts", "ship-watch.sh"), "#!/bin/sh\n")
+
+	got := deriveProfile(dir, profileMD)
+	for _, want := range []string{
+		"\nTests: pnpm test\n",
+		"\nLint: pnpm lint\n",
+		": .claude/scripts/ship-watch.sh {pr}\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("profile missing %q:\n%s", want, got)
+		}
+	}
+}
+
+func TestInstallBinarySkillAndHooksJSON(t *testing.T) {
+	mainDir, worktree := repo(t)
+	skillDir := filepath.Join(mainDir, "skills", "delegate")
+	if err := os.MkdirAll(skillDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(skillDir, "SKILL.md"), "# delegate\n")
+
+	fakeBin := filepath.Join(t.TempDir(), "fake-horde")
+	write(t, fakeBin, "#!/bin/sh\necho fake\n")
+	origExe := executablePath
+	executablePath = func() (string, error) { return fakeBin, nil }
+	defer func() { executablePath = origExe }()
+
+	oldWD, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chdir(oldWD)
+	if err := os.Chdir(worktree); err != nil {
+		t.Fatal(err)
+	}
+
+	tmp := t.TempDir()
+	binDir := filepath.Join(tmp, "bin")
+	claudeDir := filepath.Join(tmp, "claude")
+
+	var out, errb strings.Builder
+	code := run([]string{"install", "--dir", binDir, "--claude-dir", claudeDir}, &out, &errb)
+	if code != 0 {
+		t.Fatalf("exit %d, stderr=%q, stdout=%q", code, errb.String(), out.String())
+	}
+
+	// Binary copied atomically with 0755.
+	binDst := filepath.Join(binDir, "horde")
+	fi, err := os.Stat(binDst)
+	if err != nil {
+		t.Fatalf("installed binary missing: %v", err)
+	}
+	if fi.Mode().Perm() != 0o755 {
+		t.Errorf("binary mode = %o, want 0755", fi.Mode().Perm())
+	}
+	if got := read(t, binDst); got != "#!/bin/sh\necho fake\n" {
+		t.Errorf("binary content = %q", got)
+	}
+	entries, _ := os.ReadDir(binDir)
+	if len(entries) != 1 {
+		t.Errorf("unexpected files in binDir: %v", entries)
+	}
+
+	// Skill symlink points to main checkout's skills/delegate even when run from worktree.
+	skillDst := filepath.Join(claudeDir, "skills", "delegate")
+	target, err := os.Readlink(skillDst)
+	if err != nil {
+		t.Fatalf("skill symlink missing: %v", err)
+	}
+	if target != skillDir {
+		t.Errorf("symlink target = %q, want %q", target, skillDir)
+	}
+
+	// Output contains paths and valid hooks JSON snippet.
+	stdout := out.String()
+	if !strings.Contains(stdout, binDst) || !strings.Contains(stdout, skillDst) {
+		t.Errorf("stdout missing installed paths:\n%s", stdout)
+	}
+	jsonStart := strings.IndexByte(stdout, '{')
+	if jsonStart < 0 {
+		t.Fatalf("stdout missing JSON snippet:\n%s", stdout)
+	}
+	var parsed hooksSnippet
+	if err := json.Unmarshal([]byte(stdout[jsonStart:]), &parsed); err != nil {
+		t.Fatalf("invalid hooks JSON: %v\n%s", err, stdout[jsonStart:])
+	}
+	if got := parsed.Hooks.SessionStart[0].Hooks[0].Command; got != binDst+" hook session-start" {
+		t.Errorf("SessionStart command = %q", got)
+	}
+	if got := parsed.Hooks.PostToolUse[0].Matcher; got != "Bash" {
+		t.Errorf("PostToolUse matcher = %q", got)
+	}
+	if got := parsed.Hooks.PostToolUse[0].Hooks[0].Command; got != binDst+" hook post-tool" {
+		t.Errorf("PostToolUse command = %q", got)
+	}
+	if got := parsed.Hooks.PostToolUseFailure[0].Matcher; got != "Bash" {
+		t.Errorf("PostToolUseFailure matcher = %q", got)
+	}
+	if got := parsed.Hooks.Stop[0].Hooks[0].Command; got != binDst+" hook stop" {
+		t.Errorf("Stop command = %q", got)
+	}
+	if got := parsed.Hooks.SubagentStop[0].Hooks[0].Command; got != binDst+" hook stop" {
+		t.Errorf("SubagentStop command = %q", got)
+	}
+
+	// Re-running install updates an existing symlink cleanly.
+	out.Reset()
+	errb.Reset()
+	if code := run([]string{"install", "--dir=" + binDir, "--claude-dir=" + claudeDir}, &out, &errb); code != 0 {
+		t.Fatalf("second install exit %d, stderr=%q", code, errb.String())
+	}
+}
+
+func TestInstallRejectsBadArgsAndMissingSkill(t *testing.T) {
+	cases := [][]string{
+		{"install", "--unknown"},
+		{"install", "--dir"},
+		{"install", "--dir", ""},
+		{"install", "--dir="},
+		{"install", "--claude-dir"},
+		{"install", "--claude-dir", ""},
+		{"install", "--claude-dir="},
+		{"install", "extra"},
+	}
+	for _, args := range cases {
+		var out, errb strings.Builder
+		code := run(args, &out, &errb)
+		if code != 64 {
+			t.Errorf("%v: exit %d, want 64", args, code)
+		}
+		if !strings.Contains(errb.String(), "usage: horde init [dir]") {
+			t.Errorf("%v: stderr = %q, want usage", args, errb.String())
+		}
+	}
+
+	fakeBin := filepath.Join(t.TempDir(), "fake-horde")
+	write(t, fakeBin, "bin")
+	origExe := executablePath
+	executablePath = func() (string, error) { return fakeBin, nil }
+	defer func() { executablePath = origExe }()
+
+	oldWD, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chdir(oldWD)
+
+	t.Run("missing skill leaves bin untouched", func(t *testing.T) {
+		noSkillRepo, _ := repo(t)
+		if err := os.Chdir(noSkillRepo); err != nil {
+			t.Fatal(err)
+		}
+		tmp := t.TempDir()
+		binDir := filepath.Join(tmp, "bin")
+		var out, errb strings.Builder
+		code := run([]string{"install", "--dir", binDir, "--claude-dir", filepath.Join(tmp, "claude")}, &out, &errb)
+		if code != 1 || !strings.Contains(errb.String(), "SKILL.md") {
+			t.Errorf("missing skill: exit %d, stderr=%q", code, errb.String())
+		}
+		if _, err := os.Stat(filepath.Join(binDir, "horde")); !os.IsNotExist(err) {
+			t.Errorf("failed install must not write binary, stat err = %v", err)
+		}
+	})
+
+	t.Run("non-symlink skill dir refused without writing bin", func(t *testing.T) {
+		mainDir, _ := repo(t)
+		skillDir := filepath.Join(mainDir, "skills", "delegate")
+		if err := os.MkdirAll(skillDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		write(t, filepath.Join(skillDir, "SKILL.md"), "# delegate\n")
+		if err := os.Chdir(mainDir); err != nil {
+			t.Fatal(err)
+		}
+
+		tmp := t.TempDir()
+		binDir := filepath.Join(tmp, "bin")
+		claudeDir := filepath.Join(tmp, "claude")
+		if err := os.MkdirAll(filepath.Join(claudeDir, "skills", "delegate"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		var out, errb strings.Builder
+		code := run([]string{"install", "--dir", binDir, "--claude-dir", claudeDir}, &out, &errb)
+		if code != 1 || !strings.Contains(errb.String(), "not a symlink") {
+			t.Errorf("non-symlink dir: exit %d, stderr=%q", code, errb.String())
+		}
+		if _, err := os.Stat(filepath.Join(binDir, "horde")); !os.IsNotExist(err) {
+			t.Errorf("refused install must not write binary, stat err = %v", err)
+		}
+	})
+
+	t.Run("relative dir resolves to absolute path in hooks JSON", func(t *testing.T) {
+		mainDir, _ := repo(t)
+		skillDir := filepath.Join(mainDir, "skills", "delegate")
+		if err := os.MkdirAll(skillDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		write(t, filepath.Join(skillDir, "SKILL.md"), "# delegate\n")
+		if err := os.Chdir(mainDir); err != nil {
+			t.Fatal(err)
+		}
+
+		var out, errb strings.Builder
+		code := run([]string{"install", "--dir", "rel-bin", "--claude-dir", "rel-claude"}, &out, &errb)
+		if code != 0 {
+			t.Fatalf("exit %d, stderr=%q", code, errb.String())
+		}
+		stdout := out.String()
+		jsonStart := strings.IndexByte(stdout, '{')
+		if jsonStart < 0 {
+			t.Fatalf("missing JSON in stdout:\n%s", stdout)
+		}
+		var parsed hooksSnippet
+		if err := json.Unmarshal([]byte(stdout[jsonStart:]), &parsed); err != nil {
+			t.Fatalf("invalid hooks JSON: %v", err)
+		}
+		wantCmd := filepath.Join(mainDir, "rel-bin", "horde") + " hook session-start"
+		if got := parsed.Hooks.SessionStart[0].Hooks[0].Command; got != wantCmd {
+			t.Errorf("SessionStart command = %q, want %q", got, wantCmd)
+		}
+	})
+}
+
+func TestSyncProfileAddsPostAcceptPaths(t *testing.T) {
+	existing := "# Horde profile for this repository\n\n## Ship\nShip command (the lead runs it through `horde ship`; `{pr}` is the pull request number): none\n"
+	updated, added := syncProfile(existing, profileMD)
+	if !strings.Contains(updated, "\nPost-accept paths: TODO (default: none ") {
+		t.Errorf("Post-accept paths not appended:\n%s", updated)
+	}
+	found := false
+	for _, k := range added {
+		if k == "Post-accept paths" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Errorf("Post-accept paths missing from addedKeys: %v", added)
+	}
+}

@@ -1,0 +1,515 @@
+package main
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const reportUsage = `usage: horde report new <task>
+       horde report put <task> [file]   (report from stdin or file)
+       horde report check <task> [--session <id>] [--ledger <file>]... [--no-ledger] [--fresh <dir>]`
+
+var (
+	stringArrays = []string{"changed_files", "decisions_made", "deviations", "shared_file_requests", "residual_risk", "reading_list", "lessons"}
+	nonAlnumRe   = regexp.MustCompile(`[^a-z0-9]+`)
+	sanitizeRe   = regexp.MustCompile(`[^A-Za-z0-9_-]`)
+)
+
+// norm is the comparison form of a stage name: lower case, runs of non-alphanumerics become "_", trimmed.
+func norm(s string) string {
+	return strings.Trim(nonAlnumRe.ReplaceAllString(strings.ToLower(s), "_"), "_")
+}
+
+func sanitize(id string) string { return sanitizeRe.ReplaceAllString(id, "_") }
+
+var baseRe = regexp.MustCompile(`Base:[^\n]*?@\s*([0-9a-f]{7,40})\b`)
+
+type briefInfo struct {
+	base           string   // the sha in the header's "Base: <branch> @ <sha>", or ""
+	stages         []string // normalised names of executor-owned stages, Fix rounds excluded
+	doneWhen       []doneItem
+	leadSmoke      []doneItem // checks of dropped Smoke bullets: an older report may carry the row, its expected exit holds
+	methodology    string
+	hasStageOwners bool
+	hasDoneWhen    bool
+}
+
+type doneItem struct {
+	Check        string `json:"check"`
+	Kind         string `json:"kind"`
+	Result       string `json:"result"`
+	Evidence     string `json:"evidence"`
+	expectedExit int
+}
+
+func parseBrief(path string) (briefInfo, error) {
+	var b briefInfo
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return b, err
+	}
+	section := ""
+	var bullets []string
+	smokeNotOurs := false // a "Live smoke:" owner line names someone other than the executor
+	if m := baseRe.FindStringSubmatch(string(data)); m != nil {
+		b.base = m[1]
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if h, ok := strings.CutPrefix(line, "## "); ok {
+			section = strings.TrimSpace(h)
+			switch section {
+			case "Stage owners":
+				b.hasStageOwners = true
+			case "Done when":
+				b.hasDoneWhen = true
+			}
+			continue
+		}
+		switch section {
+		case "Run config":
+			if value, ok := strings.CutPrefix(line, "Methodology:"); ok {
+				b.methodology = strings.TrimSpace(value)
+			}
+		case "Stage owners":
+			name, owner, ok := strings.Cut(line, ":")
+			n, own := norm(name), strings.HasPrefix(strings.TrimSpace(owner), "executor")
+			if ok && n != "" && n != "fix_rounds" && own {
+				b.stages = append(b.stages, n)
+			}
+			if ok && n == "live_smoke" {
+				smokeNotOurs = !own
+			}
+		case "Done when":
+			if text, ok := strings.CutPrefix(strings.TrimSpace(line), "- "); ok {
+				bullets = append(bullets, text)
+			}
+		}
+	}
+	for _, text := range bullets { // after the loop: the owner line may follow "Done when"
+		if smokeNotOurs && smokeRe.MatchString(text) {
+			b.leadSmoke = append(b.leadSmoke, bulletChecks(text)...)
+			continue
+		}
+		b.doneWhen = append(b.doneWhen, bulletChecks(text)...)
+	}
+	return b, nil
+}
+
+var (
+	labelRe        = regexp.MustCompile(`^[A-Za-z][A-Za-z-]*(?: [A-Za-z-]+)?:\s+`)
+	spanRe         = regexp.MustCompile("^`([^`]+)`")
+	behRe          = regexp.MustCompile(`(?i)^behaviou?r:`) // a Behaviour bullet is never a command
+	joinRe         = regexp.MustCompile(`^\s*(?:and|then|,|&&)\s*`)
+	expectedExitRe = regexp.MustCompile(`^\s*exits\s+([0-9]+)\b`)
+	smokeRe        = regexp.MustCompile(`(?i)^smoke:\s`)
+	noneRe         = regexp.MustCompile(`^none(?:$|[\s\p{P}])`)
+)
+
+// bulletChecks turns one "Done when" bullet into checks: a bullet that starts (after an optional label such as
+// "Tests:") with backtick spans yields one command check per span, joined only by and/then/comma/&&, and a span with
+// && inside yields one per segment; prose after the spans is ignored. Exactly one span with no && segments, followed
+// by "exits N", declares expected exit N. "none" yields nothing, as does a "Smoke:" bullet that starts with the
+// word "none"; any other bullet is one behaviour check. report new and rule 8 both use it, through parseBrief.
+func bulletChecks(text string) []doneItem {
+	rest := strings.TrimSpace(labelRe.ReplaceAllString(text, ""))
+	if strings.TrimRight(rest, ". ") == "none" || smokeRe.MatchString(text) && noneRe.MatchString(rest) {
+		return nil
+	}
+	if !strings.HasPrefix(rest, "`") || behRe.MatchString(text) {
+		return []doneItem{{Check: rest, Kind: "behaviour"}}
+	}
+	var out []doneItem
+	full := rest
+	for {
+		m := spanRe.FindStringSubmatch(rest)
+		if m == nil {
+			break
+		}
+		span := strings.TrimSpace(m[1])
+		segs := splitSegments(span)
+		if len(segs) > 0 && (segs[len(segs)-1].group > 0 || anyPiped(segs)) {
+			return []doneItem{{Check: full, Kind: "behaviour"}} // a pipe or ; hides the exit code: not a command check
+		}
+		if len(segs) > 1 {
+			for _, sg := range segs {
+				out = append(out, doneItem{Check: sg.text, Kind: "command"})
+			}
+		} else {
+			out = append(out, doneItem{Check: span, Kind: "command"})
+		}
+		rest = rest[len(m[0]):]
+		j := joinRe.FindString(rest)
+		if j == "" || !strings.HasPrefix(rest[len(j):], "`") {
+			break
+		}
+		rest = rest[len(j):]
+	}
+	if len(out) == 1 && out[0].Kind == "command" && strings.Count(full, "`") == 2 {
+		m := spanRe.FindString(full)
+		if expected := expectedExitRe.FindStringSubmatch(full[len(m):]); expected != nil {
+			if n, err := strconv.Atoi(expected[1]); err == nil {
+				out[0].expectedExit = n
+			}
+		}
+	}
+	return out
+}
+
+// changedList reads the report's changed_files strings.
+func changedList(r map[string]any) []string {
+	var files []string
+	arr, _ := r["changed_files"].([]any)
+	for _, f := range arr {
+		if s, ok := f.(string); ok {
+			files = append(files, s)
+		}
+	}
+	return files
+}
+
+// resolveTask accepts a task directory or an id under the main checkout's .horde/tasks/.
+func resolveTask(task string) (string, error) {
+	if fi, err := os.Stat(task); err == nil && fi.IsDir() {
+		return filepath.Abs(task)
+	}
+	if filepath.IsAbs(task) || strings.ContainsRune(task, filepath.Separator) {
+		return "", fmt.Errorf("no task directory %s", task)
+	}
+	common, err := commonDir(".")
+	if err != nil {
+		return "", fmt.Errorf("%s is not a directory and the main checkout was not found: %w", task, err)
+	}
+	dir := filepath.Join(filepath.Dir(common), ".horde", "tasks", task)
+	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
+		return "", fmt.Errorf("no task directory %s", dir)
+	}
+	return dir, nil
+}
+
+type stageItem struct {
+	Name     string `json:"name"`
+	Status   string `json:"status"`
+	Evidence string `json:"evidence"`
+}
+
+type skeleton struct {
+	TaskID             string      `json:"task_id"`
+	Status             string      `json:"status"`
+	Summary            string      `json:"summary"`
+	Stages             []stageItem `json:"stages"`
+	DoneWhen           []doneItem  `json:"done_when"`
+	ChangedFiles       []string    `json:"changed_files"`
+	DecisionsMade      []string    `json:"decisions_made"`
+	Deviations         []string    `json:"deviations"`
+	SharedFileRequests []string    `json:"shared_file_requests"`
+	ResidualRisk       []string    `json:"residual_risk"`
+	ReadingList        []string    `json:"reading_list"`
+	Lessons            []string    `json:"lessons"`
+}
+
+func reportNew(task string) (string, error) {
+	dir, err := resolveTask(task)
+	if err != nil {
+		return "", err
+	}
+	b, err := parseBrief(filepath.Join(dir, "brief.md"))
+	if err != nil {
+		return "", err
+	}
+	path := filepath.Join(dir, "report.json")
+	if _, err := os.Lstat(path); err == nil {
+		return "", fmt.Errorf("%s exists; refusing to overwrite", path)
+	}
+	s := skeleton{TaskID: filepath.Base(dir), Stages: []stageItem{}, DoneWhen: b.doneWhen,
+		ChangedFiles: []string{}, DecisionsMade: []string{}, Deviations: []string{}, SharedFileRequests: []string{},
+		ResidualRisk: []string{}, ReadingList: []string{}, Lessons: []string{}}
+	if s.DoneWhen == nil {
+		s.DoneWhen = []doneItem{}
+	}
+	for _, n := range b.stages {
+		s.Stages = append(s.Stages, stageItem{Name: n})
+	}
+	data, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		return "", err
+	}
+	return path, writeAtomic(path, append(data, '\n'))
+}
+
+func runReport(args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == "put" {
+		return runReportPut(args[1:], stdout, stderr)
+	}
+	if len(args) < 2 || args[0] != "new" && args[0] != "check" {
+		fmt.Fprintln(stderr, reportUsage)
+		return 64
+	}
+	if args[0] == "new" {
+		if len(args) != 2 {
+			fmt.Fprintln(stderr, reportUsage)
+			return 64
+		}
+		path, err := reportNew(args[1])
+		if err != nil {
+			fmt.Fprintln(stderr, "horde:", err)
+			return 1
+		}
+		fmt.Fprintln(stdout, "created "+path)
+		fmt.Fprintln(stdout, fillHint())
+		return 0
+	}
+	var task, session, fresh string
+	var ledgers []string
+	noLedger, accept := false, false
+	for i := 1; i < len(args); i++ {
+		a := args[i]
+		if a == "--no-ledger" {
+			noLedger = true
+		} else if a == "--accept" {
+			accept = true
+		} else if a == "--ledger" || a == "--session" || a == "--fresh" {
+			if i++; i >= len(args) {
+				fmt.Fprintln(stderr, reportUsage)
+				return 64
+			}
+			switch a {
+			case "--ledger":
+				ledgers = append(ledgers, args[i])
+			case "--session":
+				session = args[i]
+			default:
+				fresh = args[i]
+			}
+		} else if task == "" && !strings.HasPrefix(a, "-") {
+			task = a
+		} else {
+			fmt.Fprintln(stderr, reportUsage)
+			return 64
+		}
+	}
+	if task == "" {
+		fmt.Fprintln(stderr, reportUsage)
+		return 64
+	}
+	dir, err := resolveTask(task)
+	if err != nil {
+		fmt.Fprintln(stderr, "horde:", err)
+		return 1
+	}
+	ledgerDir := filepath.Join(dir, "..", "..", "ledger")
+	if session != "" {
+		ledgers = append(ledgers, filepath.Join(ledgerDir, sanitize(session)+".jsonl"))
+	}
+	var problems []string
+	if accept { // the lead: rules 1-4 and 8, plus a stop check recorded for exactly this report
+		_, ap := acceptCheck(dir, stderr, true)
+		problems = append(reportProblems(dir, nil, true, ""), ap...)
+	} else {
+		if len(ledgers) == 0 { // the executor's pre-check: every session's ledger
+			ledgers, _ = filepath.Glob(filepath.Join(ledgerDir, "*.jsonl"))
+		}
+		problems = reportProblems(dir, ledgers, noLedger, fresh)
+	}
+	if len(problems) == 0 {
+		if accept {
+			return acceptVerdict(dir, stdout)
+		}
+		fmt.Fprintln(stdout, "ok")
+		return 0
+	}
+	fmt.Fprintln(stdout, strings.Join(problems, "\n"))
+	return 1
+}
+
+func fileSum(path string) string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	h := sha256.Sum256(data)
+	return hex.EncodeToString(h[:])
+}
+
+func typeName(v any) string {
+	switch v.(type) {
+	case nil:
+		return "null"
+	case string:
+		return "a string"
+	case float64:
+		return "a number"
+	case bool:
+		return "a boolean"
+	case []any:
+		return "an array"
+	}
+	return "an object"
+}
+
+// reportProblems applies rules 1-6.
+func reportProblems(dir string, ledgers []string, noLedger bool, fresh string) []string {
+	path := filepath.Join(dir, "report.json")
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return []string{fmt.Sprintf(`report.json: not found at %s; run "horde report new %s" for the skeleton`, path, dir)}
+	} else if err != nil {
+		return []string{"report.json: " + err.Error()}
+	}
+	var v any
+	if err := json.Unmarshal(data, &v); err != nil {
+		return []string{"report.json: not valid JSON: " + err.Error()}
+	}
+	r, ok := v.(map[string]any)
+	if !ok {
+		return []string{fmt.Sprintf(`report.json: expected an object, got %s; run "horde report new" for the skeleton`, typeName(v))}
+	}
+	if st, _ := r["status"].(string); st == "" {
+		if sum, _ := r["summary"].(string); sum == "" { // the untouched skeleton: one line, not one per empty field
+			return []string{"report.json is the unfilled skeleton: fill it (status, summary, stages, done_when), then run horde report check; " + fillHint()}
+		}
+	}
+	var p []string
+	add := func(format string, a ...any) { p = append(p, fmt.Sprintf(format, a...)) }
+	p = append(p, schemaProblems(r)...)
+	if id, ok := r["task_id"].(string); ok && id != filepath.Base(dir) {
+		add("task_id: %q is not the task directory name %q", id, filepath.Base(dir))
+	}
+	brief, err := parseBrief(filepath.Join(dir, "brief.md"))
+	if err != nil {
+		add("brief.md: %v; the stage attestation needs the brief next to the report", err)
+	}
+	have := map[string]string{} // normalised stage name -> status
+	stages, _ := r["stages"].([]any)
+	for _, s := range stages {
+		if m, ok := s.(map[string]any); ok {
+			name, _ := m["name"].(string)
+			status, _ := m["status"].(string)
+			have[norm(name)] = status
+		}
+	}
+	for _, n := range brief.stages {
+		if _, ok := have[n]; !ok {
+			add("stages: missing %q (an executor-owned stage in the brief); add {\"name\": %q, \"status\": \"done\", \"evidence\": \"...\"}", n, n)
+		}
+	}
+	dw, _ := r["done_when"].([]any)
+	have8 := map[string]bool{} // normalised command checks listed with kind command
+	for i, it := range dw {
+		if m, ok := it.(map[string]any); ok && m["kind"] == "command" {
+			c, _ := m["check"].(string)
+			if segs := splitSegments(c); len(segs) > 1 || len(segs) == 1 && segs[0].piped {
+				add("done_when[%d] %q: a command check must be one command, without && ; or |; split it into separate done_when items", i, c)
+			}
+			have8[normalise(c)] = true
+		}
+	}
+	for _, c := range brief.doneWhen {
+		if c.Kind == "command" && !have8[normalise(c.Check)] {
+			add("done_when: the brief's command check %q must be listed with kind \"command\" (it is missing or has another kind); add {\"check\": %q, \"kind\": \"command\", \"result\": \"pass\"}", c.Check, c.Check)
+		}
+	}
+	if r["status"] == "success" {
+		for i, it := range dw {
+			if m, ok := it.(map[string]any); ok && m["result"] != "pass" {
+				add("status is success but done_when[%d] %q has result %v; fix it or set status to partial_success", i, m["check"], m["result"])
+			}
+		}
+		for _, n := range brief.stages {
+			if have[n] == "skipped" {
+				add("status is success but required stage %q is skipped; do the stage or set status to partial_success", n)
+			}
+		}
+	}
+	expected := map[string]int{}
+	for _, c := range brief.doneWhen {
+		if c.Kind == "command" {
+			key := normalise(c.Check)
+			if previous, ok := expected[key]; ok && previous != c.expectedExit {
+				add("brief.md: command %q has conflicting expected exit codes %d and %d", c.Check, previous, c.expectedExit)
+			} else {
+				expected[key] = c.expectedExit
+			}
+		}
+	}
+	for _, c := range brief.leadSmoke { // never a conflict: an owned check wins
+		if _, ok := expected[normalise(c.Check)]; !ok {
+			expected[normalise(c.Check)] = c.expectedExit
+		}
+	}
+	return append(p, ledgerProblems(dw, ledgers, noLedger, fresh, changedList(r), brief.base, expected)...)
+}
+
+// ledgerProblems applies rules 5 and 6 to the passed command checks.
+func ledgerProblems(dw []any, ledgers []string, noLedger bool, fresh string, changed []string, base string, expected map[string]int) []string {
+	if noLedger {
+		return nil
+	}
+	type item struct {
+		i        int
+		check    string
+		expected int
+	}
+	var items []item
+	for i, it := range dw {
+		if m, ok := it.(map[string]any); ok && m["kind"] == "command" && m["result"] == "pass" {
+			if c, ok := m["check"].(string); ok {
+				items = append(items, item{i, c, expected[normalise(c)]})
+			}
+		}
+	}
+	if len(items) == 0 {
+		return nil
+	}
+	entries, found := loadLedgers(ledgers)
+	if !found {
+		if len(ledgers) == 0 {
+			return []string{"ledger: none found in .horde/ledger and none given; run each Done-when command as its own command in the session (or pass --session <id> or --ledger <file>)"}
+		}
+		return []string{fmt.Sprintf("ledger: not found at %s; the commands were never recorded, run each Done-when command as its own command in the session", strings.Join(ledgers, ", "))}
+	}
+	var p []string
+	var newest time.Time
+	var newestName string
+	// The tree being checked: the freshness directory, else the checkout the command runs in.
+	// An unknown tree must not silently accept every row, so a relative directory is made absolute first.
+	dir := fresh
+	if dir == "" {
+		dir, _ = os.Getwd()
+	} else if abs, err := filepath.Abs(dir); err == nil {
+		dir, fresh = abs, abs
+	}
+	tree := treeRoot(dir)
+	if tree == "" {
+		return []string{fmt.Sprintf("ledger: %q is not inside a git checkout, so the tree the checks must have run in is unknown; run horde report check from your working tree or pass --fresh <its directory>", dir)}
+	}
+	if fresh != "" {
+		var err error
+		if newest, newestName, err = newestChange(fresh, changed, base); err != nil {
+			p = append(p, "freshness: "+err.Error())
+			fresh = ""
+		}
+	}
+	for _, it := range items {
+		pr := proofOf(entries, it.check, tree, it.expected)
+		switch {
+		case !pr.passedAt.IsZero():
+			if fresh != "" && !pr.passedAt.After(newest) {
+				p = append(p, fmt.Sprintf("done_when[%d] %q: passed at %s but %s changed at %s; run the check again after your last change",
+					it.i, it.check, pr.passedAt.Format(time.RFC3339), newestName, newest.Format(time.RFC3339)))
+			}
+		default:
+			p = append(p, proofProblem(pr, it.i, it.check, it.expected))
+		}
+	}
+	return p
+}

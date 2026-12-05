@@ -1,0 +1,527 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+// beckFake puts a fake agent-deck on PATH that logs every call (one line, arguments joined by \x1f) and answers from
+// files in its directory: sessions.json (list --json -all), rows.json (list --json), current.json (session current).
+type beckFake struct {
+	t         *testing.T
+	dir, home string
+}
+
+func newBeckFake(t *testing.T) *beckFake {
+	t.Helper()
+	base := t.TempDir()
+	f := &beckFake{t: t, dir: filepath.Join(base, "fake"), home: filepath.Join(base, "home")}
+	for _, d := range []string{f.dir, f.home, filepath.Join(base, "bin")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(t, filepath.Join(f.dir, "sessions.json"), "[]")
+	write(t, filepath.Join(f.dir, "rows.json"), "[]")
+	bin := filepath.Join(base, "bin", "agent-deck")
+	write(t, bin, "#!/bin/sh\n"+
+		"printf '%s\\037' \"$@\" >> \"$FAKE/log\"; printf '\\n' >> \"$FAKE/log\"\n"+
+		"[ \"$1\" = -p ] && shift 2\n"+
+		"case \"$1 $2 $3\" in\n"+
+		"\"list --json -all\") cat \"$FAKE/sessions.json\" ;;\n"+
+		"\"list --json \"*) cat \"$FAKE/rows.json\" ;;\n"+
+		"\"session current --json\") cat \"$FAKE/current.json\" || exit 1 ;;\n"+
+		"launch*) [ -z \"$FAKE_HANG\" ] || { [ \"$FAKE_HANG\" != json ] || echo '{\"worktree_branch\":\"prefix/task/T1\"}'; exec sleep 30; }; echo '{\"id\":\"new-1\"}' ;;\n"+
+		"esac\n")
+	if err := os.Chmod(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", filepath.Dir(bin)+":"+os.Getenv("PATH"))
+	t.Setenv("FAKE", f.dir)
+	t.Setenv("HOME", f.home)
+	t.Setenv("HORDE_HOME", filepath.Join(base, "data"))
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	return f
+}
+
+// calls are the logged agent-deck calls, a leading "-p <profile>" cut off.
+func (f *beckFake) calls() [][]string {
+	var out [][]string
+	data, _ := os.ReadFile(filepath.Join(f.dir, "log"))
+	for _, line := range strings.Split(strings.TrimSuffix(string(data), "\n"), "\n") {
+		if line == "" {
+			continue
+		}
+		args := strings.Split(strings.TrimSuffix(line, "\x1f"), "\x1f")
+		if args[0] == "-p" {
+			args = args[2:]
+		}
+		out = append(out, args)
+	}
+	return out
+}
+
+// changes are the calls that change a session or start one.
+func (f *beckFake) changes() [][]string {
+	var out [][]string
+	for _, c := range f.calls() {
+		if c[0] == "launch" || len(c) > 1 && c[0] == "session" && (c[1] == "set" || c[1] == "restart") {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// beckRepo is a main checkout with tracked backend/, docs/, main.go and a profile holding the given lines.
+func beckRepo(t *testing.T, profile string) string {
+	t.Helper()
+	mainDir, _ := repo(t)
+	for _, f := range []string{"backend/a.py", "docs/d.md", "main.go"} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(mainDir, f)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		write(t, filepath.Join(mainDir, f), "x\n")
+	}
+	git(t, mainDir, "rm", "-q", "a.txt")
+	git(t, mainDir, "add", "-A")
+	git(t, mainDir, "commit", "-q", "-m", "files")
+	if err := os.MkdirAll(filepath.Join(mainDir, ".horde"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(mainDir, ".horde", "profile.md"), "# profile\n"+profile)
+	return mainDir
+}
+
+const beckOn = "Beck: on\nCode dirs: backend, *.go\nOpen dirs: docs, .horde\n"
+
+func readJSON(t *testing.T, path string, v any) {
+	t.Helper()
+	if err := json.Unmarshal([]byte(read(t, path)), v); err != nil {
+		t.Fatalf("%s: %v", path, err)
+	}
+}
+
+func TestBeckSettingsContent(t *testing.T) {
+	newBeckFake(t)
+	main := beckRepo(t, beckOn)
+	p, err := beckPrepare(main, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var s struct {
+		Sandbox struct {
+			Enabled, FailIfUnavailable, AllowUnsandboxedCommands bool
+			Filesystem                                           struct{ DenyWrite []string }
+			ExcludedCommands                                     []string
+			Network                                              struct{ AllowLocalBinding bool }
+		}
+		Permissions struct{ Deny []string }
+	}
+	readJSON(t, p.settings, &s)
+	beck := filepath.Dir(p.settings)
+	home := os.Getenv("HOME")
+	wantDeny := []string{
+		main + "/backend", main + "/*.go", main + "/.claude/settings*.json",
+		main + "/.worktrees/*/backend", main + "/.worktrees/*/*.go", main + "/.worktrees/*/.claude/settings*.json",
+		home + "/.claude/settings*.json", main + "/.horde/profile.md", beck,
+	}
+	if !reflect.DeepEqual(s.Sandbox.Filesystem.DenyWrite, wantDeny) {
+		t.Errorf("denyWrite = %q, want %q", s.Sandbox.Filesystem.DenyWrite, wantDeny)
+	}
+	wantEdit := []string{ // both the entry and entry/** for every entry, in the main tree and in every worktree
+		"Edit(/" + main + "/backend)", "Edit(/" + main + "/backend/**)", "Edit(/" + main + "/*.go)", "Edit(/" + main + "/*.go/**)",
+		"Edit(/" + main + "/.claude/settings*.json)",
+		"Edit(/" + main + "/.worktrees/*/backend)", "Edit(/" + main + "/.worktrees/*/backend/**)",
+		"Edit(/" + main + "/.worktrees/*/*.go)", "Edit(/" + main + "/.worktrees/*/*.go/**)",
+		"Edit(/" + main + "/.worktrees/*/.claude/settings*.json)", "Edit(/" + home + "/.claude/settings*.json)",
+		"Edit(/" + main + "/.horde/profile.md)", "Edit(/" + beck + "/**)",
+	}
+	if !reflect.DeepEqual(s.Permissions.Deny, wantEdit) {
+		t.Errorf("permissions.deny = %q, want %q", s.Permissions.Deny, wantEdit)
+	}
+	if !s.Sandbox.Enabled || !s.Sandbox.FailIfUnavailable || s.Sandbox.AllowUnsandboxedCommands || !s.Sandbox.Network.AllowLocalBinding {
+		t.Errorf("sandbox flags wrong: %+v", s.Sandbox)
+	}
+	if !reflect.DeepEqual(s.Sandbox.ExcludedCommands, beckExcluded) {
+		t.Errorf("excludedCommands = %q", s.Sandbox.ExcludedCommands)
+	}
+	// exact subcommand prefixes only: a generic entry, or one that changes sessions or lifts the restriction, is a way out
+	for _, c := range s.Sandbox.ExcludedCommands {
+		for _, bad := range []string{"horde *", "horde beck", "agent-deck *", "gh *", "git *", "agent-deck launch", "agent-deck session set",
+			"agent-deck session restart", "agent-deck remove", "gh pr checkout", "gh api"} {
+			if strings.HasPrefix(c, bad) && (c == bad || strings.HasPrefix(c, bad+" ")) {
+				t.Errorf("excludedCommands has %q", c)
+			}
+		}
+	}
+	if role := read(t, p.role); !strings.Contains(role, "horde launch") || !strings.Contains(role, "backend, *.go") {
+		t.Errorf("role text: %s", role)
+	}
+}
+
+func TestBeckRefusals(t *testing.T) {
+	cases := []struct{ name, profile, extra, want string }{
+		{"beck off", "Beck: off\nCode dirs: backend, *.go\n", "", "horde beck --on"},
+		{"beck default", "Beck: TODO (default: off)\nCode dirs: backend, *.go\n", "", "horde beck --on"},
+		{"code dirs TODO", "Beck: on\nCode dirs: TODO\n", "", "Code dirs is TODO"},
+		{"code dirs missing", "Beck: on\n", "", "Code dirs is TODO"},
+		{"unclassified entry", beckOn, "newdir/x.py", "newdir"},
+		{"nested entry", "Beck: on\nCode dirs: backend/app, *.go\n", "", "top-level"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			newBeckFake(t)
+			main := beckRepo(t, c.profile)
+			if c.extra != "" {
+				if err := os.MkdirAll(filepath.Dir(filepath.Join(main, c.extra)), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				write(t, filepath.Join(main, c.extra), "x\n")
+				git(t, main, "add", "-A")
+			}
+			if _, err := beckPrepare(main, false); err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("err = %v, want it to contain %q", err, c.want)
+			}
+		})
+	}
+}
+
+func TestBeckOpenDirsDefaultHolds(t *testing.T) {
+	newBeckFake(t) // no Open dirs line: docs and .horde are open, so main.go, backend and docs all classify
+	main := beckRepo(t, "Beck: on\nCode dirs: backend, *.go\n")
+	if _, err := beckPrepare(main, false); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestProfileField(t *testing.T) {
+	text := "A: x <!-- c -->\nB: TODO (default: docs, .horde)\nC: TODO <!-- note -->\nD:\n"
+	for key, want := range map[string]string{"A": "x", "B": "docs, .horde", "C": "TODO", "D": "", "E": ""} {
+		if got := profileField(text, key); got != want {
+			t.Errorf("profileField(%s) = %q, want %q", key, got, want)
+		}
+	}
+	if got := setProfileKey("Beck: TODO (default: off) <!-- n -->\nz\n", "Beck", "on"); got != "Beck: on <!-- n -->\nz\n" {
+		t.Errorf("setProfileKey = %q", got)
+	}
+	if got := setProfileKey("z", "Beck", "on"); got != "z\nBeck: on\n" {
+		t.Errorf("setProfileKey append = %q", got)
+	}
+}
+
+func TestBeckLaunchArgvAndLog(t *testing.T) {
+	f := newBeckFake(t)
+	main := beckRepo(t, beckOn)
+	var out, errb bytes.Buffer
+	if code := run([]string{"beck", main, "--", "-model", "sonnet"}, &out, &errb); code != 0 {
+		t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
+	}
+	data := filepath.Join(os.Getenv("HORDE_HOME"), "beck")
+	want := []string{"launch", "-c", "claude", "-t", filepath.Base(main) + "-beck", "-g", filepath.Base(main),
+		"-model", "opus", "-effort", "high", "-no-parent", "-json",
+		"-extra-arg", "--settings", "-extra-arg", filepath.Join(realPath(data), beckID(main)+".json"),
+		"-instructions-file", filepath.Join(realPath(data), beckID(main)+".md"), "-model", "sonnet", main}
+	if got := f.calls(); len(got) != 1 || !reflect.DeepEqual(got[0], want) {
+		t.Errorf("calls = %q\nwant %q", got, want)
+	}
+	rows := strings.Split(strings.TrimSpace(read(t, filepath.Join(data, "log.jsonl"))), "\n")
+	var row map[string]string
+	if len(rows) != 1 || json.Unmarshal([]byte(rows[0]), &row) != nil ||
+		row["event"] != "launch" || row["session"] != "new-1" || row["repo"] != main || row["time"] == "" {
+		t.Errorf("log rows = %q", rows)
+	}
+}
+
+func TestBeckRefusedLaunchStartsNothing(t *testing.T) {
+	f := newBeckFake(t)
+	main := beckRepo(t, "Beck: off\nCode dirs: backend, *.go\n")
+	var out, errb bytes.Buffer
+	if code := run([]string{"beck", main}, &out, &errb); code != 1 || !strings.Contains(out.String(), "horde beck --on") {
+		t.Errorf("exit %d: %s", code, out.String())
+	}
+	_, wt := repo(t)
+	if code := run([]string{"beck", wt}, &out, &errb); code != 1 { // a tree outside <main>/.worktrees is not closed by the anchors
+		t.Errorf("a foreign tree: exit %d", code)
+	}
+	if c := f.calls(); len(c) != 0 {
+		t.Errorf("agent-deck was called: %q", c)
+	}
+}
+
+func TestBeckSettingsOnly(t *testing.T) {
+	f := newBeckFake(t)
+	main := beckRepo(t, beckOn)
+	var out, errb bytes.Buffer
+	want := filepath.Join(realPath(filepath.Join(os.Getenv("HORDE_HOME"), "beck")), beckID(main)+".json")
+	if code := run([]string{"beck", "--settings-only", main}, &out, &errb); code != 0 || strings.TrimSpace(out.String()) != want {
+		t.Errorf("exit %d: %s%s", code, out.String(), errb.String())
+	}
+	if c := f.calls(); len(c) != 0 {
+		t.Errorf("agent-deck was called: %q", c)
+	}
+}
+
+func TestBeckOffAndOn(t *testing.T) {
+	f := newBeckFake(t)
+	main := beckRepo(t, beckOn)
+	name := filepath.Base(main) + "-beck"
+	write(t, filepath.Join(f.dir, "sessions.json"), fmt.Sprintf(`[
+{"id":"b-live","title":%q,"path":%q,"profile":"personal"},
+{"id":"b-stopped","title":%q,"path":%q,"profile":"personal"},
+{"id":"other","title":"horde-lead","path":%q,"profile":"personal"},
+{"id":"elsewhere","title":%q,"path":"/nowhere","profile":"personal"}]`, name, main, name, filepath.Join(main, ".worktrees", "x"), main, name))
+	write(t, filepath.Join(f.dir, "rows.json"), `[{"id":"b-live","status":"waiting","status_source":"live"},{"id":"b-stopped","status":"stopped","status_source":"live"}]`)
+	profile := filepath.Join(main, ".horde", "profile.md")
+	log := filepath.Join(os.Getenv("HORDE_HOME"), "beck", "log.jsonl")
+	var out, errb bytes.Buffer
+
+	if code := run([]string{"beck", "--off", main}, &out, &errb); code != 0 {
+		t.Fatalf("--off exit %d: %s%s", code, out.String(), errb.String())
+	}
+	if !strings.Contains(read(t, profile), "Beck: off\n") || strings.Contains(read(t, profile), "Beck: on") {
+		t.Errorf("profile after --off:\n%s", read(t, profile))
+	}
+	wantOff := [][]string{
+		{"session", "set", "b-live", "extra-args", ""}, {"session", "set", "b-live", "instructions-file", ""}, {"session", "restart", "--force", "b-live"},
+		{"session", "set", "b-stopped", "extra-args", ""}, {"session", "set", "b-stopped", "instructions-file", ""},
+	}
+	if got := f.changes(); !reflect.DeepEqual(got, wantOff) {
+		t.Errorf("--off calls = %q\nwant %q", got, wantOff)
+	}
+	if code := run([]string{"beck", main}, &out, &errb); code != 1 { // off: a launch is refused
+		t.Errorf("launch while off: exit %d", code)
+	}
+
+	dir := realPath(filepath.Dir(log))
+	settings, role := filepath.Join(dir, beckID(main)+".json"), filepath.Join(dir, beckID(main)+".md")
+	if code := run([]string{"beck", "--on", main}, &out, &errb); code != 0 {
+		t.Fatalf("--on exit %d: %s%s", code, out.String(), errb.String())
+	}
+	if !strings.Contains(read(t, profile), "Beck: on\n") {
+		t.Errorf("profile after --on:\n%s", read(t, profile))
+	}
+	wantOn := append(append([][]string{}, wantOff...), [][]string{
+		{"session", "set", "b-live", "extra-args", "--", "--settings", settings}, {"session", "set", "b-live", "instructions-file", role}, {"session", "restart", "--force", "b-live"},
+		{"session", "set", "b-stopped", "extra-args", "--", "--settings", settings}, {"session", "set", "b-stopped", "instructions-file", role},
+	}...)
+	if got := f.changes(); !reflect.DeepEqual(got, wantOn) {
+		t.Errorf("--on calls = %q\nwant %q", got, wantOn)
+	}
+	var events []string
+	for _, line := range strings.Split(strings.TrimSpace(read(t, log)), "\n") {
+		var row map[string]string
+		if err := json.Unmarshal([]byte(line), &row); err != nil || row["repo"] != main || row["time"] == "" {
+			t.Fatalf("log row %q: %v", line, err)
+		}
+		events = append(events, row["event"]+":"+row["session"])
+	}
+	if want := []string{"off:b-live", "off:b-stopped", "on:b-live", "on:b-stopped"}; !reflect.DeepEqual(events, want) {
+		t.Errorf("log events = %q, want %q", events, want)
+	}
+}
+
+func TestBeckOnRefusedChangesNothing(t *testing.T) {
+	f := newBeckFake(t)
+	main := beckRepo(t, "Beck: off\nCode dirs: TODO\n")
+	var out, errb bytes.Buffer
+	if code := run([]string{"beck", "--on", main}, &out, &errb); code != 1 || !strings.Contains(out.String(), "Code dirs is TODO") {
+		t.Errorf("exit %d: %s", code, out.String())
+	}
+	if !strings.Contains(read(t, filepath.Join(main, ".horde", "profile.md")), "Beck: off\n") || len(f.calls()) != 0 {
+		t.Errorf("--on changed something: calls %q", f.calls())
+	}
+}
+
+func TestBeckSwitchWithoutSessionRefuses(t *testing.T) {
+	for _, flag := range []string{"--on", "--off"} {
+		t.Run(flag, func(t *testing.T) {
+			f := newBeckFake(t)
+			main := beckRepo(t, beckOn)
+			profile := filepath.Join(main, ".horde", "profile.md")
+			before := read(t, profile)
+			var out, errb bytes.Buffer
+			if code := run([]string{"beck", flag, main}, &out, &errb); code != 1 ||
+				!strings.Contains(out.String(), "no beck session matched "+filepath.Base(main)+"-beck in "+main+"; pass a session id") {
+				t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
+			}
+			if read(t, profile) != before || len(f.changes()) != 0 {
+				t.Errorf("the profile or a session changed: calls %q", f.changes())
+			}
+			if _, err := os.Stat(filepath.Join(os.Getenv("HORDE_HOME"), "beck", "log.jsonl")); err == nil {
+				t.Errorf("a log row was written for a switch that reached no session")
+			}
+		})
+	}
+}
+
+func TestBeckSwitchBySessionID(t *testing.T) {
+	f := newBeckFake(t)
+	main := beckRepo(t, beckOn)
+	write(t, filepath.Join(f.dir, "sessions.json"), fmt.Sprintf(`[
+{"id":"exec","title":"T1","path":%q,"profile":"personal"},
+{"id":"foreign","title":"x-beck","path":"/nowhere","profile":"personal"},
+{"id":"named","title":%q,"path":%q,"profile":"personal"}]`, filepath.Join(main, ".worktrees", "t1"), filepath.Base(main)+"-beck", main))
+	run1 := func(args ...string) (int, string) {
+		var out, errb bytes.Buffer
+		code := run(append([]string{"beck"}, args...), &out, &errb)
+		return code, out.String() + errb.String()
+	}
+	if code, out := run1("--off", "--session", "foreign", main); code != 1 { // not in this repository
+		t.Errorf("a session of another repository: exit %d: %s", code, out)
+	}
+	// an executor's id is refused unless --force, and nothing changes
+	if code, out := run1("--off", "--session", "exec", main); code != 1 || !strings.Contains(out, "is titled \"T1\"") || !strings.Contains(out, "--force") || len(f.changes()) != 0 {
+		t.Errorf("executor id without --force: exit %d: %s calls %q", code, out, f.changes())
+	}
+	if code, out := run1("--off", "--session=exec", "--force", main); code != 0 {
+		t.Fatalf("--force: exit %d: %s", code, out)
+	}
+	if got := f.changes(); len(got) != 2 || got[0][2] != "exec" || got[1][2] != "exec" {
+		t.Errorf("calls = %q", got)
+	}
+	if code, out := run1("--off", "--session", "named", main); code != 0 { // a <repo>-beck title needs no --force
+		t.Errorf("named beck session: exit %d: %s", code, out)
+	}
+	if code, _ := run1("--session", "named", main); code != 64 { // only with --on or --off
+		t.Errorf("--session without a switch: exit %d", code)
+	}
+	if code, _ := run1("--off", "--force", main); code != 64 { // --force only goes with --session
+		t.Errorf("--force without --session: exit %d", code)
+	}
+}
+
+func TestBeckSettingsHonourConfigDir(t *testing.T) {
+	newBeckFake(t)
+	main := beckRepo(t, beckOn)
+	cfg := filepath.Join(t.TempDir(), "cfg")
+	t.Setenv("CLAUDE_CONFIG_DIR", cfg)
+	p, err := beckPrepare(main, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var s struct {
+		Sandbox     struct{ Filesystem struct{ DenyWrite []string } }
+		Permissions struct{ Deny []string }
+	}
+	readJSON(t, p.settings, &s)
+	has := func(list []string, want string) bool {
+		for _, x := range list {
+			if x == want {
+				return true
+			}
+		}
+		return false
+	}
+	for _, dir := range []string{cfg, filepath.Join(os.Getenv("HOME"), ".claude")} {
+		if !has(s.Sandbox.Filesystem.DenyWrite, dir+"/settings*.json") || !has(s.Permissions.Deny, "Edit(/"+dir+"/settings*.json)") {
+			t.Errorf("%s/settings*.json is not denied:\n%q\n%q", dir, s.Sandbox.Filesystem.DenyWrite, s.Permissions.Deny)
+		}
+	}
+}
+
+func TestBeckUserSettingsRefused(t *testing.T) {
+	bad := `{"sandbox":{"excludedCommands":["make *"]}}`
+	for _, c := range []struct{ name, env, rel, want string }{
+		{"home", "", ".claude/settings.json", "sandbox.excludedCommands"},
+		{"config dir", "cfg", "cfg/settings.json", "sandbox.excludedCommands"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			newBeckFake(t)
+			main := beckRepo(t, beckOn)
+			root := os.Getenv("HOME")
+			if c.env != "" { // CLAUDE_CONFIG_DIR wins over ~/.claude, which Claude Code then does not read
+				root = t.TempDir()
+				t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(root, c.env))
+			}
+			path := filepath.Join(root, c.rel)
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			write(t, path, bad)
+			if _, err := beckPrepare(main, false); err == nil || !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("err = %v, want the file %s and %q", err, path, c.want)
+			}
+			write(t, path, `{"permissions":{"allow":["Write(//x)"]}}`)
+			if _, err := beckPrepare(main, false); err == nil || !strings.Contains(err.Error(), "Write(//x)") {
+				t.Errorf("user Write allow: err = %v", err)
+			}
+		})
+	}
+}
+
+func TestBeckUnreadableSettingsRefuse(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads everything")
+	}
+	newBeckFake(t)
+	main := beckRepo(t, beckOn)
+	for _, rel := range []string{".claude/settings.json", ".worktrees/t/.claude/settings.local.json"} {
+		path := filepath.Join(main, rel)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		write(t, path, "{}")
+		if err := os.Chmod(path, 0); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := beckPrepare(main, false); err == nil || !strings.Contains(err.Error(), "cannot read "+path) {
+			t.Errorf("%s: err = %v, want a refusal naming the file", rel, err)
+		}
+		os.Remove(path)
+	}
+	// depth: the deny globs and this check cover .worktrees/<name>/.claude, not .worktrees/a/b/.claude
+	deep := filepath.Join(main, ".worktrees", "a", "b", ".claude", "settings.json")
+	if err := os.MkdirAll(filepath.Dir(deep), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write(t, deep, `{"sandbox":{"excludedCommands":["x"]}}`)
+	if _, err := beckPrepare(main, false); err != nil {
+		t.Errorf("a settings file two levels under .worktrees is outside the covered depth: %v", err)
+	}
+}
+
+func TestBeckProjectSettingsRefused(t *testing.T) {
+	cases := []struct{ name, path, content, want string }{
+		{"excludedCommands", ".claude/settings.local.json", `{"sandbox":{"excludedCommands":["make *"]}}`, "sandbox.excludedCommands"},
+		{"edit allow", ".claude/settings.json", `{"permissions":{"allow":["Bash(ls)","Edit(//x/**)"]}}`, "Edit(//x/**)"},
+		{"write allow in a worktree", ".worktrees/t/.claude/settings.json", `{"permissions":{"allow":["Write(//x)"]}}`, "Write(//x)"},
+		{"invalid json", ".claude/settings.json", "{", "not valid JSON"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			newBeckFake(t)
+			main := beckRepo(t, beckOn)
+			if err := os.MkdirAll(filepath.Dir(filepath.Join(main, c.path)), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			write(t, filepath.Join(main, c.path), c.content)
+			_, err := beckPrepare(main, false)
+			if err == nil || !strings.Contains(err.Error(), c.want) || !strings.Contains(err.Error(), c.path) {
+				t.Fatalf("err = %v, want the file %s and %q", err, c.path, c.want)
+			}
+		})
+	}
+	newBeckFake(t) // settings that reopen nothing do not block a beck
+	main := beckRepo(t, beckOn)
+	if err := os.MkdirAll(filepath.Join(main, ".claude"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(main, ".claude", "settings.json"), `{"permissions":{"allow":["Bash(ls)"]},"sandbox":{"excludedCommands":[]}}`)
+	if _, err := beckPrepare(main, false); err != nil {
+		t.Errorf("harmless project settings refused: %v", err)
+	}
+}
+
+func TestSyncedProfileKeepsBeckOff(t *testing.T) { // a profile made before the keys existed gets "TODO (default: ...)" lines
+	updated, added := syncProfile("# p\n## Executors\nDelegation policy: x\n", profileMD)
+	if !strings.Contains(strings.Join(added, ","), "Beck") || profileField(updated, "Beck") != "off" ||
+		strings.Join(profileList(profileField(updated, "Open dirs")), ",") != "docs,.horde" || len(profileList(profileField(updated, "Code dirs"))) != 0 {
+		t.Errorf("added %q, updated:\n%s", added, updated)
+	}
+}

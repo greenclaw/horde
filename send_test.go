@@ -1,0 +1,693 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+// sendRig is the status rig with an agent-deck that also takes sends: it keeps the text in sent.txt, answers
+// "session send" with send.json (exit code in send.exit) and "session send-status" with delivery.json.
+type sendRig struct {
+	*statusRig
+	msg string
+}
+
+func newSendRig(t *testing.T, tool string) *sendRig {
+	t.Helper()
+	r := &sendRig{statusRig: newStatusRig(t, "SD-1", "feature/task/SD-1")}
+	write(t, filepath.Join(r.bin, "agent-deck"), `#!/bin/sh
+printf '%s\n' "$*" >> "$FAKE/deck.log"
+if [ "$1" = "-p" ]; then shift 2; fi
+case "$1 $2" in
+"list --json") if [ "$3" = "-all" ]; then cat "$FAKE/all.json"; else cat "$FAKE/profile.json"; fi ;;
+"session output") echo ready ;;
+"session send") cat >> "$FAKE/sent.txt"; cat "$FAKE/send.json"; exit "$(cat "$FAKE/send.exit")" ;;
+"session send-status") cat "$FAKE/delivery.json" ;;
+"session command") printf '%s\n' "$*" >> "$FAKE/model.log"; [ -f "$FAKE/command.err" ] && cat "$FAKE/command.err" >&2; [ -x "$FAKE/on-command" ] && "$FAKE/on-command"; cat "$FAKE/command.json"; exit "$(cat "$FAKE/command.exit")" ;;
+"session set") exit "$(cat "$FAKE/set.exit")" ;;
+*) exit 2 ;;
+esac
+`)
+	r.session(tool, "waiting", "live")
+	r.answer(0, `{"send_id":"q-1","state":"queued"}`)
+	r.delivery(`{"state":"landed"}`)
+	write(t, filepath.Join(r.fake, "command.json"), `{"ok":true,"kind":"model","after":"Opus 5.5"}`)
+	write(t, filepath.Join(r.fake, "command.exit"), "0")
+	write(t, filepath.Join(r.fake, "set.exit"), "0")
+	r.msg = filepath.Join(t.TempDir(), "fix-round-1.md")
+	write(t, r.msg, "drop round 3; $(touch nope) \"quoted\"\n")
+	every, limit := sendPollEvery, sendPollLimit
+	sendPollEvery, sendPollLimit = time.Millisecond, 200*time.Millisecond
+	t.Cleanup(func() { sendPollEvery, sendPollLimit = every, limit })
+	return r
+}
+
+func (r *sendRig) session(tool, status, source string) {
+	r.t.Helper()
+	put := func(name string, row map[string]string) {
+		b, err := json.Marshal([]map[string]string{row})
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		write(r.t, filepath.Join(r.fake, name), string(b))
+	}
+	put("all.json", map[string]string{"id": "sess-1", "title": "SD-1", "path": r.worktree, "profile": "personal"})
+	put("profile.json", map[string]string{"id": "sess-1", "tool": tool, "status": status, "status_source": source, "tmux_session": "tm-1", "model": "sonnet"})
+}
+
+func (r *sendRig) answer(exit int, reply string) {
+	write(r.t, filepath.Join(r.fake, "send.json"), reply)
+	write(r.t, filepath.Join(r.fake, "send.exit"), strconv.Itoa(exit))
+}
+
+func (r *sendRig) delivery(reply string) { write(r.t, filepath.Join(r.fake, "delivery.json"), reply) }
+
+// looked writes status.json as a `horde status` run age ago would have, at the branch head of that moment.
+func (r *sendRig) looked(age time.Duration) string {
+	r.t.Helper()
+	at := time.Now().Add(-age).UTC().Format(time.RFC3339)
+	b, err := json.Marshal(taskStatusRecord{At: at, Head: r.headSHA, ExecutorState: "waiting", Branch: "feature/task/SD-1"})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	write(r.t, filepath.Join(r.taskDir, "status.json"), string(b))
+	return at
+}
+
+func (r *sendRig) send(args ...string) (int, string, string) {
+	var out, errOut bytes.Buffer
+	code := run(append([]string{"send"}, args...), &out, &errOut)
+	return code, out.String(), errOut.String()
+}
+
+// sends are the "session send" calls the fake agent-deck saw.
+func (r *sendRig) sends() []string {
+	b, _ := os.ReadFile(filepath.Join(r.fake, "deck.log"))
+	var calls []string
+	for _, line := range strings.Split(string(b), "\n") {
+		if strings.Contains(line, "session send ") {
+			calls = append(calls, line)
+		}
+	}
+	return calls
+}
+
+func (r *sendRig) rows() []sendRow {
+	r.t.Helper()
+	var rows []sendRow
+	for _, line := range strings.Split(strings.TrimSpace(read(r.t, filepath.Join(r.taskDir, "sends.jsonl"))), "\n") {
+		var row sendRow
+		if err := json.Unmarshal([]byte(line), &row); err != nil {
+			r.t.Fatalf("row %q: %v", line, err)
+		}
+		rows = append(rows, row)
+	}
+	return rows
+}
+
+func (r *sendRig) onlyRow() sendRow {
+	r.t.Helper()
+	rows := r.rows()
+	if len(rows) != 1 {
+		r.t.Fatalf("got %d sends.jsonl rows, want 1: %+v", len(rows), rows)
+	}
+	return rows[0]
+}
+
+func TestSendRefused(t *testing.T) {
+	cases := map[string]struct {
+		arrange func(r *sendRig)
+		cause   string
+	}{
+		"no status.json": {func(r *sendRig) {}, "status.json is missing"},
+		"unreadable status.json": {func(r *sendRig) {
+			write(r.t, filepath.Join(r.taskDir, "status.json"), "{")
+		}, "status.json is unreadable"},
+		"status older than 2 min": {func(r *sendRig) { r.looked(2*time.Minute + 5*time.Second) }, "limit 2m0s"},
+		"commit after the status": {func(r *sendRig) {
+			r.looked(0)
+			r.commitInWorktree("round3.txt", "done\n", "round 3")
+		}, "a commit landed since"},
+		"session stopped": {func(r *sendRig) {
+			r.looked(0)
+			r.session("claude", "stopped", "live")
+		}, "is not live"},
+		"session errored": {func(r *sendRig) {
+			r.looked(0)
+			r.session("claude", "error", "live")
+		}, "is not live"},
+		"cached status, tmux gone": {func(r *sendRig) {
+			r.looked(0)
+			r.session("claude", "running", "cached")
+			r.t.Setenv("FAKE_TMUX_ALIVE", "0")
+		}, "is not live"},
+		"no session": {func(r *sendRig) {
+			r.looked(0)
+			write(r.t, filepath.Join(r.fake, "all.json"), "[]")
+		}, "executor's session cannot be found"},
+		"session not listed in its profile": {func(r *sendRig) {
+			r.looked(0)
+			write(r.t, filepath.Join(r.fake, "profile.json"), "[]")
+		}, "executor's session cannot be found"},
+		"agent-deck fails": {func(r *sendRig) {
+			r.looked(0)
+			write(r.t, filepath.Join(r.bin, "agent-deck"), "#!/bin/sh\nprintf '%s\\n' 'boom' 'second line' >&2; exit 1\n")
+		}, "boom second line"},
+		"no worktree for the task": {func(r *sendRig) {
+			r.looked(0)
+			git(r.t, r.mainDir, "worktree", "remove", r.worktree)
+		}, "executor's session cannot be found"},
+		"head unknown": {func(r *sendRig) {
+			r.looked(0)
+			write(r.t, filepath.Join(r.taskDir, "stop-check.json"), fmt.Sprintf(`{"tree":%q}`, filepath.Join(r.t.TempDir(), "gone")))
+		}, "the branch head is unknown"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			r := newSendRig(t, "claude")
+			c.arrange(r)
+			code, out, errOut := r.send(r.taskDir, r.msg)
+			if code != 1 {
+				t.Fatalf("exit %d, want 1: %s%s", code, out, errOut)
+			}
+			line := strings.TrimSuffix(errOut, "\n")
+			for _, want := range []string{"send refused", c.cause, "run horde status " + r.taskDir + " first"} {
+				if !strings.Contains(line, want) {
+					t.Errorf("refusal %q lacks %q", line, want)
+				}
+			}
+			if strings.Contains(line, "\n") {
+				t.Errorf("refusal is not one line: %q", errOut)
+			}
+			if calls := r.sends(); len(calls) != 0 {
+				t.Errorf("a refused send reached agent-deck: %v", calls)
+			}
+			row := r.onlyRow()
+			if row.Kind != "message" || row.File != r.msg || row.At == "" || row.SendID != "" ||
+				!strings.HasPrefix(row.Result, "refused: ") || !strings.Contains(row.Result, c.cause) {
+				t.Errorf("row %+v", row)
+			}
+		})
+	}
+}
+
+// A message file that cannot be sent is its own cause: looking at the executor again would not help.
+func TestSendBadFile(t *testing.T) {
+	r := newSendRig(t, "claude")
+	r.looked(0)
+	empty := filepath.Join(t.TempDir(), "empty.md")
+	write(t, empty, " \n")
+	for file, cause := range map[string]string{empty: "is empty", r.msg + ".gone": "no such file"} {
+		code, _, errOut := r.send(r.taskDir, file)
+		if code != 1 || !strings.Contains(errOut, cause) || strings.Contains(errOut, "horde status") {
+			t.Errorf("%s: exit %d: %q", file, code, errOut)
+		}
+		rows := r.rows()
+		if last := rows[len(rows)-1]; last.File != file || !strings.HasPrefix(last.Result, "refused: ") || !strings.Contains(last.Result, cause) {
+			t.Errorf("row %+v", last)
+		}
+	}
+	if calls := r.sends(); len(calls) != 0 || len(r.rows()) != 2 {
+		t.Errorf("calls %v, rows %+v", calls, r.rows())
+	}
+}
+
+func TestSendFreshStatus(t *testing.T) {
+	r := newSendRig(t, "claude")
+	r.commitInWorktree("a.txt", "one\n", "first")
+	var out0, err0 bytes.Buffer
+	if code := run([]string{"status", r.taskDir}, &out0, &err0); code != 0 { // the real writer of status.json
+		t.Fatalf("status exit %d: %s", code, err0.String())
+	}
+	code, out, errOut := r.send(r.taskDir, r.msg)
+	if code != 0 || !strings.Contains(out, "send: landed") || !strings.Contains(out, "q-1") {
+		t.Fatalf("exit %d: %q %q", code, out, errOut)
+	}
+	if want := []string{"-p personal session send --queue --json --message-file - sess-1"}; !slices.Equal(r.sends(), want) {
+		t.Errorf("calls %v, want %v", r.sends(), want)
+	}
+	if got := read(t, filepath.Join(r.fake, "sent.txt")); got != read(t, r.msg) {
+		t.Errorf("sent %q", got)
+	}
+	if log := read(t, filepath.Join(r.fake, "deck.log")); !strings.Contains(log, "-p personal session send-status q-1 --json") {
+		t.Errorf("delivery was not asked about:\n%s", log)
+	}
+	row := r.onlyRow()
+	if row.Kind != "message" || row.File != r.msg || row.Head != r.headSHA || row.StatusAt == "" || row.Result != "landed" || row.SendID != "q-1" {
+		t.Errorf("row %+v", row)
+	}
+	// A second send adds a row and keeps the first.
+	if code, out, errOut := r.send(r.taskDir, r.msg); code != 0 {
+		t.Fatalf("second send exit %d: %q %q", code, out, errOut)
+	}
+	if rows := r.rows(); len(rows) != 2 || rows[0] != row {
+		t.Errorf("rows %+v", rows)
+	}
+}
+
+func TestSendDeliveryNotProven(t *testing.T) {
+	cases := map[string]struct{ delivery, want string }{
+		"failed":            {`{"state":"failed","reason":"target not running"}`, "failed: target not running"},
+		"uncertain":         {`{"state":"uncertain","reason":"no result"}`, "uncertain: no result"},
+		"typed, settled":    {`{"state":"typed","settled":true,"reason":"not seen"}`, "typed: not seen"},
+		"submitted settled": {`{"state":"submitted","settled":true}`, "submitted"},
+		"still queued":      {`{"state":"queued"}`, "still queued"},
+		"no state":          {`{}`, "no state"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			r := newSendRig(t, "claude")
+			r.looked(0)
+			r.delivery(c.delivery)
+			code, out, errOut := r.send(r.taskDir, r.msg)
+			if code != 1 || out != "" || !strings.Contains(errOut, c.want) {
+				t.Fatalf("exit %d, want 1 and %q on stderr only: %q %q", code, c.want, out, errOut)
+			}
+			if n := len(r.sends()); n != 1 {
+				t.Errorf("sent %d times", n)
+			}
+			if row := r.onlyRow(); row.SendID != "q-1" || !strings.Contains(row.Result, c.want) {
+				t.Errorf("row %+v", row)
+			}
+		})
+	}
+}
+
+func TestSendWaitsForTheFinalState(t *testing.T) {
+	r := newSendRig(t, "claude")
+	r.looked(0)
+	// queued on the first two questions, then landed
+	write(t, filepath.Join(r.bin, "agent-deck"), strings.Replace(read(t, filepath.Join(r.bin, "agent-deck")),
+		`"session send-status") cat "$FAKE/delivery.json" ;;`,
+		`"session send-status") echo x >> "$FAKE/asked"; if [ "$(wc -l < "$FAKE/asked")" -lt 3 ]; then echo '{"state":"typed"}'; else cat "$FAKE/delivery.json"; fi ;;`, 1))
+	sendPollLimit = time.Minute
+	if code, out, errOut := r.send(r.taskDir, r.msg); code != 0 || !strings.Contains(out, "send: landed") {
+		t.Fatalf("exit %d: %q %q", code, out, errOut)
+	}
+}
+
+func TestSendRejectedAtOnce(t *testing.T) {
+	for name, reply := range map[string]string{"exit 1": `{"success":false,"error":"target not running"}`, "no send_id": `{}`} {
+		t.Run(name, func(t *testing.T) {
+			r := newSendRig(t, "claude")
+			r.looked(0)
+			exit, want := 1, "target not running"
+			if name == "no send_id" {
+				exit, want = 0, "no send_id"
+			}
+			r.answer(exit, reply)
+			code, out, errOut := r.send(r.taskDir, r.msg)
+			if code != 1 || out != "" || !strings.Contains(errOut, want) {
+				t.Fatalf("exit %d: %q %q", code, out, errOut)
+			}
+			if row := r.onlyRow(); !strings.Contains(row.Result, want) {
+				t.Errorf("row %+v", row)
+			}
+		})
+	}
+}
+
+func TestSendPause(t *testing.T) {
+	for name, arrange := range map[string]func(r *sendRig){
+		"no status": func(r *sendRig) {},
+		"stale status and a newer commit": func(r *sendRig) {
+			r.looked(time.Hour)
+			r.commitInWorktree("x.txt", "x\n", "x")
+		},
+		// agent-deck, not horde, says whether a pause can reach the session.
+		"session not live": func(r *sendRig) { r.session("claude", "stopped", "live") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newSendRig(t, "claude")
+			arrange(r)
+			code, out, errOut := r.send("--pause", r.taskDir)
+			if code != 0 {
+				t.Fatalf("exit %d: %q %q", code, out, errOut)
+			}
+			want := "Pause: finish the command you are running, then stop and report your state (last commit, what is done, what is left). Do not start new work until the lead answers."
+			if got := read(t, filepath.Join(r.fake, "sent.txt")); got != want {
+				t.Errorf("sent %q", got)
+			}
+			if n := len(r.sends()); n != 1 {
+				t.Errorf("sent %d times", n)
+			}
+			if row := r.onlyRow(); row.Kind != "pause" || row.File != "" || row.Head != r.headSHA || row.Result != "landed" || row.SendID != "q-1" {
+				t.Errorf("row %+v", row)
+			}
+		})
+	}
+}
+
+// A pause needs the session, not the head: an unreadable one does not hold it back.
+func TestSendPauseWithUnknownHead(t *testing.T) {
+	r := newSendRig(t, "claude")
+	gone := filepath.Join(t.TempDir(), "gone")
+	write(t, filepath.Join(r.taskDir, "stop-check.json"), fmt.Sprintf(`{"tree":%q}`, gone))
+	write(t, filepath.Join(r.fake, "all.json"), fmt.Sprintf(`[{"id":"sess-1","title":"SD-1","path":%q,"profile":"personal"}]`, gone))
+	if code, out, errOut := r.send("--pause", r.taskDir); code != 0 {
+		t.Fatalf("exit %d: %q %q", code, out, errOut)
+	}
+	if row := r.onlyRow(); row.Head != "" || row.Result != "landed" {
+		t.Errorf("row %+v", row)
+	}
+}
+
+func TestSendPauseWithoutSession(t *testing.T) {
+	r := newSendRig(t, "claude")
+	write(t, filepath.Join(r.fake, "all.json"), "[]")
+	code, _, errOut := r.send("--pause", r.taskDir)
+	if code != 1 || !strings.Contains(errOut, "executor's session cannot be found") {
+		t.Fatalf("exit %d: %q", code, errOut)
+	}
+	if row := r.onlyRow(); row.Kind != "pause" || !strings.HasPrefix(row.Result, "refused: ") {
+		t.Errorf("row %+v", row)
+	}
+}
+
+// agyReply is the reply of a live `session send <antigravity id> --no-wait --json`.
+const agyReply = `{"confirmation":"unknown","delivery":"delivered","message":"...","session_id":"...","session_title":"...","submitted":false,"success":true,"tagged":false,"transport":"tmux"}`
+
+// An Antigravity send is direct: the delivery verdict of the reply is the proof, and only "delivered..." counts.
+func TestSendAntigravity(t *testing.T) {
+	cases := map[string]struct {
+		exit    int
+		reply   string
+		code    int
+		verdict string
+	}{
+		"delivered":           {0, agyReply, 0, "delivered"},
+		"delivered with text": {0, `{"success":true,"delivery":"delivered; submission not confirmed"}`, 0, "delivered; submission not confirmed"},
+		"submitted":           {0, `{"success":true,"delivery":"submitted"}`, 1, "submitted"},
+		"unverified":          {0, strings.Replace(agyReply, `"delivery":"delivered"`, `"delivery":"unverified"`, 1), 1, "unverified"},
+		"typed not submitted": {1, `{"success":false,"delivery":"typed_not_submitted","error":"still in the composer"}`, 1, "typed_not_submitted: still in the composer"},
+		"error, no verdict":   {1, `{"success":false,"error":"session is not running"}`, 1, "session is not running"},
+		"no json":             {0, ``, 1, "no delivery verdict"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			r := newSendRig(t, "antigravity")
+			r.looked(0)
+			r.answer(c.exit, c.reply)
+			code, out, errOut := r.send(r.taskDir, r.msg)
+			said, silent := out, errOut
+			if c.code != 0 {
+				said, silent = errOut, out
+			}
+			if code != c.code || silent != "" || !strings.Contains(said, c.verdict) {
+				t.Fatalf("exit %d, want %d and %q: %q %q", code, c.code, c.verdict, out, errOut)
+			}
+			if want := []string{"-p personal session send --no-wait --json --message-file - sess-1"}; !slices.Equal(r.sends(), want) {
+				t.Errorf("calls %v, want %v", r.sends(), want)
+			}
+			if got := read(t, filepath.Join(r.fake, "sent.txt")); got != read(t, r.msg) {
+				t.Errorf("sent %q", got)
+			}
+			if row := r.onlyRow(); row.SendID != "" || !strings.Contains(row.Result, c.verdict) {
+				t.Errorf("row %+v", row)
+			}
+		})
+	}
+}
+
+func TestSendUsage(t *testing.T) {
+	for _, args := range [][]string{nil, {"task"}, {"--pause"}, {"--pause", "task", "file"}, {"--force", "task"}, {"task", "--pause"}} {
+		var out, errOut bytes.Buffer
+		if code := run(append([]string{"send"}, args...), &out, &errOut); code != 64 {
+			t.Errorf("send %v: exit %d, want 64", args, code)
+		}
+	}
+}
+
+// fixRound writes a fix-round-<n>.md with body and returns its path.
+func (r *sendRig) fixRound(n int, body string) string {
+	r.t.Helper()
+	p := filepath.Join(r.t.TempDir(), fmt.Sprintf("fix-round-%d.md", n))
+	write(r.t, p, body)
+	return p
+}
+
+func (r *sendRig) deckLog() string { return read(r.t, filepath.Join(r.fake, "deck.log")) }
+
+const executionRound = "Fix round 2\n- [execution] the code got the stated decision wrong\n"
+
+func TestSendEscalatesToOpus(t *testing.T) {
+	r := newSendRig(t, "claude")
+	r.looked(0)
+	code, out, errOut := r.send(r.taskDir, r.fixRound(2, executionRound))
+	if code != 0 {
+		t.Fatalf("exit %d: %s%s", code, out, errOut)
+	}
+	log := r.deckLog()
+	iCmd := strings.Index(log, "-p personal session command sess-1 /model opus --json --wait-idle 2m")
+	iSet := strings.Index(log, "-p personal session set sess-1 model opus")
+	iSend := strings.Index(log, "session send --queue")
+	if iCmd < 0 || iSet < iCmd || iSend < iSet {
+		t.Fatalf("want command, set, send in that order:\n%s", log)
+	}
+	rows := r.rows()
+	if len(rows) != 2 || rows[0].Kind != "model" || rows[0].Model != "opus" || rows[0].Result != "switched" ||
+		rows[0].File == "" || rows[1].Kind != "message" || rows[1].Result != "landed" {
+		t.Fatalf("rows %+v", rows)
+	}
+}
+
+func TestSendSwitchOnce(t *testing.T) {
+	r := newSendRig(t, "claude")
+	for n := 2; n <= 3; n++ {
+		r.looked(0)
+		if code, out, errOut := r.send(r.taskDir, r.fixRound(n, executionRound)); code != 0 {
+			t.Fatalf("exit %d: %s%s", code, out, errOut)
+		}
+	}
+	if n := strings.Count(r.deckLog(), "session command"); n != 1 {
+		t.Errorf("%d switches, want 1", n)
+	}
+}
+
+func TestSendSwitchNotProven(t *testing.T) {
+	cases := map[string]func(r *sendRig){
+		"verdict not ok": func(r *sendRig) {
+			write(r.t, filepath.Join(r.fake, "command.json"), `{"ok":false,"error":"composer holds unsent text"}`)
+		},
+		"command fails": func(r *sendRig) {
+			write(r.t, filepath.Join(r.fake, "command.json"), "boom")
+			write(r.t, filepath.Join(r.fake, "command.exit"), "1")
+		},
+		"unreadable verdict": func(r *sendRig) { write(r.t, filepath.Join(r.fake, "command.json"), "not json") },
+	}
+	for name, arrange := range cases {
+		t.Run(name, func(t *testing.T) {
+			r := newSendRig(t, "claude")
+			r.looked(0)
+			arrange(r)
+			code, out, errOut := r.send(r.taskDir, r.fixRound(2, executionRound))
+			if code != 1 || out != "" {
+				t.Fatalf("exit %d, out %q", code, out)
+			}
+			for _, want := range []string{"horde: send refused: model switch to opus not proven (", "); send again, or pass --keep-model to send on the current model"} {
+				if !strings.Contains(errOut, want) {
+					t.Errorf("stderr %q lacks %q", errOut, want)
+				}
+			}
+			if calls := r.sends(); len(calls) != 0 {
+				t.Errorf("the round was sent: %v", calls)
+			}
+			row := r.onlyRow()
+			if row.Kind != "model" || row.Model != "opus" || !strings.HasPrefix(row.Result, "refused: ") {
+				t.Errorf("row %+v", row)
+			}
+		})
+	}
+}
+
+func TestSendSetFailureIsAWarning(t *testing.T) {
+	r := newSendRig(t, "claude")
+	r.looked(0)
+	write(t, filepath.Join(r.fake, "set.exit"), "1")
+	code, _, errOut := r.send(r.taskDir, r.fixRound(2, executionRound))
+	if code != 0 || !strings.Contains(errOut, "warning") {
+		t.Fatalf("exit %d, stderr %q", code, errOut)
+	}
+	rows := r.rows()
+	if len(rows) != 2 || !strings.HasPrefix(rows[0].Result, "switched; set failed: ") {
+		t.Fatalf("rows %+v", rows)
+	}
+}
+
+func TestSendNoSwitch(t *testing.T) {
+	cases := map[string]struct {
+		tool, model string
+		n           int
+		body        string
+		args        []string
+	}{
+		"round 1":              {"claude", "sonnet", 1, executionRound, nil},
+		"no execution finding": {"claude", "sonnet", 2, "- [fix] a thing\n- [brief] [execution] inside\n", nil},
+		"not sonnet":           {"claude", "opus", 2, executionRound, nil},
+		"kimi":                 {"claude", "k3-256k", 2, executionRound, nil},
+		"not claude":           {"antigravity", "sonnet", 2, executionRound, nil},
+		"keep model":           {"claude", "sonnet", 2, executionRound, []string{"--keep-model"}},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			r := newSendRig(t, c.tool)
+			r.looked(0)
+			b, _ := json.Marshal([]map[string]string{{"id": "sess-1", "tool": c.tool, "status": "waiting", "status_source": "live", "tmux_session": "tm-1", "model": c.model}})
+			write(t, filepath.Join(r.fake, "profile.json"), string(b))
+			if c.tool == "antigravity" {
+				r.answer(0, `{"delivery":"delivered"}`)
+			}
+			args := append(slices.Clone(c.args), r.taskDir, r.fixRound(c.n, c.body))
+			if code, out, errOut := r.send(args...); code != 0 {
+				t.Fatalf("exit %d: %s%s", code, out, errOut)
+			}
+			if strings.Contains(r.deckLog(), "session command") || strings.Contains(r.deckLog(), "session set") {
+				t.Errorf("switched:\n%s", r.deckLog())
+			}
+			if row := r.onlyRow(); row.Kind != "message" || row.Model != "" {
+				t.Errorf("row %+v", row)
+			}
+		})
+	}
+}
+
+func TestSendKeepModelNeedsFixRound(t *testing.T) {
+	r := newSendRig(t, "claude")
+	r.looked(0)
+	if code, _, _ := r.send("--keep-model", r.taskDir, filepath.Join(t.TempDir(), "notes.md")); code != 64 {
+		t.Errorf("a non fix-round file: exit %d, want 64", code)
+	}
+	if code, _, _ := r.send("--keep-model", "--pause", r.taskDir); code != 64 {
+		t.Errorf("--pause: exit %d, want 64", code)
+	}
+}
+
+func TestEscalationTrigger(t *testing.T) {
+	sonnet := statusProfileRow{Tool: "claude", Model: "claude-sonnet-5-5"}
+	for text, want := range map[string]bool{
+		"- [execution] x":       true,
+		"* [execution] x":       true,
+		"3. [execution] x":      true,
+		"  [execution] x":       true,
+		"[execution] x":         true,
+		"-[execution] x":        false,
+		"- [fix] [execution] x": false,
+		"see [execution] x":     false,
+	} {
+		if got := escalates("fix-round-2.md", "a\n"+text+"\nb", sonnet); got != want {
+			t.Errorf("%q: got %v", text, got)
+		}
+	}
+	for file, want := range map[string]bool{"fix-round-2.md": true, "fix-round-10.md": true, "fix-round-1.md": false, "fix-round-x.md": false, "my-fix-round-2.md": false, "fix-round-2.md.bak": false} {
+		if got := escalates(file, "- [execution] x", sonnet); got != want {
+			t.Errorf("%s: got %v", file, got)
+		}
+	}
+}
+
+// The delegate skill tells the lead to label findings "- [execution] text"; the trigger must read exactly that.
+func TestSkillLabelMatchesTrigger(t *testing.T) {
+	skill := read(t, "skills/delegate/SKILL.md")
+	if !strings.Contains(skill, "- [execution]") {
+		t.Fatal("skills/delegate/SKILL.md no longer states the label format `- [execution]`")
+	}
+	if !escalates("fix-round-2.md", "- [execution] text\n", statusProfileRow{Tool: "claude", Model: "sonnet"}) {
+		t.Error("the label format the skill states does not trigger the escalation")
+	}
+}
+
+// Live: HORDE_LIVE_SESSION=<id of a sonnet claude session> runs the whole path against the real agent-deck.
+func TestLiveEscalation(t *testing.T) {
+	id := os.Getenv("HORDE_LIVE_SESSION")
+	if id == "" {
+		t.Skip("HORDE_LIVE_SESSION not set")
+	}
+	real, err := exec.LookPath("agent-deck") // before the rig puts its fake first on PATH
+	if err != nil {
+		t.Fatal(err)
+	}
+	origPath := os.Getenv("PATH")
+	home := os.Getenv("HOME") // the rig points HOME at a scratch dir and puts a fake tmux on PATH; the real agent-deck needs its own
+	r := newSendRig(t, "claude")
+	r.looked(0)
+	bin := t.TempDir()
+	// Only the session lookup is faked; the list row, the switch, the persist and the send are the real agent-deck.
+	shim := `#!/bin/sh
+if [ "$1 $2 $3" = "list --json -all" ]; then cat "$FAKE/all.json"; exit 0; fi
+HOME=` + home + ` PATH=` + origPath + ` exec ` + real + ` "$@"
+`
+	write(t, filepath.Join(bin, "agent-deck"), shim)
+	if err := os.Chmod(filepath.Join(bin, "agent-deck"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	b, _ := json.Marshal([]map[string]string{{"id": id, "title": "SD-1", "path": r.worktree, "profile": "personal"}})
+	write(t, filepath.Join(r.fake, "all.json"), string(b))
+	sendPollEvery, sendPollLimit = time.Second, 3*time.Minute
+	code, out, errOut := r.send(r.taskDir, r.fixRound(2, executionRound))
+	t.Logf("exit %d, stdout: %q, stderr: %q", code, out, errOut)
+	for _, row := range r.rows() {
+		t.Logf("row: %+v", row)
+	}
+	if code != 0 || r.rows()[0].Result != "switched" {
+		t.Fatal("not switched and sent")
+	}
+}
+
+// An agent-deck notice on stderr beside an ok verdict must not spoil the verdict.
+func TestSendSwitchIgnoresStderr(t *testing.T) {
+	r := newSendRig(t, "claude")
+	r.looked(0)
+	write(t, filepath.Join(r.fake, "command.err"), "notice: update available\n")
+	code, out, errOut := r.send(r.taskDir, r.fixRound(2, executionRound))
+	if code != 0 {
+		t.Fatalf("exit %d: %s%s", code, out, errOut)
+	}
+	if rows := r.rows(); len(rows) != 2 || rows[0].Result != "switched" {
+		t.Fatalf("rows %+v", rows)
+	}
+}
+
+// A commit that lands while the switch runs: no round, a refused message row, and the next send does not switch again.
+func TestSendHeadMovesDuringSwitch(t *testing.T) {
+	r := newSendRig(t, "claude")
+	r.looked(0)
+	script := fmt.Sprintf("#!/bin/sh\nset -e\ngit -C %s -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m during-switch\n", r.worktree)
+	write(t, filepath.Join(r.fake, "on-command"), script)
+	if err := os.Chmod(filepath.Join(r.fake, "on-command"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	code, _, errOut := r.send(r.taskDir, r.fixRound(2, executionRound))
+	want := "horde: send refused: a commit landed during the model switch; run horde status " + r.taskDir + " and send again"
+	if code != 1 || strings.TrimSpace(errOut) != want {
+		t.Fatalf("exit %d, stderr %q", code, errOut)
+	}
+	if calls := r.sends(); len(calls) != 0 {
+		t.Errorf("the round was sent: %v", calls)
+	}
+	rows := r.rows()
+	if len(rows) != 2 || rows[0].Kind != "model" || rows[0].Result != "switched" || rows[1].Kind != "message" ||
+		!strings.HasPrefix(rows[1].Result, "refused: a commit landed during the model switch") {
+		t.Fatalf("rows %+v", rows)
+	}
+	if err := os.Remove(filepath.Join(r.fake, "on-command")); err != nil {
+		t.Fatal(err)
+	}
+	r.headSHA = strings.TrimSpace(git(t, r.worktree, "rev-parse", "HEAD"))
+	r.looked(0)
+	if code, out, errOut := r.send(r.taskDir, r.fixRound(3, executionRound)); code != 0 {
+		t.Fatalf("second send: exit %d: %s%s", code, out, errOut)
+	}
+	if n := strings.Count(r.deckLog(), "session command"); n != 1 {
+		t.Errorf("%d switches, want 1", n)
+	}
+}

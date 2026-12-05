@@ -1,0 +1,243 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+const adoptUsage = "usage: horde adopt <task dir> <session id or title>"
+
+// agent-deck session send may wait ten minutes for readiness; horde must not kill it first.
+var adoptSendTimeout = 11 * time.Minute
+
+type adoptSession struct {
+	ID             string `json:"id"`
+	Title          string `json:"title"`
+	Path           string `json:"path"`
+	Claude         string `json:"claude_session_id"`
+	Profile        string `json:"profile"`
+	Tool           string `json:"tool"`
+	TranscriptPath string `json:"transcript_path"`
+	Parent         string `json:"parent_session_id"`
+}
+
+func adoptProfile(s string) string {
+	if s == "" {
+		return "default"
+	}
+	return s
+}
+
+// runAdopt makes a fresh, owner-started Claude session the executor of a task.
+func runAdopt(args []string, stdout, stderr io.Writer) int {
+	if len(args) != 2 {
+		fmt.Fprintln(stderr, adoptUsage)
+		return 64
+	}
+	refuse := func(format string, a ...any) int {
+		fmt.Fprintf(stdout, "adopt: refused "+format+"\n", a...)
+		return 1
+	}
+	task, err := resolveTask(args[0])
+	if err != nil {
+		return refuse("%v", err)
+	}
+	id := filepath.Base(task)
+	main, ok := mainCheckout(task)
+	if !ok || !samePath(task, filepath.Join(main, ".horde", "tasks", id)) {
+		return refuse("task dir is not under .horde/tasks")
+	}
+	briefPath := filepath.Join(task, "brief.md")
+	brief, err := parseBrief(briefPath)
+	if err != nil {
+		return refuse("%v", err)
+	}
+	switch {
+	case brief.methodology == "" || strings.Contains(brief.methodology, " | "):
+		return refuse("brief Methodology must have one chosen value")
+	case !brief.hasStageOwners:
+		return refuse("brief has no ## Stage owners section")
+	case !brief.hasDoneWhen:
+		return refuse("brief has no ## Done when section")
+	}
+	for _, name := range []string{"stop-check.json", "report.json"} {
+		if _, err := os.Lstat(filepath.Join(task, name)); err == nil {
+			return refuse("task already has %s", name)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return refuse("%v", err)
+		}
+	}
+
+	launchPath := filepath.Join(task, "launch.txt")
+	launch := fmt.Sprintf("Task %s: implement. Brief: %s", id, briefPath)
+	launchExists := false
+	if data, err := os.ReadFile(launchPath); err == nil {
+		launchExists = true
+		launch = strings.TrimSpace(string(data))
+		m := launchRe.FindStringSubmatch(launch)
+		if strings.Contains(launch, "\n") || m == nil || m[1] != id ||
+			!strings.Contains(launch, "/.horde/tasks/"+id+"/brief.md") {
+			return refuse("launch.txt is not in the launch form")
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return refuse("%v", err)
+	}
+
+	current, err := doneRun(".", "agent-deck", "session", "current", "--json")
+	if err != nil {
+		return refuse("not inside an agent-deck session: %v", err)
+	}
+	var lead adoptSession
+	if err := json.Unmarshal([]byte(current), &lead); err != nil || lead.ID == "" {
+		return refuse("agent-deck session current returned no calling session")
+	}
+	list, err := doneRun(".", "agent-deck", "list", "--json", "-all")
+	if err != nil {
+		return refuse("%v", err)
+	}
+	var all []adoptSession
+	if err := json.Unmarshal([]byte(list), &all); err != nil {
+		return refuse("agent-deck list --json: %v", err)
+	}
+	var matches, sameProfile []adoptSession
+	for _, s := range all {
+		if s.ID == args[1] || s.Title == args[1] {
+			matches = append(matches, s)
+			if adoptProfile(s.Profile) == adoptProfile(lead.Profile) {
+				sameProfile = append(sameProfile, s)
+			}
+		}
+	}
+	if len(sameProfile) == 0 {
+		if len(matches) > 0 {
+			return refuse("session %s is in another agent-deck profile", matches[0].ID)
+		}
+		return refuse("agent-deck session %q not found", args[1])
+	}
+	if len(sameProfile) > 1 {
+		return refuse("agent-deck session title %q is ambiguous", args[1])
+	}
+	target := sameProfile[0]
+	if target.ID == lead.ID {
+		return refuse("session %s is the calling session", target.ID)
+	}
+	if target.Tool != "claude" {
+		return refuse("session %s is not claude (tool %q)", target.ID, target.Tool)
+	}
+	shown, err := doneRun(".", "agent-deck", "session", "show", target.ID, "--json")
+	if err != nil {
+		return refuse("%v", err)
+	}
+	var detail adoptSession
+	if err := json.Unmarshal([]byte(shown), &detail); err != nil {
+		return refuse("agent-deck session show: %v", err)
+	}
+	transcript := detail.TranscriptPath
+	if transcript == "" {
+		transcript = target.TranscriptPath
+	}
+	if transcript == "" && target.Claude != "" && target.Path != "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return refuse("cannot locate the Claude transcript: %v", err)
+		}
+		project := strings.Map(func(r rune) rune {
+			switch {
+			case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-':
+				return r
+			default:
+				return '-'
+			}
+		}, filepath.Clean(target.Path))
+		dir := filepath.Join(home, ".claude", "projects", project)
+		if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+			return refuse("cannot find the session transcript")
+		}
+		transcript = filepath.Join(dir, target.Claude+".jsonl")
+	}
+	fresh, err := adoptFresh(transcript)
+	if err != nil {
+		return refuse("cannot read Claude transcript: %v", err)
+	}
+	if !fresh {
+		return refuse("session already has a user message; run /clear in that session (or launch a new one) and adopt again")
+	}
+
+	fmt.Fprintf(stdout, "adopt: checked task %s and session %s\n", id, target.ID)
+	parent := lead.ID
+	if lead.Parent != "" {
+		parent = lead.Parent
+	}
+	if _, err := doneRun(".", "agent-deck", "session", "set-parent", target.ID, parent); err != nil {
+		return refuse("%v", err)
+	}
+	fmt.Fprintf(stdout, "adopt: parent set to %s\n", parent)
+	if !launchExists {
+		if err := writeAtomic(launchPath, []byte(launch+"\n")); err != nil {
+			return refuse("cannot write launch.txt: %v; parent is already set", err)
+		}
+	}
+	if err := adoptSend(target.ID, launch); err != nil {
+		return refuse("%v; parent is already set", err)
+	}
+	fmt.Fprintln(stdout, "adopt: launch sent")
+	fmt.Fprintln(stdout, "adopt: ok")
+	return 0
+}
+
+func adoptSend(target, launch string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), adoptSendTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "agent-deck", "session", "send", target, launch)
+	cmd.Dir, cmd.WaitDelay = ".", 5*time.Second
+	_, err := cmd.Output()
+	if err == nil {
+		return nil
+	}
+	var ee *exec.ExitError
+	if errors.As(err, &ee) && len(ee.Stderr) > 0 {
+		err = fmt.Errorf("%w: %s", err, strings.TrimSpace(string(ee.Stderr)))
+	}
+	return fmt.Errorf("agent-deck session send %s: %w", target, err)
+}
+
+// adoptFresh matches executorTask's definition of a user message. A transcript that does not exist yet is fresh.
+func adoptFresh(path string) (bool, error) {
+	if path == "" {
+		return true, nil
+	}
+	f, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	r := bufio.NewReader(f)
+	for {
+		line, err := r.ReadBytes('\n')
+		var d struct {
+			Type   string
+			IsMeta bool
+		}
+		if json.Unmarshal(line, &d) == nil && d.Type == "user" && !d.IsMeta {
+			return false, nil
+		}
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return true, nil
+			}
+			return false, err
+		}
+	}
+}

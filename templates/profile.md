@@ -1,0 +1,38 @@
+# Horde profile for this repository
+
+Project layer of the delegation contract. `horde init` creates this file once and never overwrites it. Replace every placeholder value below; write `none` where a line does not apply.
+
+## Executors
+Delegation policy: every ticket goes to an executor; the coordinator does no ticket work
+Executor agent types (an Agent call with one of these needs a brief): TODO, e.g. implementer
+Default executor model: sonnet
+Use opus for: none <!-- executor task classes the owner moved to opus after sonnet repeatedly failed them; empty until then -->
+
+## Plan critique
+Repository size class: TODO, large or small   <!-- large: plan critics on opus (measured 2026-11-24); small: sonnet is enough -->
+
+## Checks (copied into every brief's "Done when")
+Setup: TODO, command or skill the executor runs first in a new worktree, e.g. worktree-setup, or "none"
+Tests: TODO, e.g. uv run pytest <path> -q
+Lint: TODO, CI's exact command, e.g. uv run ruff check .
+Docs: TODO, the project's docs check command an executor can run (e.g. the docs step of its ship script), or none
+Migrations: TODO, or "none"
+Other: TODO, or delete
+
+## Live smoke
+Smoke skill or command: TODO, or "none"
+
+## Ship
+Ship command (the lead runs it through `horde ship`; `{pr}` is the pull request number): TODO, or "none" <!-- none: the lead pushes and opens the PR; name the project's own shipping procedure here -->
+Post-accept paths: none <!-- comma-separated globs relative to the repository root the lead may change after acceptance, e.g. docs/**; none keeps every post-acceptance change refused -->
+
+## Beck (experiment)
+Beck: off
+Code dirs: TODO
+Open dirs: docs, .horde
+
+## Review
+Reviewer standard (what counts as a defect here): TODO path, e.g. .claude/backend-guides.md
+
+## Boundaries
+Shared files only the lead edits: TODO, e.g. settings, root urls

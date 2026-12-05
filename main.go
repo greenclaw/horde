@@ -1,0 +1,363 @@
+// horde: installs the delegation contract into a working repository.
+//
+//	horde init [dir]            create or update .horde/ in the main checkout of the repo that holds dir, and register it
+//	horde init --all            the same for every registered repository
+//	horde report new|check ...  skeleton and validation of a task's report.json
+//	horde ship <task> <pr>      run the project's ship command for accepted work and record the result
+//	horde tasks [--all] [dir]   unfinished tasks and their state, one line each
+//	horde close <task> <why>    end a task that will not ship
+//	horde done <task>           remove the session, worktree and merged branch of a finished session-mode task
+//	horde adopt <task> <session> make a fresh agent-deck Claude session the executor of a task
+//	horde beck [--on|--off|--settings-only] [dir]  launch the repository's beck (coordinator that cannot write product code), or switch the experiment on or off
+//	horde launch <task> --harness claude|kimi  launch a task's executor session (the only launch open to a beck)
+//	horde status <task>         read-only view of a task's running executor, commits, report and context
+//	horde send <task> <file>    message the executor, only on a fresh `horde status`; `--pause <task>` always sends
+//	horde feedback <text...>    record what went wrong with horde; `feedback list [--all]` reads it, `feedback show <id>` prints one event in full
+//	horde remind <YYYY-MM-DD> <text...>  record a dated check; `remind list [--all]` reads it
+//	horde take <id>           claim an event for this agent-deck session; `--hold` keeps it 7 days, `--done` and `--release` end it
+//	horde watch --repo <path> one tick: send new or unclaimed feedback, due reminders, and executor completion/stall
+//	                          notices across registered repos; `--plist` prints its LaunchAgent, `--seed` (alone)
+//	                          keeps the notes recorded so far from ever being offered
+//	horde digest              ranked recurring problems of one side (work or personal), read-only
+//	horde install [--dir <bin-dir>] [--claude-dir <claude-dir>]  install binary, link delegate skill, print hooks JSON
+//	horde version             the commit this binary was built from
+//	horde hook post-tool|stop|session-start   Claude Code hook handlers (event JSON on stdin)
+package main
+
+import (
+	"crypto/sha256"
+	_ "embed"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+)
+
+//go:embed templates/HORDE.md
+var hordeMD string
+
+//go:embed templates/profile.md
+var profileMD string
+
+//go:embed templates/brief.md
+var briefMD string
+
+// managed files are replaced by a newer template unless they were edited after the last install.
+var managed = []struct{ name, content string }{
+	{"HORDE.md", hordeMD},
+	{"brief-template.md", briefMD},
+}
+
+const (
+	recordName  = "installed.json" // file name -> sha256 of what init last wrote
+	excludeLine = ".horde/"
+)
+
+func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
+
+const cliUsage = "usage: horde init [dir] | --all\n       horde install [--dir <bin-dir>] [--claude-dir <claude-dir>]\n       horde report new|put|check <task> ...\n       horde ship <task> <pr> | --no-task <pr>\n       horde tasks [--all] [dir]\n       horde close <task dir> <reason...>\n       horde done <task dir>\n       horde adopt <task dir> <session id or title>\n       horde beck [--on|--off|--settings-only] [dir] [-- agent-deck launch flags]\n       horde launch <task dir> --harness claude|kimi [--model m] [--effort e]\n       horde status <task dir>\n       horde send <task dir> <file> | --pause <task dir>\n       horde feedback <text...> | - | list [--all] | show <id>\n       horde remind <YYYY-MM-DD> <text...> | list [--all]\n       horde take <id> | --hold <id> | --done <id> | --release <id>\n       horde watch [--plist] --repo <main checkout> | --seed\n       horde digest [--side work|personal] [--since T] [--until T] [--all] [--json] [--prompt]\n       horde digest --triage | --plist\n       horde version\n       horde hook post-tool|stop|session-start"
+
+// run is main without the process globals; it returns the exit code.
+func run(args []string, stdout, stderr io.Writer) int {
+	const usage = cliUsage
+	isHelp := func(a string) bool { return a == "-h" || a == "--help" }
+	// digest, feedback and remind handle -h/--help themselves with subcommand-specific usage.
+	hasOwnHelp := func(a string) bool { return a == "digest" || a == "feedback" || a == "remind" }
+	if len(args) > 0 && isHelp(args[0]) || len(args) >= 2 && !hasOwnHelp(args[0]) && isHelp(args[1]) {
+		fmt.Fprintln(stdout, usage)
+		return 0
+	}
+	if len(args) > 0 && args[0] == "report" {
+		return runReport(args[1:], stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == "tasks" {
+		return runTasks(args[1:], stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == "close" {
+		return runClose(args[1:], stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == "done" {
+		return runDone(args[1:], stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == "adopt" {
+		return runAdopt(args[1:], stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == "beck" {
+		return runBeck(args[1:], stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == "launch" {
+		return runLaunch(args[1:], stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == "status" {
+		return runStatus(args[1:], stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == "send" {
+		return runSend(args[1:], stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == "feedback" {
+		return runFeedback(args[1:], stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == "remind" {
+		return runRemind(args[1:], stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == "take" {
+		return runTake(args[1:], stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == "watch" {
+		return runWatch(args[1:], stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == "ship" {
+		return runShip(args[1:], stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == "digest" {
+		return runDigest(args[1:], stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == "install" {
+		return runInstall(args[1:], stdout, stderr)
+	}
+	if len(args) == 1 && args[0] == "version" {
+		fmt.Fprintln(stdout, versionString())
+		return 0
+	}
+	if len(args) > 0 && args[0] == "hook" {
+		if len(args) != 2 || args[1] != "post-tool" && args[1] != "stop" && args[1] != "session-start" {
+			fmt.Fprintln(stderr, usage)
+			return 64
+		}
+		return runHook(args[1], stdin, stdout)
+	}
+	if len(args) < 1 || args[0] != "init" {
+		fmt.Fprintln(stderr, usage)
+		return 64
+	}
+	code := runInit(args[1:], stdout, stderr)
+	if code == 64 {
+		fmt.Fprintln(stderr, usage)
+	}
+	return code
+}
+
+// gitOut runs git and returns trimmed stdout; a failure carries git's own stderr, or the exec error when git did not start.
+func gitOut(args ...string) (string, error) {
+	out, err := exec.Command("git", args...).Output()
+	var ee *exec.ExitError
+	switch {
+	case errors.As(err, &ee):
+		return "", fmt.Errorf("git %s: %s", strings.Join(args, " "), strings.TrimSpace(string(ee.Stderr)))
+	case err != nil:
+		return "", fmt.Errorf("cannot run git: %w", err)
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// commonDir is the repository's shared git directory, the same for the main checkout and every worktree.
+func commonDir(dir string) (string, error) { return commonDirBy(gitOut, dir) }
+
+// commonDirBy is commonDir with the caller's way to run git.
+func commonDirBy(git func(args ...string) (string, error), dir string) (string, error) {
+	common, err := git("-C", dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if err != nil {
+		return "", err
+	}
+	bare, err := git("--git-dir="+common, "rev-parse", "--is-bare-repository")
+	if err != nil {
+		return "", err
+	}
+	if bare == "true" {
+		return "", fmt.Errorf("unsupported layout: %s is a bare repository, horde needs a repository with a main checkout", common)
+	}
+	if filepath.Base(common) != ".git" {
+		return "", fmt.Errorf("unsupported layout: git dir %s has no main checkout next to it", common)
+	}
+	return common, nil
+}
+
+// initRepo creates or updates .horde/ in the main checkout and returns one line per change it made or skipped.
+func initRepo(dir string) ([]string, error) {
+	common, err := commonDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	horde := filepath.Join(filepath.Dir(common), ".horde")
+	if err := os.MkdirAll(filepath.Join(horde, "tasks"), 0o755); err != nil {
+		return nil, err
+	}
+	record, err := loadRecord(horde)
+	if err != nil {
+		return nil, err
+	}
+	var actions []string
+	dirty := false
+	for _, f := range managed {
+		path := filepath.Join(horde, f.name)
+		current, err := os.ReadFile(path)
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			actions = append(actions, "created "+path)
+		case err != nil:
+			return nil, err
+		case string(current) == f.content:
+			if record[f.name] != sum(f.content) {
+				record[f.name], dirty = sum(f.content), true
+			}
+			continue
+		case versionOf(string(current)) > versionOf(f.content):
+			actions = append(actions, fmt.Sprintf("kept %s: installed version %d is newer than this binary's %d", path, versionOf(string(current)), versionOf(f.content)))
+			continue
+		case record[f.name] == sum(string(current)):
+			actions = append(actions, "updated "+path)
+		default:
+			actions = append(actions, "kept "+path+": edited locally, remove the edit to receive updates")
+			continue
+		}
+		if err := writeAtomic(path, []byte(f.content)); err != nil {
+			return nil, err
+		}
+		record[f.name], dirty = sum(f.content), true
+	}
+	profile := filepath.Join(horde, "profile.md")
+	switch current, err := os.ReadFile(profile); {
+	case errors.Is(err, os.ErrNotExist):
+		content := deriveProfile(filepath.Dir(common), profileMD)
+		if err := writeAtomic(profile, []byte(content)); err != nil {
+			return nil, err
+		}
+		actions = append(actions, "created "+profile+": fill in the TODO lines")
+	case err != nil:
+		return nil, err
+	default:
+		if updated, addedKeys := syncProfile(string(current), profileMD); len(addedKeys) > 0 {
+			if err := writeAtomic(profile, []byte(updated)); err != nil {
+				return nil, err
+			}
+			for _, key := range addedKeys {
+				actions = append(actions, fmt.Sprintf("updated %s: added missing key %s", profile, key))
+			}
+		}
+	}
+	if dirty {
+		if err := saveRecord(horde, record); err != nil {
+			return nil, err
+		}
+	}
+	added, err := exclude(common)
+	if err != nil {
+		return nil, err
+	}
+	if added {
+		actions = append(actions, "excluded .horde/ from git in "+filepath.Join(common, "info", "exclude"))
+	}
+	return actions, nil
+}
+
+// exclude keeps .horde/ out of git through the local exclude file, so no tracked file changes.
+func exclude(common string) (bool, error) {
+	path := filepath.Join(common, "info", "exclude")
+	if real, err := filepath.EvalSymlinks(path); err == nil { // write through a symlinked exclude file
+		path = real
+	}
+	current, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false, err
+	}
+	for _, line := range strings.Split(string(current), "\n") {
+		if strings.TrimSpace(line) == excludeLine {
+			return false, nil
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return false, err
+	}
+	text := string(current)
+	if text != "" && !strings.HasSuffix(text, "\n") {
+		text += "\n"
+	}
+	return true, writeAtomic(path, []byte(text+excludeLine+"\n"))
+}
+
+func sum(content string) string {
+	h := sha256.Sum256([]byte(content))
+	return hex.EncodeToString(h[:])
+}
+
+func loadRecord(horde string) (map[string]string, error) {
+	record := map[string]string{}
+	path := filepath.Join(horde, recordName)
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return record, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(data, &record); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return record, nil
+}
+
+func saveRecord(horde string, record map[string]string) error {
+	data, err := json.MarshalIndent(record, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeAtomic(filepath.Join(horde, recordName), append(data, '\n'))
+}
+
+var versionRe = regexp.MustCompile(`^<!--\s*horde-version:\s*(\d+)\s*-->`)
+
+// versionOf reads the `<!-- horde-version: N -->` marker on the first line; no marker means 0.
+func versionOf(content string) int {
+	m := versionRe.FindStringSubmatch(content)
+	if m == nil {
+		return 0
+	}
+	n, _ := strconv.Atoi(m[1])
+	return n
+}
+
+// writeAtomic writes through a temp file in the same directory and renames it over path, so a crash never leaves a half-written file.
+// The temp file is created 0o644 before the umask, like os.WriteFile did.
+func writeAtomic(path string, data []byte) error {
+	return writeAtomicMode(path, data, 0o644)
+}
+
+// writeAtomicMode writes data to path atomically with perm. Executable modes (any execute bit set)
+// are enforced with Chmod before rename; non-executable modes follow the process umask.
+func writeAtomicMode(path string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(path)
+	var f *os.File
+	var err error
+	for i := 0; i < 100; i++ { // O_EXCL: retry on a name clash
+		name := filepath.Join(dir, fmt.Sprintf(".horde-tmp-%d-%d", os.Getpid(), time.Now().UnixNano()))
+		if f, err = os.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, perm); !errors.Is(err, os.ErrExist) {
+			break
+		}
+	}
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name()) // no-op once renamed
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		return err
+	}
+	if perm&0o111 != 0 {
+		if err := f.Chmod(perm); err != nil {
+			f.Close()
+			return err
+		}
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), path)
+}

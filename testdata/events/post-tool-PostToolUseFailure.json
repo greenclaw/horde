@@ -1,0 +1,21 @@
+{
+  "session_id": "{{SESSION}}",
+  "transcript_path": "{{TRANSCRIPT}}",
+  "cwd": "{{CWD}}",
+  "scratchpad_dir": "{{SCRATCH}}",
+  "prompt_id": "prompt-0001",
+  "permission_mode": "bypassPermissions",
+  "effort": {
+    "level": "medium"
+  },
+  "hook_event_name": "PostToolUseFailure",
+  "tool_name": "Bash",
+  "tool_input": {
+    "command": "{{COMMAND}}",
+    "description": "Run the check"
+  },
+  "tool_use_id": "{{TOOL_USE_ID}}",
+  "error": "Exit code 1",
+  "is_interrupt": false,
+  "duration_ms": 32
+}

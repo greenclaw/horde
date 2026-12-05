@@ -1,0 +1,27 @@
+{
+  "session_id": "{{SESSION}}",
+  "transcript_path": "{{TRANSCRIPT}}",
+  "cwd": "{{CWD}}",
+  "scratchpad_dir": "{{SCRATCH}}",
+  "prompt_id": "prompt-0001",
+  "permission_mode": "bypassPermissions",
+  "agent_id": "{{AGENT}}",
+  "agent_type": "general-purpose",
+  "effort": {
+    "level": "medium"
+  },
+  "hook_event_name": "SubagentStop",
+  "agent_transcript_path": "{{AGENT_TRANSCRIPT}}",
+  "stop_hook_active": false,
+  "last_assistant_message": "{{MESSAGE}}",
+  "background_tasks": [
+    {
+      "id": "{{AGENT}}",
+      "type": "subagent",
+      "status": "running",
+      "description": "Executor",
+      "agent_type": "general-purpose"
+    }
+  ],
+  "session_crons": []
+}

@@ -1,0 +1,57 @@
+<!-- horde-version: 11 -->
+# Task <ID>: <one-line objective>
+Ticket: <board link or none>     Lead session: <agent-deck title>     Base: <branch> @ <short sha>
+
+## Run config
+Mode: session | subagent
+Methodology: ultra-dev | dev | research | review
+Model: sonnet | opus | haiku | fable          Effort: low | medium | high
+Model-justification: <required for fable>
+Isolation: own worktree, a branch of its own (agent-deck names it from `-w`) | lead's tree
+Setup: <command or skill from .horde/profile.md Setup, or none>
+Commit: own branch | none (lead commits)
+Budget: none | <max turns>; at the cap stop and report partial state
+Not your job: any stage not assigned to executor below, session-log entry, /handover, /retro, plan critique, package review, the review gate on the integrated branch, PR, merge
+
+## Stage owners
+Spec:               lead (below)
+Plan critique:      lead-done (plan-review-gate run <run id>) (do not repeat) | none
+Fact-check:         lead (do not spawn checkers) | executor
+Spec-vs-code check: executor
+Implement:          executor
+Completeness:       executor
+Checks:             executor (every "Done when" line)
+Package review:     lead (dev-review-gate) | lead (fresh reviewer + the matching specialist: security, performance or silent-failure) | none   <!-- by change class: delegate skill, section 3 -->
+Fix rounds:         executor (same one)
+Live smoke:         lead after integration | executor (the Smoke line below) | none
+
+## Objective
+<What must be true when done. 1-3 sentences, not steps.>
+
+## Decisions already made (do not revisit; if one is wrong, stop and report)
+- ...
+
+## Scope
+Write: <paths>
+Docs: the docs that name a file or symbol this task changes are in Write scope; update them before claiming completion
+Read-only: ...
+Migrations: allowed in <app> only | forbidden
+Stands: none (no access to any dev or production stand or its data; ask the lead for any measurement there)
+Shared files: forbidden - list needed changes in the report
+Scratch: only under `.horde/tasks/<ID>/`; delete nothing you did not create
+Out of scope: pre-existing failures elsewhere
+
+## Done when
+- `<a check command from .horde/profile.md, narrowed to the touched paths>` passes   <!-- a bullet is a command check only when it starts with the command in backticks; follow one single-command span with `exits N` to require exit N -->
+- `<the profile's Docs: command>` passes   <!-- omit when the profile says Docs: none -->
+- Behaviour: <observable result>
+- Smoke: <command the smoke owner runs, or none>
+
+## If blocked
+Stop and report what is missing. Do not mock, substitute or guess.
+
+## Context
+<only what the executor cannot find itself: links, prior reports, error text>
+
+## Report
+Run `horde report new <task dir>` for the skeleton and fill it in a file of your own; hand it in with `horde report put <task dir> < <your file>` (or edit `<task dir>/report.json` directly when you can write there). Run each Done-when command as its own command, without a pipe, after your last change. Run `horde report check <task dir>` before you say you are done. Put any lessons or proposed rules in the report's "lessons" array (do not run /handover or /retro and do not write a session-log entry). End your final message with `Report: <path to report.json>`. A claim of completion without a valid report is refused.

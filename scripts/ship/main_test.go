@@ -1,0 +1,467 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+const fakeGh = `#!/bin/sh
+echo "gh $*" >> "$FAKE_LOG"
+case "$*" in
+"repo view"*) [ -n "$FAKE_REPO_FAIL" ] && exit 1; echo o/r;;
+*"--json state"*) [ -n "$FAKE_NET_FAIL" ] && exit 1; echo "$FAKE_STATE";;
+*mergeCommit*) echo "$FAKE_SHA";;
+"pr merge"*) exit ${FAKE_MERGE_RC:-0};;
+"release create"*) exit ${FAKE_RELEASE_RC:-0};;
+"pr checks"*)
+  n=$(cat "$FAKE_DIR/n" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$FAKE_DIR/n"
+  f="$FAKE_DIR/checks.$n"; [ -f "$f" ] || f="$FAKE_DIR/checks.last"
+  [ -f "$f.err" ] && cat "$f.err" >&2
+  cat "$f"; [ -f "$f.rc" ] && exit $(cat "$f.rc"); exit 0;;
+esac
+`
+
+const fakeGit = `#!/bin/sh
+echo "git $*" >> "$FAKE_LOG"
+[ "$1" = -C ] && shift 2
+case "$1" in
+rev-parse) case "$*" in *git-common-dir*) echo "$FAKE_ROOT/.git";; *--short*) echo "$FAKE_SHORT";; esac;;
+fetch) exit ${FAKE_FETCH_RC:-0};;
+merge-base) case "$*" in *"origin/main main") exit ${FAKE_BEHIND_RC:-0};; *) exit ${FAKE_INMAIN_RC:-0};; esac;;
+worktree) case "$2" in add) [ -n "$FAKE_WT_FAIL" ] && exit 1; exit 0;; remove) [ -n "$FAKE_WT_FAIL" ] && exit 1; rm -rf "$4"; exit 0;; esac;;
+tag) case "$2" in --points-at*) printf '%s\n' "$FAKE_POINTS_AT";; -l*) printf '%s\n' "$FAKE_TAGS";; esac;;
+diff) printf '%s' "$FAKE_DIFF";;
+esac
+`
+
+const fakeMake = `#!/bin/sh
+echo "make $*" >> "$FAKE_LOG"
+[ -n "$FAKE_MAKE_HANG" ] && exec sleep 30
+exit ${FAKE_MAKE_RC:-0}
+`
+
+const fakeHorde = `#!/bin/sh
+echo "horde $*" >> "$FAKE_LOG"
+case "$1" in version) echo "$FAKE_VERSION";; init) [ "$2" = --all ] && exit ${FAKE_ALL_RC:-0}; exit ${FAKE_INIT_RC:-0};; esac
+`
+
+// rig puts fake gh, git, make and horde first on PATH and a clock that only sleep advances.
+type rig struct {
+	t        *testing.T
+	dir, log string
+	now      time.Time
+	sleeps   []time.Duration
+}
+
+func newRig(t *testing.T) *rig {
+	t.Helper()
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bin")
+	home := filepath.Join(dir, "home")
+	os.MkdirAll(bin, 0o755)
+	os.MkdirAll(filepath.Join(home, ".local", "bin"), 0o755)
+	for n, s := range map[string]string{"gh": fakeGh, "git": fakeGit, "make": fakeMake} {
+		os.WriteFile(filepath.Join(bin, n), []byte(s), 0o755)
+	}
+	os.WriteFile(filepath.Join(home, ".local", "bin", "horde"), []byte(fakeHorde), 0o755)
+	r := &rig{t: t, dir: dir, log: filepath.Join(dir, "calls.log"), now: time.Unix(1_000_000, 0)}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	t.Setenv("HOME", home)
+	t.Setenv("FAKE_LOG", r.log)
+	t.Setenv("FAKE_DIR", dir)
+	t.Setenv("FAKE_ROOT", filepath.Join(dir, "root"))
+	t.Setenv("FAKE_STATE", "OPEN")
+	t.Setenv("FAKE_SHA", "abc1234def")
+	t.Setenv("FAKE_SHORT", "9f8e7d6")
+	t.Setenv("FAKE_VERSION", "9f8e7d6")
+	t.Setenv("HORDE_PR_HEAD", "")
+	t.Setenv("SHIP_WAIT_SECONDS", "")
+	r.checks(`[{"name":"test","state":"SUCCESS","bucket":"pass"}]`)
+	oldSleep, oldNow := sleep, now
+	sleep = func(d time.Duration) { r.sleeps = append(r.sleeps, d); r.now = r.now.Add(d) }
+	now = func() time.Time { return r.now }
+	t.Cleanup(func() { sleep, now = oldSleep, oldNow })
+	return r
+}
+
+// checks sets the answers of successive `gh pr checks` calls; the last one repeats.
+func (r *rig) checks(answers ...string) {
+	os.Remove(filepath.Join(r.dir, "n"))
+	for i, a := range answers {
+		name := fmt.Sprintf("checks.%d", i+1)
+		os.WriteFile(filepath.Join(r.dir, name), []byte(a), 0o644)
+		if i == len(answers)-1 {
+			os.WriteFile(filepath.Join(r.dir, "checks.last"), []byte(a), 0o644)
+		}
+	}
+}
+
+func (r *rig) calls() []string {
+	b, _ := os.ReadFile(r.log)
+	return strings.Split(strings.TrimSpace(string(b)), "\n")
+}
+
+func (r *rig) count(prefix string) (n int) {
+	for _, l := range r.calls() {
+		if strings.HasPrefix(l, prefix) {
+			n++
+		}
+	}
+	return n
+}
+
+// do runs the program and checks the invariants of every run: the last line, the exit code, the scratch worktree
+// removed, and nothing that touches the main checkout's tree or branch.
+func (r *rig) do(wantCode int, wantLast string) string {
+	r.t.Helper()
+	var out strings.Builder
+	code := ship([]string{"7"}, &out)
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if code != wantCode || lines[len(lines)-1] != wantLast {
+		r.t.Errorf("want %d %q, got %d:\n%s", wantCode, wantLast, code, out.String())
+	}
+	allowed := map[string]bool{"rev-parse": true, "fetch": true, "merge-base": true, "worktree": true, "diff": true, "tag": true}
+	wt := ""
+	for _, l := range r.calls() {
+		f := strings.Fields(l)
+		if f[0] == "git" {
+			if f[1] == "-C" {
+				f = append(f[:1], f[3:]...)
+			}
+			if !allowed[f[1]] {
+				r.t.Errorf("git call that could touch the main checkout: %s", l)
+			}
+			if f[1] == "worktree" && f[2] == "add" {
+				wt = f[len(f)-2]
+			}
+		}
+		if f[0] == "make" && (f[1] != "-C" || wt == "" || f[2] != wt) {
+			r.t.Errorf("make outside the scratch worktree: %s", l)
+		}
+	}
+	if wt != "" {
+		if r.count("git -C "+filepath.Join(r.dir, "root")+" worktree remove --force "+wt) != 1 {
+			r.t.Errorf("scratch worktree %s not removed:\n%s", wt, strings.Join(r.calls(), "\n"))
+		}
+		if _, err := os.Stat(wt); err == nil {
+			r.t.Errorf("scratch directory %s is left", wt)
+		}
+	}
+	return out.String()
+}
+
+func TestHappyPathMergesInstallsAndSaysDone(t *testing.T) {
+	r := newRig(t)
+	t.Setenv("HORDE_PR_HEAD", "headsha")
+	out := r.do(0, "DONE")
+	if r.count("gh pr merge 7 -R o/r --merge --delete-branch --match-head-commit headsha") != 1 {
+		t.Errorf("merge call:\n%s", strings.Join(r.calls(), "\n"))
+	}
+	if !strings.Contains(out, "installing") || r.count("horde init /") != 1 || r.count("horde init --all") != 1 {
+		t.Errorf("%s", out)
+	}
+}
+
+func TestAlreadyMergedSkipsWaitingAndMerging(t *testing.T) {
+	r := newRig(t)
+	t.Setenv("FAKE_STATE", "MERGED")
+	r.do(0, "DONE")
+	if r.count("gh pr checks") != 0 || r.count("gh pr merge") != 0 {
+		t.Errorf("%v", r.calls())
+	}
+}
+
+func TestPendingThenPass(t *testing.T) {
+	r := newRig(t)
+	p := `[{"name":"a","state":"PENDING","bucket":"pending"}]`
+	r.checks(p, p, `[{"name":"a","state":"SUCCESS","bucket":"pass"},{"name":"b","state":"SKIPPED","bucket":"skipping"}]`)
+	out := r.do(0, "DONE")
+	if r.count("gh pr checks") != 3 || len(r.sleeps) < 2 || r.sleeps[0] != 15*time.Second {
+		t.Errorf("%d polls, sleeps %v", r.count("gh pr checks"), r.sleeps)
+	}
+	if !strings.Contains(out, "waiting for 1 check(s) to finish") {
+		t.Errorf("the wait says nothing:\n%s", out)
+	}
+}
+
+func TestFailedCheckStopsBeforeMerging(t *testing.T) {
+	r := newRig(t)
+	r.checks(`[{"name":"a","state":"FAILURE","bucket":"fail"},{"name":"b","state":"IN_PROGRESS","bucket":"pending"}]`)
+	r.do(2, "CHECKS FAILED")
+	if r.count("gh pr merge") != 0 {
+		t.Error("merged")
+	}
+}
+
+// gh pr checks exits 0 for a cancelled run: the bucket decides, not the exit code.
+func TestCancelledCheckIsNotGreen(t *testing.T) {
+	r := newRig(t)
+	r.checks(`[{"name":"a","state":"SUCCESS","bucket":"pass"},{"name":"b","state":"CANCELLED","bucket":"cancel"}]`)
+	r.do(2, "CHECKS CANCELLED")
+	if r.count("gh pr merge") != 0 {
+		t.Error("merged")
+	}
+}
+
+func TestOnlySkippedOrUnknownBucketIsNotGreen(t *testing.T) {
+	for _, a := range []string{`[{"name":"a","state":"?","bucket":"strange"}]`, `not json`} {
+		r := newRig(t)
+		r.checks(a)
+		r.do(3, "GH UNREACHABLE")
+		if r.count("gh pr merge") != 0 {
+			t.Errorf("%q merged", a)
+		}
+	}
+}
+
+func TestExitCodeOfChecksDoesNotDecide(t *testing.T) {
+	r := newRig(t)
+	os.WriteFile(filepath.Join(r.dir, "checks.1.rc"), []byte("8"), 0o644)
+	r.checks(`[{"name":"a","state":"QUEUED","bucket":"pending"}]`, `[{"name":"a","state":"SUCCESS","bucket":"pass"}]`)
+	r.do(0, "DONE")
+}
+
+func TestNoChecksForFiveMinutes(t *testing.T) {
+	r := newRig(t)
+	r.checks(`[]`)
+	r.do(3, "NO CHECKS REPORTED")
+	if got := r.now.Sub(time.Unix(1_000_000, 0)); got < 5*time.Minute || got > 6*time.Minute {
+		t.Errorf("gave up after %v", got)
+	}
+}
+
+func TestNoChecksReportedOnStderrCountsAsNone(t *testing.T) {
+	r := newRig(t)
+	os.WriteFile(filepath.Join(r.dir, "checks.1.err"), []byte("no checks reported on the 'x' branch"), 0o644)
+	os.WriteFile(filepath.Join(r.dir, "checks.1.rc"), []byte("1"), 0o644)
+	r.checks("", `[{"name":"a","state":"SUCCESS","bucket":"pass"}]`)
+	r.do(0, "DONE")
+}
+
+// A check that stays pending must not spin or hang: one overall deadline, polls 15 s apart, a line a minute.
+func TestPendingForeverTimesOut(t *testing.T) {
+	r := newRig(t)
+	t.Setenv("SHIP_WAIT_SECONDS", "600")
+	r.checks(`[{"name":"a","state":"QUEUED","bucket":"pending"}]`)
+	out := r.do(3, "CHECKS TIMED OUT")
+	if n := r.count("gh pr checks"); n < 35 || n > 45 {
+		t.Errorf("%d polls in 600 s", n)
+	}
+	if n := strings.Count(out, "waiting for"); n < 9 || n > 11 {
+		t.Errorf("%d progress lines in 10 minutes:\n%s", n, out)
+	}
+}
+
+func TestDefaultDeadlineIsThirtyMinutes(t *testing.T) {
+	r := newRig(t)
+	r.checks(`[{"name":"a","state":"QUEUED","bucket":"pending"}]`)
+	r.do(3, "CHECKS TIMED OUT")
+	if got := r.now.Sub(time.Unix(1_000_000, 0)); got < 30*time.Minute || got > 31*time.Minute {
+		t.Errorf("%v", got)
+	}
+}
+
+func TestFiveNetworkFailuresInARow(t *testing.T) {
+	r := newRig(t)
+	t.Setenv("FAKE_NET_FAIL", "1")
+	r.do(3, "GH UNREACHABLE")
+	if r.count("gh pr view") != 5 || len(r.sleeps) != 4 || r.sleeps[0] != 20*time.Second {
+		t.Errorf("%d calls, sleeps %v", r.count("gh pr view"), r.sleeps)
+	}
+}
+
+func TestMergeFails(t *testing.T) {
+	r := newRig(t)
+	t.Setenv("FAKE_MERGE_RC", "1")
+	r.do(2, "MERGE FAILED")
+	if r.count("git -C") != 0 {
+		t.Error("went on after a failed merge")
+	}
+}
+
+func TestMergeCommitNotInOriginMain(t *testing.T) {
+	r := newRig(t)
+	t.Setenv("FAKE_INMAIN_RC", "1")
+	r.do(2, "MERGE NOT IN MAIN")
+	if r.count("make") != 0 {
+		t.Error("installed")
+	}
+}
+
+func TestMakeInstallFails(t *testing.T) {
+	r := newRig(t)
+	t.Setenv("FAKE_MAKE_RC", "2")
+	r.do(2, "INSTALL FAILED")
+}
+
+func TestInstalledVersionDiffers(t *testing.T) {
+	r := newRig(t)
+	t.Setenv("FAKE_VERSION", "unknown")
+	r.do(2, "INSTALLED BINARY IS NOT MAIN")
+	if r.count("horde init") != 0 {
+		t.Error("init ran")
+	}
+}
+
+func TestFailingInitIsNotDone(t *testing.T) {
+	r := newRig(t)
+	t.Setenv("FAKE_INIT_RC", "1")
+	r.do(2, "INIT FAILED")
+}
+
+func TestFailingInitAllIsNotDone(t *testing.T) {
+	r := newRig(t)
+	t.Setenv("FAKE_ALL_RC", "1")
+	r.do(2, "INIT FAILED")
+	if r.count("horde init --all") != 1 {
+		t.Error("init --all did not run")
+	}
+}
+
+func TestWorktreeAddFailureStillCleansUp(t *testing.T) {
+	r := newRig(t)
+	t.Setenv("FAKE_WT_FAIL", "1")
+	r.do(2, "WORKTREE FAILED")
+	// the directory is the one passed to worktree add, and it is gone
+	for _, l := range r.calls() {
+		if strings.Contains(l, "worktree add") {
+			f := strings.Fields(l)
+			if _, err := os.Stat(f[len(f)-2]); err == nil {
+				t.Errorf("%s left behind", f[len(f)-2])
+			}
+		}
+	}
+}
+
+func TestLocalMainBehindIsANoteThenDone(t *testing.T) {
+	r := newRig(t)
+	t.Setenv("FAKE_BEHIND_RC", "1")
+	out := r.do(0, "DONE")
+	if !strings.Contains(out, "NOTE: local main is behind origin/main") {
+		t.Error(out)
+	}
+}
+
+func TestUsage(t *testing.T) {
+	for _, a := range [][]string{{}, {"x"}, {"1", "2"}, {""}} {
+		if code := ship(a, &strings.Builder{}); code != 64 {
+			t.Errorf("%v: %d", a, code)
+		}
+	}
+}
+
+func TestOnlySkippedChecksIsNoPassingCheck(t *testing.T) {
+	r := newRig(t)
+	r.checks(`[{"name":"a","state":"SKIPPED","bucket":"skipping"},{"name":"b","state":"SKIPPED","bucket":"skipping"}]`)
+	r.do(3, "NO PASSING CHECK")
+	if r.count("gh pr merge") != 0 {
+		t.Error("merged")
+	}
+}
+
+func TestEmptyMergeCommitStopsBeforeInstalling(t *testing.T) {
+	r := newRig(t)
+	t.Setenv("FAKE_SHA", "")
+	r.do(2, "MERGE NOT IN MAIN")
+	if r.count("make") != 0 {
+		t.Error("installed")
+	}
+}
+
+// SIGTERM or SIGINT while make runs: the scratch worktree and directory go, the last line says why, exit 3.
+func TestSignalRemovesScratchWorktree(t *testing.T) {
+	for _, sig := range []syscall.Signal{syscall.SIGTERM, syscall.SIGINT} {
+		r := newRig(t)
+		t.Setenv("FAKE_MAKE_HANG", "1")
+		t.Setenv("FAKE_STATE", "MERGED")
+		bin := filepath.Join(r.dir, "shipbin")
+		if o, err := exec.Command("go", "build", "-buildvcs=false", "-o", bin, ".").CombinedOutput(); err != nil {
+			t.Fatalf("%v\n%s", err, o)
+		}
+		cmd := exec.Command(bin, "7")
+		var out strings.Builder
+		cmd.Stdout = &out
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; r.count("make") == 0; i++ {
+			if i > 200 {
+				cmd.Process.Kill()
+				t.Fatal("make never started")
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		cmd.Process.Signal(sig)
+		err := cmd.Wait()
+		lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+		if ee, ok := err.(*exec.ExitError); !ok || ee.ExitCode() != 3 || lines[len(lines)-1] != "INTERRUPTED" {
+			t.Errorf("%v: %v\n%s", sig, err, out.String())
+		}
+		for _, l := range r.calls() {
+			if strings.Contains(l, "worktree add") {
+				f := strings.Fields(l)
+				wt := f[len(f)-2]
+				if r.count("git -C "+filepath.Join(r.dir, "root")+" worktree remove --force "+wt) != 1 {
+					t.Errorf("%v: worktree not removed", sig)
+				}
+				if _, err := os.Stat(wt); err == nil {
+					t.Errorf("%v: %s left behind", sig, wt)
+				}
+			}
+		}
+	}
+}
+
+func TestFirstReleaseCreatesV010(t *testing.T) {
+	r := newRig(t)
+	t.Setenv("FAKE_TAGS", "")
+	t.Setenv("FAKE_VERSION", "v0.1.0 (9f8e7d6)")
+	r.do(0, "DONE")
+	want := "gh release create v0.1.0 -R o/r --target abc1234def --title v0.1.0 --generate-notes"
+	if r.count(want) != 1 {
+		t.Errorf("want %q once, calls:\n%s", want, strings.Join(r.calls(), "\n"))
+	}
+}
+
+func TestSemverBumpNumeric(t *testing.T) {
+	r := newRig(t)
+	t.Setenv("FAKE_TAGS", "v0.1.0\nv0.1.9\nv0.1.10")
+	t.Setenv("FAKE_VERSION", "v0.1.11 (9f8e7d6)")
+	r.do(0, "DONE")
+	want := "gh release create v0.1.11 -R o/r --target abc1234def --title v0.1.11 --generate-notes"
+	if r.count(want) != 1 {
+		t.Errorf("want %q once, calls:\n%s", want, strings.Join(r.calls(), "\n"))
+	}
+}
+
+func TestAlreadyTaggedOriginMainSkipsRelease(t *testing.T) {
+	r := newRig(t)
+	t.Setenv("FAKE_POINTS_AT", "v0.1.4")
+	t.Setenv("FAKE_VERSION", "v0.1.4 (9f8e7d6)")
+	r.do(0, "DONE")
+	if r.count("gh release create") != 0 {
+		t.Errorf("release create should be skipped when origin/main is already tagged:\n%s", strings.Join(r.calls(), "\n"))
+	}
+}
+
+func TestReleaseCreateFailure(t *testing.T) {
+	r := newRig(t)
+	t.Setenv("FAKE_RELEASE_RC", "1")
+	r.do(2, "RELEASE FAILED")
+	if r.count("make") != 0 {
+		t.Error("installed after release failure")
+	}
+}
+
+func TestInstalledVersionTagMismatchFails(t *testing.T) {
+	r := newRig(t)
+	t.Setenv("FAKE_POINTS_AT", "v0.1.4")
+	t.Setenv("FAKE_VERSION", "v0.1.3 (9f8e7d6)")
+	r.do(2, "INSTALLED BINARY IS NOT MAIN")
+}

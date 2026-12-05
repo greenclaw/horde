@@ -1,0 +1,234 @@
+package main
+
+// Fix rounds by executor model and change size: one cumulative table over every task of the side that has a
+// report.json (not limited to the digest window). It carries counts only, no paths.
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"sort"
+	"strings"
+	"time"
+)
+
+var (
+	briefModelWordRe = regexp.MustCompile(`(?m)^Model:[ \t]*(\S+)`)
+	briefMethodRe    = regexp.MustCompile(`(?m)^Methodology:[ \t]*(\S+)`)
+	roundLabelRe     = regexp.MustCompile(`^\s*(?:(?:[-*]|[0-9]+\.)\s+)?\[(brief|fix|execution)\]`)
+)
+
+// roundsRow is one model x size x methodology cell.
+type roundsRow struct {
+	Model         string  `json:"model"`
+	Size          string  `json:"size"`
+	Methodology   string  `json:"methodology"`
+	Tasks         int     `json:"tasks"`
+	MeanRounds    float64 `json:"mean_rounds"`
+	Rounds3       int     `json:"tasks_with_3_rounds"`
+	Brief         int     `json:"brief"`
+	Fix           int     `json:"fix"`
+	Execution     int     `json:"execution"`
+	MedianMinutes *int    `json:"median_minutes"` // nil: no task of the cell has a time
+	NoTime        int     `json:"no_time"`
+}
+
+type roundsAcc struct {
+	roundsRow
+	rounds int
+	spans  []int
+}
+
+func sizeBucket(files int) string {
+	switch {
+	case files < 0:
+		return "unknown"
+	case files <= 2:
+		return "0-2"
+	case files <= 6:
+		return "3-6"
+	}
+	return ">=7"
+}
+
+// readTaskFile reads a regular file of a task; a missing file is nothing, an unreadable one is a note.
+func (d *digest) readTaskFile(path string) ([]byte, bool) {
+	fi, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, false
+	}
+	if err == nil && !fi.Mode().IsRegular() {
+		err = errors.New("not a regular file")
+	}
+	var data []byte
+	if err == nil {
+		data, err = os.ReadFile(path)
+	}
+	if err != nil {
+		d.note("skipped %s: %v", path, err)
+		return nil, false
+	}
+	return data, true
+}
+
+func mtime(path string) (time.Time, bool) {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return fi.ModTime(), true
+}
+
+func firstMtime(dir string, names ...string) (time.Time, bool) {
+	for _, n := range names {
+		if t, ok := mtime(filepath.Join(dir, n)); ok {
+			return t, true
+		}
+	}
+	return time.Time{}, false
+}
+
+// readRounds fills d.Rounds from every task of repos that has a report.json.
+func (d *digest) readRounds(repos []string) {
+	cells := map[[3]string]*roundsAcc{}
+	for _, repo := range repos {
+		tasks := filepath.Join(repo, ".horde", "tasks")
+		dirs, err := os.ReadDir(tasks)
+		if err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				d.note("skipped %s: %v", tasks, err)
+			}
+			continue
+		}
+		for _, task := range dirs {
+			if task.IsDir() {
+				d.addRoundsTask(cells, filepath.Join(tasks, task.Name()))
+			}
+		}
+	}
+	d.Rounds = []roundsRow{}
+	for _, c := range cells {
+		c.MeanRounds = float64(c.rounds) / float64(c.Tasks)
+		if len(c.spans) > 0 {
+			slices.Sort(c.spans)
+			m := (c.spans[(len(c.spans)-1)/2] + c.spans[len(c.spans)/2] + 1) / 2
+			c.MedianMinutes = &m
+		}
+		d.Rounds = append(d.Rounds, c.roundsRow)
+	}
+	sort.Slice(d.Rounds, func(i, j int) bool {
+		a, b := d.Rounds[i], d.Rounds[j]
+		if a.Model != b.Model {
+			return a.Model < b.Model
+		}
+		if a.Size != b.Size {
+			return a.Size < b.Size
+		}
+		return a.Methodology < b.Methodology
+	})
+}
+
+func (d *digest) addRoundsTask(cells map[[3]string]*roundsAcc, dir string) {
+	reportData, ok := d.readTaskFile(filepath.Join(dir, "report.json"))
+	if !ok {
+		return
+	}
+	size := "unknown"
+	var report struct {
+		ChangedFiles *[]any `json:"changed_files"`
+	}
+	if json.Unmarshal(reportData, &report) == nil && report.ChangedFiles != nil {
+		size = sizeBucket(len(*report.ChangedFiles))
+	}
+	model, method := "unknown", "unknown"
+	if b, ok := d.readTaskFile(filepath.Join(dir, "brief.md")); ok {
+		if m := briefModelWordRe.FindSubmatch(b); m != nil {
+			model = string(m[1])
+		}
+		if m := briefMethodRe.FindSubmatch(b); m != nil && slices.Contains([]string{"dev", "ultra-dev", "research", "review"}, string(m[1])) {
+			method = string(m[1])
+		}
+	}
+	if s, ok := d.readTaskFile(filepath.Join(dir, "sends.jsonl")); ok {
+		for _, line := range bytes.Split(s, []byte("\n")) {
+			var row struct{ Kind, Result string }
+			if len(bytes.TrimSpace(line)) == 0 {
+				continue
+			}
+			if err := json.Unmarshal(line, &row); err != nil {
+				d.note("skipped a row of %s: %v", filepath.Join(dir, "sends.jsonl"), err)
+				continue
+			}
+			if row.Kind == "model" && strings.HasPrefix(row.Result, "switched") {
+				model += "->opus"
+				break
+			}
+		}
+	}
+	key := [3]string{model, size, method}
+	c := cells[key]
+	if c == nil {
+		c = &roundsAcc{roundsRow: roundsRow{Model: model, Size: size, Methodology: method}}
+		cells[key] = c
+	}
+	c.Tasks++
+	rounds := 0
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		d.note("skipped fix rounds of %s: %v", dir, err)
+	}
+	for _, e := range entries {
+		if !fixRoundRe.MatchString(e.Name()) {
+			continue
+		}
+		rounds++
+		data, ok := d.readTaskFile(filepath.Join(dir, e.Name()))
+		if !ok {
+			continue
+		}
+		for _, line := range bytes.Split(data, []byte("\n")) {
+			switch m := roundLabelRe.FindSubmatch(line); {
+			case m == nil:
+			case string(m[1]) == "brief":
+				c.Brief++
+			case string(m[1]) == "fix":
+				c.Fix++
+			default:
+				c.Execution++
+			}
+		}
+	}
+	c.rounds += rounds
+	if rounds >= 3 {
+		c.Rounds3++
+	}
+	start, ok1 := firstMtime(dir, "launch.txt", "brief.md")
+	end, ok2 := firstMtime(dir, "ship.json", "report.json")
+	if span := end.Sub(start); ok1 && ok2 && span >= 0 {
+		c.spans = append(c.spans, int(span.Round(time.Minute)/time.Minute))
+	} else {
+		c.NoTime++
+	}
+}
+
+func (d *digest) roundsText() string {
+	if len(d.Rounds) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "\n## Fix rounds by executor model, change size and methodology (cumulative over every task with a report, not limited to the window)\n")
+	fmt.Fprintf(&b, "model | size | methodology | tasks | mean rounds | >=3 rounds | [brief] | [fix] | [execution] | median min | no time\n")
+	for _, r := range d.Rounds {
+		med := "-"
+		if r.MedianMinutes != nil {
+			med = fmt.Sprint(*r.MedianMinutes)
+		}
+		fmt.Fprintf(&b, "%s | %s | %s | %d | %.2f | %d | %d | %d | %d | %s | %d\n", r.Model, r.Size, r.Methodology, r.Tasks, r.MeanRounds, r.Rounds3, r.Brief, r.Fix, r.Execution, med, r.NoTime)
+	}
+	return b.String()
+}

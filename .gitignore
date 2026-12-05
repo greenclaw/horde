@@ -1,0 +1,8 @@
+.claude/sessions/
+.claude/settings.local.json
+.horde/
+.worktrees/
+.DS_Store
+__pycache__/
+bin/
+/horde
