@@ -49,7 +49,7 @@ var ctx = context.Background()
 
 func execRun(c context.Context, name string, args ...string) (stdout, stderr string, code int) {
 	var o, e bytes.Buffer
-	cmd := exec.CommandContext(c, name, args...)
+	cmd := exec.CommandContext(c, name, args...) // nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command -- every caller passes a literal program name; no shell
 	cmd.Stdout, cmd.Stderr = &o, &e
 	cmd.WaitDelay = 2 * time.Second
 	err := cmd.Run()
