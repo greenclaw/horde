@@ -33,7 +33,7 @@ func doneRun(dir, name string, args ...string) (string, error) {
 func doneRunEnv(env []string, dir, name string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), doneTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, name, args...)
+	cmd := exec.CommandContext(ctx, name, args...) // nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command -- every caller passes a literal program name; no shell
 	cmd.Dir, cmd.Env, cmd.WaitDelay = dir, env, 5*time.Second
 	out, err := cmd.Output()
 	if err != nil {
