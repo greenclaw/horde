@@ -1,6 +1,7 @@
 package main
 
-// The agents of horde gate: one headless read-only claude -p run, and the reading of a reviewer's answer.
+// The agents of horde gate: one headless read-only claude -p run, the reading of a reviewer's answer and the fix round
+// built from the answers.
 
 import (
 	"bytes"
@@ -8,11 +9,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"text/template" // nosemgrep: go.lang.security.audit.xss.import-text-template.import-text-template -- renders prompts for headless agents, never HTML
@@ -20,10 +23,8 @@ import (
 )
 
 var (
-	verdictRe  = regexp.MustCompile(`(?mi)^[ \t>*_-]*Verdict:[ \t*_]*(ship|fix first)\b`)
-	severityRe = regexp.MustCompile(`(?i)\bseverity\b[ \t:=(*_\x{2013}\x{2014}-]*(important|minor)(?:[^|a-z]|$)`) // "important|minor" is the echoed format line
-	findingRe  = regexp.MustCompile("^\\s*(?:[-*]\\s+|[0-9]+\\.\\s+)?[*_`]*[\\w./-]+\\.\\w+:[0-9]+")              // a line that starts with file:line
-	noneFound  = regexp.MustCompile(`(?i)\bno findings\b`)
+	verdictRe = regexp.MustCompile(`(?mi)^[ \t>*_-]*Verdict:[ \t*_]*(ship|fix first)\b`)
+	fLineRe   = regexp.MustCompile(`^- F[0-9]+ \| ((?i:important|minor)) \| [^|<]*[^|\s<][^|<]* \| \S`) // templates/review.md; "<file>" is the echoed format
 )
 
 // userInstructions is the owner's own CLAUDE.md, which a run without user settings does not load; "" when there is none.
@@ -52,25 +53,63 @@ func gateVerdict(answer string) string {
 	return "Verdict: " + strings.ToLower(m[len(m)-1][1])
 }
 
-// gateCounts counts the findings by the word after "severity". It is unknown, never zero, when no line parses and the
-// answer does not say "no findings", or when a line that starts with file:line has no readable severity.
-func gateCounts(answer string) string {
-	if at := verdictRe.FindStringIndex(answer); at != nil { // findings come first; a "verified" line after the verdict is no finding
-		answer = answer[:at[0]]
-	}
-	n := map[string]int{}
-	unread := false
+// parsedReview is a reviewer's answer read against the format templates/review.md asks for.
+type parsedReview struct {
+	findings         []string // each one its F line and its continuation lines, verbatim
+	important, minor int
+	bad              string // the first line off the format; "" when the answer parsed
+}
+
+// parseReview reads the findings part (F lines with indented continuation lines, or the single line "No findings."),
+// then the line "Verdict: ship" or "Verdict: fix first"; what follows the verdict is not read. Anything else is
+// unparsed: free text cannot be read reliably (2026-12-07: a "fix first" report read as zero findings), so it is never
+// taken for clean.
+func parseReview(answer string) parsedReview {
+	var p parsedReview
+	none, verdict := false, ""
 	for _, line := range strings.Split(answer, "\n") {
-		if m := severityRe.FindStringSubmatch(line); m != nil {
-			n[strings.ToLower(m[1])]++
-		} else if findingRe.MatchString(line) {
-			unread = true
+		line = strings.TrimRight(line, " \t\r")
+		m := fLineRe.FindStringSubmatch(line)
+		switch {
+		case line == "":
+		case strings.HasPrefix(line, "Verdict:"):
+			verdict = line
+		case m != nil && !none:
+			p.findings = append(p.findings, line)
+			if strings.EqualFold(m[1], "important") {
+				p.important++
+			} else {
+				p.minor++
+			}
+		case (line[0] == ' ' || line[0] == '\t') && len(p.findings) > 0:
+			p.findings[len(p.findings)-1] += "\n" + line
+		case line == "No findings." && !none && len(p.findings) == 0:
+			none = true
+		default:
+			p.bad = line
+			return p
+		}
+		if verdict != "" {
+			break
 		}
 	}
-	if unread || len(n) == 0 && !noneFound.MatchString(answer) {
-		return "(unknown important, unknown minor)"
+	switch {
+	case verdict == "":
+		p.bad = "no Verdict line"
+	case verdict != "Verdict: ship" && verdict != "Verdict: fix first", none && verdict != "Verdict: ship":
+		p.bad = verdict
+	case !none && len(p.findings) == 0:
+		p.bad = "no findings part before " + verdict
 	}
-	return fmt.Sprintf("(%d important, %d minor)", n["important"], n["minor"])
+	return p
+}
+
+// counts is the summary's count of findings by the reviewer's own severity.
+func (p parsedReview) counts() string {
+	if p.bad != "" {
+		return "(unparsed)"
+	}
+	return fmt.Sprintf("(%d important, %d minor)", p.important, p.minor)
 }
 
 func render(text string, data any) (string, error) {
@@ -191,4 +230,133 @@ func (g *gateRun) claude(model, effort string, timeout time.Duration, prompt str
 		return answer, nil
 	}
 	return "", errors.New("claude -p returned an empty answer")
+}
+
+const fixRoundHeader = "# Fix round %d: every finding of the reviews of %.7s, written by horde gate\n\n" +
+	"Fix or answer each finding below in report.json, naming it by kind and number (reviewer F1): fixed (with the\n" +
+	"commit) or not a defect (with the reason). Make one commit, rerun every Done-when command, run horde report check\n" +
+	"and claim completion again. The severity is the reviewer's own; it decides nothing.\n"
+
+// decide reads the report of every kind on the head and does what they call for: hand the task to the lead, say it
+// is clean, or write and send the next fix round with every finding.
+func (g *gateRun) decide(kinds, files []string, delivered []sentRow, bad int) int {
+	if slices.Contains(kinds, "dev-review-gate") {
+		return g.lead("the brief names dev-review-gate: its findings go back through you")
+	}
+	var body strings.Builder
+	k := 0
+	for i, kind := range kinds {
+		data, err := os.ReadFile(files[i])
+		p := parseReview(string(data))
+		if err != nil {
+			p.bad = err.Error()
+		}
+		if p.bad != "" {
+			return g.lead("unparsed review " + kind + ": " + oneLine(p.bad, 120))
+		}
+		if len(p.findings) > 0 {
+			fmt.Fprintf(&body, "\n## %s\n", kind)
+		}
+		for _, f := range p.findings {
+			body.WriteString("- [review] " + strings.TrimPrefix(f, "- ") + "\n")
+		}
+		k += len(p.findings)
+	}
+	switch {
+	case k == 0:
+		fmt.Fprintln(g.stdout, "gate: clean, ready for the lead's ship")
+		return 0
+	case g.mode == "subagent":
+		return g.lead("Mode: subagent: send the findings to the executor with SendMessage yourself")
+	}
+	return g.fixRound(body.String(), k, delivered, bad)
+}
+
+func (g *gateRun) lead(why string) int {
+	fmt.Fprintf(g.stdout, "gate: lead decides (%s)\n", why)
+	return 3
+}
+
+// fixRound writes fix-round-<N>.md and sends it as `horde send` does. N is the next free number, or that of the gate's
+// own round that never reached the executor: the delivery row, not the file, says a round was sent. A round the lead
+// wrote and delivered counts as the gate's own.
+func (g *gateRun) fixRound(findings string, k int, delivered []sentRow, bad int) int {
+	failed := func(why string) int {
+		why = foldLines(why)
+		fmt.Fprintf(g.stdout, "fix round: failed (%s)\ngate: incomplete (fix round: %s)\n", why, why)
+		return 2
+	}
+	if bad > 0 { // one of them may be a round's delivery: never send a round twice
+		return failed(fmt.Sprintf("sends.jsonl has %d unreadable row(s), one may be a round's delivery; repair or remove them", bad))
+	}
+	if r, ok := lastRound(delivered); ok && r.Head == g.head {
+		return g.lead(fmt.Sprintf("the executor claimed again without a commit after %s; read its answers", filepath.Base(r.File)))
+	}
+	names, err := filepath.Glob(filepath.Join(g.dir, "fix-round-*.md"))
+	if err != nil {
+		return failed(err.Error())
+	}
+	top, last := 0, ""
+	for _, name := range names {
+		if m := fixRoundFile.FindStringSubmatch(filepath.Base(name)); m != nil {
+			if i, _ := strconv.Atoi(m[1]); i > top {
+				top, last = i, filepath.Base(name)
+			}
+		}
+	}
+	n := top + 1
+	if last != "" && !slices.ContainsFunc(delivered, func(r sentRow) bool { return filepath.Base(r.File) == last }) {
+		mine, err := gateWrote(g.dir, last)
+		switch {
+		case err != nil:
+			return failed(err.Error())
+		case !mine:
+			return g.lead(last + " was never delivered and horde gate did not write it: send it or remove it")
+		}
+		n = top
+	}
+	path := filepath.Join(g.dir, fmt.Sprintf("fix-round-%d.md", n))
+	if err := decisionNote(g.dir, path); err != nil {
+		return g.lead(foldLines(err.Error()))
+	}
+	if err := writeAtomic(path, []byte(fmt.Sprintf(fixRoundHeader, n, g.head)+findings)); err != nil {
+		return failed(err.Error())
+	}
+	if n != top { // recorded once per round, for the owner's measure of the rounds the gate wrote
+		row := sendRow{At: time.Now().UTC().Format(time.RFC3339), Kind: "fix-round", File: path, Head: g.head, Result: "written", By: "gate"}
+		if err := appendSendRow(g.dir, row); err != nil {
+			return failed(err.Error())
+		}
+	}
+	var sendErr bytes.Buffer
+	if runSend([]string{g.dir, path}, g.stdout, io.MultiWriter(g.stderr, &sendErr)) != 0 {
+		return failed(fmt.Sprintf("fix-round-%d.md not delivered: %s", n, sendErr.String()))
+	}
+	fmt.Fprintf(g.stdout, "gate: fix round %d sent (%d findings)\n", n, k)
+	return 0
+}
+
+// lastRound is the last fix-round file that reached the executor, whoever wrote it.
+func lastRound(delivered []sentRow) (sentRow, bool) {
+	for i := len(delivered) - 1; i >= 0; i-- {
+		if fixRoundFile.MatchString(filepath.Base(delivered[i].File)) {
+			return delivered[i], true
+		}
+	}
+	return sentRow{}, false
+}
+
+// gateWrote says whether sends.jsonl records that horde gate wrote the fix-round file name.
+func gateWrote(dir, name string) (bool, error) {
+	data, err := os.ReadFile(filepath.Join(dir, "sends.jsonl"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false, err
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		var r sendRow
+		if json.Unmarshal([]byte(line), &r) == nil && r.Kind == "fix-round" && r.By == "gate" && filepath.Base(r.File) == name {
+			return true, nil
+		}
+	}
+	return false, nil
 }

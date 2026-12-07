@@ -20,7 +20,7 @@ import (
 var (
 	briefModelWordRe = regexp.MustCompile(`(?m)^Model:[ \t]*(\S+)`)
 	briefMethodRe    = regexp.MustCompile(`(?m)^Methodology:[ \t]*(\S+)`)
-	roundLabelRe     = regexp.MustCompile(`^\s*(?:(?:[-*]|[0-9]+\.)\s+)?\[(brief|fix|execution)\]`)
+	roundLabelRe     = regexp.MustCompile(`^\s*(?:(?:[-*]|[0-9]+\.)\s+)?\[(brief|fix|execution|review)\]`)
 )
 
 // roundsRow is one model x size x methodology cell.
@@ -34,6 +34,7 @@ type roundsRow struct {
 	Brief         int     `json:"brief"`
 	Fix           int     `json:"fix"`
 	Execution     int     `json:"execution"`
+	Review        int     `json:"review"`         // a finding of a round horde gate wrote
 	MedianMinutes *int    `json:"median_minutes"` // nil: no task of the cell has a time
 	NoTime        int     `json:"no_time"`
 }
@@ -200,6 +201,8 @@ func (d *digest) addRoundsTask(cells map[[3]string]*roundsAcc, dir string) {
 				c.Brief++
 			case string(m[1]) == "fix":
 				c.Fix++
+			case string(m[1]) == "review":
+				c.Review++
 			default:
 				c.Execution++
 			}
@@ -224,13 +227,13 @@ func (d *digest) roundsText() string {
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "\n## Fix rounds by executor model, change size and methodology (cumulative over every task with a report, not limited to the window)\n")
-	fmt.Fprintf(&b, "model | size | methodology | tasks | mean rounds | >=3 rounds | [brief] | [fix] | [execution] | median min | no time\n")
+	fmt.Fprintf(&b, "model | size | methodology | tasks | mean rounds | >=3 rounds | [brief] | [fix] | [execution] | [review] | median min | no time\n")
 	for _, r := range d.Rounds {
 		med := "-"
 		if r.MedianMinutes != nil {
 			med = fmt.Sprint(*r.MedianMinutes)
 		}
-		fmt.Fprintf(&b, "%s | %s | %s | %d | %.2f | %d | %d | %d | %d | %s | %d\n", r.Model, r.Size, r.Methodology, r.Tasks, r.MeanRounds, r.Rounds3, r.Brief, r.Fix, r.Execution, med, r.NoTime)
+		fmt.Fprintf(&b, "%s | %s | %s | %d | %.2f | %d | %d | %d | %d | %d | %s | %d\n", r.Model, r.Size, r.Methodology, r.Tasks, r.MeanRounds, r.Rounds3, r.Brief, r.Fix, r.Execution, r.Review, med, r.NoTime)
 	}
 	return b.String()
 }

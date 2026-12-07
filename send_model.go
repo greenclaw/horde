@@ -1,6 +1,6 @@
 package main
 
-// Escalation: round 2 or later of a fix-round file that holds an [execution] finding, sent to a sonnet Claude Code
+// Escalation: round 2 or later of a fix-round file that holds an [execution] or [review] finding, sent to a sonnet Claude Code
 // executor, first switches that session to opus in place (agent-deck's own /model runner, whose verdict is the proof).
 
 import (
@@ -23,7 +23,7 @@ const keepModelFlag = "--keep-model"
 
 var (
 	fixRoundFile   = regexp.MustCompile(`^fix-round-([0-9]+)\.md$`)
-	executionLine  = regexp.MustCompile(`^\s*(?:(?:[-*]|[0-9]+\.)\s+)?\[execution\]`)
+	executionLine  = regexp.MustCompile(`^\s*(?:(?:[-*]|[0-9]+\.)\s+)?\[(?:execution|review)\]`) // [review]: a round horde gate wrote
 	switchWaitIdle = "2m"
 	switchTimeout  = 5 * time.Minute
 )
