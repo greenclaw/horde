@@ -32,7 +32,7 @@ horde version                        # the commit the binary was built from (`ma
 horde tasks [--all] [dir]            # unfinished tasks and their state, one line each
 horde close <task dir> <reason...>   # ends a task that will not ship
 horde beck [--on|--off|--settings-only] [dir] [-- agent-deck flags]  # launch the repository's beck (coordinator that cannot write product code); --off/--on switch the experiment per repository
-horde launch <task dir> --harness claude|kimi [--model m] [--effort e]  # the executor launch a beck is allowed: -w, -message-file, wrapper and model built by horde
+horde launch <task dir> --harness claude|kimi [--model m] [--effort e]  # launches a task's executor session: brief checks, launch.txt, -w, wrapper, model and effort built by horde; the only launch open to a beck
 horde adopt <task dir> <session>     # makes a fresh agent-deck session the executor: checks brief and session, sets the parent, sends the launch line
 horde status <task dir>              # read-only view of an executor's session, state, last output, commits, dirty tree, report, fix-rounds and context; writes status.json
 horde send <task dir> <file> [--keep-model]  # a fix-round-N.md (N>=2) with a `- [execution]` line first switches a sonnet Claude executor to opus (`--keep-model` opts out); a fix-round-N.md with N>=3 is refused without the lead's decision-round-N.md; sends the file to the executor only if `horde status` is under 2 min old with no commit since; `--pause <task dir>` always sends; every attempt is a row in sends.jsonl
