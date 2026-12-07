@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,16 +22,13 @@ func git(t *testing.T, dir string, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
-// repoTemplate is built by the first repo call and copied by every call: the same four git commands per test cost
-// more than the rest of many tests.
+// repoTemplate is built once in TestMain, before any test changes the environment, and copied by every repo call:
+// the same four git commands per test cost more than the rest of many tests.
 var repoTemplate string
 
 // repo returns a main checkout with one commit and a worktree of it.
 func repo(t *testing.T) (mainDir, worktree string) {
 	t.Helper()
-	if repoTemplate == "" { // no test calls t.Parallel; a sync.Once would be needed if one did
-		repoTemplate = buildRepo(t)
-	}
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -43,28 +41,35 @@ func repo(t *testing.T) (mainDir, worktree string) {
 	for _, link := range []string{filepath.Join(worktree, ".git"), filepath.Join(mainDir, ".git", "worktrees", "wt", "gitdir")} {
 		write(t, link, strings.ReplaceAll(read(t, link), repoTemplate, base))
 	}
+	// The copies have new inodes and times: plumbing that does not refresh (diff-files, diff-index) would see every
+	// tracked file as changed until the index is refreshed.
+	for _, dir := range []string{mainDir, worktree} {
+		git(t, dir, "update-index", "-q", "--refresh")
+	}
 	return mainDir, worktree
 }
 
-func buildRepo(t *testing.T) string {
-	t.Helper()
-	dir, err := os.MkdirTemp(testRoot, "repo-")
+// buildRepo makes the template under testRoot: a main checkout with one commit and a worktree of it.
+func buildRepo() string {
+	base, err := filepath.EvalSymlinks(testRoot)
 	if err != nil {
-		t.Fatal(err)
+		panic(err)
 	}
-	base, err := filepath.EvalSymlinks(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	base = filepath.Join(base, "repo")
 	mainDir := filepath.Join(base, "main")
-	if err := os.Mkdir(mainDir, 0o755); err != nil {
-		t.Fatal(err)
+	if err := os.MkdirAll(mainDir, 0o755); err != nil {
+		panic(err)
 	}
-	git(t, mainDir, "init", "-q", "-b", "main")
-	write(t, filepath.Join(mainDir, "a.txt"), "a\n")
-	git(t, mainDir, "add", "-A")
-	git(t, mainDir, "commit", "-q", "-m", "init")
-	git(t, mainDir, "worktree", "add", "-q", filepath.Join(base, "wt"), "-b", "wt")
+	if err := os.WriteFile(filepath.Join(mainDir, "a.txt"), []byte("a\n"), 0o644); err != nil {
+		panic(err)
+	}
+	for _, args := range [][]string{{"init", "-q", "-b", "main"}, {"add", "-A"}, {"commit", "-q", "-m", "init"},
+		{"worktree", "add", "-q", filepath.Join(base, "wt"), "-b", "wt"}} {
+		cmd := exec.Command("git", append([]string{"-C", mainDir, "-c", "user.name=t", "-c", "user.email=t@example.invalid"}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			panic(fmt.Sprintf("git %v: %v\n%s", args, err, out))
+		}
+	}
 	return base
 }
 

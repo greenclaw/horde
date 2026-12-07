@@ -17,7 +17,7 @@ import (
 	"time"
 )
 
-// testRoot is TestMain's temp dir, for what is built once per run.
+// testRoot holds what TestMain and the helpers build once per run.
 var testRoot string
 
 var (
@@ -28,15 +28,20 @@ var (
 )
 
 func TestMain(m *testing.M) {
-	home, err := os.MkdirTemp("", "horde-test-home-") // no test may write the real data dir
+	root, err := os.MkdirTemp("", "horde-test-")
 	if err != nil {
 		panic(err)
 	}
+	home := filepath.Join(root, "home") // no test may write the real data dir
+	if err := os.Mkdir(home, 0o700); err != nil {
+		panic(err)
+	}
 	os.Setenv("HORDE_HOME", home)
-	hermeticGit(home)
-	testRoot = home
+	testRoot = filepath.Join(root, "shared") // what is built once per run, outside the data dir tests read
+	hermeticGit(testRoot)
+	repoTemplate = buildRepo()
 	code := m.Run()
-	os.RemoveAll(home)
+	os.RemoveAll(root)
 	if e2eDir != "" {
 		os.RemoveAll(e2eDir)
 	}

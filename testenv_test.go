@@ -16,6 +16,9 @@ import (
 // it also puts the real git first on PATH: /usr/bin/git is an Xcode stub that doubles the cost of every spawn.
 func hermeticGit(dir string) {
 	config := filepath.Join(dir, "gitconfig")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		panic(err)
+	}
 	if err := os.WriteFile(config, []byte("[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n"), 0o644); err != nil {
 		panic(err)
 	}
@@ -24,16 +27,16 @@ func hermeticGit(dir string) {
 	if runtime.GOOS != "darwin" {
 		return
 	}
-	out, err := exec.Command("xcrun", "-f", "git").Output()
-	if err != nil {
-		return // no Xcode tools to ask: git stays as PATH has it
-	}
 	if path, err := exec.LookPath("git"); err != nil || path != "/usr/bin/git" {
 		return // the developer already chose another git
 	}
+	out, err := exec.Command("xcrun", "-f", "git").Output() // without developer tools it exits 1, as the stub would fail
+	if err != nil {
+		return
+	}
 	bin := filepath.Join(dir, "gitbin") // a dir of its own: nothing else from the toolchain joins PATH
 	realGit = filepath.Join(bin, "git")
-	if err := os.Mkdir(bin, 0o755); err != nil {
+	if err := os.MkdirAll(bin, 0o755); err != nil {
 		panic(err)
 	}
 	if err := os.Symlink(strings.TrimSpace(string(out)), realGit); err != nil {
