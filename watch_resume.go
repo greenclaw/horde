@@ -40,10 +40,28 @@ func resumeNoticeID(taskDir, errorAt string) string {
 	return "ex-" + sum(fmt.Sprintf("%s\nresume\n%s", taskDir, errorAt))[:10]
 }
 
-// resumeExecutor runs the resume rule for one open task and returns the executor notice to raise, if any.
-func resumeExecutor(taskID, taskDir, repoCanon string, sc stopCheck, hasSC bool, scPath string, execSess watchSession, hasExec bool, wd *watchDeck, state *watchState, say, warn func(string, ...any)) (execEvent, bool) {
+// resumeExecutor runs the resume rule for one open task and returns the executor notice to raise, if any. errored:
+// a lookup failed this tick, so the caller keeps the task's offers (a raised notice is not sent twice).
+func resumeExecutor(taskID, taskDir, repoCanon string, sc stopCheck, hasSC bool, scPath string, execSess watchSession, hasExec bool, wd *watchDeck, state *watchState, say, warn func(string, ...any)) (ev execEvent, notice, errored bool) {
 	if !hasExec || !isClaudeSession(execSess) {
-		return execEvent{}, false
+		return
+	}
+	fail := func(format string, a ...any) (execEvent, bool, bool) {
+		warn("%s: resume check: %s", taskID, fmt.Sprintf(format, a...))
+		return execEvent{}, false, true
+	}
+	brief, err := os.ReadFile(filepath.Join(taskDir, "brief.md"))
+	if err != nil {
+		return fail("%v", err)
+	}
+	lead, err := briefLeadSession(filepath.Join(taskDir, "brief.md"))
+	if err != nil {
+		return fail("%v", err)
+	}
+	// a subagent task's stop check names the lead's own session and tree: the lead is not resumed
+	if m := modeRe.FindSubmatch(brief); m != nil && string(m[1]) == "subagent" || lead != "" && (execSess.Title == lead || execSess.ID == lead) {
+		delete(state.Resume, taskDir)
+		return
 	}
 	if state.Resume == nil {
 		state.Resume = map[string]*resumeState{}
@@ -60,24 +78,50 @@ func resumeExecutor(taskID, taskDir, repoCanon string, sc stopCheck, hasSC bool,
 			delete(state.Resume, taskDir)
 		}
 	}()
+	raise := func(reason string) (execEvent, bool, bool) {
+		if rs.Notice == "" {
+			warn("%s: executor stopped on an API overload, not resumed: %s", taskID, reason)
+			rs.Notice = reason
+		}
+		ev := watchEvent{
+			id:       resumeNoticeID(taskDir, rs.ErrorAt),
+			repo:     filepath.Base(repoCanon),
+			repoPath: repoCanon,
+			text:     fmt.Sprintf("%s: executor stopped on an API overload and was not resumed (%s); look: horde status %s", taskID, rs.Notice, taskDir),
+			oneShot:  true,
+		}
+		return execEvent{event: ev, kind: "resume", taskDir: taskDir, repoMain: repoCanon, execSess: execSess, hasExec: true}, true, false
+	}
+	lastFailed := func() bool {
+		o := state.Offers[rs.Last][execSess.ID]
+		return rs.Last != "" && !state.inFlight(rs.Last, execSess.ID) && o != nil && o.Retry
+	}
 
 	open, err := openWork(taskDir, sc, hasSC, scPath, warn, taskID)
 	if err != nil {
-		warn("%s: resume check: %v", taskID, err)
-		return execEvent{}, false
+		return fail("%v", err)
 	}
 	if !open {
 		rs.clearCandidate()
-		return execEvent{}, false
+		return
 	}
 	row, err := wd.statusRow(execSess)
 	if err != nil {
-		warn("%s: resume check: executor status: %v", taskID, err)
-		return execEvent{}, false
+		return fail("executor status: %v", err)
 	}
-	if row.Status != "waiting" && row.Status != "idle" { // running a turn, stopped or unknown
+	switch row.Status {
+	case "running":
 		rs.clearCandidate()
-		return execEvent{}, false
+		return
+	case "waiting", "idle":
+	default: // stopped, error or unknown: a pending candidate cannot be resumed
+		if rs.ErrorAt == "" {
+			return
+		}
+		if rs.Notice == "" && lastFailed() {
+			return raise("the resume message failed or is uncertain")
+		}
+		return raise(fmt.Sprintf("the executor session is %s", row.Status))
 	}
 	// agent-deck's own transcript_path only: a Claude id guessed by glob may name an older conversation
 	errorAt, overloaded, err := lastOverload(row.TranscriptPath)
@@ -86,48 +130,34 @@ func resumeExecutor(taskID, taskDir, repoCanon string, sc stopCheck, hasSC bool,
 			warn("%s: executor transcript unreadable, not resumed: %v", taskID, err)
 			rs.Unreadable = true
 		}
-		return execEvent{}, false
+		return execEvent{}, false, true
 	}
 	rs.Unreadable = false
 	if !overloaded {
 		rs.clearCandidate()
-		return execEvent{}, false
+		return
 	}
 	if rs.ErrorAt != errorAt { // first seen: resumed on the next tick
 		rs.clearCandidate()
 		rs.ErrorAt, rs.FirstSeen = errorAt, now
-		return execEvent{}, false
-	}
-	notice := func(reason string) (execEvent, bool) {
-		if rs.Notice == "" {
-			warn("%s: executor stopped on an API overload, not resumed: %s", taskID, reason)
-			rs.Notice = reason
-		}
-		ev := watchEvent{
-			id:       resumeNoticeID(taskDir, errorAt),
-			repo:     filepath.Base(repoCanon),
-			repoPath: repoCanon,
-			text:     fmt.Sprintf("%s: executor stopped on an API overload and was not resumed (%s); look: horde status %s", taskID, rs.Notice, taskDir),
-			oneShot:  true,
-		}
-		return execEvent{event: ev, kind: "resume", taskDir: taskDir, repoMain: repoCanon, execSess: execSess, hasExec: true}, true
+		return
 	}
 	if rs.Notice != "" {
-		return notice(rs.Notice)
+		return raise(rs.Notice)
 	}
 	if rs.Last != "" {
 		if state.inFlight(rs.Last, execSess.ID) {
-			return execEvent{}, false
+			return
 		}
-		if o := state.Offers[rs.Last][execSess.ID]; o != nil && o.Retry {
-			return notice("the resume message failed or is uncertain")
+		if lastFailed() {
+			return raise("the resume message failed or is uncertain")
 		}
 		// it arrived, yet the error entry is still last (a lagging status or transcript): one tick before the next
 		rs.Last = ""
-		return execEvent{}, false
+		return
 	}
 	if len(rs.Resumes) >= resumeMax {
-		return notice(fmt.Sprintf("%d resumes within %s did not help", resumeMax, resumeWindow))
+		return raise(fmt.Sprintf("%d resumes within %s did not help", resumeMax, resumeWindow))
 	}
 	id := "rs-" + sum(fmt.Sprintf("%s\n%s", taskDir, now.Format(time.RFC3339Nano)))[:10]
 	sendID, err := sendQueued(execSess.deckSession, resumeText)
@@ -139,14 +169,14 @@ func resumeExecutor(taskID, taskDir, repoCanon string, sc stopCheck, hasSC bool,
 		warn("%s: sends.jsonl not written: %v", taskID, rerr)
 	}
 	if err != nil {
-		return notice("the resume message could not be queued: " + foldLines(err.Error()))
+		return raise("the resume message could not be queued: " + foldLines(err.Error()))
 	}
 	state.Sends = append(state.Sends, queuedSend{Session: execSess.ID, Profile: execSess.Profile, SendID: sendID, At: now, Events: []string{id}})
 	state.track(id, execSess.ID).Offered = now
 	rs.Resumes = append(rs.Resumes, now)
 	rs.Last = id
 	say("%s: executor stopped on an API overload at %s, resume queued (%d of %d within %s)", taskID, errorAt, len(rs.Resumes), resumeMax, resumeWindow)
-	return execEvent{}, false
+	return
 }
 
 // openWork: a message after the last claim, or no claim and a launch; and no pause after that message. A row counts

@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,6 +23,12 @@ func resumeRig(t *testing.T, status, last string) (*deckRig, string) {
 }
 
 func resumeRigMsg(t *testing.T, status, last, msgResult string) (*deckRig, string) {
+	r, dir, _, _ := resumeRigFull(t, status, last, msgResult)
+	return r, dir
+}
+
+// resumeRigFull also returns the executor's tree and transcript.
+func resumeRigFull(t *testing.T, status, last, msgResult string) (*deckRig, string, string, string) {
 	t.Helper()
 	r, dir, wt := claudeChildRig(t, "claude")
 	r.sessionsFull(
@@ -34,7 +41,7 @@ func resumeRigMsg(t *testing.T, status, last, msgResult string) (*deckRig, strin
 	}
 	r.transcript(wt, status, tr)
 	sendRowAt(t, dir, "message", msgResult, time.Now())
-	return r, dir
+	return r, dir, wt, tr
 }
 
 // transcript rewrites the profile listing with the executor's transcript_path (path "" leaves it out).
@@ -109,6 +116,18 @@ func TestWatchResumeLeavesOthersAlone(t *testing.T) {
 			r.transcript(filepath.Join(filepath.Dir(r.main), "feature-task-CC1"), "waiting", "")
 			return r
 		},
+		"subagent mode": func(t *testing.T) *deckRig {
+			r, dir := resumeRig(t, "waiting", overloadEntry)
+			brief := filepath.Join(dir, "brief.md")
+			write(t, brief, strings.Replace(read(t, brief), "Mode: session", "Mode: subagent", 1))
+			return r
+		},
+		"lead's own session": func(t *testing.T) *deckRig {
+			r, dir := resumeRig(t, "waiting", overloadEntry)
+			brief := filepath.Join(dir, "brief.md")
+			write(t, brief, strings.Replace(read(t, brief), "Lead session: my-lead", "Lead session: CC1", 1))
+			return r
+		},
 		"no open work": func(t *testing.T) *deckRig {
 			r, dir := resumeRig(t, "waiting", overloadEntry)
 			if err := os.Remove(filepath.Join(dir, "sends.jsonl")); err != nil {
@@ -173,5 +192,97 @@ func TestWatchResumeUnreadableTranscriptLoggedOnce(t *testing.T) {
 	first, second := r.tick(), r.tick()
 	if !strings.Contains(first, "CC1: executor transcript unreadable") || strings.Contains(second, "transcript unreadable") || resumes(r) != 0 {
 		t.Fatalf("first:\n%s\nsecond:\n%s", first, second)
+	}
+}
+
+func overloadAt(ts string) string {
+	return strings.Replace(overloadEntry, "2026-12-07T07:39:38.927Z", ts, 1)
+}
+
+// Each real resume ends in a new overload entry: the cap still counts every resume within the hour.
+func TestWatchResumeCapAcrossNewOverloads(t *testing.T) {
+	r, dir, _, tr := resumeRigFull(t, "waiting", overloadAt("2026-12-07T08:00:00.000Z"), "landed")
+	last := "2026-12-07T08:00:00.000Z"
+	for i := 1; i <= 3; i++ {
+		r.tick() // first seen
+		r.tick() // resumed
+		if resumes(r) != i {
+			t.Fatalf("resume %d: got %d", i, resumes(r))
+		}
+		last = fmt.Sprintf("2026-12-07T08:0%d:00.000Z", i)
+		user := `{"type":"user","isSidechain":false,"timestamp":"` + last + `","message":{"role":"user","content":"x"}}`
+		write(t, tr, read(t, tr)+user+"\n"+overloadAt(last)+"\n")
+	}
+	r.tick() // first seen
+	r.tick() // the fourth within the hour: the notice
+	id := resumeNoticeID(canon(dir), last)
+	if resumes(r) != 3 || r.received("lead-1", id) != 1 {
+		t.Fatalf("resumes=%d lead:\n%s", resumes(r), r.sent("lead-1"))
+	}
+}
+
+// A session that stops after the overload is not resumed; the lead is told, before or after a failed resume.
+func TestWatchResumeStoppedSessionRaisesTheNotice(t *testing.T) {
+	for _, afterResume := range []bool{false, true} {
+		t.Run(fmt.Sprint("after resume ", afterResume), func(t *testing.T) {
+			r, dir, wt, tr := resumeRigFull(t, "waiting", overloadEntry, "landed")
+			r.tick() // first seen
+			reason := "the executor session is stopped"
+			if afterResume {
+				r.status("exec-cc", `{"state":"failed","reason":"target not running"}`)
+				r.tick() // resume queued
+				reason = "the resume message failed or is uncertain"
+			}
+			r.transcript(wt, "stopped", tr)
+			r.tick()
+			r.tick()
+			id := resumeNoticeID(canon(dir), "2026-12-07T07:39:38.927Z")
+			if r.received("lead-1", id) != 1 || !strings.Contains(r.sent("lead-1"), reason) {
+				t.Fatalf("resumes=%d lead:\n%s", resumes(r), r.sent("lead-1"))
+			}
+		})
+	}
+}
+
+// One tick whose lookups fail after the notice went out keeps its offer: the notice is not sent again.
+func TestWatchResumeNoticeNotRepeatedAfterAFailedLookup(t *testing.T) {
+	r, dir, _, tr := resumeRigFull(t, "waiting", overloadEntry, "landed")
+	for range 8 {
+		r.tick()
+	}
+	id := resumeNoticeID(canon(dir), "2026-12-07T07:39:38.927Z")
+	if r.received("lead-1", id) != 1 {
+		t.Fatalf("no notice:\n%s", r.sent("lead-1"))
+	}
+	text := read(t, tr)
+	if err := os.Remove(tr); err != nil {
+		t.Fatal(err)
+	}
+	r.tick()
+	write(t, tr, text)
+	r.tick()
+	if r.received("lead-1", id) != 1 {
+		t.Fatalf("notice sent %d times", r.received("lead-1", id))
+	}
+}
+
+// No claim yet, but a launch: open work.
+func TestWatchResumeAfterALaunchWithoutAClaim(t *testing.T) {
+	r, dir := resumeRig(t, "waiting", overloadEntry)
+	for _, f := range []string{"stop-check.json", "sends.jsonl"} {
+		if err := os.Remove(filepath.Join(dir, f)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.tick()
+	r.tick()
+	if resumes(r) != 0 {
+		t.Fatal("resumed without a launch")
+	}
+	write(t, filepath.Join(dir, "launch.txt"), "Task CC1: implement. Brief: "+filepath.Join(dir, "brief.md")+"\n")
+	r.tick()
+	r.tick()
+	if resumes(r) != 1 {
+		t.Fatalf("after a launch: resumes=%d", resumes(r))
 	}
 }

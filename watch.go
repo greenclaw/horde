@@ -934,8 +934,10 @@ func collectExecutorEvents(repoTasks map[string][]string, wd *watchDeck, state *
 				}
 				repoEvents = append(repoEvents, ce)
 			}
-			if ee, ok := resumeExecutor(taskID, taskDir, repoCanon, sc, hasSC, scPath, execSess, hasExec && execErr == nil, wd, state, say, warn); ok {
+			if ee, ok, failed := resumeExecutor(taskID, taskDir, repoCanon, sc, hasSC, scPath, execSess, hasExec && execErr == nil, wd, state, say, warn); ok {
 				resumeEvents = append(resumeEvents, ee) // never seeded: it takes two ticks of watching to arise
+			} else if failed {
+				markErr()
 			}
 			if execErr == nil && hasExec && (execSess.Tool == "antigravity" || execSess.Tool == "") {
 				row, rowErr := wd.statusRow(execSess)
