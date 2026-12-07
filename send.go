@@ -165,8 +165,11 @@ func seenHeads(dir string) []string {
 
 // freshStatus collects the status as `horde status` does. An error means nothing may be sent on it.
 func freshStatus(dir string) (statusView, error) {
-	brief, _ := parseBrief(filepath.Join(dir, "brief.md")) // only the commit list needs it, and says so itself
+	brief, briefErr := parseBrief(filepath.Join(dir, "brief.md"))
 	v := collectTaskStatus(dir, brief)
+	if briefErr != nil { // only the commit list needs the brief: say why it is missing, and do not refuse
+		v.commits = "unknown: " + briefErr.Error()
+	}
 	switch {
 	case v.tree != "" && v.head == "unknown":
 		return v, errors.New("the branch head is unknown")

@@ -53,7 +53,9 @@ func runStatus(args []string, stdout, stderr io.Writer) int {
 
 	view := collectTaskStatus(dir, brief)
 	writeStatusOutput(stdout, view)
-	_, _ = writeStatusRecord(dir, view)
+	if _, err := writeStatusRecord(dir, view); err != nil {
+		fmt.Fprintln(stderr, "horde: status.json not written:", err)
+	}
 	return 0
 }
 

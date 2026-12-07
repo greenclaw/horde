@@ -386,6 +386,31 @@ func TestSendSwitchComparesOneHeadSource(t *testing.T) {
 	}
 }
 
+// The summary must say why the commits are unknown when the brief cannot be read.
+func TestSendNamesAnUnreadableBrief(t *testing.T) {
+	r := newSendRig(t, "claude")
+	if err := os.Remove(filepath.Join(r.taskDir, "brief.md")); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errOut := r.send(r.taskDir, r.msg)
+	if code != 0 || !strings.Contains(afterSummary(t, out), "send: landed") ||
+		!strings.Contains(out, "\ncommits: unknown: open ") || !strings.Contains(out, "brief.md: no such file") {
+		t.Fatalf("exit %d: %q %q", code, out, errOut)
+	}
+}
+
+func TestStatusSaysWhenItCannotWrite(t *testing.T) {
+	r := newSendRig(t, "claude")
+	if err := os.Mkdir(filepath.Join(r.taskDir, "status.json"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	code := run([]string{"status", r.taskDir}, &out, &errOut)
+	if code != 0 || !strings.HasPrefix(errOut.String(), "horde: status.json not written: ") {
+		t.Fatalf("exit %d: %q", code, errOut.String())
+	}
+}
+
 func TestSendDeliveryNotProven(t *testing.T) {
 	cases := map[string]struct{ delivery, want string }{
 		"failed":            {`{"state":"failed","reason":"target not running"}`, "failed: target not running"},
