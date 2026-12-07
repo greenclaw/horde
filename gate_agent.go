@@ -317,12 +317,14 @@ func (g *gateRun) fixRound(findings string, k int, delivered []sentRow, bad int)
 	}
 	n, resend := top+1, false
 	if last != "" && !slices.ContainsFunc(delivered, func(r sentRow) bool { return filepath.Base(r.File) == last }) {
-		mine, err := gateWrote(g.dir, last)
+		row, mine, err := gateRow(g.dir, last)
 		switch {
 		case err != nil:
 			return failed(err.Error())
 		case !mine:
 			return g.lead(last + " was never delivered and horde gate did not write it: send it or remove it")
+		case row.Head != g.head: // its findings are of another head; the current ones would go nowhere
+			return g.lead(fmt.Sprintf("fix round %d was built for %.7s, the head is now %.7s", top, row.Head, g.head))
 		}
 		n, resend = top, true
 	}
@@ -345,7 +347,7 @@ func (g *gateRun) fixRound(findings string, k int, delivered []sentRow, bad int)
 	}
 	// The row comes before the file: a run that dies between them leaves a row without a file, which the next run
 	// fills, never a file of the gate's that reads as the lead's. One row per round, for the owner's measure.
-	if mine, err := gateWrote(g.dir, filepath.Base(path)); err != nil {
+	if _, mine, err := gateRow(g.dir, filepath.Base(path)); err != nil {
 		return failed(err.Error())
 	} else if !mine {
 		row := sendRow{At: time.Now().UTC().Format(time.RFC3339), Kind: "fix-round", File: path, Head: g.head, Result: "written", By: "gate"}
@@ -384,17 +386,17 @@ func lastRound(delivered []sentRow) (sentRow, bool) {
 	return sentRow{}, false
 }
 
-// gateWrote says whether sends.jsonl records that horde gate wrote the fix-round file name.
-func gateWrote(dir, name string) (bool, error) {
+// gateRow is the row of sends.jsonl that records horde gate writing the fix-round file name; ok false when none does.
+func gateRow(dir, name string) (row sendRow, ok bool, err error) {
 	data, err := os.ReadFile(filepath.Join(dir, "sends.jsonl"))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return false, err
+		return row, false, err
 	}
 	for _, line := range strings.Split(string(data), "\n") {
 		var r sendRow
 		if json.Unmarshal([]byte(line), &r) == nil && r.Kind == "fix-round" && r.By == "gate" && filepath.Base(r.File) == name {
-			return true, nil
+			return r, true, nil
 		}
 	}
-	return false, nil
+	return row, false, nil
 }

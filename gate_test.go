@@ -489,4 +489,3 @@ func TestGateOnePerTask(t *testing.T) {
 		t.Fatalf("%d %s", code, out)
 	}
 }
-

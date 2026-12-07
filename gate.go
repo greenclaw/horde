@@ -182,6 +182,10 @@ func runGate(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	if r, ok := lastRound(rows); ok && !claimed.Truncate(time.Second).After(r.at) {
+		if r.Result != "landed" && !strings.HasPrefix(r.Result, "delivered") { // it may never arrive: waiting would never end
+			fmt.Fprintf(stdout, "gate: lead decides (fix round %s delivery unproven: look, then send it again with horde send)\n", fixRoundFile.FindStringSubmatch(filepath.Base(r.File))[1])
+			return 3
+		}
 		fmt.Fprintf(stdout, "waiting for the executor's answers to %s\ngate: waiting for the fix round\n", filepath.Base(r.File))
 		return 0
 	}

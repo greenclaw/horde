@@ -304,9 +304,14 @@ func TestGateUncertainRoundKeepsItsNumber(t *testing.T) {
 		t.Fatalf("%d %s", code, out)
 	}
 	fix1 := read(t, filepath.Join(r.taskDir, "fix-round-1.md"))
+	// the executor never claims: the gate does not wait forever on a round that may not have arrived
+	r.shiftSends(time.Minute)
+	if code, out, last := r.gate(); code != 3 || last != "gate: lead decides (fix round 1 delivery unproven: look, then send it again with horde send)" || len(r.runs()) != 2 {
+		t.Fatalf("never claimed: %d %s", code, out)
+	}
 	r.delivery(`{"state":"landed"}`)
 	r.commitInWorktree("c.txt", "c\n", "fix: c")
-	r.claim(3 * time.Second)
+	r.claim(2 * time.Minute)
 	if code, out, last := r.gate(); code != 0 || last != "gate: fix round 2 sent (4 findings)" {
 		t.Fatalf("%d %s", code, out)
 	}
@@ -321,5 +326,28 @@ func TestGateNoReviewRequired(t *testing.T) {
 	r.answered()
 	if code, out, last := r.gate(); code != 0 || last != "gate: no review required by the brief" || len(r.runs()) != 0 {
 		t.Fatalf("%d %s %q", code, out, r.runs())
+	}
+}
+
+// An undelivered round of an earlier head is not sent: its findings are stale and the current ones would go nowhere.
+func TestGateUnsentRoundOfAnotherHead(t *testing.T) {
+	r := newGateRig(t, gateReviewAnswer)
+	r.answered()
+	h1 := r.headSHA
+	r.delivery(`{"state":"failed","reason":"composer gone"}`)
+	if code, out, _ := r.gate(); code != 2 {
+		t.Fatalf("%d %s", code, out)
+	}
+	fix := read(t, filepath.Join(r.taskDir, "fix-round-1.md"))
+	r.delivery(`{"state":"landed"}`)
+	h2 := r.commitInWorktree("c.txt", "c\n", "fix: c")
+	r.claim(3 * time.Second)
+	sent := len(r.sends())
+	code, out, last := r.gate()
+	if code != 3 || last != "gate: lead decides (fix round 1 was built for "+h1[:7]+", the head is now "+h2[:7]+")" || len(r.sends()) != sent {
+		t.Fatalf("%d %s", code, out)
+	}
+	if read(t, filepath.Join(r.taskDir, "fix-round-1.md")) != fix {
+		t.Error("the round was rewritten")
 	}
 }
