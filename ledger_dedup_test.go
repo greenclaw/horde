@@ -78,6 +78,8 @@ func TestTwinBeyondTheTailIsAppended(t *testing.T) {
 func TestOverlappingAppendsWithOneIDLeaveOneRow(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "S1.jsonl")
 	const calls = 300
+	defer func(n int) { ledgerLockTries = n }(ledgerLockTries)
+	ledgerLockTries = 10000 // the loser waits however loaded the machine is
 	for i := 0; i < calls; i++ {
 		e := entry{TS: time.Now(), Cmd: "go test ./...", ID: fmt.Sprintf("toolu_%d", i)}
 		start := make(chan struct{})

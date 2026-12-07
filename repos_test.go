@@ -97,6 +97,7 @@ func TestRegisterAfterAMissingFinalNewline(t *testing.T) {
 }
 
 func TestInitAllNamesTheGitErrorAndGoesOn(t *testing.T) {
+	t.Setenv("LC_ALL", "C") // the assertion reads git's English message
 	useHome(t)
 	a, _ := repo(t)
 	b, _ := repo(t)

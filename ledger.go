@@ -62,10 +62,13 @@ func appendLedger(path string, e entry) error {
 	return err
 }
 
+// ledgerLockTries is a variable so a test of the lock itself does not depend on how fast the machine is.
+var ledgerLockTries = 5
+
 // lockLedger takes an exclusive lock on the open ledger without ever blocking: the post-tool hook must not wait
 // for another process (take.go's lockFile does). Still busy after about 5 ms: append unlocked, readers tolerate duplicates.
 func lockLedger(f *os.File) {
-	for range 5 {
+	for range ledgerLockTries {
 		if syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) == nil {
 			return
 		}

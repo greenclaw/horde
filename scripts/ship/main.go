@@ -140,9 +140,10 @@ func shipRun(args []string, out io.Writer) (code int) {
 		return unreachable()
 	}
 	// Resolved once: the release, the build and the version check are about this commit, wherever origin/main goes next.
-	head, _, c := run("git", "-C", root, "rev-parse", "--verify", "origin/main^{commit}")
+	head, gitErr, c := run("git", "-C", root, "rev-parse", "--verify", "origin/main^{commit}")
 	if head = strings.TrimSpace(head); c != 0 || head == "" {
-		return fail("MERGE NOT IN MAIN", 2)
+		fmt.Fprint(out, gitErr)
+		return fail("CANNOT RESOLVE ORIGIN/MAIN", 2)
 	}
 	if _, _, c := run("git", "-C", root, "merge-base", "--is-ancestor", sha, head); sha == "" || c != 0 {
 		return fail("MERGE NOT IN MAIN", 2)

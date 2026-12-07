@@ -31,7 +31,7 @@ const fakeGit = `#!/bin/sh
 echo "git $*" >> "$FAKE_LOG"
 [ "$1" = -C ] && shift 2
 case "$1" in
-rev-parse) case "$*" in *git-common-dir*) echo "$FAKE_ROOT/.git";; *--short*) echo "$FAKE_SHORT";; *"origin/main^{commit}"*) echo "$FAKE_MAIN";; esac;;
+rev-parse) case "$*" in *git-common-dir*) echo "$FAKE_ROOT/.git";; *--short*) echo "$FAKE_SHORT";; *"origin/main^{commit}"*) [ -n "$FAKE_RESOLVE_ERR" ] && { echo "$FAKE_RESOLVE_ERR" >&2; exit 128; }; echo "$FAKE_MAIN";; esac;;
 fetch) exit ${FAKE_FETCH_RC:-0};;
 merge-base) case "$*" in *"origin/main main") exit ${FAKE_BEHIND_RC:-0};; *) exit ${FAKE_INMAIN_RC:-0};; esac;;
 worktree) case "$2" in add) [ -n "$FAKE_WT_FAIL" ] && exit 1; exit 0;; remove) [ -n "$FAKE_WT_FAIL" ] && exit 1; rm -rf "$4"; exit 0;; esac;;
@@ -465,6 +465,15 @@ func TestInstalledVersionTagMismatchFails(t *testing.T) {
 	t.Setenv("FAKE_POINTS_AT", "v0.1.4")
 	t.Setenv("FAKE_VERSION", "v0.1.3 (9f8e7d6)")
 	r.do(2, "INSTALLED BINARY IS NOT MAIN")
+}
+
+func TestUnresolvableOriginMainShowsTheGitError(t *testing.T) {
+	r := newRig(t)
+	t.Setenv("FAKE_RESOLVE_ERR", "fatal: Needed a single revision")
+	out := r.do(2, "CANNOT RESOLVE ORIGIN/MAIN")
+	if !strings.Contains(out, "fatal: Needed a single revision") || r.count("gh release create") != 0 {
+		t.Errorf("%s", out)
+	}
 }
 
 // origin/main has moved past the PR's merge commit: release, build and version check all use the one resolved commit.
