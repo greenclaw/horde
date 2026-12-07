@@ -499,7 +499,7 @@ func (l leftover) ancestor(commit, of string) error {
 func tmuxPaneInTree(tree string) (string, error) {
 	// Without TMUX, tmux asks the server agent-deck uses ($TMUX_TMPDIR or the default socket), not the one done runs inside.
 	env := slices.DeleteFunc(os.Environ(), func(v string) bool { return strings.HasPrefix(v, "TMUX=") })
-	out, err := doneRunEnv(env, ".", "tmux", "-u", "list-panes", "-a", "-F", "#{session_name}\t#{pane_current_path}")
+	out, err := doneRunEnv(env, ".", "tmux", "-u", "list-panes", "-a", "-F", "#{pane_dead}\t#{session_name}\t#{pane_current_path}")
 	if err != nil {
 		return "", err
 	}
@@ -508,8 +508,12 @@ func tmuxPaneInTree(tree string) (string, error) {
 	}
 	root := realPath(tree)
 	for _, line := range strings.Split(out, "\n") {
-		session, pane, ok := strings.Cut(line, "\t")
-		if !ok || session == "" || pane == "" {
+		dead, rest, _ := strings.Cut(line, "\t")
+		if dead == "1" { // remain-on-exit keeps an exited pane, with an empty path
+			continue
+		}
+		session, pane, ok := strings.Cut(rest, "\t")
+		if dead != "0" || !ok || session == "" || pane == "" {
 			return "", fmt.Errorf("cannot parse tmux pane line %q", line)
 		}
 		pane = realPath(pane)

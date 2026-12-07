@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -42,6 +43,7 @@ func appendLedger(path string, e entry) error {
 		return err
 	}
 	if e.ID != "" {
+		lockLedger(f) // check and append are one step; closing f releases it
 		if st, err := f.Stat(); err == nil {
 			tail := make([]byte, min(st.Size(), idTail))
 			n, _ := f.ReadAt(tail, st.Size()-int64(len(tail)))
@@ -58,6 +60,17 @@ func appendLedger(path string, e entry) error {
 		err = cerr
 	}
 	return err
+}
+
+// lockLedger takes an exclusive lock on the open ledger without ever blocking: the post-tool hook must not wait
+// for another process (take.go's lockFile does). Still busy after about 5 ms: append unlocked, readers tolerate duplicates.
+func lockLedger(f *os.File) {
+	for range 5 {
+		if syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) == nil {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
 }
 
 // loadLedgers reads every readable ledger file; found says whether at least one was. Broken lines are skipped.

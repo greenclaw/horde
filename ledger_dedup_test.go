@@ -2,7 +2,11 @@ package main
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -67,5 +71,53 @@ func TestTwinBeyondTheTailIsAppended(t *testing.T) {
 	hookRun(t, "post-tool", liveEvent(mainDir, "PostToolUseFailure", liveFailure))
 	if n := idCount(readLedger(t, path), "toolu_A"); n != 2 {
 		t.Errorf("rows with the id after the third event: %d", n)
+	}
+}
+
+// Each writer opens the file itself, so flock treats them as it treats two hook processes.
+func TestOverlappingAppendsWithOneIDLeaveOneRow(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "S1.jsonl")
+	const calls = 300
+	for i := 0; i < calls; i++ {
+		e := entry{TS: time.Now(), Cmd: "go test ./...", ID: fmt.Sprintf("toolu_%d", i)}
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for range 2 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				appendLedger(path, e)
+			}()
+		}
+		close(start)
+		wg.Wait()
+	}
+	if n := len(readLedger(t, path)); n != calls {
+		t.Errorf("%d rows for %d ids", n, calls)
+	}
+}
+
+func TestHeldLedgerLockDoesNotHoldTheHook(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "S1.jsonl")
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	done := make(chan error, 1)
+	go func() { done <- appendLedger(path, entry{TS: time.Now(), Cmd: "go test ./...", ID: "toolu_A"}) }()
+	select {
+	case err := <-done:
+		if err != nil || len(readLedger(t, path)) != 1 {
+			t.Errorf("the row is appended anyway: %v", err)
+		}
+		t.Logf("returned after %s", time.Since(start))
+	case <-time.After(time.Second):
+		t.Fatal("appendLedger waits for a held lock")
 	}
 }

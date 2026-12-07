@@ -72,11 +72,21 @@ func register(dir string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return err
 	}
-	_, err = f.WriteString(main + "\n")
+	line := main + "\n"
+	last := make([]byte, 1)
+	st, err := f.Stat()
+	if err == nil && st.Size() > 0 {
+		if _, err = f.ReadAt(last, st.Size()-1); err == nil && last[0] != '\n' {
+			line = "\n" + line
+		}
+	}
+	if err == nil { // an unread last byte could glue two paths
+		_, err = f.WriteString(line)
+	}
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
@@ -135,6 +145,9 @@ func initAll(stdout, stderr io.Writer) int {
 			continue
 		}
 		common, err := commonDir(r)
+		if err != nil {
+			fmt.Fprintf(stderr, "horde: %s: %v\n", r, err) // exit code stays: one broken entry must not fail every ship
+		}
 		if err != nil || canon(filepath.Dir(common)) != canon(r) {
 			fmt.Fprintf(stdout, "skipped: %s: not the main checkout of a git repository\n", r)
 			continue

@@ -84,6 +84,40 @@ func TestInitAllSkipsMissingPathAndKeepsIt(t *testing.T) {
 	}
 }
 
+func TestRegisterAfterAMissingFinalNewline(t *testing.T) {
+	home := useHome(t)
+	mainDir, _ := repo(t)
+	write(t, filepath.Join(home, "repos"), "/p/a")
+	if c, _, e := runCmd("init", mainDir); c != 0 {
+		t.Fatal(c, e)
+	}
+	if got, want := read(t, filepath.Join(home, "repos")), "/p/a\n"+mainDir+"\n"; got != want {
+		t.Errorf("registry = %q, want %q", got, want)
+	}
+}
+
+func TestInitAllNamesTheGitErrorAndGoesOn(t *testing.T) {
+	useHome(t)
+	a, _ := repo(t)
+	b, _ := repo(t)
+	for _, d := range []string{a, b} {
+		if c, _, e := runCmd("init", d); c != 0 {
+			t.Fatal(c, e)
+		}
+	}
+	write(t, filepath.Join(a, ".git", "config"), "[broken\n")
+	old := "<!-- horde-version: 0 -->\nold\n"
+	write(t, filepath.Join(b, ".horde", "HORDE.md"), old)
+	recordInstalled(t, b, "HORDE.md", old)
+	c, out, e := runCmd("init", "--all")
+	if c != 0 || !strings.Contains(out, "skipped: "+a+":") || !strings.Contains(e, a) || !strings.Contains(e, "bad config") {
+		t.Errorf("%d\nstdout:\n%s\nstderr:\n%s", c, out, e)
+	}
+	if read(t, filepath.Join(b, ".horde", "HORDE.md")) != hordeMD {
+		t.Error("the next repository was not updated")
+	}
+}
+
 func TestInitAllEmptyRegistry(t *testing.T) {
 	useHome(t)
 	c, out, _ := runCmd("init", "--all")

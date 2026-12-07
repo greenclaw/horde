@@ -18,7 +18,7 @@ case "$*" in
 *"--json state"*) [ -n "$FAKE_NET_FAIL" ] && exit 1; echo "$FAKE_STATE";;
 *mergeCommit*) echo "$FAKE_SHA";;
 "pr merge"*) exit ${FAKE_MERGE_RC:-0};;
-"release create"*) exit ${FAKE_RELEASE_RC:-0};;
+"release create"*) echo "$3 $7" >> "$FAKE_DIR/released"; exit ${FAKE_RELEASE_RC:-0};;
 "pr checks"*)
   n=$(cat "$FAKE_DIR/n" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$FAKE_DIR/n"
   f="$FAKE_DIR/checks.$n"; [ -f "$f" ] || f="$FAKE_DIR/checks.last"
@@ -31,11 +31,11 @@ const fakeGit = `#!/bin/sh
 echo "git $*" >> "$FAKE_LOG"
 [ "$1" = -C ] && shift 2
 case "$1" in
-rev-parse) case "$*" in *git-common-dir*) echo "$FAKE_ROOT/.git";; *--short*) echo "$FAKE_SHORT";; esac;;
+rev-parse) case "$*" in *git-common-dir*) echo "$FAKE_ROOT/.git";; *--short*) echo "$FAKE_SHORT";; *"origin/main^{commit}"*) echo "$FAKE_MAIN";; esac;;
 fetch) exit ${FAKE_FETCH_RC:-0};;
 merge-base) case "$*" in *"origin/main main") exit ${FAKE_BEHIND_RC:-0};; *) exit ${FAKE_INMAIN_RC:-0};; esac;;
 worktree) case "$2" in add) [ -n "$FAKE_WT_FAIL" ] && exit 1; exit 0;; remove) [ -n "$FAKE_WT_FAIL" ] && exit 1; rm -rf "$4"; exit 0;; esac;;
-tag) case "$2" in --points-at*) printf '%s\n' "$FAKE_POINTS_AT";; -l*) printf '%s\n' "$FAKE_TAGS";; esac;;
+tag) case "$2" in --points-at*) printf '%s\n' "$FAKE_POINTS_AT"; [ -f "$FAKE_DIR/released" ] && awk -v c="$3" '$2==c{print $1}' "$FAKE_DIR/released";; -l*) printf '%s\n' "$FAKE_TAGS";; esac;;
 diff) printf '%s' "$FAKE_DIFF";;
 esac
 `
@@ -78,6 +78,7 @@ func newRig(t *testing.T) *rig {
 	t.Setenv("FAKE_ROOT", filepath.Join(dir, "root"))
 	t.Setenv("FAKE_STATE", "OPEN")
 	t.Setenv("FAKE_SHA", "abc1234def")
+	t.Setenv("FAKE_MAIN", "9f8e7d6000")
 	t.Setenv("FAKE_SHORT", "9f8e7d6")
 	t.Setenv("FAKE_VERSION", "9f8e7d6")
 	t.Setenv("HORDE_PR_HEAD", "")
@@ -423,7 +424,7 @@ func TestFirstReleaseCreatesV010(t *testing.T) {
 	t.Setenv("FAKE_TAGS", "")
 	t.Setenv("FAKE_VERSION", "v0.1.0 (9f8e7d6)")
 	r.do(0, "DONE")
-	want := "gh release create v0.1.0 -R o/r --target abc1234def --title v0.1.0 --generate-notes"
+	want := "gh release create v0.1.0 -R o/r --target 9f8e7d6000 --title v0.1.0 --generate-notes"
 	if r.count(want) != 1 {
 		t.Errorf("want %q once, calls:\n%s", want, strings.Join(r.calls(), "\n"))
 	}
@@ -434,7 +435,7 @@ func TestSemverBumpNumeric(t *testing.T) {
 	t.Setenv("FAKE_TAGS", "v0.1.0\nv0.1.9\nv0.1.10")
 	t.Setenv("FAKE_VERSION", "v0.1.11 (9f8e7d6)")
 	r.do(0, "DONE")
-	want := "gh release create v0.1.11 -R o/r --target abc1234def --title v0.1.11 --generate-notes"
+	want := "gh release create v0.1.11 -R o/r --target 9f8e7d6000 --title v0.1.11 --generate-notes"
 	if r.count(want) != 1 {
 		t.Errorf("want %q once, calls:\n%s", want, strings.Join(r.calls(), "\n"))
 	}
@@ -464,4 +465,26 @@ func TestInstalledVersionTagMismatchFails(t *testing.T) {
 	t.Setenv("FAKE_POINTS_AT", "v0.1.4")
 	t.Setenv("FAKE_VERSION", "v0.1.3 (9f8e7d6)")
 	r.do(2, "INSTALLED BINARY IS NOT MAIN")
+}
+
+// origin/main has moved past the PR's merge commit: release, build and version check all use the one resolved commit.
+func TestOriginMainAheadOfTheMergeCommit(t *testing.T) {
+	r := newRig(t)
+	t.Setenv("FAKE_STATE", "MERGED")
+	t.Setenv("FAKE_VERSION", "v0.1.0 (9f8e7d6)")
+	root := filepath.Join(r.dir, "root")
+	r.do(0, "DONE")
+	r.do(0, "DONE") // a re-run finds the tag at that commit
+	if r.count("gh release create") != 1 || r.count("gh release create v0.1.0 -R o/r --target 9f8e7d6000 ") != 1 {
+		t.Errorf("one release at the resolved commit:\n%s", strings.Join(r.calls(), "\n"))
+	}
+	added := 0
+	for _, l := range r.calls() {
+		if strings.HasPrefix(l, "git -C "+root+" worktree add ") && strings.HasSuffix(l, " 9f8e7d6000") {
+			added++
+		}
+	}
+	if added != 2 || r.count("git -C "+root+" rev-parse --short 9f8e7d6000") != 2 {
+		t.Errorf("build and version check at the resolved commit:\n%s", strings.Join(r.calls(), "\n"))
+	}
 }
