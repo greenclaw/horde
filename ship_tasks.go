@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -209,11 +210,12 @@ func pushAndOpen(main, branch, base, title, body string, stop func() bool) (int,
 		return 0, err
 	}
 	ref := "refs/heads/" + branch
-	if _, err := doneRunFor(netTimeout, nil, main, "git", "push", "-u", "origin", ref+":"+ref); err != nil {
-		return 0, err
-	}
-	if stop != nil && stop() {
+	_, err = doneRunFor(netTimeout, nil, main, "git", "push", "-u", "origin", ref+":"+ref)
+	if stop != nil && stop() { // first: Ctrl-C also kills the push, and its error is not the cause
 		return 0, errStopped
+	}
+	if err != nil {
+		return 0, err
 	}
 	if pr > 0 {
 		return pr, nil
@@ -372,17 +374,20 @@ func shipBuild(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(err)
 	}
-	defer os.RemoveAll(scratch)
 	tree := filepath.Join(scratch, "tree")
 	// the pushed branch lives on origin; the local one has served. Only what exists is removed, so every failure counts.
 	defer func() {
 		left := func(err error) { fmt.Fprintf(stderr, "horde: left behind: %v\n", err) }
-		if _, err := os.Stat(tree); err == nil {
+		switch wts, err := listWorktrees(main); {
+		case err != nil:
+			left(err)
+		case slices.ContainsFunc(wts, func(w worktreeEntry) bool { return samePath(w.path, tree) }):
+			// --force unregisters it even when its directory is gone; never prune, which drops every stale entry
 			if _, err := doneRun(main, "git", "worktree", "remove", "--force", tree); err != nil {
 				left(err)
 			}
 		}
-		if _, err := doneRun(main, "git", "worktree", "prune"); err != nil {
+		if err := os.RemoveAll(scratch); err != nil {
 			left(err)
 		}
 		if tip, err := l.branchTip(branch); err != nil {
@@ -393,11 +398,13 @@ func shipBuild(args []string, stdout, stderr io.Writer) int {
 			}
 		}
 	}()
-	if _, err := doneRun(main, "git", "worktree", "add", "-q", "--no-track", "-b", branch, tree, onto); err != nil {
-		return fail(err)
-	}
+	// stopped first: Ctrl-C also kills the git child, and its error is not the cause
+	_, err = doneRun(main, "git", "worktree", "add", "-q", "--no-track", "-b", branch, tree, onto)
 	if stopped() {
 		return interrupted("nothing was pushed")
+	}
+	if err != nil {
+		return fail(err)
 	}
 	for _, t := range tasks {
 		// rerere off: a remembered resolution would resolve a conflict
@@ -424,8 +431,15 @@ func shipBuild(args []string, stdout, stderr io.Writer) int {
 		return interrupted("nothing was pushed")
 	}
 	pr, err := pushAndOpen(main, branch, base, "Integration: "+strings.Join(ids, ", "), strings.Join(list, "\n"), stopped)
-	if errors.Is(err, errStopped) {
-		if _, err := doneRunFor(netTimeout, nil, main, "git", "push", "origin", "--delete", "refs/heads/"+branch); err != nil {
+	if errors.Is(err, errStopped) { // the push may have reached origin, whatever its exit code
+		ref := "refs/heads/" + branch
+		switch on, err := doneRunFor(shipCallTimeout, nil, main, "git", "ls-remote", "origin", ref); {
+		case err != nil:
+			return interrupted(fmt.Sprintf("%s may be left on origin: %v", branch, err))
+		case on == "":
+			return interrupted("nothing was pushed")
+		}
+		if _, err := doneRunFor(netTimeout, nil, main, "git", "push", "origin", "--delete", ref); err != nil {
 			return interrupted(fmt.Sprintf("%s is left on origin: %v", branch, err))
 		}
 		return interrupted(branch + " was pushed and deleted again; no pull request was opened")
@@ -433,10 +447,8 @@ func shipBuild(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(err)
 	}
+	// the pull request is the result: a signal from here on is still caught, so the cleanup above finishes, and ignored
 	fmt.Fprintf(stdout, "integration PR #%d at %s: review it, then run horde ship --tasks %s %d --review <file> --head %s\n",
 		pr, head, strings.Join(dirs, " "), pr, head)
-	if stopped() {
-		return interrupted(fmt.Sprintf("pull request #%d was already opened", pr))
-	}
 	return 0
 }

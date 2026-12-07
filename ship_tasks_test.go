@@ -27,7 +27,8 @@ case "$1 $2" in
     echo "[{\"number\":$n,\"state\":\"$(cat "$FAKE/pr$n.state" 2>/dev/null || echo OPEN)\",\"baseRefName\":\"$(cat "$FAKE/pr$n.base")\",\"isCrossRepository\":false}]"; exit 0
   done
   echo '[]' ;;
-"pr create") head=$(arg --head "$@"); n=7; while [ -e "$FAKE/pr$n.branch" ]; do n=$((n+1)); done
+"pr create") [ -z "$FAKE_KILL" ] || kill -TERM "$FAKE_KILL"
+  head=$(arg --head "$@"); n=7; while [ -e "$FAKE/pr$n.branch" ]; do n=$((n+1)); done
   printf '%s' "$head" > "$FAKE/pr$n.branch"; arg --base "$@" > "$FAKE/pr$n.base"
   arg --title "$@" > "$FAKE/pr$n.title"; arg --body "$@" > "$FAKE/pr$n.body"
   og update-ref "refs/pull/$n/head" "refs/heads/$head"
@@ -69,6 +70,7 @@ func newQueueRig(t *testing.T, shipCmd string, extraProfile ...string) *queueRig
 	t.Setenv("ORIGIN", r.origin)
 	t.Setenv("FAKE_CROSS", "false")
 	t.Setenv("FAKE_PULL_LAG", "")
+	t.Setenv("FAKE_KILL", "")
 	for _, k := range []string{"GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"} {
 		t.Setenv(k, "t")
 	}
@@ -281,11 +283,11 @@ func TestShipTasksInterruptLeavesNothing(t *testing.T) {
 	r.noTrace(4)
 }
 
-// signalHook makes git run hook, which sends SIGTERM to this process and succeeds
-func signalHook(t *testing.T, r *queueRig, hook string) {
+// signalHook makes git run hook, which sends SIGTERM to this process and exits with code
+func signalHook(t *testing.T, r *queueRig, hook, code string) {
 	t.Helper()
 	hooks := t.TempDir()
-	write(t, filepath.Join(hooks, hook), "#!/bin/sh\nkill -TERM "+strconv.Itoa(os.Getpid())+"\n")
+	write(t, filepath.Join(hooks, hook), "#!/bin/sh\nkill -TERM "+strconv.Itoa(os.Getpid())+"\nexit "+code+"\n")
 	if err := os.Chmod(filepath.Join(hooks, hook), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -293,15 +295,54 @@ func signalHook(t *testing.T, r *queueRig, hook string) {
 }
 
 func TestShipTasksSignalAtEveryStepLeavesNothing(t *testing.T) {
-	for _, hook := range []string{"post-checkout", "pre-push"} { // the worktree add; the push
+	// the worktree add and the push; exit 1: the step failed too, as when Ctrl-C kills the git child
+	for _, c := range [][2]string{{"post-checkout", "0"}, {"post-checkout", "1"}, {"pre-push", "0"}, {"pre-push", "1"}} {
 		r := newQueueRig(t, queueShip)
 		a, b := r.task("A", "a1.txt", "a\n"), r.task("B", "b1.txt", "b\n")
-		signalHook(t, r, hook)
+		signalHook(t, r, c[0], c[1])
 		code, out := horde(t, "ship", "--tasks", a.dir, b.dir)
 		if code != 130 || !strings.Contains(out, "interrupted") || r.originRef("refs/heads/integration/*") != "" || exists(filepath.Join(r.fake, "pr7.branch")) {
-			t.Errorf("%s: %d %s", hook, code, out)
+			t.Errorf("%v: %d %s", c, code, out)
 		}
 		r.noTrace(4)
+	}
+}
+
+// once the pull request is open, the PR line is the result: a late signal changes nothing
+func TestShipTasksSignalAfterThePullRequestIsTheResult(t *testing.T) {
+	r := newQueueRig(t, queueShip)
+	a, b := r.task("A", "a1.txt", "a\n"), r.task("B", "b1.txt", "b\n")
+	t.Setenv("FAKE_KILL", strconv.Itoa(os.Getpid()))
+	code, out := horde(t, "ship", "--tasks", a.dir, b.dir)
+	if code != 0 || !strings.Contains(out, "integration PR #7 at ") || strings.Contains(out, "interrupted") {
+		t.Errorf("%d %s", code, out)
+	}
+	r.noTrace(4)
+}
+
+// the build removes only its own worktree registration: a peer whose directory is missing keeps its entry
+func TestShipTasksKeepsAPeerWorktreeEntry(t *testing.T) {
+	for _, failAdd := range []bool{false, true} {
+		r := newQueueRig(t, queueShip)
+		a, b := r.task("A", "a1.txt", "a\n"), r.task("B", "b1.txt", "b\n")
+		peer := filepath.Join(r.main, ".worktrees", "peer")
+		git(t, r.main, "worktree", "add", "-q", peer, "-b", "peer")
+		if err := os.Rename(peer, peer+".away"); err != nil {
+			t.Fatal(err)
+		}
+		if failAdd {
+			hooks := t.TempDir()
+			write(t, filepath.Join(hooks, "post-checkout"), "#!/bin/sh\nexit 1\n")
+			if err := os.Chmod(filepath.Join(hooks, "post-checkout"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			git(t, r.main, "config", "core.hooksPath", hooks)
+		}
+		horde(t, "ship", "--tasks", a.dir, b.dir)
+		if !strings.Contains(git(t, r.main, "worktree", "list"), peer) {
+			t.Errorf("failed add %v: the peer's entry was pruned", failAdd)
+		}
+		r.noTrace(5)
 	}
 }
 
