@@ -42,7 +42,7 @@ func newStatusRig(t *testing.T, id, branch string) *statusRig {
 	write(t, filepath.Join(taskDir, "brief.md"), brief)
 
 	deckBin := filepath.Join(bin, "agent-deck")
-	write(t, deckBin, `#!/bin/sh
+	executable(t, deckBin, `#!/bin/sh
 printf '%s\n' "$*" >> "$FAKE/deck.log"
 if [ "$1" = "-p" ]; then
   shift 2
@@ -65,7 +65,7 @@ case "$1 $2" in
 esac
 `)
 	tmuxBin := filepath.Join(bin, "tmux")
-	write(t, tmuxBin, `#!/bin/sh
+	executable(t, tmuxBin, `#!/bin/sh
 if [ "$1" = "-u" ]; then
   shift
 fi
@@ -76,13 +76,8 @@ if [ "$1" = "has-session" ]; then
 fi
 exit 2
 `)
-	for _, b := range []string{deckBin, tmuxBin} {
-		if err := os.Chmod(b, 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
 	agyBin := filepath.Join(bin, "agy")
-	write(t, agyBin, `#!/bin/sh
+	executable(t, agyBin, `#!/bin/sh
 if [ "$1" = "conversations" ] && [ "$2" = "list" ]; then
   if [ -f "$FAKE/agy.fail" ]; then
     cat "$FAKE/agy.fail" >&2
@@ -93,9 +88,6 @@ if [ "$1" = "conversations" ] && [ "$2" = "list" ]; then
 fi
 exit 2
 `)
-	if err := os.Chmod(agyBin, 0o755); err != nil {
-		t.Fatal(err)
-	}
 	home := filepath.Join(base, "home")
 	if err := os.MkdirAll(filepath.Join(home, ".gemini", "antigravity-cli", "conversations"), 0o755); err != nil {
 		t.Fatal(err)
