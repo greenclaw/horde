@@ -351,3 +351,58 @@ func TestGateUnsentRoundOfAnotherHead(t *testing.T) {
 		t.Error("the round was rewritten")
 	}
 }
+
+// gateHeads are the heads of the gate's rows, in order.
+func (r *gateRig) gateHeads() (heads []string) {
+	for _, row := range r.rows() {
+		if row.Kind == "fix-round" && row.By == "gate" {
+			heads = append(heads, row.Head[:7])
+		}
+	}
+	return heads
+}
+
+// The lead removes a stale round: the gate writes this head's findings under the same number with a row for this
+// head, and a failed send of it is resent later, not refused as stale.
+func TestGateStaleRoundRemovedByTheLead(t *testing.T) {
+	r := newGateRig(t, gateReviewAnswer)
+	r.answered()
+	h1 := r.headSHA
+	r.delivery(`{"state":"failed","reason":"composer gone"}`)
+	r.gate()
+	h2 := r.commitInWorktree("c.txt", "c\n", "fix: c")
+	r.claim(3 * time.Second)
+	if code, out, _ := r.gate(); code != 3 {
+		t.Fatalf("stale: %d %s", code, out)
+	}
+	fix := filepath.Join(r.taskDir, "fix-round-1.md")
+	os.Remove(fix)
+	if code, out, _ := r.gate(); code != 2 || !strings.Contains(read(t, fix), "reviews of "+h2[:7]) {
+		t.Fatalf("rewritten for h2: %d %s", code, out)
+	}
+	if got := r.gateHeads(); !slices.Equal(got, []string{h1[:7], h2[:7]}) {
+		t.Errorf("gate rows %v", got)
+	}
+	r.delivery(`{"state":"landed"}`)
+	if code, out, last := r.gate(); code != 0 || last != "gate: fix round 1 sent (4 findings)" || len(r.gateHeads()) != 2 {
+		t.Fatalf("resend: %d %s", code, out)
+	}
+}
+
+// A run that died between its row and its file, then a new commit: the file is built for the new head and so is a new row.
+func TestGateRowWithoutFileThenNewHead(t *testing.T) {
+	r := newGateRig(t, gateReviewAnswer)
+	r.answered()
+	h1 := r.headSHA
+	if err := appendSendRow(r.taskDir, sendRow{At: time.Now().UTC().Format(time.RFC3339), Kind: "fix-round", File: filepath.Join(r.taskDir, "fix-round-1.md"), Head: h1, Result: "written", By: "gate"}); err != nil {
+		t.Fatal(err)
+	}
+	h2 := r.commitInWorktree("c.txt", "c\n", "fix: c")
+	r.claim(3 * time.Second)
+	if code, out, last := r.gate(); code != 0 || last != "gate: fix round 1 sent (4 findings)" {
+		t.Fatalf("%d %s", code, out)
+	}
+	if got := r.gateHeads(); !slices.Equal(got, []string{h1[:7], h2[:7]}) {
+		t.Errorf("gate rows %v", got)
+	}
+}

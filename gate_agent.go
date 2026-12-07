@@ -346,10 +346,10 @@ func (g *gateRun) fixRound(findings string, k int, delivered []sentRow, bad int)
 		return g.sendRound(path, n, k, failed)
 	}
 	// The row comes before the file: a run that dies between them leaves a row without a file, which the next run
-	// fills, never a file of the gate's that reads as the lead's. One row per round, for the owner's measure.
-	if _, mine, err := gateRow(g.dir, filepath.Base(path)); err != nil {
+	// fills, never a file of the gate's that reads as the lead's. One row per round and head, for the owner's measure.
+	if row, mine, err := gateRow(g.dir, filepath.Base(path)); err != nil {
 		return failed(err.Error())
-	} else if !mine {
+	} else if !mine || row.Head != g.head { // a removed stale round, or a row left by a run that died: this head's row
 		row := sendRow{At: time.Now().UTC().Format(time.RFC3339), Kind: "fix-round", File: path, Head: g.head, Result: "written", By: "gate"}
 		if err := appendSendRow(g.dir, row); err != nil {
 			return failed(err.Error())
@@ -386,7 +386,8 @@ func lastRound(delivered []sentRow) (sentRow, bool) {
 	return sentRow{}, false
 }
 
-// gateRow is the row of sends.jsonl that records horde gate writing the fix-round file name; ok false when none does.
+// gateRow is the last row of sends.jsonl that records horde gate writing the fix-round file name; ok false when none
+// does. The last one names the head the file was built for.
 func gateRow(dir, name string) (row sendRow, ok bool, err error) {
 	data, err := os.ReadFile(filepath.Join(dir, "sends.jsonl"))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -395,8 +396,8 @@ func gateRow(dir, name string) (row sendRow, ok bool, err error) {
 	for _, line := range strings.Split(string(data), "\n") {
 		var r sendRow
 		if json.Unmarshal([]byte(line), &r) == nil && r.Kind == "fix-round" && r.By == "gate" && filepath.Base(r.File) == name {
-			return r, true, nil
+			row, ok = r, true
 		}
 	}
-	return row, false, nil
+	return row, ok, nil
 }
