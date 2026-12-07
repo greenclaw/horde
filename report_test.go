@@ -130,6 +130,27 @@ func TestReportNewWritesSkeleton(t *testing.T) {
 	}
 }
 
+func TestNonStringStatusIsNamed(t *testing.T) {
+	_, taskDir := taskFixture(t)
+	// null too: `report new` writes "", so a null was typed by someone.
+	for body, got := range map[string]string{`{"status":5}`: "got a number", `{"status":null}`: "got null"} {
+		write(t, filepath.Join(taskDir, "report.json"), body)
+		code, out := checkNoLedger(t, taskDir)
+		if code != 1 || !strings.Contains(out, "status: must be a string") || !strings.Contains(out, got) || strings.Contains(out, "unfilled skeleton") {
+			t.Errorf("%s: %d\n%s", body, code, out)
+		}
+	}
+}
+
+func TestNonStringSummaryIsNamed(t *testing.T) {
+	_, taskDir := taskFixture(t)
+	write(t, filepath.Join(taskDir, "report.json"), `{"status":"","summary":5}`)
+	code, out := checkNoLedger(t, taskDir)
+	if code != 1 || !strings.Contains(out, "summary: must be a string, got a number") || strings.Contains(out, "unfilled skeleton") {
+		t.Errorf("%d\n%s", code, out)
+	}
+}
+
 func TestReportNewPrintsAllowedValues(t *testing.T) {
 	_, taskDir := taskFixture(t)
 	if code, out := horde(t, "report", "new", taskDir); code != 0 || !strings.Contains(out, fillLine+"\n") {

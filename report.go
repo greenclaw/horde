@@ -375,6 +375,13 @@ func reportProblems(dir string, ledgers []string, noLedger bool, fresh string) [
 	}
 	if st, _ := r["status"].(string); st == "" {
 		if sum, _ := r["summary"].(string); sum == "" { // the untouched skeleton: one line, not one per empty field
+			for _, f := range [][2]string{{"status", ", one of " + strings.Join(statusValues, ", ")}, {"summary", ""}} {
+				if v, ok := r[f[0]]; ok {
+					if _, isString := v.(string); !isString {
+						return []string{fmt.Sprintf("%s: must be a string%s, got %s", f[0], f[1], typeName(v))}
+					}
+				}
+			}
 			return []string{"report.json is the unfilled skeleton: fill it (status, summary, stages, done_when), then run horde report check; " + fillHint()}
 		}
 	}

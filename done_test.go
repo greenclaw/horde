@@ -227,14 +227,14 @@ func TestDoneWithoutAgentDeckRowChecksTmuxPanes(t *testing.T) {
 		if err := os.Mkdir(pane, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		t.Setenv("FAKE_TMUX_PANES", "orphaned\t"+pane)
+		t.Setenv("FAKE_TMUX_PANES", "0\torphaned\t"+pane)
 		code, out := horde(t, "done", r.task)
 		want := fmt.Sprintf("tmux session orphaned still has a pane in %s; agent-deck has no row for it (it may have been dropped by another agent-deck TUI); stop it, then run horde done again", r.tree)
 		if code != 1 || !strings.Contains(out, want) || lastOf(out) != "done: left worktree "+r.tree+", branch "+r.branch {
 			t.Errorf("%d\n%s", code, out)
 		}
 		r.untouched("live tmux pane", out)
-		if log := r.log(); !strings.Contains(log, "tmux -u list-panes -a -F #{session_name}\t#{pane_current_path}") {
+		if log := r.log(); !strings.Contains(log, "tmux -u list-panes -a -F #{pane_dead}\t#{session_name}\t#{pane_current_path}") {
 			t.Errorf("tmux was not queried with the pane format:\n%s", log)
 		}
 	})
@@ -245,7 +245,7 @@ func TestDoneWithoutAgentDeckRowChecksTmuxPanes(t *testing.T) {
 		r.sessions()
 		t.Setenv("LC_ALL", "C")
 		t.Setenv("FAKE_TMUX_C_PANES", "orphaned_"+r.tree)
-		t.Setenv("FAKE_TMUX_PANES", "orphaned\t"+r.tree)
+		t.Setenv("FAKE_TMUX_PANES", "0\torphaned\t"+r.tree)
 		code, out := horde(t, "done", r.task)
 		if code != 1 || !strings.Contains(out, "tmux session orphaned still has a pane in "+r.tree) {
 			t.Errorf("%d\n%s", code, out)
@@ -265,13 +265,38 @@ func TestDoneWithoutAgentDeckRowChecksTmuxPanes(t *testing.T) {
 		r.untouched("unparseable tmux pane", out)
 	})
 
+	// With remain-on-exit, tmux lists an exited pane with an empty path.
+	t.Run("dead pane is skipped", func(t *testing.T) {
+		r := newDoneRig(t)
+		r.shipped(7)
+		r.sessions()
+		t.Setenv("FAKE_TMUX_PANES", "1\texited\t\n0\torphaned\t"+r.tree)
+		code, out := horde(t, "done", r.task)
+		if code != 1 || !strings.Contains(out, "tmux session orphaned still has a pane in "+r.tree) {
+			t.Errorf("%d\n%s", code, out)
+		}
+		r.untouched("dead pane before a live one", out)
+	})
+
+	t.Run("live pane with an empty path blocks", func(t *testing.T) {
+		r := newDoneRig(t)
+		r.shipped(7)
+		r.sessions()
+		t.Setenv("FAKE_TMUX_PANES", "0\tnowhere\t")
+		code, out := horde(t, "done", r.task)
+		if code != 1 || !strings.Contains(out, "tmux check failed: cannot parse tmux pane line ") {
+			t.Errorf("%d\n%s", code, out)
+		}
+		r.untouched("live pane without a path", out)
+	})
+
 	t.Run("inherited TMUX does not select another server", func(t *testing.T) {
 		r := newDoneRig(t)
 		r.shipped(7)
 		r.sessions()
 		t.Setenv("TMUX", "/tmp/other-server,123,0")
 		t.Setenv("FAKE_TMUX_REQUIRE_UNSET", "1")
-		t.Setenv("FAKE_TMUX_PANES", "default-server\t"+r.tree)
+		t.Setenv("FAKE_TMUX_PANES", "0\tdefault-server\t"+r.tree)
 		code, out := horde(t, "done", r.task)
 		if code != 1 || !strings.Contains(out, "tmux session default-server still has a pane in "+r.tree) {
 			t.Errorf("%d\n%s", code, out)
@@ -283,7 +308,7 @@ func TestDoneWithoutAgentDeckRowChecksTmuxPanes(t *testing.T) {
 		r := newDoneRig(t)
 		r.shipped(7)
 		r.sessions()
-		t.Setenv("FAKE_TMUX_PANES", "sibling\t"+r.tree+"-2")
+		t.Setenv("FAKE_TMUX_PANES", "0\tsibling\t"+r.tree+"-2")
 		code, out := horde(t, "done", r.task)
 		if code != 0 || r.hasTree() || r.hasBranch() || lastOf(out) != "done: ok" {
 			t.Errorf("%d tree %v branch %v\n%s", code, r.hasTree(), r.hasBranch(), out)

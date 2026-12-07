@@ -139,16 +139,31 @@ func shipRun(args []string, out io.Writer) (code int) {
 	if !ok {
 		return unreachable()
 	}
-	if _, _, c := run("git", "-C", root, "merge-base", "--is-ancestor", sha, "origin/main"); sha == "" || c != 0 {
+	// Resolved once: the release, the build and the version check are about this commit, wherever origin/main goes next.
+	head, gitErr, c := run("git", "-C", root, "rev-parse", "--verify", "origin/main^{commit}")
+	if head = strings.TrimSpace(head); c != 0 || head == "" {
+		fmt.Fprint(out, gitErr)
+		return fail("CANNOT RESOLVE ORIGIN/MAIN", 2)
+	}
+	if _, _, c := run("git", "-C", root, "merge-base", "--is-ancestor", sha, head); sha == "" || c != 0 {
 		return fail("MERGE NOT IN MAIN", 2)
 	}
-	pointsAt, _, _ := run("git", "-C", root, "tag", "--points-at", "origin/main")
+	// A failed tag lookup reads as "no tag": it would release the same commit twice.
+	pointsAt, gitErr, c := run("git", "-C", root, "tag", "--points-at", head)
+	if c != 0 {
+		fmt.Fprint(out, gitErr)
+		return fail("CANNOT LIST TAGS", 2)
+	}
 	releaseTag := existingSemverTag(pointsAt)
 	if releaseTag == "" {
-		allTags, _, _ := run("git", "-C", root, "tag", "-l", "v*")
+		allTags, gitErr, c := run("git", "-C", root, "tag", "-l", "v*")
+		if c != 0 {
+			fmt.Fprint(out, gitErr)
+			return fail("CANNOT LIST TAGS", 2)
+		}
 		nextTag := nextSemverTag(allTags)
 		say("creating release %s", nextTag)
-		if o, e, c := run("gh", "release", "create", nextTag, "-R", repo, "--target", sha, "--title", nextTag, "--generate-notes"); c != 0 {
+		if o, e, c := run("gh", "release", "create", nextTag, "-R", repo, "--target", head, "--title", nextTag, "--generate-notes"); c != 0 {
 			fmt.Fprint(out, o, e)
 			return fail("RELEASE FAILED", 2)
 		}
@@ -165,7 +180,7 @@ func shipRun(args []string, out io.Writer) (code int) {
 		execRun(context.Background(), "git", "-C", root, "worktree", "remove", "--force", wt) // not ctx: it is cancelled when we get here after a signal
 		os.RemoveAll(wt)
 	}()
-	if _, _, c := run("git", "-C", root, "worktree", "add", "-q", "--detach", wt, "origin/main"); c != 0 {
+	if _, _, c := run("git", "-C", root, "worktree", "add", "-q", "--detach", wt, head); c != 0 {
 		return fail("WORKTREE FAILED", 2)
 	}
 	say("installing origin/main from a clean worktree")
@@ -176,7 +191,7 @@ func shipRun(args []string, out io.Writer) (code int) {
 	home, _ := os.UserHomeDir()
 	bin := filepath.Join(home, ".local", "bin", "horde")
 	ver, _, _ := run(bin, "version")
-	want, _, _ := run("git", "-C", root, "rev-parse", "--short", "origin/main")
+	want, _, _ := run("git", "-C", root, "rev-parse", "--short", head)
 	ver = strings.TrimSpace(ver)
 	want = strings.TrimSpace(want)
 	if want == "" || (ver != want && !(strings.HasPrefix(ver, releaseTag+" ") && strings.HasSuffix(ver, " ("+want+")"))) {
