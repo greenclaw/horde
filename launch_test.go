@@ -45,7 +45,7 @@ func launchRepo(t *testing.T, replace ...string) (f *beckFake, main, task string
 	write(t, filepath.Join(task, "brief.md"), brief)
 	write(t, filepath.Join(f.dir, "current.json"), `{"id":"beck-1","group":"g"}`)
 	// in front of the beck fake: a launch adds the worktree on the branch, as agent-deck does, and prints its JSON;
-	// FAKE_ODD=1 prints a line before JSON with no id and a relative path; FAKE_MOVE=1 commits on the branch once the worktree is there
+	// FAKE_NOPATH=1 prints JSON with no worktree path; FAKE_ODD=1 prints a line before JSON with no id and a relative path; FAKE_MOVE=1 commits on the branch once the worktree is there
 	bin := filepath.Join(f.dir, "front")
 	if err := os.MkdirAll(bin, 0o755); err != nil {
 		t.Fatal(err)
@@ -60,6 +60,7 @@ func launchRepo(t *testing.T, replace ...string) (f *beckFake, main, task string
 		"for a; do m=$a; done; wt=$m/.worktrees/feature-task-T1\n"+
 		"git -C \"$m\" worktree add -q \"$wt\" feature/task/T1 || exit 1\n"+
 		"[ -z \"$FAKE_MOVE\" ] || git -C \"$wt\" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m moved || exit 1\n"+
+		"[ -z \"$FAKE_NOPATH\" ] || { echo '{\"id\":\"new-1\"}'; exit 0; }\n"+
 		"[ -z \"$FAKE_ODD\" ] || { echo 'a note first'; echo '{\"worktree_branch\":\"feature/task/T1\",\"worktree_path\":\".worktrees/feature-task-T1\"}'; exit 0; }\n"+
 		"printf '{\"id\":\"new-1\",\"worktree_branch\":\"feature/task/T1\",\"worktree_path\":\"%s\"}\\n' \"$wt\"\n")
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
@@ -365,8 +366,8 @@ func TestLaunchReadsOddLaunchOutput(t *testing.T) {
 
 func TestWorktreeBranchPrefix(t *testing.T) {
 	home := t.TempDir()
-	if got := worktreeBranchPrefix(home); got != "feature/" {
-		t.Errorf("no config: %q", got)
+	if got, err := worktreeBranchPrefix(home); got != "feature/" || err != nil {
+		t.Errorf("no config: %q %v", got, err)
 	}
 	if err := os.MkdirAll(filepath.Join(home, ".agent-deck"), 0o755); err != nil {
 		t.Fatal(err)
@@ -375,10 +376,51 @@ func TestWorktreeBranchPrefix(t *testing.T) {
 		"[fork]\nbranch_prefix = \"f/\"\n[worktree]\n  auto_cleanup = false\n": "feature/",
 		"[worktree]\n  branch_prefix = \"me/\"\n":                              "me/",
 		"[worktree]\nbranch_prefix = \"\"\n":                                   "",
+		"[worktree] # agent-deck worktrees\nbranch_prefix = 'me/' # mine\n":    "me/",
+		"bad = [worktree]\n[worktree]\nbranch_prefix = 'lit/'\n":               "lit/",
 	} {
 		write(t, filepath.Join(home, ".agent-deck", "config.toml"), body)
-		if got := worktreeBranchPrefix(home); got != want {
-			t.Errorf("%q: got %q, want %q", body, got, want)
+		if got, err := worktreeBranchPrefix(home); got != want || err != nil {
+			t.Errorf("%q: got %q %v, want %q", body, got, err, want)
 		}
+	}
+	for _, line := range []string{"branch_prefix = \"a\\\\b/\"", "branch_prefix = me/", "branch_prefix = '''x/'''"} {
+		write(t, filepath.Join(home, ".agent-deck", "config.toml"), "[worktree]\n"+line+"\n")
+		if _, err := worktreeBranchPrefix(home); err == nil || !strings.Contains(err.Error(), line) {
+			t.Errorf("%q: err %v", line, err)
+		}
+	}
+}
+
+func TestLaunchRefusesAnUnreadableBranchPrefix(t *testing.T) {
+	f, main, task := launchRepo(t)
+	if err := os.MkdirAll(filepath.Join(f.home, ".agent-deck"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(f.home, ".agent-deck", "config.toml"), "[worktree]\nbranch_prefix = me/\n")
+	var out, errb bytes.Buffer
+	if code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb); code != 1 || !strings.Contains(errb.String(), "branch_prefix = me/") {
+		t.Errorf("exit %d: %s%s", code, out.String(), errb.String())
+	}
+	if ch := f.changes(); len(ch) != 0 {
+		t.Errorf("agent-deck launched: %q", ch)
+	}
+	if b := git(t, main, "branch", "--list", "*task/T1"); b != "" {
+		t.Errorf("branch created: %q", b)
+	}
+}
+
+func TestLaunchWithoutWorktreePathNamesTheList(t *testing.T) {
+	_, main, task := launchRepo(t)
+	t.Setenv("FAKE_NOPATH", "1")
+	var out, errb bytes.Buffer
+	code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb)
+	for _, want := range []string{"MISMATCH", "agent-deck remove new-1", "git -C " + main + " worktree list; git -C " + main + " worktree remove <that worktree>", "branch -D feature/task/T1"} {
+		if !strings.Contains(errb.String(), want) {
+			t.Errorf("stderr lacks %q:\n%s", want, errb.String())
+		}
+	}
+	if code != 1 || strings.Contains(errb.String(), "worktree remove ;") {
+		t.Errorf("exit %d: %s", code, errb.String())
 	}
 }

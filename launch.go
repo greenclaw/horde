@@ -146,7 +146,11 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 	}
 
 	// agent-deck reuses a branch of this name made beforehand (probed 2026-12-07); the post-launch check catches a change
-	branch := worktreeBranchPrefix(home) + "task/" + id
+	prefix, err := worktreeBranchPrefix(home)
+	if err != nil {
+		return refuse("%v", err)
+	}
+	branch := prefix + "task/" + id
 	tip, create, msg := launchBranch(main, brief.base, branch, stderr)
 	if msg != "" {
 		return refuse("%s", msg)
@@ -229,9 +233,13 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	if head != tip || out.Branch != branch {
+		remove := fmt.Sprintf("git -C %s worktree remove %s", main, out.Path)
+		if out.Path == "" {
+			remove = fmt.Sprintf("git -C %s worktree list; git -C %s worktree remove <that worktree>", main, main)
+		}
 		fmt.Fprintf(stderr, "launch: MISMATCH: worktree %q of session %s is on branch %q at %s, not on %s at %s; the session is live with its message. "+
-			"Clean up: agent-deck session stop %s; agent-deck remove %s; git -C %s worktree remove %s%s\n",
-			out.Path, out.ID, out.Branch, head, branch, tip, out.ID, out.ID, main, out.Path, cleanup)
+			"Clean up: agent-deck session stop %s; agent-deck remove %s; %s%s\n",
+			out.Path, out.ID, out.Branch, head, branch, tip, out.ID, out.ID, remove, cleanup)
 		return 1
 	}
 	fmt.Fprintf(stdout, "launch: ok (%s on %s, effort %s)\n", harness, model, effort)
@@ -279,20 +287,32 @@ func launchBranch(main, base, branch string, stderr io.Writer) (tip string, crea
 	return tip, false, ""
 }
 
-var branchPrefixRe = regexp.MustCompile(`^branch_prefix\s*=\s*"([^"]*)"`)
+var (
+	branchPrefixKeyRe = regexp.MustCompile(`^branch_prefix\s*=`)
+	branchPrefixRe    = regexp.MustCompile(`^branch_prefix\s*=\s*(?:"([^"\\]*)"|'([^']*)')\s*(?:#.*)?$`)
+)
 
-// worktreeBranchPrefix is agent-deck's [worktree] branch_prefix from its config.toml, "feature/" when unset.
-// ponytail: a line scan of one TOML key; reads only ~/.agent-deck/config.toml
-func worktreeBranchPrefix(home string) string {
-	data, _ := os.ReadFile(filepath.Join(home, ".agent-deck", "config.toml"))
+// worktreeBranchPrefix is agent-deck's [worktree] branch_prefix from its config.toml, "feature/" when unset; a
+// branch_prefix line it cannot read is an error, so the launch stops before horde creates a branch of another name.
+// ponytail: a line scan of one TOML key (basic and literal strings, no escapes); reads only ~/.agent-deck/config.toml
+func worktreeBranchPrefix(home string) (string, error) {
+	path := filepath.Join(home, ".agent-deck", "config.toml")
+	data, _ := os.ReadFile(path)
 	section := ""
 	for _, line := range strings.Split(string(data), "\n") {
 		line = strings.TrimSpace(line)
 		if strings.HasPrefix(line, "[") {
-			section = line
-		} else if m := branchPrefixRe.FindStringSubmatch(line); m != nil && section == "[worktree]" {
-			return os.ExpandEnv(m[1])
+			section, _, _ = strings.Cut(strings.ReplaceAll(line, " ", ""), "]")
+			continue
 		}
+		if section != "[worktree" || !branchPrefixKeyRe.MatchString(line) {
+			continue
+		}
+		m := branchPrefixRe.FindStringSubmatch(line)
+		if m == nil {
+			return "", fmt.Errorf("cannot read agent-deck's branch prefix in %s: %s", path, line)
+		}
+		return os.ExpandEnv(m[1] + m[2]), nil
 	}
-	return "feature/"
+	return "feature/", nil
 }
