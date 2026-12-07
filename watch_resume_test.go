@@ -286,3 +286,45 @@ func TestWatchResumeAfterALaunchWithoutAClaim(t *testing.T) {
 		t.Fatalf("after a launch: resumes=%d", resumes(r))
 	}
 }
+
+// A failed resume check on a repo's first tick does not defer the task's seeding: its later claim is offered.
+func TestWatchResumeFailedCheckDoesNotSeedALaterClaim(t *testing.T) {
+	r, dir, wt, _ := resumeRigFull(t, "waiting", overloadEntry, "landed")
+	r.transcript(wt, "waiting", filepath.Join(t.TempDir(), "missing.jsonl"))
+	r.pending("lead-1", "exec-cc") // the lead has not seen the child's record: the claim is offered
+	if err := os.Remove(filepath.Join(r.home, "watch.json")); err != nil {
+		t.Fatal(err)
+	}
+	if out := r.tick(); !strings.Contains(out, "transcript unreadable") {
+		t.Fatalf("the resume check did not fail:\n%s", out)
+	}
+	sc := stopCheck{OK: true, Tree: wt, Session: "cc-sess-1", ReportSHA256: "s2", Head: "h2", CheckedAt: time.Now().Format(time.RFC3339Nano)}
+	r.writeStopCheck(dir, sc)
+	r.tick()
+	if r.received("lead-1", claimedEventID(canon(dir), sc)) != 1 {
+		t.Fatalf("claim not offered:\n%s", r.sent("lead-1"))
+	}
+}
+
+// A pending candidate whose executor recovered and then stopped is not reported as not resumed.
+func TestWatchResumeRecoveredThenStoppedIsNoNotice(t *testing.T) {
+	r, _, wt, tr := resumeRigFull(t, "waiting", overloadEntry, "landed")
+	r.tick() // first seen
+	write(t, tr, read(t, tr)+`{"type":"user","isSidechain":false,"timestamp":"2026-12-07T07:45:00.000Z","message":{"role":"user","content":"continue"}}`+"\n"+normalEntry+"\n")
+	r.transcript(wt, "stopped", tr)
+	r.tick()
+	r.tick()
+	if strings.Contains(r.sent("lead-1"), "API overload") {
+		t.Fatalf("false notice:\n%s", r.sent("lead-1"))
+	}
+}
+
+func TestWatchResumeStoppedUnreadableSaysSo(t *testing.T) {
+	r, _, wt, _ := resumeRigFull(t, "waiting", overloadEntry, "landed")
+	r.tick() // first seen
+	r.transcript(wt, "stopped", filepath.Join(t.TempDir(), "missing.jsonl"))
+	r.tick()
+	if !strings.Contains(r.sent("lead-1"), "the executor session is stopped and its transcript is unreadable") {
+		t.Fatalf("lead:\n%s", r.sent("lead-1"))
+	}
+}

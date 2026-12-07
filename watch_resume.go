@@ -124,6 +124,17 @@ func resumeExecutor(taskID, taskDir, repoCanon string, sc stopCheck, hasSC bool,
 		if rs.ErrorAt == "" {
 			return
 		}
+		errorAt, overloaded, err := lastOverload(row.TranscriptPath)
+		switch {
+		case err != nil:
+			return raise(fmt.Sprintf("the executor session is %s and its transcript is unreadable", row.Status))
+		case !overloaded: // it recovered (a resume landed or someone typed) before it stopped
+			rs.clearCandidate()
+			return
+		case errorAt != rs.ErrorAt:
+			rs.clearCandidate()
+			rs.ErrorAt, rs.FirstSeen = errorAt, now
+		}
 		if rs.Notice == "" && lastFailed() {
 			return raise("the resume message failed or is uncertain")
 		}

@@ -861,6 +861,7 @@ func scanOpenTasks(repos []string, state *watchState, say, warn func(string, ...
 func collectExecutorEvents(repoTasks map[string][]string, wd *watchDeck, state *watchState, say, warn func(string, ...any)) ([]execEvent, map[string]bool, map[string]bool) {
 	var open []execEvent
 	erroredTasks := map[string]bool{}
+	resumeErrored := map[string]bool{} // a failed resume check: offers kept, seeding not deferred
 	erroredRepos := map[string]bool{}
 	repos := slices.Sorted(maps.Keys(repoTasks))
 	sessionByID := make(map[string]watchSession, len(wd.sessions))
@@ -937,7 +938,7 @@ func collectExecutorEvents(repoTasks map[string][]string, wd *watchDeck, state *
 			if ee, ok, failed := resumeExecutor(taskID, taskDir, repoCanon, sc, hasSC, scPath, execSess, hasExec && execErr == nil, wd, state, say, warn); ok {
 				resumeEvents = append(resumeEvents, ee) // never seeded: it takes two ticks of watching to arise
 			} else if failed {
-				markErr()
+				resumeErrored[taskDir] = true // keeps the task's offers, but never defers its seeding
 			}
 			if execErr == nil && hasExec && (execSess.Tool == "antigravity" || execSess.Tool == "") {
 				row, rowErr := wd.statusRow(execSess)
@@ -1012,6 +1013,7 @@ func collectExecutorEvents(repoTasks map[string][]string, wd *watchDeck, state *
 			return execRepoFromTaskDir(td) == repoCanon && !erroredTasks[td]
 		})
 	}
+	maps.Copy(erroredTasks, resumeErrored)
 	return open, erroredTasks, erroredRepos
 }
 
