@@ -15,7 +15,7 @@ import (
 	"slices"
 	"strings"
 	"syscall"
-	"text/template"
+	"text/template" // nosemgrep: go.lang.security.audit.xss.import-text-template.import-text-template -- renders prompts for headless agents, never HTML
 	"time"
 )
 
