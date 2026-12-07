@@ -81,7 +81,7 @@ func parseReview(answer string) parsedReview {
 			} else {
 				p.minor++
 			}
-		case (line[0] == ' ' || line[0] == '\t') && len(p.findings) > 0:
+		case (line[0] == ' ' || line[0] == '\t') && len(p.findings) > 0 && !fLineRe.MatchString(strings.TrimLeft(line, " \t")):
 			p.findings[len(p.findings)-1] += "\n" + line
 		case line == "No findings." && !none && len(p.findings) == 0:
 			none = true
@@ -291,6 +291,8 @@ func (g *gateRun) fixRound(findings string, k int, delivered []sentRow, bad int)
 	}
 	if r, ok := lastRound(delivered); ok && r.Head == g.head {
 		return g.lead(fmt.Sprintf("the executor claimed again without a commit after %s; read its answers", filepath.Base(r.File)))
+	} else if ok && r.Head == "" { // unknown: it may be this head, and the same findings must not go out again
+		return g.lead(fmt.Sprintf("the head at the delivery of %s is unknown, so a commit since then is not proven; read the executor's answers", filepath.Base(r.File)))
 	}
 	names, err := filepath.Glob(filepath.Join(g.dir, "fix-round-*.md"))
 	if err != nil {
@@ -319,14 +321,18 @@ func (g *gateRun) fixRound(findings string, k int, delivered []sentRow, bad int)
 	if err := decisionNote(g.dir, path); err != nil {
 		return g.lead(foldLines(err.Error()))
 	}
-	if err := writeAtomic(path, []byte(fmt.Sprintf(fixRoundHeader, n, g.head)+findings)); err != nil {
+	// The row comes before the file: a run that dies between them leaves a row without a file, which the next run
+	// fills, never a file of the gate's that reads as the lead's. One row per round, for the owner's measure.
+	if mine, err := gateWrote(g.dir, filepath.Base(path)); err != nil {
 		return failed(err.Error())
-	}
-	if n != top { // recorded once per round, for the owner's measure of the rounds the gate wrote
+	} else if !mine {
 		row := sendRow{At: time.Now().UTC().Format(time.RFC3339), Kind: "fix-round", File: path, Head: g.head, Result: "written", By: "gate"}
 		if err := appendSendRow(g.dir, row); err != nil {
 			return failed(err.Error())
 		}
+	}
+	if err := writeAtomic(path, []byte(fmt.Sprintf(fixRoundHeader, n, g.head)+findings)); err != nil {
+		return failed(err.Error())
 	}
 	var sendErr bytes.Buffer
 	if runSend([]string{g.dir, path}, g.stdout, io.MultiWriter(g.stderr, &sendErr)) != 0 {

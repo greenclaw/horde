@@ -664,6 +664,18 @@ func TestGateFixRoundNotDelivered(t *testing.T) {
 	}
 }
 
+// A run that died between the gate's row and its file: the next run writes that round, with no second row.
+func TestGateFixRoundRowWithoutFile(t *testing.T) {
+	r := newGateRig(t, gateReviewAnswer)
+	r.answered()
+	if err := appendSendRow(r.taskDir, sendRow{At: time.Now().UTC().Format(time.RFC3339), Kind: "fix-round", File: filepath.Join(r.taskDir, "fix-round-1.md"), Head: r.headSHA, Result: "written", By: "gate"}); err != nil {
+		t.Fatal(err)
+	}
+	if code, out, last := r.gate(); code != 0 || last != "gate: fix round 1 sent (4 findings)" || r.gateRounds() != 1 {
+		t.Fatalf("%d %s %d", code, out, r.gateRounds())
+	}
+}
+
 func TestGateLeadDecides(t *testing.T) {
 	freeform := read(t, "testdata/review-freeform-fix-first.md")
 	for name, tc := range map[string]struct {
@@ -676,6 +688,13 @@ func TestGateLeadDecides(t *testing.T) {
 		"a draft of the lead": {func(r *gateRig) { write(r.t, filepath.Join(r.taskDir, "fix-round-1.md"), "- [fix] mine\n") },
 			"fix-round-1.md was never delivered and horde gate did not write it: send it or remove it"},
 		"subagent": {func(r *gateRig) { r.setBrief("subagent", pkgSpecS) }, "Mode: subagent: send the findings to the executor with SendMessage yourself"},
+		"round delivered on an unknown head": {func(r *gateRig) {
+			fix := filepath.Join(r.taskDir, "fix-round-1.md")
+			write(r.t, fix, "- [fix] mine\n")
+			if err := appendSendRow(r.taskDir, sendRow{At: time.Now().UTC().Format(time.RFC3339), Kind: "message", File: fix, Result: "landed"}); err != nil {
+				r.t.Fatal(err)
+			}
+		}, "the head at the delivery of fix-round-1.md is unknown, so a commit since then is not proven; read the executor's answers"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newGateRig(t, gateReviewAnswer)
@@ -689,7 +708,7 @@ func TestGateLeadDecides(t *testing.T) {
 			if rows := r.rows(); len(rows) != len(before) {
 				t.Errorf("rows written: %+v", rows[len(before):])
 			}
-			if name != "a draft of the lead" {
+			if name == "subagent" || strings.HasPrefix(name, "no findings") || name == "free-form report" {
 				if _, err := os.Stat(filepath.Join(r.taskDir, "fix-round-1.md")); err == nil {
 					t.Error("a fix round was written")
 				}
@@ -722,6 +741,7 @@ func TestParseReview(t *testing.T) {
 		"- F1 | minor | a.go | x\n**Verdict:** fix first":                                   "bad: **Verdict:** fix first",
 		"- F1 | minor | a.go | x\nVerdict: fix first (F1 only)":                             "bad: Verdict: fix first (F1 only)",
 		"no findings\nVerdict: ship":                                                        "bad: no findings",
+		"- F1 | minor | a.go | x\n - F2 | minor | b.go | y\nVerdict: fix first":             "bad:  - F2 | minor | b.go | y",
 	} {
 		p := parseReview(answer)
 		got := fmt.Sprint(len(p.findings))

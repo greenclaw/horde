@@ -20,6 +20,7 @@ import (
 var (
 	briefModelWordRe = regexp.MustCompile(`(?m)^Model:[ \t]*(\S+)`)
 	briefMethodRe    = regexp.MustCompile(`(?m)^Methodology:[ \t]*(\S+)`)
+	gateRoundRe      = regexp.MustCompile(`^# Fix round [0-9]+: every finding of the reviews of \S+, written by horde gate\n`) // fixRoundHeader
 	roundLabelRe     = regexp.MustCompile(`^\s*(?:(?:[-*]|[0-9]+\.)\s+)?\[(brief|fix|execution|review)\]`)
 )
 
@@ -194,9 +195,10 @@ func (d *digest) addRoundsTask(cells map[[3]string]*roundsAcc, dir string) {
 		if !ok {
 			continue
 		}
+		gateRound := gateRoundRe.Match(data) // its continuation lines quote reviewers: only its own [review] lines are labels
 		for _, line := range bytes.Split(data, []byte("\n")) {
 			switch m := roundLabelRe.FindSubmatch(line); {
-			case m == nil:
+			case m == nil, gateRound && !bytes.HasPrefix(line, []byte("- [review] ")):
 			case string(m[1]) == "brief":
 				c.Brief++
 			case string(m[1]) == "fix":
