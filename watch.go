@@ -50,6 +50,7 @@ type watchState struct {
 	OwnerChecked     map[string]time.Time              `json:"owner_checked,omitempty"`      // canonical repo path -> its last GitHub check
 	Offers           map[string]map[string]*watchOffer `json:"offers"`                       // event id, then recipient session id
 	Sends            []queuedSend                      `json:"sends,omitempty"`              // queued, outcome not yet known
+	Resume           map[string]*resumeState           `json:"resume,omitempty"`             // canonical task dir -> its API-overload resumes (watch_resume.go)
 }
 
 // watchOffer is what one recipient has had of one event.
@@ -272,6 +273,14 @@ func (s *watchState) prune(open []watchEvent, erroredTasks, erroredRepos map[str
 		if slices.ContainsFunc(open, func(e watchEvent) bool { return e.id == id }) {
 			return false
 		}
+		if strings.HasPrefix(id, "rs-") { // a resume send, kept until the task's next resume or its end
+			for _, rs := range s.Resume {
+				if rs.Last == id {
+					return false
+				}
+			}
+			return true
+		}
 		if strings.HasPrefix(id, "ex-") {
 			taskDir := s.ExecTasks[id]
 			if taskDir != "" {
@@ -286,6 +295,10 @@ func (s *watchState) prune(open []watchEvent, erroredTasks, erroredRepos map[str
 			}
 		}
 		return true
+	})
+	maps.DeleteFunc(s.Resume, func(taskDir string, _ *resumeState) bool {
+		fi, err := os.Stat(taskDir)
+		return err != nil || !fi.IsDir() || fileExists(filepath.Join(taskDir, "ship.json")) || fileExists(filepath.Join(taskDir, "closed.json"))
 	})
 	maps.DeleteFunc(s.ExecTasks, func(id, _ string) bool {
 		return s.Offers[id] == nil
@@ -848,6 +861,7 @@ func scanOpenTasks(repos []string, state *watchState, say, warn func(string, ...
 func collectExecutorEvents(repoTasks map[string][]string, wd *watchDeck, state *watchState, say, warn func(string, ...any)) ([]execEvent, map[string]bool, map[string]bool) {
 	var open []execEvent
 	erroredTasks := map[string]bool{}
+	resumeErrored := map[string]bool{} // a failed resume check: offers kept, seeding not deferred
 	erroredRepos := map[string]bool{}
 	repos := slices.Sorted(maps.Keys(repoTasks))
 	sessionByID := make(map[string]watchSession, len(wd.sessions))
@@ -862,7 +876,7 @@ func collectExecutorEvents(repoTasks map[string][]string, wd *watchDeck, state *
 			continue
 		}
 		tasksDir := filepath.Join(repoCanon, ".horde", "tasks")
-		var repoEvents []execEvent
+		var repoEvents, resumeEvents []execEvent
 		var repoErrored []string
 		for _, taskID := range repoTasks[repoCanon] {
 			taskDir := filepath.Join(tasksDir, taskID)
@@ -921,6 +935,11 @@ func collectExecutorEvents(repoTasks map[string][]string, wd *watchDeck, state *
 				}
 				repoEvents = append(repoEvents, ce)
 			}
+			if ee, ok, failed := resumeExecutor(taskID, taskDir, repoCanon, sc, hasSC, scPath, execSess, hasExec && execErr == nil, wd, state, say, warn); ok {
+				resumeEvents = append(resumeEvents, ee) // never seeded: it takes two ticks of watching to arise
+			} else if failed {
+				resumeErrored[taskDir] = true // keeps the task's offers, but never defers its seeding
+			}
 			if execErr == nil && hasExec && (execSess.Tool == "antigravity" || execSess.Tool == "") {
 				row, rowErr := wd.statusRow(execSess)
 				if rowErr != nil {
@@ -966,6 +985,7 @@ func collectExecutorEvents(repoTasks map[string][]string, wd *watchDeck, state *
 				}
 			}
 		}
+		open = append(open, resumeEvents...)
 		if !slices.Contains(state.SeededRepos, repoCanon) {
 			for _, ee := range repoEvents {
 				state.seed([]watchEvent{ee.event})
@@ -993,6 +1013,7 @@ func collectExecutorEvents(repoTasks map[string][]string, wd *watchDeck, state *
 			return execRepoFromTaskDir(td) == repoCanon && !erroredTasks[td]
 		})
 	}
+	maps.Copy(erroredTasks, resumeErrored)
 	return open, erroredTasks, erroredRepos
 }
 
