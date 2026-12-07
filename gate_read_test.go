@@ -96,8 +96,19 @@ func TestGateRunThatDidNotReadTheChangeFails(t *testing.T) {
 		}, false},
 		"saved large diff, file read": {func(r *gateRig) []toolCall {
 			return []toolCall{{"Bash", "git diff " + r.baseSHA + ".." + r.headSHA, true, "<persisted-output>\nPreview (first 2KB):\n" + fakePatch, "/c/tool-results/x.txt"},
-				{"Read", "/c/tool-results/x.txt", true, "", ""}}
+				{"Read", "/c/tool-results/x.txt", true, "1\tdiff --git a/b.txt b/b.txt\n2\t+b\n", ""}}
 		}, true},
+		"saved large log, patch after the preview, file read": {func(r *gateRig) []toolCall {
+			return []toolCall{{"Bash", "git log -p " + r.baseSHA + ".." + r.headSHA, true, "<persisted-output>\nPreview (first 2KB):\ncommit 1\n    a long message\n", "/c/tool-results/y.txt"},
+				{"Read", "/c/tool-results/y.txt", true, "1\tcommit 1\n2\t    a long message\n900\tdiff --git a/b.txt b/b.txt\n", ""}}
+		}, true},
+		"saved large log without a patch, file read": {func(r *gateRig) []toolCall {
+			return []toolCall{{"Bash", "git log " + r.baseSHA + ".." + r.headSHA, true, "<persisted-output>\nPreview (first 2KB):\ncommit 1\n", "/c/tool-results/z.txt"},
+				{"Read", "/c/tool-results/z.txt", true, "1\tcommit 1\n2\t    quotes diff --git a/x b/x\n", ""}}
+		}, false},
+		"log whose message quotes a patch header": {func(r *gateRig) []toolCall {
+			return []toolCall{{"Bash", "git log " + r.baseSHA + ".." + r.headSHA, true, "commit 1\n\n    it requires\n    diff --git a/x b/x\n", ""}}
+		}, false},
 		"read of a changed file": {func(r *gateRig) []toolCall {
 			return []toolCall{{"Bash", "git diff --stat", false, "", ""}, {"Read", filepath.Join(r.worktree, "b.txt"), true, "", ""}}
 		}, true},

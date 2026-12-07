@@ -18,6 +18,9 @@ import (
 var (
 	sessionIDRe  = regexp.MustCompile(`^[A-Za-z0-9-]+$`)
 	projectDirRe = regexp.MustCompile(`[^A-Za-z0-9]`)
+	// a patch header at a line start (git log indents a commit message); a Read shows "<n>\t" before each line
+	patchRe     = regexp.MustCompile(`(?m)^diff --git `)
+	readPatchRe = regexp.MustCompile(`(?m)^\s*\d+\tdiff --git `)
 )
 
 const refusedHead = "Refused calls:"
@@ -84,8 +87,8 @@ func resultText(raw json.RawMessage) string {
 
 // readTheChange is nil when the transcript of session id shows a successful call that read the change from..head in
 // tree: git diff, show or log of a range ending at head (git show <head> too) whose output holds a patch, or a Read of a
-// file the change touches. A large output is saved to a file and the agent sees a 2 KB preview, so such a diff counts
-// once that file is Read. A transcript that cannot be found or read is an error: the kind fails closed.
+// file the change touches. A large output is saved to a file and the agent sees a 2 KB preview, so such a call counts
+// once a Read of that file shows a patch. A transcript that cannot be found or read is an error: the kind fails closed.
 func readTheChange(tree, id, from, head string) error {
 	path, err := transcriptPath(tree, id)
 	if err != nil {
@@ -131,21 +134,22 @@ func readTheChange(tree, id, from, head string) error {
 			case e.Type == "assistant" && it.Type == "tool_use":
 				calls[it.ID] = it
 			case e.Type != "user" || it.Type != "tool_result" || it.IsError:
-			case c.Name == "Read" && (slices.Contains(touched, relTo(real, c.Input.FilePath)) || saved[filepath.Clean(c.Input.FilePath)]):
+			case c.Name == "Read" && slices.Contains(touched, relTo(real, c.Input.FilePath)),
+				c.Name == "Read" && saved[filepath.Clean(c.Input.FilePath)] && readPatchRe.MatchString(resultText(it.Content)):
 				return nil
-			case c.Name == "Bash" && readsRange(c.Input.Command, trees, fromSHA, head) && strings.Contains(resultText(it.Content), "diff --git"):
+			case c.Name == "Bash" && readsRange(c.Input.Command, trees, fromSHA, head):
 				var out struct {
 					Saved string `json:"persistedOutputPath"`
 				}
-				if json.Unmarshal(e.ToolUseResult, &out) == nil && out.Saved != "" {
+				if json.Unmarshal(e.ToolUseResult, &out) == nil && out.Saved != "" { // the preview may end before the patch
 					saved[filepath.Clean(out.Saved)] = true
-					continue
+				} else if patchRe.MatchString(resultText(it.Content)) {
+					return nil
 				}
-				return nil
 			}
 		}
 	}
-	return fmt.Errorf("the run did not read the change: no successful git diff, show or log of %.7s..%.7s that printed a patch (a saved large output counts once its file is Read) and no Read of a changed file", fromSHA, head)
+	return fmt.Errorf("the run did not read the change: no successful git diff, show or log of %.7s..%.7s that printed a patch (a saved large output counts once a Read of its file shows one) and no Read of a changed file", fromSHA, head)
 }
 
 // relTo is p relative to the resolved tree real, "" when it is outside.
