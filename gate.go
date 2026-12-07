@@ -53,7 +53,7 @@ var renameFile = os.Rename // a test makes it fail
 type gateRun struct {
 	dir, tree, base, head, mode string
 	standard                    string
-	allow, deny, checks         []string // the tool rules of every agent, and the profile commands among them
+	allow, deny                 []string // the tool rules of every agent
 	stdout, stderr              io.Writer
 	ctx                         context.Context // cancelled by SIGINT, SIGTERM or SIGHUP: every agent's group is killed
 	mu                          sync.Mutex      // reviewers print and record from their own goroutines
@@ -147,9 +147,7 @@ func runGate(args []string, stdout, stderr io.Writer) int {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return refuse("%v", err)
 	}
-	if g.allow, g.deny, g.checks, err = toolRules(profile); err != nil {
-		return refuse("%v", err)
-	}
+	g.allow, g.deny = toolRules(g.tree)
 	g.standard = profileStandard(profile)
 
 	rows, bad, err := deliveredRows(dir)
@@ -282,7 +280,7 @@ func (g *gateRun) riskPhase() int {
 			return failed(err.Error())
 		}
 		fmt.Fprintln(g.stdout, "risk list: asking opus")
-		answer, err := g.claude("opus", "medium", riskTimeout, prompt)
+		answer, refused, err := g.claude("opus", "medium", riskTimeout, prompt, g.base)
 		if err == nil {
 			err = treeAt(g.tree, g.head)
 		}
@@ -296,7 +294,7 @@ func (g *gateRun) riskPhase() int {
 		if err != nil {
 			return failed(err.Error())
 		}
-		fmt.Fprintln(g.stdout, "risk list: written to "+path)
+		fmt.Fprintln(g.stdout, "risk list: written to "+path+refusedCount(refused))
 	} else if err != nil {
 		return failed(err.Error())
 	}
@@ -416,7 +414,7 @@ func (g *gateRun) review(kind, model string, prev *reviewRow, delivered []sentRo
 		return "", "", err
 	}
 	g.say(fmt.Sprintf("review %s: started (%s, %.7s..%.7s)", kind, model, data["From"], g.head))
-	answer, err := g.claude(model, "high", reviewTimeout, prompt)
+	answer, err := withRefused(g.claude(model, "high", reviewTimeout, prompt, data["From"].(string)))
 	if err != nil {
 		return "", "", err
 	}
@@ -496,5 +494,5 @@ func (g *gateRun) summary(kind, file string) string {
 	if verdict == "" {
 		verdict = "no Verdict line"
 	}
-	return fmt.Sprintf("review %s: %s %s %s", kind, verdict, parseReview(string(data)).counts(), file)
+	return fmt.Sprintf("review %s: %s %s%s %s", kind, verdict, parseReview(string(data)).counts(), refusedNote(string(data)), file)
 }

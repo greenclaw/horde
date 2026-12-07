@@ -29,13 +29,9 @@ var (
 
 // userInstructions is the owner's own CLAUDE.md, which a run without user settings does not load; "" when there is none.
 func userInstructions() string {
-	dir := os.Getenv("CLAUDE_CONFIG_DIR")
-	if dir == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return ""
-		}
-		dir = filepath.Join(home, ".claude")
+	dir, err := claudeConfigDir()
+	if err != nil {
+		return ""
 	}
 	p := filepath.Join(dir, "CLAUDE.md")
 	if fi, err := os.Stat(p); err != nil || fi.IsDir() {
@@ -127,52 +123,41 @@ func render(text string, data any) (string, error) {
 	return b.String(), err
 }
 
-// toolRules are what a headless run may do without a prompt (in dontAsk mode everything else is refused): read, search,
-// read-only git and exactly the profile's check commands (one real run, 2026-12-07: a write, a redirect, git commit and git -C were
-// refused). git's --output writes a file, so it is denied.
-// A profile command with * is refused: in an allow rule it is a wildcard.
-func toolRules(profile []byte) (allow, deny, checks []string, err error) {
+// toolRules are what a headless run may do without a prompt (in dontAsk mode everything else is refused): read, search
+// and read-only git, also as git -C <tree> (one real run, 2026-12-07: a write, a redirect and git commit were refused,
+// and git -C until it was allowed here). git's --output writes a file, so it is denied. The project's checks are not allowed: they ran before the
+// claim, and they can write build outputs.
+func toolRules(tree string) (allow, deny []string) {
 	allow = []string{"Read", "Grep", "Glob"}
+	trees := []string{tree}
+	if real, err := filepath.EvalSymlinks(tree); err == nil && real != tree {
+		trees = append(trees, real)
+	}
 	for _, c := range gitReads {
 		allow = append(allow, "Bash(git "+c+":*)")
+		for _, t := range trees {
+			allow = append(allow, "Bash(git -C "+t+" "+c+":*)")
+		}
 		deny = append(deny, "Bash(git "+c+"*--output*)")
 	}
-	for _, key := range []string{"Tests:", "Lint:", "Docs:"} {
-		line, _ := profileLine(profile, key)
-		for _, cmd := range strings.Split(profileValue(strings.TrimPrefix(line, key)), "&&") {
-			cmd = strings.TrimSpace(cmd)
-			if m := spanRe.FindStringSubmatch(cmd); m != nil { // `go vet ./...` (as CI runs it)
-				cmd = m[1]
-			}
-			switch cmd = unquote(strings.TrimSpace(cmd)); {
-			case cmd == "" || noneRe.MatchString(strings.ToLower(cmd)):
-			case strings.Contains(cmd, "*"):
-				return nil, nil, nil, fmt.Errorf("the profile's %s command %q contains *, which an allow rule reads as a wildcard; write it without *", strings.TrimSuffix(key, ":"), cmd)
-			default:
-				allow, checks = append(allow, "Bash("+cmd+")"), append(checks, cmd)
-			}
-		}
-	}
-	return allow, deny, checks, nil
+	return allow, append(deny, "Bash(git -C*--output*)")
 }
 
 var gitReads = []string{"diff", "log", "show", "status", "blame", "ls-files"} // no git grep: -O runs a pager
 
 // allowedText tells an agent what will run, so that it does not try a call that is refused.
 func (g *gateRun) allowedText() string {
-	s := "the Read, Grep and Glob tools; git " + strings.Join(gitReads, ", ") + " (never --output)"
-	if len(g.checks) > 0 {
-		s += "; and exactly these commands: " + strings.Join(g.checks, ", ")
-	}
-	return s
+	return "the Read, Grep and Glob tools; git " + strings.Join(gitReads, ", ") + ", also as git -C " + g.tree +
+		" <command> (never --output); one command per call, without a pipe, ; or &&"
 }
 
 // claude is one headless read-only run in the executor's tree. No user, project or local settings load, so no allow
 // rule of theirs widens the list (managed settings still apply); there is no tool that edits files or starts agents.
-// A Stop hook can make the run answer twice: the JSON result is the last answer. A refused call fails the run.
+// A Stop hook can make the run answer twice: the JSON result is the last answer. refused names the refused calls; the
+// run fails when its transcript shows no successful read of the change from..head.
 var errInterrupted = errors.New("interrupted")
 
-func (g *gateRun) claude(model, effort string, timeout time.Duration, prompt string) (string, error) {
+func (g *gateRun) claude(model, effort string, timeout time.Duration, prompt, from string) (answer string, refused []string, err error) {
 	allow, deny := g.allow, g.deny
 	args := []string{"-p", "--model", model, "--effort", effort, "--output-format", "json",
 		"--setting-sources", "", "--strict-mcp-config", "--permission-mode", "dontAsk", "--tools", "Read,Grep,Glob,Bash"}
@@ -188,53 +173,58 @@ func (g *gateRun) claude(model, effort string, timeout time.Duration, prompt str
 	// A group of its own: a timeout, or the end of the run, also stops the checks it started, which write in the tree.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
-	err := cmd.Run()
+	err = cmd.Run()
 	if cmd.Process != nil {
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) // ESRCH when nothing is left
 	}
 	switch {
 	case g.ctx.Err() != nil:
-		return "", errInterrupted
+		return "", nil, errInterrupted
 	case ctx.Err() != nil:
-		return "", fmt.Errorf("claude -p timed out after %s", timeout)
+		return "", nil, fmt.Errorf("claude -p timed out after %s", timeout)
 	case err != nil && !errors.Is(err, exec.ErrWaitDelay):
-		return "", fmt.Errorf("claude -p failed: %v: %s %s", err, stdoutReason(stdout.Bytes()), oneLine(stderr.String(), 200))
+		return "", nil, fmt.Errorf("claude -p failed: %v: %s %s", err, stdoutReason(stdout.Bytes()), oneLine(stderr.String(), 200))
 	}
 	var res struct {
-		Result  string `json:"result"`
-		Subtype string `json:"subtype"`
-		IsError bool   `json:"is_error"`
-		Denials []struct {
+		Result    string `json:"result"`
+		Subtype   string `json:"subtype"`
+		IsError   bool   `json:"is_error"`
+		SessionID string `json:"session_id"`
+		Denials   []struct {
 			Tool  string         `json:"tool_name"`
 			Input map[string]any `json:"tool_input"`
 		} `json:"permission_denials"`
 	}
 	if err := json.Unmarshal(stdout.Bytes(), &res); err != nil {
-		return "", fmt.Errorf("claude -p output is not JSON: %w", err)
+		return "", nil, fmt.Errorf("claude -p output is not JSON: %w", err)
 	}
 	switch {
 	case res.IsError:
-		return "", fmt.Errorf("claude -p reported an error: %s", oneLine(res.Result, 200))
+		return "", nil, fmt.Errorf("claude -p reported an error: %s", oneLine(res.Result, 200))
 	case res.Subtype != "" && res.Subtype != "success":
-		return "", fmt.Errorf("claude -p ended with %s", res.Subtype)
-	case len(res.Denials) > 0: // in dontAsk mode a refused call is no error: the answer may rest on guesswork
-		var calls []string
-		for _, d := range res.Denials {
-			what := d.Tool
-			for _, k := range []string{"command", "file_path", "path", "pattern"} {
-				if v, ok := d.Input[k].(string); ok {
-					what += " " + v
-					break
-				}
+		return "", nil, fmt.Errorf("claude -p ended with %s", res.Subtype)
+	}
+	for _, d := range res.Denials { // in dontAsk mode a refused call is no error
+		what := d.Tool
+		for _, k := range []string{"command", "file_path", "path", "pattern"} {
+			if v, ok := d.Input[k].(string); ok {
+				what += " " + v
+				break
 			}
-			calls = append(calls, what)
 		}
-		return "", fmt.Errorf("%d tool call(s) refused: %s", len(calls), oneLine(strings.Join(calls, "; "), 300))
+		refused = append(refused, what)
 	}
-	if answer := strings.TrimSpace(res.Result); answer != "" {
-		return answer, nil
+	if answer = strings.TrimSpace(res.Result); answer == "" {
+		return "", nil, errors.New("claude -p returned an empty answer")
 	}
-	return "", errors.New("claude -p returned an empty answer")
+	// the answer may rest on guesswork when no call read the change
+	if err := readTheChange(g.tree, res.SessionID, from, g.head); err != nil {
+		if len(refused) > 0 {
+			err = fmt.Errorf("%w; %d tool call(s) refused: %s", err, len(refused), oneLine(strings.Join(refused, "; "), 300))
+		}
+		return "", nil, err
+	}
+	return answer, refused, nil
 }
 
 const fixRoundHeader = "# Fix round %d: every finding of the reviews of %.7s, written by horde gate\n\n" +

@@ -32,12 +32,22 @@ f=$(mktemp "$FAKE/prompt.XXXXXX")
 cat > "$f"
 if grep -q 'most likely wrong' "$f"; then k=risk; else k=$(sed -n 's/.*as the \([a-z-]*\) reviewer.*/\1/p' "$f" | head -1); fi
 mv "$f" "$f.$k"
-echo "$k deck=${AGENTDECK_INSTANCE_ID:-unset} dir=$(pwd -P) $*" >> "$FAKE/claude.log"
+echo "$k deck=${AGENTDECK_INSTANCE_ID:-unset} dir=$(pwd -P) $*" > "$f.log"
+cat "$f.log" >> "$FAKE/claude.log" # one write: a long line echoed by two runs at once interleaves
 [ -f "$FAKE/fail-$k" ] && { echo boom >&2; exit 1; }
 [ -f "$FAKE/slow-$k" ] && { (sleep 2; touch "$FAKE/late-$k") & exec sleep 30; }
 [ -f "$FAKE/move-$k" ] && git -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m moved
-cat "$FAKE/answer-$k"
+sid=$(basename "$f" | tr -c 'A-Za-z0-9\n' -)
+d="$CLAUDE_CONFIG_DIR/projects/$(pwd -P | tr -c 'A-Za-z0-9\n' -)"
+mkdir -p "$d"
+if [ -f "$FAKE/transcript-$k" ]; then cp "$FAKE/transcript-$k" "$d/$sid.jsonl"
+elif [ ! -f "$FAKE/notranscript-$k" ]; then # by default the run reads the range its prompt names
+	c=$(grep -o 'git diff [0-9a-f]*\.\.[0-9a-f]*' "$f.$k" | head -1)
+	printf '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"%s"}}]}}\n{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","is_error":false,"content":"diff --git a/b.txt b/b.txt"}]}}\n' "$c" > "$d/$sid.jsonl"
+fi
+sed "s/^{/{\"session_id\":\"$sid\",/" "$FAKE/answer-$k"
 `)
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
 	r.answerAs("risk", gateRiskAnswer)
 	r.answerAs("reviewer", review)
 	r.answerAs("silent-failure", review)
@@ -153,10 +163,14 @@ func TestGateRunsOnePhasePerRun(t *testing.T) {
 	if len(runs) != 1 || !strings.HasPrefix(runs[0], "risk deck=unset dir="+r.worktree+" -p --model opus --effort medium ") {
 		t.Fatalf("%q", runs)
 	}
-	for _, want := range []string{"--tools Read,Grep,Glob,Bash ", "--permission-mode dontAsk", "--setting-sources  ", "Bash(git diff:*)", "Bash(go test ./...)", "Bash(go vet ./...)", "Bash(git diff*--output*)"} {
+	for _, want := range []string{"--tools Read,Grep,Glob,Bash ", "--permission-mode dontAsk", "--setting-sources  ", "Bash(git diff:*)", "Bash(git diff*--output*)",
+		"Bash(git -C " + r.worktree + " diff:*)", "Bash(git -C*--output*)"} {
 		if !strings.Contains(runs[0], want) {
 			t.Errorf("argv lacks %q: %s", want, runs[0])
 		}
+	}
+	if strings.Contains(runs[0], "Bash(go ") { // the profile's checks ran before the claim
+		t.Errorf("argv allows a check: %s", runs[0])
 	}
 	if p := r.prompts("risk"); !strings.Contains(p, "git diff "+r.baseSHA[:7]) || !strings.Contains(p, "b.txt") || strings.Contains(p, "chose the narrow guard") {
 		t.Errorf("risk prompt: %s", p)
@@ -243,10 +257,12 @@ func TestGateFailedReviewerRecordsNothingAndIsRepeated(t *testing.T) {
 		"exit 1":     {func(r *gateRig) { write(r.t, filepath.Join(r.fake, "fail-silent-failure"), "") }, "boom"},
 		"no verdict": {func(r *gateRig) { r.answerAs("silent-failure", "looks fine") }, "no Verdict: line"},
 		"empty":      {func(r *gateRig) { r.answerAs("silent-failure", " ") }, "empty answer"},
-		"refused calls": {func(r *gateRig) {
-			r.answerJSON("silent-failure", map[string]any{"result": "no findings\nVerdict: ship", "is_error": false, "subtype": "success",
+		"every call refused": {func(r *gateRig) {
+			r.answerJSON("silent-failure", map[string]any{"result": gateClean, "is_error": false, "subtype": "success",
 				"permission_denials": []any{map[string]any{"tool_name": "Bash", "tool_input": map[string]any{"command": "cat a.go"}}, map[string]any{"tool_name": "Read", "tool_input": map[string]any{"file_path": "/x/a.go"}}}})
-		}, "2 tool call(s) refused: Bash cat a.go; Read /x/a.go"},
+			r.transcript("silent-failure", toolCall{"Bash", "git diff " + r.baseSHA + ".." + r.headSHA, false, "", ""}, toolCall{"Read", filepath.Join(r.worktree, "b.txt"), false, "", ""})
+		}, "and no Read of a changed file; 2 tool call(s) refused: Bash cat a.go; Read /x/a.go"},
+		"no transcript": {func(r *gateRig) { write(r.t, filepath.Join(r.fake, "notranscript-silent-failure"), "") }, "the run's transcript is unreadable"},
 		"max turns": {func(r *gateRig) {
 			r.answerJSON("silent-failure", map[string]any{"result": "Verdict: ship", "is_error": false, "subtype": "error_max_turns"})
 		}, "ended with error_max_turns"},
@@ -283,6 +299,8 @@ func TestGateFailedReviewerRecordsNothingAndIsRepeated(t *testing.T) {
 			}
 			os.Remove(filepath.Join(r.fake, "fail-silent-failure"))
 			os.Remove(filepath.Join(r.fake, "slow-silent-failure"))
+			os.Remove(filepath.Join(r.fake, "transcript-silent-failure"))
+			os.Remove(filepath.Join(r.fake, "notranscript-silent-failure"))
 			os.Remove(filepath.Join(r.fake, "claude.log"))
 			r.answerAs("silent-failure", gateReviewAnswer)
 			if code, out, _ = r.gate(); code != 0 || len(r.runs()) != 1 || !strings.HasPrefix(r.runs()[0], "silent-failure ") {
@@ -352,21 +370,6 @@ func TestGateDeltaNeedsReadableEarlierReview(t *testing.T) {
 	r.claim(3 * time.Second)
 	if code, out, _ := r.gate(); code != 2 || !strings.Contains(out, "the files sent since it are unknown") || len(r.runs()) != 0 {
 		t.Fatalf("%d %s %q", code, out, r.runs())
-	}
-}
-
-func TestGateToolRules(t *testing.T) {
-	allow, _, checks, err := toolRules([]byte("Tests: `go test ./...` (as CI)\nLint: none\nDocs: None yet\n"))
-	if err != nil || !slices.Equal(checks, []string{"go test ./..."}) || slices.Contains(allow, "Bash(none)") {
-		t.Errorf("%v %q %q", err, checks, allow)
-	}
-	if _, _, _, err := toolRules([]byte("Lint: golangci-lint run ./*\n")); err == nil || !strings.Contains(err.Error(), "golangci-lint run ./*") {
-		t.Errorf("a * command was not refused: %v", err)
-	}
-	r := newGateRig(t, gateReviewAnswer)
-	write(t, filepath.Join(r.mainDir, ".horde", "profile.md"), "Tests: go test ./x*\n")
-	if code, out, _ := r.gate(); code != 1 || !strings.Contains(out, "contains *") || len(r.runs()) != 0 {
-		t.Fatalf("%d %s", code, out)
 	}
 }
 
