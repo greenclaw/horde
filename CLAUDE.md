@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-Horde is a small framework on top of Claude Code for one developer who runs many sessions in parallel: a delegation contract (brief, report, stage owners) and, later, a closed learning loop. Git: default branch `main`. Single runtime: Claude Code. Each part names the native Claude Code feature that would replace it; when that ships, the part is deleted.
+Horde is a small framework on top of Claude Code for one developer who runs many sessions in parallel: a delegation contract (brief, report, stage owners) and, later, a closed learning loop. Git: default branch `main`. License: AGPL-3.0 (`LICENSE`). Single runtime: Claude Code. Each part names the native Claude Code feature that would replace it; when that ships, the part is deleted.
 
 Whatever code can and should control, code controls, not instructions (owner's founding rule, 2026-12-01). A new rule in a template, the skill or HORDE.md either names the code that enforces it or says why code cannot check it. A text rule that code could check is a debt with a task.
 
