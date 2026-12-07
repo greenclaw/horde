@@ -145,8 +145,8 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 		return refuse("no model: the brief's Model line offers alternatives or is missing; pass --model")
 	}
 
-	// ponytail: agent-deck's default [worktree] branch_prefix "feature/"; another prefix fails the post-launch check
-	branch := "feature/task/" + id
+	// agent-deck reuses a branch of this name made beforehand (probed 2026-12-07); the post-launch check catches a change
+	branch := worktreeBranchPrefix(home) + "task/" + id
 	tip, create, msg := launchBranch(main, brief.base, branch, stderr)
 	if msg != "" {
 		return refuse("%s", msg)
@@ -213,7 +213,15 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 		Branch string `json:"worktree_branch"`
 		Path   string `json:"worktree_path"`
 	}
-	_ = json.NewDecoder(&seen).Decode(&out)
+	if s := seen.String(); strings.Contains(s, "{") { // text agent-deck printed before its JSON is skipped
+		_ = json.NewDecoder(strings.NewReader(s[strings.Index(s, "{"):])).Decode(&out)
+	}
+	if out.ID == "" {
+		out.ID = id // the session title: agent-deck takes it wherever an id goes
+	}
+	if out.Path != "" && !filepath.IsAbs(out.Path) {
+		out.Path = filepath.Join(main, out.Path)
+	}
 	head := "unknown"
 	if out.Path != "" {
 		if h, err := gitOut("-C", out.Path, "rev-parse", "HEAD"); err == nil {
@@ -239,28 +247,52 @@ func launchBranch(main, base, branch string, stderr io.Writer) (tip string, crea
 	if _, err := doneRunFor(netTimeout, nil, main, "git", "fetch", "origin"); err != nil {
 		fmt.Fprintf(stderr, "launch: warning: %v\n", err)
 	}
-	full, err := gitOut("-C", main, "rev-parse", "--verify", "--quiet", base+"^{commit}")
-	if err != nil {
-		return "", false, fmt.Sprintf("brief Base %s is not a commit here", base)
+	full, err := gitOut("-C", main, "rev-parse", "--verify", base+"^{commit}")
+	if err != nil { // git's text tells an ambiguous short sha from an unknown one
+		return "", false, fmt.Sprintf("brief Base %s is not a commit here: %v", base, err)
 	}
 	wts, err := gitOut("-C", main, "worktree", "list", "--porcelain")
 	if err != nil {
 		return "", false, err.Error()
 	}
-	wt := ""
-	for _, line := range strings.Split(wts, "\n") {
-		if p, ok := strings.CutPrefix(line, "worktree "); ok {
-			wt = p
-		} else if line == "branch refs/heads/"+branch {
-			return "", false, fmt.Sprintf("branch %s is checked out in worktree %s", branch, wt)
+	for _, stanza := range strings.Split(wts, "\n\n") {
+		wt, _, _ := strings.Cut(strings.TrimPrefix(stanza, "worktree "), "\n")
+		if !strings.Contains(stanza+"\n", "\nbranch refs/heads/"+branch+"\n") {
+			continue
 		}
+		if strings.Contains(stanza, "\nprunable") { // its directory is gone, git still holds the branch for it
+			return "", false, fmt.Sprintf("branch %s is held by the stale worktree entry %s: git -C %s worktree prune", branch, wt, main)
+		}
+		return "", false, fmt.Sprintf("branch %s is checked out in worktree %s", branch, wt)
 	}
 	tip, err = gitOut("-C", main, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch)
 	if err != nil {
 		return full, true, ""
 	}
-	if _, err := gitOut("-C", main, "merge-base", "--is-ancestor", full, tip); err != nil {
+	var ee *exec.ExitError
+	switch _, err := doneRun(main, "git", "merge-base", "--is-ancestor", full, tip); {
+	case errors.As(err, &ee) && ee.ExitCode() == 1:
 		return "", false, fmt.Sprintf("branch %s exists at %s, not on Base %s", branch, tip, full)
+	case err != nil:
+		return "", false, err.Error()
 	}
 	return tip, false, ""
+}
+
+var branchPrefixRe = regexp.MustCompile(`^branch_prefix\s*=\s*"([^"]*)"`)
+
+// worktreeBranchPrefix is agent-deck's [worktree] branch_prefix from its config.toml, "feature/" when unset.
+// ponytail: a line scan of one TOML key; reads only ~/.agent-deck/config.toml
+func worktreeBranchPrefix(home string) string {
+	data, _ := os.ReadFile(filepath.Join(home, ".agent-deck", "config.toml"))
+	section := ""
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "[") {
+			section = line
+		} else if m := branchPrefixRe.FindStringSubmatch(line); m != nil && section == "[worktree]" {
+			return os.ExpandEnv(m[1])
+		}
+	}
+	return "feature/"
 }

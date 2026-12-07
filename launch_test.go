@@ -45,7 +45,7 @@ func launchRepo(t *testing.T, replace ...string) (f *beckFake, main, task string
 	write(t, filepath.Join(task, "brief.md"), brief)
 	write(t, filepath.Join(f.dir, "current.json"), `{"id":"beck-1","group":"g"}`)
 	// in front of the beck fake: a launch adds the worktree on the branch, as agent-deck does, and prints its JSON;
-	// FAKE_MOVE=1 commits on the branch once the worktree is there
+	// FAKE_ODD=1 prints a line before JSON with no id and a relative path; FAKE_MOVE=1 commits on the branch once the worktree is there
 	bin := filepath.Join(f.dir, "front")
 	if err := os.MkdirAll(bin, 0o755); err != nil {
 		t.Fatal(err)
@@ -60,6 +60,7 @@ func launchRepo(t *testing.T, replace ...string) (f *beckFake, main, task string
 		"for a; do m=$a; done; wt=$m/.worktrees/feature-task-T1\n"+
 		"git -C \"$m\" worktree add -q \"$wt\" feature/task/T1 || exit 1\n"+
 		"[ -z \"$FAKE_MOVE\" ] || git -C \"$wt\" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m moved || exit 1\n"+
+		"[ -z \"$FAKE_ODD\" ] || { echo 'a note first'; echo '{\"worktree_branch\":\"feature/task/T1\",\"worktree_path\":\".worktrees/feature-task-T1\"}'; exit 0; }\n"+
 		"printf '{\"id\":\"new-1\",\"worktree_branch\":\"feature/task/T1\",\"worktree_path\":\"%s\"}\\n' \"$wt\"\n")
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 	return f, main, task
@@ -301,6 +302,13 @@ func TestLaunchRefusesABadBase(t *testing.T) {
 			setBase(t, task, "Base: main @ "+git(t, main, "rev-parse", "HEAD"))
 			git(t, main, "branch", "feature/task/T1", "HEAD~1")
 		}, "branch feature/task/T1 exists at "},
+		{"stale worktree entry", func(t *testing.T, main, task string) {
+			gone := filepath.Join(t.TempDir(), "gone")
+			git(t, main, "worktree", "add", "-q", gone, "-b", "feature/task/T1", "HEAD~1")
+			if err := os.RemoveAll(gone); err != nil {
+				t.Fatal(err)
+			}
+		}, "worktree prune"},
 		{"branch checked out", func(t *testing.T, main, task string) {
 			git(t, main, "worktree", "add", "-q", filepath.Join(t.TempDir(), "other"), "-b", "feature/task/T1", "HEAD~1")
 		}, "branch feature/task/T1 is checked out in worktree "},
@@ -335,5 +343,42 @@ func TestLaunchHeadMismatchIsLoud(t *testing.T) {
 	}
 	if code != 1 || strings.Contains(out.String(), "launch: ok") {
 		t.Errorf("exit %d, stdout %q", code, out.String())
+	}
+}
+
+func TestLaunchReadsOddLaunchOutput(t *testing.T) {
+	_, _, task := launchRepo(t)
+	t.Setenv("FAKE_ODD", "1")
+	var out, errb bytes.Buffer
+	if code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb); code != 0 {
+		t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
+	}
+	t.Setenv("FAKE_ODD", "")
+	_, _, task = launchRepo(t)
+	t.Setenv("FAKE_MOVE", "1")
+	errb.Reset()
+	t.Setenv("FAKE_ODD", "1")
+	if code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb); code != 1 || !strings.Contains(errb.String(), "agent-deck remove T1;") {
+		t.Errorf("no id in the JSON: the cleanup must name the title; exit %d: %s", code, errb.String())
+	}
+}
+
+func TestWorktreeBranchPrefix(t *testing.T) {
+	home := t.TempDir()
+	if got := worktreeBranchPrefix(home); got != "feature/" {
+		t.Errorf("no config: %q", got)
+	}
+	if err := os.MkdirAll(filepath.Join(home, ".agent-deck"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for body, want := range map[string]string{
+		"[fork]\nbranch_prefix = \"f/\"\n[worktree]\n  auto_cleanup = false\n": "feature/",
+		"[worktree]\n  branch_prefix = \"me/\"\n":                              "me/",
+		"[worktree]\nbranch_prefix = \"\"\n":                                   "",
+	} {
+		write(t, filepath.Join(home, ".agent-deck", "config.toml"), body)
+		if got := worktreeBranchPrefix(home); got != want {
+			t.Errorf("%q: got %q, want %q", body, got, want)
+		}
 	}
 }
