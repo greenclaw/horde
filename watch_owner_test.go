@@ -18,15 +18,12 @@ func ownerRig(t *testing.T, issues string) *deckRig {
 	r.registerRepos(r.main)
 	r.sessions(fakeSession{"lead", "personal", r.main, "waiting"})
 	path := filepath.Join(r.bin, "gh")
-	write(t, path, `#!/bin/sh
+	executable(t, path, `#!/bin/sh
 echo "$*" >> "$FAKE/gh.log"
 [ ! -e "$FAKE/gh.hang" ] || exec sleep 5
 [ ! -e "$FAKE/gh.fail" ] || { echo "gh auth login required" >&2; exit 4; }
 cat "$FAKE/gh.$(echo "$4" | tr / _)"
 `)
-	if err := os.Chmod(path, 0o755); err != nil {
-		t.Fatal(err)
-	}
 	r.ghIssues("acme/widget", issues)
 	return r
 }
@@ -295,10 +292,7 @@ func TestWatchOwnerLeadLookupWarnsOncePerTick(t *testing.T) {
 func TestWatchPlistHasGhDirectory(t *testing.T) {
 	r := newDeckRig(t)
 	ghDir := t.TempDir()
-	write(t, filepath.Join(ghDir, "gh"), "#!/bin/sh\n")
-	if err := os.Chmod(filepath.Join(ghDir, "gh"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	executable(t, filepath.Join(ghDir, "gh"), "#!/bin/sh\n")
 	t.Setenv("PATH", ghDir+":"+os.Getenv("PATH"))
 	code, out := horde(t, "watch", "--plist", "--repo", r.main)
 	if code != 0 || !strings.Contains(out, "<string>"+ghDir) && !strings.Contains(out, ":"+ghDir+":") {

@@ -52,10 +52,7 @@ name=${4#=}
 `
 	for name, text := range map[string]string{"agent-deck": script, "tmux": tmux} {
 		path := filepath.Join(r.bin, name)
-		write(t, path, text)
-		if err := os.Chmod(path, 0o755); err != nil {
-			t.Fatal(err)
-		}
+		executable(t, path, text)
 	}
 	t.Setenv("TMUX", "/elsewhere,1,0")
 	t.Setenv("PATH", r.bin+":"+os.Getenv("PATH"))
@@ -322,7 +319,7 @@ func TestWatchSendWithALingeringChildSucceeds(t *testing.T) {
 	if !strings.Contains(script, last) {
 		t.Fatal("the fake changed")
 	}
-	write(t, path, strings.Replace(script, last, `log")"; sleep 7 & ;;`, 1))
+	executable(t, path, strings.Replace(script, last, `log")"; sleep 7 & ;;`, 1))
 	r.tick()
 	if r.to(id, "lead").Offered.IsZero() || len(r.state().Sends) != 1 || r.state().Sends[0].SendID == "" {
 		t.Fatalf("the send was counted as failed: %+v", r.state())
@@ -993,7 +990,7 @@ func (r *deckRig) setupAgy() string {
 	}
 	r.t.Setenv("HOME", home)
 	agyBin := filepath.Join(r.bin, "agy")
-	write(r.t, agyBin, `#!/bin/sh
+	executable(r.t, agyBin, `#!/bin/sh
 if [ "$1" = "conversations" ] && [ "$2" = "list" ]; then
   if [ -f "$FAKE/agy.fail" ]; then
     echo "agy failed" >&2
@@ -1004,9 +1001,6 @@ if [ "$1" = "conversations" ] && [ "$2" = "list" ]; then
 fi
 exit 2
 `)
-	if err := os.Chmod(agyBin, 0o755); err != nil {
-		r.t.Fatal(err)
-	}
 	return convDir
 }
 
@@ -1851,7 +1845,7 @@ func TestWatchClaimReadFailureLeavesNoticesUnclaimedAndOffersGoOn(t *testing.T) 
 	claims := filepath.Join(r.home, "claims")
 	t.Setenv("CLAIMS", claims)
 	path := filepath.Join(r.bin, "agent-deck")
-	write(t, path, strings.Replace(read(t, path), "echo \"$p $*\"", "[ -f \"$CLAIMS\" ] || { rm -rf \"$CLAIMS\"; : > \"$CLAIMS\"; }\necho \"$p $*\"", 1))
+	executable(t, path, strings.Replace(read(t, path), "echo \"$p $*\"", "[ -f \"$CLAIMS\" ] || { rm -rf \"$CLAIMS\"; : > \"$CLAIMS\"; }\necho \"$p $*\"", 1))
 	code, out := horde(t, "watch", "--repo", r.main)
 	if code != 0 || strings.Count(out, "reading claims for executor and owner notices") != 1 {
 		t.Fatalf("want one warning and exit 0, got %d: %s", code, out)

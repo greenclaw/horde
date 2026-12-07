@@ -16,7 +16,7 @@ func (r *deckRig) peekFake() {
 	if err := os.Rename(real, real+".real"); err != nil {
 		r.t.Fatal(err)
 	}
-	write(r.t, real, `#!/bin/sh
+	executable(r.t, real, `#!/bin/sh
 if [ "$1" = -p ]; then n=3; else n=1; fi
 eval "sub=\${$n} verb=\${$((n+1))} who=\${$((n+3))}"
 if [ "$sub $verb" = "inbox peek" ]; then
@@ -35,9 +35,6 @@ if [ "$sub $verb" = "inbox dead-letter" ]; then
 fi
 exec "$0.real" "$@"
 `)
-	if err := os.Chmod(real, 0o755); err != nil {
-		r.t.Fatal(err)
-	}
 }
 
 // pending makes the inbox of lead hold a record from child.
