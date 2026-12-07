@@ -142,6 +142,15 @@ func TestNonStringStatusIsNamed(t *testing.T) {
 	}
 }
 
+func TestNonStringSummaryIsNamed(t *testing.T) {
+	_, taskDir := taskFixture(t)
+	write(t, filepath.Join(taskDir, "report.json"), `{"status":"","summary":5}`)
+	code, out := checkNoLedger(t, taskDir)
+	if code != 1 || !strings.Contains(out, "summary: must be a string, got a number") || strings.Contains(out, "unfilled skeleton") {
+		t.Errorf("%d\n%s", code, out)
+	}
+}
+
 func TestReportNewPrintsAllowedValues(t *testing.T) {
 	_, taskDir := taskFixture(t)
 	if code, out := horde(t, "report", "new", taskDir); code != 0 || !strings.Contains(out, fillLine+"\n") {

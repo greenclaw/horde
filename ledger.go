@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -69,8 +70,9 @@ var ledgerLockTries = 5
 // for another process (take.go's lockFile does). Still busy after about 5 ms: append unlocked, readers tolerate duplicates.
 func lockLedger(f *os.File) {
 	for range ledgerLockTries {
-		if syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) == nil {
-			return
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EINTR) {
+			return // locked, or this file cannot be locked at all
 		}
 		time.Sleep(time.Millisecond)
 	}

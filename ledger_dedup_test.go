@@ -100,6 +100,23 @@ func TestOverlappingAppendsWithOneIDLeaveOneRow(t *testing.T) {
 	}
 }
 
+// Only a busy lock is worth a retry; a closed file stands for a filesystem where flock itself fails.
+func TestFlockErrorIsNotRetried(t *testing.T) {
+	f, err := os.Create(filepath.Join(t.TempDir(), "S1.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	defer func(n int) { ledgerLockTries = n }(ledgerLockTries)
+	ledgerLockTries = 5000 // at least 5 s if retried
+	start := time.Now()
+	lockLedger(f)
+	if d := time.Since(start); d > 2*time.Second {
+		t.Errorf("retried an error that is not \"busy\": %s", d)
+	}
+}
+
+// It passes on code that takes no lock at all: it guards only against a blocking lock.
 func TestHeldLedgerLockDoesNotHoldTheHook(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "S1.jsonl")
 	f, err := os.Create(path)

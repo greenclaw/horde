@@ -148,10 +148,19 @@ func shipRun(args []string, out io.Writer) (code int) {
 	if _, _, c := run("git", "-C", root, "merge-base", "--is-ancestor", sha, head); sha == "" || c != 0 {
 		return fail("MERGE NOT IN MAIN", 2)
 	}
-	pointsAt, _, _ := run("git", "-C", root, "tag", "--points-at", head)
+	// A failed tag lookup reads as "no tag": it would release the same commit twice.
+	pointsAt, gitErr, c := run("git", "-C", root, "tag", "--points-at", head)
+	if c != 0 {
+		fmt.Fprint(out, gitErr)
+		return fail("CANNOT LIST TAGS", 2)
+	}
 	releaseTag := existingSemverTag(pointsAt)
 	if releaseTag == "" {
-		allTags, _, _ := run("git", "-C", root, "tag", "-l", "v*")
+		allTags, gitErr, c := run("git", "-C", root, "tag", "-l", "v*")
+		if c != 0 {
+			fmt.Fprint(out, gitErr)
+			return fail("CANNOT LIST TAGS", 2)
+		}
 		nextTag := nextSemverTag(allTags)
 		say("creating release %s", nextTag)
 		if o, e, c := run("gh", "release", "create", nextTag, "-R", repo, "--target", head, "--title", nextTag, "--generate-notes"); c != 0 {

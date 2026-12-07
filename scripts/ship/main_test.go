@@ -35,7 +35,7 @@ rev-parse) case "$*" in *git-common-dir*) echo "$FAKE_ROOT/.git";; *--short*) ec
 fetch) exit ${FAKE_FETCH_RC:-0};;
 merge-base) case "$*" in *"origin/main main") exit ${FAKE_BEHIND_RC:-0};; *) exit ${FAKE_INMAIN_RC:-0};; esac;;
 worktree) case "$2" in add) [ -n "$FAKE_WT_FAIL" ] && exit 1; exit 0;; remove) [ -n "$FAKE_WT_FAIL" ] && exit 1; rm -rf "$4"; exit 0;; esac;;
-tag) case "$2" in --points-at*) printf '%s\n' "$FAKE_POINTS_AT"; [ -f "$FAKE_DIR/released" ] && awk -v c="$3" '$2==c{print $1}' "$FAKE_DIR/released";; -l*) printf '%s\n' "$FAKE_TAGS";; esac;;
+tag) [ "$2" = "$FAKE_TAG_FAIL" ] && { echo "fatal: tag lookup broke" >&2; exit 128; }; case "$2" in --points-at*) printf '%s\n' "$FAKE_POINTS_AT"; if [ -f "$FAKE_DIR/released" ]; then awk -v c="$3" '$2==c{print $1}' "$FAKE_DIR/released"; fi;; -l*) printf '%s\n' "$FAKE_TAGS";; esac;;
 diff) printf '%s' "$FAKE_DIFF";;
 esac
 `
@@ -473,6 +473,17 @@ func TestUnresolvableOriginMainShowsTheGitError(t *testing.T) {
 	out := r.do(2, "CANNOT RESOLVE ORIGIN/MAIN")
 	if !strings.Contains(out, "fatal: Needed a single revision") || r.count("gh release create") != 0 {
 		t.Errorf("%s", out)
+	}
+}
+
+func TestFailedTagLookupCreatesNoRelease(t *testing.T) {
+	for _, lookup := range []string{"--points-at", "-l"} {
+		r := newRig(t)
+		t.Setenv("FAKE_TAG_FAIL", lookup)
+		out := r.do(2, "CANNOT LIST TAGS")
+		if !strings.Contains(out, "fatal: tag lookup broke") || r.count("gh release create") != 0 {
+			t.Errorf("%s:\n%s", lookup, out)
+		}
 	}
 }
 
