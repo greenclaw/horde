@@ -53,17 +53,25 @@ func runStatus(args []string, stdout, stderr io.Writer) int {
 
 	view := collectTaskStatus(dir, brief)
 	writeStatusOutput(stdout, view)
+	if _, err := writeStatusRecord(dir, view); err != nil {
+		fmt.Fprintln(stderr, "horde: status.json not written:", err)
+	}
+	return 0
+}
 
+// writeStatusRecord saves what the view saw as status.json and returns the time it is stamped with.
+func writeStatusRecord(dir string, view statusView) (string, error) {
 	rec := taskStatusRecord{
 		At:            time.Now().UTC().Format(time.RFC3339),
 		Head:          view.head,
 		ExecutorState: view.executorState,
 		Branch:        view.branch,
 	}
-	if data, err := json.MarshalIndent(rec, "", "  "); err == nil {
-		_ = writeAtomic(filepath.Join(dir, "status.json"), append(data, '\n'))
+	data, err := json.MarshalIndent(rec, "", "  ")
+	if err != nil {
+		return "", err
 	}
-	return 0
+	return rec.At, writeAtomic(filepath.Join(dir, "status.json"), append(data, '\n'))
 }
 
 type statusView struct {
@@ -78,6 +86,12 @@ type statusView struct {
 	context       string
 	head          string
 	branch        string
+
+	// Not printed: what `horde send` acts on.
+	tree    string
+	sess    deckSession
+	row     statusProfileRow
+	sessErr error // why the session was not found; nil when sess and row are set
 }
 
 func collectTaskStatus(dir string, brief briefInfo) statusView {
@@ -179,6 +193,7 @@ func collectTaskStatus(dir string, brief briefInfo) statusView {
 	} else {
 		v.session = fmt.Sprintf("%s (title=%s, profile=%s)", sess.ID, sess.Title, sess.Profile)
 		row, rowErr := readStatusProfileRow(sess)
+		v.sess, v.row, sessErr = sess, row, rowErr
 		if row.Path == "" {
 			row.Path = tree
 		}
@@ -187,6 +202,7 @@ func collectTaskStatus(dir string, brief briefInfo) statusView {
 		v.context = sessionContext(sess, row, rowErr)
 	}
 
+	v.tree, v.sessErr = tree, sessErr
 	v.commits = branchCommits(mainDir, mainErr, brief.base, v.branch)
 	v.dirty = treeDirty(tree, treeErr)
 	v.report = taskReportStatus(dir)

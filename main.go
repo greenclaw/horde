@@ -14,7 +14,7 @@
 //	horde launch <task> --harness claude|kimi  launch a task's executor session (the only launch open to a beck)
 //	horde review <task dir> <kind> <file>  record the lead's package review of a task
 //	horde status <task>         read-only view of a task's running executor, commits, report and context
-//	horde send <task> <file>    message the executor, only on a fresh `horde status`; `--pause <task>` always sends
+//	horde send <task> <file>    show the executor's status and message it, unless it committed since the last look; `--pause <task>` always sends
 //	horde model <task dir> opus|sonnet|haiku [reason...]  switch a running Claude executor's model
 //	horde feedback <text...>    record what went wrong with horde; `feedback list [--all]` reads it, `feedback show <id>` prints one event in full
 //	horde remind <YYYY-MM-DD> <text...>  record a dated check; `remind list [--all]` reads it
