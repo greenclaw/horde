@@ -97,11 +97,12 @@ func runSend(args []string, stdout, stderr io.Writer) int {
 		}
 		fmt.Fprintf(stdout, "send: session %s switched to opus\n", sess.ID)
 		// The switch can take minutes: a commit that landed meanwhile is a head the lead never saw.
-		if moved := headMoved(dir); moved {
+		if v, lookErr := freshStatus(dir); lookErr != nil || v.head != row.Head {
 			why, next := "a commit landed during the model switch", "; the status above is fresh, read it and send again"
-			v, lookErr := freshStatus(dir)
-			row.StatusAt = ""
-			if err := showStatus(dir, v, lookErr, &row, stdout); err != nil {
+			showStatus(dir, v, &row, stdout)
+			if lookErr != nil {
+				why, next, row.StatusAt = lookErr.Error(), "", ""
+			} else if err := recordStatus(dir, v, &row); err != nil {
 				why, next = err.Error(), ""
 			}
 			row.Result = "refused: " + foldLines(why)
@@ -175,17 +176,19 @@ func freshStatus(dir string) (statusView, error) {
 	return v, nil
 }
 
-// showStatus prints a fresh status and, unless its collection failed, records it in status.json.
-func showStatus(dir string, v statusView, lookErr error, row *sendRow, stdout io.Writer) error {
+// showStatus prints a fresh status and puts its head in the row.
+func showStatus(dir string, v statusView, row *sendRow, stdout io.Writer) {
 	fmt.Fprintf(stdout, "send: status of %s:\n", filepath.Base(dir))
 	writeStatusOutput(stdout, v)
 	row.Head = ""
 	if v.head != "unknown" {
 		row.Head = v.head
 	}
-	if lookErr != nil {
-		return lookErr
-	}
+}
+
+// recordStatus makes v the lead's last look. Only a send that goes on to delivery, or is refused for a moved head, may
+// call it: any other refusal must leave the baseline where it was.
+func recordStatus(dir string, v statusView, row *sendRow) error {
 	at, err := writeStatusRecord(dir, v)
 	if err != nil {
 		return fmt.Errorf("status.json not written: %w", err)
@@ -202,10 +205,15 @@ func prepareSend(dir string, row *sendRow, stdout io.Writer) (sess deckSession, 
 	}
 	seen := seenHeads(dir) // before the fresh status overwrites status.json
 	v, lookErr := freshStatus(dir)
-	if err := showStatus(dir, v, lookErr, row, stdout); err != nil {
-		return sess, meta, err
+	showStatus(dir, v, row, stdout)
+	if lookErr != nil {
+		return sess, meta, lookErr
 	}
+	row.StatusAt = time.Now().UTC().Format(time.RFC3339)
 	if len(seen) > 0 && !slices.Contains(seen, v.head) {
+		if err := recordStatus(dir, v, row); err != nil {
+			return sess, meta, err
+		}
 		return sess, meta, fmt.Errorf("the executor committed since its last report and your last look (%.7s -> %.7s); the status above is fresh, read it and send again", seen[0], v.head)
 	}
 	sess, r := v.sess, v.row
@@ -216,6 +224,9 @@ func prepareSend(dir string, row *sendRow, stdout io.Writer) (sess deckSession, 
 		return sess, meta, fmt.Errorf("the executor's session %s cannot be shown to be live: %w", sess.ID, err)
 	case !live:
 		return sess, meta, fmt.Errorf("the executor's session %s is not live (status %s, source %s)", sess.ID, r.Status, r.StatusSource)
+	}
+	if err := recordStatus(dir, v, row); err != nil {
+		return sess, meta, err
 	}
 	return sess, r, nil
 }

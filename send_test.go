@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -168,9 +169,9 @@ func TestSendRefused(t *testing.T) {
 			c.arrange(r) // every case looks first
 			before := read(t, filepath.Join(r.taskDir, "status.json"))
 			code, out, errOut := r.send(r.taskDir, r.msg)
-			// A failed collection leaves the lead's last look as it was; a session that is only not live was looked at.
-			if after := read(t, filepath.Join(r.taskDir, "status.json")); !strings.Contains(c.cause, "is not live") && after != before {
-				t.Errorf("status.json changed by a failed collection:\n%s", after)
+			// Neither a failed collection nor a dead session moves the baseline.
+			if after := read(t, filepath.Join(r.taskDir, "status.json")); after != before {
+				t.Errorf("status.json changed by a refusal:\n%s", after)
 			}
 			if code != 1 {
 				t.Fatalf("exit %d, want 1: %s%s", code, out, errOut)
@@ -250,15 +251,17 @@ func TestSendFreshStatus(t *testing.T) {
 	}
 }
 
-// sendResults is stdout without the status summary: its own "send: ..." lines.
-func sendResults(out string) string {
-	var lines []string
-	for _, l := range strings.Split(out, "\n") {
-		if strings.HasPrefix(l, "send: ") && !strings.HasPrefix(l, "send: status of ") {
-			lines = append(lines, l)
-		}
+// summaryRe is the whole status summary, field by field; it fits a rig with at most one commit and a clean tree.
+var summaryRe = regexp.MustCompile(`^send: status of SD-1:\nsession: .*\nstate: .*\noutput: .*\ncommits: .*\ndirty: .*\nreport: .*\nfix-rounds: .*\ncontext: .*\n`)
+
+// afterSummary is everything stdout holds after the summary, which must come first.
+func afterSummary(t *testing.T, out string) string {
+	t.Helper()
+	head := summaryRe.FindString(out)
+	if head == "" {
+		t.Fatalf("stdout does not start with the status summary: %q", out)
 	}
-	return strings.Join(lines, "\n")
+	return out[len(head):]
 }
 
 func (r *sendRig) statusHead() string {
@@ -303,11 +306,8 @@ func TestSendLooksByItself(t *testing.T) {
 			if code != 0 {
 				t.Fatalf("exit %d: %q %q", code, out, errOut)
 			}
-			if !strings.HasPrefix(out, "send: status of SD-1:\nsession: sess-1 ") || !strings.Contains(out, "\ncommits:") {
-				t.Errorf("no status summary: %q", out)
-			}
-			if !strings.HasSuffix(out, "\nsend: landed (session sess-1, send_id q-1)\n") {
-				t.Errorf("last line is not the result: %q", out)
+			if rest := afterSummary(t, out); rest != "send: landed (session sess-1, send_id q-1)\n" {
+				t.Errorf("after the summary: %q", rest)
 			}
 			if got := r.statusHead(); got != r.headSHA {
 				t.Errorf("status.json head %s, want %s", got, r.headSHA)
@@ -350,6 +350,42 @@ func TestSendRefusesAnUnseenCommit(t *testing.T) {
 	}
 }
 
+// agent-deck's cached or stale status is not the answer, tmux is: a live session behind one is sent to.
+func TestSendLiveBehindAnOldStatus(t *testing.T) {
+	for _, source := range []string{"cached", "stale"} {
+		r := newSendRig(t, "claude")
+		r.session("claude", "stopped", source)
+		if code, out, errOut := r.send(r.taskDir, r.msg); code != 0 || len(r.sends()) != 1 {
+			t.Errorf("%s: exit %d: %q %q", source, code, out, errOut)
+		}
+	}
+}
+
+func TestSendDeadSessionWritesNoStatus(t *testing.T) {
+	r := newSendRig(t, "claude")
+	r.session("claude", "stopped", "live")
+	code, _, errOut := r.send(r.taskDir, r.msg)
+	if _, err := os.Stat(filepath.Join(r.taskDir, "status.json")); code != 1 || !os.IsNotExist(err) {
+		t.Fatalf("exit %d, status.json %v: %q", code, err, errOut)
+	}
+	if row := r.onlyRow(); row.Head != r.headSHA || row.StatusAt == "" {
+		t.Errorf("row %+v", row)
+	}
+}
+
+// The executor tree need not be a listed worktree: the head after a switch must come from where the first one did.
+func TestSendSwitchComparesOneHeadSource(t *testing.T) {
+	r := newSendRig(t, "claude")
+	clone := filepath.Join(t.TempDir(), "clone")
+	git(t, r.mainDir, "clone", "-q", "-b", "feature/task/SD-1", r.mainDir, clone)
+	git(t, clone, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "ahead")
+	write(t, filepath.Join(r.taskDir, "stop-check.json"), fmt.Sprintf(`{"tree":%q}`, clone))
+	write(t, filepath.Join(r.fake, "all.json"), fmt.Sprintf(`[{"id":"sess-1","title":"SD-1","path":%q,"profile":"personal"}]`, clone))
+	if code, out, errOut := r.send(r.taskDir, r.fixRound(2, executionRound)); code != 0 {
+		t.Fatalf("exit %d: %q %q", code, out, errOut)
+	}
+}
+
 func TestSendDeliveryNotProven(t *testing.T) {
 	cases := map[string]struct{ delivery, want string }{
 		"failed":            {`{"state":"failed","reason":"target not running"}`, "failed: target not running"},
@@ -365,7 +401,7 @@ func TestSendDeliveryNotProven(t *testing.T) {
 			r.looked(0)
 			r.delivery(c.delivery)
 			code, out, errOut := r.send(r.taskDir, r.msg)
-			if code != 1 || sendResults(out) != "" || !strings.Contains(errOut, c.want) {
+			if code != 1 || afterSummary(t, out) != "" || !strings.Contains(errOut, c.want) {
 				t.Fatalf("exit %d, want 1 and %q on stderr only: %q %q", code, c.want, out, errOut)
 			}
 			if n := len(r.sends()); n != 1 {
@@ -402,7 +438,7 @@ func TestSendRejectedAtOnce(t *testing.T) {
 			}
 			r.answer(exit, reply)
 			code, out, errOut := r.send(r.taskDir, r.msg)
-			if code != 1 || sendResults(out) != "" || !strings.Contains(errOut, want) {
+			if code != 1 || afterSummary(t, out) != "" || !strings.Contains(errOut, want) {
 				t.Fatalf("exit %d: %q %q", code, out, errOut)
 			}
 			if row := r.onlyRow(); !strings.Contains(row.Result, want) {
@@ -499,9 +535,9 @@ func TestSendAntigravity(t *testing.T) {
 			r.looked(0)
 			r.answer(c.exit, c.reply)
 			code, out, errOut := r.send(r.taskDir, r.msg)
-			said, silent := sendResults(out), errOut
+			said, silent := afterSummary(t, out), errOut
 			if c.code != 0 {
-				said, silent = errOut, sendResults(out)
+				said, silent = errOut, afterSummary(t, out)
 			}
 			if code != c.code || silent != "" || !strings.Contains(said, c.verdict) {
 				t.Fatalf("exit %d, want %d and %q: %q %q", code, c.code, c.verdict, out, errOut)
@@ -594,7 +630,7 @@ func TestSendSwitchNotProven(t *testing.T) {
 			r.looked(0)
 			arrange(r)
 			code, out, errOut := r.send(r.taskDir, r.fixRound(2, executionRound))
-			if code != 1 || sendResults(out) != "" {
+			if code != 1 || afterSummary(t, out) != "" {
 				t.Fatalf("exit %d, out %q", code, out)
 			}
 			for _, want := range []string{"horde: send refused: model switch to opus not proven (", "); send again, or pass --keep-model to send on the current model"} {
