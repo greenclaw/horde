@@ -13,10 +13,12 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -210,11 +212,9 @@ func pushAndOpen(main, branch, base, title, body string) (int, error) {
 	return pr, err
 }
 
-// bareNumber: digits that name no task are a pull request number given without what it needs.
-func bareNumber(a string) bool {
-	_, err := resolveTask(a)
-	return err != nil && digitsRe.MatchString(a)
-}
+// bareNumber: digits are a pull request number given without what it needs, even when a directory has that name; a
+// task named by digits is given by its path.
+func bareNumber(a string) bool { return digitsRe.MatchString(a) }
 
 // shipOpen is `horde ship <task>`: the gates, the push and the pull request, then `horde ship <task> <pr>`.
 func shipOpen(arg string, keep bool, stdout, stderr io.Writer) int {
@@ -256,12 +256,14 @@ func shipTasks(args []string, keep bool, stdout, stderr io.Writer) int {
 	for i := 0; i < len(args); i++ {
 		switch a := args[i]; {
 		case (a == "--review" || a == "--head") && i+1 < len(args):
-			if i++; a == "--review" {
-				review = args[i]
-			} else {
-				head = args[i]
+			v := &review
+			if a == "--head" {
+				v = &head
 			}
-			shipping = true
+			if i++; *v != "" || args[i] == "" {
+				return usage()
+			}
+			*v, shipping = args[i], true
 		case a == "" || strings.HasPrefix(a, "-"):
 			return usage()
 		default:
@@ -309,7 +311,31 @@ func shipBuild(args []string, stdout, stderr io.Writer) int {
 		if (leftover{main: main}).ancestor(t.tip, onto) == nil {
 			return notAccepted(stdout, fmt.Sprintf("task %s: its tip %s is already in origin/%s, there is nothing to integrate", t.id, t.tip, base))
 		}
+		// a tip under another task's tip gets no merge commit of its own
+		for _, o := range tasks {
+			if o.id != t.id && (leftover{main: main}).ancestor(t.tip, o.tip) == nil {
+				return notAccepted(stdout, fmt.Sprintf("task %s: its tip %s is already in the tip of task %s; ship task %s alone", t.id, t.tip, o.id, o.id))
+			}
+		}
 		dirs, ids, list = append(dirs, t.dir), append(ids, t.id), append(list, "- "+t.id+": "+t.title)
+	}
+	// A signal stops the build after the running step, so the deferred removal runs. SIGKILL cannot be caught.
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+	defer signal.Stop(sig)
+	var got os.Signal
+	stopped := func() bool {
+		if got == nil {
+			select {
+			case got = <-sig:
+			default:
+			}
+		}
+		return got != nil
+	}
+	interrupted := func() int {
+		fmt.Fprintf(stderr, "horde: interrupted (%v); nothing was pushed\n", got)
+		return 130
 	}
 	scratch, err := os.MkdirTemp("", "horde-integration-")
 	if err != nil {
@@ -340,6 +366,9 @@ func shipBuild(args []string, stdout, stderr io.Writer) int {
 	for _, t := range tasks {
 		// rerere off: a remembered resolution would resolve a conflict
 		_, err := doneRun(tree, "git", "-c", "rerere.enabled=false", "merge", "--no-ff", "-m", "Merge task "+t.id+": "+t.title, t.tip)
+		if stopped() {
+			return interrupted()
+		}
 		if err == nil {
 			continue
 		}
@@ -354,6 +383,9 @@ func shipBuild(args []string, stdout, stderr io.Writer) int {
 	head, err := doneRun(tree, "git", "rev-parse", "HEAD")
 	if err != nil {
 		return fail(err)
+	}
+	if stopped() {
+		return interrupted()
 	}
 	pr, err := pushAndOpen(main, branch, base, "Integration: "+strings.Join(ids, ", "), strings.Join(list, "\n"))
 	if err != nil {
@@ -398,6 +430,9 @@ func shipIntegration(args []string, pr int, review, reviewed string, keep bool, 
 	if refuse != "" {
 		fmt.Fprintln(stdout, refuse)
 		return 1
+	}
+	if why := prTarget(main, pr, tasks[0].base); why != "" {
+		return notAccepted(stdout, why)
 	}
 	if !strings.HasPrefix(head, reviewed) {
 		return notAccepted(stdout, fmt.Sprintf("--head %s does not match the head of pull request #%d, %s; review that head", reviewed, pr, head))
@@ -469,6 +504,27 @@ func shipIntegration(args []string, pr int, review, reviewed string, keep bool, 
 	}
 	out.release() // the held DONE: after the cleanup lines
 	return 0
+}
+
+// prTarget refuses a pull request into another branch than the tasks' base, or one from a fork.
+func prTarget(main string, pr int, base string) string {
+	out, err := doneRunFor(shipCallTimeout, nil, main, "gh", "pr", "view", strconv.Itoa(pr), "--json", "baseRefName,isCrossRepository")
+	var info struct {
+		BaseRefName       string
+		IsCrossRepository bool
+	}
+	if err == nil {
+		err = json.Unmarshal([]byte(out), &info)
+	}
+	switch {
+	case err != nil:
+		return fmt.Sprintf("the base branch of pull request #%d is unknown (%v)", pr, err)
+	case info.IsCrossRepository:
+		return fmt.Sprintf("pull request #%d comes from another repository", pr)
+	case info.BaseRefName != base:
+		return fmt.Sprintf("pull request #%d targets %s, not %s, the base of the tasks", pr, info.BaseRefName, base)
+	}
+	return ""
 }
 
 // recordIntegrationReview keeps the review of the integrated result: a copy and a row under .horde/integrations/<pr>/.

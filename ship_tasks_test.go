@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -34,6 +35,7 @@ case "$1 $2" in
 "pr view") n=$3; br=$(cat "$FAKE/pr$n.branch")
   case "$5" in
   state) echo '{"state":"MERGED"}' ;;
+  baseRefName*) echo "{\"baseRefName\":\"$(cat "$FAKE/pr$n.base")\",\"isCrossRepository\":$FAKE_CROSS}" ;;
   *) if og rev-parse -q --verify "refs/heads/$br" >/dev/null; then og update-ref "refs/pull/$n/head" "refs/heads/$br"; fi
     echo "{\"headRefOid\":\"$(og rev-parse "refs/pull/$n/head")\",\"headRefName\":\"$br\",\"isCrossRepository\":false}" ;;
   esac ;;
@@ -64,6 +66,7 @@ func newQueueRig(t *testing.T, shipCmd string, extraProfile ...string) *queueRig
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 	t.Setenv("FAKE", r.fake)
 	t.Setenv("ORIGIN", r.origin)
+	t.Setenv("FAKE_CROSS", "false")
 	for _, k := range []string{"GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"} {
 		t.Setenv(k, "t")
 	}
@@ -241,6 +244,62 @@ func TestShipTasksFailedWorktreeAddLeavesNothing(t *testing.T) {
 	r.noTrace(4)
 }
 
+// a SIGINT during the merges stops the build after the running step; the deferred removal still runs
+func TestShipTasksInterruptLeavesNothing(t *testing.T) {
+	r := newQueueRig(t, queueShip)
+	a, b := r.task("A", "a1.txt", "a\n"), r.task("B", "b1.txt", "b\n")
+	hooks := t.TempDir()
+	write(t, filepath.Join(hooks, "prepare-commit-msg"), "#!/bin/sh\nkill -INT "+strconv.Itoa(os.Getpid())+"\n")
+	if err := os.Chmod(filepath.Join(hooks, "prepare-commit-msg"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	git(t, r.main, "config", "core.hooksPath", hooks)
+	code, out := horde(t, "ship", "--tasks", a.dir, b.dir)
+	if code != 130 || !strings.Contains(out, "interrupted") || r.originRef("refs/heads/integration/*") != "" || exists(filepath.Join(r.fake, "pr7.branch")) {
+		t.Errorf("%d %s", code, out)
+	}
+	r.noTrace(4)
+}
+
+func TestShipTasksRefusesOverlappingTasks(t *testing.T) {
+	r := newQueueRig(t, queueShip)
+	a := r.task("A", "a1.txt", "a\n")
+	b := r.task("B", "b1.txt", "b\n")
+	git(t, b.tree, "reset", "-q", "--hard", a.head) // B was branched from A
+	b.head = commitFiles(t, b.tree, map[string]string{"b1.txt": "b\n"}, "work B")
+	stopCheckWith(t, b.dir, `"head": "`+b.head+`", "dirty": false, "tree": "`+b.tree+`"`)
+	code, out := horde(t, "ship", "--tasks", a.dir, b.dir)
+	if code != 1 || !strings.Contains(out, "task A: its tip "+a.head+" is already in the tip of task B") {
+		t.Errorf("%d %s", code, out)
+	}
+	if r.originRef("refs/heads/integration/*") != "" {
+		t.Error("pushed")
+	}
+	r.noTrace(4)
+}
+
+func TestShipNumbersAndRepeatedFlagsAreUsageErrors(t *testing.T) {
+	r := newQueueRig(t, queueShip)
+	a, b := r.task("A", "a1.txt", "a\n"), r.task("B", "b1.txt", "b\n")
+	cwd := t.TempDir()
+	if err := os.Mkdir(filepath.Join(cwd, "7"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(cwd) // a directory named 7 does not turn the number into a task
+	for _, args := range [][]string{
+		{"7"}, {"--keep", "7"}, {"--tasks", a.dir, b.dir, "7"},
+		{"--tasks", a.dir, b.dir, "7", "--review", "f", "--review", "g", "--head", a.head},
+		{"--tasks", a.dir, b.dir, "7", "--review", "f", "--head", a.head, "--head", b.head},
+	} {
+		if code, out := horde(t, append([]string{"ship"}, args...)...); code != 64 {
+			t.Errorf("%v: %d %s", args, code, out)
+		}
+	}
+	if r.ran() != 0 || r.originRef("refs/heads/task/A") != "" {
+		t.Error("something ran or was pushed")
+	}
+}
+
 func TestShipTasksRefusals(t *testing.T) {
 	r := newQueueRig(t, queueShip)
 	a, b := r.task("A", "a1.txt", "a\n"), r.task("B", "b1.txt", "b\n")
@@ -344,6 +403,14 @@ func TestShipTasksShipRefusesAndRunsNothing(t *testing.T) {
 	}
 	code, out := shipBoth(t, a, b, strings.Repeat("a", 40), review)
 	refused("wrong head", "does not match", code, out)
+	write(t, filepath.Join(r.fake, "pr7.base"), "dev")
+	code, out = shipBoth(t, a, b, head, review)
+	refused("another base", "pull request #7 targets dev, not main", code, out)
+	write(t, filepath.Join(r.fake, "pr7.base"), "main")
+	t.Setenv("FAKE_CROSS", "true")
+	code, out = shipBoth(t, a, b, head, review)
+	refused("from a fork", "pull request #7 comes from another repository", code, out)
+	t.Setenv("FAKE_CROSS", "false")
 	code, out = shipBoth(t, a, b, head[:6], review)
 	refused("short head", "at least 7", code, out)
 	code, out = shipBoth(t, a, b, head, reviewFile(t, " \n\n"))
