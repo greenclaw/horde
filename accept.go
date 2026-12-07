@@ -2,10 +2,12 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -32,6 +34,29 @@ func acceptVerdict(dir string, stdout io.Writer) int {
 	return 1
 }
 
+var errStopHead = errors.New("stop-check.json head is not a commit id")
+
+// commitIDRe is a full object id of a SHA-1 or a SHA-256 repository.
+var commitIDRe = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
+
+// readStopCheck reads a task's stop check for a caller that hands its head to git. The file is executor-writable, so a
+// head that is not a commit id is blanked and reported as errStopHead.
+func readStopCheck(dir string) (stopCheck, error) {
+	var sc stopCheck
+	data, err := os.ReadFile(filepath.Join(dir, "stop-check.json"))
+	if err != nil {
+		return sc, err
+	}
+	if err := json.Unmarshal(data, &sc); err != nil {
+		return sc, err
+	}
+	if sc.Head != "" && !commitIDRe.MatchString(sc.Head) {
+		sc.Head = ""
+		return sc, errStopHead
+	}
+	return sc, nil
+}
+
 // acceptCheck is what --accept adds: the stop hook must have checked this very report and not given up. It also
 // returns the stop check it read. clock is false at ship time: a rebase rewrites modification times, so there the
 // commit decides, not the clock.
@@ -42,12 +67,16 @@ func acceptCheck(dir string, stderr io.Writer, clock bool) (stopCheck, []string)
 }
 
 func acceptProblems(dir string, stderr io.Writer, clock bool, out *stopCheck) []string {
-	data, err := os.ReadFile(filepath.Join(dir, "stop-check.json"))
-	if err != nil {
-		return []string{"stop-check.json: no stop check recorded; the executor never claimed completion through the hook (it must finish with a message naming report.json)"}
-	}
 	sc := out
-	if json.Unmarshal(data, sc) != nil {
+	var err error
+	*sc, err = readStopCheck(dir)
+	var pathErr *os.PathError
+	switch {
+	case errors.As(err, &pathErr):
+		return []string{"stop-check.json: no stop check recorded; the executor never claimed completion through the hook (it must finish with a message naming report.json)"}
+	case errors.Is(err, errStopHead):
+		return []string{err.Error()}
+	case err != nil:
 		return []string{"stop-check.json: not valid JSON; the stop check must be redone"}
 	}
 	switch {
@@ -77,7 +106,11 @@ func acceptProblems(dir string, stderr io.Writer, clock bool, out *stopCheck) []
 		}
 	}
 	brief, _ := parseBrief(filepath.Join(dir, "brief.md"))
-	if newest, name, err := newestChange(sc.Tree, files, brief.base); err == nil && newest.After(at) {
+	newest, name, err := newestChange(sc.Tree, files, brief.base)
+	if err != nil {
+		return []string{"stop-check.json: cannot date the changed files: " + firstLine(err.Error()) + "; claim completion again from the task's tree"}
+	}
+	if newest.After(at) {
 		return []string{fmt.Sprintf("stop-check.json: %s changed at %s, after the stop check at %s; the executor must claim completion again", name, newest.Format(time.RFC3339), at.Format(time.RFC3339))}
 	}
 	return nil

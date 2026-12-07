@@ -1,4 +1,4 @@
-<!-- horde-version: 11 -->
+<!-- horde-version: 13 -->
 # Task <ID>: <one-line objective>
 Ticket: <board link or none>     Lead session: <agent-deck title>     Base: <branch> @ <short sha>
 
@@ -10,7 +10,7 @@ Model-justification: <required for fable>
 Isolation: own worktree, a branch of its own (agent-deck names it from `-w`) | lead's tree
 Setup: <command or skill from .horde/profile.md Setup, or none>
 Commit: own branch | none (lead commits)
-Budget: none | <max turns>; at the cap stop and report partial state
+Budget: none | <time or turns>; at the limit report what is done and what remains, never stop blocked (never a count of check or test runs)
 Not your job: any stage not assigned to executor below, session-log entry, /handover, /retro, plan critique, package review, the review gate on the integrated branch, PR, merge
 
 ## Stage owners
@@ -27,6 +27,8 @@ Live smoke:         lead after integration | executor (the Smoke line below) | n
 
 ## Objective
 <What must be true when done. 1-3 sentences, not steps.>
+Decision this informs: <decision> - <which result changes it>
+<Research or measurement: the question to answer, the stop condition ("done when you can say ..."), the list of configurations or cases to measure, each planned run with the hypothesis it isolates, report after each stage; anything beyond that needs the lead's ok.>
 
 ## Decisions already made (do not revisit; if one is wrong, stop and report)
 - ...
@@ -42,7 +44,7 @@ Scratch: only under `.horde/tasks/<ID>/`; delete nothing you did not create
 Out of scope: pre-existing failures elsewhere
 
 ## Done when
-- `<a check command from .horde/profile.md, narrowed to the touched paths>` passes   <!-- a bullet is a command check only when it starts with the command in backticks; follow one single-command span with `exits N` to require exit N -->
+- `<a check command from .horde/profile.md, narrowed to the touched paths>` passes   <!-- a bullet is a command check only when it starts with the command in backticks; follow one single-command span with `exits N` to require exit N; research: check that the artifact exists, not the measured value; a `.horde/` path is absolute -->
 - `<the profile's Docs: command>` passes   <!-- omit when the profile says Docs: none -->
 - Behaviour: <observable result>
 - Smoke: <command the smoke owner runs, or none>

@@ -152,6 +152,50 @@ func TestLaunchRefusals(t *testing.T) {
 	}
 }
 
+func TestLaunchRefusesAnEndedTask(t *testing.T) {
+	for name, c := range map[string]struct{ file, body, want string }{
+		"closed":  {"closed.json", `{"Reason":"superseded"}`, "task T1 already ended (closed superseded, closed.json); write the new brief under a new task id"},
+		"shipped": {"ship.json", `{"ok":true,"pr":7}`, "task T1 already ended (shipped #7, ship.json)"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, _, task := launchRepo(t)
+			write(t, filepath.Join(task, c.file), c.body)
+			var out, errb bytes.Buffer
+			if code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb); code != 1 || !strings.Contains(errb.String(), c.want) {
+				t.Errorf("exit %d: %s%s", code, out.String(), errb.String())
+			}
+			if ch := f.changes(); len(ch) != 0 {
+				t.Errorf("agent-deck launched: %q", ch)
+			}
+		})
+	}
+}
+
+func TestLaunchNotEndedStaysAllowed(t *testing.T) {
+	for name, body := range map[string]string{"failed ship": `{"ok":false}`, "unreadable ship": "not json"} {
+		t.Run(name, func(t *testing.T) {
+			f, _, task := launchRepo(t)
+			write(t, filepath.Join(task, "ship.json"), body)
+			var out, errb bytes.Buffer
+			if code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb); code != 0 {
+				t.Errorf("exit %d: %s%s", code, out.String(), errb.String())
+			}
+			if len(f.changes()) == 0 {
+				t.Error("agent-deck was not launched")
+			}
+		})
+	}
+}
+
+func TestLaunchClosedWithoutReason(t *testing.T) {
+	_, _, task := launchRepo(t)
+	write(t, filepath.Join(task, "closed.json"), "{}")
+	var out, errb bytes.Buffer
+	if code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb); code != 1 || !strings.Contains(errb.String(), "already ended (closed, closed.json)") {
+		t.Errorf("exit %d: %s%s", code, out.String(), errb.String())
+	}
+}
+
 func TestLaunchRefusesWithoutAValidBrief(t *testing.T) {
 	f, main, task := launchRepo(t)
 	var out, errb bytes.Buffer

@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 const grepBrief = `# Task T1: x
@@ -129,5 +130,108 @@ func TestNoMatchGrepProvesAnExits1DoneWhen(t *testing.T) {
 	writeReport(t, taskDir, grepReport())
 	if code, out := horde(t, "report", "check", taskDir, "--ledger", ledgerPath(mainDir), "--fresh", mainDir); code != 0 {
 		t.Errorf("a no-match grep and a matching grep must prove their checks: %d %s", code, out)
+	}
+}
+
+func TestStopIgnoresBriefOfAnotherRepository(t *testing.T) {
+	mainDir, _ := taskFixture(t)
+	other, otherTask := taskFixture(t)
+	code, out := hookRun(t, "stop", stopEvent(mainDir, execTranscript(t, other), claim, nil))
+	if code != 0 || out != "" {
+		t.Errorf("%d %q", code, out)
+	}
+	if _, err := os.Stat(filepath.Join(otherTask, "stop-check.json")); err == nil {
+		t.Error("a stop check was written into another repository")
+	}
+	// the same with a report that passes there: still nothing written
+	writeReport(t, otherTask, goodReport())
+	validWork(t, mainDir, filepath.Join(mainDir, ".horde", "tasks", "T1"), time.Now())
+	hookRun(t, "stop", stopEvent(mainDir, execTranscript(t, other), claim, map[string]any{"session_id": "S2"}))
+	if _, err := os.Stat(filepath.Join(otherTask, "stop-check.json")); err == nil {
+		t.Error("a passing stop check was written into another repository")
+	}
+}
+
+func TestStopRecognisesExecutorThroughSymlink(t *testing.T) {
+	mainDir, taskDir := taskFixture(t)
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(mainDir, link); err != nil {
+		t.Fatal(err)
+	}
+	for session, c := range map[string][2]string{"S1": {link, mainDir}, "S2": {mainDir, link}} { // cwd, launch path
+		_, out := hookRun(t, "stop", stopEvent(c[0], execTranscript(t, c[1]), claim, map[string]any{"session_id": session}))
+		if !strings.Contains(out, "block") || !strings.Contains(out, filepath.Base(taskDir)) {
+			t.Errorf("cwd %s brief under %s: %q", c[0], c[1], out)
+		}
+	}
+}
+
+func TestSessionAndLedgerRecordsAreOwnerOnly(t *testing.T) {
+	mainDir, _ := taskFixture(t)
+	horde := filepath.Join(mainDir, ".horde")
+	if err := os.MkdirAll(filepath.Join(horde, "debug-events"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hookRun(t, "post-tool", event(map[string]any{"session_id": "S1", "cwd": mainDir, "hook_event_name": "PostToolUse",
+		"tool_name": "Bash", "tool_input": map[string]any{"command": "ls"}, "tool_response": map[string]any{}}))
+	hookRun(t, "stop", stopEvent(mainDir, execTranscript(t, mainDir), claim, nil))
+	dumps, _ := filepath.Glob(filepath.Join(horde, "debug-events", "*.json"))
+	if len(dumps) == 0 {
+		t.Fatal("no debug event")
+	}
+	want := map[string]os.FileMode{"ledger": 0o700, "ledger/S1.jsonl": 0o600, "sessions": 0o700, "sessions/S1": 0o600, "sessions/S1.guard.json": 0o600}
+	for _, d := range dumps {
+		rel, _ := filepath.Rel(horde, d)
+		want[rel] = 0o600
+	}
+	for name, mode := range want {
+		wantMode(t, filepath.Join(horde, name), mode)
+	}
+	// the refusals above leave no stop check; a passing claim writes one
+	validWork(t, mainDir, filepath.Join(horde, "tasks", "T1"), time.Now())
+	hookRun(t, "stop", stopEvent(mainDir, execTranscript(t, mainDir), claim, nil))
+	wantMode(t, filepath.Join(horde, "tasks", "T1", "stop-check.json"), 0o600)
+}
+
+func wantMode(t *testing.T, path string, mode os.FileMode) {
+	t.Helper()
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Error(err)
+		return
+	}
+	if fi.Mode().Perm() != mode {
+		t.Errorf("%s: mode %o, want %o", path, fi.Mode().Perm(), mode)
+	}
+}
+
+// A cache written before the own-checkout rule may point into another repository: it is not an answer.
+func TestStopDistrustsCachedForeignTask(t *testing.T) {
+	mainDir, _ := taskFixture(t)
+	other, otherTask := taskFixture(t)
+	if err := os.MkdirAll(filepath.Join(mainDir, ".horde", "sessions"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(mainDir, ".horde", "sessions", "S1"), otherTask+"\n")
+	_, out := hookRun(t, "stop", stopEvent(mainDir, execTranscript(t, other), claim, nil))
+	if out != "" {
+		t.Errorf("%q", out)
+	}
+	writeReport(t, otherTask, goodReport())
+	validWork(t, mainDir, filepath.Join(mainDir, ".horde", "tasks", "T1"), time.Now())
+	hookRun(t, "stop", stopEvent(mainDir, execTranscript(t, other), claim, nil))
+	if _, err := os.Stat(filepath.Join(otherTask, "stop-check.json")); err == nil {
+		t.Error("a stop check was written into another repository")
+	}
+}
+
+func TestStopRecognisesBriefPathInAnotherLetterCase(t *testing.T) {
+	mainDir, _ := taskFixture(t)
+	upper := filepath.Join(filepath.Dir(mainDir), strings.ToUpper(filepath.Base(mainDir)))
+	if _, err := os.Stat(upper); err != nil {
+		t.Skip("case-sensitive filesystem")
+	}
+	if _, out := hookRun(t, "stop", stopEvent(mainDir, execTranscript(t, upper), claim, nil)); !strings.Contains(out, "block") {
+		t.Errorf("%q", out)
 	}
 }

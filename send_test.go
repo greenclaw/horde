@@ -432,6 +432,9 @@ func (r *sendRig) fixRound(n int, body string) string {
 	r.t.Helper()
 	p := filepath.Join(r.t.TempDir(), fmt.Sprintf("fix-round-%d.md", n))
 	write(r.t, p, body)
+	if n >= 3 { // the lead's decision on the labels, required from round 3
+		write(r.t, filepath.Join(r.taskDir, fmt.Sprintf("decision-round-%d.md", n)), "decision\n")
+	}
 	return p
 }
 
@@ -689,5 +692,71 @@ func TestSendHeadMovesDuringSwitch(t *testing.T) {
 	}
 	if n := strings.Count(r.deckLog(), "session command"); n != 1 {
 		t.Errorf("%d switches, want 1", n)
+	}
+}
+
+func TestSendThirdRoundNeedsDecisionNote(t *testing.T) {
+	r := newSendRig(t, "claude")
+	r.looked(0)
+	round3 := filepath.Join(t.TempDir(), "fix-round-3.md")
+	write(t, round3, "- [fix] again\n")
+	code, _, errOut := r.send(r.taskDir, round3)
+	if code != 1 || !strings.Contains(errOut, "decision-round-3.md") || len(r.sends()) != 0 {
+		t.Fatalf("%d %s %v", code, errOut, r.sends())
+	}
+	if row := r.onlyRow(); !strings.HasPrefix(row.Result, "refused: ") {
+		t.Errorf("%+v", row)
+	}
+	write(t, filepath.Join(r.taskDir, "decision-round-3.md"), "mostly [brief]: rewrite the brief\n")
+	if code, _, errOut := r.send(r.taskDir, round3); code != 0 || len(r.sends()) != 1 {
+		t.Errorf("%d %s %v", code, errOut, r.sends())
+	}
+}
+
+func TestSendSecondRoundNeedsNoNote(t *testing.T) {
+	r := newSendRig(t, "claude")
+	r.looked(0)
+	round2 := filepath.Join(t.TempDir(), "fix-round-2.md")
+	write(t, round2, "- [fix] again\n")
+	if code, _, errOut := r.send(r.taskDir, round2, "--keep-model"); code != 0 {
+		t.Errorf("%d %s", code, errOut)
+	}
+}
+
+func TestSendKeepModelStillNeedsDecisionNote(t *testing.T) {
+	r := newSendRig(t, "claude")
+	r.looked(0)
+	round3 := filepath.Join(t.TempDir(), "fix-round-3.md")
+	write(t, round3, "- [execution] x\n")
+	if code, _, errOut := r.send(r.taskDir, round3, "--keep-model"); code != 1 || !strings.Contains(errOut, "decision-round-3.md") || len(r.sends()) != 0 {
+		t.Errorf("%d %s", code, errOut)
+	}
+	if code, _, errOut := r.send(r.taskDir, round3); code != 1 || !strings.Contains(errOut, "decision-round-3.md") || strings.Contains(r.deckLogOrEmpty(), "session command") {
+		t.Errorf("auto-switch path: %d %s", code, errOut)
+	}
+}
+
+func (r *sendRig) deckLogOrEmpty() string {
+	b, _ := os.ReadFile(filepath.Join(r.fake, "deck.log"))
+	return string(b)
+}
+
+// sends.jsonl is read back by later runs: field order and omitempty are pinned.
+func TestSendRowBytes(t *testing.T) {
+	dir := t.TempDir()
+	for _, row := range []sendRow{
+		{At: "a", Kind: "model", Head: "h", Result: "switched", Model: "opus", Reason: "r"},
+		{At: "a", Kind: "message", File: "f", Head: "h", StatusAt: "s", Result: "landed", SendID: "i"},
+	} {
+		if err := appendSendRow(dir, row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := os.ReadFile(filepath.Join(dir, "sends.jsonl"))
+	want := `{"at":"a","kind":"model","file":"","head":"h","status_at":"","result":"switched","send_id":"","model":"opus","reason":"r"}
+{"at":"a","kind":"message","file":"f","head":"h","status_at":"s","result":"landed","send_id":"i"}
+`
+	if err != nil || string(got) != want {
+		t.Fatalf("%v:\n%s", err, got)
 	}
 }

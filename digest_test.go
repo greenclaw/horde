@@ -94,6 +94,12 @@ func resultContent(id string, content any) obj {
 	return obj{"role": "user", "content": []any{obj{"type": "tool_result", "content": content, "is_error": true, "tool_use_id": id}}}
 }
 
+// notError makes the result of a refusal row look as a script result does: is_error false.
+func notError(row map[string]any) map[string]any {
+	row["message"].(obj)["content"].([]any)[0].(obj)["is_error"] = false
+	return row
+}
+
 // refusal is the user row that carries a refused tool call's result.
 func refusal(ts, id string, content any) map[string]any {
 	return obj{"parentUuid": "p", "isSidechain": false, "type": "user", "uuid": "u-" + id, "timestamp": ts,
@@ -118,6 +124,9 @@ func stopRow(ts, uuid string, content any) map[string]any {
 	return obj{"type": "user", "isMeta": true, "uuid": uuid, "timestamp": ts, "sessionId": "s",
 		"message": obj{"role": "user", "content": content}}
 }
+
+// pdBash is built from parts so a session that reads or greps this file does not see a refusal in it.
+const pdBash = "Permission denied for Bash: " + "Pre" + "ToolUse:Bash hook error: "
 
 const cdText = "PreToolUse:Bash hook error: cd is blocked (CLAUDE.md shell rule): cwd persists. Use instead: absolute paths"
 const cdKey = "Bash: cd is blocked (CLAUDE.md shell rule): cwd persists"
@@ -297,7 +306,17 @@ func TestDigestGroupKeyNormalisation(t *testing.T) {
 		refusal(ts, "6", "PreToolUse:mcp__x__query-docs hook error: nope"),
 		refusal(ts, "7", "PreToolUse:Bash hook error: see `a. b` now. rest"),
 		refusal(ts, "8", "a quoted PreToolUse:<Tool> hook error: from a spec"),     // not a tool name
-		refusal(ts, "9", "grep output: PreToolUse:Edit hook error: quoted deeper"), // "contains": counted
+		refusal(ts, "9", "grep output: PreToolUse:Edit hook error: quoted deeper"), // quoted, not the result itself: not counted
+		// a file read showing test source: the prefix sits inside a Go string, the reason is a cut fragment
+		// the real DIGEST-LABEL line: a file read showing test source, is_error false, the prefix inside a Go string
+		notError(refusal(ts, "10", "\t\trefusal(ts, \"1\", \"PreToolUse:Bash hook error: rare\"),\n\t\tbashUse(ts, \"2\", \"cd /x\"), refusal(ts, \"2\", cdText),\n")),
+		// "Permission denied for <Tool>: " opens a refusal anywhere: bare, in a script result's <refused> block (two calls, two
+		// refusals), and in a message field
+		refusal(ts, "11", pdBash+"bare denied. tail"),
+		notError(refusal(ts, "12", "<refused>Tool calls that were refused while this script ran:\n- \"Bash\", refused: \""+pdBash+"nested one.\"\n- \"Bash\", refused: \""+pdBash+"nested two\"</refused>\n")),
+		notError(refusal(ts, "13", "{\n  message: \""+pdBash+"in a field\",\n}")),
+		// the same refused call twice, in the <refused> block and as [error] in the output: one refusal
+		notError(refusal(ts, "14", "<refused>- \"Bash\", refused: \""+pdBash+"listed once.\"</refused>\n<result>s2:\nFAIL exit 1: [error] "+pdBash+"listed once.\n</result>")),
 	)
 	d := digestJSON(t, "personal")
 	want := map[string]int{
@@ -307,7 +326,11 @@ func TestDigestGroupKeyNormalisation(t *testing.T) {
 		"Agent: Agent call blocked: no model":                     1,
 		"mcp__x__query-docs: nope":                                1,
 		"Bash: see `…` now":                                       1,
-		"Edit: quoted deeper":                                     1,
+		"Bash: bare denied":                                       1,
+		"Bash: nested one":                                        1,
+		"Bash: nested two":                                        1,
+		"Bash: in a field":                                        1,
+		"Bash: listed once":                                       1,
 	}
 	got := map[string]int{}
 	for k, g := range d.Groups {

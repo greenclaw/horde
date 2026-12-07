@@ -24,7 +24,7 @@ type reminderRow struct {
 
 // reminderID names a reminder as an event (`horde take <id>`).
 func reminderID(r reminderRow) string {
-	return "rm-" + sum(r.TS+"\n"+r.Due+"\n"+r.Repo+"\n"+r.Text)[:10]
+	return "rm-" + sum(r.TS + "\n" + r.Due + "\n" + r.Repo + "\n" + r.Text)[:10]
 }
 
 func runRemind(args []string, stdout, stderr io.Writer) int {

@@ -8,10 +8,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 const doneBrief = `# Task T1: x
-Ticket: none     Lead session: l     Base: @BASE@ @ abcdef0
+Ticket: none     Lead session: l     Base: @BASE@ @ @SHA@
 
 ## Run config
 Mode: @MODE@
@@ -20,6 +21,7 @@ Mode: @MODE@
 Spec-vs-code check: executor
 Implement:          executor
 Checks:             executor (every "Done when" line)
+Package review:     none
 
 ## Done when
 - §go test ./...§ passes
@@ -38,6 +40,7 @@ var realGit, _ = exec.LookPath("git")
 type doneRig struct {
 	t                                    *testing.T
 	main, tree, task, fake, head, branch string
+	start                                string // main when the task was cut: the brief's Base commit
 }
 
 func newDoneRig(t *testing.T) *doneRig {
@@ -46,6 +49,7 @@ func newDoneRig(t *testing.T) *doneRig {
 	r := &doneRig{t: t, main: mainDir, tree: filepath.Join(mainDir, ".worktrees", "t1"),
 		task: filepath.Join(mainDir, ".horde", "tasks", "T1"), fake: t.TempDir(), branch: "feature/task/T1"}
 	write(t, filepath.Join(mainDir, ".git", "info", "exclude"), ".horde/\n.worktrees/\n")
+	r.start = git(t, mainDir, "rev-parse", "HEAD")
 	git(t, mainDir, "worktree", "add", "-q", r.tree, "-b", r.branch)
 	write(t, filepath.Join(r.tree, "b.txt"), "b\n")
 	git(t, r.tree, "add", "-A")
@@ -64,6 +68,10 @@ func newDoneRig(t *testing.T) *doneRig {
 	bin := t.TempDir()
 	for name, script := range map[string]string{
 		"git": `echo "git $*" >> "$FAKE/log"
+if [ -n "$FAKE_FETCH_ONCE" ] && [ "$*" = "fetch origin main" ]; then
+  [ ! -e "$FAKE/fetched" ] || { echo "fetch broke" >&2; exit 128; }
+  : > "$FAKE/fetched"
+fi
 exec "$REAL_GIT" "$@"
 `,
 		"gh": `echo "gh $*" >> "$FAKE/log"
@@ -101,14 +109,14 @@ fi
 	t.Setenv("FAKE_TREE", r.tree)
 	t.Setenv("FAKE_STATE", "MERGED")
 	t.Setenv("AGENTDECK_INSTANCE_ID", "lead-1")
-	for _, k := range []string{"FAKE_LIST_FAIL", "FAKE_REMOVE_FAIL", "FAKE_KEEP_TREE", "FAKE_DIRTY_ON_STOP", "FAKE_STOP_FAIL", "FAKE_TMUX_FAIL", "FAKE_TMUX_PANES", "FAKE_TMUX_C_PANES", "FAKE_TMUX_REQUIRE_UNSET"} {
+	for _, k := range []string{"FAKE_LIST_FAIL", "FAKE_REMOVE_FAIL", "FAKE_KEEP_TREE", "FAKE_DIRTY_ON_STOP", "FAKE_STOP_FAIL", "FAKE_TMUX_FAIL", "FAKE_TMUX_PANES", "FAKE_TMUX_C_PANES", "FAKE_TMUX_REQUIRE_UNSET", "FAKE_FETCH_ONCE"} {
 		t.Setenv(k, "")
 	}
 	return r
 }
 
 func (r *doneRig) brief(base, mode string) {
-	s := strings.NewReplacer("§", "`", "@BASE@", base, "@MODE@", mode).Replace(doneBrief)
+	s := strings.NewReplacer("§", "`", "@BASE@", base, "@SHA@", r.start, "@MODE@", mode).Replace(doneBrief)
 	write(r.t, filepath.Join(r.task, "brief.md"), s)
 }
 
@@ -604,7 +612,7 @@ func TestDoneFetchesTheBaseOfTheBrief(t *testing.T) {
 		if base == "" {
 			git(t, r.main, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/dev")
 			s := read(t, filepath.Join(r.task, "brief.md"))
-			write(t, filepath.Join(r.task, "brief.md"), strings.Replace(s, "Base:  @ abcdef0", "", 1))
+			write(t, filepath.Join(r.task, "brief.md"), strings.Replace(s, "Base:  @ "+r.start, "", 1))
 		}
 		code, out := horde(t, "done", r.task)
 		if code != 0 || r.hasBranch() {
@@ -645,14 +653,14 @@ func TestCloseCleansUpAndKeepsTheBranch(t *testing.T) {
 }
 
 // ship accepts the rig's task and runs a ship command; it returns stdout and stderr apart.
-func (r *doneRig) ship(command string) (int, string, string) {
+func (r *doneRig) ship(command string, flags ...string) (int, string, string) {
 	writeReport(r.t, r.task, goodReport())
 	write(r.t, filepath.Join(r.task, "stop-check.json"), fmt.Sprintf(`{"ok":true,"report_sha256":%q,"session":"claude-1","tree":%q,"head":%q,"dirty":false}`,
 		fileSum(filepath.Join(r.task, "report.json")), r.tree, r.head))
 	write(r.t, filepath.Join(r.main, ".horde", "profile.md"), shipLabel+command+"\n")
 	setPRHead(r.t, r.head, nil)
 	var out, errb strings.Builder
-	code := run([]string{"ship", r.task, "7"}, &out, &errb)
+	code := run(append(append([]string{"ship"}, flags...), r.task, "7"), &out, &errb)
 	return code, out.String(), errb.String()
 }
 
@@ -664,6 +672,56 @@ func TestShipRunsDoneBeforeItsDoneLine(t *testing.T) {
 	}
 	if r.hasTree() || r.hasBranch() {
 		t.Errorf("tree %v branch %v", r.hasTree(), r.hasBranch())
+	}
+}
+
+func TestShipKeepSkipsCleanupAndDoneCleansLater(t *testing.T) {
+	r := newDoneRig(t)
+	code, out, errs := r.ship("echo merged; echo DONE", "--keep")
+	want := "merged\ncleanup skipped (--keep): run horde done " + r.task + " when the worktree is no longer needed\nDONE\n"
+	if code != 0 || out != want {
+		t.Fatalf("%d %q %s", code, out, errs)
+	}
+	if rec := read(t, filepath.Join(r.task, "ship.json")); !strings.Contains(rec, `"ok": true`) || !strings.Contains(rec, `"last_line": "DONE"`) {
+		t.Errorf("ship.json: %s", rec)
+	}
+	r.untouched("ship --keep", out)
+	if rec := readShip(t, filepath.Join(r.task, "ship.json")); rec["pr"] != float64(7) || rec["pr_head"] != r.head {
+		t.Errorf("ship.json: %v", rec)
+	}
+	code, out = horde(t, "done", r.task)
+	if !strings.Contains(r.log(), "gh pr view 7 --json state") {
+		t.Errorf("the merge was not proven through the pull request:\n%s", r.log())
+	}
+	if code != 0 || lastOf(out) != "done: ok" || r.hasTree() || r.hasBranch() || !strings.Contains(r.log(), "remove ad-1") {
+		t.Errorf("%d tree %v branch %v\n%s", code, r.hasTree(), r.hasBranch(), out)
+	}
+}
+
+func TestDoneAfterShipKeepNamesALaterCommit(t *testing.T) {
+	r := newDoneRig(t)
+	if code, out, errs := r.ship("echo DONE", "--keep"); code != 0 {
+		t.Fatalf("%d %q %s", code, out, errs)
+	}
+	git(t, r.tree, "commit", "-q", "--allow-empty", "-m", "after the ship")
+	tip := git(t, r.tree, "rev-parse", "HEAD")
+	code, out := horde(t, "done", r.task)
+	why := "kept branch " + r.branch + ": " + tip + " is not proven to be in " + r.head
+	if code != 1 || !strings.Contains(out, why) || lastOf(out) != "done: left branch "+r.branch || !r.hasBranch() || r.hasTree() {
+		t.Errorf("%d tree %v branch %v\n%s", code, r.hasTree(), r.hasBranch(), out)
+	}
+}
+
+func TestShipKeepUsage(t *testing.T) {
+	for _, args := range [][]string{
+		{"--keep", "--no-task", "5"}, {"--no-task", "--keep", "5"}, {"--no-task", "5", "--keep"},
+		{"T1", "--keep", "5"}, {"T1", "5", "--keep"}, {"--keep", "--keep", "5"}, {"--keep", "5"},
+		{"--keep=1", "T1", "5"}, {"--keep=1", "5"}, {"-keep", "T1", "5"}, {"-keep", "5"}, {"T1", "x"}, {"--keep", "T1", "x"},
+	} {
+		code, out := horde(t, append([]string{"ship"}, args...)...)
+		if code != 64 || !strings.Contains(out, shipUsage) {
+			t.Errorf("%v: %d %s", args, code, out)
+		}
 	}
 }
 
@@ -785,9 +843,15 @@ func TestDoneWithoutBaseUsesTheDefaultBranchResolver(t *testing.T) {
 	git(t, r.main, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/dev")
 	git(t, r.main, "branch", "origin/dev") // a local branch with the ambiguous name
 	s := read(t, filepath.Join(r.task, "brief.md"))
-	write(t, filepath.Join(r.task, "brief.md"), strings.Replace(s, "Base: main @ abcdef0", "", 1))
+	write(t, filepath.Join(r.task, "brief.md"), strings.Replace(s, "Base: main @ "+r.start, "", 1))
 	code, out := horde(t, "done", r.task)
 	if code != 0 || r.hasBranch() || strings.Contains(out, "proven through") {
 		t.Errorf("%d branch %v\n%s", code, r.hasBranch(), out)
+	}
+}
+
+func TestDoneRunForTimeoutSaysTimedOut(t *testing.T) {
+	if _, err := doneRunFor(50*time.Millisecond, nil, ".", "sleep", "5"); err == nil || !strings.Contains(err.Error(), "timed out after 50ms") {
+		t.Errorf("%v", err)
 	}
 }

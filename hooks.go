@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 var stdin io.Reader = os.Stdin
@@ -96,11 +98,132 @@ func sessionStartHook(ev map[string]any) string {
 	var payload sessionStartOutput
 	payload.HookSpecificOutput.HookEventName = "SessionStart"
 	payload.HookSpecificOutput.AdditionalContext = "This repository uses horde, a delegation contract. Read " + contract + " at ticket take-up and before you hand work to another agent or session, and use the `delegate` skill."
+	if keys := profileTodoKeys(filepath.Join(main, ".horde", "profile.md")); len(keys) > 0 {
+		payload.HookSpecificOutput.AdditionalContext += " Its .horde/profile.md still has TODO: " + strings.Join(keys, ", ") + " — fill each or set none (delegate skill, step 1)."
+	}
 	out, err := json.Marshal(payload)
 	if err != nil {
 		return ""
 	}
 	return string(out)
+}
+
+// profileTodoKeys lists, in file order and once each, the keys of a profile whose value is TODO
+// (TODO alone or followed by a non-letter). The separator is the first ": " outside parentheses; a trailing
+// balanced " (…)" is dropped from the key. Headings, lines in closed ``` fences (an unclosed one is ignored) and
+// <!-- --> comments do not count, and a key must start with a letter (bullets and bold are not profile keys).
+// An unreadable file yields nil.
+func profileTodoKeys(path string) []string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	lines := strings.Split(string(data), "\n")
+	inComment := false
+	var fences []int
+	for i, line := range lines {
+		line, inComment = stripComments(line, inComment)
+		lines[i] = line
+		if strings.HasPrefix(strings.TrimSpace(line), "```") {
+			fences = append(fences, i)
+		}
+	}
+	skip := map[int]bool{}
+	for i := 0; i+1 < len(fences); i += 2 {
+		for j := fences[i]; j <= fences[i+1]; j++ {
+			skip[j] = true
+		}
+	}
+	var keys []string
+	seen := map[string]bool{}
+	for i, line := range lines {
+		if skip[i] || strings.HasPrefix(strings.TrimSpace(line), "#") {
+			continue
+		}
+		key, val, ok := cutOutsideParens(line)
+		key = strings.TrimSpace(stripTrailingParen(strings.TrimSpace(key)))
+		if !ok || !isTodoValue(val) || key == "" || !unicode.IsLetter([]rune(key)[0]) || seen[key] {
+			continue
+		}
+		seen[key] = true
+		keys = append(keys, key)
+	}
+	return keys
+}
+
+// isTodoValue reports whether v is TODO alone or TODO followed by a non-letter.
+func isTodoValue(v string) bool {
+	rest, ok := strings.CutPrefix(strings.TrimSpace(v), "TODO")
+	if !ok {
+		return false
+	}
+	r, _ := utf8.DecodeRuneInString(rest)
+	return rest == "" || !unicode.IsLetter(r)
+}
+
+// stripTrailingParen removes a trailing balanced " (…)" from s, nested parentheses included.
+func stripTrailingParen(s string) string {
+	if !strings.HasSuffix(s, ")") {
+		return s
+	}
+	depth := 0
+	for i := len(s) - 1; i >= 0; i-- {
+		switch s[i] {
+		case ')':
+			depth++
+		case '(':
+			depth--
+			if depth == 0 {
+				if i > 0 && s[i-1] == ' ' {
+					return s[:i-1]
+				}
+				return s
+			}
+		}
+	}
+	return s
+}
+
+// stripComments removes every <!-- --> span from line; an unclosed one drops the rest and stays open for the next line.
+func stripComments(line string, in bool) (string, bool) {
+	var b strings.Builder
+	for {
+		if in {
+			i := strings.Index(line, "-->")
+			if i < 0 {
+				return b.String(), true
+			}
+			line, in = line[i+3:], false
+			continue
+		}
+		i := strings.Index(line, "<!--")
+		if i < 0 {
+			b.WriteString(line)
+			return b.String(), false
+		}
+		b.WriteString(line[:i])
+		line, in = line[i+4:], true
+	}
+}
+
+// cutOutsideParens splits at the first ": " that is not inside parentheses.
+func cutOutsideParens(s string) (string, string, bool) {
+	depth := 0
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '(':
+			depth++
+		case ')':
+			if depth > 0 {
+				depth--
+			}
+		case ':':
+			if depth == 0 && i+1 < len(s) && s[i+1] == ' ' {
+				return s[:i], s[i+2:], true
+			}
+		}
+	}
+	return "", "", false
 }
 
 // str reads a nested string field; anything else yields "".
@@ -187,7 +310,7 @@ func dumpEvent(name string, ev map[string]any, data []byte) {
 		return
 	}
 	file := fmt.Sprintf("%d-%s-%s.json", time.Now().UnixNano(), name, sanitize(str(ev, "hook_event_name")))
-	_ = os.WriteFile(filepath.Join(dir, file), data, 0o644)
+	_ = os.WriteFile(filepath.Join(dir, file), data, 0o600)
 }
 
 func postTool(ev map[string]any) {
@@ -275,7 +398,7 @@ func messageText(content any) string {
 }
 
 // launchTask checks the launch form. The brief path may be wrapped in quotes, backticks or emphasis, may start with
-// ~, and may be relative to the main checkout; the agent is an executor only when that brief.md exists.
+// ~, and may be relative to the main checkout; the agent is an executor only when it names that checkout's own brief.
 func launchTask(text, main string) (string, bool) {
 	m := launchRe.FindStringSubmatch(text)
 	if m == nil {
@@ -296,11 +419,19 @@ func launchTask(text, main string) (string, bool) {
 	if !filepath.IsAbs(path) {
 		path = filepath.Join(main, path)
 	}
-	path = filepath.Clean(path)
-	if fi, err := os.Stat(path); err != nil || fi.IsDir() {
+	return ownTask(filepath.Clean(path), main, m[1])
+}
+
+// ownTask returns main's task directory for id when brief is that task's brief.md, however the path is spelled
+// (symlinks, letter case). The stop hook writes only into the directory returned here, never into another repository.
+func ownTask(brief, main, id string) (string, bool) {
+	own := filepath.Join(main, ".horde", "tasks", id, "brief.md")
+	got, err := os.Stat(brief)
+	want, wantErr := os.Stat(own)
+	if err != nil || wantErr != nil || want.IsDir() || !os.SameFile(got, want) {
 		return "", false
 	}
-	return filepath.Dir(path), true
+	return filepath.Dir(own), true
 }
 
 // completionClaim: a stop is a claim of completion only when the last message names the report or carries the
@@ -363,7 +494,7 @@ func stopHook(ev map[string]any) string {
 		sc.Head, _ = gitOut("-C", cwd, "rev-parse", "HEAD")
 		st, err := gitOut("-C", cwd, "status", "--porcelain", "--untracked-files=no")
 		sc.Dirty = err != nil || st != ""
-		_ = writeJSON(filepath.Join(taskDir, "stop-check.json"), sc)
+		_ = writeJSONMode(filepath.Join(taskDir, "stop-check.json"), sc, 0o600)
 		_ = os.Remove(guardPath)
 		return ""
 	}
@@ -375,17 +506,17 @@ func stopHook(ev map[string]any) string {
 	}
 	if g.Count >= maxBlocks {
 		sc.GaveUp, sc.Problems = true, problems
-		_ = writeJSON(filepath.Join(taskDir, "stop-check.json"), sc)
+		_ = writeJSONMode(filepath.Join(taskDir, "stop-check.json"), sc, 0o600)
 		if !g.Gave { // one row at the moment of giving up, none for later stops
 			g.Gave = true
-			_ = writeJSON(guardPath, g)
+			_ = writeJSONMode(guardPath, g, 0o600)
 			recordRefusal(main, sessionID, str(ev, "agent_id"), taskDir, problems, true)
 		}
 		return ""
 	}
 	g.Count++
-	_ = os.MkdirAll(sessions, 0o755)
-	_ = writeJSON(guardPath, g)
+	_ = os.MkdirAll(sessions, 0o700)
+	_ = writeJSONMode(guardPath, g, 0o600)
 	reason := fmt.Sprintf("Stop refused: %s is missing or invalid.\n- %s\n`horde report new %s` creates the skeleton; fill it, run each Done-when command as its own command without a pipe after your last change, then re-check with `horde report check %s --session %s --fresh %s` before you finish.",
 		filepath.Join(taskDir, "report.json"), strings.Join(problems, "\n- "), taskDir, taskDir, sessionID, cwd)
 	recordRefusal(main, sessionID, str(ev, "agent_id"), taskDir, problems, false)
@@ -398,27 +529,30 @@ func stopHook(ev map[string]any) string {
 func cachedTask(sessions, key, transcript, main string) string {
 	path := filepath.Join(sessions, key)
 	if data, err := os.ReadFile(path); err == nil {
-		// Only a found task is cached. A "none" written by an older binary is ignored: a negative must not outlive a fix.
-		if s := strings.TrimSpace(string(data)); s != "none" {
-			if fi, err := os.Stat(s); err == nil && fi.IsDir() {
-				return s
-			} // a directory that is gone is not an answer: read the transcript again
+		// Only this checkout's own task is an answer. Anything else (a directory that is gone, another repository's task
+		// cached by an older binary, its "none") is not trusted: read the transcript again.
+		s := strings.TrimSpace(string(data))
+		if dir, ok := ownTask(filepath.Join(s, "brief.md"), main, filepath.Base(s)); ok {
+			return dir
 		}
 	}
 	if _, err := os.Stat(transcript); err != nil {
 		return ""
 	}
 	dir, ok := executorTask(transcript, main)
-	if ok && os.MkdirAll(sessions, 0o755) == nil {
-		_ = writeAtomic(path, []byte(dir+"\n"))
+	if ok && os.MkdirAll(sessions, 0o700) == nil {
+		_ = writeAtomicMode(path, []byte(dir+"\n"), 0o600)
 	}
 	return dir
 }
 
-func writeJSON(path string, v any) error {
+func writeJSON(path string, v any) error { return writeJSONMode(path, v, 0o644) }
+
+// writeJSONMode takes 0o600 for records that can quote commands or their output.
+func writeJSONMode(path string, v any, mode os.FileMode) error {
 	data, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
 		return err
 	}
-	return writeAtomic(path, append(data, '\n'))
+	return writeAtomicMode(path, append(data, '\n'), mode)
 }

@@ -123,6 +123,18 @@ func TestAdoptFreshSessionSetsParentThenSends(t *testing.T) {
 	}
 }
 
+func TestAdoptNotEndedStaysAllowed(t *testing.T) {
+	for name, body := range map[string]string{"failed ship": `{"ok":false}`, "unreadable ship": "not json"} {
+		t.Run(name, func(t *testing.T) {
+			r := newAdoptRig(t)
+			write(t, filepath.Join(r.task, "ship.json"), body)
+			if code, out := horde(t, "adopt", r.task, "worker"); code != 0 {
+				t.Errorf("exit %d:\n%s", code, out)
+			}
+		})
+	}
+}
+
 func TestAdoptSendsExistingLaunchFile(t *testing.T) {
 	r := newAdoptRig(t)
 	launch := "Task T1: fix. Brief: " + filepath.Join(r.task, "brief.md")
@@ -165,6 +177,12 @@ func TestAdoptRefusalsChangeNothing(t *testing.T) {
 		"existing stop check": {func(r *adoptRig) {
 			write(r.t, filepath.Join(r.task, "stop-check.json"), `{}`)
 		}, "stop-check.json"},
+		"closed task": {func(r *adoptRig) {
+			write(r.t, filepath.Join(r.task, "closed.json"), `{"Reason":"superseded"}`)
+		}, "task T1 already ended (closed superseded, closed.json); write the new brief under a new task id"},
+		"shipped task": {func(r *adoptRig) {
+			write(r.t, filepath.Join(r.task, "ship.json"), `{"ok":true,"pr":7}`)
+		}, "task T1 already ended (shipped #7, ship.json)"},
 		"launch names another task": {func(r *adoptRig) {
 			r.writeLaunch("Task T2: implement. Brief: " + filepath.Join(r.task, "brief.md") + "\n")
 		}, "launch.txt is not in the launch form"},

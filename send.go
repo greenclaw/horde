@@ -41,7 +41,8 @@ type sendRow struct {
 	StatusAt string `json:"status_at"`
 	Result   string `json:"result"`
 	SendID   string `json:"send_id"`
-	Model    string `json:"model,omitempty"` // kind model: the model switched to
+	Model    string `json:"model,omitempty"`  // kind model: the model switched to
+	Reason   string `json:"reason,omitempty"` // kind model: the lead's reason
 }
 
 func runSend(args []string, stdout, stderr io.Writer) int {
@@ -80,6 +81,9 @@ func runSend(args []string, stdout, stderr io.Writer) int {
 	var meta statusProfileRow
 	if !pause {
 		msg, err = sendFileText(row.File)
+	}
+	if err == nil && !pause {
+		err = decisionNote(dir, row.File)
 	}
 	if err == nil {
 		sess, meta, err = prepareSend(dir, &row)
@@ -323,7 +327,7 @@ func appendSendRow(dir string, row sendRow) error {
 	if err != nil {
 		return err
 	}
-	f, err := os.OpenFile(filepath.Join(dir, "sends.jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	f, err := os.OpenFile(filepath.Join(dir, "sends.jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}

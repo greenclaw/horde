@@ -301,3 +301,37 @@ func TestTakeAcceptsReminderAndRefusesUnknown(t *testing.T) {
 	r.take(0, "took "+otherRepo, otherRepo)
 	r.take(1, "not a current event", "rm-0000000000")
 }
+
+func TestTakeAcceptsWatchNoticeIDsAndDoneStopsTheOffer(t *testing.T) {
+	r := ownerRig(t, twoIssues)
+	y, m, d := time.Now().Date()
+	clock(t, noon(y, m, d))
+	r.registerRepos(r.main)
+	r.tick() // not delivered yet: the owner id is in the state, undelivered
+	owID := ownerEventID("acme/widget", r.main, noon(y, m, d).Format("2006-01-02"))
+	exID := "ex-aaaaaaaaaa"
+	st := r.state()
+	st.Offers[exID] = map[string]*watchOffer{"lead": {}}
+	b, err := json.Marshal(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(r.home, "watch.json"), string(b))
+	r.take(0, "took "+exID, exID)
+	r.take(0, "held "+owID, "--hold", owID)
+	r.take(1, "no longer in the watch state", "ex-unknown000")
+	r.take(1, "has that id\n", "fb-0000000000") // a feedback or reminder id keeps today's text exactly
+	r.take(1, "has that id\n", "rm-0000000000")
+	r.take(1, "not a current event", "ow-unknown000")
+	r.take(0, "done "+exID, "--done", exID)
+	r.take(0, "done "+owID, "--done", owID)
+	if r.claim(exID).DoneAt == nil || r.claim(owID).DoneAt == nil {
+		t.Fatal("expected done_at")
+	}
+}
+
+func TestTakeWatchIDRefusedWhenStateUnreadable(t *testing.T) {
+	r := newDeckRig(t)
+	write(t, filepath.Join(r.home, "watch.json"), "{not json")
+	r.take(1, "watch state", "ex-aaaaaaaaaa")
+}

@@ -91,7 +91,7 @@ func TestExecutorDetection(t *testing.T) {
 // through the REPL $ helper is recorded and proves exactly like a Bash call.
 func TestPostToolRecordsCodeModeREPL(t *testing.T) {
 	mainDir, taskDir := taskFixture(t)
-	cmd := "grep -n -E 'tool_name|\"Bash\"|REPL' '/Users/rvarnava/projects/horde/hooks.go'"
+	cmd := "grep -n -E 'tool_name|\"Bash\"|REPL' '/repo/hooks.go'"
 	success := map[string]any{
 		"tool_use_id": "repl_f5ca382d-8515-4f52-96c4-9144bbb3867f",
 		"tool_input":  map[string]any{"command": cmd},
@@ -440,6 +440,10 @@ func TestSessionStartHook(t *testing.T) {
 		t.Fatal(err)
 	}
 	contract := filepath.Join(mainDir, ".horde", "HORDE.md")
+	profile := filepath.Join(mainDir, ".horde", "profile.md")
+	if err := os.WriteFile(profile, []byte("Docs: none\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	wantCtx := "This repository uses horde, a delegation contract. Read " + contract + " at ticket take-up and before you hand work to another agent or session, and use the `delegate` skill."
 
 	checkEmit := func(t *testing.T, code int, out string) {
@@ -511,6 +515,65 @@ func TestSessionStartHook(t *testing.T) {
 		if code != 0 || out != "" {
 			t.Errorf("got (%d, %q), want (0, \"\")", code, out)
 		}
+	})
+
+	setProfile := func(t *testing.T, body string) {
+		t.Helper()
+		if err := os.WriteFile(profile, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := os.WriteFile(profile, []byte("Docs: none\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+	sentence := func(keys string) string {
+		return " Its .horde/profile.md still has TODO: " + keys + " — fill each or set none (delegate skill, step 1)."
+	}
+
+	for _, c := range []struct{ name, body, keys string }{
+		{"TODO keys are named", "# Profile\nDocs: TODO ignored\n<!-- Lint: TODO -->\n<!--\nOpen dirs: TODO\n-->\n## Smoke: TODO\nBeck: TODO (default: off)\nCode dirs: TODO\nShip command (x; y): TODO, or \"none\"\nTests: go test\nBeck: TODO again\n", "Docs, Beck, Code dirs, Ship command"},
+		{"colon inside parentheses", "Ship command (x: y): TODO\n", "Ship command"},
+		{"complete comment before key", "<!-- x --> Docs: TODO\nLint: none <!-- Tests: TODO -->\n", "Docs"},
+		{"unclosed comment drops the rest", "Docs: none <!-- Lint: TODO\nTests: TODO\n-->\nSetup: TODO\n", "Setup"},
+		{"fenced block skipped", "```\nDocs: TODO\n```\nLint: TODO\n", "Lint"},
+		{"unclosed fence is ignored", "Docs: TODO\n```\nLint: TODO\n", "Docs, Lint"},
+		{"nested parentheses in key", "Ship command (x (y)): TODO\n", "Ship command"},
+		{"TODO must be a word", "Docs: TODOLIST x\nLint: TODO, or none\nTests: TODO\nSetup: TODO(x)\n", "Lint, Tests, Setup"},
+		{"bullets and bold are not keys", "- Docs: TODO\n**Lint**: TODO\n* Tests: TODO\nSetup: TODO\n", "Setup"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			setProfile(t, c.body)
+			code, out := hookRun(t, "session-start", event(map[string]any{"cwd": mainDir}))
+			want := wantCtx + sentence(c.keys)
+			var parsed struct {
+				HookSpecificOutput struct {
+					AdditionalContext string `json:"additionalContext"`
+				} `json:"hookSpecificOutput"`
+			}
+			if err := json.Unmarshal([]byte(out), &parsed); err != nil || code != 0 {
+				t.Fatalf("(%d, %q): %v", code, out, err)
+			}
+			if got := parsed.HookSpecificOutput.AdditionalContext; got != want {
+				t.Errorf("got %q, want %q", got, want)
+			}
+		})
+	}
+
+	t.Run("filled profile with headings and comments gives the plain context", func(t *testing.T) {
+		setProfile(t, "# Profile\n## Smoke: TODO\n<!-- Docs: TODO -->\n<!--\nLint: TODO\n-->\nDocs: none\n")
+		code, out := hookRun(t, "session-start", event(map[string]any{"cwd": mainDir}))
+		checkEmit(t, code, out)
+	})
+
+	t.Run("missing profile gives the plain context", func(t *testing.T) {
+		setProfile(t, "x\n")
+		if err := os.Remove(profile); err != nil {
+			t.Fatal(err)
+		}
+		code, out := hookRun(t, "session-start", event(map[string]any{"cwd": mainDir}))
+		checkEmit(t, code, out)
 	})
 
 	t.Run("HORDE_WORKER set is silent", func(t *testing.T) {

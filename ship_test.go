@@ -2,9 +2,11 @@ package main
 
 import (
 	"encoding/json"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +17,7 @@ import (
 func shipFixture(t *testing.T, profileLine string) (mainDir, taskDir, head string) {
 	t.Helper()
 	mainDir, taskDir = taskFixture(t)
+	setPackageReview(t, taskDir, "none")
 	writeReport(t, taskDir, goodReport())
 	head = git(t, mainDir, "rev-parse", "HEAD")
 	stopCheckWith(t, taskDir, `"head": "`+head+`", "dirty": false`)
@@ -35,7 +38,7 @@ func stopCheckWith(t *testing.T, taskDir, fields string) {
 func setPRHead(t *testing.T, head string, err error) {
 	t.Helper()
 	old := prHead
-	prHead = func(string, int) (string, error) { return head, err }
+	prHead = func(string, int, time.Duration) (prInfo, error) { return prInfo{Oid: head}, err }
 	t.Cleanup(func() { prHead = old })
 }
 
@@ -218,17 +221,17 @@ func TestShipUnknownPRHeadRefuses(t *testing.T) {
 
 func TestShipHeadMismatchRefusesWhenCommitted(t *testing.T) {
 	_, taskDir, head := shipFixture(t, shipLabel+"echo DONE")
-	setPRHead(t, "deadbeef00", nil)
+	setPRHead(t, strings.Repeat("d", 40), nil)
 	code, out := horde(t, "ship", taskDir, "7")
-	if code != 1 || !strings.Contains(out, "deadbeef00") || !strings.Contains(out, head) || !strings.Contains(out, "claim completion again") {
+	if code != 1 || !strings.Contains(out, strings.Repeat("d", 40)) || !strings.Contains(out, head) || !strings.Contains(out, "claim completion again") {
 		t.Errorf("%d %s", code, out)
 	}
 }
 
 func TestShipDirtyTreeSkipsHeadRuleWithNote(t *testing.T) {
 	_, taskDir, _ := shipFixture(t, shipLabel+"echo DONE")
-	stopCheckWith(t, taskDir, `"head": "aaaa", "dirty": true`)
-	setPRHead(t, "bbbb", nil)
+	stopCheckWith(t, taskDir, `"head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "dirty": true`)
+	setPRHead(t, strings.Repeat("b", 40), nil)
 	code, out := horde(t, "ship", taskDir, "7")
 	if code != 0 || !strings.Contains(out, "note") {
 		t.Errorf("%d %s", code, out)
@@ -238,7 +241,7 @@ func TestShipDirtyTreeSkipsHeadRuleWithNote(t *testing.T) {
 func TestShipOldStopCheckIsTreatedAsDirtyWithNote(t *testing.T) {
 	_, taskDir, _ := shipFixture(t, shipLabel+"echo DONE")
 	stopCheckWith(t, taskDir, "")
-	setPRHead(t, "bbbb", nil)
+	setPRHead(t, strings.Repeat("b", 40), nil)
 	code, out := horde(t, "ship", taskDir, "7")
 	if code != 0 || !strings.Contains(out, "note") {
 		t.Errorf("%d %s", code, out)
@@ -347,7 +350,7 @@ func TestShipCommandAndGhRunInTheMainCheckout(t *testing.T) {
 	t.Setenv("HORDE_CWD_FILE", cmdCwd)
 	bin := filepath.Join(scratch, "bin")
 	os.Mkdir(bin, 0o755)
-	write(t, filepath.Join(bin, "gh"), "#!/bin/sh\npwd > "+ghCwd+"\necho "+head+"\n")
+	write(t, filepath.Join(bin, "gh"), "#!/bin/sh\npwd > "+ghCwd+"\necho '{\"headRefOid\":\""+head+"\"}'\n")
 	os.Chmod(filepath.Join(bin, "gh"), 0o755)
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 	prHead = realPRHead
@@ -371,5 +374,242 @@ func TestShipRecordHeadIsMainHeadAfterTheRunNotThePRHead(t *testing.T) {
 	now := git(t, mainDir, "rev-parse", "HEAD")
 	if m["head"] != now || m["head"] == head || m["pr_head"] != head {
 		t.Errorf("head %v pr_head %v, main HEAD now %s, pr head %s", m["head"], m["pr_head"], now, head)
+	}
+}
+
+// lagClock is the fake clock shipLagSeq installs; the fake sleep advances it.
+var lagClock time.Time
+
+// shipLag sets up the lag scenario: oldCalls gh answers with an old sha, then the pushed one.
+func shipLag(t *testing.T, mainDir, head string, oldCalls int, cross bool, ref string) (seen string, old string) {
+	t.Helper()
+	old = strings.Repeat("a", 40)
+	seq := make([]string, oldCalls, oldCalls+1)
+	for i := range seq {
+		seq[i] = old
+	}
+	return shipLagSeq(t, mainDir, cross, ref, append(seq, head)...), old
+}
+
+// shipLagSeq: a real bare origin holding branch "pr-branch" at HEAD, a fake gh whose n-th answer is seq[n-1]
+// (the last repeats; "FAIL" exits 1 with "gh: auth failed" on stderr), and a fake clock.
+// It returns the file the ship command's HORDE_PR_HEAD goes to when lagLine is the ship command.
+func shipLagSeq(t *testing.T, mainDir string, cross bool, ref string, seq ...string) (seen string) {
+	t.Helper()
+	origin := filepath.Join(t.TempDir(), "origin.git")
+	git(t, mainDir, "init", "-q", "--bare", origin)
+	git(t, mainDir, "remote", "add", "origin", origin)
+	git(t, mainDir, "push", "-q", "origin", "HEAD:refs/heads/pr-branch")
+	scratch := t.TempDir()
+	bin := filepath.Join(scratch, "bin")
+	os.Mkdir(bin, 0o755)
+	script := "#!/bin/sh\nn=$(cat " + scratch + "/n 2>/dev/null || echo 0); n=$((n+1)); echo $n > " + scratch + "/n\ncase $n in\n"
+	for i, oid := range seq {
+		pat := strconv.Itoa(i + 1)
+		if i == len(seq)-1 {
+			pat = "*"
+		}
+		if oid == "FAIL" {
+			script += pat + ") echo 'gh: auth failed' >&2; echo 'more' >&2; exit 1;;\n"
+		} else {
+			script += pat + ") echo '{\"headRefOid\":\"" + oid + "\",\"headRefName\":\"" + ref + "\",\"isCrossRepository\":" + strconv.FormatBool(cross) + "}';;\n"
+		}
+	}
+	write(t, filepath.Join(bin, "gh"), script+"esac\n")
+	os.Chmod(filepath.Join(bin, "gh"), 0o755)
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	prHead = realPRHead
+	lagClock = time.Unix(1_000_000, 0)
+	oldSleep, oldNow, oldHead := shipSleep, shipNow, prHead
+	shipSleep = func(d time.Duration) { lagClock = lagClock.Add(d) }
+	shipNow = func() time.Time { return lagClock }
+	t.Cleanup(func() { shipSleep, shipNow, prHead = oldSleep, oldNow, oldHead })
+	return filepath.Join(scratch, "seen")
+}
+
+func lagLine(seen string) string { return shipLabel + "echo $HORDE_PR_HEAD > " + seen + "; echo DONE" }
+
+func wantCaughtUp(t *testing.T, code int, out, path, seen, head string, wantSeconds float64) {
+	t.Helper()
+	if code != 0 || strings.Count(out, "waiting for GitHub to show the pushed head "+head+" on PR 7") != 1 {
+		t.Fatalf("%d %s", code, out)
+	}
+	if got := strings.TrimSpace(read(t, seen)); got != head {
+		t.Errorf("HORDE_PR_HEAD %s", got)
+	}
+	m := readShip(t, path)
+	w, _ := m["waited"].(map[string]any)
+	if m["pr_head"] != head || w == nil || w["caught_up"] != true || w["pushed"] != head || w["seconds"] != wantSeconds {
+		t.Errorf("%v", m)
+	}
+}
+
+func TestShipWaitsForGitHubToShowThePushedHead(t *testing.T) {
+	seen := filepath.Join(t.TempDir(), "seen")
+	mainDir, taskDir, head := shipFixture(t, lagLine(seen))
+	shipLag(t, mainDir, head, 2, false, "pr-branch")
+	code, out := horde(t, "ship", taskDir, "7")
+	wantCaughtUp(t, code, out, filepath.Join(taskDir, "ship.json"), seen, head, 6)
+}
+
+func TestShipWaitsOnTheDirtyPath(t *testing.T) {
+	seen := filepath.Join(t.TempDir(), "seen")
+	mainDir, taskDir, head := shipFixture(t, lagLine(seen))
+	stopCheckWith(t, taskDir, `"head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "dirty": true`)
+	shipLag(t, mainDir, head, 2, false, "pr-branch")
+	code, out := horde(t, "ship", taskDir, "7")
+	wantCaughtUp(t, code, out, filepath.Join(taskDir, "ship.json"), seen, head, 6)
+}
+
+func TestShipWaitsWithNoTask(t *testing.T) {
+	seen := filepath.Join(t.TempDir(), "seen")
+	mainDir, taskDir, head := shipFixture(t, lagLine(seen))
+	os.Remove(filepath.Join(taskDir, "stop-check.json"))
+	shipLag(t, mainDir, head, 2, false, "pr-branch")
+	t.Chdir(mainDir)
+	code, out := horde(t, "ship", "--no-task", "7")
+	wantCaughtUp(t, code, out, filepath.Join(mainDir, ".horde", "ships", "7.json"), seen, head, 6)
+}
+
+func TestShipRefusesWhenGitHubNeverCatchesUp(t *testing.T) {
+	seen := filepath.Join(t.TempDir(), "seen")
+	mainDir, taskDir, head := shipFixture(t, lagLine(seen))
+	_, old := shipLag(t, mainDir, head, 1000, false, "pr-branch")
+	code, out := horde(t, "ship", taskDir, "7")
+	if code != 1 || !strings.Contains(out, "GitHub still shows "+old+" on PR 7 after 30 s but the pushed branch is at "+head+"; run horde ship again") {
+		t.Errorf("%d %s", code, out)
+	}
+	for _, f := range []string{seen, filepath.Join(taskDir, "ship.json")} {
+		if _, err := os.Stat(f); err == nil {
+			t.Errorf("%s exists", f)
+		}
+	}
+}
+
+// No wait: today's rules apply to whatever GitHub shows.
+func TestShipDoesNotWaitWhenLsRemoteCannotTell(t *testing.T) {
+	for _, name := range []string{"cross-repository", "branch absent", "ls-remote fails"} {
+		t.Run(name, func(t *testing.T) {
+			seen := filepath.Join(t.TempDir(), "seen")
+			mainDir, taskDir, head := shipFixture(t, lagLine(seen))
+			cross, ref := name == "cross-repository", "pr-branch"
+			if name == "branch absent" {
+				ref = "no-such-branch"
+			}
+			shipLag(t, mainDir, head, 1000, cross, ref)
+			if name == "ls-remote fails" {
+				git(t, mainDir, "remote", "set-url", "origin", "/nonexistent/origin.git")
+			}
+			code, out := horde(t, "ship", taskDir, "7")
+			if code != 1 || strings.Contains(out, "waiting") || !strings.Contains(out, "claim completion again") {
+				t.Errorf("%d %s", code, out)
+			}
+			// only an unreadable origin is worth a note; an absent branch and a cross-repository PR stay silent
+			if noted := strings.Contains(out, "note: could not read origin's branch pr-branch (git ls-remote"); noted != (name == "ls-remote fails") {
+				t.Errorf("note %v: %s", noted, out)
+			}
+		})
+	}
+}
+
+func TestShipNoWaitWhenGitHubShowsThePushedHead(t *testing.T) {
+	seen := filepath.Join(t.TempDir(), "seen")
+	mainDir, taskDir, head := shipFixture(t, lagLine(seen))
+	shipLag(t, mainDir, head, 0, false, "pr-branch")
+	code, out := horde(t, "ship", taskDir, "7")
+	if code != 0 || strings.Contains(out, "waiting") {
+		t.Fatalf("%d %s", code, out)
+	}
+	if m := readShip(t, filepath.Join(taskDir, "ship.json")); m["waited"] != nil || m["pr_head"] != head {
+		t.Errorf("%v", m)
+	}
+}
+
+func TestShipStopsWaitingWhenASecondPushMovesTheHead(t *testing.T) {
+	seen := filepath.Join(t.TempDir(), "seen")
+	mainDir, taskDir, head := shipFixture(t, lagLine(seen))
+	newer := strings.Repeat("c", 40)
+	shipLagSeq(t, mainDir, false, "pr-branch", strings.Repeat("a", 40), newer)
+	code, out := horde(t, "ship", taskDir, "7")
+	// today's rules decide on the newer head: it is not the accepted one
+	if code != 1 || strings.Contains(out, "GitHub still shows") || !strings.Contains(out, newer) || !strings.Contains(out, head) {
+		t.Errorf("%d %s", code, out)
+	}
+}
+
+func TestShipRefusalCarriesTheLastRereadError(t *testing.T) {
+	mainDir, taskDir, head := shipFixture(t, shipLabel+"echo DONE")
+	old := strings.Repeat("a", 40)
+	shipLagSeq(t, mainDir, false, "pr-branch", old, "FAIL")
+	code, out := horde(t, "ship", taskDir, "7")
+	if code != 1 || !strings.Contains(out, "GitHub still shows "+old) || !strings.Contains(out, "last re-read failed") || !strings.Contains(out, "gh: auth failed") {
+		t.Errorf("%d %s (head %s)", code, out, head)
+	}
+}
+
+// Every re-read gets min(10 s, time left) and the whole wait ends by 30 s after the first read, even when each call uses its whole timeout.
+func TestShipWaitDeadlineCountsFromTheFirstReadAndBoundsEachCall(t *testing.T) {
+	mainDir, taskDir, head := shipFixture(t, shipLabel+"echo DONE")
+	shipLagSeq(t, mainDir, false, "pr-branch", head)
+	start := lagClock
+	var timeouts []time.Duration
+	prHead = func(_ string, _ int, to time.Duration) (prInfo, error) {
+		if len(timeouts) > 0 {
+			lagClock = lagClock.Add(to) // the call runs into its timeout
+		}
+		timeouts = append(timeouts, to)
+		return prInfo{Oid: strings.Repeat("a", 40), Ref: "pr-branch"}, nil
+	}
+	code, out := horde(t, "ship", taskDir, "7")
+	if code != 1 || !strings.Contains(out, "GitHub still shows") {
+		t.Fatalf("%d %s", code, out)
+	}
+	if el := lagClock.Sub(start); el > 30*time.Second {
+		t.Errorf("waited %v", el)
+	}
+	for _, to := range timeouts {
+		if to <= 0 || to > 10*time.Second {
+			t.Errorf("timeouts %v", timeouts)
+		}
+	}
+	if timeouts[len(timeouts)-1] >= 10*time.Second {
+		t.Errorf("last call not shortened: %v", timeouts)
+	}
+}
+
+func TestShipPushedHeadTakesTheExactRef(t *testing.T) {
+	mainDir, _, head := shipFixture(t, shipLabel+"echo DONE")
+	shipLagSeq(t, mainDir, false, "pr-branch", head)
+	other := commitFiles(t, mainDir, map[string]string{"o.txt": "o\n"}, "other")
+	git(t, mainDir, "push", "-q", "origin", other+":refs/heads/x/refs/heads/pr-branch")
+	if got := pushedHead(mainDir, "pr-branch", io.Discard); got != head {
+		t.Errorf("got %s want %s (other %s)", got, head, other)
+	}
+	if got := pushedHead(mainDir, "absent", io.Discard); got != "" {
+		t.Errorf("absent: %s", got)
+	}
+}
+
+func TestShipUnknownHeadShowsGhStderr(t *testing.T) {
+	mainDir, taskDir, _ := shipFixture(t, shipLabel+"echo DONE")
+	shipLagSeq(t, mainDir, false, "pr-branch", "FAIL")
+	code, out := horde(t, "ship", taskDir, "7")
+	if code != 3 || !strings.Contains(out, "unknown") || !strings.Contains(out, "gh: auth failed") {
+		t.Errorf("%d %s", code, out)
+	}
+}
+
+// Instant re-reads still run until the deadline, and the refusal states the elapsed seconds.
+func TestShipRefusalStatesTheElapsedSeconds(t *testing.T) {
+	mainDir, taskDir, head := shipFixture(t, shipLabel+"echo DONE")
+	shipLagSeq(t, mainDir, false, "pr-branch", head)
+	reads := 0
+	prHead = func(string, int, time.Duration) (prInfo, error) {
+		reads++
+		return prInfo{Oid: strings.Repeat("a", 40), Ref: "pr-branch"}, nil
+	}
+	code, out := horde(t, "ship", taskDir, "7")
+	if code != 1 || !strings.Contains(out, "after 30 s but the pushed branch is at "+head) || reads != 10 {
+		t.Errorf("%d reads %d: %s", code, reads, out)
 	}
 }
