@@ -17,6 +17,9 @@ import (
 	"time"
 )
 
+// testRoot is TestMain's temp dir, for what is built once per run.
+var testRoot string
+
 var (
 	e2eOnce sync.Once
 	e2eDir  string
@@ -30,6 +33,8 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	os.Setenv("HORDE_HOME", home)
+	hermeticGit(home)
+	testRoot = home
 	code := m.Run()
 	os.RemoveAll(home)
 	if e2eDir != "" {

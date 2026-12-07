@@ -42,10 +42,9 @@ func newTriageRig(t *testing.T, mode, answer string) *triageRig {
 		"warncr":     "printf 'Warning: claude.ai MCP servers blocked by enterprise policy: x\\r\\nfatal: x\\n' >&2\nexit 1\n",
 		"jsonerr":    "echo '{\"is_error\":true,\"result\":\"Not logged in - run /login\"}'\nexit 1\n",
 	}[mode]
-	for name, text := range map[string]string{"claude": script, "resp": string(resp)} {
-		if err := os.WriteFile(filepath.Join(fake, name), []byte(text), 0o755); err != nil {
-			t.Fatal(err)
-		}
+	executable(t, filepath.Join(fake, "claude"), script)
+	if err := os.WriteFile(filepath.Join(fake, "resp"), resp, 0o755); err != nil {
+		t.Fatal(err)
 	}
 	t.Setenv("PATH", fake+":"+os.Getenv("PATH"))
 	t.Setenv("FAKE", fake)
@@ -163,15 +162,11 @@ func TestTriageNewStreakAfterSuccess(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(r.fake, "resp"), resp, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(r.fake, "claude"), []byte("#!/bin/sh\ncat >/dev/null\ncat \"$FAKE/resp\"\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	executable(t, filepath.Join(r.fake, "claude"), "#!/bin/sh\ncat >/dev/null\ncat \"$FAKE/resp\"\n")
 	if _, code := r.triage(); code != 0 {
 		t.Fatal("the fixed run must succeed")
 	}
-	if err := os.WriteFile(filepath.Join(r.fake, "claude"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	executable(t, filepath.Join(r.fake, "claude"), "#!/bin/sh\nexit 1\n")
 	_ = os.Remove(filepath.Join(r.data, "digest-personal.seen")) // the signal is in the window again
 	r.triage()
 	if n, _ := r.rows("digest-error"); n != 2 {
@@ -227,9 +222,7 @@ func TestCapPrompt(t *testing.T) {
 func TestDigestPlist(t *testing.T) {
 	e := newDigestEnv(t)
 	fake := t.TempDir()
-	if err := os.WriteFile(filepath.Join(fake, "claude"), []byte("#!/bin/sh\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	executable(t, filepath.Join(fake, "claude"), "#!/bin/sh\n")
 	t.Setenv("PATH", fake+":/usr/bin:/bin")
 	out, errs, code := digestRun(t, "--plist")
 	if code != 0 {
@@ -321,7 +314,7 @@ func TestTriageLogsACutWindow(t *testing.T) {
 func TestTriageRunHasNoTools(t *testing.T) {
 	r := newTriageRig(t, "ok", goodAnswer)
 	path := filepath.Join(r.fake, "claude")
-	write(t, path, strings.Replace(read(t, path), "\n", "\nprintf '[%s]' \"$@\" > \"$FAKE/argv\"\n", 1))
+	executable(t, path, strings.Replace(read(t, path), "\n", "\nprintf '[%s]' \"$@\" > \"$FAKE/argv\"\n", 1))
 	if out, code := r.triage(); code != 0 {
 		t.Fatalf("exit %d: %s", code, out)
 	}

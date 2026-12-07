@@ -17,7 +17,7 @@ type modelRig struct {
 func newModelRig(t *testing.T, tool, wrapper, model string) *modelRig {
 	t.Helper()
 	r := &modelRig{newStatusRig(t, "MC-1", "feature/task/MC-1")}
-	write(t, filepath.Join(r.bin, "agent-deck"), `#!/bin/sh
+	executable(t, filepath.Join(r.bin, "agent-deck"), `#!/bin/sh
 printf '%s\n' "$*" >> "$FAKE/deck.log"
 if [ "$1" = "-p" ]; then shift 2; fi
 case "$1 $2" in
@@ -28,9 +28,6 @@ case "$1 $2" in
 *) exit 2 ;;
 esac
 `)
-	if err := os.Chmod(filepath.Join(r.bin, "agent-deck"), 0o755); err != nil {
-		t.Fatal(err)
-	}
 	all, _ := json.Marshal([]map[string]string{{"id": "sess-1", "title": "MC-1", "path": r.worktree, "profile": "personal"}})
 	show, _ := json.Marshal(map[string]string{"id": "sess-1", "tool": tool, "wrapper": wrapper, "model": model, "model_id": model, "model_version": "alias", "command": "claude"})
 	write(t, filepath.Join(r.fake, "all.json"), string(all))

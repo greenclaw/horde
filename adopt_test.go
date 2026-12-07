@@ -45,7 +45,7 @@ func newAdoptRig(t *testing.T) *adoptRig {
 	write(t, filepath.Join(r.fake, "show.json"), fmt.Sprintf(`{"id":"ad-1","transcript_path":%q}`, r.transcript))
 	r.session("ad-1", "claude", "default")
 	fake := filepath.Join(base, "bin", "agent-deck")
-	write(t, fake, `#!/bin/sh
+	executable(t, fake, `#!/bin/sh
 printf '%s\n' "$*" >> "$FAKE/log"
 case "$1 $2" in
 "session current")
@@ -61,9 +61,6 @@ case "$1 $2" in
 *) exit 2 ;;
 esac
 `)
-	if err := os.Chmod(fake, 0o755); err != nil {
-		t.Fatal(err)
-	}
 	t.Setenv("PATH", filepath.Dir(fake)+":"+os.Getenv("PATH"))
 	t.Setenv("HOME", r.home)
 	t.Setenv("FAKE", r.fake)

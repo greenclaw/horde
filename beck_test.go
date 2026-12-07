@@ -30,7 +30,7 @@ func newBeckFake(t *testing.T) *beckFake {
 	write(t, filepath.Join(f.dir, "sessions.json"), "[]")
 	write(t, filepath.Join(f.dir, "rows.json"), "[]")
 	bin := filepath.Join(base, "bin", "agent-deck")
-	write(t, bin, "#!/bin/sh\n"+
+	executable(t, bin, "#!/bin/sh\n"+
 		"printf '%s\\037' \"$@\" >> \"$FAKE/log\"; printf '\\n' >> \"$FAKE/log\"\n"+
 		"[ \"$1\" = -p ] && shift 2\n"+
 		"case \"$1 $2 $3\" in\n"+
@@ -39,9 +39,6 @@ func newBeckFake(t *testing.T) *beckFake {
 		"\"session current --json\") cat \"$FAKE/current.json\" || exit 1 ;;\n"+
 		"launch*) [ -z \"$FAKE_HANG\" ] || { [ \"$FAKE_HANG\" != json ] || echo '{\"worktree_branch\":\"prefix/task/T1\"}'; exec sleep 30; }; echo '{\"id\":\"new-1\"}' ;;\n"+
 		"esac\n")
-	if err := os.Chmod(bin, 0o755); err != nil {
-		t.Fatal(err)
-	}
 	t.Setenv("PATH", filepath.Dir(bin)+":"+os.Getenv("PATH"))
 	t.Setenv("FAKE", f.dir)
 	t.Setenv("HOME", f.home)

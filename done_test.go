@@ -97,10 +97,7 @@ fi
 `,
 	} {
 		path := filepath.Join(bin, name)
-		write(t, path, "#!/bin/sh\n"+script)
-		if err := os.Chmod(path, 0o755); err != nil {
-			t.Fatal(err)
-		}
+		executable(t, path, "#!/bin/sh\n"+script)
 	}
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 	t.Setenv("REAL_GIT", realGit)

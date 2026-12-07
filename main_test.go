@@ -21,14 +21,42 @@ func git(t *testing.T, dir string, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
+// repoTemplate is built by the first repo call and copied by every call: the same four git commands per test cost
+// more than the rest of many tests.
+var repoTemplate string
+
 // repo returns a main checkout with one commit and a worktree of it.
 func repo(t *testing.T) (mainDir, worktree string) {
 	t.Helper()
+	if repoTemplate == "" { // no test calls t.Parallel; a sync.Once would be needed if one did
+		repoTemplate = buildRepo(t)
+	}
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	mainDir = filepath.Join(base, "main")
+	if err := os.CopyFS(base, os.DirFS(repoTemplate)); err != nil {
+		t.Fatal(err)
+	}
+	mainDir, worktree = filepath.Join(base, "main"), filepath.Join(base, "wt")
+	// A linked worktree and its main checkout name each other by absolute path.
+	for _, link := range []string{filepath.Join(worktree, ".git"), filepath.Join(mainDir, ".git", "worktrees", "wt", "gitdir")} {
+		write(t, link, strings.ReplaceAll(read(t, link), repoTemplate, base))
+	}
+	return mainDir, worktree
+}
+
+func buildRepo(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp(testRoot, "repo-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mainDir := filepath.Join(base, "main")
 	if err := os.Mkdir(mainDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -36,9 +64,8 @@ func repo(t *testing.T) (mainDir, worktree string) {
 	write(t, filepath.Join(mainDir, "a.txt"), "a\n")
 	git(t, mainDir, "add", "-A")
 	git(t, mainDir, "commit", "-q", "-m", "init")
-	worktree = filepath.Join(base, "wt")
-	git(t, mainDir, "worktree", "add", "-q", worktree, "-b", "wt")
-	return mainDir, worktree
+	git(t, mainDir, "worktree", "add", "-q", filepath.Join(base, "wt"), "-b", "wt")
+	return base
 }
 
 func write(t *testing.T, path, content string) {
