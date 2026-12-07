@@ -145,6 +145,17 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 		return refuse("no model: the brief's Model line offers alternatives or is missing; pass --model")
 	}
 
+	// agent-deck reuses a branch of this name made beforehand (probed 2026-12-07); the post-launch check catches a change
+	prefix, err := worktreeBranchPrefix(home)
+	if err != nil {
+		return refuse("%v", err)
+	}
+	branch := prefix + "task/" + id
+	tip, create, msg := launchBranch(main, brief.base, branch, stderr)
+	if msg != "" {
+		return refuse("%s", msg)
+	}
+
 	launchPath := filepath.Join(dir, "launch.txt")
 	launch := fmt.Sprintf("Task %s: implement. Brief: %s", id, briefPath)
 	if data, err := os.ReadFile(launchPath); err == nil {
@@ -157,6 +168,14 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 		return refuse("%v", err)
 	} else if err := writeAtomic(launchPath, []byte(launch+"\n")); err != nil {
 		return refuse("cannot write launch.txt: %v", err)
+	}
+
+	cleanup := ""
+	if create {
+		if _, err := gitOut("-C", main, "branch", branch, tip); err != nil {
+			return refuse("%v", err)
+		}
+		cleanup = fmt.Sprintf("; then git -C %s branch -D %s (horde created it at %s)", main, branch, tip)
 	}
 
 	argv := []string{"launch", "-c", "claude", "-t", id, "-w", "task/" + id, "-location", "subdirectory",
@@ -177,7 +196,7 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 	cmd.Dir, cmd.Stdout, cmd.Stderr, cmd.WaitDelay = ".", io.MultiWriter(stdout, &seen), stderr, 5*time.Second
 	if err := cmd.Run(); err != nil {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) { // the kill can leave the session and its worktree behind
-			branch := "feature/task/" + id + " or task/" + id // agent-deck may prefix the -w name; its JSON names the real one
+			branch := branch // its JSON names the real one when it printed it
 			var out struct {
 				Branch string `json:"worktree_branch"`
 			}
@@ -185,11 +204,115 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 				branch = out.Branch
 			}
 			return refuse("agent-deck launch timed out after %s; session %s and a worktree for branch %s (under %s/.worktrees) may remain.\n"+
-				"check agent-deck list --json -all, then: agent-deck session stop %s; agent-deck remove %s; git -C %s worktree list; git -C %s worktree remove <that worktree>",
-				launchTimeout, id, branch, main, id, id, main, main)
+				"check agent-deck list --json -all, then: agent-deck session stop %s; agent-deck remove %s; git -C %s worktree list; git -C %s worktree remove <that worktree>%s",
+				launchTimeout, id, branch, main, id, id, main, main, cleanup)
 		}
-		return refuse("agent-deck launch: %v", err)
+		if cleanup != "" {
+			cleanup = fmt.Sprintf("\nbranch %s may remain: git -C %s worktree list; remove any worktree on it%s", branch, main, cleanup)
+		}
+		return refuse("agent-deck launch: %v%s", err, cleanup)
+	}
+	var out struct {
+		ID     string `json:"id"`
+		Branch string `json:"worktree_branch"`
+		Path   string `json:"worktree_path"`
+	}
+	if s := seen.String(); strings.Contains(s, "{") { // text agent-deck printed before its JSON is skipped
+		_ = json.NewDecoder(strings.NewReader(s[strings.Index(s, "{"):])).Decode(&out)
+	}
+	if out.ID == "" {
+		out.ID = id // the session title: agent-deck takes it wherever an id goes
+	}
+	if out.Path != "" && !filepath.IsAbs(out.Path) {
+		out.Path = filepath.Join(main, out.Path)
+	}
+	head := "unknown"
+	if out.Path != "" {
+		if h, err := gitOut("-C", out.Path, "rev-parse", "HEAD"); err == nil {
+			head = h
+		}
+	}
+	if head != tip || out.Branch != branch {
+		remove := fmt.Sprintf("git -C %s worktree remove %s", main, out.Path)
+		if out.Path == "" {
+			remove = fmt.Sprintf("git -C %s worktree list; git -C %s worktree remove <that worktree>", main, main)
+		}
+		fmt.Fprintf(stderr, "launch: MISMATCH: worktree %q of session %s is on branch %q at %s, not on %s at %s; the session is live with its message. "+
+			"Clean up: agent-deck session stop %s; agent-deck remove %s; %s%s\n",
+			out.Path, out.ID, out.Branch, head, branch, tip, out.ID, out.ID, remove, cleanup)
+		return 1
 	}
 	fmt.Fprintf(stdout, "launch: ok (%s on %s, effort %s)\n", harness, model, effort)
 	return 0
+}
+
+// launchBranch checks the task branch against the brief's Base before anything is created: tip is the commit the
+// executor's worktree must start at, create says horde must create the branch there, msg is a refusal.
+func launchBranch(main, base, branch string, stderr io.Writer) (tip string, create bool, msg string) {
+	if base == "" {
+		return "", false, "brief has no Base commit"
+	}
+	if _, err := doneRunFor(netTimeout, nil, main, "git", "fetch", "origin"); err != nil {
+		fmt.Fprintf(stderr, "launch: warning: %v\n", err)
+	}
+	full, err := gitOut("-C", main, "rev-parse", "--verify", base+"^{commit}")
+	if err != nil { // git's text tells an ambiguous short sha from an unknown one
+		return "", false, fmt.Sprintf("brief Base %s is not a commit here: %v", base, err)
+	}
+	wts, err := gitOut("-C", main, "worktree", "list", "--porcelain")
+	if err != nil {
+		return "", false, err.Error()
+	}
+	for _, stanza := range strings.Split(wts, "\n\n") {
+		wt, _, _ := strings.Cut(strings.TrimPrefix(stanza, "worktree "), "\n")
+		if !strings.Contains(stanza+"\n", "\nbranch refs/heads/"+branch+"\n") {
+			continue
+		}
+		if strings.Contains(stanza, "\nprunable") { // its directory is gone, git still holds the branch for it
+			return "", false, fmt.Sprintf("branch %s is held by the stale worktree entry %s: git -C %s worktree prune", branch, wt, main)
+		}
+		return "", false, fmt.Sprintf("branch %s is checked out in worktree %s", branch, wt)
+	}
+	tip, err = gitOut("-C", main, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch)
+	if err != nil {
+		return full, true, ""
+	}
+	var ee *exec.ExitError
+	switch _, err := doneRun(main, "git", "merge-base", "--is-ancestor", full, tip); {
+	case errors.As(err, &ee) && ee.ExitCode() == 1:
+		return "", false, fmt.Sprintf("branch %s exists at %s, not on Base %s", branch, tip, full)
+	case err != nil:
+		return "", false, err.Error()
+	}
+	return tip, false, ""
+}
+
+var (
+	branchPrefixKeyRe = regexp.MustCompile(`^branch_prefix\s*=`)
+	branchPrefixRe    = regexp.MustCompile(`^branch_prefix\s*=\s*(?:"([^"\\]*)"|'([^']*)')\s*(?:#.*)?$`)
+)
+
+// worktreeBranchPrefix is agent-deck's [worktree] branch_prefix from its config.toml, "feature/" when unset; a
+// branch_prefix line it cannot read is an error, so the launch stops before horde creates a branch of another name.
+// ponytail: a line scan of one TOML key (basic and literal strings, no escapes); reads only ~/.agent-deck/config.toml
+func worktreeBranchPrefix(home string) (string, error) {
+	path := filepath.Join(home, ".agent-deck", "config.toml")
+	data, _ := os.ReadFile(path)
+	section := ""
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "[") {
+			section, _, _ = strings.Cut(strings.ReplaceAll(line, " ", ""), "]")
+			continue
+		}
+		if section != "[worktree" || !branchPrefixKeyRe.MatchString(line) {
+			continue
+		}
+		m := branchPrefixRe.FindStringSubmatch(line)
+		if m == nil {
+			return "", fmt.Errorf("cannot read agent-deck's branch prefix in %s: %s", path, line)
+		}
+		return os.ExpandEnv(m[1] + m[2]), nil
+	}
+	return "feature/", nil
 }
