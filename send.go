@@ -34,7 +34,7 @@ var (
 // it was made on (for a pause: the last one there was); either is empty when unknown.
 type sendRow struct {
 	At       string `json:"at"`
-	Kind     string `json:"kind"` // message, pause or model
+	Kind     string `json:"kind"` // message, pause, model or fix-round
 	File     string `json:"file"`
 	Head     string `json:"head"`
 	StatusAt string `json:"status_at"`
@@ -42,6 +42,7 @@ type sendRow struct {
 	SendID   string `json:"send_id"`
 	Model    string `json:"model,omitempty"`  // kind model: the model switched to
 	Reason   string `json:"reason,omitempty"` // kind model: the lead's reason
+	By       string `json:"by,omitempty"`     // kind fix-round: who wrote the round (gate)
 }
 
 func runSend(args []string, stdout, stderr io.Writer) int {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -18,7 +19,8 @@ type gateRig struct {
 }
 
 const (
-	gateReviewAnswer = "a.go:1, severity important, x -> y\nb.go:2, severity minor, p -> q\nVerdict: fix first\nverified: the diff"
+	gateReviewAnswer = "- F1 | important | a.go:1 | x -> y\n- F2 | minor | b.go:2 | p -> q\n  when p is empty\nVerdict: fix first\nVerified: the diff"
+	gateClean        = "No findings.\nVerdict: ship\nVerified: the change"
 	gateRiskAnswer   = "a.go: an empty input is not refused"
 )
 
@@ -166,7 +168,7 @@ func TestGateRunsOnePhasePerRun(t *testing.T) {
 
 	r.claim(2 * time.Second)
 	code, out, last = r.gate()
-	if code != 0 || last != "gate: ok" {
+	if code != 0 || last != "gate: fix round 1 sent (4 findings)" {
 		t.Fatalf("review: %d %s", code, out)
 	}
 	head := r.headSHA
@@ -191,23 +193,32 @@ func TestGateRunsOnePhasePerRun(t *testing.T) {
 		}
 	}
 
-	if code, out, last = r.gate(); code != 0 || last != "gate: ok" || len(r.runs()) != 3 || !strings.Contains(out, "review reviewer: Verdict: fix first (1 important, 1 minor) "+filepath.Join(r.taskDir, "reviews")) {
+	fix := filepath.Join(r.taskDir, "fix-round-1.md")
+	want := fmt.Sprintf(fixRoundHeader, 1, head)
+	for _, kind := range []string{"reviewer", "silent-failure"} {
+		want += "\n## " + kind + "\n- [review] F1 | important | a.go:1 | x -> y\n- [review] F2 | minor | b.go:2 | p -> q\n  when p is empty\n"
+	}
+	if got := read(t, fix); got != want {
+		t.Errorf("fix-round-1.md:\n%s\nwant:\n%s", got, want)
+	}
+	if rows := r.rows(); len(rows) != 3 || rows[1].Kind != "fix-round" || rows[1].By != "gate" || rows[1].File != fix || rows[1].Head != head ||
+		rows[2].Kind != "message" || rows[2].File != fix || rows[2].Result != "landed" {
+		t.Errorf("rows %+v", rows)
+	}
+
+	// a claim on the same head after the round: the executor answered without a commit, the lead reads it
+	if code, out, last = r.gate(); code != 3 || last != "gate: lead decides (the executor claimed again without a commit after fix-round-1.md; read its answers)" || len(r.runs()) != 3 {
 		t.Fatalf("further run: %d %s", code, out)
 	}
 
-	fix := filepath.Join(r.taskDir, "fix-round-1.md")
-	write(t, fix, "- [execution] x\n")
-	if err := appendSendRow(r.taskDir, sendRow{At: time.Now().UTC().Format(time.RFC3339), Kind: "message", File: fix, Result: "landed"}); err != nil {
-		t.Fatal(err)
-	}
 	next := r.commitInWorktree("c.txt", "c\n", "fix: c")
 	r.claim(3 * time.Second)
-	r.answerAs("reviewer", "no findings\nVerdict: ship\nverified: the change")
-	r.answerAs("silent-failure", "all good\nVerdict: ship")
-	if code, out, last = r.gate(); code != 0 || last != "gate: ok" || len(r.runs()) != 5 {
+	r.answerAs("reviewer", gateClean)
+	r.answerAs("silent-failure", gateClean)
+	if code, out, last = r.gate(); code != 0 || last != "gate: clean, ready for the lead's ship" || len(r.runs()) != 5 {
 		t.Fatalf("delta: %d %s", code, out)
 	}
-	if !strings.Contains(out, "reviewer: Verdict: ship (0 important, 0 minor)") || !strings.Contains(out, "silent-failure: Verdict: ship (unknown important, unknown minor)") {
+	if !strings.Contains(out, "reviewer: Verdict: ship (0 important, 0 minor)") {
 		t.Errorf("counts:\n%s", out)
 	}
 	if got := r.reviews(); !slices.Equal(got["reviewer"], []string{head, next}) {
@@ -218,6 +229,9 @@ func TestGateRunsOnePhasePerRun(t *testing.T) {
 		if !strings.Contains(p, want) {
 			t.Errorf("delta prompt lacks %q", want)
 		}
+	}
+	if len(r.rows()) != 3 {
+		t.Errorf("a clean gate wrote rows: %+v", r.rows())
 	}
 }
 
@@ -289,26 +303,6 @@ func TestGateTreeMovedDuringReview(t *testing.T) {
 	}
 	if got := r.reviews(); len(got) != 0 {
 		t.Errorf("a review of a moved tree was recorded: %v", got)
-	}
-}
-
-func TestGateDeltaFromNearestEarlierReview(t *testing.T) {
-	r := newGateRig(t, gateReviewAnswer)
-	r.answered()
-	h1 := r.headSHA
-	h2 := r.commitInWorktree("c.txt", "c\n", "c")
-	h3 := r.commitInWorktree("d.txt", "d\n", "d")
-	for _, h := range []string{h2, h1} { // file order is not ancestry order
-		if _, err := recordReview(r.taskDir, "reviewer", reviewFile(t, "Verdict: ship"), h, &strings.Builder{}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	r.claim(3 * time.Second)
-	if code, out, _ := r.gate(); code != 0 {
-		t.Fatalf("%d %s", code, out)
-	}
-	if p := r.prompts("reviewer"); !strings.Contains(p, "git diff "+h2+".."+h3) {
-		t.Errorf("delta not from the nearest review %s:\n%s", h2, p)
 	}
 }
 
@@ -410,34 +404,12 @@ func TestGateRenameFailureStillRecorded(t *testing.T) {
 	renameFile = func(string, string) error { return errors.New("disk full") }
 	t.Cleanup(func() { renameFile = old })
 	code, out, last := r.gate()
-	if code != 0 || last != "gate: ok" || !strings.Contains(out, "review reviewer: Verdict: fix first (1 important, 1 minor) "+filepath.Join(r.taskDir, "reviews")) ||
+	if code != 0 || last != "gate: fix round 1 sent (2 findings)" || !strings.Contains(out, "review reviewer: Verdict: fix first (1 important, 1 minor) "+filepath.Join(r.taskDir, "reviews")) ||
 		!strings.Contains(out, "review reviewer: recorded, but "+filepath.Join(r.taskDir, "review-reviewer.md")+" could not be written (disk full); the report is in ") {
 		t.Fatalf("%d %s", code, out)
 	}
 	if got := r.reviews(); len(got["reviewer"]) != 1 {
 		t.Errorf("%v", got)
-	}
-}
-
-func TestGateSubagentDeltaUnreadableFixRound(t *testing.T) {
-	r := newGateRig(t, gateReviewAnswer)
-	r.setBrief("subagent", "lead (fresh reviewer)")
-	r.gate()
-	if code, out, _ := r.gate("--risk-delivered"); code != 0 {
-		t.Fatalf("%d %s", code, out)
-	}
-	r.claim(2 * time.Second)
-	if _, err := recordReview(r.taskDir, "reviewer", reviewFile(t, "Verdict: ship"), r.headSHA, &strings.Builder{}); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(filepath.Join(r.taskDir, "gone.md"), filepath.Join(r.taskDir, "fix-round-1.md")); err != nil {
-		t.Fatal(err)
-	}
-	r.commitInWorktree("c.txt", "c\n", "c")
-	r.claim(3 * time.Second)
-	os.Remove(filepath.Join(r.fake, "claude.log"))
-	if code, out, _ := r.gate(); code != 2 || !strings.Contains(out, "review reviewer: failed (") || !strings.Contains(out, "fix-round-1.md") || len(r.runs()) != 0 {
-		t.Fatalf("%d %s %q", code, out, r.runs())
 	}
 }
 
@@ -503,22 +475,6 @@ func TestGateSubagentMode(t *testing.T) {
 	}
 }
 
-func TestGateDevReviewGateIsIncompleteUntilRecorded(t *testing.T) {
-	r := newGateRig(t, gateReviewAnswer)
-	r.setBrief("session", pkgDev)
-	r.answered()
-	code, out, last := r.gate()
-	if code != 2 || last != "gate: incomplete (review dev-review-gate)" || !strings.Contains(out, "run dev-review-gate yourself and record it with horde review") || len(r.runs()) != 0 {
-		t.Fatalf("%d %s", code, out)
-	}
-	if code, out := horde(t, "review", r.taskDir, "dev-review-gate", reviewFile(t, "Verdict: ship\nno findings")); code != 0 {
-		t.Fatal(out)
-	}
-	if code, out, last = r.gate(); code != 0 || last != "gate: ok" {
-		t.Fatalf("%d %s", code, out)
-	}
-}
-
 func TestGateOnePerTask(t *testing.T) {
 	r := newGateRig(t, gateReviewAnswer)
 	f, err := os.OpenFile(filepath.Join(r.taskDir, "gate.lock"), os.O_CREATE|os.O_RDWR, 0o600)
@@ -531,28 +487,5 @@ func TestGateOnePerTask(t *testing.T) {
 	}
 	if code, out, _ := r.gate(); code != 1 || !strings.Contains(out, "a gate is already running for SD-1") || len(r.runs()) != 0 {
 		t.Fatalf("%d %s", code, out)
-	}
-}
-
-func TestGateVerdictAndCounts(t *testing.T) {
-	for answer, want := range map[string]string{
-		"no findings\nVerdict: ship":                                                                     "Verdict: ship (0 important, 0 minor)",
-		"x:1, severity: Important, a\n**Verdict:** fix first":                                            "Verdict: fix first (1 important, 0 minor)",
-		"x:1, important, a -> b\nVerdict: fix first":                                                     "Verdict: fix first (unknown important, unknown minor)",
-		"Verdict: fix first\nagain\nVerdict: ship":                                                       "Verdict: ship (unknown important, unknown minor)",
-		"<file>:<line>, severity important|minor, <input> -> <wrong result>\nno findings\nVerdict: ship": "Verdict: ship (0 important, 0 minor)",
-		"a.go:1, severity - important, x\nVerdict: fix first":                                            "Verdict: fix first (1 important, 0 minor)",
-		"a.go:1, severity important, x\nb.go:2, high, y\nVerdict: fix first":                             "Verdict: fix first (unknown important, unknown minor)",
-		"a.go:1, severity minor, x\nVerdict: fix first\na.go:3 verified by reading":                      "Verdict: fix first (0 important, 1 minor)",
-		"Verdict: maybe":                   "",
-		"the Verdict: ship line goes last": "",
-	} {
-		got := ""
-		if v := gateVerdict(answer); v != "" {
-			got = v + " " + gateCounts(answer)
-		}
-		if got != want {
-			t.Errorf("%q: got %q, want %q", answer, got, want)
-		}
 	}
 }

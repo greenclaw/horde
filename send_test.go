@@ -747,6 +747,8 @@ func TestEscalationTrigger(t *testing.T) {
 		"-[execution] x":        false,
 		"- [fix] [execution] x": false,
 		"see [execution] x":     false,
+		"- [review] F1 | x":     true, // a round horde gate wrote
+		"- [fix] [review] x":    false,
 	} {
 		if got := escalates("fix-round-2.md", "a\n"+text+"\nb", sonnet); got != want {
 			t.Errorf("%q: got %v", text, got)

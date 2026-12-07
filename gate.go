@@ -1,9 +1,10 @@
 package main
 
-// Gate: `horde gate <task dir>` runs the steps between an executor's claim and the lead's decision: acceptance, then
+// Gate: `horde gate <task dir>` runs the steps between an executor's claim and the lead's ship: acceptance, then
 // either the opus risk list (written and sent to the executor) or, once the executor has answered it, one headless
-// reviewer per kind the brief names, recorded on the accepted head. It decides nothing: it writes no fix-round file,
-// changes no report and ships nothing. Anything it could not finish writes no record and ends in a non-zero exit.
+// reviewer per kind the brief names, recorded on the accepted head; every finding of those reports goes back to the
+// executor as the next fix round, until every kind is clean or an exception needs the lead (exit 3). It changes no
+// report and ships nothing. Anything it could not finish writes no record and ends in exit 2.
 
 import (
 	"bytes"
@@ -180,8 +181,16 @@ func runGate(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, "waiting for the executor's answers to the risk list\nrisk list: waiting for answers\ngate: waiting")
 		return 0
 	}
+	if r, ok := lastRound(rows); ok && !claimed.Truncate(time.Second).After(r.at) {
+		if r.Result != "landed" && !strings.HasPrefix(r.Result, "delivered") { // it may never arrive: waiting would never end
+			fmt.Fprintf(stdout, "gate: lead decides (fix round %s delivery unproven: look, then send it again with horde send)\n", fixRoundFile.FindStringSubmatch(filepath.Base(r.File))[1])
+			return 3
+		}
+		fmt.Fprintf(stdout, "waiting for the executor's answers to %s\ngate: waiting for the fix round\n", filepath.Base(r.File))
+		return 0
+	}
 	fmt.Fprintf(stdout, "gate: phase review, head %.7s\n", g.head)
-	return g.reviewPhase(kinds, model, rows)
+	return g.reviewPhase(kinds, model, rows, bad)
 }
 
 // treeAt says why tree is not exactly head (committed, no tracked change), or nil. Every agent of a run reads the tree,
@@ -215,7 +224,7 @@ type sentRow struct {
 	at time.Time
 }
 
-// deliveredRows are the messages of sends.jsonl that reached the executor, oldest first, and how many rows could not be
+// deliveredRows are the messages of sends.jsonl that reached the executor (or, for a fix round, may have), oldest first, and how many rows could not be
 // read: a line that is not JSON, or a delivered message whose time does not parse.
 func deliveredRows(dir string) (rows []sentRow, bad int, err error) {
 	data, err := os.ReadFile(filepath.Join(dir, "sends.jsonl"))
@@ -228,7 +237,7 @@ func deliveredRows(dir string) (rows []sentRow, bad int, err error) {
 		case strings.TrimSpace(line) == "":
 		case json.Unmarshal([]byte(line), &r) != nil:
 			bad++
-		case r.Kind == "message" && (r.Result == "landed" || strings.HasPrefix(r.Result, "delivered")):
+		case r.Kind == "message" && (r.Result == "landed" || strings.HasPrefix(r.Result, "delivered") || maySent(r)):
 			at, err := time.Parse(time.RFC3339, r.At)
 			if err != nil {
 				bad++
@@ -304,7 +313,7 @@ func (g *gateRun) riskPhase() int {
 }
 
 // reviewPhase runs, in parallel, every kind that has no record on the head, then prints the summary of all of them.
-func (g *gateRun) reviewPhase(kinds []string, model string, delivered []sentRow) int {
+func (g *gateRun) reviewPhase(kinds []string, model string, delivered []sentRow, bad int) int {
 	rows, err := readReviewRows(g.dir)
 	if err != nil {
 		fmt.Fprintln(g.stderr, "horde: gate:", err)
@@ -312,6 +321,7 @@ func (g *gateRun) reviewPhase(kinds []string, model string, delivered []sentRow)
 	}
 	lines := make([]string, len(kinds))
 	missing := make([]string, len(kinds))
+	files := make([]string, len(kinds)) // the report of each kind on the head
 	var wg sync.WaitGroup
 	for i, kind := range kinds {
 		var onHead, prev *reviewRow
@@ -326,7 +336,8 @@ func (g *gateRun) reviewPhase(kinds []string, model string, delivered []sentRow)
 		}
 		switch {
 		case onHead != nil:
-			lines[i] = g.summary(kind, filepath.Join(g.dir, "reviews", filepath.Base(onHead.File)))
+			files[i] = filepath.Join(g.dir, "reviews", filepath.Base(onHead.File))
+			lines[i] = g.summary(kind, files[i])
 		case kind == "dev-review-gate":
 			lines[i] = "review dev-review-gate: failed (run dev-review-gate yourself and record it with horde review)"
 			missing[i] = "review " + kind
@@ -340,7 +351,7 @@ func (g *gateRun) reviewPhase(kinds []string, model string, delivered []sentRow)
 					g.say(lines[i])
 					return
 				}
-				lines[i] = g.summary(kind, file)
+				files[i], lines[i] = file, g.summary(kind, file)
 				if note != "" {
 					lines[i] += "\n" + note
 				}
@@ -357,8 +368,7 @@ func (g *gateRun) reviewPhase(kinds []string, model string, delivered []sentRow)
 		fmt.Fprintf(g.stdout, "gate: incomplete (%s)\n", strings.Join(missing, ", "))
 		return 2
 	}
-	fmt.Fprintln(g.stdout, "gate: ok")
-	return 0
+	return g.decide(kinds, files, delivered, bad)
 }
 
 func (g *gateRun) say(line string) {
@@ -486,5 +496,5 @@ func (g *gateRun) summary(kind, file string) string {
 	if verdict == "" {
 		verdict = "no Verdict line"
 	}
-	return fmt.Sprintf("review %s: %s %s %s", kind, verdict, gateCounts(string(data)), file)
+	return fmt.Sprintf("review %s: %s %s %s", kind, verdict, parseReview(string(data)).counts(), file)
 }
