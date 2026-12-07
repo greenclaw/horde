@@ -264,11 +264,11 @@ func TestGateFailedReviewerRecordsNothingAndIsRepeated(t *testing.T) {
 
 func TestGateTreeMovedDuringReview(t *testing.T) {
 	r := newGateRig(t, gateReviewAnswer)
+	r.setBrief("session", "lead (fresh reviewer)") // one reviewer: with two, one may finish before the other moves the tree
 	r.answered()
-	write(t, filepath.Join(r.fake, "move-silent-failure"), "")
+	write(t, filepath.Join(r.fake, "move-reviewer"), "")
 	code, out, last := r.gate()
-	// both reviewers ran while the tree moved: neither may be recorded
-	if code != 2 || last != "gate: incomplete (review reviewer, review silent-failure)" || !strings.Contains(out, "moved from the accepted head") {
+	if code != 2 || last != "gate: incomplete (review reviewer)" || !strings.Contains(out, "moved from the accepted head") {
 		t.Fatalf("%d %s", code, out)
 	}
 	if got := r.reviews(); len(got) != 0 {
