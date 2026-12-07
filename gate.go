@@ -7,7 +7,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,12 +14,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
 	"syscall"
-	"text/template"
 	"time"
 
 	_ "embed"
@@ -47,16 +44,11 @@ var (
 	reviewTimeout = 20 * time.Minute
 )
 
-var (
-	verdictRe  = regexp.MustCompile(`(?mi)^[ \t>*_-]*Verdict:[ \t*_]*(ship|fix first)\b`)
-	severityRe = regexp.MustCompile(`(?i)\bseverity\b[ \t:=(*_]*(important|minor)(?:[^|a-z]|$)`) // "important|minor" is the echoed format line
-	noneFound  = regexp.MustCompile(`(?i)\bno findings\b`)
-)
-
 // gateRun is one run on one accepted claim.
 type gateRun struct {
 	dir, tree, base, head, mode string
-	profile                     []byte
+	standard                    string
+	allow, deny, checks         []string // the tool rules of every agent, and the profile commands among them
 	stdout, stderr              io.Writer
 	mu                          sync.Mutex // reviewers print and record from their own goroutines
 }
@@ -142,22 +134,31 @@ func runGate(args []string, stdout, stderr io.Writer) int {
 	if m := modeRe.FindSubmatch(text); m != nil {
 		g.mode = string(m[1])
 	}
-	g.profile, err = os.ReadFile(filepath.Join(dir, "..", "..", "profile.md"))
+	profile, err := os.ReadFile(filepath.Join(dir, "..", "..", "profile.md"))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return refuse("%v", err)
 	}
+	if g.allow, g.deny, g.checks, err = toolRules(profile); err != nil {
+		return refuse("%v", err)
+	}
+	g.standard = profileStandard(profile)
 
-	rows, err := deliveredRows(dir)
+	rows, bad, err := deliveredRows(dir)
 	if err != nil {
 		return refuse("%v", err)
+	}
+	if bad > 0 {
+		fmt.Fprintf(stdout, "sends.jsonl: %d unreadable row(s) skipped\n", bad)
 	}
 	var riskAt time.Time
 	for _, r := range rows {
 		if filepath.Base(r.File) == riskName {
-			if at, err := time.Parse(time.RFC3339, r.At); err == nil {
-				riskAt = at
-			}
+			riskAt = r.at
 		}
+	}
+	if riskAt.IsZero() && bad > 0 { // one of them may be the delivery: never send the list twice
+		fmt.Fprintf(stdout, "risk list: failed (sends.jsonl has %d unreadable row(s), one may be its delivery; repair or remove them)\ngate: incomplete (risk list: sends.jsonl unreadable)\n", bad)
+		return 2
 	}
 	if riskAt.IsZero() {
 		fmt.Fprintf(stdout, "gate: phase risk list, head %.7s\n", g.head)
@@ -200,20 +201,35 @@ func isAncestor(tree, a, b string) bool {
 	return exec.Command("git", "-C", tree, "merge-base", "--is-ancestor", a, b).Run() == nil
 }
 
-// deliveredRows are the messages of sends.jsonl that reached the executor, oldest first.
-func deliveredRows(dir string) ([]sendRow, error) {
+// sentRow is a message of sends.jsonl that reached the executor, with its time read.
+type sentRow struct {
+	sendRow
+	at time.Time
+}
+
+// deliveredRows are the messages of sends.jsonl that reached the executor, oldest first, and how many rows could not be
+// read: a line that is not JSON, or a delivered message whose time does not parse.
+func deliveredRows(dir string) (rows []sentRow, bad int, err error) {
 	data, err := os.ReadFile(filepath.Join(dir, "sends.jsonl"))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, err
+		return nil, 0, err
 	}
-	var rows []sendRow
 	for _, line := range strings.Split(string(data), "\n") {
 		var r sendRow
-		if json.Unmarshal([]byte(line), &r) == nil && r.Kind == "message" && (r.Result == "landed" || strings.HasPrefix(r.Result, "delivered")) {
-			rows = append(rows, r)
+		switch {
+		case strings.TrimSpace(line) == "":
+		case json.Unmarshal([]byte(line), &r) != nil:
+			bad++
+		case r.Kind == "message" && (r.Result == "landed" || strings.HasPrefix(r.Result, "delivered")):
+			at, err := time.Parse(time.RFC3339, r.At)
+			if err != nil {
+				bad++
+				continue
+			}
+			rows = append(rows, sentRow{r, at})
 		}
 	}
-	return rows, nil
+	return rows, bad, nil
 }
 
 // riskDeliveredByLead records the delivery horde cannot see: SendMessage to a subagent.
@@ -244,7 +260,7 @@ func (g *gateRun) riskPhase() int {
 		if err != nil {
 			return failed(err.Error())
 		}
-		prompt, err := render(riskTmpl, map[string]any{"Brief": filepath.Join(g.dir, "brief.md"), "From": g.base, "Head": g.head, "Files": files})
+		prompt, err := render(riskTmpl, map[string]any{"Brief": filepath.Join(g.dir, "brief.md"), "From": g.base, "Head": g.head, "Files": files, "Allowed": g.allowedText()})
 		if err != nil {
 			return failed(err.Error())
 		}
@@ -276,7 +292,7 @@ func (g *gateRun) riskPhase() int {
 }
 
 // reviewPhase runs, in parallel, every kind that has no record on the head, then prints the summary of all of them.
-func (g *gateRun) reviewPhase(kinds []string, model string, delivered []sendRow) int {
+func (g *gateRun) reviewPhase(kinds []string, model string, delivered []sentRow) int {
 	rows, err := readReviewRows(g.dir)
 	if err != nil {
 		fmt.Fprintln(g.stderr, "horde: gate:", err)
@@ -334,23 +350,24 @@ func (g *gateRun) say(line string) {
 
 // review runs one reviewer and records its report on the head. prev, an earlier record on an ancestor, makes it a
 // review of the change since then.
-func (g *gateRun) review(kind, model string, prev *reviewRow, delivered []sendRow) (string, error) {
-	data := map[string]any{"Kind": kind, "Brief": filepath.Join(g.dir, "brief.md"), "From": g.base, "Head": g.head, "Prev": "", "Risk": "", "UserMD": userInstructions()}
+func (g *gateRun) review(kind, model string, prev *reviewRow, delivered []sentRow) (string, error) {
+	// An earlier round's file must not read as this round's answer; its recorded copy stays in reviews/.
+	file := filepath.Join(g.dir, "review-"+kind+".md")
+	if err := os.Remove(file); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	data := map[string]any{"Kind": kind, "Brief": filepath.Join(g.dir, "brief.md"), "From": g.base, "Head": g.head, "Prev": "", "Risk": "",
+		"UserMD": userInstructions(), "Standard": g.standard, "Allowed": g.allowedText()}
 	if prev != nil {
-		data["From"], data["Prev"] = prev.Head, filepath.Join(g.dir, "reviews", filepath.Base(prev.File))
-		data["Delivered"] = g.sentSince(prev.TS, delivered)
+		sent, err := g.sentSince(prev.TS, delivered)
+		if err != nil {
+			return "", err
+		}
+		data["From"], data["Prev"], data["Delivered"] = prev.Head, filepath.Join(g.dir, "reviews", filepath.Base(prev.File)), sent
 	}
 	if risk := filepath.Join(g.dir, riskName); fileSum(risk) != "" {
 		data["Risk"] = risk
 	}
-	standard, ok := profileLine(g.profile, "Reviewer standard")
-	if _, v, cut := strings.Cut(standard, ":"); ok && cut {
-		standard = profileValue(v)
-	}
-	if standard == "" {
-		standard = "the CLAUDE.md of this repository"
-	}
-	data["Standard"] = standard
 	var report map[string]any
 	raw, err := os.ReadFile(filepath.Join(g.dir, "report.json"))
 	if err == nil {
@@ -379,31 +396,50 @@ func (g *gateRun) review(kind, model string, prev *reviewRow, delivered []sendRo
 	if err := treeAt(g.tree, g.head); err != nil {
 		return "", fmt.Errorf("%w during the review; it read another tree", err)
 	}
-	file := filepath.Join(g.dir, "review-"+kind+".md")
-	if err := writeAtomic(file, []byte(answer+"\n")); err != nil {
+	// The file gets its name only together with the record.
+	tmp := file + ".tmp"
+	if err := writeAtomic(tmp, []byte(answer+"\n")); err != nil {
 		return "", err
 	}
+	defer os.Remove(tmp) // no-op once renamed
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return file, recordReview(g.dir, kind, file, g.head, g.stdout)
+	if err := recordReview(g.dir, kind, tmp, g.head, g.stdout); err != nil {
+		return "", err
+	}
+	if err := os.Rename(tmp, file); err != nil {
+		return "", fmt.Errorf("recorded under reviews/, but %s not written: %w", file, err)
+	}
+	return file, nil
+}
+
+// profileStandard is the profile's Reviewer standard, or the repository's CLAUDE.md when it names none.
+func profileStandard(profile []byte) string {
+	line, _ := profileLine(profile, "Reviewer standard")
+	if _, v, ok := strings.Cut(line, ":"); ok && profileValue(v) != "" {
+		return profileValue(v)
+	}
+	return "the CLAUDE.md of this repository"
 }
 
 // sentSince are the fix-round and risk files that reached the executor since ts. SendMessage to a subagent leaves no
 // row, so there a fix-round file written since then counts.
-func (g *gateRun) sentSince(ts string, delivered []sendRow) []string {
+func (g *gateRun) sentSince(ts string, delivered []sentRow) ([]string, error) {
 	since, err := time.Parse(time.RFC3339, ts)
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("the earlier review's time %q is unreadable, so the files sent since it are unknown", ts)
 	}
 	var files []string
 	for _, r := range delivered {
-		name := filepath.Base(r.File)
-		if at, err := time.Parse(time.RFC3339, r.At); err == nil && !at.Before(since) && (name == riskName || fixRoundFile.MatchString(name)) {
+		if name := filepath.Base(r.File); !r.at.Before(since) && (name == riskName || fixRoundFile.MatchString(name)) {
 			files = append(files, r.File)
 		}
 	}
 	if g.mode == "subagent" {
-		all, _ := filepath.Glob(filepath.Join(g.dir, "fix-round-*.md"))
+		all, err := filepath.Glob(filepath.Join(g.dir, "fix-round-*.md"))
+		if err != nil {
+			return nil, err
+		}
 		for _, f := range all {
 			if fi, err := os.Stat(f); err == nil && !fi.ModTime().Before(since) {
 				files = append(files, f)
@@ -411,24 +447,7 @@ func (g *gateRun) sentSince(ts string, delivered []sendRow) []string {
 		}
 	}
 	slices.Sort(files)
-	return slices.Compact(files)
-}
-
-// userInstructions is the owner's own CLAUDE.md, which a run without user settings does not load; "" when there is none.
-func userInstructions() string {
-	dir := os.Getenv("CLAUDE_CONFIG_DIR")
-	if dir == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return ""
-		}
-		dir = filepath.Join(home, ".claude")
-	}
-	p := filepath.Join(dir, "CLAUDE.md")
-	if fi, err := os.Stat(p); err != nil || fi.IsDir() {
-		return ""
-	}
-	return p
+	return slices.Compact(files), nil
 }
 
 // summary is the summary line of a recorded report.
@@ -442,93 +461,4 @@ func (g *gateRun) summary(kind, file string) string {
 		verdict = "no Verdict line"
 	}
 	return fmt.Sprintf("review %s: %s %s %s", kind, verdict, gateCounts(string(data)), file)
-}
-
-// gateVerdict is the answer's last Verdict line, "" when it has none.
-func gateVerdict(answer string) string {
-	m := verdictRe.FindAllStringSubmatch(answer, -1)
-	if m == nil {
-		return ""
-	}
-	return "Verdict: " + strings.ToLower(m[len(m)-1][1])
-}
-
-// gateCounts counts the findings by the word after "severity". No parsed line and no "no findings" is unknown, never zero.
-func gateCounts(answer string) string {
-	n := map[string]int{}
-	for _, line := range strings.Split(answer, "\n") {
-		if m := severityRe.FindStringSubmatch(line); m != nil {
-			n[strings.ToLower(m[1])]++
-		}
-	}
-	if len(n) == 0 && !noneFound.MatchString(answer) {
-		return "(unknown important, unknown minor)"
-	}
-	return fmt.Sprintf("(%d important, %d minor)", n["important"], n["minor"])
-}
-
-func render(text string, data any) (string, error) {
-	t, err := template.New("").Option("missingkey=error").Parse(text)
-	if err != nil {
-		return "", err
-	}
-	var b strings.Builder
-	err = t.Execute(&b, data)
-	return b.String(), err
-}
-
-// toolRules are what a headless run may do without a prompt (in dontAsk mode everything else is refused): read, search,
-// read-only git and exactly the profile's check commands (one real run, 2026-12-07: a write, a redirect, git commit and git -C were
-// refused). git's --output writes a file, so it is denied.
-func toolRules(profile []byte) (allow, deny []string) {
-	allow = []string{"Read", "Grep", "Glob"}
-	for _, c := range []string{"diff", "log", "show", "status", "blame", "ls-files"} { // no git grep: -O runs a pager
-		allow = append(allow, "Bash(git "+c+":*)")
-		deny = append(deny, "Bash(git "+c+"*--output*)")
-	}
-	for _, key := range []string{"Tests:", "Lint:", "Docs:"} {
-		line, _ := profileLine(profile, key)
-		for _, cmd := range strings.Split(profileValue(strings.TrimPrefix(line, key)), "&&") {
-			if cmd = unquote(strings.TrimSpace(cmd)); cmd != "" {
-				allow = append(allow, "Bash("+cmd+")")
-			}
-		}
-	}
-	return allow, deny
-}
-
-// claude is one headless read-only run in the executor's tree. No user, project or local settings load, so no allow
-// rule of theirs widens the list below (managed settings still apply); there is no tool that edits files or starts agents. A Stop hook can make the run answer twice:
-// the JSON result is the last answer.
-func (g *gateRun) claude(model, effort string, timeout time.Duration, prompt string) (string, error) {
-	allow, deny := toolRules(g.profile)
-	args := []string{"-p", "--model", model, "--effort", effort, "--output-format", "json",
-		"--setting-sources", "", "--strict-mcp-config", "--permission-mode", "dontAsk", "--tools", "Read,Grep,Glob,Bash"}
-	args = append(append(args, "--allowedTools"), allow...)
-	args = append(append(args, "--disallowedTools"), deny...)
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "claude", args...)
-	// with the lead's AGENTDECK_ variables the run's hooks would report as the lead's session
-	cmd.Env = slices.DeleteFunc(os.Environ(), func(v string) bool { return strings.HasPrefix(v, "AGENTDECK_") })
-	var stdout, stderr bytes.Buffer
-	cmd.Dir, cmd.Stdin, cmd.Stdout, cmd.Stderr, cmd.WaitDelay = g.tree, strings.NewReader(prompt), &stdout, &stderr, 5*time.Second
-	err := cmd.Run()
-	switch {
-	case ctx.Err() != nil:
-		return "", fmt.Errorf("claude -p timed out after %s", timeout)
-	case err != nil && !errors.Is(err, exec.ErrWaitDelay):
-		return "", fmt.Errorf("claude -p failed: %v: %s %s", err, stdoutReason(stdout.Bytes()), oneLine(stderr.String(), 200))
-	}
-	var res claudeResult
-	if err := json.Unmarshal(stdout.Bytes(), &res); err != nil {
-		return "", fmt.Errorf("claude -p output is not JSON: %w", err)
-	}
-	if res.IsError {
-		return "", fmt.Errorf("claude -p reported an error: %s", oneLine(res.Result, 200))
-	}
-	if answer := strings.TrimSpace(res.Result); answer != "" {
-		return answer, nil
-	}
-	return "", errors.New("claude -p returned an empty answer")
 }

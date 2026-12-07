@@ -24,20 +24,17 @@ const (
 func newGateRig(t *testing.T, review string) *gateRig {
 	t.Helper()
 	r := &gateRig{newSendRig(t, "claude")}
-	write(t, filepath.Join(r.bin, "claude"), `#!/bin/sh
+	executable(t, filepath.Join(r.bin, "claude"), `#!/bin/sh
 f=$(mktemp "$FAKE/prompt.XXXXXX")
 cat > "$f"
 if grep -q 'most likely wrong' "$f"; then k=risk; else k=$(sed -n 's/.*as the \([a-z-]*\) reviewer.*/\1/p' "$f" | head -1); fi
 mv "$f" "$f.$k"
 echo "$k deck=${AGENTDECK_INSTANCE_ID:-unset} dir=$(pwd -P) $*" >> "$FAKE/claude.log"
 [ -f "$FAKE/fail-$k" ] && { echo boom >&2; exit 1; }
-[ -f "$FAKE/slow-$k" ] && exec sleep 30
+[ -f "$FAKE/slow-$k" ] && { (sleep 2; touch "$FAKE/late-$k") & exec sleep 30; }
 [ -f "$FAKE/move-$k" ] && git -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m moved
 cat "$FAKE/answer-$k"
 `)
-	if err := os.Chmod(filepath.Join(r.bin, "claude"), 0o755); err != nil {
-		t.Fatal(err)
-	}
 	r.answerAs("risk", gateRiskAnswer)
 	r.answerAs("reviewer", review)
 	r.answerAs("silent-failure", review)
@@ -50,7 +47,11 @@ cat "$FAKE/answer-$k"
 }
 
 func (r *gateRig) answerAs(kind, text string) {
-	write(r.t, filepath.Join(r.fake, "answer-"+kind), jsonLine(r.t, map[string]any{"result": text, "is_error": false}))
+	r.answerJSON(kind, map[string]any{"result": text, "is_error": false, "subtype": "success"})
+}
+
+func (r *gateRig) answerJSON(kind string, v map[string]any) {
+	write(r.t, filepath.Join(r.fake, "answer-"+kind), jsonLine(r.t, v))
 }
 
 func (r *gateRig) setBrief(mode, review string) {
@@ -227,9 +228,16 @@ func TestGateFailedReviewerRecordsNothingAndIsRepeated(t *testing.T) {
 		"exit 1":     {func(r *gateRig) { write(r.t, filepath.Join(r.fake, "fail-silent-failure"), "") }, "boom"},
 		"no verdict": {func(r *gateRig) { r.answerAs("silent-failure", "looks fine") }, "no Verdict: line"},
 		"empty":      {func(r *gateRig) { r.answerAs("silent-failure", " ") }, "empty answer"},
+		"refused calls": {func(r *gateRig) {
+			r.answerJSON("silent-failure", map[string]any{"result": "no findings\nVerdict: ship", "is_error": false, "subtype": "success",
+				"permission_denials": []any{map[string]any{"tool_name": "Bash", "tool_input": map[string]any{"command": "cat a.go"}}, map[string]any{"tool_name": "Read", "tool_input": map[string]any{"file_path": "/x/a.go"}}}})
+		}, "2 tool call(s) refused: Bash cat a.go; Read /x/a.go"},
+		"max turns": {func(r *gateRig) {
+			r.answerJSON("silent-failure", map[string]any{"result": "Verdict: ship", "is_error": false, "subtype": "error_max_turns"})
+		}, "ended with error_max_turns"},
 		"timeout": {func(r *gateRig) {
 			old := reviewTimeout
-			reviewTimeout = 2 * time.Second
+			reviewTimeout = time.Second
 			r.t.Cleanup(func() { reviewTimeout = old })
 			write(r.t, filepath.Join(r.fake, "slow-silent-failure"), "")
 		}, "timed out"},
@@ -238,6 +246,7 @@ func TestGateFailedReviewerRecordsNothingAndIsRepeated(t *testing.T) {
 			r := newGateRig(t, gateReviewAnswer)
 			r.answered()
 			tc.arrange(r)
+			write(t, filepath.Join(r.taskDir, "review-silent-failure.md"), "an earlier round's report\n")
 			code, out, last := r.gate("--reviewer-model", "opus")
 			if code != 2 || last != "gate: incomplete (review silent-failure)" || !strings.Contains(out, "review silent-failure: failed (") || !strings.Contains(out, tc.why) {
 				t.Fatalf("%d %s", code, out)
@@ -246,7 +255,13 @@ func TestGateFailedReviewerRecordsNothingAndIsRepeated(t *testing.T) {
 				t.Errorf("%v", got)
 			}
 			if _, err := os.Stat(filepath.Join(r.taskDir, "review-silent-failure.md")); err == nil {
-				t.Error("a failed review left a report file")
+				t.Error("a failed review left a report file that reads as current")
+			}
+			if name == "timeout" { // the timeout stops the whole group: a check the agent started writes nothing later
+				time.Sleep(2500 * time.Millisecond)
+				if _, err := os.Stat(filepath.Join(r.fake, "late-silent-failure")); err == nil {
+					t.Error("a child of the timed-out agent kept running")
+				}
 			}
 			if runs := r.runs(); len(runs) != 2 || !strings.Contains(runs[0], "--model opus --effort high") {
 				t.Errorf("%q", runs)
@@ -293,6 +308,70 @@ func TestGateDeltaFromNearestEarlierReview(t *testing.T) {
 	}
 	if p := r.prompts("reviewer"); !strings.Contains(p, "git diff "+h2+".."+h3) {
 		t.Errorf("delta not from the nearest review %s:\n%s", h2, p)
+	}
+}
+
+func TestGateRecordFailureLeavesNoReportFile(t *testing.T) {
+	r := newGateRig(t, gateReviewAnswer)
+	r.answered()
+	reviews := filepath.Join(r.taskDir, "reviews")
+	if err := os.Mkdir(reviews, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(reviews, 0o700) })
+	if code, out, _ := r.gate(); code != 2 || !strings.Contains(out, "review reviewer: failed (") {
+		t.Fatalf("%d %s", code, out)
+	}
+	if left, _ := filepath.Glob(filepath.Join(r.taskDir, "review-*")); len(left) != 0 {
+		t.Errorf("files left: %v", left)
+	}
+}
+
+func TestGateUnreadableSendsRow(t *testing.T) {
+	for name, line := range map[string]string{
+		"not json": "{broken\n",
+		"bad time": `{"at":"yesterday","kind":"message","file":"/x/risk-check.md","result":"landed"}` + "\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newGateRig(t, gateReviewAnswer)
+			write(t, filepath.Join(r.taskDir, "sends.jsonl"), line)
+			code, out, last := r.gate()
+			if code != 2 || last != "gate: incomplete (risk list: sends.jsonl unreadable)" || !strings.Contains(out, "1 unreadable row(s)") || len(r.runs()) != 0 || len(r.sends()) != 0 {
+				t.Fatalf("%d %s", code, out)
+			}
+		})
+	}
+}
+
+func TestGateDeltaNeedsReadableEarlierReview(t *testing.T) {
+	r := newGateRig(t, gateReviewAnswer)
+	r.setBrief("session", "lead (fresh reviewer)")
+	r.answered()
+	old := r.headSHA
+	if err := recordReview(r.taskDir, "reviewer", reviewFile(t, "Verdict: ship"), old, &strings.Builder{}); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(r.taskDir, "reviews.jsonl")
+	write(t, p, strings.Replace(read(t, p), `"ts":"`, `"ts":"x`, 1))
+	r.commitInWorktree("c.txt", "c\n", "c")
+	r.claim(3 * time.Second)
+	if code, out, _ := r.gate(); code != 2 || !strings.Contains(out, "the files sent since it are unknown") || len(r.runs()) != 0 {
+		t.Fatalf("%d %s %q", code, out, r.runs())
+	}
+}
+
+func TestGateToolRules(t *testing.T) {
+	allow, _, checks, err := toolRules([]byte("Tests: `go test ./...` (as CI)\nLint: none\nDocs: None yet\n"))
+	if err != nil || !slices.Equal(checks, []string{"go test ./..."}) || slices.Contains(allow, "Bash(none)") {
+		t.Errorf("%v %q %q", err, checks, allow)
+	}
+	if _, _, _, err := toolRules([]byte("Lint: golangci-lint run ./*\n")); err == nil || !strings.Contains(err.Error(), "golangci-lint run ./*") {
+		t.Errorf("a * command was not refused: %v", err)
+	}
+	r := newGateRig(t, gateReviewAnswer)
+	write(t, filepath.Join(r.mainDir, ".horde", "profile.md"), "Tests: go test ./x*\n")
+	if code, out, _ := r.gate(); code != 1 || !strings.Contains(out, "contains *") || len(r.runs()) != 0 {
+		t.Fatalf("%d %s", code, out)
 	}
 }
 
@@ -396,6 +475,8 @@ func TestGateVerdictAndCounts(t *testing.T) {
 		"x:1, important, a -> b\nVerdict: fix first":                                                     "Verdict: fix first (unknown important, unknown minor)",
 		"Verdict: fix first\nagain\nVerdict: ship":                                                       "Verdict: ship (unknown important, unknown minor)",
 		"<file>:<line>, severity important|minor, <input> -> <wrong result>\nno findings\nVerdict: ship": "Verdict: ship (0 important, 0 minor)",
+		"a.go:1, severity - important, x\nVerdict: fix first":                                            "Verdict: fix first (1 important, 0 minor)",
+		"a.go:1, severity important, x\nb.go:2, high, y\nVerdict: fix first":                             "Verdict: fix first (unknown important, unknown minor)",
 		"Verdict: maybe":                   "",
 		"the Verdict: ship line goes last": "",
 	} {
