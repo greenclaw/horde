@@ -24,7 +24,7 @@ case "$1 $2" in
   for f in "$FAKE"/pr*.branch; do
     [ -e "$f" ] && [ "$(cat "$f")" = "$head" ] || continue
     n=$(basename "$f" .branch | cut -c3-)
-    echo "[{\"number\":$n,\"baseRefName\":\"$(cat "$FAKE/pr$n.base")\",\"isCrossRepository\":false}]"; exit 0
+    echo "[{\"number\":$n,\"state\":\"$(cat "$FAKE/pr$n.state" 2>/dev/null || echo OPEN)\",\"baseRefName\":\"$(cat "$FAKE/pr$n.base")\",\"isCrossRepository\":false}]"; exit 0
   done
   echo '[]' ;;
 "pr create") head=$(arg --head "$@"); n=7; while [ -e "$FAKE/pr$n.branch" ]; do n=$((n+1)); done
@@ -36,8 +36,9 @@ case "$1 $2" in
   case "$5" in
   state) echo '{"state":"MERGED"}' ;;
   baseRefName*) echo "{\"baseRefName\":\"$(cat "$FAKE/pr$n.base")\",\"isCrossRepository\":$FAKE_CROSS}" ;;
-  *) if og rev-parse -q --verify "refs/heads/$br" >/dev/null; then og update-ref "refs/pull/$n/head" "refs/heads/$br"; fi
-    echo "{\"headRefOid\":\"$(og rev-parse "refs/pull/$n/head")\",\"headRefName\":\"$br\",\"isCrossRepository\":false}" ;;
+  *) oid=$(og rev-parse -q --verify "refs/heads/$br" || og rev-parse "refs/pull/$n/head")
+    [ -n "$FAKE_PULL_LAG" ] || og update-ref "refs/pull/$n/head" "$oid"
+    echo "{\"headRefOid\":\"$oid\",\"headRefName\":\"$br\",\"isCrossRepository\":false}" ;;
   esac ;;
 esac
 `
@@ -67,6 +68,7 @@ func newQueueRig(t *testing.T, shipCmd string, extraProfile ...string) *queueRig
 	t.Setenv("FAKE", r.fake)
 	t.Setenv("ORIGIN", r.origin)
 	t.Setenv("FAKE_CROSS", "false")
+	t.Setenv("FAKE_PULL_LAG", "")
 	for _, k := range []string{"GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"} {
 		t.Setenv(k, "t")
 	}
@@ -161,6 +163,24 @@ func TestShipWithoutNumberPushesOpensAndShips(t *testing.T) {
 	}
 	if exists(a.tree) {
 		t.Error("no cleanup after DONE")
+	}
+}
+
+// a ship that failed after the merge: the branch's pull request is merged and its branch deleted
+func TestShipWithoutNumberRefusesAMergedPullRequest(t *testing.T) {
+	r := newQueueRig(t, "echo BOOM; exit 2")
+	a := r.task("A", "a1.txt", "a\n")
+	if code, out := horde(t, "ship", a.dir); code != 2 {
+		t.Fatalf("%d %s", code, out)
+	}
+	write(t, filepath.Join(r.fake, "pr7.state"), "MERGED")
+	git(t, r.origin, "update-ref", "-d", "refs/heads/task/A")
+	code, out := horde(t, "ship", a.dir)
+	if code != 1 || !strings.Contains(out, "already merged as #7; run horde ship "+a.dir+" 7") {
+		t.Errorf("%d %s", code, out)
+	}
+	if r.originRef("refs/heads/task/A") != "" {
+		t.Error("the merged branch was pushed again")
 	}
 }
 
@@ -261,6 +281,30 @@ func TestShipTasksInterruptLeavesNothing(t *testing.T) {
 	r.noTrace(4)
 }
 
+// signalHook makes git run hook, which sends SIGTERM to this process and succeeds
+func signalHook(t *testing.T, r *queueRig, hook string) {
+	t.Helper()
+	hooks := t.TempDir()
+	write(t, filepath.Join(hooks, hook), "#!/bin/sh\nkill -TERM "+strconv.Itoa(os.Getpid())+"\n")
+	if err := os.Chmod(filepath.Join(hooks, hook), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	git(t, r.main, "config", "core.hooksPath", hooks)
+}
+
+func TestShipTasksSignalAtEveryStepLeavesNothing(t *testing.T) {
+	for _, hook := range []string{"post-checkout", "pre-push"} { // the worktree add; the push
+		r := newQueueRig(t, queueShip)
+		a, b := r.task("A", "a1.txt", "a\n"), r.task("B", "b1.txt", "b\n")
+		signalHook(t, r, hook)
+		code, out := horde(t, "ship", "--tasks", a.dir, b.dir)
+		if code != 130 || !strings.Contains(out, "interrupted") || r.originRef("refs/heads/integration/*") != "" || exists(filepath.Join(r.fake, "pr7.branch")) {
+			t.Errorf("%s: %d %s", hook, code, out)
+		}
+		r.noTrace(4)
+	}
+}
+
 func TestShipTasksRefusesOverlappingTasks(t *testing.T) {
 	r := newQueueRig(t, queueShip)
 	a := r.task("A", "a1.txt", "a\n")
@@ -271,6 +315,9 @@ func TestShipTasksRefusesOverlappingTasks(t *testing.T) {
 	code, out := horde(t, "ship", "--tasks", a.dir, b.dir)
 	if code != 1 || !strings.Contains(out, "task A: its tip "+a.head+" is already in the tip of task B") {
 		t.Errorf("%d %s", code, out)
+	}
+	if exists(filepath.Join(r.main, ".git", "FETCH_HEAD")) {
+		t.Error("fetched before the refusal")
 	}
 	if r.originRef("refs/heads/integration/*") != "" {
 		t.Error("pushed")
@@ -437,6 +484,19 @@ func TestShipTasksShipRefusesAndRunsNothing(t *testing.T) {
 	commitFiles(t, a.tree, map[string]string{"late.go": "package x\n"}, "late")
 	code, out = shipBoth(t, a, b, head, review)
 	refused("commit after acceptance", "late.go is outside Post-accept paths", code, out)
+}
+
+func TestShipTasksRefusesALaggingPullRef(t *testing.T) {
+	r := newQueueRig(t, queueShip)
+	a, b, head, review := built(t, r)
+	branch := read(t, filepath.Join(r.fake, "pr7.branch"))
+	fixed := git(t, r.main, "commit-tree", head+"^{tree}", "-p", head, "-m", "fix by hand")
+	git(t, r.main, "push", "-q", "origin", fixed+":refs/heads/"+branch)
+	t.Setenv("FAKE_PULL_LAG", "1")
+	code, out := shipBoth(t, a, b, fixed, review)
+	if code != 1 || !strings.Contains(out, "refs/pull/7/head is at "+head+" but GitHub shows "+fixed+"; the pull ref lags") || r.ran() != 0 {
+		t.Errorf("%d %s", code, out)
+	}
 }
 
 func TestShipTasksRerunAfterAFailureOnAMergedPR(t *testing.T) {

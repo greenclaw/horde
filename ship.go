@@ -485,31 +485,9 @@ func runShip(args []string, stdout, stderr io.Writer) int {
 			}
 		}
 	}
-	command = strings.ReplaceAll(command, "{pr}", strconv.Itoa(pr))
-
-	last := &lastLine{}
-	cmd := exec.Command(shell, "-c", command)
-	cmd.Dir = main
-	cmd.Env = append(os.Environ(), "HORDE_PR="+strconv.Itoa(pr), "HORDE_PR_HEAD="+head)
-	out := &holdDone{w: stdout}
-	cmd.Stdout = io.MultiWriter(out, last)
-	cmd.Stderr = stderr
-	started := time.Now()
-	runErr := cmd.Run()
-	out.end()
-	code := 0
-	if runErr != nil {
-		code = 1
-		if cmd.ProcessState != nil && cmd.ProcessState.ExitCode() > 0 {
-			code = cmd.ProcessState.ExitCode()
-		} else {
-			fmt.Fprintf(stderr, "horde: ship command: %v\n", runErr)
-		}
-	}
-	rec := shipRecord{PR: pr, Command: command, StartedAt: started.Format(time.RFC3339), FinishedAt: time.Now().Format(time.RFC3339),
-		Exit: code, LastLine: last.result(), PRHead: head, PostAccept: postAccept, Waited: waited}
-	rec.OK = code == 0 && rec.LastLine == "DONE"
-	rec.Head, _ = gitOut("-C", main, "rev-parse", "HEAD")
+	rec, out := runShipCommand(main, command, pr, head, stdout, stderr)
+	rec.PostAccept, rec.Waited = postAccept, waited
+	code := rec.Exit
 	path := filepath.Join(taskDir, "ship.json")
 	if noTask {
 		path = filepath.Join(main, ".horde", "ships", strconv.Itoa(pr)+".json")
@@ -532,6 +510,36 @@ func runShip(args []string, stdout, stderr io.Writer) int {
 	}
 	out.release() // the held DONE: after the cleanup lines, and only for a recorded success
 	return 0
+}
+
+// runShipCommand runs the profile's ship command for pr in the main checkout and returns its record; out holds a DONE
+// line that the caller releases after its cleanup.
+func runShipCommand(main, command string, pr int, head string, stdout, stderr io.Writer) (rec shipRecord, out *holdDone) {
+	command = strings.ReplaceAll(command, "{pr}", strconv.Itoa(pr))
+	last := &lastLine{}
+	cmd := exec.Command(shell, "-c", command)
+	cmd.Dir = main
+	cmd.Env = append(os.Environ(), "HORDE_PR="+strconv.Itoa(pr), "HORDE_PR_HEAD="+head)
+	out = &holdDone{w: stdout}
+	cmd.Stdout = io.MultiWriter(out, last)
+	cmd.Stderr = stderr
+	started := time.Now()
+	runErr := cmd.Run()
+	out.end()
+	code := 0
+	if runErr != nil {
+		code = 1
+		if cmd.ProcessState != nil && cmd.ProcessState.ExitCode() > 0 {
+			code = cmd.ProcessState.ExitCode()
+		} else {
+			fmt.Fprintf(stderr, "horde: ship command: %v\n", runErr)
+		}
+	}
+	rec = shipRecord{PR: pr, Command: command, StartedAt: started.Format(time.RFC3339), FinishedAt: time.Now().Format(time.RFC3339),
+		Exit: code, LastLine: last.result(), PRHead: head}
+	rec.OK = code == 0 && rec.LastLine == "DONE"
+	rec.Head, _ = gitOut("-C", main, "rev-parse", "HEAD")
+	return rec, out
 }
 
 func btoi(b bool) int {

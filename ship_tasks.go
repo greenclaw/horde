@@ -5,17 +5,13 @@ package main
 // review of the integrated result required).
 
 import (
-	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -24,8 +20,6 @@ import (
 
 // netTimeout bounds a fetch or a push: a pre-push hook may run checks.
 const netTimeout = 10 * time.Minute
-
-var reviewedHeadRe = regexp.MustCompile(`^[0-9a-f]{7,40}$`)
 
 // shipTask is a task that passed every per-task gate; tip is the commit that ships.
 type shipTask struct {
@@ -164,34 +158,52 @@ func notAccepted(stdout io.Writer, why any) int {
 	return 1
 }
 
-// openPR is the number of the open pull request of branch in this repository, 0 when there is none.
+// mergedPR is pushAndOpen's refusal of a branch whose pull request is merged and none is open.
+type mergedPR int
+
+func (m mergedPR) Error() string { return fmt.Sprintf("already merged as #%d", int(m)) }
+
+// openPR is the number of the open pull request of branch in this repository, 0 when there is none; a merged one and
+// no open one is a mergedPR error.
 func openPR(main, branch, base string) (int, error) {
-	out, err := doneRunFor(shipCallTimeout, nil, main, "gh", "pr", "list", "--head", branch, "--state", "open", "--json", "number,baseRefName,isCrossRepository")
+	out, err := doneRunFor(shipCallTimeout, nil, main, "gh", "pr", "list", "--head", branch, "--state", "all", "--json", "number,state,baseRefName,isCrossRepository")
 	if err != nil {
 		return 0, err
 	}
 	var prs []struct {
 		Number            int
+		State             string
 		BaseRefName       string
 		IsCrossRepository bool
 	}
 	if err := json.Unmarshal([]byte(out), &prs); err != nil {
 		return 0, fmt.Errorf("gh pr list --head %s: %w", branch, err)
 	}
+	merged := 0
 	for _, p := range prs {
-		if p.IsCrossRepository {
-			continue
-		}
-		if p.BaseRefName != base {
+		switch {
+		case p.IsCrossRepository:
+		case p.State == "MERGED" && merged == 0:
+			merged = p.Number
+		case p.State != "OPEN":
+		case p.BaseRefName != base:
 			return 0, fmt.Errorf("the open pull request #%d of %s targets %s, not %s", p.Number, branch, p.BaseRefName, base)
+		default:
+			return p.Number, nil
 		}
-		return p.Number, nil
+	}
+	if merged > 0 {
+		return 0, mergedPR(merged)
 	}
 	return 0, nil
 }
 
-// pushAndOpen pushes branch, never forced, and returns its open pull request, opening one when there is none.
-func pushAndOpen(main, branch, base, title, body string) (int, error) {
+// errStopped: a signal arrived after the push and before the pull request was opened.
+var errStopped = errors.New("stopped after the push")
+
+// pushAndOpen pushes branch, never forced, and returns its open pull request, opening one when there is none. stop, when
+// given, is asked after the push.
+func pushAndOpen(main, branch, base, title, body string, stop func() bool) (int, error) {
 	pr, err := openPR(main, branch, base) // before the push: a pull request into another branch refuses it
 	if err != nil {
 		return 0, err
@@ -199,6 +211,9 @@ func pushAndOpen(main, branch, base, title, body string) (int, error) {
 	ref := "refs/heads/" + branch
 	if _, err := doneRunFor(netTimeout, nil, main, "git", "push", "-u", "origin", ref+":"+ref); err != nil {
 		return 0, err
+	}
+	if stop != nil && stop() {
+		return 0, errStopped
 	}
 	if pr > 0 {
 		return pr, nil
@@ -231,7 +246,11 @@ func shipOpen(arg string, keep bool, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "horde: this project has no ship command: set the Ship command line in %s\n", profile)
 		return 1
 	}
-	pr, err := pushAndOpen(t.main, t.branch, t.base, t.title, t.summary+"\n\nTask: "+t.id)
+	pr, err := pushAndOpen(t.main, t.branch, t.base, t.title, t.summary+"\n\nTask: "+t.id, nil)
+	var merged mergedPR
+	if errors.As(err, &merged) {
+		return notAccepted(stdout, fmt.Sprintf("%v; run horde ship %s %d", err, t.dir, int(merged)))
+	}
 	if err != nil {
 		fmt.Fprintf(stderr, "horde: %v\n", err)
 		return 1
@@ -295,10 +314,22 @@ func shipBuild(args []string, stdout, stderr io.Writer) int {
 		return notAccepted(stdout, err)
 	}
 	main, base := tasks[0].main, tasks[0].base
+	l := leftover{main: main}
 	fail := func(err error) int {
 		fmt.Fprintf(stderr, "horde: %v\n", err)
 		return 1
 	}
+	var dirs, ids, list []string
+	for _, t := range tasks {
+		// a tip under another task's tip gets no merge commit of its own
+		for _, o := range tasks {
+			if o.id != t.id && l.ancestor(t.tip, o.tip) == nil {
+				return notAccepted(stdout, fmt.Sprintf("task %s: its tip %s is already in the tip of task %s; ship task %s alone", t.id, t.tip, o.id, o.id))
+			}
+		}
+		dirs, ids, list = append(dirs, t.dir), append(ids, t.id), append(list, "- "+t.id+": "+t.title)
+	}
+	// the fetch moves only remote-tracking refs; the refusal below needs origin/<base> as it is now
 	if _, err := doneRunFor(netTimeout, nil, main, "git", "fetch", "origin"); err != nil {
 		return fail(err)
 	}
@@ -306,20 +337,20 @@ func shipBuild(args []string, stdout, stderr io.Writer) int {
 	if _, err := doneRun(main, "git", "rev-parse", "--verify", onto); err != nil {
 		return fail(err)
 	}
-	var dirs, ids, list []string
 	for _, t := range tasks {
-		if (leftover{main: main}).ancestor(t.tip, onto) == nil {
+		if l.ancestor(t.tip, onto) == nil {
 			return notAccepted(stdout, fmt.Sprintf("task %s: its tip %s is already in origin/%s, there is nothing to integrate", t.id, t.tip, base))
 		}
-		// a tip under another task's tip gets no merge commit of its own
-		for _, o := range tasks {
-			if o.id != t.id && (leftover{main: main}).ancestor(t.tip, o.tip) == nil {
-				return notAccepted(stdout, fmt.Sprintf("task %s: its tip %s is already in the tip of task %s; ship task %s alone", t.id, t.tip, o.id, o.id))
-			}
-		}
-		dirs, ids, list = append(dirs, t.dir), append(ids, t.id), append(list, "- "+t.id+": "+t.title)
 	}
-	// A signal stops the build after the running step, so the deferred removal runs. SIGKILL cannot be caught.
+	branch := "integration/" + time.Now().UTC().Format("20060102T150405Z")
+	switch old, err := l.branchTip(branch); {
+	case err != nil:
+		return fail(err)
+	case old != "": // not ours: the removal below must not take it
+		return fail(fmt.Errorf("branch %s already exists; run the command again", branch))
+	}
+	// From here a signal stops the build after the running step and the removal below runs; signal.Stop comes after
+	// it (defers run in reverse). SIGKILL cannot be caught.
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	defer signal.Stop(sig)
@@ -333,8 +364,8 @@ func shipBuild(args []string, stdout, stderr io.Writer) int {
 		}
 		return got != nil
 	}
-	interrupted := func() int {
-		fmt.Fprintf(stderr, "horde: interrupted (%v); nothing was pushed\n", got)
+	interrupted := func(what string) int {
+		fmt.Fprintf(stderr, "horde: interrupted (%v); %s\n", got, what)
 		return 130
 	}
 	scratch, err := os.MkdirTemp("", "horde-integration-")
@@ -343,31 +374,36 @@ func shipBuild(args []string, stdout, stderr io.Writer) int {
 	}
 	defer os.RemoveAll(scratch)
 	tree := filepath.Join(scratch, "tree")
-	branch := "integration/" + time.Now().UTC().Format("20060102T150405Z")
-	switch old, err := (leftover{main: main}).branchTip(branch); {
-	case err != nil:
-		return fail(err)
-	case old != "": // not ours: the removal below must not take it
-		return fail(fmt.Errorf("branch %s already exists; run the command again", branch))
-	}
-	// the pushed branch lives on origin; the local one has served
-	drop := func(report io.Writer) {
-		for _, a := range [][]string{{"worktree", "remove", "--force", tree}, {"branch", "-D", branch}} {
-			if _, err := doneRun(main, "git", a...); err != nil {
-				fmt.Fprintf(report, "horde: left behind: %v\n", err)
+	// the pushed branch lives on origin; the local one has served. Only what exists is removed, so every failure counts.
+	defer func() {
+		left := func(err error) { fmt.Fprintf(stderr, "horde: left behind: %v\n", err) }
+		if _, err := os.Stat(tree); err == nil {
+			if _, err := doneRun(main, "git", "worktree", "remove", "--force", tree); err != nil {
+				left(err)
 			}
 		}
-	}
+		if _, err := doneRun(main, "git", "worktree", "prune"); err != nil {
+			left(err)
+		}
+		if tip, err := l.branchTip(branch); err != nil {
+			left(err)
+		} else if tip != "" {
+			if _, err := doneRun(main, "git", "branch", "-D", branch); err != nil {
+				left(err)
+			}
+		}
+	}()
 	if _, err := doneRun(main, "git", "worktree", "add", "-q", "--no-track", "-b", branch, tree, onto); err != nil {
-		drop(io.Discard) // a failing checkout hook leaves both behind
 		return fail(err)
 	}
-	defer drop(stderr)
+	if stopped() {
+		return interrupted("nothing was pushed")
+	}
 	for _, t := range tasks {
 		// rerere off: a remembered resolution would resolve a conflict
 		_, err := doneRun(tree, "git", "-c", "rerere.enabled=false", "merge", "--no-ff", "-m", "Merge task "+t.id+": "+t.title, t.tip)
 		if stopped() {
-			return interrupted()
+			return interrupted("nothing was pushed")
 		}
 		if err == nil {
 			continue
@@ -385,168 +421,22 @@ func shipBuild(args []string, stdout, stderr io.Writer) int {
 		return fail(err)
 	}
 	if stopped() {
-		return interrupted()
+		return interrupted("nothing was pushed")
 	}
-	pr, err := pushAndOpen(main, branch, base, "Integration: "+strings.Join(ids, ", "), strings.Join(list, "\n"))
+	pr, err := pushAndOpen(main, branch, base, "Integration: "+strings.Join(ids, ", "), strings.Join(list, "\n"), stopped)
+	if errors.Is(err, errStopped) {
+		if _, err := doneRunFor(netTimeout, nil, main, "git", "push", "origin", "--delete", "refs/heads/"+branch); err != nil {
+			return interrupted(fmt.Sprintf("%s is left on origin: %v", branch, err))
+		}
+		return interrupted(branch + " was pushed and deleted again; no pull request was opened")
+	}
 	if err != nil {
 		return fail(err)
 	}
 	fmt.Fprintf(stdout, "integration PR #%d at %s: review it, then run horde ship --tasks %s %d --review <file> --head %s\n",
 		pr, head, strings.Join(dirs, " "), pr, head)
+	if stopped() {
+		return interrupted(fmt.Sprintf("pull request #%d was already opened", pr))
+	}
 	return 0
-}
-
-// shipIntegration ships an integration pull request, however it was built. Nothing here needs the pull request open or
-// its branch present, so a re-run after any failure works.
-func shipIntegration(args []string, pr int, review, reviewed string, keep bool, stdout, stderr io.Writer) int {
-	fail := func(code int, format string, a ...any) int {
-		fmt.Fprintf(stderr, "horde: "+format+"\n", a...)
-		return code
-	}
-	content, err := os.ReadFile(review)
-	if err != nil {
-		return notAccepted(stdout, fmt.Sprintf("cannot read the review file: %v", err))
-	}
-	if len(bytes.TrimSpace(content)) == 0 {
-		return notAccepted(stdout, review+" is empty; give the report of the review of the integrated result")
-	}
-	if !reviewedHeadRe.MatchString(reviewed) {
-		return notAccepted(stdout, "--head needs at least 7 characters of the reviewed commit id")
-	}
-	tasks, err := gateTasks(args, pr, stderr)
-	if err != nil {
-		return notAccepted(stdout, err)
-	}
-	main := tasks[0].main
-	profile := filepath.Join(main, ".horde", "profile.md")
-	command := shipCommand(profile)
-	if command == "" {
-		return fail(1, "this project has no ship command: set the Ship command line in %s", profile)
-	}
-	head, waited, refuse, err := readPRHead(main, pr, stderr)
-	if err != nil {
-		return fail(3, "the head of pull request %d is unknown (%v); refusing to ship on a guess", pr, err)
-	}
-	if refuse != "" {
-		fmt.Fprintln(stdout, refuse)
-		return 1
-	}
-	if why := prTarget(main, pr, tasks[0].base); why != "" {
-		return notAccepted(stdout, why)
-	}
-	if !strings.HasPrefix(head, reviewed) {
-		return notAccepted(stdout, fmt.Sprintf("--head %s does not match the head of pull request #%d, %s; review that head", reviewed, pr, head))
-	}
-	// the pull ref outlives a merged and deleted branch
-	if _, err := doneRunFor(netTimeout, nil, main, "git", "fetch", "origin", "refs/pull/"+strconv.Itoa(pr)+"/head"); err != nil {
-		return fail(3, "%v", err)
-	}
-	var ids []string
-	for _, t := range tasks {
-		if err := (leftover{main: main}).ancestor(t.tip, head); err != nil {
-			return notAccepted(stdout, fmt.Sprintf("task %s: its tip %s is not in pull request #%d: %v", t.id, t.tip, pr, err))
-		}
-		ids = append(ids, t.id)
-	}
-	if err := recordIntegrationReview(main, pr, head, content); err != nil {
-		return fail(1, "the review was not recorded: %v", err)
-	}
-
-	command = strings.ReplaceAll(command, "{pr}", strconv.Itoa(pr))
-	last := &lastLine{}
-	out := &holdDone{w: stdout}
-	cmd := exec.Command(shell, "-c", command)
-	cmd.Dir = main
-	cmd.Env = append(os.Environ(), "HORDE_PR="+strconv.Itoa(pr), "HORDE_PR_HEAD="+head)
-	cmd.Stdout = io.MultiWriter(out, last)
-	cmd.Stderr = stderr
-	started := time.Now()
-	runErr := cmd.Run()
-	out.end()
-	code := 0
-	if runErr != nil {
-		code = 1
-		if cmd.ProcessState != nil && cmd.ProcessState.ExitCode() > 0 {
-			code = cmd.ProcessState.ExitCode()
-		} else {
-			fmt.Fprintf(stderr, "horde: ship command: %v\n", runErr)
-		}
-	}
-	rec := shipRecord{PR: pr, Command: command, StartedAt: started.Format(time.RFC3339), FinishedAt: time.Now().Format(time.RFC3339),
-		Exit: code, LastLine: last.result(), PRHead: head, Waited: waited}
-	rec.OK = code == 0 && rec.LastLine == "DONE"
-	rec.Head, _ = gitOut("-C", main, "rev-parse", "HEAD")
-	written := true
-	for _, t := range tasks {
-		one := integrationShip{shipRecord: rec, Tasks: ids, Tip: t.tip}
-		one.PostAccept = t.postAccept
-		path := filepath.Join(t.dir, "ship.json")
-		if err := writeJSONMode(path, one, 0o600); err != nil { // last_line is the ship command's own output
-			fmt.Fprintf(stderr, "horde: cannot write %s: %v\n", path, err)
-			written = false
-		}
-	}
-	switch {
-	case code != 0:
-		return code
-	case !rec.OK:
-		return fail(1, "the ship command exited 0 but its last line is %q, not DONE: not shipped", rec.LastLine)
-	case !written:
-		return 1
-	}
-	for _, t := range tasks {
-		if keep {
-			fmt.Fprintf(stdout, "cleanup skipped (--keep): run horde done %s when the worktree is no longer needed\n", t.dir)
-			continue
-		}
-		fmt.Fprintf(stdout, "task %s:\n", t.id)
-		cleanup(t.dir, stdout) // what it leaves behind is printed and never changes the result of the ship
-	}
-	out.release() // the held DONE: after the cleanup lines
-	return 0
-}
-
-// prTarget refuses a pull request into another branch than the tasks' base, or one from a fork.
-func prTarget(main string, pr int, base string) string {
-	out, err := doneRunFor(shipCallTimeout, nil, main, "gh", "pr", "view", strconv.Itoa(pr), "--json", "baseRefName,isCrossRepository")
-	var info struct {
-		BaseRefName       string
-		IsCrossRepository bool
-	}
-	if err == nil {
-		err = json.Unmarshal([]byte(out), &info)
-	}
-	switch {
-	case err != nil:
-		return fmt.Sprintf("the base branch of pull request #%d is unknown (%v)", pr, err)
-	case info.IsCrossRepository:
-		return fmt.Sprintf("pull request #%d comes from another repository", pr)
-	case info.BaseRefName != base:
-		return fmt.Sprintf("pull request #%d targets %s, not %s, the base of the tasks", pr, info.BaseRefName, base)
-	}
-	return ""
-}
-
-// recordIntegrationReview keeps the review of the integrated result: a copy and a row under .horde/integrations/<pr>/.
-func recordIntegrationReview(main string, pr int, head string, content []byte) error {
-	dir := filepath.Join(main, ".horde", "integrations", strconv.Itoa(pr))
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	now := time.Now().UTC()
-	name, err := createUnique(dir, now.Format("20060102T150405Z")+"-review", content)
-	if err != nil {
-		return err
-	}
-	sum := sha256.Sum256(content)
-	row, err := json.Marshal(struct {
-		TS     string `json:"ts"`
-		Head   string `json:"head"`
-		File   string `json:"file"`
-		SHA256 string `json:"sha256"`
-	}{now.Format(time.RFC3339), head, name, hex.EncodeToString(sum[:])})
-	if err != nil {
-		return err
-	}
-	return appendLine(filepath.Join(dir, "reviews.jsonl"), append(row, '\n'))
 }
