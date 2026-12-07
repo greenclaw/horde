@@ -1,0 +1,454 @@
+package main
+
+// The ship forms that build the pull request: `horde ship <task>` (push, open, then ship as usual), `--tasks` without a
+// number (build one integration pull request) and `--tasks ... <pr>` (ship it, with every per-task gate applied and a
+// review of the integrated result required).
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+)
+
+// netTimeout bounds a fetch or a push: a pre-push hook may run checks.
+const netTimeout = 10 * time.Minute
+
+// shipTask is a task that passed every per-task gate; tip is the commit that ships.
+type shipTask struct {
+	dir, id, main, base, title, summary, branch, tip, note string
+	postAccept                                             *postAcceptRecord
+}
+
+// integrationShip is ship.json of a task shipped through an integration pull request.
+type integrationShip struct {
+	shipRecord
+	Tasks []string `json:"tasks"`
+	Tip   string   `json:"tip"` // the task's own commit: a re-run needs it after the cleanup took the branch
+}
+
+// gateTask applies what `horde ship <task> <pr>` applies, with the branch tip in the place of the pull request head.
+// pr is the integration pull request being shipped, 0 when there is none yet.
+func gateTask(arg string, pr int, stderr io.Writer) (t shipTask, err error) {
+	if t.dir, err = resolveTask(arg); err != nil {
+		return t, fmt.Errorf("task %s: %w", arg, err)
+	}
+	t.id = filepath.Base(t.dir)
+	fail := func(format string, a ...any) (shipTask, error) {
+		return t, fmt.Errorf("task %s: "+format, append([]any{t.id}, a...)...)
+	}
+	sc, problems := acceptCheck(t.dir, stderr, false)
+	if problems = append(reportProblems(t.dir, nil, true, ""), problems...); len(problems) > 0 {
+		return fail("%s", strings.Join(problems, "\n"))
+	}
+	status, summary := reportStatus(t.dir)
+	if !acceptedStatus(status) {
+		return fail("the executor reports status %s\n%s", status, summary)
+	}
+	t.summary = summary
+	if why := reviewGate(t.dir, sc.Head, sc.Head == "" || sc.Dirty); why != "" {
+		return fail("%s", why)
+	}
+	if why := critiqueRefusal(t.dir); why != "" {
+		return fail("%s", why)
+	}
+	common, err := commonDir(t.dir)
+	if err != nil {
+		return fail("%w", err)
+	}
+	t.main = filepath.Dir(common)
+	brief, err := os.ReadFile(filepath.Join(t.dir, "brief.md"))
+	if err != nil {
+		return fail("%w", err)
+	}
+	header, _, _ := strings.Cut(string(brief), "\n## ")
+	if m := headerBaseRe.FindStringSubmatch(header); m != nil {
+		t.base = strings.TrimPrefix(m[1], "origin/")
+	}
+	if !usableRef(t.base) {
+		return fail("the brief's Base line names no branch")
+	}
+	first, _, _ := strings.Cut(header, "\n")
+	t.title = strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(first), "# "), "Task "+t.id+": ")
+	if t.branch, t.tip, err = taskTip(t, pr); err != nil {
+		return fail("%w", err)
+	}
+	switch {
+	case sc.Head == "":
+		t.note = "stop-check.json has no head (written by an older binary); the head rule is skipped"
+	case sc.Dirty:
+		t.note = "the executor's tree had uncommitted changes at the stop check; the head rule is skipped"
+	case t.tip != sc.Head:
+		refused := "its tip is " + t.tip + " but the accepted work is at " + sc.Head
+		const again = "; the executor must claim completion again on the new head"
+		globs := postAcceptPaths(filepath.Join(t.main, ".horde", "profile.md"))
+		if len(globs) == 0 {
+			return fail("%s", refused+again)
+		}
+		var reason string
+		if t.postAccept, reason = checkPostAccept(t.main, sc.Head, t.tip, globs); reason != "" {
+			return fail("%s", refused+" ("+reason+")"+again)
+		}
+	}
+	return t, nil
+}
+
+// taskTip is the branch named after the task and its tip; no other branch is ever pushed or integrated.
+func taskTip(t shipTask, pr int) (branch, tip string, err error) {
+	l := leftover{main: t.main}
+	if branch, err = l.branchByTask(t.id); err != nil {
+		return "", "", err
+	}
+	if branch != "" {
+		if tip, err = l.branchTip(branch); err != nil {
+			return "", "", err
+		}
+	}
+	if tip == "" && pr > 0 {
+		var rec integrationShip
+		if data, err := os.ReadFile(filepath.Join(t.dir, "ship.json")); err == nil && json.Unmarshal(data, &rec) == nil &&
+			rec.PR == pr && commitIDRe.MatchString(rec.Tip) {
+			tip = rec.Tip
+		}
+	}
+	if tip == "" {
+		return "", "", fmt.Errorf("no branch %s found; open the pull request by hand", strings.Join(taskBranches(t.id), " or "))
+	}
+	return branch, tip, nil
+}
+
+// gateTasks gates every task and requires one repository and one base branch.
+func gateTasks(args []string, pr int, stderr io.Writer) ([]shipTask, error) {
+	var tasks []shipTask
+	for _, arg := range args {
+		t, err := gateTask(arg, pr, stderr)
+		if err != nil {
+			return nil, err
+		}
+		for _, o := range tasks {
+			if samePath(o.dir, t.dir) {
+				return nil, fmt.Errorf("task %s is given twice", t.id)
+			}
+		}
+		if len(tasks) > 0 {
+			switch first := tasks[0]; {
+			case !samePath(first.main, t.main):
+				return nil, fmt.Errorf("task %s is in another repository than task %s", t.id, first.id)
+			case first.base != t.base:
+				return nil, fmt.Errorf("task %s: its base is %s but the base of task %s is %s", t.id, t.base, first.id, first.base)
+			}
+		}
+		if t.note != "" {
+			fmt.Fprintf(stderr, "note: task %s: %s\n", t.id, t.note)
+		}
+		tasks = append(tasks, t)
+	}
+	return tasks, nil
+}
+
+func notAccepted(stdout io.Writer, why any) int {
+	fmt.Fprintf(stdout, "not accepted, nothing was run: %v\n", why)
+	return 1
+}
+
+// mergedPR is pushAndOpen's refusal of a branch whose pull request is merged and none is open.
+type mergedPR int
+
+func (m mergedPR) Error() string { return fmt.Sprintf("already merged as #%d", int(m)) }
+
+// openPR is the number of the open pull request of branch in this repository, 0 when there is none; a merged one and
+// no open one is a mergedPR error.
+func openPR(main, branch, base string) (int, error) {
+	out, err := doneRunFor(shipCallTimeout, nil, main, "gh", "pr", "list", "--head", branch, "--state", "all", "--json", "number,state,baseRefName,isCrossRepository")
+	if err != nil {
+		return 0, err
+	}
+	var prs []struct {
+		Number            int
+		State             string
+		BaseRefName       string
+		IsCrossRepository bool
+	}
+	if err := json.Unmarshal([]byte(out), &prs); err != nil {
+		return 0, fmt.Errorf("gh pr list --head %s: %w", branch, err)
+	}
+	merged := 0
+	for _, p := range prs {
+		switch {
+		case p.IsCrossRepository:
+		case p.State == "MERGED" && merged == 0:
+			merged = p.Number
+		case p.State != "OPEN":
+		case p.BaseRefName != base:
+			return 0, fmt.Errorf("the open pull request #%d of %s targets %s, not %s", p.Number, branch, p.BaseRefName, base)
+		default:
+			return p.Number, nil
+		}
+	}
+	if merged > 0 {
+		return 0, mergedPR(merged)
+	}
+	return 0, nil
+}
+
+// errStopped: a signal arrived after the push and before the pull request was opened.
+var errStopped = errors.New("stopped after the push")
+
+// pushAndOpen pushes branch, never forced, and returns its open pull request, opening one when there is none. stop, when
+// given, is asked after the push.
+func pushAndOpen(main, branch, base, title, body string, stop func() bool) (int, error) {
+	pr, err := openPR(main, branch, base) // before the push: a pull request into another branch refuses it
+	if err != nil {
+		return 0, err
+	}
+	ref := "refs/heads/" + branch
+	_, err = doneRunFor(netTimeout, nil, main, "git", "push", "-u", "origin", ref+":"+ref)
+	if stop != nil && stop() { // first: Ctrl-C also kills the push, and its error is not the cause
+		return 0, errStopped
+	}
+	if err != nil {
+		return 0, err
+	}
+	if pr > 0 {
+		return pr, nil
+	}
+	if _, err := doneRun(main, "gh", "pr", "create", "--base", base, "--head", branch, "--title", title, "--body", body); err != nil {
+		return 0, fmt.Errorf("%s is pushed but the pull request was not opened: %w", branch, err)
+	}
+	if pr, err = openPR(main, branch, base); err == nil && pr == 0 {
+		err = fmt.Errorf("GitHub lists no open pull request for %s after creating it; run the command again", branch)
+	}
+	return pr, err
+}
+
+// bareNumber: digits are a pull request number given without what it needs, even when a directory has that name; a
+// task named by digits is given by its path.
+func bareNumber(a string) bool { return digitsRe.MatchString(a) }
+
+// shipOpen is `horde ship <task>`: the gates, the push and the pull request, then `horde ship <task> <pr>`.
+func shipOpen(arg string, keep bool, stdout, stderr io.Writer) int {
+	if bareNumber(arg) {
+		fmt.Fprintln(stderr, shipUsage)
+		return 64
+	}
+	t, err := gateTask(arg, 0, stderr)
+	if err != nil {
+		return notAccepted(stdout, err)
+	}
+	profile := filepath.Join(t.main, ".horde", "profile.md")
+	if shipCommand(profile) == "" {
+		fmt.Fprintf(stderr, "horde: this project has no ship command: set the Ship command line in %s\n", profile)
+		return 1
+	}
+	pr, err := pushAndOpen(t.main, t.branch, t.base, t.title, t.summary+"\n\nTask: "+t.id, nil)
+	var merged mergedPR
+	if errors.As(err, &merged) {
+		return notAccepted(stdout, fmt.Sprintf("%v; run horde ship %s %d", err, t.dir, int(merged)))
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "horde: %v\n", err)
+		return 1
+	}
+	fmt.Fprintf(stdout, "pull request #%d\n", pr)
+	args := []string{t.dir, strconv.Itoa(pr)}
+	if keep {
+		args = append([]string{"--keep"}, args...)
+	}
+	return runShip(args, stdout, stderr)
+}
+
+// shipTasks parses what follows --tasks: without --review and --head it builds, with them it ships.
+func shipTasks(args []string, keep bool, stdout, stderr io.Writer) int {
+	usage := func() int {
+		fmt.Fprintln(stderr, shipUsage)
+		return 64
+	}
+	var pos []string
+	var review, head string
+	shipping := false
+	for i := 0; i < len(args); i++ {
+		switch a := args[i]; {
+		case (a == "--review" || a == "--head") && i+1 < len(args):
+			v := &review
+			if a == "--head" {
+				v = &head
+			}
+			if i++; *v != "" || args[i] == "" {
+				return usage()
+			}
+			*v, shipping = args[i], true
+		case a == "" || strings.HasPrefix(a, "-"):
+			return usage()
+		default:
+			pos = append(pos, a)
+		}
+	}
+	if len(pos) < 2 {
+		return usage()
+	}
+	last := pos[len(pos)-1]
+	if !shipping {
+		if bareNumber(last) { // a pull request number without its review
+			return usage()
+		}
+		return shipBuild(pos, stdout, stderr)
+	}
+	pr, err := strconv.Atoi(last)
+	if err != nil || !digitsRe.MatchString(last) || review == "" || head == "" {
+		return usage()
+	}
+	return shipIntegration(pos[:len(pos)-1], pr, review, head, keep, stdout, stderr)
+}
+
+// shipBuild merges every task's tip into a new branch in a scratch worktree and opens one pull request. It never
+// resolves a conflict and runs no ship command.
+func shipBuild(args []string, stdout, stderr io.Writer) int {
+	tasks, err := gateTasks(args, 0, stderr)
+	if err != nil {
+		return notAccepted(stdout, err)
+	}
+	main, base := tasks[0].main, tasks[0].base
+	l := leftover{main: main}
+	fail := func(err error) int {
+		fmt.Fprintf(stderr, "horde: %v\n", err)
+		return 1
+	}
+	var dirs, ids, list []string
+	for _, t := range tasks {
+		// a tip under another task's tip gets no merge commit of its own
+		for _, o := range tasks {
+			if o.id != t.id && l.ancestor(t.tip, o.tip) == nil {
+				return notAccepted(stdout, fmt.Sprintf("task %s: its tip %s is already in the tip of task %s; ship task %s alone", t.id, t.tip, o.id, o.id))
+			}
+		}
+		dirs, ids, list = append(dirs, t.dir), append(ids, t.id), append(list, "- "+t.id+": "+t.title)
+	}
+	// the fetch moves only remote-tracking refs; the refusal below needs origin/<base> as it is now
+	if _, err := doneRunFor(netTimeout, nil, main, "git", "fetch", "origin"); err != nil {
+		return fail(err)
+	}
+	onto := "refs/remotes/origin/" + base
+	if _, err := doneRun(main, "git", "rev-parse", "--verify", onto); err != nil {
+		return fail(err)
+	}
+	for _, t := range tasks {
+		if l.ancestor(t.tip, onto) == nil {
+			return notAccepted(stdout, fmt.Sprintf("task %s: its tip %s is already in origin/%s, there is nothing to integrate", t.id, t.tip, base))
+		}
+	}
+	branch := "integration/" + time.Now().UTC().Format("20060102T150405Z")
+	switch old, err := l.branchTip(branch); {
+	case err != nil:
+		return fail(err)
+	case old != "": // not ours: the removal below must not take it
+		return fail(fmt.Errorf("branch %s already exists; run the command again", branch))
+	}
+	// From here a signal stops the build after the running step and the removal below runs; signal.Stop comes after
+	// it (defers run in reverse). SIGKILL cannot be caught.
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+	defer signal.Stop(sig)
+	var got os.Signal
+	stopped := func() bool {
+		if got == nil {
+			select {
+			case got = <-sig:
+			default:
+			}
+		}
+		return got != nil
+	}
+	interrupted := func(what string) int {
+		fmt.Fprintf(stderr, "horde: interrupted (%v); %s\n", got, what)
+		return 130
+	}
+	scratch, err := os.MkdirTemp("", "horde-integration-")
+	if err != nil {
+		return fail(err)
+	}
+	tree := filepath.Join(scratch, "tree")
+	// the pushed branch lives on origin; the local one has served. Only what exists is removed, so every failure counts.
+	defer func() {
+		left := func(err error) { fmt.Fprintf(stderr, "horde: left behind: %v\n", err) }
+		switch wts, err := listWorktrees(main); {
+		case err != nil:
+			left(err)
+		case slices.ContainsFunc(wts, func(w worktreeEntry) bool { return samePath(w.path, tree) }):
+			// --force unregisters it even when its directory is gone; never prune, which drops every stale entry
+			if _, err := doneRun(main, "git", "worktree", "remove", "--force", tree); err != nil {
+				left(err)
+			}
+		}
+		if err := os.RemoveAll(scratch); err != nil {
+			left(err)
+		}
+		if tip, err := l.branchTip(branch); err != nil {
+			left(err)
+		} else if tip != "" {
+			if _, err := doneRun(main, "git", "branch", "-D", branch); err != nil {
+				left(err)
+			}
+		}
+	}()
+	// stopped first: Ctrl-C also kills the git child, and its error is not the cause
+	_, err = doneRun(main, "git", "worktree", "add", "-q", "--no-track", "-b", branch, tree, onto)
+	if stopped() {
+		return interrupted("nothing was pushed")
+	}
+	if err != nil {
+		return fail(err)
+	}
+	for _, t := range tasks {
+		// rerere off: a remembered resolution would resolve a conflict
+		_, err := doneRun(tree, "git", "-c", "rerere.enabled=false", "merge", "--no-ff", "-m", "Merge task "+t.id+": "+t.title, t.tip)
+		if stopped() {
+			return interrupted("nothing was pushed")
+		}
+		if err == nil {
+			continue
+		}
+		files, ferr := doneRun(tree, "git", "diff", "--name-only", "--diff-filter=U")
+		if ferr != nil || files == "" {
+			return fail(fmt.Errorf("task %s: %w", t.id, err))
+		}
+		fmt.Fprintf(stdout, "CONFLICT %s: %s\nbuild the integration branch by hand, then ship it with horde ship --tasks %s <pr> --review <file> --head <sha>\n",
+			t.id, strings.ReplaceAll(files, "\n", ", "), strings.Join(dirs, " "))
+		return 1
+	}
+	head, err := doneRun(tree, "git", "rev-parse", "HEAD")
+	if err != nil {
+		return fail(err)
+	}
+	if stopped() {
+		return interrupted("nothing was pushed")
+	}
+	pr, err := pushAndOpen(main, branch, base, "Integration: "+strings.Join(ids, ", "), strings.Join(list, "\n"), stopped)
+	if errors.Is(err, errStopped) { // the push may have reached origin, whatever its exit code
+		ref := "refs/heads/" + branch
+		switch on, err := doneRunFor(shipCallTimeout, nil, main, "git", "ls-remote", "origin", ref); {
+		case err != nil:
+			return interrupted(fmt.Sprintf("%s may be left on origin: %v", branch, err))
+		case on == "":
+			return interrupted("nothing was pushed")
+		}
+		if _, err := doneRunFor(netTimeout, nil, main, "git", "push", "origin", "--delete", ref); err != nil {
+			return interrupted(fmt.Sprintf("%s is left on origin: %v", branch, err))
+		}
+		return interrupted(branch + " was pushed and deleted again; no pull request was opened")
+	}
+	if err != nil {
+		return fail(err)
+	}
+	// the pull request is the result: a signal from here on is still caught, so the cleanup above finishes, and ignored
+	fmt.Fprintf(stdout, "integration PR #%d at %s: review it, then run horde ship --tasks %s %d --review <file> --head %s\n",
+		pr, head, strings.Join(dirs, " "), pr, head)
+	return 0
+}
