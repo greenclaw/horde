@@ -32,6 +32,7 @@ mv "$f" "$f.$k"
 echo "$k deck=${AGENTDECK_INSTANCE_ID:-unset} dir=$(pwd -P) $*" >> "$FAKE/claude.log"
 [ -f "$FAKE/fail-$k" ] && { echo boom >&2; exit 1; }
 [ -f "$FAKE/slow-$k" ] && exec sleep 30
+[ -f "$FAKE/move-$k" ] && git -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m moved
 cat "$FAKE/answer-$k"
 `)
 	if err := os.Chmod(filepath.Join(r.bin, "claude"), 0o755); err != nil {
@@ -148,7 +149,7 @@ func TestGateRunsOnePhasePerRun(t *testing.T) {
 	if len(runs) != 1 || !strings.HasPrefix(runs[0], "risk deck=unset dir="+r.worktree+" -p --model opus --effort medium ") {
 		t.Fatalf("%q", runs)
 	}
-	for _, want := range []string{"--tools Read,Grep,Glob,Bash ", "--permission-mode dontAsk", "--setting-sources user", "Bash(git diff:*)", "Bash(go test ./...)", "Bash(go vet ./...)", "Bash(git diff*--output*)"} {
+	for _, want := range []string{"--tools Read,Grep,Glob,Bash ", "--permission-mode dontAsk", "--setting-sources  ", "Bash(git diff:*)", "Bash(go test ./...)", "Bash(go vet ./...)", "Bash(git diff*--output*)"} {
 		if !strings.Contains(runs[0], want) {
 			t.Errorf("argv lacks %q: %s", want, runs[0])
 		}
@@ -261,6 +262,40 @@ func TestGateFailedReviewerRecordsNothingAndIsRepeated(t *testing.T) {
 	}
 }
 
+func TestGateTreeMovedDuringReview(t *testing.T) {
+	r := newGateRig(t, gateReviewAnswer)
+	r.answered()
+	write(t, filepath.Join(r.fake, "move-silent-failure"), "")
+	code, out, last := r.gate()
+	// both reviewers ran while the tree moved: neither may be recorded
+	if code != 2 || last != "gate: incomplete (review reviewer, review silent-failure)" || !strings.Contains(out, "moved from the accepted head") {
+		t.Fatalf("%d %s", code, out)
+	}
+	if got := r.reviews(); len(got) != 0 {
+		t.Errorf("a review of a moved tree was recorded: %v", got)
+	}
+}
+
+func TestGateDeltaFromNearestEarlierReview(t *testing.T) {
+	r := newGateRig(t, gateReviewAnswer)
+	r.answered()
+	h1 := r.headSHA
+	h2 := r.commitInWorktree("c.txt", "c\n", "c")
+	h3 := r.commitInWorktree("d.txt", "d\n", "d")
+	for _, h := range []string{h2, h1} { // file order is not ancestry order
+		if err := recordReview(r.taskDir, "reviewer", reviewFile(t, "Verdict: ship"), h, &strings.Builder{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.claim(3 * time.Second)
+	if code, out, _ := r.gate(); code != 0 {
+		t.Fatalf("%d %s", code, out)
+	}
+	if p := r.prompts("reviewer"); !strings.Contains(p, "git diff "+h2+".."+h3) {
+		t.Errorf("delta not from the nearest review %s:\n%s", h2, p)
+	}
+}
+
 func TestGateRefusesBeforeAnyRun(t *testing.T) {
 	for name, tc := range map[string]struct {
 		arrange func(r *gateRig)
@@ -270,7 +305,7 @@ func TestGateRefusesBeforeAnyRun(t *testing.T) {
 		"not accepted": {func(r *gateRig) { write(r.t, filepath.Join(r.taskDir, "report.json"), "{}") }, "stop-check.json"},
 		"head moved": {func(r *gateRig) {
 			git(r.t, r.worktree, "commit", "--allow-empty", "-m", "late")
-		}, "not at the accepted head"},
+		}, "moved from the accepted head"},
 		"bad review line": {func(r *gateRig) { r.setBrief("session", "somebody") }, "Package review"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -356,10 +391,11 @@ func TestGateOnePerTask(t *testing.T) {
 
 func TestGateVerdictAndCounts(t *testing.T) {
 	for answer, want := range map[string]string{
-		"no findings\nVerdict: ship":                          "Verdict: ship (0 important, 0 minor)",
-		"x:1, severity: Important, a\n**Verdict:** fix first": "Verdict: fix first (1 important, 0 minor)",
-		"x:1, important, a -> b\nVerdict: fix first":          "Verdict: fix first (unknown important, unknown minor)",
-		"Verdict: fix first\nagain\nVerdict: ship":            "Verdict: ship (unknown important, unknown minor)",
+		"no findings\nVerdict: ship":                                                                     "Verdict: ship (0 important, 0 minor)",
+		"x:1, severity: Important, a\n**Verdict:** fix first":                                            "Verdict: fix first (1 important, 0 minor)",
+		"x:1, important, a -> b\nVerdict: fix first":                                                     "Verdict: fix first (unknown important, unknown minor)",
+		"Verdict: fix first\nagain\nVerdict: ship":                                                       "Verdict: ship (unknown important, unknown minor)",
+		"<file>:<line>, severity important|minor, <input> -> <wrong result>\nno findings\nVerdict: ship": "Verdict: ship (0 important, 0 minor)",
 		"Verdict: maybe":                   "",
 		"the Verdict: ship line goes last": "",
 	} {

@@ -49,7 +49,7 @@ var (
 
 var (
 	verdictRe  = regexp.MustCompile(`(?mi)^[ \t>*_-]*Verdict:[ \t*_]*(ship|fix first)\b`)
-	severityRe = regexp.MustCompile(`(?i)\bseverity\b[ \t:=(*_]*(important|minor)\b`)
+	severityRe = regexp.MustCompile(`(?i)\bseverity\b[ \t:=(*_]*(important|minor)(?:[^|a-z]|$)`) // "important|minor" is the echoed format line
 	noneFound  = regexp.MustCompile(`(?i)\bno findings\b`)
 )
 
@@ -119,10 +119,8 @@ func runGate(args []string, stdout, stderr io.Writer) int {
 	case sc.Head == "" || sc.Tree == "":
 		return refuse("stop-check.json names no head or no tree; the executor must claim completion again")
 	}
-	if at, err := gitOut("-C", sc.Tree, "rev-parse", "HEAD"); err != nil {
-		return refuse("%v", err)
-	} else if at != sc.Head {
-		return refuse("the tree %s is not at the accepted head %s but at %s; the executor must claim completion again", sc.Tree, sc.Head, at)
+	if err := treeAt(sc.Tree, sc.Head); err != nil {
+		return refuse("%v; the executor must claim completion again", err)
 	}
 	briefPath := filepath.Join(dir, "brief.md")
 	brief, err := parseBrief(briefPath)
@@ -177,6 +175,31 @@ func runGate(args []string, stdout, stderr io.Writer) int {
 	return g.reviewPhase(kinds, model, rows)
 }
 
+// treeAt says why tree is not exactly head (committed, no tracked change), or nil. Every agent of a run reads the tree,
+// so it is checked before the first agent and again before each answer is kept.
+func treeAt(tree, head string) error {
+	at, err := gitOut("-C", tree, "rev-parse", "HEAD")
+	if err != nil {
+		return err
+	}
+	if at != head {
+		return fmt.Errorf("the tree %s moved from the accepted head %.7s to %.7s", tree, head, at)
+	}
+	st, err := gitOut("-C", tree, "status", "--porcelain", "--untracked-files=no")
+	if err != nil {
+		return err
+	}
+	if st != "" {
+		return fmt.Errorf("the tree %s has uncommitted changes to tracked files", tree)
+	}
+	return nil
+}
+
+// isAncestor: a is b or an ancestor of b in tree.
+func isAncestor(tree, a, b string) bool {
+	return exec.Command("git", "-C", tree, "merge-base", "--is-ancestor", a, b).Run() == nil
+}
+
 // deliveredRows are the messages of sends.jsonl that reached the executor, oldest first.
 func deliveredRows(dir string) ([]sendRow, error) {
 	data, err := os.ReadFile(filepath.Join(dir, "sends.jsonl"))
@@ -228,6 +251,9 @@ func (g *gateRun) riskPhase() int {
 		fmt.Fprintln(g.stdout, "risk list: asking opus")
 		answer, err := g.claude("opus", "medium", riskTimeout, prompt)
 		if err == nil {
+			err = treeAt(g.tree, g.head)
+		}
+		if err == nil {
 			err = writeAtomic(path, []byte(riskHeader+answer+"\n"))
 		}
 		if err != nil {
@@ -266,8 +292,8 @@ func (g *gateRun) reviewPhase(kinds []string, model string, delivered []sendRow)
 			case r.Kind != kind:
 			case r.Head == g.head:
 				onHead = r
-			case r.Head != "" && exec.Command("git", "-C", g.tree, "merge-base", "--is-ancestor", r.Head, g.head).Run() == nil:
-				prev = r
+			case r.Head != "" && isAncestor(g.tree, r.Head, g.head) && (prev == nil || isAncestor(g.tree, prev.Head, r.Head)):
+				prev = r // the nearest earlier review, whatever the file order
 			}
 		}
 		switch {
@@ -309,7 +335,7 @@ func (g *gateRun) say(line string) {
 // review runs one reviewer and records its report on the head. prev, an earlier record on an ancestor, makes it a
 // review of the change since then.
 func (g *gateRun) review(kind, model string, prev *reviewRow, delivered []sendRow) (string, error) {
-	data := map[string]any{"Kind": kind, "Brief": filepath.Join(g.dir, "brief.md"), "From": g.base, "Head": g.head, "Prev": "", "Risk": ""}
+	data := map[string]any{"Kind": kind, "Brief": filepath.Join(g.dir, "brief.md"), "From": g.base, "Head": g.head, "Prev": "", "Risk": "", "UserMD": userInstructions()}
 	if prev != nil {
 		data["From"], data["Prev"] = prev.Head, filepath.Join(g.dir, "reviews", filepath.Base(prev.File))
 		data["Delivered"] = g.sentSince(prev.TS, delivered)
@@ -350,6 +376,9 @@ func (g *gateRun) review(kind, model string, prev *reviewRow, delivered []sendRo
 	if gateVerdict(answer) == "" {
 		return "", fmt.Errorf("the answer has no Verdict: line: %s", oneLine(answer, 200))
 	}
+	if err := treeAt(g.tree, g.head); err != nil {
+		return "", fmt.Errorf("%w during the review; it read another tree", err)
+	}
 	file := filepath.Join(g.dir, "review-"+kind+".md")
 	if err := writeAtomic(file, []byte(answer+"\n")); err != nil {
 		return "", err
@@ -383,6 +412,23 @@ func (g *gateRun) sentSince(ts string, delivered []sendRow) []string {
 	}
 	slices.Sort(files)
 	return slices.Compact(files)
+}
+
+// userInstructions is the owner's own CLAUDE.md, which a run without user settings does not load; "" when there is none.
+func userInstructions() string {
+	dir := os.Getenv("CLAUDE_CONFIG_DIR")
+	if dir == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return ""
+		}
+		dir = filepath.Join(home, ".claude")
+	}
+	p := filepath.Join(dir, "CLAUDE.md")
+	if fi, err := os.Stat(p); err != nil || fi.IsDir() {
+		return ""
+	}
+	return p
 }
 
 // summary is the summary line of a recorded report.
@@ -451,13 +497,13 @@ func toolRules(profile []byte) (allow, deny []string) {
 	return allow, deny
 }
 
-// claude is one headless read-only run in the executor's tree. Only user settings load (the owner's CLAUDE.md, no
-// project allow rules); there is no tool that edits files or starts agents. A Stop hook can make the run answer twice:
+// claude is one headless read-only run in the executor's tree. No user, project or local settings load, so no allow
+// rule of theirs widens the list below (managed settings still apply); there is no tool that edits files or starts agents. A Stop hook can make the run answer twice:
 // the JSON result is the last answer.
 func (g *gateRun) claude(model, effort string, timeout time.Duration, prompt string) (string, error) {
 	allow, deny := toolRules(g.profile)
 	args := []string{"-p", "--model", model, "--effort", effort, "--output-format", "json",
-		"--setting-sources", "user", "--strict-mcp-config", "--permission-mode", "dontAsk", "--tools", "Read,Grep,Glob,Bash"}
+		"--setting-sources", "", "--strict-mcp-config", "--permission-mode", "dontAsk", "--tools", "Read,Grep,Glob,Bash"}
 	args = append(append(args, "--allowedTools"), allow...)
 	args = append(append(args, "--disallowedTools"), deny...)
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)

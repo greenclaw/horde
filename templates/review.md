@@ -22,7 +22,7 @@ Your lens:
 {{- end}}
 
 Project standard, what counts as a defect here: {{.Standard}}
-Read the CLAUDE.md at the root of this repository before you judge.
+Read the CLAUDE.md at the root of this repository before you judge.{{if .UserMD}} Also read the owner's own instructions: {{.UserMD}}{{end}}
 {{if .Risk}}
 Risks to check first, not an exhaustive list: {{.Risk}}
 The author's answers to them are among the claims below; verify them one by one.
