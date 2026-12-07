@@ -48,7 +48,13 @@ func transcriptPath(dir, id string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(config, "projects", projectDirRe.ReplaceAllString(real, "-"), id+".jsonl"), nil
+	p := filepath.Join(config, "projects", projectDirRe.ReplaceAllString(real, "-"), id+".jsonl")
+	if _, err := os.Stat(p); errors.Is(err, os.ErrNotExist) { // the directory name is claude's own, and hashed when long; the id alone is unique
+		if m, _ := filepath.Glob(filepath.Join(config, "projects", "*", id+".jsonl")); len(m) == 1 {
+			return m[0], nil
+		}
+	}
+	return p, nil
 }
 
 // toolItem is one tool_use or tool_result entry of a transcript message.
@@ -79,7 +85,7 @@ func readTheChange(tree, id, from, head string) error {
 	if err != nil {
 		return err
 	}
-	names, err := gitOut("-C", tree, "diff", "--name-only", from+".."+head)
+	names, err := gitOut("-C", tree, "diff", "--name-only", "-z", from+".."+head) // -z: a name is never quoted
 	if err != nil {
 		return err
 	}
@@ -88,7 +94,7 @@ func readTheChange(tree, id, from, head string) error {
 		return err
 	}
 	trees := []string{filepath.Clean(tree), real}
-	touched := strings.Split(names, "\n")
+	touched := slices.DeleteFunc(strings.Split(names, "\x00"), func(s string) bool { return s == "" }) // "" is relTo's outside
 	calls := map[string]toolItem{}
 	for dec := json.NewDecoder(f); ; {
 		var e struct {
@@ -130,7 +136,7 @@ func relTo(real, p string) string {
 }
 
 // readsRange: cmd is one plain git diff, show or log -p (optionally git -C <tree>) that prints the content of from..head;
-// git show <head> counts. HEAD is head: the tree is checked to be at head before and after the run.
+// git show <head>, git diff <from> <head> and git diff <from> (the tree is clean) count. HEAD is head: the tree is checked to be at head before and after the run.
 func readsRange(cmd string, trees []string, from, head string) bool {
 	if strings.ContainsAny(cmd, "|;&<>`$\n") { // a pipe or a second command may cut the output
 		return false
@@ -145,6 +151,7 @@ func readsRange(cmd string, trees []string, from, head string) bool {
 	isRev := func(s, sha string) bool { return len(s) >= 7 && strings.HasPrefix(sha, s) }
 	isHead := func(s string) bool { return s == "HEAD" || isRev(s, head) }
 	patch, ranged := f[1] != "log", false
+	var revs []string // git diff's revisions given without ..
 	for _, a := range f[2:] {
 		if a == "--" {
 			break
@@ -157,7 +164,12 @@ func readsRange(cmd string, trees []string, from, head string) bool {
 			patch = true
 		case f[1] == "show" && isHead(a), isRange && isRev(x, from) && isHead(strings.TrimPrefix(y, ".")):
 			ranged = true
+		case f[1] == "diff" && !isRange && !strings.HasPrefix(a, "-"):
+			revs = append(revs, a)
 		}
+	}
+	if len(revs) > 0 && isRev(revs[0], from) && (len(revs) == 1 || len(revs) == 2 && isHead(revs[1])) {
+		ranged = true
 	}
 	return patch && ranged
 }
@@ -177,17 +189,18 @@ func withRefused(answer string, refused []string, err error) (string, error) {
 
 // refusedNote is the summary's " (<n> refused: <first call>)" read back from a report's section, "" without one.
 func refusedNote(report string) string {
-	_, section, ok := strings.Cut(report, "\n"+refusedHead+"\n")
+	head := "\n" + refusedHead + "\n"
+	i := strings.LastIndex(report, head) // gate's own section is the last one: an answer may quote the line
+	if i < 0 {
+		return ""
+	}
 	var calls []string
-	for _, line := range strings.Split(section, "\n") {
+	for _, line := range strings.Split(report[i+len(head):], "\n") {
 		if c, ok := strings.CutPrefix(line, "- "); ok {
 			calls = append(calls, c)
 		} else if strings.TrimSpace(line) != "" {
 			break
 		}
-	}
-	if !ok {
-		return ""
 	}
 	return refusedCount(calls)
 }

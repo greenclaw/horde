@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -123,6 +124,12 @@ func TestReadsRange(t *testing.T) {
 	for cmd, want := range map[string]bool{
 		"git diff aaaaaaa..bbbbbbb":                true,
 		"git diff aaaaaaa...HEAD -- a.go":          true,
+		"git diff aaaaaaa bbbbbbb":                 true,
+		"git diff aaaaaaa1111111":                  true,
+		"git diff -U5 aaaaaaa HEAD -- a.go":        true,
+		"git diff aaaaaaa ccccccc":                 false,
+		"git diff HEAD":                            false,
+		"git diff aaaaaaa bbbbbbb a.go":            false,
 		"git -C /w/t diff aaaaaaa..bbbbbbb2222222": true,
 		"git -C '/w/t' diff aaaaaaa..HEAD":         true,
 		"git show bbbbbbb":                         true,
@@ -163,6 +170,35 @@ func TestRefusedSectionParses(t *testing.T) {
 	}
 	if refusedNote(gateClean) != "" {
 		t.Error("a note without a section")
+	}
+	quoted, _ := withRefused(gateClean+"\nRefused calls:\n- Bash a\n- Bash b\n- Bash c", []string{"Read /a"}, nil)
+	if got := refusedNote(quoted); got != " (1 refused: Read /a)" { // the answer's own line is not gate's section
+		t.Errorf("%q", got)
+	}
+}
+
+func TestTranscriptFoundByIDAlone(t *testing.T) {
+	config := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", config)
+	p := filepath.Join(config, "projects", "a-hashed-name-123", "s-1.jsonl")
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write(t, p, "")
+	if got, err := transcriptPath(t.TempDir(), "s-1"); err != nil || got != p {
+		t.Errorf("%q %v", got, err)
+	}
+}
+
+func TestGateReadOfChangedNonASCIIFile(t *testing.T) {
+	r := newGateRig(t, gateClean)
+	r.setBrief("session", "lead (fresh reviewer)")
+	r.commitInWorktree("ü.txt", "u\n", "feat: u")
+	r.claim(0)
+	r.answered()
+	r.transcript("reviewer", toolCall{"Read", filepath.Join(r.worktree, "ü.txt"), true})
+	if code, out, last := r.gate(); code != 0 || last != "gate: clean, ready for the lead's ship" {
+		t.Fatalf("%d %s", code, out)
 	}
 }
 
