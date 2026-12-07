@@ -1,8 +1,8 @@
 package main
 
-// Send: `horde send` messages a task's executor only when the lead has just looked at it: a status.json from
-// `horde status` younger than sendStatusTTL with no commit since. A pause request needs no look. Every attempt, a
-// refused one too, adds a row to <task dir>/sends.jsonl.
+// Send: `horde send` collects and prints the executor's status itself, then sends unless the branch head is one the
+// lead has not seen: neither that of the previous status.json nor that of the last accepted report (stop-check.json).
+// A pause request needs no look. Every attempt, a refused one too, adds a row to <task dir>/sends.jsonl.
 
 import (
 	"bytes"
@@ -20,9 +20,8 @@ import (
 )
 
 const (
-	sendUsage     = "usage: horde send [--keep-model] <task dir> <file> | --pause <task dir>"
-	sendStatusTTL = 2 * time.Minute
-	pauseText     = "Pause: finish the command you are running, then stop and report your state (last commit, what is done, what is left). Do not start new work until the lead answers."
+	sendUsage = "usage: horde send [--keep-model] <task dir> <file> | --pause <task dir>"
+	pauseText = "Pause: finish the command you are running, then stop and report your state (last commit, what is done, what is left). Do not start new work until the lead answers."
 )
 
 // How long a queued send is asked about. agent-deck watches a typed message for two minutes before it settles it.
@@ -32,7 +31,7 @@ var (
 )
 
 // sendRow is one line of sends.jsonl. head is the branch head at the attempt, status_at the time of the status.json
-// it was made on; either is empty when unknown.
+// it was made on (for a pause: the last one there was); either is empty when unknown.
 type sendRow struct {
 	At       string `json:"at"`
 	Kind     string `json:"kind"` // message, pause or model
@@ -76,7 +75,7 @@ func runSend(args []string, stdout, stderr io.Writer) int {
 	}
 
 	code := 1
-	msg, fix := pauseText, ""
+	msg := pauseText
 	var sess deckSession
 	var meta statusProfileRow
 	if !pause {
@@ -86,14 +85,11 @@ func runSend(args []string, stdout, stderr io.Writer) int {
 		err = decisionNote(dir, row.File)
 	}
 	if err == nil {
-		sess, meta, err = prepareSend(dir, &row)
-		if !pause {
-			fix = "; run horde status " + dir + " first"
-		}
+		sess, meta, err = prepareSend(dir, &row, stdout)
 	}
 	if err != nil {
 		row.Result = "refused: " + foldLines(err.Error())
-		fmt.Fprintf(stderr, "horde: send %s%s\n", row.Result, fix)
+		fmt.Fprintf(stderr, "horde: send %s\n", row.Result)
 	} else if !pause && !keep && escalates(row.File, msg, meta) && !alreadySwitched(dir) {
 		if why := switchToOpus(dir, sess, row, stderr); why != "" {
 			fmt.Fprintf(stderr, "horde: send refused: model switch to opus not proven (%s); send again, or pass %s to send on the current model\n", why, keepModelFlag)
@@ -101,9 +97,16 @@ func runSend(args []string, stdout, stderr io.Writer) int {
 		}
 		fmt.Fprintf(stdout, "send: session %s switched to opus\n", sess.ID)
 		// The switch can take minutes: a commit that landed meanwhile is a head the lead never saw.
-		if moved := headMoved(dir); moved {
-			row.Result = "refused: a commit landed during the model switch"
-			fmt.Fprintf(stderr, "horde: send refused: a commit landed during the model switch; run horde status %s and send again\n", dir)
+		if v, lookErr := freshStatus(dir); lookErr != nil || v.head != row.Head {
+			why, next := "a commit landed during the model switch", "; the status above is fresh, read it and send again"
+			showStatus(dir, v, &row, stdout)
+			if lookErr != nil {
+				why, next, row.StatusAt = lookErr.Error(), "", ""
+			} else if err := recordStatus(dir, v, &row); err != nil {
+				why, next = err.Error(), ""
+			}
+			row.Result = "refused: " + foldLines(why)
+			fmt.Fprintf(stderr, "horde: send %s%s\n", row.Result, next)
 			row.At = time.Now().UTC().Format(time.RFC3339)
 			if err := appendSendRow(dir, row); err != nil {
 				fmt.Fprintln(stderr, "horde: sends.jsonl not written:", err)
@@ -144,35 +147,101 @@ func sendFileText(file string) (string, error) {
 	return string(text), err
 }
 
-// prepareSend returns the executor's session and its tool, or why nothing may be sent. A message (not a pause) needs
-// a fresh status.json, an unmoved branch head and a live session.
-func prepareSend(dir string, row *sendRow) (sess deckSession, meta statusProfileRow, err error) {
-	pause := row.Kind == "pause"
-	// Read first, so a refusal row still names what the lead had seen.
+// seenHeads are the branch heads the lead has seen: at the last look (status.json), then in the last accepted report
+// (stop-check.json). A file that is missing, unreadable or names no head adds none.
+func seenHeads(dir string) []string {
+	var heads []string
+	for _, name := range []string{"status.json", "stop-check.json"} {
+		var seen struct {
+			Head string `json:"head"`
+		}
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		if err == nil && json.Unmarshal(data, &seen) == nil && seen.Head != "" && seen.Head != "unknown" {
+			heads = append(heads, seen.Head)
+		}
+	}
+	return heads
+}
+
+// freshStatus collects the status as `horde status` does. An error means nothing may be sent on it.
+func freshStatus(dir string) (statusView, error) {
+	brief, briefErr := parseBrief(filepath.Join(dir, "brief.md"))
+	v := collectTaskStatus(dir, brief)
+	if briefErr != nil { // only the commit list needs the brief: say why it is missing, and do not refuse
+		v.commits = "unknown: " + briefErr.Error()
+	}
+	switch {
+	case v.tree != "" && v.head == "unknown":
+		return v, errors.New("the branch head is unknown")
+	case v.sessErr != nil:
+		return v, fmt.Errorf("the executor's session cannot be found: %w", v.sessErr)
+	}
+	return v, nil
+}
+
+// showStatus prints a fresh status and puts its head in the row.
+func showStatus(dir string, v statusView, row *sendRow, stdout io.Writer) {
+	fmt.Fprintf(stdout, "send: status of %s:\n", filepath.Base(dir))
+	writeStatusOutput(stdout, v)
+	row.Head = ""
+	if v.head != "unknown" {
+		row.Head = v.head
+	}
+}
+
+// recordStatus makes v the lead's last look. Only a send that goes on to delivery, or is refused for a moved head, may
+// call it: any other refusal must leave the baseline where it was.
+func recordStatus(dir string, v statusView, row *sendRow) error {
+	at, err := writeStatusRecord(dir, v)
+	if err != nil {
+		return fmt.Errorf("status.json not written: %w", err)
+	}
+	row.StatusAt = at
+	return nil
+}
+
+// prepareSend returns the executor's session and its tool, or why nothing may be sent. A message needs a fresh status,
+// a branch head the lead has seen (or no seen head at all) and a live session; a pause needs only the session.
+func prepareSend(dir string, row *sendRow, stdout io.Writer) (sess deckSession, meta statusProfileRow, err error) {
+	if row.Kind == "pause" {
+		return preparePause(dir, row)
+	}
+	seen := seenHeads(dir) // before the fresh status overwrites status.json
+	v, lookErr := freshStatus(dir)
+	showStatus(dir, v, row, stdout)
+	if lookErr != nil {
+		return sess, meta, lookErr
+	}
+	row.StatusAt = time.Now().UTC().Format(time.RFC3339)
+	if len(seen) > 0 && !slices.Contains(seen, v.head) {
+		if err := recordStatus(dir, v, row); err != nil {
+			return sess, meta, err
+		}
+		return sess, meta, fmt.Errorf("the executor committed since its last report and your last look (%.7s -> %.7s); the status above is fresh, read it and send again", seen[0], v.head)
+	}
+	sess, r := v.sess, v.row
+	d := &deck{profiles: map[string]deckProfile{sess.Profile: {rows: map[string]deckRow{sess.ID: r.deckRow}}}}
+	live, err := d.live(sess)
+	switch {
+	case err != nil:
+		return sess, meta, fmt.Errorf("the executor's session %s cannot be shown to be live: %w", sess.ID, err)
+	case !live:
+		return sess, meta, fmt.Errorf("the executor's session %s is not live (status %s, source %s)", sess.ID, r.Status, r.StatusSource)
+	}
+	if err := recordStatus(dir, v, row); err != nil {
+		return sess, meta, err
+	}
+	return sess, r, nil
+}
+
+func preparePause(dir string, row *sendRow) (sess deckSession, meta statusProfileRow, err error) {
 	var seen taskStatusRecord
-	data, readErr := os.ReadFile(filepath.Join(dir, "status.json"))
-	if readErr == nil {
-		readErr = json.Unmarshal(data, &seen)
+	if data, err := os.ReadFile(filepath.Join(dir, "status.json")); err == nil {
+		_ = json.Unmarshal(data, &seen)
 	}
 	row.StatusAt = seen.At
 	ex, exErr := findSendExecutor(dir)
 	row.Head = ex.head
-
-	if !pause {
-		switch at, atErr := time.Parse(time.RFC3339, seen.At); {
-		case errors.Is(readErr, os.ErrNotExist):
-			return sess, meta, errors.New("status.json is missing")
-		case readErr != nil || atErr != nil:
-			return sess, meta, fmt.Errorf("status.json is unreadable: %w", errors.Join(readErr, atErr))
-		case time.Since(at) > sendStatusTTL:
-			return sess, meta, fmt.Errorf("status.json is %s old (limit %s)", time.Since(at).Round(time.Second), sendStatusTTL)
-		case exErr == nil && ex.head == "":
-			return sess, meta, errors.New("the branch head is unknown")
-		case exErr == nil && ex.head != seen.Head:
-			return sess, meta, fmt.Errorf("the branch head is %s and status.json saw %s: a commit landed since you looked", ex.head, seen.Head)
-		}
-	}
-
 	notFound := func(err error) (deckSession, statusProfileRow, error) {
 		return deckSession{}, meta, fmt.Errorf("the executor's session cannot be found: %w", err)
 	}
@@ -189,16 +258,6 @@ func prepareSend(dir string, row *sendRow) (sess deckSession, meta statusProfile
 	r, err := readStatusProfileRow(sess)
 	if err != nil {
 		return notFound(err)
-	}
-	if !pause {
-		d := &deck{profiles: map[string]deckProfile{sess.Profile: {rows: map[string]deckRow{sess.ID: r.deckRow}}}}
-		live, err := d.live(sess)
-		switch {
-		case err != nil:
-			return sess, meta, fmt.Errorf("the executor's session %s cannot be shown to be live: %w", sess.ID, err)
-		case !live:
-			return sess, meta, fmt.Errorf("the executor's session %s is not live (status %s, source %s)", sess.ID, r.Status, r.StatusSource)
-		}
 	}
 	return sess, r, nil
 }

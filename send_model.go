@@ -142,14 +142,3 @@ func deckRun(sess deckSession, args ...string) (stdout, stderr string, err error
 	}
 	return out.String(), errOut.String(), err
 }
-
-// headMoved reports whether the branch head now differs from the one status.json saw, or cannot be read.
-func headMoved(dir string) bool {
-	var seen taskStatusRecord
-	data, err := os.ReadFile(filepath.Join(dir, "status.json"))
-	if err != nil || json.Unmarshal(data, &seen) != nil {
-		return true
-	}
-	ex, err := findSendExecutor(dir)
-	return err != nil || ex.head == "" || ex.head != seen.Head
-}

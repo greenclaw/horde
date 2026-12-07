@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -128,15 +129,6 @@ func TestSendRefused(t *testing.T) {
 		arrange func(r *sendRig)
 		cause   string
 	}{
-		"no status.json": {func(r *sendRig) {}, "status.json is missing"},
-		"unreadable status.json": {func(r *sendRig) {
-			write(r.t, filepath.Join(r.taskDir, "status.json"), "{")
-		}, "status.json is unreadable"},
-		"status older than 2 min": {func(r *sendRig) { r.looked(2*time.Minute + 5*time.Second) }, "limit 2m0s"},
-		"commit after the status": {func(r *sendRig) {
-			r.looked(0)
-			r.commitInWorktree("round3.txt", "done\n", "round 3")
-		}, "a commit landed since"},
 		"session stopped": {func(r *sendRig) {
 			r.looked(0)
 			r.session("claude", "stopped", "live")
@@ -174,13 +166,18 @@ func TestSendRefused(t *testing.T) {
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
 			r := newSendRig(t, "claude")
-			c.arrange(r)
+			c.arrange(r) // every case looks first
+			before := read(t, filepath.Join(r.taskDir, "status.json"))
 			code, out, errOut := r.send(r.taskDir, r.msg)
+			// Neither a failed collection nor a dead session moves the baseline.
+			if after := read(t, filepath.Join(r.taskDir, "status.json")); after != before {
+				t.Errorf("status.json changed by a refusal:\n%s", after)
+			}
 			if code != 1 {
 				t.Fatalf("exit %d, want 1: %s%s", code, out, errOut)
 			}
 			line := strings.TrimSuffix(errOut, "\n")
-			for _, want := range []string{"send refused", c.cause, "run horde status " + r.taskDir + " first"} {
+			for _, want := range []string{"send refused", c.cause} {
 				if !strings.Contains(line, want) {
 					t.Errorf("refusal %q lacks %q", line, want)
 				}
@@ -254,6 +251,166 @@ func TestSendFreshStatus(t *testing.T) {
 	}
 }
 
+// summaryRe is the whole status summary, field by field; it fits a rig with at most one commit and a clean tree.
+var summaryRe = regexp.MustCompile(`^send: status of SD-1:\nsession: .*\nstate: .*\noutput: .*\ncommits: .*\ndirty: .*\nreport: .*\nfix-rounds: .*\ncontext: .*\n`)
+
+// afterSummary is everything stdout holds after the summary, which must come first.
+func afterSummary(t *testing.T, out string) string {
+	t.Helper()
+	head := summaryRe.FindString(out)
+	if head == "" {
+		t.Fatalf("stdout does not start with the status summary: %q", out)
+	}
+	return out[len(head):]
+}
+
+func (r *sendRig) statusHead() string {
+	r.t.Helper()
+	var rec taskStatusRecord
+	if err := json.Unmarshal([]byte(read(r.t, filepath.Join(r.taskDir, "status.json"))), &rec); err != nil {
+		r.t.Fatal(err)
+	}
+	return rec.Head
+}
+
+// reported writes stop-check.json as an accepted claim at the branch head of this moment.
+func (r *sendRig) reported() {
+	r.t.Helper()
+	write(r.t, filepath.Join(r.taskDir, "stop-check.json"), fmt.Sprintf(`{"ok":true,"tree":%q,"head":%q}`, r.worktree, r.headSHA))
+}
+
+func TestSendLooksByItself(t *testing.T) {
+	cases := map[string]func(r *sendRig){
+		"nothing seen yet":       func(r *sendRig) {},
+		"unreadable status.json": func(r *sendRig) { write(r.t, filepath.Join(r.taskDir, "status.json"), "{") },
+		"unknown head seen": func(r *sendRig) {
+			write(r.t, filepath.Join(r.taskDir, "status.json"), `{"head":"unknown"}`)
+		},
+		"old status, same head": func(r *sendRig) { r.looked(10 * time.Minute) },
+		"report newer than the last look": func(r *sendRig) {
+			r.looked(10 * time.Minute)
+			r.commitInWorktree("round.txt", "a\n", "round")
+			r.reported()
+		},
+		"looked after the report": func(r *sendRig) {
+			r.reported()
+			r.commitInWorktree("round.txt", "a\n", "round")
+			r.looked(0)
+		},
+	}
+	for name, arrange := range cases {
+		t.Run(name, func(t *testing.T) {
+			r := newSendRig(t, "claude")
+			arrange(r)
+			code, out, errOut := r.send(r.taskDir, r.msg)
+			if code != 0 {
+				t.Fatalf("exit %d: %q %q", code, out, errOut)
+			}
+			if rest := afterSummary(t, out); rest != "send: landed (session sess-1, send_id q-1)\n" {
+				t.Errorf("after the summary: %q", rest)
+			}
+			if got := r.statusHead(); got != r.headSHA {
+				t.Errorf("status.json head %s, want %s", got, r.headSHA)
+			}
+			row := r.onlyRow()
+			at, err := time.Parse(time.RFC3339, row.StatusAt)
+			if row.Head != r.headSHA || err != nil || time.Since(at) > time.Minute {
+				t.Errorf("row %+v", row)
+			}
+		})
+	}
+}
+
+func TestSendRefusesAnUnseenCommit(t *testing.T) {
+	for name, see := range map[string]func(r *sendRig){
+		"look and report": func(r *sendRig) { r.looked(0); r.reported() },
+		"look only":       func(r *sendRig) { r.looked(0) },
+		"report only":     func(r *sendRig) { r.reported() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newSendRig(t, "claude")
+			see(r)
+			seen := r.headSHA
+			r.commitInWorktree("round3.txt", "done\n", "round 3")
+			code, out, errOut := r.send(r.taskDir, r.msg)
+			want := fmt.Sprintf("horde: send refused: the executor committed since its last report and your last look (%.7s -> %.7s); the status above is fresh, read it and send again\n", seen, r.headSHA)
+			if code != 1 || errOut != want || !strings.HasPrefix(out, "send: status of SD-1:\n") || len(r.sends()) != 0 {
+				t.Fatalf("exit %d: %q %q %v", code, out, errOut, r.sends())
+			}
+			if row := r.onlyRow(); row.Head != r.headSHA || row.StatusAt == "" || !strings.HasPrefix(row.Result, "refused: ") {
+				t.Errorf("row %+v", row)
+			}
+			if got := r.statusHead(); got != r.headSHA {
+				t.Errorf("status.json head %s, want %s", got, r.headSHA)
+			}
+			if code, out, errOut := r.send(r.taskDir, r.msg); code != 0 {
+				t.Fatalf("second send: exit %d: %q %q", code, out, errOut)
+			}
+		})
+	}
+}
+
+// agent-deck's cached or stale status is not the answer, tmux is: a live session behind one is sent to.
+func TestSendLiveBehindAnOldStatus(t *testing.T) {
+	for _, source := range []string{"cached", "stale"} {
+		r := newSendRig(t, "claude")
+		r.session("claude", "stopped", source)
+		if code, out, errOut := r.send(r.taskDir, r.msg); code != 0 || len(r.sends()) != 1 {
+			t.Errorf("%s: exit %d: %q %q", source, code, out, errOut)
+		}
+	}
+}
+
+func TestSendDeadSessionWritesNoStatus(t *testing.T) {
+	r := newSendRig(t, "claude")
+	r.session("claude", "stopped", "live")
+	code, _, errOut := r.send(r.taskDir, r.msg)
+	if _, err := os.Stat(filepath.Join(r.taskDir, "status.json")); code != 1 || !os.IsNotExist(err) {
+		t.Fatalf("exit %d, status.json %v: %q", code, err, errOut)
+	}
+	if row := r.onlyRow(); row.Head != r.headSHA || row.StatusAt == "" {
+		t.Errorf("row %+v", row)
+	}
+}
+
+// The executor tree need not be a listed worktree: the head after a switch must come from where the first one did.
+func TestSendSwitchComparesOneHeadSource(t *testing.T) {
+	r := newSendRig(t, "claude")
+	clone := filepath.Join(t.TempDir(), "clone")
+	git(t, r.mainDir, "clone", "-q", "-b", "feature/task/SD-1", r.mainDir, clone)
+	git(t, clone, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "ahead")
+	write(t, filepath.Join(r.taskDir, "stop-check.json"), fmt.Sprintf(`{"tree":%q}`, clone))
+	write(t, filepath.Join(r.fake, "all.json"), fmt.Sprintf(`[{"id":"sess-1","title":"SD-1","path":%q,"profile":"personal"}]`, clone))
+	if code, out, errOut := r.send(r.taskDir, r.fixRound(2, executionRound)); code != 0 {
+		t.Fatalf("exit %d: %q %q", code, out, errOut)
+	}
+}
+
+// The summary must say why the commits are unknown when the brief cannot be read.
+func TestSendNamesAnUnreadableBrief(t *testing.T) {
+	r := newSendRig(t, "claude")
+	if err := os.Remove(filepath.Join(r.taskDir, "brief.md")); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errOut := r.send(r.taskDir, r.msg)
+	if code != 0 || !strings.Contains(afterSummary(t, out), "send: landed") ||
+		!strings.Contains(out, "\ncommits: unknown: open ") || !strings.Contains(out, "brief.md: no such file") {
+		t.Fatalf("exit %d: %q %q", code, out, errOut)
+	}
+}
+
+func TestStatusSaysWhenItCannotWrite(t *testing.T) {
+	r := newSendRig(t, "claude")
+	if err := os.Mkdir(filepath.Join(r.taskDir, "status.json"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	code := run([]string{"status", r.taskDir}, &out, &errOut)
+	if code != 0 || !strings.HasPrefix(errOut.String(), "horde: status.json not written: ") {
+		t.Fatalf("exit %d: %q", code, errOut.String())
+	}
+}
+
 func TestSendDeliveryNotProven(t *testing.T) {
 	cases := map[string]struct{ delivery, want string }{
 		"failed":            {`{"state":"failed","reason":"target not running"}`, "failed: target not running"},
@@ -269,7 +426,7 @@ func TestSendDeliveryNotProven(t *testing.T) {
 			r.looked(0)
 			r.delivery(c.delivery)
 			code, out, errOut := r.send(r.taskDir, r.msg)
-			if code != 1 || out != "" || !strings.Contains(errOut, c.want) {
+			if code != 1 || afterSummary(t, out) != "" || !strings.Contains(errOut, c.want) {
 				t.Fatalf("exit %d, want 1 and %q on stderr only: %q %q", code, c.want, out, errOut)
 			}
 			if n := len(r.sends()); n != 1 {
@@ -306,7 +463,7 @@ func TestSendRejectedAtOnce(t *testing.T) {
 			}
 			r.answer(exit, reply)
 			code, out, errOut := r.send(r.taskDir, r.msg)
-			if code != 1 || out != "" || !strings.Contains(errOut, want) {
+			if code != 1 || afterSummary(t, out) != "" || !strings.Contains(errOut, want) {
 				t.Fatalf("exit %d: %q %q", code, out, errOut)
 			}
 			if row := r.onlyRow(); !strings.Contains(row.Result, want) {
@@ -329,9 +486,14 @@ func TestSendPause(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			r := newSendRig(t, "claude")
 			arrange(r)
+			before, _ := os.ReadFile(filepath.Join(r.taskDir, "status.json"))
 			code, out, errOut := r.send("--pause", r.taskDir)
 			if code != 0 {
 				t.Fatalf("exit %d: %q %q", code, out, errOut)
+			}
+			after, _ := os.ReadFile(filepath.Join(r.taskDir, "status.json"))
+			if !bytes.Equal(before, after) || strings.Contains(out, "status of") || strings.Contains(r.deckLog(), "session output") {
+				t.Errorf("a pause collected a status: %q", out)
 			}
 			want := "Pause: finish the command you are running, then stop and report your state (last commit, what is done, what is left). Do not start new work until the lead answers."
 			if got := read(t, filepath.Join(r.fake, "sent.txt")); got != want {
@@ -398,9 +560,9 @@ func TestSendAntigravity(t *testing.T) {
 			r.looked(0)
 			r.answer(c.exit, c.reply)
 			code, out, errOut := r.send(r.taskDir, r.msg)
-			said, silent := out, errOut
+			said, silent := afterSummary(t, out), errOut
 			if c.code != 0 {
-				said, silent = errOut, out
+				said, silent = errOut, afterSummary(t, out)
 			}
 			if code != c.code || silent != "" || !strings.Contains(said, c.verdict) {
 				t.Fatalf("exit %d, want %d and %q: %q %q", code, c.code, c.verdict, out, errOut)
@@ -493,7 +655,7 @@ func TestSendSwitchNotProven(t *testing.T) {
 			r.looked(0)
 			arrange(r)
 			code, out, errOut := r.send(r.taskDir, r.fixRound(2, executionRound))
-			if code != 1 || out != "" {
+			if code != 1 || afterSummary(t, out) != "" {
 				t.Fatalf("exit %d, out %q", code, out)
 			}
 			for _, want := range []string{"horde: send refused: model switch to opus not proven (", "); send again, or pass --keep-model to send on the current model"} {
@@ -670,23 +832,25 @@ func TestSendHeadMovesDuringSwitch(t *testing.T) {
 		t.Fatal(err)
 	}
 	code, _, errOut := r.send(r.taskDir, r.fixRound(2, executionRound))
-	want := "horde: send refused: a commit landed during the model switch; run horde status " + r.taskDir + " and send again"
+	want := "horde: send refused: a commit landed during the model switch; the status above is fresh, read it and send again"
 	if code != 1 || strings.TrimSpace(errOut) != want {
 		t.Fatalf("exit %d, stderr %q", code, errOut)
+	}
+	moved := strings.TrimSpace(git(t, r.worktree, "rev-parse", "HEAD"))
+	if got := r.statusHead(); got != moved {
+		t.Errorf("status.json head %s, want %s", got, moved)
 	}
 	if calls := r.sends(); len(calls) != 0 {
 		t.Errorf("the round was sent: %v", calls)
 	}
 	rows := r.rows()
 	if len(rows) != 2 || rows[0].Kind != "model" || rows[0].Result != "switched" || rows[1].Kind != "message" ||
-		!strings.HasPrefix(rows[1].Result, "refused: a commit landed during the model switch") {
+		!strings.HasPrefix(rows[1].Result, "refused: a commit landed during the model switch") || rows[1].Head != moved {
 		t.Fatalf("rows %+v", rows)
 	}
 	if err := os.Remove(filepath.Join(r.fake, "on-command")); err != nil {
 		t.Fatal(err)
 	}
-	r.headSHA = strings.TrimSpace(git(t, r.worktree, "rev-parse", "HEAD"))
-	r.looked(0)
 	if code, out, errOut := r.send(r.taskDir, r.fixRound(3, executionRound)); code != 0 {
 		t.Fatalf("second send: exit %d: %s%s", code, out, errOut)
 	}
