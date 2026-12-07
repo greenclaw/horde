@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -298,7 +299,7 @@ func TestGateDeltaFromNearestEarlierReview(t *testing.T) {
 	h2 := r.commitInWorktree("c.txt", "c\n", "c")
 	h3 := r.commitInWorktree("d.txt", "d\n", "d")
 	for _, h := range []string{h2, h1} { // file order is not ancestry order
-		if err := recordReview(r.taskDir, "reviewer", reviewFile(t, "Verdict: ship"), h, &strings.Builder{}); err != nil {
+		if _, err := recordReview(r.taskDir, "reviewer", reviewFile(t, "Verdict: ship"), h, &strings.Builder{}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -348,7 +349,7 @@ func TestGateDeltaNeedsReadableEarlierReview(t *testing.T) {
 	r.setBrief("session", "lead (fresh reviewer)")
 	r.answered()
 	old := r.headSHA
-	if err := recordReview(r.taskDir, "reviewer", reviewFile(t, "Verdict: ship"), old, &strings.Builder{}); err != nil {
+	if _, err := recordReview(r.taskDir, "reviewer", reviewFile(t, "Verdict: ship"), old, &strings.Builder{}); err != nil {
 		t.Fatal(err)
 	}
 	p := filepath.Join(r.taskDir, "reviews.jsonl")
@@ -372,6 +373,71 @@ func TestGateToolRules(t *testing.T) {
 	write(t, filepath.Join(r.mainDir, ".horde", "profile.md"), "Tests: go test ./x*\n")
 	if code, out, _ := r.gate(); code != 1 || !strings.Contains(out, "contains *") || len(r.runs()) != 0 {
 		t.Fatalf("%d %s", code, out)
+	}
+}
+
+func TestGateInterruptKillsAgents(t *testing.T) {
+	r := newGateRig(t, gateReviewAnswer)
+	r.setBrief("session", "lead (fresh reviewer)")
+	r.answered()
+	write(t, filepath.Join(r.fake, "slow-reviewer"), "")
+	go func() {
+		for len(r.runs()) == 0 { // the agent started, so the gate's signal handler is in place
+			time.Sleep(20 * time.Millisecond)
+		}
+		time.Sleep(200 * time.Millisecond)
+		syscall.Kill(os.Getpid(), syscall.SIGINT)
+	}()
+	start := time.Now()
+	code, out, last := r.gate()
+	if code != 130 || last != "interrupted" || time.Since(start) > 10*time.Second {
+		t.Fatalf("%d %s", code, out)
+	}
+	if got := r.reviews(); len(got) != 0 {
+		t.Errorf("an interrupted review was recorded: %v", got)
+	}
+	time.Sleep(2500 * time.Millisecond)
+	if _, err := os.Stat(filepath.Join(r.fake, "late-reviewer")); err == nil {
+		t.Error("a child of the interrupted agent kept running")
+	}
+}
+
+func TestGateRenameFailureStillRecorded(t *testing.T) {
+	r := newGateRig(t, gateReviewAnswer)
+	r.setBrief("session", "lead (fresh reviewer)")
+	r.answered()
+	old := renameFile
+	renameFile = func(string, string) error { return errors.New("disk full") }
+	t.Cleanup(func() { renameFile = old })
+	code, out, last := r.gate()
+	if code != 0 || last != "gate: ok" || !strings.Contains(out, "review reviewer: Verdict: fix first (1 important, 1 minor) "+filepath.Join(r.taskDir, "reviews")) ||
+		!strings.Contains(out, "review reviewer: recorded, but "+filepath.Join(r.taskDir, "review-reviewer.md")+" could not be written (disk full); the report is in ") {
+		t.Fatalf("%d %s", code, out)
+	}
+	if got := r.reviews(); len(got["reviewer"]) != 1 {
+		t.Errorf("%v", got)
+	}
+}
+
+func TestGateSubagentDeltaUnreadableFixRound(t *testing.T) {
+	r := newGateRig(t, gateReviewAnswer)
+	r.setBrief("subagent", "lead (fresh reviewer)")
+	r.gate()
+	if code, out, _ := r.gate("--risk-delivered"); code != 0 {
+		t.Fatalf("%d %s", code, out)
+	}
+	r.claim(2 * time.Second)
+	if _, err := recordReview(r.taskDir, "reviewer", reviewFile(t, "Verdict: ship"), r.headSHA, &strings.Builder{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(r.taskDir, "gone.md"), filepath.Join(r.taskDir, "fix-round-1.md")); err != nil {
+		t.Fatal(err)
+	}
+	r.commitInWorktree("c.txt", "c\n", "c")
+	r.claim(3 * time.Second)
+	os.Remove(filepath.Join(r.fake, "claude.log"))
+	if code, out, _ := r.gate(); code != 2 || !strings.Contains(out, "review reviewer: failed (") || !strings.Contains(out, "fix-round-1.md") || len(r.runs()) != 0 {
+		t.Fatalf("%d %s %q", code, out, r.runs())
 	}
 }
 
@@ -477,6 +543,7 @@ func TestGateVerdictAndCounts(t *testing.T) {
 		"<file>:<line>, severity important|minor, <input> -> <wrong result>\nno findings\nVerdict: ship": "Verdict: ship (0 important, 0 minor)",
 		"a.go:1, severity - important, x\nVerdict: fix first":                                            "Verdict: fix first (1 important, 0 minor)",
 		"a.go:1, severity important, x\nb.go:2, high, y\nVerdict: fix first":                             "Verdict: fix first (unknown important, unknown minor)",
+		"a.go:1, severity minor, x\nVerdict: fix first\na.go:3 verified by reading":                      "Verdict: fix first (0 important, 1 minor)",
 		"Verdict: maybe":                   "",
 		"the Verdict: ship line goes last": "",
 	} {

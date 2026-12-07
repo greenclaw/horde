@@ -55,6 +55,9 @@ func gateVerdict(answer string) string {
 // gateCounts counts the findings by the word after "severity". It is unknown, never zero, when no line parses and the
 // answer does not say "no findings", or when a line that starts with file:line has no readable severity.
 func gateCounts(answer string) string {
+	if at := verdictRe.FindStringIndex(answer); at != nil { // findings come first; a "verified" line after the verdict is no finding
+		answer = answer[:at[0]]
+	}
 	n := map[string]int{}
 	unread := false
 	for _, line := range strings.Split(answer, "\n") {
@@ -123,13 +126,15 @@ func (g *gateRun) allowedText() string {
 // claude is one headless read-only run in the executor's tree. No user, project or local settings load, so no allow
 // rule of theirs widens the list (managed settings still apply); there is no tool that edits files or starts agents.
 // A Stop hook can make the run answer twice: the JSON result is the last answer. A refused call fails the run.
+var errInterrupted = errors.New("interrupted")
+
 func (g *gateRun) claude(model, effort string, timeout time.Duration, prompt string) (string, error) {
 	allow, deny := g.allow, g.deny
 	args := []string{"-p", "--model", model, "--effort", effort, "--output-format", "json",
 		"--setting-sources", "", "--strict-mcp-config", "--permission-mode", "dontAsk", "--tools", "Read,Grep,Glob,Bash"}
 	args = append(append(args, "--allowedTools"), allow...)
 	args = append(append(args, "--disallowedTools"), deny...)
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeout(g.ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "claude", args...)
 	// with the lead's AGENTDECK_ variables the run's hooks would report as the lead's session
@@ -144,6 +149,8 @@ func (g *gateRun) claude(model, effort string, timeout time.Duration, prompt str
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) // ESRCH when nothing is left
 	}
 	switch {
+	case g.ctx.Err() != nil:
+		return "", errInterrupted
 	case ctx.Err() != nil:
 		return "", fmt.Errorf("claude -p timed out after %s", timeout)
 	case err != nil && !errors.Is(err, exec.ErrWaitDelay):

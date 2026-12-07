@@ -52,7 +52,7 @@ func runReview(args []string, stdout, stderr io.Writer) int {
 		head, err = reviewHead(dir)
 	}
 	if err == nil {
-		err = recordReview(dir, args[1], args[2], head, stdout)
+		_, err = recordReview(dir, args[1], args[2], head, stdout)
 	}
 	if err != nil {
 		fmt.Fprintln(stderr, "horde: review refused:", foldLines(err.Error()))
@@ -74,24 +74,25 @@ func reviewHead(dir string) (string, error) {
 	return sc.Head, nil
 }
 
-func recordReview(dir, kind, src, head string, stdout io.Writer) error {
+// recordReview copies src into <dir>/reviews/ and adds its row; it returns the copy's file name.
+func recordReview(dir, kind, src, head string, stdout io.Writer) (string, error) {
 	if !slices.Contains(reviewKinds, kind) {
-		return fmt.Errorf("unknown kind %q; use one of %s", kind, strings.Join(reviewKinds, ", "))
+		return "", fmt.Errorf("unknown kind %q; use one of %s", kind, strings.Join(reviewKinds, ", "))
 	}
 	content, err := os.ReadFile(src)
 	if err != nil {
-		return fmt.Errorf("cannot read the review file: %w", err)
+		return "", fmt.Errorf("cannot read the review file: %w", err)
 	}
 	if len(bytes.TrimSpace(content)) == 0 {
-		return fmt.Errorf("%s is empty; record the reviewer's report", src)
+		return "", fmt.Errorf("%s is empty; record the reviewer's report", src)
 	}
 	now := time.Now().UTC()
 	if err := os.MkdirAll(filepath.Join(dir, "reviews"), 0o700); err != nil {
-		return err
+		return "", err
 	}
 	name, err := createUnique(filepath.Join(dir, "reviews"), now.Format("20060102T150405Z")+"-"+kind, content)
 	if err != nil {
-		return fmt.Errorf("cannot write the copy: %w", err)
+		return "", fmt.Errorf("cannot write the copy: %w", err)
 	}
 	sum := sha256.Sum256(content)
 	row, err := json.Marshal(reviewRow{TS: now.Format(time.RFC3339), Kind: kind, Head: head, File: name, SHA256: hex.EncodeToString(sum[:])})
@@ -100,10 +101,10 @@ func recordReview(dir, kind, src, head string, stdout io.Writer) error {
 	}
 	if err != nil {
 		_ = os.Remove(filepath.Join(dir, "reviews", name))
-		return fmt.Errorf("reviews.jsonl not written: %w", err)
+		return "", fmt.Errorf("reviews.jsonl not written: %w", err)
 	}
 	fmt.Fprintf(stdout, "review: recorded %s on head %q (%s)\n", kind, head, name)
-	return nil
+	return name, nil
 }
 
 // createUnique writes content to <dir>/<base>.md, or <base>-2.md and so on when that name is taken.

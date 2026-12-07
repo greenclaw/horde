@@ -7,12 +7,14 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -44,13 +46,16 @@ var (
 	reviewTimeout = 20 * time.Minute
 )
 
+var renameFile = os.Rename // a test makes it fail
+
 // gateRun is one run on one accepted claim.
 type gateRun struct {
 	dir, tree, base, head, mode string
 	standard                    string
 	allow, deny, checks         []string // the tool rules of every agent, and the profile commands among them
 	stdout, stderr              io.Writer
-	mu                          sync.Mutex // reviewers print and record from their own goroutines
+	ctx                         context.Context // cancelled by SIGINT, SIGTERM or SIGHUP: every agent's group is killed
+	mu                          sync.Mutex      // reviewers print and record from their own goroutines
 }
 
 func runGate(args []string, stdout, stderr io.Writer) int {
@@ -126,7 +131,10 @@ func runGate(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return refuse("%v", err)
 	}
-	g := &gateRun{dir: dir, tree: sc.Tree, base: brief.base, head: sc.Head, stdout: stdout, stderr: stderr}
+	// The agents run in process groups of their own, out of reach of the terminal's Ctrl-C: horde kills them itself.
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+	defer stop()
+	g := &gateRun{dir: dir, tree: sc.Tree, base: brief.base, head: sc.Head, stdout: stdout, stderr: stderr, ctx: ctx}
 	text, err := os.ReadFile(briefPath)
 	if err != nil {
 		return refuse("%v", err)
@@ -272,6 +280,10 @@ func (g *gateRun) riskPhase() int {
 		if err == nil {
 			err = writeAtomic(path, []byte(riskHeader+answer+"\n"))
 		}
+		if errors.Is(err, errInterrupted) {
+			fmt.Fprintln(g.stdout, "risk list: not written\ninterrupted")
+			return 130
+		}
 		if err != nil {
 			return failed(err.Error())
 		}
@@ -322,18 +334,25 @@ func (g *gateRun) reviewPhase(kinds []string, model string, delivered []sentRow)
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				file, err := g.review(kind, model, prev, delivered)
+				file, note, err := g.review(kind, model, prev, delivered)
 				if err != nil {
 					lines[i], missing[i] = fmt.Sprintf("review %s: failed (%s)", kind, foldLines(err.Error())), "review "+kind
 					g.say(lines[i])
 					return
 				}
 				lines[i] = g.summary(kind, file)
+				if note != "" {
+					lines[i] += "\n" + note
+				}
 			}()
 		}
 	}
 	wg.Wait()
 	fmt.Fprintln(g.stdout, "\nrisk list: sent\n"+strings.Join(lines, "\n"))
+	if g.ctx.Err() != nil { // an interrupted kind has no record; the next run repeats it
+		fmt.Fprintln(g.stdout, "interrupted")
+		return 130
+	}
 	if missing = slices.DeleteFunc(missing, func(s string) bool { return s == "" }); len(missing) > 0 {
 		fmt.Fprintf(g.stdout, "gate: incomplete (%s)\n", strings.Join(missing, ", "))
 		return 2
@@ -350,18 +369,19 @@ func (g *gateRun) say(line string) {
 
 // review runs one reviewer and records its report on the head. prev, an earlier record on an ancestor, makes it a
 // review of the change since then.
-func (g *gateRun) review(kind, model string, prev *reviewRow, delivered []sentRow) (string, error) {
+// note, when not empty, says the record exists but review-<kind>.md could not be written; file is then the recorded copy.
+func (g *gateRun) review(kind, model string, prev *reviewRow, delivered []sentRow) (file, note string, err error) {
 	// An earlier round's file must not read as this round's answer; its recorded copy stays in reviews/.
-	file := filepath.Join(g.dir, "review-"+kind+".md")
+	file = filepath.Join(g.dir, "review-"+kind+".md")
 	if err := os.Remove(file); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return "", err
+		return "", "", err
 	}
 	data := map[string]any{"Kind": kind, "Brief": filepath.Join(g.dir, "brief.md"), "From": g.base, "Head": g.head, "Prev": "", "Risk": "",
 		"UserMD": userInstructions(), "Standard": g.standard, "Allowed": g.allowedText()}
 	if prev != nil {
 		sent, err := g.sentSince(prev.TS, delivered)
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
 		data["From"], data["Prev"], data["Delivered"] = prev.Head, filepath.Join(g.dir, "reviews", filepath.Base(prev.File)), sent
 	}
@@ -374,43 +394,45 @@ func (g *gateRun) review(kind, model string, prev *reviewRow, delivered []sentRo
 		err = json.Unmarshal(raw, &report)
 	}
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	claims, err := json.MarshalIndent(map[string]any{"decisions_made": report["decisions_made"], "deviations": report["deviations"], "residual_risk": report["residual_risk"]}, "", "  ")
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	data["Claims"] = string(claims)
 	prompt, err := render(reviewTmpl, data)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	g.say(fmt.Sprintf("review %s: started (%s, %.7s..%.7s)", kind, model, data["From"], g.head))
 	answer, err := g.claude(model, "high", reviewTimeout, prompt)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if gateVerdict(answer) == "" {
-		return "", fmt.Errorf("the answer has no Verdict: line: %s", oneLine(answer, 200))
+		return "", "", fmt.Errorf("the answer has no Verdict: line: %s", oneLine(answer, 200))
 	}
 	if err := treeAt(g.tree, g.head); err != nil {
-		return "", fmt.Errorf("%w during the review; it read another tree", err)
+		return "", "", fmt.Errorf("%w during the review; it read another tree", err)
 	}
 	// The file gets its name only together with the record.
 	tmp := file + ".tmp"
 	if err := writeAtomic(tmp, []byte(answer+"\n")); err != nil {
-		return "", err
+		return "", "", err
 	}
 	defer os.Remove(tmp) // no-op once renamed
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if err := recordReview(g.dir, kind, tmp, g.head, g.stdout); err != nil {
-		return "", err
+	name, err := recordReview(g.dir, kind, tmp, g.head, g.stdout)
+	if err != nil {
+		return "", "", err
 	}
-	if err := os.Rename(tmp, file); err != nil {
-		return "", fmt.Errorf("recorded under reviews/, but %s not written: %w", file, err)
+	if err := renameFile(tmp, file); err != nil {
+		copy := filepath.Join(g.dir, "reviews", name)
+		return copy, fmt.Sprintf("review %s: recorded, but %s could not be written (%v); the report is in %s", kind, file, foldLines(err.Error()), copy), nil
 	}
-	return file, nil
+	return file, "", nil
 }
 
 // profileStandard is the profile's Reviewer standard, or the repository's CLAUDE.md when it names none.
@@ -441,7 +463,11 @@ func (g *gateRun) sentSince(ts string, delivered []sentRow) ([]string, error) {
 			return nil, err
 		}
 		for _, f := range all {
-			if fi, err := os.Stat(f); err == nil && !fi.ModTime().Before(since) {
+			fi, err := os.Stat(f)
+			if err != nil {
+				return nil, err
+			}
+			if !fi.ModTime().Before(since) {
 				files = append(files, f)
 			}
 		}
