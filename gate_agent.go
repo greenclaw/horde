@@ -61,14 +61,16 @@ type parsedReview struct {
 }
 
 // parseReview reads the findings part (F lines with indented continuation lines, or the single line "No findings."),
-// then the line "Verdict: ship" or "Verdict: fix first"; what follows the verdict is not read. Anything else is
-// unparsed: free text cannot be read reliably (2026-12-07: a "fix first" report read as zero findings), so it is never
-// taken for clean.
+// then the line "Verdict: ship" or "Verdict: fix first"; after it, only another F or Verdict line is refused. Anything
+// else is unparsed: free text cannot be read reliably (2026-12-07: a "fix first" report read as zero findings), so it
+// is never taken for clean.
 func parseReview(answer string) parsedReview {
 	var p parsedReview
 	none, verdict := false, ""
-	for _, line := range strings.Split(answer, "\n") {
-		line = strings.TrimRight(line, " \t\r")
+	lines := strings.Split(answer, "\n")
+	i := 0
+	for ; i < len(lines) && verdict == ""; i++ {
+		line := strings.TrimRight(lines[i], " \t\r")
 		m := fLineRe.FindStringSubmatch(line)
 		switch {
 		case line == "":
@@ -89,8 +91,11 @@ func parseReview(answer string) parsedReview {
 			p.bad = line
 			return p
 		}
-		if verdict != "" {
-			break
+	}
+	for _, line := range lines[i:] { // gateVerdict takes the last Verdict line, and a finding after the verdict would be lost
+		if t := strings.TrimSpace(line); fLineRe.MatchString(t) || strings.HasPrefix(t, "Verdict:") || verdictRe.MatchString(line) {
+			p.bad = "after " + verdict + ": " + t
+			return p
 		}
 	}
 	switch {
@@ -240,6 +245,10 @@ const fixRoundHeader = "# Fix round %d: every finding of the reviews of %.7s, wr
 // decide reads the report of every kind on the head and does what they call for: hand the task to the lead, say it
 // is clean, or write and send the next fix round with every finding.
 func (g *gateRun) decide(kinds, files []string, delivered []sentRow, bad int) int {
+	if len(kinds) == 0 { // Package review: none
+		fmt.Fprintln(g.stdout, "gate: no review required by the brief")
+		return 0
+	}
 	if slices.Contains(kinds, "dev-review-gate") {
 		return g.lead("the brief names dev-review-gate: its findings go back through you")
 	}
@@ -277,9 +286,9 @@ func (g *gateRun) lead(why string) int {
 	return 3
 }
 
-// fixRound writes fix-round-<N>.md and sends it as `horde send` does. N is the next free number, or that of the gate's
-// own round that never reached the executor: the delivery row, not the file, says a round was sent. A round the lead
-// wrote and delivered counts as the gate's own.
+// fixRound writes fix-round-<N>.md and sends it as `horde send` does. N is the next free number; the gate's own round
+// that did not reach the executor is sent again as the file is now, never rewritten (the lead may have edited it): the
+// send row, not the file, says a round was sent. A round the lead wrote and delivered counts as the gate's own.
 func (g *gateRun) fixRound(findings string, k int, delivered []sentRow, bad int) int {
 	failed := func(why string) int {
 		why = foldLines(why)
@@ -306,7 +315,7 @@ func (g *gateRun) fixRound(findings string, k int, delivered []sentRow, bad int)
 			}
 		}
 	}
-	n := top + 1
+	n, resend := top+1, false
 	if last != "" && !slices.ContainsFunc(delivered, func(r sentRow) bool { return filepath.Base(r.File) == last }) {
 		mine, err := gateWrote(g.dir, last)
 		switch {
@@ -315,11 +324,24 @@ func (g *gateRun) fixRound(findings string, k int, delivered []sentRow, bad int)
 		case !mine:
 			return g.lead(last + " was never delivered and horde gate did not write it: send it or remove it")
 		}
-		n = top
+		n, resend = top, true
 	}
 	path := filepath.Join(g.dir, fmt.Sprintf("fix-round-%d.md", n))
 	if err := decisionNote(g.dir, path); err != nil {
 		return g.lead(foldLines(err.Error()))
+	}
+	if resend {
+		text, err := os.ReadFile(path)
+		if err != nil {
+			return failed(err.Error())
+		}
+		k = 0
+		for _, line := range strings.Split(string(text), "\n") {
+			if strings.HasPrefix(line, "- [") {
+				k++
+			}
+		}
+		return g.sendRound(path, n, k, failed)
 	}
 	// The row comes before the file: a run that dies between them leaves a row without a file, which the next run
 	// fills, never a file of the gate's that reads as the lead's. One row per round, for the owner's measure.
@@ -334,12 +356,22 @@ func (g *gateRun) fixRound(findings string, k int, delivered []sentRow, bad int)
 	if err := writeAtomic(path, []byte(fmt.Sprintf(fixRoundHeader, n, g.head)+findings)); err != nil {
 		return failed(err.Error())
 	}
+	return g.sendRound(path, n, k, failed)
+}
+
+func (g *gateRun) sendRound(path string, n, k int, failed func(string) int) int {
 	var sendErr bytes.Buffer
 	if runSend([]string{g.dir, path}, g.stdout, io.MultiWriter(g.stderr, &sendErr)) != 0 {
 		return failed(fmt.Sprintf("fix-round-%d.md not delivered: %s", n, sendErr.String()))
 	}
 	fmt.Fprintf(g.stdout, "gate: fix round %d sent (%d findings)\n", n, k)
 	return 0
+}
+
+// maySent: a fix round whose send was neither refused nor failed (uncertain, say) may have reached the executor, so it
+// counts as sent: its number is taken, it counts toward the round limit and its file is never rewritten.
+func maySent(r sendRow) bool {
+	return fixRoundFile.MatchString(filepath.Base(r.File)) && !strings.HasPrefix(r.Result, "refused") && !strings.HasPrefix(r.Result, "failed")
 }
 
 // lastRound is the last fix-round file that reached the executor, whoever wrote it.

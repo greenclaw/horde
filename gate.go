@@ -220,7 +220,7 @@ type sentRow struct {
 	at time.Time
 }
 
-// deliveredRows are the messages of sends.jsonl that reached the executor, oldest first, and how many rows could not be
+// deliveredRows are the messages of sends.jsonl that reached the executor (or, for a fix round, may have), oldest first, and how many rows could not be
 // read: a line that is not JSON, or a delivered message whose time does not parse.
 func deliveredRows(dir string) (rows []sentRow, bad int, err error) {
 	data, err := os.ReadFile(filepath.Join(dir, "sends.jsonl"))
@@ -233,7 +233,7 @@ func deliveredRows(dir string) (rows []sentRow, bad int, err error) {
 		case strings.TrimSpace(line) == "":
 		case json.Unmarshal([]byte(line), &r) != nil:
 			bad++
-		case r.Kind == "message" && (r.Result == "landed" || strings.HasPrefix(r.Result, "delivered")):
+		case r.Kind == "message" && (r.Result == "landed" || strings.HasPrefix(r.Result, "delivered") || maySent(r)):
 			at, err := time.Parse(time.RFC3339, r.At)
 			if err != nil {
 				bad++
