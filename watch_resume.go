@@ -50,19 +50,6 @@ func resumeExecutor(taskID, taskDir, repoCanon string, sc stopCheck, hasSC bool,
 		warn("%s: resume check: %s", taskID, fmt.Sprintf(format, a...))
 		return execEvent{}, false, true
 	}
-	brief, err := os.ReadFile(filepath.Join(taskDir, "brief.md"))
-	if err != nil {
-		return fail("%v", err)
-	}
-	lead, err := briefLeadSession(filepath.Join(taskDir, "brief.md"))
-	if err != nil {
-		return fail("%v", err)
-	}
-	// a subagent task's stop check names the lead's own session and tree: the lead is not resumed
-	if m := modeRe.FindSubmatch(brief); m != nil && string(m[1]) == "subagent" || lead != "" && (execSess.Title == lead || execSess.ID == lead) {
-		delete(state.Resume, taskDir)
-		return
-	}
 	if state.Resume == nil {
 		state.Resume = map[string]*resumeState{}
 	}
@@ -103,6 +90,25 @@ func resumeExecutor(taskID, taskDir, repoCanon string, sc stopCheck, hasSC bool,
 	}
 	if !open {
 		rs.clearCandidate()
+		return
+	}
+	// read only now: a task dir without its brief yet is no error (the brief comes with the launch)
+	brief, err := os.ReadFile(filepath.Join(taskDir, "brief.md"))
+	if errors.Is(err, os.ErrNotExist) {
+		rs.clearCandidate()
+		return
+	}
+	if err != nil {
+		return fail("%v", err)
+	}
+	lead, err := briefLeadSession(filepath.Join(taskDir, "brief.md"))
+	if err != nil {
+		return fail("%v", err)
+	}
+	// a subagent task's stop check names the lead's own session and tree: the lead is not resumed
+	if m := modeRe.FindSubmatch(brief); m != nil && string(m[1]) == "subagent" || lead != "" && (execSess.Title == lead || execSess.ID == lead) {
+		rs.clearCandidate()
+		rs.Resumes = nil
 		return
 	}
 	row, err := wd.statusRow(execSess)
