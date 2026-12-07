@@ -124,8 +124,8 @@ func render(text string, data any) (string, error) {
 }
 
 // toolRules are what a headless run may do without a prompt (in dontAsk mode everything else is refused): read, search
-// and read-only git, also as git -C <tree> (one real run, 2026-12-07: a write, a redirect, git commit and git -C were
-// refused). git's --output writes a file, so it is denied. The project's checks are not allowed: they ran before the
+// and read-only git, also as git -C <tree> (one real run, 2026-12-07: a write, a redirect and git commit were refused,
+// and git -C until it was allowed here). git's --output writes a file, so it is denied. The project's checks are not allowed: they ran before the
 // claim, and they can write build outputs.
 func toolRules(tree string) (allow, deny []string) {
 	allow = []string{"Read", "Grep", "Glob"}

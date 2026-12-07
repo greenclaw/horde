@@ -18,8 +18,6 @@ import (
 var (
 	sessionIDRe  = regexp.MustCompile(`^[A-Za-z0-9-]+$`)
 	projectDirRe = regexp.MustCompile(`[^A-Za-z0-9]`)
-	// output forms that print no content of the change
-	noContent = []string{"--stat", "--shortstat", "--numstat", "--dirstat", "--name-only", "--name-status", "--raw", "--summary", "--no-patch", "-s", "--quiet"}
 )
 
 const refusedHead = "Refused calls:"
@@ -34,8 +32,8 @@ func claudeConfigDir() (string, error) {
 }
 
 // transcriptPath is where claude keeps the transcript of session id run in dir: <config dir>/projects/<dir with symlinks
-// resolved, each character but a letter or a digit made '-'>/<id>.jsonl (seen on a real run, 2026-12-07).
-// ponytail: claude hashes a name longer than 200 characters; such a transcript is not found and the kind fails closed.
+// resolved, each character but a letter or a digit made '-'>/<id>.jsonl (seen on a real run, 2026-12-07), else the one
+// <id>.jsonl under any project directory (claude hashes a name longer than 200 characters).
 func transcriptPath(dir, id string) (string, error) {
 	if !sessionIDRe.MatchString(id) {
 		return "", fmt.Errorf("the result names no usable session_id (%q), so its transcript cannot be read", id)
@@ -64,13 +62,30 @@ type toolItem struct {
 		Command  string `json:"command"`
 		FilePath string `json:"file_path"`
 	}
-	ToolUseID string `json:"tool_use_id"`
-	IsError   bool   `json:"is_error"`
+	ToolUseID string          `json:"tool_use_id"`
+	IsError   bool            `json:"is_error"`
+	Content   json.RawMessage // a tool_result's output: a string or text blocks
+}
+
+// resultText is the text of a tool_result's content.
+func resultText(raw json.RawMessage) string {
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return s
+	}
+	var blocks []struct{ Text string }
+	_ = json.Unmarshal(raw, &blocks) // neither form: no text, so no patch
+	var b strings.Builder
+	for _, x := range blocks {
+		b.WriteString(x.Text)
+	}
+	return b.String()
 }
 
 // readTheChange is nil when the transcript of session id shows a successful call that read the change from..head in
-// tree: git diff, show or log -p of a range ending at head (git show <head> too), or a Read of a file the change
-// touches. A transcript that cannot be found or read is an error: the kind fails closed.
+// tree: git diff, show or log of a range ending at head (git show <head> too) whose output holds a patch, or a Read of a
+// file the change touches. A large output is saved to a file and the agent sees a 2 KB preview, so such a diff counts
+// once that file is Read. A transcript that cannot be found or read is an error: the kind fails closed.
 func readTheChange(tree, id, from, head string) error {
 	path, err := transcriptPath(tree, id)
 	if err != nil {
@@ -95,11 +110,12 @@ func readTheChange(tree, id, from, head string) error {
 	}
 	trees := []string{filepath.Clean(tree), real}
 	touched := slices.DeleteFunc(strings.Split(names, "\x00"), func(s string) bool { return s == "" }) // "" is relTo's outside
-	calls := map[string]toolItem{}
+	calls, saved := map[string]toolItem{}, map[string]bool{}
 	for dec := json.NewDecoder(f); ; {
 		var e struct {
-			Type    string
-			Message struct{ Content json.RawMessage }
+			Type          string
+			Message       struct{ Content json.RawMessage }
+			ToolUseResult json.RawMessage `json:"toolUseResult"`
 		}
 		if err := dec.Decode(&e); errors.Is(err, io.EOF) {
 			break
@@ -115,13 +131,21 @@ func readTheChange(tree, id, from, head string) error {
 			case e.Type == "assistant" && it.Type == "tool_use":
 				calls[it.ID] = it
 			case e.Type != "user" || it.Type != "tool_result" || it.IsError:
-			case c.Name == "Bash" && readsRange(c.Input.Command, trees, fromSHA, head),
-				c.Name == "Read" && slices.Contains(touched, relTo(real, c.Input.FilePath)):
+			case c.Name == "Read" && (slices.Contains(touched, relTo(real, c.Input.FilePath)) || saved[filepath.Clean(c.Input.FilePath)]):
+				return nil
+			case c.Name == "Bash" && readsRange(c.Input.Command, trees, fromSHA, head) && strings.Contains(resultText(it.Content), "diff --git"):
+				var out struct {
+					Saved string `json:"persistedOutputPath"`
+				}
+				if json.Unmarshal(e.ToolUseResult, &out) == nil && out.Saved != "" {
+					saved[filepath.Clean(out.Saved)] = true
+					continue
+				}
 				return nil
 			}
 		}
 	}
-	return fmt.Errorf("the run did not read the change: no successful git diff, show or log -p of %.7s..%.7s and no Read of a changed file", fromSHA, head)
+	return fmt.Errorf("the run did not read the change: no successful git diff, show or log of %.7s..%.7s that printed a patch (a saved large output counts once its file is Read) and no Read of a changed file", fromSHA, head)
 }
 
 // relTo is p relative to the resolved tree real, "" when it is outside.
@@ -135,14 +159,18 @@ func relTo(real, p string) string {
 	return ""
 }
 
-// readsRange: cmd is one plain git diff, show or log -p (optionally git -C <tree>) that prints the content of from..head;
-// git show <head>, git diff <from> <head> and git diff <from> (the tree is clean) count. HEAD is head: the tree is checked to be at head before and after the run.
+// readsRange: cmd is one plain git diff, show or log (optionally git -C <tree>) of from..head; git show <head>, git diff
+// <from> <head> and git diff <from> (the tree is clean) count. Whether it printed the change is the output's to say. HEAD is head: the tree is checked to be at head before and after the run.
 func readsRange(cmd string, trees []string, from, head string) bool {
+	cmd = strings.ReplaceAll(cmd, " 2>&1", "") // stderr joined to the output cuts nothing
 	if strings.ContainsAny(cmd, "|;&<>`$\n") { // a pipe or a second command may cut the output
 		return false
 	}
 	f := strings.Fields(cmd)
-	if len(f) > 3 && f[0] == "git" && f[1] == "-C" && slices.Contains(trees, filepath.Clean(unquote(f[2]))) {
+	for i := range f {
+		f[i] = unquote(f[i])
+	}
+	if len(f) > 3 && f[0] == "git" && f[1] == "-C" && slices.Contains(trees, filepath.Clean(f[2])) {
 		f = append([]string{"git"}, f[3:]...)
 	}
 	if len(f) < 3 || f[0] != "git" || !slices.Contains([]string{"diff", "show", "log"}, f[1]) {
@@ -150,39 +178,36 @@ func readsRange(cmd string, trees []string, from, head string) bool {
 	}
 	isRev := func(s, sha string) bool { return len(s) >= 7 && strings.HasPrefix(sha, s) }
 	isHead := func(s string) bool { return s == "HEAD" || isRev(s, head) }
-	patch, ranged := f[1] != "log", false
 	var revs []string // git diff's revisions given without ..
 	for _, a := range f[2:] {
 		if a == "--" {
 			break
 		}
 		x, y, isRange := strings.Cut(a, "..")
+		y = strings.TrimPrefix(y, ".") // a...b
 		switch {
-		case slices.ContainsFunc(noContent, func(p string) bool { return a == p || strings.HasPrefix(a, p+"=") }):
-			return false
-		case a == "-p" || a == "--patch" || a == "-u":
-			patch = true
-		case f[1] == "show" && isHead(a), isRange && isRev(x, from) && isHead(strings.TrimPrefix(y, ".")):
-			ranged = true
+		case f[1] == "show" && isHead(a), isRange && isRev(x, from) && (y == "" || isHead(y)): // from.. is from..HEAD
+			return true
 		case f[1] == "diff" && !isRange && !strings.HasPrefix(a, "-"):
 			revs = append(revs, a)
 		}
 	}
-	if len(revs) > 0 && isRev(revs[0], from) && (len(revs) == 1 || len(revs) == 2 && isHead(revs[1])) {
-		ranged = true
-	}
-	return patch && ranged
+	return f[1] == "diff" && len(revs) > 0 && isRev(revs[0], from) && (len(revs) == 1 || len(revs) == 2 && isHead(revs[1]))
 }
 
 // withRefused adds the section "Refused calls" to a reviewer's answer, before it is written and recorded: the recorded
-// copy is checked by its sha256 on every later run and at ship.
+// copy is checked by its sha256 on every later run and at ship. An answer with a section of its own gets gate's after
+// it, "(none)" when nothing was refused, so the last section, which the summary reads, is always gate's.
 func withRefused(answer string, refused []string, err error) (string, error) {
-	if err != nil || len(refused) == 0 {
+	if err != nil || len(refused) == 0 && !strings.Contains("\n"+answer+"\n", "\n"+refusedHead+"\n") {
 		return answer, err
 	}
 	answer += "\n\n" + refusedHead
 	for _, r := range refused {
 		answer += "\n- " + oneLine(r, 120)
+	}
+	if len(refused) == 0 {
+		answer += "\n(none)"
 	}
 	return answer, nil
 }

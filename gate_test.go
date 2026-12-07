@@ -43,7 +43,7 @@ mkdir -p "$d"
 if [ -f "$FAKE/transcript-$k" ]; then cp "$FAKE/transcript-$k" "$d/$sid.jsonl"
 elif [ ! -f "$FAKE/notranscript-$k" ]; then # by default the run reads the range its prompt names
 	c=$(grep -o 'git diff [0-9a-f]*\.\.[0-9a-f]*' "$f.$k" | head -1)
-	printf '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"%s"}}]}}\n{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","is_error":false}]}}\n' "$c" > "$d/$sid.jsonl"
+	printf '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"%s"}}]}}\n{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","is_error":false,"content":"diff --git a/b.txt b/b.txt"}]}}\n' "$c" > "$d/$sid.jsonl"
 fi
 sed "s/^{/{\"session_id\":\"$sid\",/" "$FAKE/answer-$k"
 `)
@@ -260,7 +260,7 @@ func TestGateFailedReviewerRecordsNothingAndIsRepeated(t *testing.T) {
 		"every call refused": {func(r *gateRig) {
 			r.answerJSON("silent-failure", map[string]any{"result": gateClean, "is_error": false, "subtype": "success",
 				"permission_denials": []any{map[string]any{"tool_name": "Bash", "tool_input": map[string]any{"command": "cat a.go"}}, map[string]any{"tool_name": "Read", "tool_input": map[string]any{"file_path": "/x/a.go"}}}})
-			r.transcript("silent-failure", toolCall{"Bash", "git diff " + r.baseSHA + ".." + r.headSHA, false}, toolCall{"Read", filepath.Join(r.worktree, "b.txt"), false})
+			r.transcript("silent-failure", toolCall{"Bash", "git diff " + r.baseSHA + ".." + r.headSHA, false, "", ""}, toolCall{"Read", filepath.Join(r.worktree, "b.txt"), false, "", ""})
 		}, "and no Read of a changed file; 2 tool call(s) refused: Bash cat a.go; Read /x/a.go"},
 		"no transcript": {func(r *gateRig) { write(r.t, filepath.Join(r.fake, "notranscript-silent-failure"), "") }, "the run's transcript is unreadable"},
 		"max turns": {func(r *gateRig) {

@@ -10,11 +10,15 @@ import (
 	"time"
 )
 
-// toolCall is one call of a fake transcript: a Bash command or a Read path, and whether it succeeded.
+// toolCall is one call of a fake transcript: a Bash command or a Read path, whether it succeeded, its output (a patch
+// of b.txt when empty) and the file claude saved a large output to.
 type toolCall struct {
-	name, arg string
-	ok        bool
+	name, arg  string
+	ok         bool
+	out, saved string
 }
+
+const fakePatch = "diff --git a/b.txt b/b.txt\n+b\n"
 
 // transcript makes the next run of kind leave these calls in its transcript.
 func (r *gateRig) transcript(kind string, calls ...toolCall) {
@@ -27,8 +31,15 @@ func (r *gateRig) transcript(kind string, calls ...toolCall) {
 		}
 		b.WriteString(jsonLine(r.t, map[string]any{"type": "assistant", "message": map[string]any{"content": []any{
 			map[string]any{"type": "tool_use", "id": id, "name": c.name, "input": input}}}}))
-		b.WriteString(jsonLine(r.t, map[string]any{"type": "user", "message": map[string]any{"content": []any{
-			map[string]any{"type": "tool_result", "tool_use_id": id, "is_error": !c.ok, "content": "x"}}}}))
+		out, result := c.out, map[string]any{}
+		if out == "" {
+			out = fakePatch
+		}
+		if c.saved != "" {
+			result["persistedOutputPath"] = c.saved
+		}
+		b.WriteString(jsonLine(r.t, map[string]any{"type": "user", "toolUseResult": result, "message": map[string]any{"content": []any{
+			map[string]any{"type": "tool_result", "tool_use_id": id, "is_error": !c.ok, "content": out}}}}))
 	}
 	write(r.t, filepath.Join(r.fake, "transcript-"+kind), b.String())
 }
@@ -39,7 +50,7 @@ func TestGateRefusedCallStillRecorded(t *testing.T) {
 	r.answered()
 	r.answerJSON("reviewer", map[string]any{"result": gateReviewAnswer, "is_error": false, "subtype": "success",
 		"permission_denials": []any{map[string]any{"tool_name": "Bash", "tool_input": map[string]any{"command": "go test ./..."}}}})
-	r.transcript("reviewer", toolCall{"Bash", "go test ./...", false}, toolCall{"Bash", "git -C " + r.worktree + " diff " + r.baseSHA[:7] + ".." + r.headSHA, true})
+	r.transcript("reviewer", toolCall{"Bash", "go test ./...", false, "", ""}, toolCall{"Bash", "git -C " + r.worktree + " diff " + r.baseSHA[:7] + ".." + r.headSHA, true, "", ""})
 	file := filepath.Join(r.taskDir, "review-reviewer.md")
 	summary := "review reviewer: Verdict: fix first (1 important, 1 minor) (1 refused: Bash go test ./...) "
 	code, out, last := r.gate()
@@ -69,13 +80,26 @@ func TestGateRunThatDidNotReadTheChangeFails(t *testing.T) {
 		record bool
 	}{
 		"diff --stat only": {func(r *gateRig) []toolCall {
-			return []toolCall{{"Bash", "git diff " + r.baseSHA + ".." + r.headSHA + " --stat", true}, {"Read", filepath.Join(r.taskDir, "brief.md"), true}}
+			return []toolCall{{"Bash", "git diff " + r.baseSHA + ".." + r.headSHA + " --stat", true, " b.txt | 1 +\n", ""}, {"Read", filepath.Join(r.taskDir, "brief.md"), true, "", ""}}
 		}, false},
 		"diff cut by a pipe": {func(r *gateRig) []toolCall {
-			return []toolCall{{"Bash", "git diff " + r.baseSHA + ".." + r.headSHA + " | head -1", true}}
+			return []toolCall{{"Bash", "git diff " + r.baseSHA + ".." + r.headSHA + " | head -1", true, "", ""}}
 		}, false},
+		"compact summary only": {func(r *gateRig) []toolCall {
+			return []toolCall{{"Bash", "git diff --compact-summary " + r.baseSHA + ".." + r.headSHA, true, " b.txt (new) | 1 +\n", ""}}
+		}, false},
+		"diff that printed nothing": {func(r *gateRig) []toolCall {
+			return []toolCall{{"Bash", "cat a.go", false, "", ""}, {"Bash", "git diff " + r.baseSHA + ".." + r.headSHA + " -- no/such/path", true, "(no output)", ""}}
+		}, false},
+		"saved large diff, file never read": {func(r *gateRig) []toolCall {
+			return []toolCall{{"Bash", "git diff " + r.baseSHA + ".." + r.headSHA, true, "<persisted-output>\nPreview (first 2KB):\n" + fakePatch, "/c/tool-results/x.txt"}}
+		}, false},
+		"saved large diff, file read": {func(r *gateRig) []toolCall {
+			return []toolCall{{"Bash", "git diff " + r.baseSHA + ".." + r.headSHA, true, "<persisted-output>\nPreview (first 2KB):\n" + fakePatch, "/c/tool-results/x.txt"},
+				{"Read", "/c/tool-results/x.txt", true, "", ""}}
+		}, true},
 		"read of a changed file": {func(r *gateRig) []toolCall {
-			return []toolCall{{"Bash", "git diff --stat", false}, {"Read", filepath.Join(r.worktree, "b.txt"), true}}
+			return []toolCall{{"Bash", "git diff --stat", false, "", ""}, {"Read", filepath.Join(r.worktree, "b.txt"), true, "", ""}}
 		}, true},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -108,11 +132,11 @@ func TestGateDeltaReviewReadsPrevToHead(t *testing.T) {
 	next := r.commitInWorktree("c.txt", "c\n", "fix: c")
 	r.claim(3 * time.Second)
 	r.answerAs("reviewer", gateClean)
-	r.transcript("reviewer", toolCall{"Bash", "git diff " + r.baseSHA + ".." + next, true}) // the whole change, not the delta
-	if code, out, _ := r.gate(); code != 2 || !strings.Contains(out, "did not read the change: no successful git diff, show or log -p of "+prev[:7]+".."+next[:7]) {
+	r.transcript("reviewer", toolCall{"Bash", "git diff " + r.baseSHA + ".." + next, true, "", ""}) // the whole change, not the delta
+	if code, out, _ := r.gate(); code != 2 || !strings.Contains(out, "did not read the change: no successful git diff, show or log of "+prev[:7]+".."+next[:7]) {
 		t.Fatalf("%d %s", code, out)
 	}
-	r.transcript("reviewer", toolCall{"Bash", "git log -p " + prev[:7] + "..HEAD", true})
+	r.transcript("reviewer", toolCall{"Bash", "git log -p " + prev[:7] + "..HEAD", true, "", ""})
 	if code, out, last := r.gate(); code != 0 || last != "gate: clean, ready for the lead's ship" {
 		t.Fatalf("%d %s", code, out)
 	}
@@ -125,6 +149,10 @@ func TestReadsRange(t *testing.T) {
 		"git diff aaaaaaa..bbbbbbb":                true,
 		"git diff aaaaaaa...HEAD -- a.go":          true,
 		"git diff aaaaaaa bbbbbbb":                 true,
+		"git diff aaaaaaa..bbbbbbb 2>&1":           true,
+		`git diff "aaaaaaa..bbbbbbb"`:              true,
+		"git diff aaaaaaa..":                       true,
+		"git diff aaaaaaa..bbbbbbb 2>/dev/null":    false,
 		"git diff aaaaaaa1111111":                  true,
 		"git diff -U5 aaaaaaa HEAD -- a.go":        true,
 		"git diff aaaaaaa ccccccc":                 false,
@@ -135,13 +163,6 @@ func TestReadsRange(t *testing.T) {
 		"git show bbbbbbb":                         true,
 		"git log -p aaaaaaa..bbbbbbb":              true,
 		"git log --patch aaaaaaa..HEAD":            true,
-		"git log aaaaaaa..bbbbbbb":                 false,
-		"git show --stat bbbbbbb":                  false,
-		"git diff --stat aaaaaaa..bbbbbbb":         false,
-		"git diff --stat=200 aaaaaaa..bbbbbbb":     false,
-		"git diff aaaaaaa..bbbbbbb --name-only":    false,
-		"git diff aaaaaaa..bbbbbbb --name-status":  false,
-		"git diff aaaaaaa..bbbbbbb --shortstat":    false,
 		"git diff aaaaaaa..bbbbbbb | head":         false,
 		"git diff aaaaaaa..bbbbbbb; cat /dev/null": false,
 		"git -C /other diff aaaaaaa..bbbbbbb":      false,
@@ -171,9 +192,15 @@ func TestRefusedSectionParses(t *testing.T) {
 	if refusedNote(gateClean) != "" {
 		t.Error("a note without a section")
 	}
-	quoted, _ := withRefused(gateClean+"\nRefused calls:\n- Bash a\n- Bash b\n- Bash c", []string{"Read /a"}, nil)
-	if got := refusedNote(quoted); got != " (1 refused: Read /a)" { // the answer's own line is not gate's section
-		t.Errorf("%q", got)
+	own := gateClean + "\nRefused calls:\n- Bash a\n- Bash b\n- Bash c"
+	for refused, want := range map[string]string{"Read /a": " (1 refused: Read /a)", "": ""} { // the answer's own section is not gate's
+		var calls []string
+		if refused != "" {
+			calls = []string{refused}
+		}
+		if answer, _ := withRefused(own, calls, nil); refusedNote(answer) != want || parseReview(answer).bad != "" {
+			t.Errorf("%q: %q", refused, answer)
+		}
 	}
 }
 
@@ -196,7 +223,7 @@ func TestGateReadOfChangedNonASCIIFile(t *testing.T) {
 	r.commitInWorktree("ü.txt", "u\n", "feat: u")
 	r.claim(0)
 	r.answered()
-	r.transcript("reviewer", toolCall{"Read", filepath.Join(r.worktree, "ü.txt"), true})
+	r.transcript("reviewer", toolCall{"Read", filepath.Join(r.worktree, "ü.txt"), true, "", ""})
 	if code, out, last := r.gate(); code != 0 || last != "gate: clean, ready for the lead's ship" {
 		t.Fatalf("%d %s", code, out)
 	}
