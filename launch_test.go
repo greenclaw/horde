@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -11,6 +12,7 @@ import (
 )
 
 const launchBrief = `# Task T1: x
+Base: main @ BASE
 
 ## Run config
 Mode: session
@@ -33,7 +35,7 @@ func launchRepo(t *testing.T, replace ...string) (f *beckFake, main, task string
 	if err := os.MkdirAll(task, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	brief := launchBrief
+	brief := strings.Replace(launchBrief, "BASE", git(t, main, "rev-parse", "--short", "HEAD~1"), 1)
 	for i := 0; i+1 < len(replace); i += 2 {
 		if !strings.Contains(brief, replace[i]) {
 			t.Fatalf("brief has no %q", replace[i])
@@ -42,6 +44,24 @@ func launchRepo(t *testing.T, replace ...string) (f *beckFake, main, task string
 	}
 	write(t, filepath.Join(task, "brief.md"), brief)
 	write(t, filepath.Join(f.dir, "current.json"), `{"id":"beck-1","group":"g"}`)
+	// in front of the beck fake: a launch adds the worktree on the branch, as agent-deck does, and prints its JSON;
+	// FAKE_MOVE=1 commits on the branch once the worktree is there
+	bin := filepath.Join(f.dir, "front")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	beck, err := exec.LookPath("agent-deck")
+	if err != nil {
+		t.Fatal(err)
+	}
+	executable(t, filepath.Join(bin, "agent-deck"), "#!/bin/sh\n"+
+		"[ \"$1\" = launch ] && [ -z \"$FAKE_HANG\" ] || exec "+beck+" \"$@\"\n"+
+		beck+" \"$@\" >/dev/null || exit 1\n"+
+		"for a; do m=$a; done; wt=$m/.worktrees/feature-task-T1\n"+
+		"git -C \"$m\" worktree add -q \"$wt\" feature/task/T1 || exit 1\n"+
+		"[ -z \"$FAKE_MOVE\" ] || git -C \"$wt\" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m moved || exit 1\n"+
+		"printf '{\"id\":\"new-1\",\"worktree_branch\":\"feature/task/T1\",\"worktree_path\":\"%s\"}\\n' \"$wt\"\n")
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 	return f, main, task
 }
 
@@ -80,8 +100,8 @@ func TestLaunchArgv(t *testing.T) {
 
 func TestLaunchTimeoutNamesWhatMayRemain(t *testing.T) {
 	for _, c := range []struct{ hang, branch string }{
-		{"1", "feature/task/T1 or task/T1"}, // nothing printed before the kill: both names agent-deck may give
-		{"json", "prefix/task/T1"},          // agent-deck printed worktree_branch before it hung
+		{"1", "feature/task/T1"},   // nothing printed before the kill: the name horde created
+		{"json", "prefix/task/T1"}, // agent-deck printed worktree_branch before it hung
 	} {
 		t.Run(c.hang, func(t *testing.T) {
 			_, main, task := launchRepo(t)
@@ -92,7 +112,7 @@ func TestLaunchTimeoutNamesWhatMayRemain(t *testing.T) {
 			var out, errb bytes.Buffer
 			code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb)
 			// the refusal path: stderr and exit 1, like every other launch error
-			for _, want := range []string{"launch: refused", "timed out", "session T1", "branch " + c.branch, "agent-deck remove T1", "git -C " + main + " worktree remove"} {
+			for _, want := range []string{"launch: refused", "timed out", "session T1", "branch " + c.branch, "agent-deck remove T1", "git -C " + main + " worktree remove", "git -C " + main + " branch -D feature/task/T1"} {
 				if !strings.Contains(errb.String(), want) {
 					t.Errorf("stderr lacks %q:\n%s", want, errb.String())
 				}
@@ -199,6 +219,7 @@ func TestLaunchClosedWithoutReason(t *testing.T) {
 func TestLaunchRefusesWithoutAValidBrief(t *testing.T) {
 	f, main, task := launchRepo(t)
 	var out, errb bytes.Buffer
+	brief := read(t, filepath.Join(task, "brief.md"))
 	if err := os.Remove(filepath.Join(task, "brief.md")); err != nil {
 		t.Fatal(err)
 	}
@@ -208,7 +229,7 @@ func TestLaunchRefusesWithoutAValidBrief(t *testing.T) {
 	if code := run([]string{"launch", "NOPE", "--harness", "claude"}, &out, &errb); code != 1 { // an id with no task directory
 		t.Errorf("unknown task: exit %d", code)
 	}
-	write(t, filepath.Join(task, "brief.md"), launchBrief)
+	write(t, filepath.Join(task, "brief.md"), brief)
 	for _, name := range []string{"report.json", "stop-check.json"} {
 		write(t, filepath.Join(task, name), "{}")
 		if code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb); code != 1 || !strings.Contains(errb.String(), name) {
@@ -224,12 +245,95 @@ func TestLaunchRefusesWithoutAValidBrief(t *testing.T) {
 	if err := os.MkdirAll(other, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	write(t, filepath.Join(other, "brief.md"), launchBrief)
+	write(t, filepath.Join(other, "brief.md"), brief)
 	if code := run([]string{"launch", other, "--harness", "claude"}, &out, &errb); code != 1 || !strings.Contains(errb.String(), ".horde/tasks") {
 		t.Errorf("task dir outside .horde/tasks: exit %d: %s", code, out.String())
 	}
 	_ = main
 	if ch := f.changes(); len(ch) != 0 {
 		t.Errorf("agent-deck launched: %q", ch)
+	}
+}
+
+// setBase rewrites the brief's Base line.
+func setBase(t *testing.T, task, line string) {
+	t.Helper()
+	p := filepath.Join(task, "brief.md")
+	b := read(t, p)
+	i := strings.Index(b, "Base: ")
+	j := i + strings.Index(b[i:], "\n")
+	write(t, p, b[:i]+line+b[j:])
+}
+
+func TestLaunchStartsTheBranchAtBase(t *testing.T) {
+	f, main, task := launchRepo(t) // Base is HEAD~1, not the default branch head
+	base := git(t, main, "rev-parse", "HEAD~1")
+	var out, errb bytes.Buffer
+	if code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb); code != 0 {
+		t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
+	}
+	if len(f.changes()) != 1 {
+		t.Errorf("calls = %q", f.changes())
+	}
+	if got := git(t, filepath.Join(main, ".worktrees", "feature-task-T1"), "rev-parse", "HEAD"); got != base {
+		t.Errorf("worktree HEAD %s, want Base %s", got, base)
+	}
+	// a branch already on Base, one commit ahead, is used as it is
+	f, main, task = launchRepo(t)
+	git(t, main, "branch", "feature/task/T1", "HEAD")
+	if code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb); code != 0 {
+		t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
+	}
+	if got, want := git(t, filepath.Join(main, ".worktrees", "feature-task-T1"), "rev-parse", "HEAD"), git(t, main, "rev-parse", "HEAD"); got != want {
+		t.Errorf("worktree HEAD %s, want the branch tip %s", got, want)
+	}
+}
+
+func TestLaunchRefusesABadBase(t *testing.T) {
+	cases := []struct {
+		name  string
+		setup func(t *testing.T, main, task string)
+		want  string
+	}{
+		{"no Base line", func(t *testing.T, main, task string) { setBase(t, task, "Ticket: none") }, "brief has no Base commit"},
+		{"unknown Base", func(t *testing.T, main, task string) { setBase(t, task, "Base: main @ deadbee") }, "brief Base deadbee is not a commit here"},
+		{"branch not on Base", func(t *testing.T, main, task string) {
+			setBase(t, task, "Base: main @ "+git(t, main, "rev-parse", "HEAD"))
+			git(t, main, "branch", "feature/task/T1", "HEAD~1")
+		}, "branch feature/task/T1 exists at "},
+		{"branch checked out", func(t *testing.T, main, task string) {
+			git(t, main, "worktree", "add", "-q", filepath.Join(t.TempDir(), "other"), "-b", "feature/task/T1", "HEAD~1")
+		}, "branch feature/task/T1 is checked out in worktree "},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f, main, task := launchRepo(t)
+			c.setup(t, main, task)
+			var out, errb bytes.Buffer
+			if code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb); code != 1 || !strings.Contains(errb.String(), c.want) {
+				t.Errorf("exit %d: %s%s", code, out.String(), errb.String())
+			}
+			if ch := f.changes(); len(ch) != 0 {
+				t.Errorf("agent-deck launched: %q", ch)
+			}
+			if _, err := os.Stat(filepath.Join(task, "launch.txt")); err == nil {
+				t.Error("launch.txt written before the refusal")
+			}
+		})
+	}
+}
+
+func TestLaunchHeadMismatchIsLoud(t *testing.T) {
+	_, main, task := launchRepo(t)
+	t.Setenv("FAKE_MOVE", "1")
+	var out, errb bytes.Buffer
+	code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb)
+	for _, want := range []string{"MISMATCH", "session new-1", "agent-deck remove new-1", "worktree remove " + filepath.Join(main, ".worktrees", "feature-task-T1"), "branch -D feature/task/T1"} {
+		if !strings.Contains(errb.String(), want) {
+			t.Errorf("stderr lacks %q:\n%s", want, errb.String())
+		}
+	}
+	if code != 1 || strings.Contains(out.String(), "launch: ok") {
+		t.Errorf("exit %d, stdout %q", code, out.String())
 	}
 }
