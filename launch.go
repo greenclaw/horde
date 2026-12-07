@@ -25,6 +25,19 @@ var (
 	briefModelAlt = regexp.MustCompile(`(?m)^Model:.* \| .*$`)
 )
 
+// endedTask is the refusal text for a task dir whose task already ended (closed, or shipped with ok true), else "".
+// A failed ship is not ended. Shared by launch and adopt.
+func endedTask(dir string) string {
+	state, detail, file, finished := taskState(dir)
+	if !finished {
+		return ""
+	}
+	if detail != "" {
+		state += " " + detail
+	}
+	return fmt.Sprintf("task %s already ended (%s, %s); write the new brief under a new task id", filepath.Base(dir), state, file)
+}
+
 // runLaunch starts an executor session for a task: the only way a beck launches one. It builds the agent-deck command
 // itself (always -w task/<ID>, -location subdirectory, the launch line as -message-file, the harness's wrapper and model),
 // so the beck cannot start an unbriefed or unconfined session through it.
@@ -80,6 +93,9 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 	main, ok := mainCheckout(dir)
 	if !ok || !samePath(dir, filepath.Join(main, ".horde", "tasks", id)) {
 		return refuse("task dir is not under .horde/tasks")
+	}
+	if msg := endedTask(dir); msg != "" {
+		return refuse("%s", msg)
 	}
 	briefPath := filepath.Join(dir, "brief.md")
 	brief, err := parseBrief(briefPath)

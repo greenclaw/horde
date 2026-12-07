@@ -31,14 +31,21 @@ func doneRun(dir, name string, args ...string) (string, error) {
 
 // doneRunEnv is doneRun with the program's environment replaced; nil inherits this process's.
 func doneRunEnv(env []string, dir, name string, args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), doneTimeout)
+	return doneRunFor(doneTimeout, env, dir, name, args...)
+}
+
+// doneRunFor is doneRunEnv under its own timeout; an expired one reads "timed out after <timeout>", not "signal: killed".
+func doneRunFor(timeout time.Duration, env []string, dir, name string, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, args...) // nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command -- every caller passes a literal program name; no shell
 	cmd.Dir, cmd.Env, cmd.WaitDelay = dir, env, 5*time.Second
 	out, err := cmd.Output()
 	if err != nil {
 		var ee *exec.ExitError
-		if errors.As(err, &ee) && len(ee.Stderr) > 0 {
+		if ctx.Err() != nil {
+			err = fmt.Errorf("timed out after %s", timeout)
+		} else if errors.As(err, &ee) && len(ee.Stderr) > 0 {
 			err = fmt.Errorf("%w: %s", err, strings.TrimSpace(string(ee.Stderr)))
 		}
 		err = fmt.Errorf("%s %s: %w", name, strings.Join(args, " "), err)
@@ -47,16 +54,23 @@ func doneRunEnv(env []string, dir, name string, args ...string) (string, error) 
 }
 
 func runDone(args []string, stdout, stderr io.Writer) int {
-	if len(args) != 1 {
-		fmt.Fprintln(stderr, "usage: horde done <task dir>")
+	into, args, given, ok := parseInto(args)
+	given0 := into
+	into = strings.TrimPrefix(into, "origin/") // an origin/ name means the same branch, as in the brief's Base
+	if !ok || len(args) != 1 {
+		fmt.Fprintln(stderr, "usage: horde done [--into <branch>] <task dir>")
 		return 64
+	}
+	if given && !usableRef(into) {
+		fmt.Fprintf(stderr, "horde: --into %q is not a usable branch name\n", given0)
+		return 1
 	}
 	dir, err := resolveTask(args[0])
 	if err != nil {
 		fmt.Fprintln(stderr, "horde:", err)
 		return 1
 	}
-	if !cleanup(dir, stdout) {
+	if !cleanupInto(dir, into, stdout) {
 		return 1
 	}
 	return 0
@@ -68,6 +82,7 @@ type leftover struct {
 	branch           string // "" when the worktree was already gone and git no longer lists it
 	head             string // the commit the stop check recorded
 	session          deckSession
+	into             string // horde done --into: a branch the work reached, tried after the brief's base
 }
 
 // deckSession is one row of `agent-deck list --json -all`, which names the profile and gives no status.
@@ -91,7 +106,10 @@ func (s deckSession) run(dir string, args ...string) error {
 // cleanup removes a finished session-mode task's agent-deck session and worktree, and its branch when the merge is
 // proven. It removes nothing unless every precondition holds. It prints one line per action and ends with "done: ok"
 // or "done: left <what>"; true means nothing was left.
-func cleanup(task string, w io.Writer) bool {
+func cleanup(task string, w io.Writer) bool { return cleanupInto(task, "", w) }
+
+// cleanupInto is cleanup with the branch the work reached (horde done --into) as one more proof for the merge.
+func cleanupInto(task, into string, w io.Writer) bool {
 	say := func(format string, a ...any) { fmt.Fprintf(w, "cleanup: "+format+"\n", a...) }
 	refuse := func(err error) bool {
 		fmt.Fprintf(w, "done: left everything: %v\n", err)
@@ -105,16 +123,30 @@ func cleanup(task string, w io.Writer) bool {
 		fmt.Fprintln(w, "done: subagent task, nothing to clean")
 		return true
 	}
-	l, err := findLeftover(task, say)
-	if err != nil {
-		return refuse(err)
-	}
 	header, _, _ := strings.Cut(string(brief), "\n## ")
 	base := ""
 	if m := headerBaseRe.FindStringSubmatch(header); m != nil {
 		base = strings.TrimPrefix(m[1], "origin/")
 	}
-	if left := l.remove(base, say); len(left) > 0 {
+	baseSHA := ""
+	if m := baseRe.FindStringSubmatch(header); m != nil {
+		baseSHA = m[1]
+	}
+	// before findLeftover: the record says "merged", whatever the cleanup can still remove
+	recorded := recordMerged(task, baseSHA, base, into, w)
+	l, err := findLeftover(task, say)
+	if err != nil {
+		return refuse(err)
+	}
+	if into != "" && slices.Contains(append(taskBranches(filepath.Base(task)), l.branch), into) {
+		return refuse(fmt.Errorf("--into %s is the task's own branch", into))
+	}
+	l.into = into
+	left := l.remove(base, say)
+	if !recorded {
+		left = append(left, "ship.json record")
+	}
+	if len(left) > 0 {
 		fmt.Fprintln(w, "done: left "+strings.Join(left, ", "))
 		return false
 	}
@@ -170,17 +202,16 @@ func worktreeByTask(wts []worktreeEntry, id string) (worktreeEntry, error) {
 func findLeftover(task string, say func(string, ...any)) (leftover, error) {
 	l := leftover{task: task}
 	id := filepath.Base(task)
-	var sc stopCheck
-	data, err := os.ReadFile(filepath.Join(task, "stop-check.json"))
+	sc, err := readStopCheck(task)
 	byBranch := errors.Is(err, os.ErrNotExist)
-	if err != nil {
-		if !byBranch {
-			return l, fmt.Errorf("the executor's tree is unknown: %w", err)
-		}
-	} else {
-		if json.Unmarshal(data, &sc) != nil || !filepath.IsAbs(sc.Tree) {
-			return l, errors.New("stop-check.json names no executor tree")
-		}
+	var pathErr *os.PathError
+	switch {
+	case byBranch:
+	case errors.As(err, &pathErr):
+		return l, fmt.Errorf("the executor's tree is unknown: %w", err)
+	case err != nil && !errors.Is(err, errStopHead), !filepath.IsAbs(sc.Tree): // a bad head is no recorded head
+		return l, errors.New("stop-check.json names no executor tree")
+	default:
 		l.tree, l.head = sc.Tree, sc.Head
 	}
 	common, err := commonDirBy(func(args ...string) (string, error) { return doneRun(".", "git", args...) }, task)
@@ -225,6 +256,11 @@ func findLeftover(task string, say func(string, ...any)) (leftover, error) {
 		return l, fmt.Errorf("%s is not a worktree of %s", l.tree, l.main)
 	case l.branch == "":
 		return l, fmt.Errorf("%s has a detached HEAD: its commits could be lost", l.tree)
+	}
+	if l.branch == "" {
+		if l.branch, err = l.branchByTask(id); err != nil {
+			return l, err
+		}
 	}
 	if err := l.checkClean(say); err != nil {
 		return l, err
@@ -355,7 +391,7 @@ func (l leftover) remove(base string, say func(string, ...any)) []string {
 		left = append(left, "worktree prune")
 	}
 	if l.branch == "" {
-		say("the branch of %s is unknown, none deleted", l.tree)
+		say("no branch feature/task/%s or task/%s exists: already gone, none deleted", filepath.Base(l.task), filepath.Base(l.task))
 		return left
 	}
 	if err := l.deleteBranch(base, say); err != nil {
@@ -367,7 +403,7 @@ func (l leftover) remove(base string, say func(string, ...any)) []string {
 
 // deleteBranch deletes the task branch when the merge is proven and no commit of the branch is outside what was merged.
 func (l leftover) deleteBranch(base string, say func(string, ...any)) error {
-	tip, err := doneRun(l.main, "git", "for-each-ref", "--format=%(objectname)", "refs/heads/"+l.branch)
+	tip, err := l.branchTip(l.branch)
 	if err != nil {
 		return err
 	}
@@ -385,17 +421,23 @@ func (l leftover) deleteBranch(base string, say func(string, ...any)) error {
 		return errors.New("it is the base branch")
 	}
 	var ship shipRecord
-	var proof string // the ref that proved the merge when it was not the base
+	var proof string // how the merge was proven when the base's ancestry did not (done_cherry.go)
 	if data, err := os.ReadFile(filepath.Join(l.task, "ship.json")); err == nil {
 		_ = json.Unmarshal(data, &ship) // unreadable: no pull request, the base has to prove the merge
 	}
 	if ship.PR > 0 {
 		err = l.mergedPR(ship, tip)
+		if err == nil && l.into != "" {
+			say("--into %s is ignored: pull request %d proves the merge", l.into, ship.PR)
+		}
 	} else {
 		proof, err = l.inBase(base, tip)
 	}
 	if err != nil {
 		return err
+	}
+	if l.branch == l.into {
+		return errors.New("it is the --into branch")
 	}
 	if _, err = doneRun(l.main, "git", "branch", "-D", l.branch); err != nil {
 		return err
@@ -420,58 +462,6 @@ func (l leftover) mergedPR(ship shipRecord, tip string) error {
 		return fmt.Errorf("pull request %d is %q, not MERGED", ship.PR, pr.State)
 	}
 	return l.ancestor(tip, ship.PRHead)
-}
-
-// inBase proves a merge without a pull request: against origin/<base> after a fetch, else origin's default branch, or
-// the local base when the repository has no origin. proof names the default branch when it, not the base, proved it.
-func (l leftover) inBase(base, tip string) (proof string, err error) {
-	if l.head == "" {
-		return "", errors.New("no pull request and no recorded head: the merge cannot be proven")
-	}
-	remotes, err := doneRun(l.main, "git", "remote")
-	if err != nil {
-		return "", err
-	}
-	// A name goes to git as an argument: it must not read as an option or a refspec.
-	usable := func(n string) bool { return n != "" && !strings.HasPrefix(n, "-") && !strings.ContainsRune(n, ':') }
-	hasOrigin := slices.Contains(strings.Fields(remotes), "origin")
-	if !usable(base) && !hasOrigin {
-		return "", fmt.Errorf("no usable base branch (%q)", base)
-	}
-	if !hasOrigin {
-		return "", l.bothIn("refs/heads/"+base, tip)
-	}
-	// The brief's base may be a feature branch (or unusable) while the work reached the default branch through an
-	// integration branch: the default branch proves the merge too, as strictly.
-	errBase := fmt.Errorf("no usable base branch (%q)", base)
-	if usable(base) {
-		if errBase = l.fetchedIn(base, tip); errBase == nil {
-			return "", nil
-		}
-	}
-	def := l.defaultBranch()
-	if !usable(def) || def == base {
-		return "", errBase
-	}
-	if err := l.fetchedIn(def, tip); err != nil {
-		return "", fmt.Errorf("base %q: %v; origin/%s: %v", base, errBase, def, err)
-	}
-	return "origin/" + def, nil
-}
-
-// fetchedIn fetches origin/<name> and proves head and tip are in it.
-func (l leftover) fetchedIn(name, tip string) error {
-	if _, err := doneRun(l.main, "git", "fetch", "origin", name); err != nil {
-		return err
-	}
-	return l.bothIn("refs/remotes/origin/"+name, tip)
-}
-
-func (l leftover) bothIn(ref, tip string) error {
-	if err := l.ancestor(l.head, ref); err != nil {
-		return err
-	}
-	return l.ancestor(tip, ref) // commits made after the stop check count too
 }
 
 // defaultBranch is origin's default branch as the server says it now (the local origin/HEAD goes stale and a fetch of

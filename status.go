@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -13,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 const statusUsage = "usage: horde status <task dir>"
@@ -176,6 +179,9 @@ func collectTaskStatus(dir string, brief briefInfo) statusView {
 	} else {
 		v.session = fmt.Sprintf("%s (title=%s, profile=%s)", sess.ID, sess.Title, sess.Profile)
 		row, rowErr := readStatusProfileRow(sess)
+		if row.Path == "" {
+			row.Path = tree
+		}
 		v.state, v.executorState = sessionState(id, row, rowErr)
 		v.output = sessionOutputTail(sess, 20)
 		v.context = sessionContext(sess, row, rowErr)
@@ -196,6 +202,7 @@ type statusProfileRow struct {
 	Conversation   string `json:"conversation"`
 	ConversationID string `json:"conversation_id"`
 	TranscriptPath string `json:"transcript_path"`
+	Path           string `json:"path"`
 }
 
 func readStatusProfileRow(sess deckSession) (statusProfileRow, error) {
@@ -277,20 +284,34 @@ func taskExecutorLookup(id string, sc stopCheck, hasSC bool, wts []worktreeEntry
 }
 
 func antigravityActivity(taskID string, r statusProfileRow) (time.Time, error) {
+	t, _, err := antigravityActivityNote(taskID, r)
+	return t, err
+}
+
+// agyLookup is the conversation found for a task and what the caller should say about how: note is
+// shown in the state, wsErr is set when the workspace route failed (the title route answered).
+type agyLookup struct {
+	id    string
+	note  string
+	wsErr error
+}
+
+func antigravityActivityNote(taskID string, r statusProfileRow) (time.Time, agyLookup, error) {
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" {
-		return time.Time{}, errors.New("home directory is unknown")
+		return time.Time{}, agyLookup{}, errors.New("home directory is unknown")
 	}
 	convDir := filepath.Join(home, ".gemini", "antigravity-cli", "conversations")
-	convID, err := findAgyConversation(taskID, convDir, r)
+	lk, err := findAgyConversation(taskID, convDir, r)
 	if err != nil {
-		return time.Time{}, err
+		return time.Time{}, agyLookup{}, err
 	}
-	return agyActivityTime(convDir, convID)
+	t, err := agyActivityTime(convDir, lk.id)
+	return t, lk, err
 }
 
 func antigravityState(taskID string, r statusProfileRow) (display, record string) {
-	mtime, err := antigravityActivity(taskID, r)
+	mtime, lk, err := antigravityActivityNote(taskID, r)
 	if err != nil {
 		return fmt.Sprintf("unknown: %v", err), "unknown"
 	}
@@ -302,63 +323,191 @@ func antigravityState(taskID string, r statusProfileRow) (display, record string
 	if age <= 2*time.Minute {
 		state = "working"
 	}
-	return fmt.Sprintf("%s (activity %s, %s ago)", state, mtime.Format(time.RFC3339), age.Round(time.Second)), state
+	return fmt.Sprintf("%s (activity %s, %s ago%s)", state, mtime.Format(time.RFC3339), age.Round(time.Second), lk.note), state
 }
 
+// agyTitleMatches: the task id as a whole token, so LEDGER-12 does not match LEDGER-123.
 func agyTitleMatches(title, taskID string) bool {
-	return title == "Implement Task "+taskID || strings.HasPrefix(title, "Task "+taskID+":")
+	isTok := func(r rune) bool {
+		return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '-' || r == '_'
+	}
+	for from := 0; from < len(title); {
+		i := strings.Index(title[from:], taskID)
+		if i < 0 {
+			return false
+		}
+		i += from
+		end := i + len(taskID)
+		before, _ := utf8.DecodeLastRuneInString(title[:i])
+		after, _ := utf8.DecodeRuneInString(title[end:])
+		if (i == 0 || !isTok(before)) && (end == len(title) || !isTok(after)) {
+			return true
+		}
+		from = i + 1
+	}
+	return false
 }
 
-func newestAgyConv(convDir string, ids []string) (string, bool) {
+type agyConv struct{ id, title string }
+
+// agyWorkspaceConvs lists top-level conversations whose recorded workspace is tree, read from
+// conversation_summaries.db (next to the conversations dir) through the sqlite3 CLI. The live
+// database is WAL-mode and agy owns it, so a snapshot (db + wal) is queried in a temp dir: nothing
+// is written next to agy's files, and no -shm is needed there. The two copies are not atomic: a
+// checkpoint between them gives an error here, and the caller falls back to the title with a note.
+func agyWorkspaceConvs(convDir, tree string) ([]agyConv, error) {
+	src := filepath.Join(filepath.Dir(convDir), "conversation_summaries.db")
+	tmp, err := os.MkdirTemp("", "horde-agy-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(tmp)
+	for _, suffix := range []string{"", "-wal"} {
+		data, err := os.ReadFile(src + suffix)
+		if err != nil {
+			if suffix != "" && errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			return nil, fmt.Errorf("conversation_summaries.db: %w", err)
+		}
+		if err := os.WriteFile(filepath.Join(tmp, "s.db"+suffix), data, 0o600); err != nil {
+			return nil, err
+		}
+	}
+	out, err := doneRun(".", "sqlite3", "-json", filepath.Join(tmp, "s.db"),
+		"select conversation_id, title, workspace_uris from conversation_summaries where nesting_depth = 0")
+	if err != nil {
+		return nil, fmt.Errorf("conversation_summaries.db: %w", err)
+	}
+	if strings.TrimSpace(out) == "" {
+		return nil, nil
+	}
+	var rows []struct {
+		ID    string `json:"conversation_id"`
+		Title string `json:"title"`
+		URIs  string `json:"workspace_uris"`
+	}
+	if err := json.Unmarshal([]byte(out), &rows); err != nil {
+		return nil, fmt.Errorf("conversation_summaries.db: unexpected sqlite3 output: %w", err)
+	}
+	var found []agyConv
+	parsed := 0
+	for _, row := range rows {
+		var list []string
+		if row.ID == "" || json.Unmarshal([]byte(row.URIs), &list) != nil {
+			continue
+		}
+		parsed++
+		for _, raw := range list {
+			u, err := url.Parse(raw)
+			if err != nil || u.Scheme != "file" || (u.Host != "" && u.Host != "localhost") {
+				continue
+			}
+			if samePath(u.Path, tree) {
+				found = append(found, agyConv{row.ID, row.Title})
+				break
+			}
+		}
+	}
+	if len(rows) > 0 && parsed == 0 {
+		return nil, fmt.Errorf("conversation_summaries.db: %d rows, none with readable workspace_uris (format changed?)", len(rows))
+	}
+	return found, nil
+}
+
+// newestAgyConv: the candidate with the newest activity. An empty list is ("", nil); candidates that
+// all fail to give an activity time are an error naming the last failure.
+func newestAgyConv(convDir string, ids []string) (string, error) {
 	bestID := ""
 	var bestTime time.Time
+	var lastErr error
 	for _, id := range ids {
 		mt, err := agyActivityTime(convDir, id)
 		if err != nil {
+			lastErr = err
 			continue
 		}
 		if bestID == "" || mt.After(bestTime) {
 			bestID, bestTime = id, mt
 		}
 	}
-	return bestID, bestID != ""
+	if bestID == "" && lastErr != nil {
+		return "", fmt.Errorf("no activity time for %d conversations, last: %w", len(ids), lastErr)
+	}
+	return bestID, nil
 }
 
-func findAgyConversation(taskID, convDir string, r statusProfileRow) (string, error) {
+func findAgyConversation(taskID, convDir string, r statusProfileRow) (agyLookup, error) {
 	if r.Conversation != "" {
-		return r.Conversation, nil
+		return agyLookup{id: r.Conversation}, nil
 	}
 	if r.ConversationID != "" {
-		return r.ConversationID, nil
+		return agyLookup{id: r.ConversationID}, nil
 	}
 	fields := strings.Fields(r.Command)
 	for i, f := range fields {
 		if f == "--conversation" && i+1 < len(fields) {
-			return fields[i+1], nil
+			return agyLookup{id: fields[i+1]}, nil
 		}
 		if id, ok := strings.CutPrefix(f, "--conversation="); ok && id != "" {
-			return id, nil
+			return agyLookup{id: id}, nil
+		}
+	}
+
+	// Workspace route: among the tree's conversations, those titled for the task win (newest of them);
+	// reviewers and other agy sessions in the same tree are untitled or titled otherwise.
+	var wsErr error
+	if r.Path != "" {
+		var ws []agyConv
+		if ws, wsErr = agyWorkspaceConvs(convDir, r.Path); wsErr == nil && len(ws) > 0 {
+			var titled, all []string
+			for _, c := range ws {
+				all = append(all, c.id)
+				if agyTitleMatches(c.title, taskID) {
+					titled = append(titled, c.id)
+				}
+			}
+			ids, note := titled, ""
+			if len(titled) == 0 {
+				ids = all
+				note = fmt.Sprintf("; %d conversations in this workspace, none titled for %s; newest taken", len(all), taskID)
+			}
+			best, err := newestAgyConv(convDir, ids)
+			if err == nil && best != "" {
+				return agyLookup{id: best, note: note}, nil
+			}
+			wsErr = err
 		}
 	}
 
 	out, listErr := doneRun(".", "agy", "conversations", "list", "--limit", "0", "--sort", "age")
 	if listErr != nil {
-		return "", fmt.Errorf("agy conversations list: %w", listErr)
+		if wsErr != nil {
+			return agyLookup{}, fmt.Errorf("agy conversations list: %w; workspace lookup also failed: %v", listErr, wsErr)
+		}
+		return agyLookup{}, fmt.Errorf("agy conversations list: %w", listErr)
 	}
 	var titleMatches []string
 	for _, line := range strings.Split(out, "\n") {
 		id, title, ok := parseAgyConvLine(line)
-		if !ok {
-			continue
-		}
-		if agyTitleMatches(title, taskID) {
+		if ok && agyTitleMatches(title, taskID) {
 			titleMatches = append(titleMatches, id)
 		}
 	}
-	if best, ok := newestAgyConv(convDir, titleMatches); ok {
-		return best, nil
+	best, err := newestAgyConv(convDir, titleMatches)
+	if err != nil {
+		wsErr = errors.Join(wsErr, err)
+	} else if best != "" {
+		lk := agyLookup{id: best, wsErr: wsErr}
+		if wsErr != nil {
+			lk.note = fmt.Sprintf("; workspace lookup failed (%v), matched by title", wsErr)
+		}
+		return lk, nil
 	}
-	return "", fmt.Errorf("no antigravity conversation titled for task %s", taskID)
+	if wsErr != nil {
+		return agyLookup{}, fmt.Errorf("no antigravity conversation titled for task %s (%v)", taskID, wsErr)
+	}
+	return agyLookup{}, fmt.Errorf("no antigravity conversation titled for task %s", taskID)
 }
 
 func parseAgyConvLine(line string) (id, title string, ok bool) {

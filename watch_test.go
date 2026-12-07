@@ -1098,6 +1098,7 @@ func TestWatchExecClaimedGaveUpRewriteSameID(t *testing.T) {
 
 func TestWatchExecClaimedSkipsClaudeChildOfLead(t *testing.T) {
 	r := newDeckRig(t)
+	r.peekFake() // empty inbox: the lead has seen it (watch_lead_test.go)
 	r.registerRepos(r.main)
 	r.tick() // seed empty repo first
 
@@ -1755,5 +1756,110 @@ func TestWatchOffersDigestRowsOnly(t *testing.T) {
 	}
 	if want := []string{"row note", "row digest", "row digest-error"}; !slices.Equal(got, want) {
 		t.Errorf("offered %q, want %q", got, want)
+	}
+}
+
+func TestWatchExecDoneClaimStopsTheOffer(t *testing.T) {
+	r := newDeckRig(t)
+	r.registerRepos(r.main)
+	r.sessionsFull(fakeFullSession{id: "lead-1", title: "my-lead", profile: "personal", path: r.main, status: "waiting"})
+	r.tick() // seeds the repository
+	taskDir := r.writeBrief(r.main, "T1", "my-lead")
+	sc := stopCheck{OK: true, ReportSHA256: "abc123", Head: "deadbeef", CheckedAt: time.Now().Format(time.RFC3339Nano)}
+	r.writeStopCheck(taskDir, sc)
+	id := claimedEventID(canon(taskDir), sc)
+	r.claimed(id, "lead-1", time.Hour, true)
+	r.tick()
+	if r.sends() != 0 {
+		t.Fatalf("a done ex- event was offered: %d sends", r.sends())
+	}
+}
+
+// execRig is a repository with one executor task whose stop check claims completion, and two live leads; it returns
+// the task's ex- event id.
+func execRig(t *testing.T) (*deckRig, string) {
+	t.Helper()
+	r := newDeckRig(t)
+	r.registerRepos(r.main)
+	r.sessionsFull(
+		fakeFullSession{id: "lead-1", title: "my-lead", profile: "personal", path: r.main, status: "waiting"},
+		fakeFullSession{id: "lead-2", title: "other-lead", profile: "personal", path: r.wt, status: "waiting"},
+	)
+	r.tick() // seeds the repository
+	taskDir := r.writeBrief(r.main, "T1", "my-lead")
+	sc := stopCheck{OK: true, ReportSHA256: "abc123", Head: "deadbeef", CheckedAt: time.Now().Format(time.RFC3339Nano)}
+	r.writeStopCheck(taskDir, sc)
+	return r, claimedEventID(canon(taskDir), sc)
+}
+
+func TestWatchExecLiveClaimHoldsTheOfferLikeFeedback(t *testing.T) {
+	r, id := execRig(t)
+	r.claimed(id, "lead-2", time.Hour, false) // a live session holds it, even another lead
+	r.tick()
+	if r.sends() != 0 {
+		t.Fatalf("an ex- event held by a live session was offered: %d sends", r.sends())
+	}
+	r.claimed(id, "ghost", time.Hour, false) // a holder agent-deck does not list is not live
+	r.tick()
+	if r.received("lead-1", id) != 1 {
+		t.Fatalf("an ex- event whose holder is gone was not offered:\n%s", r.sent("lead-1"))
+	}
+}
+
+func TestWatchOwnerLiveClaimHoldsTheOffer(t *testing.T) {
+	r := ownerRig(t, twoIssues)
+	y, m, d := time.Now().Date()
+	day := noon(y, m, d)
+	clock(t, day)
+	id := ownerEventID("acme/widget", r.main, day.Format("2006-01-02"))
+	r.claimed(id, "lead", time.Hour, false)
+	r.tick()
+	if r.sends() != 0 {
+		t.Fatalf("an ow- event held by a live session was offered: %d sends", r.sends())
+	}
+}
+
+func TestWatchExecDoneTakeThenRealTickDoesNotOffer(t *testing.T) {
+	r, id := execRig(t)
+	write(t, filepath.Join(r.fake, "fail.lead-1"), "") // the first send fails, so the id is in the state and still due
+	r.tick()
+	if _, ok := r.offered()[id]; !ok || r.sent("lead-1") != "" {
+		t.Fatalf("setup: offers %v, sent %q", r.offered(), r.sent("lead-1"))
+	}
+	r.take(0, "took "+id, id)
+	r.take(0, "done "+id, "--done", id)
+	if err := os.Remove(filepath.Join(r.fake, "fail.lead-1")); err != nil {
+		t.Fatal(err)
+	}
+	r.tick()
+	if r.received("lead-1", id) != 0 {
+		t.Fatalf("a done ex- event was offered after the take:\n%s", r.sent("lead-1"))
+	}
+}
+
+func TestWatchClaimReadFailureLeavesNoticesUnclaimedAndOffersGoOn(t *testing.T) {
+	r, id := execRig(t)
+	note := r.note("still offered")
+	st := r.state()
+	st.Offers["fb-0000000000"] = map[string]*watchOffer{"lead-1": {}} // an event that is no longer open
+	b, err := json.Marshal(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(r.home, "watch.json"), string(b))
+	// agent-deck runs after the first claim read: it turns the claims directory into a file
+	claims := filepath.Join(r.home, "claims")
+	t.Setenv("CLAIMS", claims)
+	path := filepath.Join(r.bin, "agent-deck")
+	write(t, path, strings.Replace(read(t, path), "echo \"$p $*\"", "[ -f \"$CLAIMS\" ] || { rm -rf \"$CLAIMS\"; : > \"$CLAIMS\"; }\necho \"$p $*\"", 1))
+	code, out := horde(t, "watch", "--repo", r.main)
+	if code != 0 || strings.Count(out, "reading claims for executor and owner notices") != 1 {
+		t.Fatalf("want one warning and exit 0, got %d: %s", code, out)
+	}
+	if r.received("lead-1", id) != 1 || r.received("lead-1", note) != 1 {
+		t.Fatalf("notice %s and note %s should both be offered:\n%s", id, note, r.sent("lead-1"))
+	}
+	if _, ok := r.offered()["fb-0000000000"]; ok {
+		t.Fatalf("the prune was lost: %v", r.offered())
 	}
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -9,12 +10,13 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 )
 
-const shipUsage = "usage: horde ship <task> <pr>\n       horde ship --no-task <pr>"
+const shipUsage = "usage: horde ship [--keep] <task> <pr>\n       horde ship --no-task <pr>"
 
 // version is the git tag or describe string the binary was built from (-ldflags "-X main.version=<tag>").
 var version = ""
@@ -29,15 +31,110 @@ func versionString() string {
 	return commit
 }
 
-// prHead is the head commit of a pull request, read from GitHub in the main checkout.
-var prHead = func(main string, pr int) (string, error) {
-	cmd := exec.Command("gh", "pr", "view", strconv.Itoa(pr), "--json", "headRefOid", "-q", ".headRefOid")
-	cmd.Dir = main
-	out, err := cmd.Output()
-	if err != nil {
-		return "", fmt.Errorf("gh pr view %d: %w", pr, err)
+// prInfo is what GitHub shows of a pull request's head branch.
+type prInfo struct {
+	Oid   string `json:"headRefOid"`
+	Ref   string `json:"headRefName"`
+	Cross bool   `json:"isCrossRepository"`
+}
+
+const (
+	shipCallTimeout = 10 * time.Second // one gh or ls-remote call
+	shipPollEvery   = 3 * time.Second
+	shipWaitLimit   = 30 * time.Second
+)
+
+// shipSleep and shipNow are replaced by tests (the shape of sleep and now in scripts/ship/main.go).
+var (
+	shipSleep = time.Sleep
+	shipNow   = time.Now
+)
+
+var sha40Re = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+// prHead reads the head of a pull request from GitHub in the main checkout.
+var prHead = func(main string, pr int, timeout time.Duration) (prInfo, error) {
+	var info prInfo
+	out, err := doneRunFor(timeout, nil, main, "gh", "pr", "view", strconv.Itoa(pr), "--json", "headRefOid,headRefName,isCrossRepository")
+	if err == nil {
+		if err = json.Unmarshal([]byte(out), &info); err != nil {
+			err = fmt.Errorf("gh pr view %d: %w", pr, err)
+		}
 	}
-	return strings.TrimSpace(string(out)), nil
+	return info, err
+}
+
+// pushedHead is the sha origin holds for exactly refs/heads/<ref>; "" when it cannot be told (a note says why
+// when origin could not be read) or the branch is absent.
+func pushedHead(main, ref string, stderr io.Writer) string {
+	out, err := doneRunFor(shipCallTimeout, nil, main, "git", "ls-remote", "origin", "refs/heads/"+ref)
+	if err != nil {
+		line, _, _ := strings.Cut(err.Error(), "\n")
+		fmt.Fprintf(stderr, "note: could not read origin's branch %s (%s); not checking for GitHub lag\n", ref, line)
+		return ""
+	}
+	for _, line := range strings.Split(out, "\n") {
+		if f := strings.Fields(line); len(f) == 2 && f[1] == "refs/heads/"+ref && sha40Re.MatchString(f[0]) {
+			return f[0]
+		}
+	}
+	return ""
+}
+
+type waitedRecord struct {
+	Old      string `json:"old"`
+	Pushed   string `json:"pushed"`
+	Seconds  int    `json:"seconds"`
+	CaughtUp bool   `json:"caught_up"` // the wait ended because GitHub showed the pushed or a newer head
+}
+
+// readPRHead reads the PR head and, when origin holds a different sha for its branch (GitHub lags a push),
+// re-reads it every shipPollEvery until it equals the pushed sha or moves off the first read (a newer push),
+// for at most shipWaitLimit from the first read. refuse is a message when GitHub never caught up.
+func readPRHead(main string, pr int, stderr io.Writer) (head string, w *waitedRecord, refuse string, err error) {
+	start := shipNow()
+	info, err := prHead(main, pr, shipCallTimeout)
+	if err != nil || !sha40Re.MatchString(info.Oid) {
+		if err == nil {
+			err = fmt.Errorf("GitHub answered %q", info.Oid)
+		}
+		return "", nil, "", err
+	}
+	head = info.Oid
+	if info.Cross || info.Ref == "" {
+		return head, nil, "", nil
+	}
+	pushed := pushedHead(main, info.Ref, stderr)
+	if pushed == "" || pushed == head {
+		return head, nil, "", nil
+	}
+	fmt.Fprintf(stderr, "waiting for GitHub to show the pushed head %s on PR %d\n", pushed, pr)
+	w = &waitedRecord{Old: head, Pushed: pushed}
+	var lastErr error
+	for {
+		left := shipWaitLimit - shipNow().Sub(start)
+		if left > 0 {
+			shipSleep(min(shipPollEvery, left))
+			left = shipWaitLimit - shipNow().Sub(start)
+		}
+		if left <= 0 {
+			msg := fmt.Sprintf("not accepted, nothing was run: GitHub still shows %s on PR %d after %d s but the pushed branch is at %s", head, pr, int(shipNow().Sub(start)/time.Second), pushed)
+			if lastErr != nil {
+				msg += fmt.Sprintf(" (last re-read failed: %v)", lastErr)
+			}
+			return head, w, msg + "; run horde ship again", nil
+		}
+		again, e := prHead(main, pr, min(shipCallTimeout, left))
+		if e == nil && !sha40Re.MatchString(again.Oid) {
+			e = fmt.Errorf("GitHub answered %q", again.Oid)
+		}
+		lastErr = e
+		w.Seconds = int(shipNow().Sub(start) / time.Second)
+		if e == nil && (again.Oid == pushed || again.Oid != head) { // caught up, or a newer push moved it
+			w.CaughtUp = true
+			return again.Oid, w, "", nil
+		}
+	}
 }
 
 // shell runs the ship command as `<shell> -c <command>`.
@@ -75,37 +172,52 @@ func shipCommand(profile string) string {
 	return ""
 }
 
+// profileLine is the first profile line that starts with key, after any indent and list marker.
+func profileLine(data []byte, key string) (string, bool) {
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if len(line) > 1 && strings.ContainsRune("-*+", rune(line[0])) && line[1] == ' ' {
+			line = strings.TrimSpace(line[2:])
+		}
+		if strings.HasPrefix(line, key) {
+			return line, true
+		}
+	}
+	return "", false
+}
+
+// profileValue strips a value's HTML comment and quotes; none and TODO mean no value.
+func profileValue(v string) string {
+	v = unquote(strings.TrimSpace(commentRe.ReplaceAllString(strings.TrimSpace(v), "")))
+	if strings.EqualFold(v, "none") || strings.HasPrefix(v, "TODO") {
+		return ""
+	}
+	return v
+}
+
+func unquote(v string) string {
+	if len(v) >= 2 && strings.ContainsRune("\"'`", rune(v[0])) && v[len(v)-1] == v[0] {
+		return strings.TrimSpace(v[1 : len(v)-1])
+	}
+	return v
+}
+
 // postAcceptPaths reads the Post-accept paths globs from the profile; nil means none are allowed.
 func postAcceptPaths(profile string) []string {
 	data, _ := os.ReadFile(profile)
-	for _, line := range strings.Split(string(data), "\n") {
-		if !strings.HasPrefix(line, "Post-accept paths") {
-			continue
+	return parsePostAcceptPaths(data)
+}
+
+func parsePostAcceptPaths(data []byte) []string {
+	line, _ := profileLine(data, "Post-accept paths")
+	_, v, _ := strings.Cut(line, ":")
+	var globs []string
+	for _, part := range strings.Split(profileValue(v), ",") {
+		if p := unquote(strings.TrimSpace(part)); p != "" {
+			globs = append(globs, p)
 		}
-		_, v, ok := strings.Cut(line, ":")
-		if !ok {
-			return nil
-		}
-		v = strings.TrimSpace(commentRe.ReplaceAllString(strings.TrimSpace(v), ""))
-		if len(v) >= 2 && strings.ContainsRune("\"'`", rune(v[0])) && v[len(v)-1] == v[0] {
-			v = strings.TrimSpace(v[1 : len(v)-1])
-		}
-		if v == "" || strings.EqualFold(v, "none") || strings.HasPrefix(v, "TODO") {
-			return nil
-		}
-		var globs []string
-		for _, part := range strings.Split(v, ",") {
-			p := strings.TrimSpace(part)
-			if len(p) >= 2 && strings.ContainsRune("\"'`", rune(p[0])) && p[len(p)-1] == p[0] {
-				p = strings.TrimSpace(p[1 : len(p)-1])
-			}
-			if p != "" {
-				globs = append(globs, p)
-			}
-		}
-		return globs
 	}
-	return nil
+	return globs
 }
 
 // matchPostAcceptGlob reports whether filePath matches pat under the Post-accept paths rules:
@@ -260,14 +372,21 @@ type shipRecord struct {
 	PRHead     string            `json:"pr_head"`
 	Head       string            `json:"head"`
 	PostAccept *postAcceptRecord `json:"post_accept,omitempty"`
+	Waited     *waitedRecord     `json:"waited,omitempty"`
+	Proof      string            `json:"proof,omitempty"` // set by horde done only: how a merge without a pull request was proven
 }
 
 func runShip(args []string, stdout, stderr io.Writer) int {
+	keep := len(args) > 0 && args[0] == "--keep"
+	if keep {
+		args = args[1:]
+	}
 	noTask := len(args) > 0 && args[0] == "--no-task"
 	if noTask {
 		args = args[1:]
 	}
-	if len(args) != 2-btoi(noTask) || !digitsRe.MatchString(args[len(args)-1]) {
+	isFlag := func(a string) bool { return strings.HasPrefix(a, "-") }
+	if keep && noTask || slices.ContainsFunc(args, isFlag) || len(args) != 2-btoi(noTask) || !digitsRe.MatchString(args[len(args)-1]) {
 		fmt.Fprintln(stderr, shipUsage)
 		return 64
 	}
@@ -309,14 +428,28 @@ func runShip(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 	}
+	if !noTask {
+		if why := reviewGate(taskDir, sc.Head, sc.Head == "" || sc.Dirty); why != "" {
+			fmt.Fprintln(stdout, "not accepted, nothing was run: "+why)
+			return 1
+		}
+		if why := critiqueRefusal(taskDir); why != "" {
+			fmt.Fprintf(stdout, "not accepted, nothing was run: %s\n", why)
+			return 1
+		}
+	}
 	profilePath := filepath.Join(main, ".horde", "profile.md")
 	command := shipCommand(profilePath)
 	if command == "" {
 		return fail(1, "this project has no ship command: set the Ship command line in %s", profilePath)
 	}
-	head, err := prHead(main, pr)
-	if err != nil || head == "" {
+	head, waited, refuse, err := readPRHead(main, pr, stderr)
+	if err != nil {
 		return fail(3, "the head of pull request %d is unknown (%v); refusing to ship on a guess", pr, err)
+	}
+	if refuse != "" {
+		fmt.Fprintln(stdout, refuse)
+		return 1
 	}
 	var postAccept *postAcceptRecord
 	if !noTask {
@@ -367,15 +500,15 @@ func runShip(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	rec := shipRecord{PR: pr, Command: command, StartedAt: started.Format(time.RFC3339), FinishedAt: time.Now().Format(time.RFC3339),
-		Exit: code, LastLine: last.result(), PRHead: head, PostAccept: postAccept}
+		Exit: code, LastLine: last.result(), PRHead: head, PostAccept: postAccept, Waited: waited}
 	rec.OK = code == 0 && rec.LastLine == "DONE"
 	rec.Head, _ = gitOut("-C", main, "rev-parse", "HEAD")
 	path := filepath.Join(taskDir, "ship.json")
 	if noTask {
 		path = filepath.Join(main, ".horde", "ships", strconv.Itoa(pr)+".json")
-		_ = os.MkdirAll(filepath.Dir(path), 0o755)
+		_ = os.MkdirAll(filepath.Dir(path), 0o700)
 	}
-	if err := writeJSON(path, rec); err != nil {
+	if err := writeJSONMode(path, rec, 0o600); err != nil { // last_line is the ship command's own output
 		return fail(1, "cannot write %s: %v", path, err)
 	}
 	switch {
@@ -384,7 +517,10 @@ func runShip(args []string, stdout, stderr io.Writer) int {
 	case !rec.OK:
 		return fail(1, "the ship command exited 0 but its last line is %q, not DONE: not shipped", rec.LastLine)
 	}
-	if !noTask {
+	switch {
+	case keep:
+		fmt.Fprintf(stdout, "cleanup skipped (--keep): run horde done %s when the worktree is no longer needed\n", taskDir)
+	case !noTask:
 		cleanup(taskDir, stdout) // what it leaves behind is printed and never changes the result of the ship
 	}
 	out.release() // the held DONE: after the cleanup lines, and only for a recorded success

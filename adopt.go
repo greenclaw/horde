@@ -56,6 +56,9 @@ func runAdopt(args []string, stdout, stderr io.Writer) int {
 	if !ok || !samePath(task, filepath.Join(main, ".horde", "tasks", id)) {
 		return refuse("task dir is not under .horde/tasks")
 	}
+	if msg := endedTask(task); msg != "" {
+		return refuse("%s", msg)
+	}
 	briefPath := filepath.Join(task, "brief.md")
 	brief, err := parseBrief(briefPath)
 	if err != nil {

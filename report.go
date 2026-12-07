@@ -446,11 +446,11 @@ func reportProblems(dir string, ledgers []string, noLedger bool, fresh string) [
 			expected[normalise(c.Check)] = c.expectedExit
 		}
 	}
-	return append(p, ledgerProblems(dw, ledgers, noLedger, fresh, changedList(r), brief.base, expected)...)
+	return append(p, ledgerProblems(dir, dw, ledgers, noLedger, fresh, changedList(r), brief.base, expected)...)
 }
 
 // ledgerProblems applies rules 5 and 6 to the passed command checks.
-func ledgerProblems(dw []any, ledgers []string, noLedger bool, fresh string, changed []string, base string, expected map[string]int) []string {
+func ledgerProblems(taskDir string, dw []any, ledgers []string, noLedger bool, fresh string, changed []string, base string, expected map[string]int) []string {
 	if noLedger {
 		return nil
 	}
@@ -478,8 +478,6 @@ func ledgerProblems(dw []any, ledgers []string, noLedger bool, fresh string, cha
 		return []string{fmt.Sprintf("ledger: not found at %s; the commands were never recorded, run each Done-when command as its own command in the session", strings.Join(ledgers, ", "))}
 	}
 	var p []string
-	var newest time.Time
-	var newestName string
 	// The tree being checked: the freshness directory, else the checkout the command runs in.
 	// An unknown tree must not silently accept every row, so a relative directory is made absolute first.
 	dir := fresh
@@ -489,27 +487,36 @@ func ledgerProblems(dw []any, ledgers []string, noLedger bool, fresh string, cha
 		dir, fresh = abs, abs
 	}
 	tree := treeRoot(dir)
-	if tree == "" {
-		return []string{fmt.Sprintf("ledger: %q is not inside a git checkout, so the tree the checks must have run in is unknown; run horde report check from your working tree or pass --fresh <its directory>", dir)}
-	}
-	if fresh != "" {
-		var err error
-		if newest, newestName, err = newestChange(fresh, changed, base); err != nil {
-			p = append(p, "freshness: "+err.Error())
-			fresh = ""
+	waiveTree, waiveReason := treeRuleWaived(taskDir, dir, tree, changed, base)
+	if tree == "" && !waiveTree {
+		probs := []string{fmt.Sprintf("ledger: %q is not inside a git checkout, so the tree the checks must have run in is unknown; run horde report check from your working tree or pass --fresh <its directory>", dir)}
+		if waiveReason != "" {
+			probs = append(probs, "tree rule not waived: "+waiveReason)
 		}
+		return probs
+	}
+	newestFor := func(string) (time.Time, string, string) { return time.Time{}, "", "" }
+	if fresh != "" {
+		newestFor, p = newestPerCheck(taskDir, dir, tree, changed, base, waiveTree)
+	}
+	checkTree := tree
+	if waiveTree {
+		checkTree = ""
 	}
 	for _, it := range items {
-		pr := proofOf(entries, it.check, tree, it.expected)
+		pr := proofOf(entries, it.check, checkTree, it.expected, waiveTree)
 		switch {
 		case !pr.passedAt.IsZero():
-			if fresh != "" && !pr.passedAt.After(newest) {
-				p = append(p, fmt.Sprintf("done_when[%d] %q: passed at %s but %s changed at %s; run the check again after your last change",
-					it.i, it.check, pr.passedAt.Format(time.RFC3339), newestName, newest.Format(time.RFC3339)))
+			if newest, newestName, why := newestFor(it.check); !newest.IsZero() && !pr.passedAt.After(newest) {
+				p = append(p, fmt.Sprintf("done_when[%d] %q: passed at %s but %s changed at %s; run the check again after your last change%s",
+					it.i, it.check, pr.passedAt.Format(time.RFC3339), newestName, newest.Format(time.RFC3339), why))
 			}
 		default:
 			p = append(p, proofProblem(pr, it.i, it.check, it.expected))
 		}
+	}
+	if len(p) > 0 && !waiveTree && waiveReason != "" {
+		p = append(p, "tree rule not waived: "+waiveReason)
 	}
 	return p
 }

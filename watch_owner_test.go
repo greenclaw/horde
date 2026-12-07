@@ -305,3 +305,15 @@ func TestWatchPlistHasGhDirectory(t *testing.T) {
 		t.Fatalf("%d, no gh dir %s in:\n%s", code, ghDir, out)
 	}
 }
+
+func TestWatchOwnerDoneClaimStopsTheOffer(t *testing.T) {
+	r := ownerRig(t, twoIssues)
+	y, m, d := time.Now().Date()
+	day := noon(y, m, d)
+	clock(t, day)
+	r.claimed(ownerEventID("acme/widget", r.main, day.Format("2006-01-02")), "lead", time.Hour, true)
+	r.tick()
+	if r.sends() != 0 {
+		t.Fatalf("a done ow- event was offered: %d sends", r.sends())
+	}
+}

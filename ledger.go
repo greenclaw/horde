@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -35,10 +34,10 @@ func appendLedger(path string, e entry) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_RDWR, 0o644)
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return err
 	}
@@ -220,6 +219,25 @@ func heredocWord(rs []rune) string {
 // normalise splits one command into words (quotes stay inside their word), drops leading VAR=value words and
 // redirections, and joins the rest with single spaces.
 func normalise(s string) string {
+	words := shellWords(s)
+	var out []string
+	for i := 0; i < len(words); i++ {
+		w := words[i]
+		if len(out) == 0 && assignRe.MatchString(w) {
+			continue
+		}
+		if m := redirectRe.FindStringSubmatch(w); m != nil {
+			if m[2] == "" {
+				i++ // the target is the next word
+			}
+			continue
+		}
+		out = append(out, w)
+	}
+	return strings.Join(out, " ")
+}
+
+func shellWords(s string) []string {
 	var words []string
 	var cur strings.Builder
 	var quote rune
@@ -256,21 +274,7 @@ func normalise(s string) string {
 	if in {
 		words = append(words, cur.String())
 	}
-	var out []string
-	for i := 0; i < len(words); i++ {
-		w := words[i]
-		if len(out) == 0 && assignRe.MatchString(w) {
-			continue
-		}
-		if m := redirectRe.FindStringSubmatch(w); m != nil {
-			if m[2] == "" {
-				i++ // the target is the next word
-			}
-			continue
-		}
-		out = append(out, w)
-	}
-	return strings.Join(out, " ")
+	return words
 }
 
 // proof says what the ledger shows about one check command.
@@ -281,6 +285,7 @@ type proof struct {
 	lastFailed                     bool   // failed after its newest pass
 	otherTree                      string // a tree other than the checked one where the check ran (set only when nothing counted)
 	failedExit                     *int   // exit of the newest deciding failure; nil means no exit was recorded
+	closest                        string // closest normalised command recorded in the checked tree
 }
 
 // treeRoot is the root of the checkout (main or worktree) that holds dir: the nearest ancestor with a .git entry,
@@ -313,51 +318,6 @@ func sameTree(rowTree, tree string) bool {
 	return err == nil && r == tree
 }
 
-// directoryInTree accepts a literal relative directory that cannot escape the command's cwd, or an absolute
-// directory that resolves into the recorded tree. Shell expansions and unresolvable absolute paths are not proof.
-func directoryInTree(dir, tree string) bool {
-	if tree == "" || dir == "" || strings.ContainsAny(dir, " \t\r\n$`~\\'\"*?[{}") {
-		return false
-	}
-	if strings.Contains("/"+dir+"/", "/../") {
-		return false
-	}
-	// ponytail: the ledger has no cwd, so relative symlinks can escape and CDPATH can redirect cd; record cwd to close this.
-	dir = filepath.Clean(dir)
-	if !filepath.IsAbs(dir) {
-		return true
-	}
-	resolved, err := filepath.EvalSymlinks(dir)
-	if err != nil {
-		return false
-	}
-	root := treeRoot(resolved)
-	return root != "" && sameTree(root, tree)
-}
-
-// directoryWrapperMatches recognises only (cd <dir> && <check>) and go -C <dir> <rest>. The subshell's cd and
-// check must be &&-segments of one group; a semicolon would let the check pass after a failed cd.
-func directoryWrapperMatches(segs []segment, i int, want, tree string) bool {
-	s := segs[i]
-	if s.piped {
-		return false
-	}
-	if rest, ok := strings.CutPrefix(s.text, "go -C "); ok {
-		if dir, cmd, found := strings.Cut(rest, " "); found {
-			return directoryInTree(dir, tree) && "go "+cmd == want
-		}
-	}
-	if i == 0 || segs[i-1].piped || segs[i-1].group != s.group {
-		return false
-	}
-	dir, ok := strings.CutPrefix(segs[i-1].text, "(cd ")
-	if !ok || strings.HasPrefix(dir, "-") || strings.HasPrefix(dir, "+") {
-		return false
-	}
-	cmd, ok := strings.CutSuffix(s.text, ")")
-	return ok && directoryInTree(dir, tree) && cmd == want
-}
-
 // runPassed compares the recorded exit with the brief's expectation. Successful rows of older ledgers have no exit
 // field, so OK remains their proof only for the default expectation of zero.
 func runPassed(e entry, expected int) bool {
@@ -367,31 +327,22 @@ func runPassed(e entry, expected int) bool {
 	return expected == 0 && e.OK
 }
 
-// proofOf looks for the check among the ledger's commands, only the rows of tree when tree is known: a row from
-// another tree is neither proof nor failure. A passing entry with expected exit 0 proves only the && segments of its
+// proofOf looks for the check among the ledger's commands. Rows from another tree are evaluated against tree and
+// count only when a directory wrapper names an absolute directory resolving into tree; otherwise a row from another
+// tree is neither proof nor failure. A passing entry with expected exit 0 proves only the && segments of its
 // LAST ;/newline group: an earlier group's exit code is hidden by what follows it. A non-zero expectation instead
 // requires the whole line, because no other segment of a chain can be credited with the line's exit code.
-func proofOf(entries []entry, check, tree string, expected int) proof {
+func proofOf(entries []entry, check, tree string, expected int, waiveTree bool) proof {
 	want := normalise(check)
+	wantTokens := shellWords(want)
 	var p proof
 	failedIDs := map[string]bool{} // a failing line cancels every passing line of the same call, wherever it sits
-	var here []entry
 	var other string
 	for _, e := range entries {
-		if !sameTree(e.Tree, tree) {
-			for _, s := range splitSegments(e.Cmd) {
-				if s.text == want {
-					other = e.Tree
-				}
-			}
-			continue
-		}
-		here = append(here, e)
 		if !runPassed(e, expected) && e.ID != "" && !(e.BG && e.OK && e.Exit == nil) {
 			failedIDs[e.ID] = true
 		}
 	}
-	entries = here
 	var newestAt time.Time // newest run that decides: a failure, or a pass as its own command; ties go to the later line
 	newestFailed := false
 	decide := func(e entry, passed bool) {
@@ -405,25 +356,51 @@ func proofOf(entries []entry, check, tree string, expected int) proof {
 			}
 		}
 	}
+	var bestClosest string
+	bestPrefix := 0
+	var bestTS time.Time
+	considerClosest := func(cand string, ts time.Time) {
+		if cand == "" || cand == want || strings.HasPrefix(cand, "(") {
+			return
+		}
+		if plen := commonPrefixLen(wantTokens, shellWords(cand)); plen > 0 {
+			if plen > bestPrefix || (plen == bestPrefix && !ts.Before(bestTS)) {
+				bestClosest, bestPrefix, bestTS = cand, plen, ts
+			}
+		}
+	}
 	for _, e := range entries {
 		failedCall := e.ID != "" && failedIDs[e.ID]
 		passed := runPassed(e, expected) && !failedCall
 		segs := splitSegments(e.Cmd)
+		evals := evalSegments(segs, e.Tree, tree, waiveTree)
 		last := -1
 		if len(segs) > 0 {
 			last = segs[len(segs)-1].group
 		}
 		for i, s := range segs {
+			ev := evals[i]
+			if !ev.inTree {
+				continue
+			}
 			switch {
 			case expected != 0 && s.or:
 				for _, st := range s.stages {
 					p.chained = p.chained || st == want
 				}
 			case s.piped:
+				matched := false
 				for _, st := range s.stages {
-					p.piped = p.piped || st == want
+					if st == want {
+						matched = true
+					}
 				}
-			case s.text != want && !directoryWrapperMatches(segs, i, want, e.Tree):
+				p.piped = p.piped || matched
+				if !matched && len(s.stages) > 0 {
+					considerClosest(s.stages[0], e.TS)
+				}
+			case ev.cmd != want:
+				considerClosest(ev.cmd, e.TS)
 			case expected != 0 && (len(segs) != 1 || s.text != want):
 				p.chained = true
 			case e.BG && e.OK && e.Exit == nil && !failedCall:
@@ -442,6 +419,14 @@ func proofOf(entries []entry, check, tree string, expected int) proof {
 				}
 			}
 		}
+		if !sameTree(e.Tree, tree) {
+			evalsOther := evalSegments(segs, e.Tree, e.Tree, false)
+			for i := range segs {
+				if !evals[i].inTree && evalsOther[i].inTree && evalsOther[i].cmd == want {
+					other = e.Tree
+				}
+			}
+		}
 	}
 	// The newest run decides: a pass at or before the newest failure proves nothing.
 	if newestFailed {
@@ -450,61 +435,15 @@ func proofOf(entries []entry, check, tree string, expected int) proof {
 	}
 	if p.passedAt.IsZero() {
 		p.otherTree = other
+		p.closest = bestClosest
 	}
 	return p
-}
-
-// newestChange is the reference time for freshness: the newest modification time among the tracked files that differ
-// from HEAD in the tree that holds dir, and the files the report lists in changed_files that exist (relative to the
-// top level, or absolute). Untracked files the report does not list are ignored. ponytail: a deleted file is not noticed.
-func newestChange(dir string, changed []string, base string) (time.Time, string, error) {
-	top, err := gitOut("-C", dir, "rev-parse", "--show-toplevel")
-	if err != nil {
-		return time.Time{}, "", err
-	}
-	out, err := gitOut("-C", top, "diff", "--name-only", "HEAD")
-	if err != nil {
-		return time.Time{}, "", err
-	}
-	if base != "" && exec.Command("git", "-C", top, "cat-file", "-e", base+"^{commit}").Run() == nil {
-		// files committed since the brief's Base sha; an unknown sha adds nothing
-		if more, err := gitOut("-C", top, "diff", "--name-only", base+"..HEAD"); err == nil {
-			out += "\n" + more
-		}
-	}
-	var newest time.Time
-	var name string
-	see := func(f string) {
-		if f == "" || strings.HasPrefix(f, ".horde/") {
-			return
-		}
-		if !filepath.IsAbs(f) {
-			f = filepath.Join(top, f)
-		}
-		if fi, err := os.Stat(f); err == nil && !fi.IsDir() && fi.ModTime().After(newest) {
-			newest, name = fi.ModTime(), f
-		}
-	}
-	for _, f := range strings.Split(out, "\n") {
-		see(f)
-	}
-	for _, f := range changed {
-		see(f)
-		if first, _, ok := strings.Cut(f, " "); ok { // "main.go (what changed)"
-			see(first)
-		}
-	}
-	if name != "" {
-		if rel, err := filepath.Rel(top, name); err == nil && !strings.HasPrefix(rel, "..") {
-			name = rel
-		}
-	}
-	return newest, name, nil
 }
 
 // proofProblem is the problem line for check number i when the ledger holds no passing run of it.
 func proofProblem(pr proof, i int, check string, expected int) string {
 	var why string
+	noExactRun := false
 	switch {
 	case pr.lastFailed && expected != 0 && pr.failedExit != nil:
 		why = fmt.Sprintf("its last run exited %d, expected %d; run it again after fixing", *pr.failedExit, expected)
@@ -528,8 +467,15 @@ func proofProblem(pr proof, i int, check string, expected int) string {
 		why = "ran only inside a pipe, which hides the exit code; run the check as its own command without a pipe"
 	case pr.otherTree != "":
 		why = "ran only in another tree, " + pr.otherTree + "; run it in the tree you are checking"
+		noExactRun = true
 	default:
 		why = "never ran in the recorded session; run it as its own command after your last change"
+		noExactRun = true
+	}
+	if noExactRun && pr.closest != "" {
+		if diff := tokenDiff(shellWords(normalise(check)), shellWords(pr.closest)); diff != "" {
+			why += fmt.Sprintf("; closest recorded: %q %s", singleLineToken(pr.closest), diff)
+		}
 	}
 	return fmt.Sprintf("done_when[%d] %q: %s", i, check, why)
 }

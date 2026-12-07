@@ -32,7 +32,7 @@ var (
 // look at the pause, the --keep-model flag or an earlier switch.
 func escalates(file, text string, r statusProfileRow) bool {
 	m := fixRoundFile.FindStringSubmatch(filepath.Base(file))
-	if m == nil || r.Tool != "claude" || r.Model != "sonnet" && !strings.HasPrefix(r.Model, "claude-sonnet-") {
+	if m == nil || r.Tool != "claude" || modelFamily(r.Model) != "sonnet" {
 		return false
 	}
 	if n, _ := strconv.Atoi(m[1]); n < 2 {
@@ -48,43 +48,69 @@ func escalates(file, text string, r statusProfileRow) bool {
 	return false
 }
 
-// alreadySwitched is true when sends.jsonl holds a successful model row: the executor is on opus by our hand.
-func alreadySwitched(dir string) bool {
-	data, _ := os.ReadFile(filepath.Join(dir, "sends.jsonl"))
+// alreadySwitched is true when the last successful model row in sends.jsonl (refused rows do not count) names opus:
+// the executor is on opus by our hand.
+func alreadySwitched(dir string) bool { return lastSwitchedModel(dir) == "opus" }
+
+// lastSwitchedModel is the model of the last successful model row in sends.jsonl, "" when there is none. It is the
+// current model even when agent-deck's own record lags (a "switched; set failed" row).
+func lastSwitchedModel(dir string) string {
+	r, _ := lastSwitched(dir)
+	return r.Model
+}
+
+// lastSwitched is the last successful model row of sends.jsonl; a missing file is no row, any other read error is
+// returned.
+func lastSwitched(dir string) (sendRow, error) {
+	data, err := os.ReadFile(filepath.Join(dir, "sends.jsonl"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return sendRow{}, err
+	}
+	var last sendRow
 	for _, line := range strings.Split(string(data), "\n") {
 		var r sendRow
 		if json.Unmarshal([]byte(line), &r) == nil && r.Kind == "model" && strings.HasPrefix(r.Result, "switched") {
-			return true
+			last = r
 		}
 	}
-	return false
+	return last, nil
 }
 
-// switchToOpus runs the switch and records its attempt in sends.jsonl. It returns "" when the switch is proven, else
-// the reason. A failed persist step is only a warning.
+// switchToOpus is the escalation's switch: switchRow with the send's own row, so the row keeps its file and head.
 func switchToOpus(dir string, sess deckSession, row sendRow, stderr interface{ Write([]byte) (int, error) }) string {
-	reason := runModelCommand(sess)
-	row.Kind, row.Model, row.SendID = "model", "opus", ""
-	if reason == "" {
+	return switchRow(dir, sess, row, "opus", stderr)
+}
+
+// switchModel switches sess to model and records the attempt, with the reason, in sends.jsonl. It returns "" when the
+// switch is proven, else why not.
+func switchModel(dir string, sess deckSession, model, reason string, stderr interface{ Write([]byte) (int, error) }) string {
+	return switchRow(dir, sess, sendRow{Reason: reason}, model, stderr)
+}
+
+// switchRow runs the switch and records its attempt. A failed persist step is only a warning.
+func switchRow(dir string, sess deckSession, row sendRow, model string, stderr interface{ Write([]byte) (int, error) }) string {
+	why := runModelCommand(sess, model)
+	row.Kind, row.Model, row.SendID = "model", model, ""
+	if why == "" {
 		row.Result = "switched"
-		if out, errOut, err := deckRun(sess, "session", "set", sess.ID, "model", "opus"); err != nil {
-			why := foldLines(err.Error() + ": " + out + errOut)
-			row.Result += "; set failed: " + why
-			fmt.Fprintln(stderr, "horde: warning: session set model opus failed:", why)
+		if out, errOut, err := deckRun(sess, "session", "set", sess.ID, "model", model); err != nil {
+			f := foldLines(err.Error() + ": " + out + errOut)
+			row.Result += "; set failed: " + f
+			fmt.Fprintln(stderr, "horde: warning: session set model "+model+" failed:", f)
 		}
 	} else {
-		row.Result = "refused: " + reason
+		row.Result = "refused: " + why
 	}
 	row.At = time.Now().UTC().Format(time.RFC3339)
 	if err := appendSendRow(dir, row); err != nil {
 		fmt.Fprintln(stderr, "horde: sends.jsonl not written:", err)
 	}
-	return reason
+	return why
 }
 
 // runModelCommand returns "" when agent-deck's verdict says the switch succeeded, else why not.
-func runModelCommand(sess deckSession) string {
-	out, errOut, err := deckRun(sess, "session", "command", sess.ID, "/model opus", "--json", "--wait-idle", switchWaitIdle)
+func runModelCommand(sess deckSession, model string) string {
+	out, errOut, err := deckRun(sess, "session", "command", sess.ID, "/model "+model, "--json", "--wait-idle", switchWaitIdle)
 	var v struct {
 		OK    *bool  `json:"ok"`
 		Error string `json:"error"`

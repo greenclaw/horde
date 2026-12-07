@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -59,7 +60,10 @@ type rowEvent struct {
 
 var (
 	// A tool name is word characters (MCP names add "-"), so a quoted "PreToolUse:<Tool> hook error" is not one.
-	refusalRe  = regexp.MustCompile(`PreToolUse:([\w-]+) hook error: `)
+	// A refusal is the prefix opening the result, right after <tool_use_error>, or right after "Permission denied for <Tool>: "
+	// (also inside a script result's <refused> block or message field); the same words mid-text, in a file a tool read,
+	// a diff or grep output, are not one (DIGEST-LABEL).
+	refusalRe  = regexp.MustCompile(`(?:\A|<tool_use_error>|Permission denied for [\w-]+: )PreToolUse:([\w-]+) hook error: `)
 	backtickRe = regexp.MustCompile("`([^`]*)`")
 )
 
@@ -130,12 +134,20 @@ func rowEvents(row map[string]any, add func(rowEvent)) {
 			continue
 		}
 		text := strings.Join(partsText(item["content"]), "")
-		m := refusalRe.FindStringSubmatchIndex(text)
-		if m == nil {
-			continue
+		// A script result lists a refused call twice: in its <refused> block and again as "[error] …" in the output.
+		// With a block, only the block counts.
+		if i := strings.Index(text, "<refused>"); i >= 0 {
+			text, _, _ = strings.Cut(text[i+len("<refused>"):], "</refused>")
 		}
-		reason, _, _ := strings.Cut(text[m[1]:], "\n")
-		add(rowEvent{eventID{eventRefusal, str(item, "tool_use_id")}, refusalKey(text[m[2]:m[3]], reason), triggerOf(reason)})
+		for i, m := range refusalRe.FindAllStringSubmatchIndex(text, -1) {
+			reason, _, _ := strings.Cut(text[m[1]:], "\n")
+			reason = strings.TrimRight(reason, `",.`) // the same refusal quoted in a script result (refused: "…." / message: "…",) gets the same label
+			id := str(item, "tool_use_id")
+			if i > 0 { // several refused calls in one script result: one event each
+				id += "#" + strconv.Itoa(i)
+			}
+			add(rowEvent{eventID{eventRefusal, id}, refusalKey(text[m[2]:m[3]], reason), triggerOf(reason)})
+		}
 	}
 	if row["type"] != "user" || row["isMeta"] != true {
 		return

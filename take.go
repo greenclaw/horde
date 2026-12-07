@@ -81,7 +81,18 @@ func take(op, id, session, profile string) (string, error) {
 			}
 			known = slices.ContainsFunc(rows, func(r reminderRow) bool { return reminderID(r) == id })
 		}
+		if !known && (strings.HasPrefix(id, "ex-") || strings.HasPrefix(id, "ow-")) {
+			// executor and owner notices live only in the watch state; atomic writes make an unlocked read safe
+			st, err := loadWatchState(filepath.Join(dir, "watch.json"))
+			if err != nil {
+				return "", fmt.Errorf("%s is not a current event: no feedback note or reminder has that id, and the watch state is unreadable: %w", id, err)
+			}
+			_, known = st.Offers[id]
+		}
 		if !known {
+			if strings.HasPrefix(id, "ex-") || strings.HasPrefix(id, "ow-") {
+				return "", fmt.Errorf("%s is not a current event: no feedback note or reminder has that id and it is no longer in the watch state", id)
+			}
 			return "", fmt.Errorf("%s is not a current event: no feedback note or reminder has that id", id)
 		}
 	}

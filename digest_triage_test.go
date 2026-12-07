@@ -25,12 +25,22 @@ func newTriageRig(t *testing.T, mode, answer string) *triageRig {
 	resp, _ := json.Marshal(map[string]any{"result": answer, "is_error": false,
 		"usage": map[string]int{"input_tokens": 10, "output_tokens": 20, "cache_creation_input_tokens": 30, "cache_read_input_tokens": 40}})
 	script := "#!/bin/sh\ncat > \"$FAKE/stdin\"\n" + map[string]string{
-		"ok":      "cat \"$FAKE/resp\"\n",
-		"junk":    "echo 'not json at all'\n",
-		"exit1":   "echo 'not logged in' >&2\nexit 1\n",
-		"timeout": "exec sleep 5\n",
-		"workerr": "echo \"cannot open $HOME/work/x\" >&2\nexit 1\n",
-		"jsonerr": "echo '{\"is_error\":true,\"result\":\"Not logged in - run /login\"}'\nexit 1\n",
+		"ok":         "cat \"$FAKE/resp\"\n",
+		"junk":       "echo 'not json at all'\n",
+		"exit1":      "echo 'not logged in' >&2\nexit 1\n",
+		"timeout":    "exec sleep 30\n",
+		"workerr":    "echo \"cannot open $HOME/work/x\" >&2\nexit 1\n",
+		"warnerr":    "echo 'Warning: claude.ai MCP servers blocked by enterprise policy' >&2\necho '{\"is_error\":true,\"result\":\"API Error: 529 overloaded\"}'\nexit 1\n",
+		"stderrwork": "echo \"cannot open $HOME/work/x\" >&2\necho '{\"is_error\":true,\"result\":\"API Error: 529 overloaded\"}'\nexit 1\n",
+		"stream":     "echo '{\"type\":\"system\"}'\necho 'boom: real cause'\nexit 1\n",
+		"answer":     "echo '{\"is_error\":false,\"result\":\"here is my answer\"}'\necho 'real stderr cause' >&2\nexit 1\n",
+		"maxturns":   "echo '{\"is_error\":true,\"subtype\":\"error_max_turns\",\"result\":\"\"}'\nexit 1\n",
+		"warnonly":   "echo 'Warning: claude.ai MCP servers blocked by enterprise policy: x' >&2\nexit 1\n",
+		"warnfatal":  "echo 'Warning: claude.ai MCP servers blocked by enterprise policy: x' >&2\necho 'fatal: x' >&2\nexit 1\n",
+		"sysonly":    "echo '{\"type\":\"system\"}'\nexit 1\n",
+		"workout":    "echo \"{\\\"is_error\\\":true,\\\"result\\\":\\\"cannot open $HOME/work/x\\\"}\"\nexit 1\n",
+		"warncr":     "printf 'Warning: claude.ai MCP servers blocked by enterprise policy: x\\r\\nfatal: x\\n' >&2\nexit 1\n",
+		"jsonerr":    "echo '{\"is_error\":true,\"result\":\"Not logged in - run /login\"}'\nexit 1\n",
 	}[mode]
 	for name, text := range map[string]string{"claude": script, "resp": string(resp)} {
 		if err := os.WriteFile(filepath.Join(fake, name), []byte(text), 0o755); err != nil {
@@ -40,7 +50,10 @@ func newTriageRig(t *testing.T, mode, answer string) *triageRig {
 	t.Setenv("PATH", fake+":"+os.Getenv("PATH"))
 	t.Setenv("FAKE", fake)
 	old := triageTimeout
-	triageTimeout = 300 * time.Millisecond
+	triageTimeout = 5 * time.Second
+	if mode == "timeout" {
+		triageTimeout = 300 * time.Millisecond // the timeout case stays fast
+	}
 	t.Cleanup(func() { triageTimeout = old })
 	e.transcript(t, "personal", "s1.jsonl", refusal(time.Now().Add(-time.Hour).UTC().Format(time.RFC3339), "A", cdText))
 	// a feedback row of the personal side that names a work path
@@ -244,6 +257,51 @@ func TestTriageErrorReasons(t *testing.T) {
 	}
 }
 
+func TestTriageErrorKeepsStdoutReasonBesideStderrWarning(t *testing.T) {
+	r := newTriageRig(t, "warnerr", "")
+	r.triage()
+	_, texts := r.rows("digest-error")
+	if len(texts) != 1 || !strings.Contains(texts[0], "529 overloaded") || strings.Contains(texts[0], "Warning:") {
+		t.Errorf("row: %q", texts)
+	}
+	if !strings.Contains(read(t, filepath.Join(r.data, "digest.log")), "529 overloaded") {
+		t.Error("digest.log lacks the stdout reason")
+	}
+}
+
+func TestTriageErrorStdoutShapes(t *testing.T) {
+	for mode, c := range map[string][2]string{
+		"stderrwork": {"529 overloaded", "/work/"}, // work path in stderr hides only stderr
+		"stream":     {"boom: real cause", "system"},
+		"answer":     {"result (is_error=false): here is my answer", "zzz"},
+		"warnonly":   {"no reason on stdout or stderr", "Warning:"},
+		"warnfatal":  {"fatal: x", "Warning:"},
+		"sysonly":    {"no reason on stdout or stderr", "system"},
+		"warncr":     {"fatal: x", "Warning:"},
+		"maxturns":   {"error_max_turns", "zzz"},
+	} {
+		r := newTriageRig(t, mode, "")
+		r.triage()
+		_, texts := r.rows("digest-error")
+		if len(texts) != 1 || !strings.Contains(texts[0], c[0]) || strings.Contains(texts[0], c[1]) {
+			t.Errorf("%s: %q", mode, texts)
+		}
+	}
+}
+
+func TestTriageWindowNoteSurvivesWorkPathInReason(t *testing.T) {
+	r := newTriageRig(t, "workout", "")
+	old := time.Now().Add(-20 * 24 * time.Hour).UTC().Format(time.RFC3339)
+	if err := os.WriteFile(filepath.Join(r.data, "digest-personal.seen"), []byte(old+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.triage()
+	_, texts := r.rows("digest-error")
+	if len(texts) != 1 || !strings.Contains(texts[0], "window cut to 7 days") || strings.Contains(texts[0], "/work/") {
+		t.Errorf("row: %q", texts)
+	}
+}
+
 func TestTriageLogsACutWindow(t *testing.T) {
 	r := newTriageRig(t, "ok", goodAnswer)
 	old := time.Now().Add(-20 * 24 * time.Hour).UTC().Format(time.RFC3339)
@@ -256,5 +314,24 @@ func TestTriageLogsACutWindow(t *testing.T) {
 	log := read(t, filepath.Join(r.data, "digest.log"))
 	if !strings.Contains(log, "window cut to 7 days") || !strings.Contains(log, "mark was "+old) || !strings.Contains(log, "since=") {
 		t.Errorf("log: %s", log)
+	}
+}
+
+// The triage prompt is built from untrusted text: the unattended run gets no built-in and no MCP tool.
+func TestTriageRunHasNoTools(t *testing.T) {
+	r := newTriageRig(t, "ok", goodAnswer)
+	path := filepath.Join(r.fake, "claude")
+	write(t, path, strings.Replace(read(t, path), "\n", "\nprintf '[%s]' \"$@\" > \"$FAKE/argv\"\n", 1))
+	if out, code := r.triage(); code != 0 {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+	argv := read(t, filepath.Join(r.fake, "argv"))
+	for _, want := range []string{"[--tools][]", "[--strict-mcp-config]"} {
+		if !strings.Contains(argv, want) {
+			t.Errorf("argv %s lacks %s", argv, want)
+		}
+	}
+	if strings.Contains(argv, "[--mcp-config]") {
+		t.Errorf("argv adds MCP servers: %s", argv)
 	}
 }

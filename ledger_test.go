@@ -98,7 +98,7 @@ func TestRanAndPassedRule(t *testing.T) {
 		want  string // "" = passes
 	}{
 		{"plain", []string{ok("go test ./...")}, ""},
-		{"after cd", []string{ok("cd /x && go test ./...")}, ""},
+		{"after cd outside", []string{ok("cd /x && go test ./...")}, "never ran"},
 		{"env and redirect", []string{ok("CGO_ENABLED=0 go test ./... 2>&1")}, ""},
 		{"extra whitespace", []string{ok("go  test   ./...")}, ""},
 		{"never ran", nil, `done_when[0] "go test ./...": never ran`},
@@ -115,7 +115,6 @@ func TestRanAndPassedRule(t *testing.T) {
 		{"script with exit 0", []string{ok("set +e\ngo test ./...\nexit 0")}, "hides its exit code"},
 		{"heredoc body is not a command", []string{ok("cat <<EOF\ngo test ./...\nEOF")}, "never ran"},
 		{"heredoc then the real command", []string{ok("cat <<'EOF' > f\ngo test ./...\nEOF\ngo test ./...")}, ""},
-		{"last group may hold several && segments", []string{ok("true; cd /x && go test ./...")}, ""},
 		{"here-string is not a heredoc", []string{ok("cat <<<x\ngo test ./...")}, ""},
 		{"arithmetic shift is not a heredoc", []string{ok("echo $((1<<2))\ngo test ./...")}, ""},
 		{"line continuation", []string{ok("go test \\\n ./...")}, ""},
@@ -129,6 +128,17 @@ func TestRanAndPassedRule(t *testing.T) {
 				t.Errorf("exit %d: %s", code, out)
 			case c.want != "" && (code != 1 || !strings.Contains(out, c.want)):
 				t.Errorf("want %q, got %d: %s", c.want, code, out)
+			}
+		})
+	}
+	a, _ := twoTrees(t)
+	for _, c := range []struct{ name, cmd string }{
+		{"after cd", "cd " + a + " && go test ./..."},
+		{"last group may hold several && segments", "true; cd " + a + " && go test ./..."},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if code, out := checkIn(t, a, treeCommandLine(t, a, c.cmd)); code != 0 {
+				t.Errorf("exit %d: %s", code, out)
 			}
 		})
 	}
@@ -415,7 +425,7 @@ func TestFreshnessUsesNewestPassingEntryNotTheLastInTheFile(t *testing.T) {
 
 // Both sides of the comparison go through the same normalisation.
 func TestChecksWithEnvRedirectsAndQuotesMatchThemselves(t *testing.T) {
-	_, taskDir := taskFixture(t)
+	mainDir, taskDir := taskFixture(t)
 	brief := strings.ReplaceAll(sampleBrief, "- §go test ./...§ passes", "- §CGO_ENABLED=0 go build ./... 2>&1§ passes\n- §go test -run 'A  B'§ passes")
 	write(t, filepath.Join(taskDir, "brief.md"), strings.ReplaceAll(brief, "§", "`"))
 	r := goodReport()
@@ -426,8 +436,8 @@ func TestChecksWithEnvRedirectsAndQuotesMatchThemselves(t *testing.T) {
 	writeReport(t, taskDir, r)
 	l := ledgerFile(t,
 		ledgerLine(t, time.Now(), true, "CGO_ENABLED=0 go build ./... 2>&1"),
-		ledgerLine(t, time.Now(), true, "cd /x && go test -run 'A  B'"))
-	if code, out := horde(t, "report", "check", taskDir, "--ledger", l); code != 0 {
+		treeCommandLine(t, mainDir, "cd "+mainDir+" && go test -run 'A  B'"))
+	if code, out := horde(t, "report", "check", taskDir, "--ledger", l, "--fresh", mainDir); code != 0 {
 		t.Errorf("%d %s", code, out)
 	}
 }

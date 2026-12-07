@@ -76,6 +76,18 @@ func TestDigestRoundsTable(t *testing.T) {
 	}
 }
 
+func TestDigestRoundsOneArrowPerSwitchedRow(t *testing.T) {
+	e := newDigestEnv(t)
+	e.register(t, "personal")
+	roundsTask(t, filepath.Join(e.repo("personal"), ".horde", "tasks", "M-1"), map[string]string{"brief.md": "Methodology: dev\nModel: sonnet\n", "report.json": "{}",
+		"sends.jsonl": "{\"kind\":\"model\",\"model\":\"opus\",\"result\":\"switched\"}\n{\"kind\":\"model\",\"model\":\"sonnet\",\"result\":\"refused: busy\"}\n{\"kind\":\"model\",\"model\":\"sonnet\",\"result\":\"switched; set failed: x\"}\n"}, nil)
+	d := &digest{Side: "personal"}
+	d.readRounds([]string{e.repo("personal")})
+	if len(d.Rounds) != 1 || d.Rounds[0].Model != "sonnet->opus->sonnet" {
+		t.Errorf("rows: %+v", d.Rounds)
+	}
+}
+
 // A real fix-round file (LOOP-2 round 1): labels are markdown bullets. A "switched; set failed" send still counts.
 func TestDigestRoundsRealFixRound(t *testing.T) {
 	e := newDigestEnv(t)

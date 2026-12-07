@@ -58,11 +58,13 @@ type watchOffer struct {
 	Count   int       `json:"count"`            // offers that arrived or may have
 	Failed  int       `json:"failed"`           // attempts that did not arrive
 	Retry   bool      `json:"retry,omitempty"`  // the last attempt is to be repeated without waiting
+
+	LeftToDeck bool `json:"left_to_deck,omitempty"` // a Claude child's claim the lead had already seen through agent-deck: never due
 }
 
 // due: never offered, to be repeated, or offered long enough ago; and neither limit reached.
 func (o *watchOffer) due() bool {
-	return o == nil || o.Count < maxOffers && o.Failed < maxFailed && (o.Retry || time.Since(o.Offered) > reofferAfter)
+	return o == nil || !o.LeftToDeck && o.Count < maxOffers && o.Failed < maxFailed && (o.Retry || time.Since(o.Offered) > reofferAfter)
 }
 
 // dueOneShot: never offered, or the last attempt failed/was uncertain and neither limit is reached.
@@ -229,6 +231,20 @@ func watchTick(main string, say, warn func(string, ...any)) error {
 			openAll = append(openAll, ee.event)
 		}
 		state.prune(openAll, erroredTasks, erroredRepos, repoErr != nil)
+		// ex- and ow- events are not in allOpen: a done claim on one stops its offer too
+		var notices []watchEvent
+		for _, ee := range execs {
+			notices = append(notices, ee.event)
+		}
+		for _, oe := range owners {
+			notices = append(notices, oe.event)
+		}
+		// a failure here leaves the notices unclaimed this tick; feedback and reminder offers go on
+		nc, cerr := readClaims(dir, notices)
+		if cerr != nil {
+			warn("reading claims for executor and owner notices: %v", cerr)
+		}
+		maps.Copy(claims, nc)
 		err = offerAll(main, events, claims, execs, owners, wd, &state, say, warn)
 	} else {
 		state.prune(allOpen, nil, erroredRepos, repoErr != nil)
@@ -359,6 +375,58 @@ func (s *watchState) record(events []string, session string, outcome sendOutcome
 	}
 }
 
+// recordGrace: a claim younger than this may precede agent-deck's own record of it.
+const recordGrace = 2 * time.Minute
+
+type peekResult struct {
+	from map[string]bool // child session ids with a record
+	err  error
+}
+
+// inboxChildren lists the child session ids in one non-consuming agent-deck answer (cached per key and tick). Empty or
+// null is no records. A record that should name a child and does not makes the answer unreadable: with onlyParent,
+// that is a record of target_kind "parent" (peek also holds other kinds); otherwise any record.
+func inboxChildren(cache map[string]peekResult, key, what string, s deckSession, onlyParent bool, warn func(string, ...any), args ...string) peekResult {
+	if r, ok := cache[key]; ok {
+		return r
+	}
+	r := peekResult{from: map[string]bool{}}
+	out, err := doneRun(".", "agent-deck", deckArgs(s.Profile, args...)...)
+	var recs []struct {
+		Child string `json:"child_session_id"`
+		Kind  string `json:"target_kind"`
+	}
+	if t := strings.TrimSpace(out); err == nil && t != "" && t != "null" {
+		err = json.Unmarshal([]byte(t), &recs)
+	}
+	for _, x := range recs {
+		if x.Child != "" {
+			r.from[x.Child] = true
+		} else if err == nil && (!onlyParent || x.Kind == "parent") {
+			err = errors.New("a record without child_session_id")
+		}
+	}
+	if err != nil {
+		r.err = err
+		warn("%s of %s (%s): %v, offering its executor events", what, s.ID, s.Title, err)
+	}
+	cache[key] = r
+	return r
+}
+
+// pendingFrom says whether agent-deck still holds a record from child for lead s that the lead has not drained: in
+// its inbox (peek, non-consuming) or in the dead-letter queue (a completion whose delivery failed; listed for the whole
+// host, a record names only its child). Then a queued notice must end the lead's wait. A failed answer says yes (a
+// duplicate notice is cheaper than a missed one) and warns once per tick.
+func pendingFrom(cache map[string]peekResult, s deckSession, child string, warn func(string, ...any)) bool {
+	p := inboxChildren(cache, "peek/"+s.Profile+"/"+s.ID, "inbox peek", s, true, warn, "inbox", "peek", "--json", s.ID)
+	if p.err != nil || p.from[child] {
+		return true
+	}
+	d := inboxChildren(cache, "dead/"+s.Profile, "inbox dead-letter list", s, false, warn, "inbox", "dead-letter", "list", "--store", "dead-letter", "--json")
+	return d.err != nil || d.from[child]
+}
+
 // track returns the record of an event for one recipient, creating it.
 func (s *watchState) track(id, session string) *watchOffer {
 	if s.Offers[id] == nil {
@@ -390,18 +458,23 @@ func offerAll(main string, open []watchEvent, claims map[string]takeClaim, execs
 		}
 	}
 
+	// held: a live session holds a claim on the event (a done claim has been dropped before), so nobody is offered it
+	held := func(id string) bool {
+		c, claimed := claims[id]
+		if !claimed || !time.Now().Before(c.LeaseUntil) {
+			return false
+		}
+		live, err := wd.sessionLive(c.Session)
+		if err != nil { // unknown is not dead
+			warn("%s stays with session %s: %v", id, c.Session, err)
+		}
+		return live || err != nil
+	}
 	var free []watchEvent
 	for _, e := range open {
-		if c, claimed := claims[e.id]; claimed && time.Now().Before(c.LeaseUntil) {
-			live, err := wd.sessionLive(c.Session)
-			if err != nil { // unknown is not dead
-				warn("%s stays with session %s: %v", e.id, c.Session, err)
-			}
-			if live || err != nil {
-				continue
-			}
+		if !held(e.id) {
+			free = append(free, e)
 		}
-		free = append(free, e)
 	}
 	var leadErr error
 	if len(free) > 0 {
@@ -419,8 +492,9 @@ func offerAll(main string, open []watchEvent, claims map[string]takeClaim, execs
 		}
 	}
 
+	peeks := map[string]peekResult{}
 	for _, ee := range execs {
-		if slices.Contains(state.Seeded, ee.event.id) || state.delivered(ee.event.id) {
+		if slices.Contains(state.Seeded, ee.event.id) || state.delivered(ee.event.id) || claims[ee.event.id].DoneAt != nil || held(ee.event.id) {
 			continue
 		}
 		recipients, note, ok := resolveExecRecipients(ee, wd, warn)
@@ -432,19 +506,35 @@ func offerAll(main string, open []watchEvent, claims map[string]takeClaim, execs
 			ev.text = fmt.Sprintf("%s (%s)", ev.text, note)
 		}
 		for _, s := range recipients {
-			if ee.kind == "claimed" && ee.hasExec && isClaudeSession(ee.execSess) && ee.execSess.ParentSessionID == s.ID {
+			if state.inFlight(ev.id, s.ID) || !state.Offers[ev.id][s.ID].dueOneShot() {
 				continue
 			}
-			if !state.inFlight(ev.id, s.ID) && state.Offers[ev.id][s.ID].dueOneShot() {
-				taskByID[ev.id] = ee.taskDir
-				addFor(s, ev)
+			if ee.kind == "claimed" && ee.hasExec && isClaudeSession(ee.execSess) && ee.execSess.ParentSessionID == s.ID &&
+				!pendingFrom(peeks, s, ee.execSess.ID, warn) {
+				if !ee.claimAtOK {
+					taskByID[ev.id] = ee.taskDir // claim time unknown: cannot prove the lead saw it, offer
+					addFor(s, ev)
+					continue
+				}
+				if time.Since(ee.claimAt) < recordGrace {
+					continue // agent-deck may not have written its record yet: look again next tick, unmarked
+				}
+				// agent-deck's own record already reached the lead: leave it there, for good (#183).
+				state.track(ev.id, s.ID).LeftToDeck = true
+				if state.ExecTasks == nil {
+					state.ExecTasks = map[string]string{}
+				}
+				state.ExecTasks[ev.id] = ee.taskDir
+				continue
 			}
+			taskByID[ev.id] = ee.taskDir
+			addFor(s, ev)
 		}
 	}
 
 	for _, oe := range owners {
 		ev := oe.event
-		if slices.Contains(state.Seeded, ev.id) || state.delivered(ev.id) {
+		if slices.Contains(state.Seeded, ev.id) || state.delivered(ev.id) || claims[ev.id].DoneAt != nil || held(ev.id) {
 			continue
 		}
 		leads, err := wd.leadSessions(oe.repoMain, warn)
@@ -623,6 +713,9 @@ func (wd *watchDeck) statusRow(s watchSession) (statusProfileRow, error) {
 	if r.ConversationID == "" {
 		r.ConversationID = s.ConversationID
 	}
+	if r.Path == "" {
+		r.Path = s.Path
+	}
 	return r, nil
 }
 
@@ -640,12 +733,14 @@ func (wd *watchDeck) repoWorktrees(repoMain string) ([]worktreeEntry, error) {
 }
 
 type execEvent struct {
-	event    watchEvent
-	kind     string // "claimed" or "stalled"
-	taskDir  string
-	repoMain string
-	execSess watchSession
-	hasExec  bool
+	event     watchEvent
+	kind      string // "claimed" or "stalled"
+	taskDir   string
+	repoMain  string
+	execSess  watchSession
+	hasExec   bool
+	claimAt   time.Time // when the stop check of a claim by a Claude executor was made
+	claimAtOK bool
 }
 
 func isClaudeSession(s watchSession) bool {
@@ -817,10 +912,14 @@ func collectExecutorEvents(repoTasks map[string][]string, wd *watchDeck, state *
 					text:     claimedEventText(taskID, taskDir, sc),
 					oneShot:  true,
 				}
-				repoEvents = append(repoEvents, execEvent{
+				ce := execEvent{
 					event: ev, kind: "claimed", taskDir: taskDir, repoMain: repoCanon,
 					execSess: execSess, hasExec: hasExec,
-				})
+				}
+				if hasExec && isClaudeSession(execSess) {
+					ce.claimAt, ce.claimAtOK = stopCheckTime(scPath, sc, warn, taskID)
+				}
+				repoEvents = append(repoEvents, ce)
 			}
 			if execErr == nil && hasExec && (execSess.Tool == "antigravity" || execSess.Tool == "") {
 				row, rowErr := wd.statusRow(execSess)
@@ -828,7 +927,10 @@ func collectExecutorEvents(repoTasks map[string][]string, wd *watchDeck, state *
 					warn("%s: executor status lookup failed: %v", taskID, rowErr)
 					markErr()
 				} else if row.Tool == "antigravity" {
-					mtime, actErr := antigravityActivity(taskID, row)
+					mtime, lk, actErr := antigravityActivityNote(taskID, row)
+					if lk.wsErr != nil {
+						warn("%s: antigravity workspace lookup failed, matched by title: %v", taskID, lk.wsErr)
+					}
 					if actErr != nil {
 						warn("%s: antigravity status unknown: %v", taskID, actErr)
 						markErr()

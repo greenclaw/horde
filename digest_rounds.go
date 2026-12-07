@@ -156,7 +156,7 @@ func (d *digest) addRoundsTask(cells map[[3]string]*roundsAcc, dir string) {
 	}
 	if s, ok := d.readTaskFile(filepath.Join(dir, "sends.jsonl")); ok {
 		for _, line := range bytes.Split(s, []byte("\n")) {
-			var row struct{ Kind, Result string }
+			var row struct{ Kind, Result, Model string }
 			if len(bytes.TrimSpace(line)) == 0 {
 				continue
 			}
@@ -165,8 +165,10 @@ func (d *digest) addRoundsTask(cells map[[3]string]*roundsAcc, dir string) {
 				continue
 			}
 			if row.Kind == "model" && strings.HasPrefix(row.Result, "switched") {
-				model += "->opus"
-				break
+				if row.Model == "" { // rows written before the model key was always set were opus switches
+					row.Model = "opus"
+				}
+				model += "->" + row.Model
 			}
 		}
 	}

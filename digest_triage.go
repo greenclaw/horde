@@ -95,6 +95,7 @@ func triageRepo(dir string) string {
 
 type claudeResult struct {
 	Result   string `json:"result"`
+	Subtype  string `json:"subtype"`
 	IsError  bool   `json:"is_error"`
 	RawUsage struct {
 		In          int `json:"input_tokens"`
@@ -102,6 +103,28 @@ type claudeResult struct {
 		CacheCreate int `json:"cache_creation_input_tokens"`
 		CacheRead   int `json:"cache_read_input_tokens"`
 	} `json:"usage"`
+}
+
+// stdoutReason is the cause a failed claude -p left on stdout: from exactly one error JSON its subtype and result
+// (a non-error result is the model's answer, not a cause); from anything else the last non-empty line.
+func stdoutReason(b []byte) string {
+	var out claudeResult
+	dec := json.NewDecoder(bytes.NewReader(b))
+	if dec.Decode(&out) == nil && !dec.More() {
+		reason := out.Result
+		if out.Subtype != "" {
+			reason = out.Subtype + ": " + reason
+		}
+		if !out.IsError {
+			if out.Result == "" {
+				return ""
+			}
+			reason = "result (is_error=false): " + out.Result
+		}
+		return oneLine(reason, 200)
+	}
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	return oneLine(lines[len(lines)-1], 200)
 }
 
 func runClaude(dir, prompt string) (claudeResult, error) {
@@ -112,7 +135,8 @@ func runClaude(dir, prompt string) (claudeResult, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), triageTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "claude", "-p", "--model", "sonnet", "--output-format", "json")
+	// The prompt carries text from transcripts and reports: no built-in tool, and no MCP server without --mcp-config.
+	cmd := exec.CommandContext(ctx, "claude", "-p", "--model", "sonnet", "--output-format", "json", "--tools", "", "--strict-mcp-config")
 	cmd.Dir, cmd.Stdin = run, strings.NewReader(prompt)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
@@ -121,14 +145,22 @@ func runClaude(dir, prompt string) (claudeResult, error) {
 		if ctx.Err() != nil {
 			return res, fmt.Errorf("claude -p timed out after %s", triageTimeout)
 		}
-		detail := oneLine(stderr.String(), 200)
-		if detail == "" { // claude -p may put the reason in its JSON result on stdout
-			var out claudeResult
-			if json.Unmarshal(stdout.Bytes(), &out) == nil && out.Result != "" {
-				detail = oneLine(out.Result, 200)
-			} else {
-				detail = oneLine(stdout.String(), 200)
+		// stdout first: claude -p always prints a policy warning on stderr, the real reason is in the JSON result
+		detail := stdoutReason(stdout.Bytes())
+		var keep []string // the policy warning would fill the 200-char cut before the real error
+		for _, l := range strings.Split(stderr.String(), "\n") {
+			if !strings.HasPrefix(strings.TrimSpace(l), "Warning: claude.ai MCP servers blocked by enterprise policy") {
+				keep = append(keep, l)
 			}
+		}
+		if se := oneLine(strings.TrimSpace(strings.Join(keep, "\n")), 200); se != "" {
+			if detail != "" {
+				detail += "\nstderr: " // own line: failed() hides work paths per line, so one part cannot hide the other
+			}
+			detail += se
+		}
+		if detail == "" {
+			detail = "no reason on stdout or stderr"
 		}
 		return res, fmt.Errorf("claude -p failed: %v: %s", err, detail)
 	}
@@ -165,7 +197,9 @@ func runTriage(stdout, stderr io.Writer) int {
 	flag := filepath.Join(dir, "digest-error.flag")
 	repo := triageRepo(dir)
 	failed := func(why string) int {
-		why += windowNote
+		if windowNote != "" { // its own line: a work path in the reason must not hide it
+			why = strings.TrimSpace(windowNote) + "\n" + why
+		}
 		lines := strings.Split(why, "\n") // C3: a reason may carry claude's stderr or a raw error
 		for i, l := range lines {
 			if hide.MatchString(l) {
