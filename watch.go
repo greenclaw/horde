@@ -875,7 +875,7 @@ func collectExecutorEvents(repoTasks map[string][]string, wd *watchDeck, state *
 			continue
 		}
 		tasksDir := filepath.Join(repoCanon, ".horde", "tasks")
-		var repoEvents []execEvent
+		var repoEvents, resumeEvents []execEvent
 		var repoErrored []string
 		for _, taskID := range repoTasks[repoCanon] {
 			taskDir := filepath.Join(tasksDir, taskID)
@@ -935,7 +935,7 @@ func collectExecutorEvents(repoTasks map[string][]string, wd *watchDeck, state *
 				repoEvents = append(repoEvents, ce)
 			}
 			if ee, ok := resumeExecutor(taskID, taskDir, repoCanon, sc, hasSC, scPath, execSess, hasExec && execErr == nil, wd, state, say, warn); ok {
-				repoEvents = append(repoEvents, ee)
+				resumeEvents = append(resumeEvents, ee) // never seeded: it takes two ticks of watching to arise
 			}
 			if execErr == nil && hasExec && (execSess.Tool == "antigravity" || execSess.Tool == "") {
 				row, rowErr := wd.statusRow(execSess)
@@ -982,6 +982,7 @@ func collectExecutorEvents(repoTasks map[string][]string, wd *watchDeck, state *
 				}
 			}
 		}
+		open = append(open, resumeEvents...)
 		if !slices.Contains(state.SeededRepos, repoCanon) {
 			for _, ee := range repoEvents {
 				state.seed([]watchEvent{ee.event})

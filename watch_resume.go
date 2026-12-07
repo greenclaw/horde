@@ -79,15 +79,8 @@ func resumeExecutor(taskID, taskDir, repoCanon string, sc stopCheck, hasSC bool,
 		rs.clearCandidate()
 		return execEvent{}, false
 	}
-	path := row.TranscriptPath
-	if path == "" && execSess.Claude != "" {
-		if home, _ := os.UserHomeDir(); home != "" {
-			if m, _ := filepath.Glob(filepath.Join(home, ".claude", "projects", "*", execSess.Claude+".jsonl")); len(m) > 0 {
-				path = m[0]
-			}
-		}
-	}
-	errorAt, overloaded, err := lastOverload(path)
+	// agent-deck's own transcript_path only: a Claude id guessed by glob may name an older conversation
+	errorAt, overloaded, err := lastOverload(row.TranscriptPath)
 	if err != nil {
 		if !rs.Unreadable {
 			warn("%s: executor transcript unreadable, not resumed: %v", taskID, err)
@@ -129,6 +122,9 @@ func resumeExecutor(taskID, taskDir, repoCanon string, sc stopCheck, hasSC bool,
 		if o := state.Offers[rs.Last][execSess.ID]; o != nil && o.Retry {
 			return notice("the resume message failed or is uncertain")
 		}
+		// it arrived, yet the error entry is still last (a lagging status or transcript): one tick before the next
+		rs.Last = ""
+		return execEvent{}, false
 	}
 	if len(rs.Resumes) >= resumeMax {
 		return notice(fmt.Sprintf("%d resumes within %s did not help", resumeMax, resumeWindow))
@@ -153,7 +149,8 @@ func resumeExecutor(taskID, taskDir, repoCanon string, sc stopCheck, hasSC bool,
 	return execEvent{}, false
 }
 
-// openWork: a message delivered after the last claim, or no claim and a launch; and no pause after that message.
+// openWork: a message after the last claim, or no claim and a launch; and no pause after that message. A row counts
+// when it may have arrived: not refused, not failed (uncertain counts both ways: a missed resume costs more).
 func openWork(taskDir string, sc stopCheck, hasSC bool, scPath string, warn func(string, ...any), taskID string) (bool, error) {
 	data, err := os.ReadFile(filepath.Join(taskDir, "sends.jsonl"))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -170,11 +167,12 @@ func openWork(taskDir string, sc stopCheck, hasSC bool, scPath string, warn func
 			continue
 		}
 		switch {
-		case r.Kind == "message" && (r.Result == "landed" || strings.HasPrefix(r.Result, "delivered")):
+		case strings.HasPrefix(r.Result, "refused") || strings.HasPrefix(r.Result, "failed"):
+		case r.Kind == "message":
 			if at.After(lastMsg) {
 				lastMsg = at
 			}
-		case r.Kind == "pause" && !strings.HasPrefix(r.Result, "refused"):
+		case r.Kind == "pause":
 			if at.After(lastPause) {
 				lastPause = at
 			}
@@ -193,15 +191,16 @@ func openWork(taskDir string, sc stopCheck, hasSC bool, scPath string, warn func
 	return lastMsg.After(claimAt), nil
 }
 
-// lastOverload reads the last main-chain assistant entry of a Claude transcript: its timestamp, and whether it is the
-// synthetic API error entry of a server overload (529 or another 5xx). A rate limit or quota error is not.
+// lastOverload reads the last main-chain user or assistant entry of a Claude transcript: its timestamp, and whether it
+// is the synthetic API error entry of a server overload (529 or another 5xx). A rate limit or quota error is not; a
+// user entry after the error (a resume that landed) is not either.
 func lastOverload(path string) (at string, overloaded bool, err error) {
 	if path == "" {
 		return "", false, errors.New("transcript path is unknown")
 	}
 	found := false
 	err = eachLine(path, make([]byte, 1<<20), func(line []byte) bool {
-		if !bytes.Contains(line, []byte(`"assistant"`)) {
+		if !bytes.Contains(line, []byte(`"assistant"`)) && !bytes.Contains(line, []byte(`"user"`)) {
 			return true
 		}
 		var e struct {
@@ -212,12 +211,12 @@ func lastOverload(path string) (at string, overloaded bool, err error) {
 			APIErrorType      string `json:"apiErrorType"`
 			APIErrorStatus    int    `json:"apiErrorStatus"`
 		}
-		if json.Unmarshal(line, &e) != nil || e.Type != "assistant" || e.IsSidechain {
+		if json.Unmarshal(line, &e) != nil || e.Type != "assistant" && e.Type != "user" || e.IsSidechain {
 			return true
 		}
 		found = true
 		at = e.Timestamp
-		overloaded = e.IsAPIErrorMessage && e.APIErrorType == "overloaded_error" && e.APIErrorStatus >= 500 && e.APIErrorStatus <= 599
+		overloaded = e.Type == "assistant" && e.IsAPIErrorMessage && e.APIErrorType == "overloaded_error" && e.APIErrorStatus >= 500 && e.APIErrorStatus <= 599
 		return true
 	})
 	return at, overloaded && found, err // no assistant entry yet: not a candidate

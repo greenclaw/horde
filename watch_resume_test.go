@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,25 +15,40 @@ const (
 	normalEntry   = `{"type":"assistant","isSidechain":false,"timestamp":"2026-12-07T07:30:00.000Z","message":{"model":"claude-opus","role":"assistant","content":[{"type":"text","text":"working"}]}}`
 )
 
-// resumeRig: a lead and its Claude executor CC1 that claimed 10 minutes ago and then got a fix-round message; the
-// executor's transcript (found under HOME by its Claude session id) ends with last.
+// resumeRig: a lead and its Claude executor CC1 that claimed 10 minutes ago and then got a fix-round message (result
+// msgResult); agent-deck names the executor's transcript, which ends with last ("" names a missing file).
 func resumeRig(t *testing.T, status, last string) (*deckRig, string) {
+	return resumeRigMsg(t, status, last, "landed")
+}
+
+func resumeRigMsg(t *testing.T, status, last, msgResult string) (*deckRig, string) {
 	t.Helper()
 	r, dir, wt := claudeChildRig(t, "claude")
 	r.sessionsFull(
 		fakeFullSession{id: "lead-1", title: "my-lead", profile: "personal", path: r.main, status: "waiting"},
 		fakeFullSession{id: "exec-cc", title: "CC1", profile: "personal", path: wt, status: status, tool: "claude", parentID: "lead-1", claude: "cc-sess-1"},
 	)
-	home := t.TempDir()
-	t.Setenv("HOME", home)
+	tr := filepath.Join(t.TempDir(), "cc-sess-1.jsonl")
 	if last != "" {
-		if err := os.MkdirAll(filepath.Join(home, ".claude", "projects", "p"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		write(t, filepath.Join(home, ".claude", "projects", "p", "cc-sess-1.jsonl"), normalEntry+"\n"+last+"\n")
+		write(t, tr, normalEntry+"\n"+last+"\n")
 	}
-	sendRowAt(t, dir, "message", "landed", time.Now())
+	r.transcript(wt, status, tr)
+	sendRowAt(t, dir, "message", msgResult, time.Now())
 	return r, dir
+}
+
+// transcript rewrites the profile listing with the executor's transcript_path (path "" leaves it out).
+func (r *deckRig) transcript(wt, status, path string) {
+	r.t.Helper()
+	rows := []map[string]string{
+		{"id": "lead-1", "path": r.main, "status": "waiting", "status_source": "live", "tmux_session": "ad_lead-1"},
+		{"id": "exec-cc", "path": wt, "status": status, "status_source": "live", "tmux_session": "ad_exec-cc", "tool": "claude", "transcript_path": path},
+	}
+	b, err := json.Marshal(rows)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	write(r.t, filepath.Join(r.fake, "profile.personal.json"), string(b))
 }
 
 func sendRowAt(t *testing.T, dir, kind, result string, at time.Time) {
@@ -45,7 +61,13 @@ func sendRowAt(t *testing.T, dir, kind, result string, at time.Time) {
 func resumes(r *deckRig) int { return strings.Count(r.sent("exec-cc"), resumeText) }
 
 func TestWatchResumesAnOverloadedExecutorOnTheNextTick(t *testing.T) {
-	r, dir := resumeRig(t, "waiting", overloadEntry)
+	for _, result := range []string{"landed", "delivered: ok", "uncertain: still typed after 5m0s, it may yet arrive"} {
+		t.Run(result, func(t *testing.T) { resumedOnTheNextTick(t, result) })
+	}
+}
+
+func resumedOnTheNextTick(t *testing.T, msgResult string) {
+	r, dir := resumeRigMsg(t, "waiting", overloadEntry, msgResult)
 	r.tick()
 	if resumes(r) != 0 {
 		t.Fatalf("resumed on the tick that first saw it")
@@ -74,6 +96,19 @@ func TestWatchResumeLeavesOthersAlone(t *testing.T) {
 			sendRowAt(t, dir, "pause", "landed", time.Now().Add(time.Second))
 			return r
 		},
+		"failed message": func(t *testing.T) *deckRig {
+			r, _ := resumeRigMsg(t, "waiting", overloadEntry, "failed: target not running")
+			return r
+		},
+		"resume landed": func(t *testing.T) *deckRig { // a user entry after the error
+			r, _ := resumeRig(t, "waiting", overloadEntry+"\n"+`{"type":"user","isSidechain":false,"timestamp":"2026-12-07T07:45:00.000Z","message":{"role":"user","content":"continue"}}`)
+			return r
+		},
+		"transcript path unknown": func(t *testing.T) *deckRig {
+			r, _ := resumeRig(t, "waiting", overloadEntry)
+			r.transcript(filepath.Join(filepath.Dir(r.main), "feature-task-CC1"), "waiting", "")
+			return r
+		},
 		"no open work": func(t *testing.T) *deckRig {
 			r, dir := resumeRig(t, "waiting", overloadEntry)
 			if err := os.Remove(filepath.Join(dir, "sends.jsonl")); err != nil {
@@ -96,9 +131,20 @@ func TestWatchResumeLeavesOthersAlone(t *testing.T) {
 
 func TestWatchResumeNoticeAfterThreeResumes(t *testing.T) {
 	r, dir := resumeRig(t, "waiting", overloadEntry)
-	for range 5 { // first seen, three resumes, then the notice
+	for range 7 { // first seen, then resume, wait a tick, resume, wait, resume, wait
 		r.tick()
 	}
+	if resumes(r) != 3 || strings.Contains(r.sent("lead-1"), "API overload") {
+		t.Fatalf("after 7 ticks: resumes=%d lead:\n%s", resumes(r), r.sent("lead-1"))
+	}
+	s := r.state() // the repo looks first-seen on the notice tick: the notice is still offered, not seeded
+	s.SeededRepos = nil
+	b, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(r.home, "watch.json"), string(b))
+	r.tick()
 	id := resumeNoticeID(canon(dir), "2026-12-07T07:39:38.927Z")
 	if resumes(r) != 3 || r.received("lead-1", id) != 1 || !strings.Contains(r.sent("lead-1"), "3 resumes within 1h0m0s did not help") {
 		t.Fatalf("resumes=%d lead:\n%s", resumes(r), r.sent("lead-1"))
