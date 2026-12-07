@@ -135,8 +135,8 @@ func TestShipPRMustBeDigits(t *testing.T) {
 			t.Errorf("%q: %d", pr, code)
 		}
 	}
-	if code, _ := horde(t, "ship", taskDir); code != 64 {
-		t.Errorf("missing pr: %d", code)
+	if code, _ := horde(t, "ship"); code != 64 {
+		t.Errorf("no arguments: %d", code)
 	}
 }
 

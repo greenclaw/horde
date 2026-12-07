@@ -16,7 +16,8 @@ import (
 	"time"
 )
 
-const shipUsage = "usage: horde ship [--keep] <task> <pr>\n       horde ship --no-task <pr>"
+const shipUsage = "usage: horde ship [--keep] <task> [<pr>]\n       horde ship [--keep] --tasks <task> <task>...\n" +
+	"       horde ship [--keep] --tasks <task>... <pr> --review <file> --head <sha>\n       horde ship --no-task <pr>"
 
 // version is the git tag or describe string the binary was built from (-ldflags "-X main.version=<tag>").
 var version = ""
@@ -386,6 +387,12 @@ func runShip(args []string, stdout, stderr io.Writer) int {
 		args = args[1:]
 	}
 	isFlag := func(a string) bool { return strings.HasPrefix(a, "-") }
+	if !noTask && len(args) > 0 && args[0] == "--tasks" { // ship_tasks.go
+		return shipTasks(args[1:], keep, stdout, stderr)
+	}
+	if !noTask && len(args) == 1 && args[0] != "" && !isFlag(args[0]) {
+		return shipOpen(args[0], keep, stdout, stderr)
+	}
 	if keep && noTask || slices.ContainsFunc(args, isFlag) || len(args) != 2-btoi(noTask) || !digitsRe.MatchString(args[len(args)-1]) {
 		fmt.Fprintln(stderr, shipUsage)
 		return 64
