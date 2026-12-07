@@ -54,14 +54,13 @@ Copy `$MAIN/.horde/brief-template.md` to `$MAIN/.horde/tasks/<ID>/brief.md` and 
 ## 5. Start the executor
 The message or prompt is three things: task id, a neutral verb (implement, fix, add), the absolute brief path. Never "plan", "design" or "recommend"; hooks read this text. No model: the call is denied. At launch the hook opens the brief named in the message and denies the launch if the file is missing or incomplete.
 
-Child session (mode `session`). Flags before the path:
+Child session (mode `session`):
 ```
-GROUP=$(agent-deck session current --json | python3 -c 'import json,sys;print(json.load(sys.stdin)["group"])')
-agent-deck launch -t <session title, e.g. the task id> -g "$GROUP" -c claude -model <model id or alias> -effort <level> -w task/<ID> -message-file $MAIN/.horde/tasks/<ID>/launch.txt $MAIN
+horde launch $MAIN/.horde/tasks/<ID> --harness claude [--model <m>] [--effort <e>]
 ```
-`launch.txt` holds one line: `Task <ID>: implement. Brief: <absolute brief path>`. Write it in a call of its own, before the launch: the hook reads the launch command before it runs, so a file created in the same command does not exist yet. For the same reason write `-message-file` and the repo path LITERALLY in the launch command (expand `$MAIN` yourself): the hook cannot expand shell variables and answers "an executor needs a brief". Use your own group so the child is visible to you. agent-deck allows one nesting level: read `parent_session_id` from `agent-deck session current --json`; if it is non-empty (you are a sub-session), add `-parent <that id>` to the launch command, else completion events reach nobody; if empty, auto-parenting works.
+It checks the brief (one chosen Methodology, Stage owners, Done when, `Mode: session`, a task that has not ended or reported), writes `launch.txt` (one line: `Task <ID>: implement. Brief: <absolute brief path>`) when there is none, and builds the `agent-deck launch` itself: `-w task/<ID>`, the context wrapper, the model and effort of the brief unless a flag says otherwise, and `-parent` when you are a sub-session (agent-deck allows one nesting level). `--harness kimi` launches the Kimi rotation model. A harness it does not build (Antigravity, Codex) is launched with a raw `agent-deck launch` in your own group: write `launch.txt` in a call of its own before the launch and put `-message-file` and the repository path literally in the command, because the hook reads the command before it runs and cannot expand shell variables.
 
-A beck (a coordinator launched by `horde beck`; its writes to the profile's `Code dirs` are refused) launches only with `horde launch <task dir> --harness claude|kimi [--model m] [--effort e]`, which builds the command above itself, and its briefs always say `Mode: session`. The owner switches the restriction with `horde beck --off|--on`.
+A beck (a coordinator launched by `horde beck`; its writes to the profile's `Code dirs` are refused) may launch only with `horde launch`, and its briefs always say `Mode: session`. The owner switches the restriction with `horde beck --off|--on`.
 
 A session the owner already started becomes the executor through `horde adopt <task dir> <session>` instead of a launch.
 

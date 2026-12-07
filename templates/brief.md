@@ -1,4 +1,4 @@
-<!-- horde-version: 13 -->
+<!-- horde-version: 14 -->
 # Task <ID>: <one-line objective>
 Ticket: <board link or none>     Lead session: <agent-deck title>     Base: <branch> @ <short sha>
 
@@ -44,7 +44,7 @@ Scratch: only under `.horde/tasks/<ID>/`; delete nothing you did not create
 Out of scope: pre-existing failures elsewhere
 
 ## Done when
-- `<a check command from .horde/profile.md, narrowed to the touched paths>` passes   <!-- a bullet is a command check only when it starts with the command in backticks; follow one single-command span with `exits N` to require exit N; research: check that the artifact exists, not the measured value; a `.horde/` path is absolute -->
+- `<a check command from .horde/profile.md, narrowed to the touched paths>` passes   <!-- a bullet is a command check only when it starts with the command in backticks; follow one single-command span with `exits N` to require exit N; research: check that the artifact exists, not the measured value; a `.horde/` path is absolute; run each command alone, not piped and not chained, after the last change -->
 - `<the profile's Docs: command>` passes   <!-- omit when the profile says Docs: none -->
 - Behaviour: <observable result>
 - Smoke: <command the smoke owner runs, or none>
