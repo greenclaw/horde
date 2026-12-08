@@ -1,16 +1,36 @@
+<h1 align="center">Parallel Claude Code sessions.<br>Done means the checks passed.</h1>
+
+<p align="center">
+  horde lets one developer run many Claude Code sessions at once: a lead session writes the brief,
+  executors work in their own git worktrees, code checks every claim of done, and fresh reviewers gate the merge.
+</p>
+
+<p align="center">
+  <a href="LICENSE"><img alt="License: AGPL-3.0" src="https://img.shields.io/badge/license-AGPL--3.0-0B7468"></a>
+  <img alt="Go 1.27" src="https://img.shields.io/badge/go-1.27-0B7468">
+</p>
+
+<p align="center">
+  <a href="#install">Install</a> &middot; <a href="#how-it-works">How it works</a> &middot; <a href="#commands">Commands</a>
+</p>
+
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner-dark.svg">
-    <img alt="horde: a delegation contract for parallel Claude Code sessions" src="docs/assets/banner-light.svg" width="100%">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/terminal-dark.svg">
+    <img alt="A terminal: horde launches an executor for task FIX-1, the stop hook refuses its first claim of done because go test never ran, horde gate sends one fix round and then reports clean, horde ship prints DONE." src="docs/assets/terminal-light.svg" width="100%">
   </picture>
 </p>
 
-<p align="center">
-  <a href="LICENSE"><img alt="License: AGPL-3.0" src="https://img.shields.io/badge/license-AGPL--3.0-0B7A75"></a>
-  <img alt="Go 1.27" src="https://img.shields.io/badge/go-1.27-0B7A75">
-</p>
+With many sessions running at once, two things go wrong: an agent reports done when its checks never ran, and review findings get lost between sessions. horde writes each hand-off down as a file, checks every claim of done with code, and sends every review finding back to the session that made the change.
 
-horde helps one developer run many Claude Code sessions in parallel without losing track of them. One session plans and hands out work; the others implement it, each in its own git worktree. horde writes the hand-off down as a file, checks the result with code instead of trusting a claim of "done", and runs fresh reviewers before anything merges.
+## What horde guarantees
+
+| Guarantee | Enforced by |
+|---|---|
+| An executor cannot finish on a claim alone: its report must be valid, and every check it lists must have run and passed after its last change. | The Claude Code stop hook and a per-session ledger of the commands it ran |
+| Only accepted, reviewed work ships, at the commit that was accepted. | `horde ship` refuses a task without acceptance, without a review its brief names, or with a pull request head past the accepted commit (unless the later commits touch only the profile's post-accept paths) |
+| Every reviewer finding reaches the executor. | `horde gate` sends each one as a fix round; a third round needs the lead's written decision |
+| Cleanup never loses work. | `horde done`, run by `horde ship` and `horde close`, removes the session, worktree and branch only once the merge is proven, and leaves anything it cannot prove safe |
 
 ## How it works
 
@@ -55,13 +75,18 @@ make install        # runs go test, builds bin/horde, copies it to ~/.local/bin/
 horde install       # run inside the clone
 ```
 
-`horde install` copies the running binary to `~/.local/bin` (or `--dir`), links `skills/delegate` into `~/.claude/skills/delegate` (or under `--claude-dir`), and prints a hooks snippet. horde does not edit your settings: add the snippet to your Claude Code settings yourself (`~/.claude/settings.json`, or your managed settings if only managed hooks are allowed). It registers:
+`horde install` copies the running binary to `~/.local/bin` (or `--dir`), links `skills/delegate` into `~/.claude/skills/delegate` (or under `--claude-dir`), and prints a hooks snippet. horde does not edit your settings: add the snippet to your Claude Code settings yourself (`~/.claude/settings.json`, or your managed settings if only managed hooks are allowed).
+
+<details>
+<summary>The five hooks it registers</summary>
 
 | Claude Code hook | Command | What it does |
 |---|---|---|
 | `SessionStart` | `horde hook session-start` | points a session in a horde repository to `.horde/HORDE.md` |
 | `PostToolUse`, `PostToolUseFailure` (Bash) | `horde hook post-tool` | records each command and its exit in a per-session ledger |
 | `Stop`, `SubagentStop` | `horde hook stop` | refuses an executor's claim of completion without a valid report |
+
+</details>
 
 A hook never fails a session: its handler swallows its own errors and exits 0, and it prints only a stop decision or the session-start pointer. The stop check runs only for a session launched as an executor whose last message claims completion.
 
@@ -90,6 +115,9 @@ Then, in a Claude Code session in that repository:
 
 `<task>` is a task directory such as `~/projects/myapp/.horde/tasks/FIX-1`. `horde --help` prints the full syntax.
 
+<details>
+<summary>All commands, grouped by stage</summary>
+
 | Stage | Command | What it does |
 |---|---|---|
 | Set up | `horde install` | installs the binary and the `delegate` skill, prints the hooks snippet |
@@ -116,6 +144,8 @@ Then, in a Claude Code session in that repository:
 | Other | `horde beck` | launches an experimental coordinator that cannot write product code |
 | | `horde version` | the commit the binary was built from |
 | | `horde hook post-tool\|stop\|session-start` | called by Claude Code hooks, not by you |
+
+</details>
 
 ## Design principles
 
