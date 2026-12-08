@@ -83,7 +83,7 @@ func reportWithCmdCheck(t *testing.T, taskDir string) {
 }
 
 func ledgerOutcome(t *testing.T, lines ...string) (int, string) {
-	_, taskDir := taskFixture(t)
+	_, taskDir := checkFixture(t)
 	reportWithCmdCheck(t, taskDir)
 	return horde(t, "report", "check", taskDir, "--ledger", ledgerFile(t, lines...))
 }
@@ -146,7 +146,7 @@ func TestRanAndPassedRule(t *testing.T) {
 
 func expectedExitTask(t *testing.T, bullet string, checks []string) string {
 	t.Helper()
-	_, taskDir := taskFixture(t)
+	_, taskDir := checkFixture(t)
 	brief := strings.Replace(sampleBrief, "- §go test ./...§ passes", "- "+bullet, 1)
 	write(t, filepath.Join(taskDir, "brief.md"), strings.ReplaceAll(brief, "§", "`"))
 	r := goodReport()
@@ -310,7 +310,7 @@ func TestPipeProblemTellsWhatToDo(t *testing.T) {
 }
 
 func TestOnlyPassedCommandChecksNeedTheLedger(t *testing.T) {
-	_, taskDir := taskFixture(t)
+	_, taskDir := checkFixture(t)
 	r := goodReport()
 	r["status"] = "partial_success"
 	r["done_when"] = []any{
@@ -326,7 +326,7 @@ func TestOnlyPassedCommandChecksNeedTheLedger(t *testing.T) {
 }
 
 func TestNoLedgerIsOneProblemNotACrash(t *testing.T) {
-	_, taskDir := taskFixture(t)
+	_, taskDir := checkFixture(t)
 	writeReport(t, taskDir, goodReport())
 	for _, args := range [][]string{
 		{"report", "check", taskDir},
@@ -341,7 +341,7 @@ func TestNoLedgerIsOneProblemNotACrash(t *testing.T) {
 }
 
 func TestSessionLedgerIsReadFromMainCheckout(t *testing.T) {
-	mainDir, taskDir := taskFixture(t)
+	mainDir, taskDir := checkFixture(t)
 	writeReport(t, taskDir, goodReport())
 	dir := filepath.Join(mainDir, ".horde", "ledger")
 	os.MkdirAll(dir, 0o755)
@@ -352,7 +352,7 @@ func TestSessionLedgerIsReadFromMainCheckout(t *testing.T) {
 }
 
 func TestSeveralLedgersAreMerged(t *testing.T) {
-	_, taskDir := taskFixture(t)
+	_, taskDir := checkFixture(t)
 	writeReport(t, taskDir, goodReport())
 	a := ledgerFile(t, ledgerLine(t, time.Now(), true, "other"))
 	b := ledgerFile(t, ledgerLine(t, time.Now(), true, "go test ./..."))
@@ -363,7 +363,7 @@ func TestSeveralLedgersAreMerged(t *testing.T) {
 
 // Rule 6: the reference time is the newest of the tracked files that differ from HEAD and the files in changed_files.
 func TestFreshnessRule(t *testing.T) {
-	mainDir, taskDir := taskFixture(t)
+	mainDir, taskDir := checkFixture(t)
 	r := goodReport()
 	writeReport(t, taskDir, r)
 	base := time.Now().Add(-time.Hour)
@@ -409,7 +409,7 @@ func TestFreshnessRule(t *testing.T) {
 }
 
 func TestFreshnessUsesNewestPassingEntryNotTheLastInTheFile(t *testing.T) {
-	mainDir, taskDir := taskFixture(t)
+	mainDir, taskDir := checkFixture(t)
 	writeReport(t, taskDir, goodReport())
 	base := time.Now().Add(-time.Hour)
 	write(t, filepath.Join(mainDir, "a.txt"), "changed\n")
@@ -425,7 +425,7 @@ func TestFreshnessUsesNewestPassingEntryNotTheLastInTheFile(t *testing.T) {
 
 // Both sides of the comparison go through the same normalisation.
 func TestChecksWithEnvRedirectsAndQuotesMatchThemselves(t *testing.T) {
-	mainDir, taskDir := taskFixture(t)
+	mainDir, taskDir := checkFixture(t)
 	brief := strings.ReplaceAll(sampleBrief, "- §go test ./...§ passes", "- §CGO_ENABLED=0 go build ./... 2>&1§ passes\n- §go test -run 'A  B'§ passes")
 	write(t, filepath.Join(taskDir, "brief.md"), strings.ReplaceAll(brief, "§", "`"))
 	r := goodReport()
@@ -480,7 +480,7 @@ func bashEvent(mainDir, name string, extra map[string]any) string {
 }
 
 func TestPostToolLineShapes(t *testing.T) {
-	mainDir, _ := taskFixture(t)
+	mainDir, _ := checkFixture(t)
 	path := filepath.Join(mainDir, ".horde", "ledger", "S1.jsonl")
 	cases := []struct {
 		name  string
@@ -512,7 +512,7 @@ func TestPostToolLineShapes(t *testing.T) {
 }
 
 func TestPostToolRecordsAgentAndAppends(t *testing.T) {
-	mainDir, _ := taskFixture(t)
+	mainDir, _ := checkFixture(t)
 	hookRun(t, "post-tool", bashEvent(mainDir, "PostToolUse", nil))
 	hookRun(t, "post-tool", bashEvent(mainDir, "PostToolUse", map[string]any{"agent_id": "A9", "agent_type": "x"}))
 	l := readLedger(t, filepath.Join(mainDir, ".horde", "ledger", "S1.jsonl"))
@@ -522,7 +522,7 @@ func TestPostToolRecordsAgentAndAppends(t *testing.T) {
 }
 
 func TestPostToolIgnoresOtherToolsAndSanitisesSessionId(t *testing.T) {
-	mainDir, _ := taskFixture(t)
+	mainDir, _ := checkFixture(t)
 	hookRun(t, "post-tool", bashEvent(mainDir, "PostToolUse", map[string]any{"tool_name": "Edit"}))
 	hookRun(t, "post-tool", bashEvent(mainDir, "PostToolUse", map[string]any{"session_id": "../../x y"}))
 	entries, _ := os.ReadDir(filepath.Join(mainDir, ".horde", "ledger"))
@@ -532,7 +532,7 @@ func TestPostToolIgnoresOtherToolsAndSanitisesSessionId(t *testing.T) {
 }
 
 func TestPostToolTruncatesCommand(t *testing.T) {
-	mainDir, _ := taskFixture(t)
+	mainDir, _ := checkFixture(t)
 	hookRun(t, "post-tool", bashEvent(mainDir, "PostToolUse", map[string]any{"tool_input": map[string]any{"command": strings.Repeat("x", 9000)}}))
 	l := readLedger(t, filepath.Join(mainDir, ".horde", "ledger", "S1.jsonl"))
 	if n := len(l[0]["cmd"].(string)); n != 4000 {
@@ -558,7 +558,7 @@ func TestConcurrentAppendsDoNotInterleave(t *testing.T) {
 
 // never fails, never prints.
 func TestHooksNeverFailAndNeverPrint(t *testing.T) {
-	mainDir, _ := taskFixture(t)
+	mainDir, _ := checkFixture(t)
 	bare := t.TempDir()
 	for _, name := range []string{"post-tool", "stop"} {
 		for label, in := range map[string]string{
@@ -592,7 +592,7 @@ func TestHooksRecoverFromPanics(t *testing.T) {
 }
 
 func TestHordeWorkerDisablesHooks(t *testing.T) {
-	mainDir, _ := taskFixture(t)
+	mainDir, _ := checkFixture(t)
 	t.Setenv("HORDE_WORKER", "1")
 	hookRun(t, "post-tool", bashEvent(mainDir, "PostToolUse", nil))
 	if _, err := os.Stat(filepath.Join(mainDir, ".horde", "ledger")); err == nil {
@@ -652,7 +652,7 @@ func TestSubmoduleCheckoutIsItsOwnMain(t *testing.T) {
 
 // Point 5: files committed since the brief's Base sha are part of the freshness set.
 func TestFreshnessCoversCommitsSinceTheBriefBase(t *testing.T) {
-	mainDir, taskDir := taskFixture(t)
+	mainDir, taskDir := checkFixture(t)
 	base := git(t, mainDir, "rev-parse", "HEAD")
 	write(t, filepath.Join(mainDir, "a.txt"), "committed\n")
 	git(t, mainDir, "commit", "-q", "-am", "work")
