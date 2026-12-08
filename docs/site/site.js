@@ -48,7 +48,7 @@
     { name: "Ship", tag: "horde ship", who: "lead", good: true, title: "horde ship merges, then cleans up",
       caption: "Ship pushes the branch, opens the pull request and runs the project's ship command. It refuses work without acceptance, without the reviews the brief names, or with a head past the accepted commit. Then it removes the session, worktree and branch once the merge is proven.",
       lines: [C("horde ship", " " + T), L("out", "pull request #42"), L("out", "cleanup: removed agent-deck session 4be1c0de"),
-        L("out", "cleanup: removed worktree .worktrees/task-FIX-1"), L("out", "cleanup: deleted branch task/FIX-1 (was 7d41e0b)"),
+        L("out", "cleanup: removed worktree .worktrees/feature-task-FIX-1"), L("out", "cleanup: deleted branch feature/task/FIX-1 (was 7d41e0b)"),
         L("out", "done: ok"), L("good", "DONE")] }
   ];
 
@@ -171,7 +171,7 @@
   LANES.forEach(function (ln) {
     var li = el("li", "lane"), id = el("p", "id", ln.id);
     id.style.margin = "0";
-    id.appendChild(el("span", "branch", "task/" + ln.id));
+    id.appendChild(el("span", "branch", "feature/task/" + ln.id));
     ln.badge = el("span", "badge");
     ln.track = el("div", "track");
     ln.track.setAttribute("aria-hidden", "true");
@@ -206,8 +206,7 @@
     fleetOn = on;
     clearInterval(fleetTimer);
     if (on) fleetTimer = setInterval(fleetStep, 1300);
-    fleetBtn.textContent = on ? "Pause" : "Play";
-    fleetBtn.setAttribute("aria-pressed", on ? "false" : "true");
+    fleetBtn.textContent = on ? "Pause" : "Play"; // the label names the action, so no aria-pressed
     fleetBtn.setAttribute("aria-label", on ? "Pause the executors" : "Play the executors");
   }
   fleetBtn.addEventListener("click", function () { userFleet = true; fleetSet(!fleetOn); });
@@ -227,7 +226,7 @@
       });
     }, { threshold: 0.35 });
     io.observe($("player")); io.observe(fleet);
-  }
+  } else if (!reduce.matches) { play(); fleetSet(true); }
   reduce.addEventListener && reduce.addEventListener("change", function () { if (reduce.matches) { pause(); fleetSet(false); } });
 
   // ---- commands, from `horde --help`; grouped as in the README

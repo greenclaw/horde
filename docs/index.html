@@ -103,7 +103,7 @@
     <p>One lead, many executors. Each task has its own brief, worktree and branch, so one executor's refusal or fix round never blocks another. This is the lead's view at one moment.</p>
   </header>
   <div class="fleet-controls">
-    <button type="button" class="btn small" id="fleet-toggle" aria-pressed="false">Pause</button>
+    <button type="button" class="btn small" id="fleet-toggle" aria-label="Play the executors">Play</button>
     <span class="legend"><i class="dot working"></i>working <i class="dot refused"></i>refused <i class="dot fix"></i>fix round <i class="dot clean"></i>clean <i class="dot shipped"></i>shipped</span>
   </div>
   <ul class="fleet" id="fleet" aria-live="off"></ul>
@@ -157,7 +157,7 @@
   <header class="sec-head">
     <p class="num" aria-hidden="true">04</p>
     <h2 id="commands-title">Commands</h2>
-    <p><code>&lt;task&gt;</code> is a task directory such as <code>~/projects/myapp/.horde/tasks/FIX-1</code>. The syntax is from <code>horde --help</code>.</p>
+    <p><code>&lt;task&gt;</code> is a task directory such as <code>.horde/tasks/FIX-1</code> in the main checkout of myapp. The syntax is from <code>horde --help</code>.</p>
   </header>
   <div class="search">
     <label for="cmd-filter">Filter commands</label>
