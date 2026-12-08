@@ -34,7 +34,15 @@ With many sessions running at once, two things go wrong: an agent reports done w
 
 ## How it works
 
-The diagram shows the path of one task. The **lead** is the Claude Code session you talk to: it writes specs and ships, and does not write the code. An **executor** is a child session that implements one task in its own worktree. The **brief** is the task file the lead writes; the **report** is the file the executor hands back.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/flow-dark.svg">
+  <img alt="The lead writes a brief, horde launch hands work to three executors in their own worktrees, the stop hook refuses one executor's first claim of done until its checks pass, horde gate sends one fix round back to the same executor and then turns clean, and horde ship merges the pull request and removes the worktree." src="docs/assets/flow-light.svg" width="100%">
+</picture>
+
+The scene follows one task. The **lead** is the Claude Code session you talk to: it writes specs and ships, and does not write the code. An **executor** is a child session that implements one task in its own worktree. The **brief** is the task file the lead writes; the **report** is the file the executor hands back.
+
+<details>
+<summary>The same flow as a diagram</summary>
 
 ```mermaid
 flowchart LR
@@ -47,6 +55,8 @@ flowchart LR
     F --> C
     E -- clean --> G["horde ship<br/>push, PR, merge"]
 ```
+
+</details>
 
 - **Lead.** Writes the brief, accepts the report, runs the gate, ships. It does no ticket work itself.
 - **Executor.** Implements, runs the checks the brief lists, commits to its own branch, answers fix rounds. It never pushes or merges.
