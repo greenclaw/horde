@@ -234,113 +234,131 @@ func matchPostAcceptGlob(pat, filePath string) bool {
 // checkPostAccept verifies that prHead is a descendant of acceptedHead in main and that every changed path matches
 // one of globs. Without merges on prHead's first-parent line every commit must be a non-merge; with them (the lead
 // merged base, the brief's Base branch), the changes are read against a clean merge of base into acceptedHead.
-func checkPostAccept(main, base, acceptedHead, prHead string, globs []string) (*postAcceptRecord, string) {
+// lead is true when the refusal names the lead's own next step (no new claim from the executor).
+func checkPostAccept(main, base, acceptedHead, prHead string, globs []string) (rec *postAcceptRecord, reason string, lead bool) {
 	if _, err := gitOut("-C", main, "cat-file", "-e", prHead+"^{commit}"); err != nil {
-		return nil, fmt.Sprintf("PR head %s not found locally; git fetch first", prHead)
+		return nil, fmt.Sprintf("PR head %s not found locally; git fetch first", prHead), true
 	}
 	ancCmd := exec.Command("git", "-C", main, "merge-base", "--is-ancestor", acceptedHead, prHead)
 	if _, err := ancCmd.Output(); err != nil {
 		var ee *exec.ExitError
 		if errors.As(err, &ee) && ee.ExitCode() == 1 {
-			return nil, "not a descendant"
+			return nil, "not a descendant", false
 		}
 		if ee != nil && strings.TrimSpace(string(ee.Stderr)) != "" {
-			return nil, "git failed: " + strings.TrimSpace(string(ee.Stderr))
+			return nil, "git failed: " + strings.TrimSpace(string(ee.Stderr)), false
 		}
-		return nil, fmt.Sprintf("git failed: %v", err)
+		return nil, fmt.Sprintf("git failed: %v", err), false
 	}
 	leadMerges, err := gitOut("-C", main, "rev-list", "--first-parent", "--merges", acceptedHead+".."+prHead)
 	if err != nil {
-		return nil, fmt.Sprintf("git rev-list --merges failed: %v", err)
+		return nil, fmt.Sprintf("git rev-list --merges failed: %v", err), false
 	}
 	if fields := strings.Fields(leadMerges); len(fields) > 0 {
 		return checkBaseMerge(main, base, acceptedHead, prHead, fields, globs)
 	}
 	merges, err := gitOut("-C", main, "rev-list", "--merges", acceptedHead+".."+prHead)
 	if err != nil {
-		return nil, fmt.Sprintf("git rev-list --merges failed: %v", err)
+		return nil, fmt.Sprintf("git rev-list --merges failed: %v", err), false
 	}
 	if fields := strings.Fields(merges); len(fields) > 0 {
-		return nil, "merge commit " + fields[0]
+		return nil, "merge commit " + fields[0], false
 	}
-	files, reason := postAcceptFiles(main, acceptedHead, prHead, globs)
+	files, reason, _ := postAcceptFiles(main, acceptedHead, prHead, globs)
 	if reason != "" {
-		return nil, reason
+		return nil, reason, false
 	}
-	return &postAcceptRecord{From: acceptedHead, To: prHead, Files: files}, ""
+	return &postAcceptRecord{From: acceptedHead, To: prHead, Files: files}, "", false
 }
 
-// checkBaseMerge is checkPostAccept when the lead merged on prHead's first-parent line: B is the newest commit of
-// origin/<base> in prHead, T a clean merge of B into acceptedHead, and T..prHead may touch only Post-accept paths.
-// A side-branch merge is read the same way: what it brings lands in T..prHead.
-func checkBaseMerge(main, base, acceptedHead, prHead string, merges, globs []string) (*postAcceptRecord, string) {
+// checkBaseMerge is checkPostAccept when the lead merged on prHead's first-parent line. B is the newest second parent
+// of those merges that origin/<base> contains (what the lead's merges brought in from base, never the PR's own commits
+// even once base holds them), T a clean merge of B into acceptedHead, and T..prHead may touch only Post-accept paths.
+// Without such a parent (side-branch merges only) T is acceptedHead, so whatever the merges brought lands in T..prHead.
+func checkBaseMerge(main, base, acceptedHead, prHead string, merges, globs []string) (*postAcceptRecord, string, bool) {
+	gitFailed := func(err error) (*postAcceptRecord, string, bool) {
+		return nil, baseMergeStep + "git failed (" + err.Error() + "); fix it and run horde ship again", true
+	}
 	// the accepted head must be on the first-parent line, else the walk lists other merges (a task merged into base)
 	line, err := gitOut("-C", main, "rev-list", "--first-parent", acceptedHead+".."+prHead)
 	if err != nil {
-		return nil, baseMergeStep + "git failed (" + err.Error() + "); fix it and run horde ship again"
+		return gitFailed(err)
 	}
 	walk := strings.Fields(line)
-	if parent, err := gitOut("-C", main, "rev-parse", walk[len(walk)-1]+"^1"); err != nil || parent != acceptedHead {
-		return nil, "merge commit " + merges[0] + ", and the accepted head is not on the pull request head's first-parent line"
+	parent, err := gitOut("-C", main, "rev-parse", "--verify", "--quiet", walk[len(walk)-1]+"^1^{commit}")
+	if err != nil {
+		return gitFailed(err)
+	}
+	if parent != acceptedHead {
+		return nil, "merge commit " + merges[0] + ", and the accepted head is not on the pull request head's first-parent line", false
 	}
 	if !usableRef(base) {
 		return nil, baseMergeStep + "merge commit " + merges[0] + " in the pull request, but the brief's Base line names no branch; " +
-			"write it as Base: <branch> @ <sha> and run horde ship again"
+			"write it as Base: <branch> @ <sha> and run horde ship again", true
 	}
 	// an explicit refspec: a single-branch clone or a custom fetch refspec would leave origin/<base> stale
 	if _, err := doneRunFor(netTimeout, nil, main, "git", "fetch", "origin", "+refs/heads/"+base+":refs/remotes/origin/"+base); err != nil {
 		line, _, _ := strings.Cut(err.Error(), "\n")
-		return nil, baseMergeStep + "git fetch origin " + base + " failed (" + line + "); check the brief's Base branch and the fetch, then run horde ship again"
+		return nil, baseMergeStep + "git fetch origin " + base + " failed (" + line + "); check the brief's Base branch and the fetch, then run horde ship again", true
 	}
-	b, err := gitOut("-C", main, "merge-base", prHead, "refs/remotes/origin/"+base)
-	if err != nil {
-		return nil, baseMergeStep + "git failed (" + err.Error() + "); fix it and run horde ship again"
-	}
-	mt := exec.Command("git", "-C", main, "merge-tree", "--write-tree", acceptedHead, b)
-	out, err := mt.Output()
-	if err != nil {
-		var ee *exec.ExitError
-		if errors.As(err, &ee) && ee.ExitCode() == 1 {
-			return nil, "the merge of " + base + " needed conflict resolution; the executor must claim completion again"
+	from, b := acceptedHead, ""
+	for _, m := range merges { // newest first
+		p2, err := gitOut("-C", main, "rev-parse", "--verify", "--quiet", m+"^2^{commit}")
+		if err != nil {
+			return gitFailed(err)
 		}
-		why := err.Error()
-		if ee != nil && strings.TrimSpace(string(ee.Stderr)) != "" {
-			why = strings.TrimSpace(string(ee.Stderr))
+		anc := exec.Command("git", "-C", main, "merge-base", "--is-ancestor", p2, "refs/remotes/origin/"+base)
+		if err := anc.Run(); err == nil {
+			b = p2
+			break
+		} else if ee := (*exec.ExitError)(nil); !errors.As(err, &ee) || ee.ExitCode() != 1 {
+			return gitFailed(fmt.Errorf("git merge-base --is-ancestor %s origin/%s: %v", p2, base, err))
 		}
-		return nil, baseMergeStep + "git merge-tree failed (" + why + "); fix it and run horde ship again"
 	}
-	tree, _, _ := strings.Cut(string(out), "\n")
-	files, reason := postAcceptFiles(main, tree, prHead, globs)
+	if b != "" {
+		out, err := exec.Command("git", "-C", main, "merge-tree", "--write-tree", acceptedHead, b).Output()
+		if err != nil {
+			var ee *exec.ExitError
+			if errors.As(err, &ee) && ee.ExitCode() == 1 {
+				return nil, "the merge of " + base + " needed conflict resolution; the executor must claim completion again", true
+			}
+			why := err.Error()
+			if ee != nil && strings.TrimSpace(string(ee.Stderr)) != "" {
+				why = strings.TrimSpace(string(ee.Stderr))
+			}
+			return nil, baseMergeStep + "git merge-tree failed (" + why + "); fix it and run horde ship again", true
+		}
+		from, _, _ = strings.Cut(string(out), "\n")
+	}
+	files, reason, failed := postAcceptFiles(main, from, prHead, globs)
 	if reason != "" {
-		return nil, reason
+		if failed {
+			return nil, baseMergeStep + reason + "; fix it and run horde ship again", true
+		}
+		return nil, reason, false
 	}
-	return &postAcceptRecord{From: acceptedHead, To: prHead, Files: files, Base: b, Merges: merges}, ""
+	return &postAcceptRecord{From: acceptedHead, To: prHead, Files: files, Base: b, Merges: merges}, "", false
 }
 
 // baseMergeStep starts a refusal of the base-merge check whose next step is the lead's, not a new claim.
 const baseMergeStep = "base merge: "
 
-// leadStep reports whether a checkPostAccept refusal names the lead's next step itself (printed without the re-claim text).
-func leadStep(reason string) bool {
-	return strings.HasPrefix(reason, "PR head ") || strings.HasPrefix(reason, baseMergeStep) || strings.HasPrefix(reason, "the merge of ")
-}
-
-// postAcceptFiles lists the paths changed from..to and refuses the first one outside globs.
-func postAcceptFiles(main, from, to string, globs []string) ([]string, string) {
+// postAcceptFiles lists the paths changed from..to and refuses the first one outside globs; failed: git itself failed.
+func postAcceptFiles(main, from, to string, globs []string) (files []string, reason string, failed bool) {
 	diffCmd := exec.Command("git", "-C", main, "diff", "--name-only", "-z", "--no-renames", "--ignore-submodules=none", from+".."+to)
 	diffOut, err := diffCmd.Output()
 	if err != nil {
 		var ee *exec.ExitError
 		if errors.As(err, &ee) && strings.TrimSpace(string(ee.Stderr)) != "" {
-			return nil, "git diff failed: " + strings.TrimSpace(string(ee.Stderr))
+			return nil, "git diff failed: " + strings.TrimSpace(string(ee.Stderr)), true
 		}
-		return nil, fmt.Sprintf("git diff failed: %v", err)
+		return nil, fmt.Sprintf("git diff failed: %v", err), true
 	}
 	parts := strings.Split(string(diffOut), "\x00")
 	if len(parts) > 0 && parts[len(parts)-1] == "" {
 		parts = parts[:len(parts)-1]
 	}
-	files := make([]string, 0, len(parts))
+	files = make([]string, 0, len(parts))
 	files = append(files, parts...)
 	for _, p := range files {
 		matched := false
@@ -351,11 +369,14 @@ func postAcceptFiles(main, from, to string, globs []string) ([]string, string) {
 			}
 		}
 		if !matched {
-			return nil, p + " is outside Post-accept paths"
+			return nil, p + " is outside Post-accept paths", false
 		}
 	}
-	return files, ""
+	return files, "", false
 }
+
+// shipPRTarget is prTarget (ship_integration.go); tests replace it.
+var shipPRTarget = prTarget
 
 // briefBase is the branch of the brief's Base line, "" when it names none.
 func briefBase(taskDir string) string {
@@ -559,9 +580,17 @@ func runShip(args []string, stdout, stderr io.Writer) int {
 				return 1
 			}
 			var reason string
-			postAccept, reason = checkPostAccept(main, briefBase(taskDir), sc.Head, head, globs)
+			var lead bool
+			base := briefBase(taskDir)
+			postAccept, reason, lead = checkPostAccept(main, base, sc.Head, head, globs)
+			if reason == "" && postAccept != nil && len(postAccept.Merges) > 0 {
+				// commits that base brought in ship only into base itself
+				if why := shipPRTarget(main, pr, base); why != "" {
+					reason, lead = baseMergeStep+why+"; ship it into "+base+" or have the executor claim completion again", true
+				}
+			}
 			if reason != "" {
-				if leadStep(reason) {
+				if lead {
 					fmt.Fprintf(stdout, "not accepted, nothing was run: %s\n", reason)
 				} else {
 					fmt.Fprintf(stdout, "not accepted, nothing was run: the pull request head is %s but the accepted work is at %s (%s); the executor must claim completion again on the new head\n", head, sc.Head, reason)

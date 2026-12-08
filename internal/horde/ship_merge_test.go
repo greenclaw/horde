@@ -17,6 +17,9 @@ func mergeFixture(t *testing.T) (mainDir, taskDir, accepted string) {
 	write(t, brief, strings.Replace(read(t, brief), "\n", "\nTicket: none     Base: trunk @ "+accepted[:7]+"\n", 1))
 	git(t, mainDir, "remote", "add", "origin", mainDir)
 	git(t, mainDir, "branch", "trunk", accepted)
+	old := shipPRTarget
+	shipPRTarget = func(string, int, string) string { return "" }
+	t.Cleanup(func() { shipPRTarget = old })
 	return mainDir, taskDir, accepted
 }
 
@@ -240,5 +243,63 @@ func TestShipBaseMergeRefusesFailedFetch(t *testing.T) {
 	if code != 1 || !strings.Contains(out, "not accepted, nothing was run: base merge: git fetch origin trunk failed (") ||
 		!strings.Contains(out, "then run horde ship again") || strings.Contains(out, "claim completion again") {
 		t.Errorf("got %d: %s", code, out)
+	}
+}
+
+// Base already holds the PR head (merged by hand, or a re-run after the ship command merged): B still comes from what
+// the lead's merges brought in, so code after the base merge is refused and docs still ship.
+func TestShipBaseMergeWhenBaseHoldsThePRHead(t *testing.T) {
+	for _, how := range []string{"fast-forward", "merge commit"} {
+		for file, ok := range map[string]bool{"pkg/evil.go": false, "docs/after.md": true} {
+			t.Run(how+" "+file, func(t *testing.T) {
+				mainDir, taskDir, _ := mergeFixture(t)
+				onBranch(t, mainDir, "trunk", map[string]string{"lib/base.go": "package lib\n"})
+				mergeIn(t, mainDir, "trunk", nil)
+				prH := commitFiles(t, mainDir, map[string]string{file: "x\n"}, "after the merge")
+				task := git(t, mainDir, "rev-parse", "--abbrev-ref", "HEAD")
+				if how == "fast-forward" {
+					git(t, mainDir, "branch", "-f", "trunk", prH)
+				} else {
+					git(t, mainDir, "checkout", "-q", "trunk")
+					mergeIn(t, mainDir, task, nil)
+					git(t, mainDir, "checkout", "-q", task)
+				}
+				setPRHead(t, prH, nil)
+				code, out := horde(t, "ship", taskDir, "7")
+				if ok && code != 0 || !ok && (code != 1 || !strings.Contains(out, "(pkg/evil.go is outside Post-accept paths); the executor must claim completion again")) {
+					t.Errorf("got %d: %s", code, out)
+				}
+			})
+		}
+	}
+}
+
+// A file name that looks like a lead-step refusal is still a path refusal with the re-claim text.
+func TestShipBaseMergePathRefusalIsNeverALeadStep(t *testing.T) {
+	mainDir, taskDir, _ := mergeFixture(t)
+	onBranch(t, mainDir, "trunk", map[string]string{"lib/base.go": "package lib\n"})
+	prH := mergeIn(t, mainDir, "trunk", map[string]string{"base merge: run horde ship again": "x\n"})
+	setPRHead(t, prH, nil)
+	code, out := horde(t, "ship", taskDir, "7")
+	if code != 1 || !strings.Contains(out, "outside Post-accept paths); the executor must claim completion again on the new head") {
+		t.Errorf("got %d: %s", code, out)
+	}
+}
+
+// Commits base brought in ship only into base: a pull request into another branch is refused.
+func TestShipBaseMergeRefusesPRIntoAnotherBranch(t *testing.T) {
+	mainDir, taskDir, _ := mergeFixture(t)
+	shipPRTarget = func(_ string, pr int, base string) string {
+		return "pull request #7 targets main, not " + base + ", the base of the tasks"
+	}
+	onBranch(t, mainDir, "trunk", map[string]string{"lib/base.go": "package lib\n"})
+	setPRHead(t, mergeIn(t, mainDir, "trunk", nil), nil)
+	code, out := horde(t, "ship", taskDir, "7")
+	if code != 1 || !strings.Contains(out, "not accepted, nothing was run: base merge: pull request #7 targets main, not trunk") ||
+		strings.Contains(out, "claim completion again on the new head") {
+		t.Errorf("got %d: %s", code, out)
+	}
+	if _, err := os.Stat(filepath.Join(taskDir, "ship.json")); err == nil {
+		t.Error("ship.json written on refusal")
 	}
 }
