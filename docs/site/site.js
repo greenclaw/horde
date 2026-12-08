@@ -24,7 +24,7 @@
       lines: [C("horde report new", " " + T), L("out", "created " + T + "/report.json"),
         L("note", "# implements, commits to its own branch, fills the report"), L("note", "# then claims it is done")] },
     { name: "Stop hook refusal", tag: "stop hook", who: "stop hook", at: "executor", bad: true, title: "The stop hook refuses the claim",
-      caption: "The Claude Code stop hook compares the report with the session's ledger of commands. The brief says go test ./... must pass, and it never ran after the last change, so the stop is refused and the refusal says what to run. After three identical refusals the hook lets the session stop, records that it gave up, and the work is never accepted.",
+      caption: "The Claude Code stop hook compares the report with the session's ledger of commands. The brief says go test ./... must pass, and it never ran after the last change, so the stop is refused and the refusal says what to run. After three identical refusals the hook lets the session stop, records that it gave up, and that claim is not accepted; a later claim whose checks pass is.",
       lines: [L("bad", "Stop refused: " + T + "/report.json is missing or invalid."),
         L("bad", "- done_when[1] \"go test ./...\": never ran in the recorded session; run it as its own command after your last change"),
         L("out", "`horde report new " + T + "` creates the skeleton; fill it, run each Done-when command as its own command without a pipe after your last change, then re-check with `horde report check " + T + " --session <id> --fresh <worktree>` before you finish.")] },
