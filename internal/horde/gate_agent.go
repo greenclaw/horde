@@ -345,7 +345,7 @@ func (g *gateRun) fixRound(findings string, k int, delivered []sentRow, bad int)
 			return failed(err.Error())
 		}
 	}
-	if err := writeAtomic(path, []byte(fmt.Sprintf(fixRoundHeader, n, g.head)+findings)); err != nil {
+	if err := WriteAtomic(path, []byte(fmt.Sprintf(fixRoundHeader, n, g.head)+findings)); err != nil {
 		return failed(err.Error())
 	}
 	return g.sendRound(path, n, k, failed)

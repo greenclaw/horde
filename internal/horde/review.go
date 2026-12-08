@@ -46,7 +46,7 @@ func runReview(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, reviewUsage)
 		return 64
 	}
-	dir, err := resolveTask(args[0])
+	dir, err := ResolveTask(args[0])
 	var head string
 	if err == nil {
 		head, err = reviewHead(dir)
@@ -63,7 +63,7 @@ func runReview(args []string, stdout, stderr io.Writer) int {
 
 // reviewHead is the head `horde review` records: that of the stop check.
 func reviewHead(dir string) (string, error) {
-	var sc stopCheck
+	var sc StopCheck
 	data, err := os.ReadFile(filepath.Join(dir, "stop-check.json"))
 	if err == nil {
 		err = json.Unmarshal(data, &sc)
@@ -164,12 +164,12 @@ func requiredReviewKinds(taskDir string) ([]string, error) {
 		if !ok {
 			continue
 		}
-		v = strings.TrimSpace(commentRe.ReplaceAllString(strings.TrimSpace(v), ""))
+		v = strings.TrimSpace(CommentRe.ReplaceAllString(strings.TrimSpace(v), ""))
 		bad := func(why string) error {
 			return fmt.Errorf("the brief's line %q %s; fix it in brief.md", strings.TrimSpace(line), why)
 		}
 		switch {
-		case noneRe.MatchString(v), strings.HasPrefix(v, "lead (acceptance by reading"):
+		case NoneRe.MatchString(v), strings.HasPrefix(v, "lead (acceptance by reading"):
 			return nil, nil
 		case strings.Contains(v, " | "):
 			return nil, bad("still lists the template options; pick one")

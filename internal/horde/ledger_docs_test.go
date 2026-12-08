@@ -9,7 +9,7 @@ import (
 )
 
 func TestFreshnessIgnoresPostAcceptDocs(t *testing.T) {
-	mainDir, taskDir := taskFixture(t)
+	mainDir, taskDir := TaskFixture(t)
 	writeReport(t, taskDir, goodReport())
 	start := time.Now().Add(-time.Hour)
 	passed := start.Add(10 * time.Minute)
@@ -18,18 +18,18 @@ func TestFreshnessIgnoresPostAcceptDocs(t *testing.T) {
 		t.Helper()
 		p := filepath.Join(mainDir, rel)
 		os.MkdirAll(filepath.Dir(p), 0o755)
-		write(t, p, content)
+		Write(t, p, content)
 		os.Chtimes(p, at, at)
 	}
 	profile := filepath.Join(mainDir, ".horde", "profile.md")
 	setProfile := func(globs, docs string) {
 		t.Helper()
-		write(t, profile, "Post-accept paths: "+globs+" <!-- c -->\nDocs: "+docs+"\n")
+		Write(t, profile, "Post-accept paths: "+globs+" <!-- c -->\nDocs: "+docs+"\n")
 	}
 	put("main.go", "package main\n", start)
 	put("docs/x.md", "x\n", start)
-	git(t, mainDir, "add", "-A")
-	git(t, mainDir, "commit", "-q", "-m", "files")
+	Git(t, mainDir, "add", "-A")
+	Git(t, mainDir, "commit", "-q", "-m", "files")
 	run := func() (int, string) {
 		l := ledgerFile(t, ledgerLine(t, passed, true, "go test ./..."))
 		return horde(t, "report", "check", taskDir, "--ledger", l, "--fresh", mainDir)
@@ -61,29 +61,29 @@ func TestFreshnessIgnoresPostAcceptDocs(t *testing.T) {
 
 	// A symlink outside the globs is not docs because it points there.
 	os.Symlink("docs/x.md", filepath.Join(mainDir, "link.go"))
-	git(t, mainDir, "add", "link.go")
+	Git(t, mainDir, "add", "link.go")
 	voided("code symlink into docs", "docs/x.md")
-	git(t, mainDir, "rm", "-q", "-f", "link.go")
+	Git(t, mainDir, "rm", "-q", "-f", "link.go")
 
 	put("main.go", "package main // 2\n", later.Add(time.Minute))
 	voided("code change", "main.go")
-	git(t, mainDir, "checkout", "-q", "main.go")
+	Git(t, mainDir, "checkout", "-q", "main.go")
 	os.Chtimes(filepath.Join(mainDir, "main.go"), start, start)
 
 	// A code file that is gone switches the exemption off.
-	git(t, mainDir, "mv", "main.go", "docs/main.md")
+	Git(t, mainDir, "mv", "main.go", "docs/main.md")
 	voided("a docs change next to a moved code file", "docs/x.md")
 	if _, out := run(); !strings.Contains(out, "(docs exemption off: main.go is gone)") {
 		t.Errorf("the refusal must say why a docs file counts: %s", out)
 	}
-	git(t, mainDir, "checkout", "-q", "HEAD", "--", "docs/x.md")
+	Git(t, mainDir, "checkout", "-q", "HEAD", "--", "docs/x.md")
 	os.Chtimes(filepath.Join(mainDir, "docs/x.md"), start, start)
 	// Known limitation, as before this rule: git mv keeps the modification time and a deleted path has none,
 	// so a pure rename after the check is not noticed.
 	fresh("pure rename")
 	put("docs/main.md", "package main // edited\n", later)
 	voided("moved code file edited", "docs/main.md")
-	git(t, mainDir, "mv", "-f", "docs/main.md", "main.go")
+	Git(t, mainDir, "mv", "-f", "docs/main.md", "main.go")
 	put("docs/x.md", "changed\n", later)
 
 	os.Remove(profile)
@@ -94,10 +94,10 @@ func TestFreshnessIgnoresPostAcceptDocs(t *testing.T) {
 }
 
 func TestDocsCommandMatching(t *testing.T) {
-	mainDir, taskDir := taskFixture(t)
+	mainDir, taskDir := TaskFixture(t)
 	rule := func(docs string) docsRule {
 		t.Helper()
-		write(t, filepath.Join(mainDir, ".horde", "profile.md"), "Post-accept paths: docs/**\nDocs: "+docs+"\n")
+		Write(t, filepath.Join(mainDir, ".horde", "profile.md"), "Post-accept paths: docs/**\nDocs: "+docs+"\n")
 		r, err := readDocsRule(taskDir, mainDir)
 		if err != nil {
 			t.Fatal(err)
@@ -124,10 +124,10 @@ func TestDocsCommandMatching(t *testing.T) {
 }
 
 func TestDocsExemptionWithAbsoluteAndHordePaths(t *testing.T) {
-	mainDir, wt := repo(t)
+	mainDir, wt := Repo(t)
 	os.Mkdir(filepath.Join(mainDir, ".horde"), 0o755)
 	outside := filepath.Join(t.TempDir(), "o.txt")
-	write(t, outside, "o")
+	Write(t, outside, "o")
 	globs := []string{"docs/**"}
 	for _, c := range []struct {
 		changed string
@@ -149,7 +149,7 @@ func TestDocsExemptionWithAbsoluteAndHordePaths(t *testing.T) {
 	}
 
 	os.Mkdir(filepath.Join(wt, "docs"), 0o755)
-	write(t, filepath.Join(wt, "docs", "x.md"), "x")
+	Write(t, filepath.Join(wt, "docs", "x.md"), "x")
 	link := filepath.Join(wt, "link.go")
 	os.Symlink("docs/x.md", link)
 	if _, name, _, err := newestOutside(wt, []string{link}, "", globs); err != nil || name == "" {
@@ -161,17 +161,17 @@ func TestDocsExemptionWithAbsoluteAndHordePaths(t *testing.T) {
 }
 
 func TestProfileLinesWithIndentOrListMarker(t *testing.T) {
-	mainDir, taskDir := taskFixture(t)
+	mainDir, taskDir := TaskFixture(t)
 	profile := filepath.Join(mainDir, ".horde", "profile.md")
 	for _, prefix := range []string{"- ", "  ", "  * "} {
-		write(t, profile, prefix+"Post-accept paths: docs/**\n"+prefix+"Docs: make docs\n")
+		Write(t, profile, prefix+"Post-accept paths: docs/**\n"+prefix+"Docs: make docs\n")
 		r, err := readDocsRule(taskDir, mainDir)
 		if err != nil || len(r.globs) != 1 || !r.readsDocs("make docs") {
 			t.Errorf("%q: %+v %v", prefix, r, err)
 		}
 	}
 	// What ship runs through sh -c is read at column 0 only.
-	write(t, profile, "  Ship command: echo x\n- Ship command: echo y\nShip command: make ship\n")
+	Write(t, profile, "  Ship command: echo x\n- Ship command: echo y\nShip command: make ship\n")
 	if got := shipCommand(profile); got != "make ship" {
 		t.Errorf("ship command %q", got)
 	}
@@ -182,16 +182,16 @@ func TestDocsRuleWithoutMainCheckout(t *testing.T) {
 	if _, err := readDocsRule(bare, bare); err == nil || err.Error() != "main checkout not found; checks cannot be dated against the profile" {
 		t.Errorf("no main checkout: %v", err)
 	}
-	_, wt := repo(t) // a checkout without .horde has no profile: silent
+	_, wt := Repo(t) // a checkout without .horde has no profile: silent
 	if r, err := readDocsRule(bare, wt); err != nil || len(r.globs) != 0 {
 		t.Errorf("no profile: %+v %v", r, err)
 	}
 }
 
 func TestAcceptRefusesWhenChangedFilesCannotBeDated(t *testing.T) {
-	_, taskDir := taskFixture(t)
+	_, taskDir := TaskFixture(t)
 	writeReport(t, taskDir, goodReport())
-	sc := stopCheck{OK: true, CheckedAt: time.Now().Format(time.RFC3339Nano), ReportSHA256: fileSum(filepath.Join(taskDir, "report.json")), Tree: t.TempDir()}
+	sc := StopCheck{OK: true, CheckedAt: time.Now().Format(time.RFC3339Nano), ReportSHA256: FileSum(filepath.Join(taskDir, "report.json")), Tree: t.TempDir()}
 	if err := writeJSON(filepath.Join(taskDir, "stop-check.json"), sc); err != nil {
 		t.Fatal(err)
 	}

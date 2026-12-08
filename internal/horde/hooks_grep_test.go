@@ -28,12 +28,12 @@ x
 
 func grepFixture(t *testing.T) (mainDir, taskDir string) {
 	t.Helper()
-	mainDir, _ = repo(t)
+	mainDir, _ = Repo(t)
 	taskDir = filepath.Join(mainDir, ".horde", "tasks", "T1")
 	if err := os.MkdirAll(taskDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	write(t, filepath.Join(taskDir, "brief.md"), strings.ReplaceAll(grepBrief, "§", "`"))
+	Write(t, filepath.Join(taskDir, "brief.md"), strings.ReplaceAll(grepBrief, "§", "`"))
 	return mainDir, taskDir
 }
 
@@ -83,7 +83,7 @@ func TestPostToolRecordsNoMatchGrepAsExit1(t *testing.T) {
 	for _, c := range cases {
 		os.Remove(ledgerPath(mainDir))
 		hookRun(t, "post-tool", liveEvent(mainDir, "PostToolUse", map[string]any{"tool_response": noMatchResponse(c.interp)}))
-		l := readLedger(t, ledgerPath(mainDir))
+		l := ReadLedger(t, ledgerPath(mainDir))
 		if len(l) != 1 || l[0]["ok"] != true || l[0]["exit"] != c.wantExit {
 			t.Errorf("%s: %v", c.name, l)
 		}
@@ -134,8 +134,8 @@ func TestNoMatchGrepProvesAnExits1DoneWhen(t *testing.T) {
 }
 
 func TestStopIgnoresBriefOfAnotherRepository(t *testing.T) {
-	mainDir, _ := taskFixture(t)
-	other, otherTask := taskFixture(t)
+	mainDir, _ := TaskFixture(t)
+	other, otherTask := TaskFixture(t)
 	code, out := hookRun(t, "stop", stopEvent(mainDir, execTranscript(t, other), claim, nil))
 	if code != 0 || out != "" {
 		t.Errorf("%d %q", code, out)
@@ -153,7 +153,7 @@ func TestStopIgnoresBriefOfAnotherRepository(t *testing.T) {
 }
 
 func TestStopRecognisesExecutorThroughSymlink(t *testing.T) {
-	mainDir, taskDir := taskFixture(t)
+	mainDir, taskDir := TaskFixture(t)
 	link := filepath.Join(t.TempDir(), "link")
 	if err := os.Symlink(mainDir, link); err != nil {
 		t.Fatal(err)
@@ -167,7 +167,7 @@ func TestStopRecognisesExecutorThroughSymlink(t *testing.T) {
 }
 
 func TestSessionAndLedgerRecordsAreOwnerOnly(t *testing.T) {
-	mainDir, _ := taskFixture(t)
+	mainDir, _ := TaskFixture(t)
 	horde := filepath.Join(mainDir, ".horde")
 	if err := os.MkdirAll(filepath.Join(horde, "debug-events"), 0o755); err != nil {
 		t.Fatal(err)
@@ -207,12 +207,12 @@ func wantMode(t *testing.T, path string, mode os.FileMode) {
 
 // A cache written before the own-checkout rule may point into another repository: it is not an answer.
 func TestStopDistrustsCachedForeignTask(t *testing.T) {
-	mainDir, _ := taskFixture(t)
-	other, otherTask := taskFixture(t)
+	mainDir, _ := TaskFixture(t)
+	other, otherTask := TaskFixture(t)
 	if err := os.MkdirAll(filepath.Join(mainDir, ".horde", "sessions"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	write(t, filepath.Join(mainDir, ".horde", "sessions", "S1"), otherTask+"\n")
+	Write(t, filepath.Join(mainDir, ".horde", "sessions", "S1"), otherTask+"\n")
 	_, out := hookRun(t, "stop", stopEvent(mainDir, execTranscript(t, other), claim, nil))
 	if out != "" {
 		t.Errorf("%q", out)
@@ -226,7 +226,7 @@ func TestStopDistrustsCachedForeignTask(t *testing.T) {
 }
 
 func TestStopRecognisesBriefPathInAnotherLetterCase(t *testing.T) {
-	mainDir, _ := taskFixture(t)
+	mainDir, _ := TaskFixture(t)
 	upper := filepath.Join(filepath.Dir(mainDir), strings.ToUpper(filepath.Base(mainDir)))
 	if _, err := os.Stat(upper); err != nil {
 		t.Skip("case-sensitive filesystem")

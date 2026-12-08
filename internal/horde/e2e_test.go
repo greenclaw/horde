@@ -18,7 +18,7 @@ import (
 )
 
 // testRoot holds what TestMain and the helpers build once per run.
-var testRoot string
+var TestRoot string
 
 var (
 	e2eOnce sync.Once
@@ -37,8 +37,8 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	os.Setenv("HORDE_HOME", home)
-	testRoot = filepath.Join(root, "shared") // what is built once per run, outside the data dir tests read
-	hermeticGit(testRoot)
+	TestRoot = filepath.Join(root, "shared") // what is built once per run, outside the data dir tests read
+	hermeticGit(TestRoot)
 	repoTemplate = buildRepo()
 	code := m.Run()
 	os.RemoveAll(root)
@@ -100,7 +100,7 @@ func run2(t *testing.T, stdinText string, args ...string) result {
 // fixture loads testdata/events/<name>.json and replaces each "{{KEY}}" string value with the JSON of vals[KEY].
 func fixture(t *testing.T, name string, vals map[string]string) string {
 	t.Helper()
-	text := read(t, filepath.Join("testdata", "events", name+".json"))
+	text := Read(t, filepath.Join("testdata", "events", name+".json"))
 	for k, v := range vals {
 		b, _ := json.Marshal(v)
 		text = strings.ReplaceAll(text, `"{{`+k+`}}"`, string(b))
@@ -158,14 +158,14 @@ func (c *cycle) setup() {
 			t.Fatalf("init left no %s: %v", f, err)
 		}
 	}
-	if !strings.Contains(read(t, filepath.Join(c.main, ".git", "info", "exclude")), ".horde/") {
+	if !strings.Contains(Read(t, filepath.Join(c.main, ".git", "info", "exclude")), ".horde/") {
 		t.Error("init did not exclude .horde/")
 	}
 	c.taskDir = filepath.Join(c.main, ".horde", "tasks", c.id)
 	if err := os.MkdirAll(c.taskDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	write(t, filepath.Join(c.taskDir, "brief.md"), fillBrief(read(t, filepath.Join(c.main, ".horde", "brief-template.md")), c.id, git(t, c.main, "rev-parse", "--short", "HEAD")))
+	Write(t, filepath.Join(c.taskDir, "brief.md"), fillBrief(Read(t, filepath.Join(c.main, ".horde", "brief-template.md")), c.id, Git(t, c.main, "rev-parse", "--short", "HEAD")))
 }
 
 const checkCmd = "go test ./..."
@@ -220,7 +220,7 @@ func (c *cycle) newReport(status string) {
 		t.Fatalf("report new: %+v", r)
 	}
 	var rep map[string]any
-	if err := json.Unmarshal([]byte(read(t, c.report())), &rep); err != nil {
+	if err := json.Unmarshal([]byte(Read(t, c.report())), &rep); err != nil {
 		t.Fatal(err)
 	}
 	rep["status"], rep["summary"] = status, "all checks run"
@@ -237,7 +237,7 @@ func (c *cycle) newReport(status string) {
 		m["result"], m["evidence"] = "pass", "observed"
 	}
 	b, _ := json.MarshalIndent(rep, "", "  ")
-	write(t, c.report(), string(b))
+	Write(t, c.report(), string(b))
 	if r := run2(t, "", "report", "check", c.taskDir, "--no-ledger"); r.code != 0 || strings.TrimSpace(r.out) != "ok" {
 		t.Fatalf("the filled report is not valid: %+v", r)
 	}
@@ -273,7 +273,7 @@ func (c *cycle) failingRun(toolUseID string) {
 
 func (c *cycle) ledger() []map[string]any {
 	c.t.Helper()
-	return readLedger(c.t, filepath.Join(c.main, ".horde", "ledger", c.session+".jsonl"))
+	return ReadLedger(c.t, filepath.Join(c.main, ".horde", "ledger", c.session+".jsonl"))
 }
 
 // stop sends the stop event with the given last message.
@@ -309,7 +309,7 @@ func (c *cycle) blocked(last string) string {
 func (c *cycle) stopCheck() map[string]any {
 	c.t.Helper()
 	var m map[string]any
-	if err := json.Unmarshal([]byte(read(c.t, filepath.Join(c.taskDir, "stop-check.json"))), &m); err != nil {
+	if err := json.Unmarshal([]byte(Read(c.t, filepath.Join(c.taskDir, "stop-check.json"))), &m); err != nil {
 		c.t.Fatal(err)
 	}
 	return m
@@ -340,14 +340,14 @@ func mustContain(t *testing.T, what, text string, subs ...string) {
 func transcriptFile(t *testing.T, name string, content any) string {
 	t.Helper()
 	p := filepath.Join(t.TempDir(), name)
-	write(t, p, jsonl(userLine(content), map[string]any{"type": "assistant", "message": map[string]any{"role": "assistant", "content": []any{map[string]any{"type": "text", "text": "on it"}}}}))
+	Write(t, p, jsonl(userLine(content), map[string]any{"type": "assistant", "message": map[string]any{"role": "assistant", "content": []any{map[string]any{"type": "text", "text": "on it"}}}}))
 	return p
 }
 
 // childSession is an agent-deck child: its own worktree, the launch message wrapped in the agent-deck envelope.
 func childSession(t *testing.T, id string) *cycle {
 	t.Helper()
-	mainDir, wt := repo(t)
+	mainDir, wt := Repo(t)
 	c := &cycle{t: t, main: mainDir, tree: wt, session: "session-" + id, id: id}
 	c.setup()
 	c.transcript = transcriptFile(t, "child.jsonl", "[agent-deck from:lead-1]\nTask "+id+": implement. Brief: "+filepath.Join(c.taskDir, "brief.md"))
@@ -383,7 +383,7 @@ func TestE2EChildSessionInOwnWorktree(t *testing.T) {
 	// 5. the check passes, but a tracked file changes before the claim: refused naming the file
 	c.ran("success", "toolu_ok1")
 	l := c.ledger()
-	write(t, edited, "edited before the claim\n")
+	Write(t, edited, "edited before the claim\n")
 	touchAfter(t, edited, parseTime(t, l[len(l)-1]["ts"]))
 	reason = c.blocked(c.claim())
 	mustContain(t, "stale check", reason, "a.txt", "run the check again after your last change")
@@ -402,7 +402,7 @@ func TestE2EChildSessionInOwnWorktree(t *testing.T) {
 
 	// 6. a tracked file changes after the stop check: not accepted until a new run and a new claim
 	checked := parseTime(t, sc["checked_at"])
-	write(t, edited, "edited after the check\n")
+	Write(t, edited, "edited after the check\n")
 	touchAfter(t, edited, checked)
 	r := c.accept()
 	if r.code != 1 {
@@ -420,12 +420,12 @@ func TestE2EChildSessionInOwnWorktree(t *testing.T) {
 
 	// 7. the executor stops with a blocked report: the hook lets it stop, the lead does not accept it as done
 	var rep map[string]any
-	if err := json.Unmarshal([]byte(read(t, c.report())), &rep); err != nil {
+	if err := json.Unmarshal([]byte(Read(t, c.report())), &rep); err != nil {
 		t.Fatal(err)
 	}
 	rep["status"], rep["summary"] = "blocked", "cannot go on: the schema is missing"
 	b, _ := json.MarshalIndent(rep, "", "  ")
-	write(t, c.report(), string(b))
+	Write(t, c.report(), string(b))
 	c.silent(c.claim())
 	if r := run2(t, "", "report", "check", c.taskDir, "--no-ledger"); r.code != 0 {
 		t.Errorf("a blocked report is valid: %+v", r)
@@ -438,7 +438,7 @@ func TestE2EChildSessionInOwnWorktree(t *testing.T) {
 
 // Scenario B: a named subagent in the lead's tree; its tool events carry the lead's session id and its own agent_id.
 func TestE2ETeammateSubagentInLeadsTree(t *testing.T) {
-	mainDir, _ := repo(t)
+	mainDir, _ := Repo(t)
 	c := &cycle{t: t, main: mainDir, tree: mainDir, session: "lead-session", id: "T-2", agent: "agentexec1"}
 	c.setup()
 	brief := filepath.Join(c.taskDir, "brief.md")

@@ -65,7 +65,7 @@ func runDone(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "horde: --into %q is not a usable branch name\n", given0)
 		return 1
 	}
-	dir, err := resolveTask(args[0])
+	dir, err := ResolveTask(args[0])
 	if err != nil {
 		fmt.Fprintln(stderr, "horde:", err)
 		return 1
@@ -129,7 +129,7 @@ func cleanupInto(task, into string, w io.Writer) bool {
 		base = strings.TrimPrefix(m[1], "origin/")
 	}
 	baseSHA := ""
-	if m := baseRe.FindStringSubmatch(header); m != nil {
+	if m := BaseRe.FindStringSubmatch(header); m != nil {
 		baseSHA = m[1]
 	}
 	// before findLeftover: the record says "merged", whatever the cleanup can still remove
@@ -202,19 +202,19 @@ func worktreeByTask(wts []worktreeEntry, id string) (worktreeEntry, error) {
 func findLeftover(task string, say func(string, ...any)) (leftover, error) {
 	l := leftover{task: task}
 	id := filepath.Base(task)
-	sc, err := readStopCheck(task)
+	sc, err := ReadStopCheck(task)
 	byBranch := errors.Is(err, os.ErrNotExist)
 	var pathErr *os.PathError
 	switch {
 	case byBranch:
 	case errors.As(err, &pathErr):
 		return l, fmt.Errorf("the executor's tree is unknown: %w", err)
-	case err != nil && !errors.Is(err, errStopHead), !filepath.IsAbs(sc.Tree): // a bad head is no recorded head
+	case err != nil && !errors.Is(err, ErrStopHead), !filepath.IsAbs(sc.Tree): // a bad head is no recorded head
 		return l, errors.New("stop-check.json names no executor tree")
 	default:
 		l.tree, l.head = sc.Tree, sc.Head
 	}
-	common, err := commonDirBy(func(args ...string) (string, error) { return doneRun(".", "git", args...) }, task)
+	common, err := CommonDirBy(func(args ...string) (string, error) { return doneRun(".", "git", args...) }, task)
 	if err != nil {
 		return l, err
 	}

@@ -51,7 +51,7 @@ func canon(p string) string {
 
 // register adds the main checkout of the repository that holds dir, unless it is already listed.
 func register(dir string) error {
-	common, err := commonDir(dir)
+	common, err := CommonDir(dir)
 	if err != nil {
 		return err
 	}
@@ -144,7 +144,7 @@ func initAll(stdout, stderr io.Writer) int {
 			fmt.Fprintf(stdout, "skipped: %s: no .horde/ there\n", r)
 			continue
 		}
-		common, err := commonDir(r)
+		common, err := CommonDir(r)
 		if err != nil {
 			fmt.Fprintf(stderr, "horde: %s: %v\n", r, err) // exit code stays: one broken entry must not fail every ship
 		}

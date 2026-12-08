@@ -22,27 +22,27 @@ const reportUsage = `usage: horde report new <task>
 
 var (
 	stringArrays = []string{"changed_files", "decisions_made", "deviations", "shared_file_requests", "residual_risk", "reading_list", "lessons"}
-	nonAlnumRe   = regexp.MustCompile(`[^a-z0-9]+`)
+	NonAlnumRe   = regexp.MustCompile(`[^a-z0-9]+`)
 	sanitizeRe   = regexp.MustCompile(`[^A-Za-z0-9_-]`)
 )
 
 // norm is the comparison form of a stage name: lower case, runs of non-alphanumerics become "_", trimmed.
 func norm(s string) string {
-	return strings.Trim(nonAlnumRe.ReplaceAllString(strings.ToLower(s), "_"), "_")
+	return strings.Trim(NonAlnumRe.ReplaceAllString(strings.ToLower(s), "_"), "_")
 }
 
-func sanitize(id string) string { return sanitizeRe.ReplaceAllString(id, "_") }
+func Sanitize(id string) string { return sanitizeRe.ReplaceAllString(id, "_") }
 
-var baseRe = regexp.MustCompile(`Base:[^\n]*?@\s*([0-9a-f]{7,40})\b`)
+var BaseRe = regexp.MustCompile(`Base:[^\n]*?@\s*([0-9a-f]{7,40})\b`)
 
-type briefInfo struct {
-	base           string   // the sha in the header's "Base: <branch> @ <sha>", or ""
+type BriefInfo struct {
+	Base           string   // the sha in the header's "Base: <branch> @ <sha>", or ""
 	stages         []string // normalised names of executor-owned stages, Fix rounds excluded
 	doneWhen       []doneItem
 	leadSmoke      []doneItem // checks of dropped Smoke bullets: an older report may carry the row, its expected exit holds
-	methodology    string
-	hasStageOwners bool
-	hasDoneWhen    bool
+	Methodology    string
+	HasStageOwners bool
+	HasDoneWhen    bool
 }
 
 type doneItem struct {
@@ -53,8 +53,8 @@ type doneItem struct {
 	expectedExit int
 }
 
-func parseBrief(path string) (briefInfo, error) {
-	var b briefInfo
+func ParseBrief(path string) (BriefInfo, error) {
+	var b BriefInfo
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return b, err
@@ -62,24 +62,24 @@ func parseBrief(path string) (briefInfo, error) {
 	section := ""
 	var bullets []string
 	smokeNotOurs := false // a "Live smoke:" owner line names someone other than the executor
-	if m := baseRe.FindStringSubmatch(string(data)); m != nil {
-		b.base = m[1]
+	if m := BaseRe.FindStringSubmatch(string(data)); m != nil {
+		b.Base = m[1]
 	}
 	for _, line := range strings.Split(string(data), "\n") {
 		if h, ok := strings.CutPrefix(line, "## "); ok {
 			section = strings.TrimSpace(h)
 			switch section {
 			case "Stage owners":
-				b.hasStageOwners = true
+				b.HasStageOwners = true
 			case "Done when":
-				b.hasDoneWhen = true
+				b.HasDoneWhen = true
 			}
 			continue
 		}
 		switch section {
 		case "Run config":
 			if value, ok := strings.CutPrefix(line, "Methodology:"); ok {
-				b.methodology = strings.TrimSpace(value)
+				b.Methodology = strings.TrimSpace(value)
 			}
 		case "Stage owners":
 			name, owner, ok := strings.Cut(line, ":")
@@ -113,7 +113,7 @@ var (
 	joinRe         = regexp.MustCompile(`^\s*(?:and|then|,|&&)\s*`)
 	expectedExitRe = regexp.MustCompile(`^\s*exits\s+([0-9]+)\b`)
 	smokeRe        = regexp.MustCompile(`(?i)^smoke:\s`)
-	noneRe         = regexp.MustCompile(`^none(?:$|[\s\p{P}])`)
+	NoneRe         = regexp.MustCompile(`^none(?:$|[\s\p{P}])`)
 )
 
 // bulletChecks turns one "Done when" bullet into checks: a bullet that starts (after an optional label such as
@@ -123,7 +123,7 @@ var (
 // word "none"; any other bullet is one behaviour check. report new and rule 8 both use it, through parseBrief.
 func bulletChecks(text string) []doneItem {
 	rest := strings.TrimSpace(labelRe.ReplaceAllString(text, ""))
-	if strings.TrimRight(rest, ". ") == "none" || smokeRe.MatchString(text) && noneRe.MatchString(rest) {
+	if strings.TrimRight(rest, ". ") == "none" || smokeRe.MatchString(text) && NoneRe.MatchString(rest) {
 		return nil
 	}
 	if !strings.HasPrefix(rest, "`") || behRe.MatchString(text) {
@@ -179,14 +179,14 @@ func changedList(r map[string]any) []string {
 }
 
 // resolveTask accepts a task directory or an id under the main checkout's .horde/tasks/.
-func resolveTask(task string) (string, error) {
+func ResolveTask(task string) (string, error) {
 	if fi, err := os.Stat(task); err == nil && fi.IsDir() {
 		return filepath.Abs(task)
 	}
 	if filepath.IsAbs(task) || strings.ContainsRune(task, filepath.Separator) {
 		return "", fmt.Errorf("no task directory %s", task)
 	}
-	common, err := commonDir(".")
+	common, err := CommonDir(".")
 	if err != nil {
 		return "", fmt.Errorf("%s is not a directory and the main checkout was not found: %w", task, err)
 	}
@@ -219,11 +219,11 @@ type skeleton struct {
 }
 
 func reportNew(task string) (string, error) {
-	dir, err := resolveTask(task)
+	dir, err := ResolveTask(task)
 	if err != nil {
 		return "", err
 	}
-	b, err := parseBrief(filepath.Join(dir, "brief.md"))
+	b, err := ParseBrief(filepath.Join(dir, "brief.md"))
 	if err != nil {
 		return "", err
 	}
@@ -244,10 +244,10 @@ func reportNew(task string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return path, writeAtomic(path, append(data, '\n'))
+	return path, WriteAtomic(path, append(data, '\n'))
 }
 
-func runReport(args []string, stdout, stderr io.Writer) int {
+func RunReport(args []string, stdout, stderr io.Writer) int {
 	if len(args) > 0 && args[0] == "put" {
 		return runReportPut(args[1:], stdout, stderr)
 	}
@@ -302,19 +302,19 @@ func runReport(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, reportUsage)
 		return 64
 	}
-	dir, err := resolveTask(task)
+	dir, err := ResolveTask(task)
 	if err != nil {
 		fmt.Fprintln(stderr, "horde:", err)
 		return 1
 	}
 	ledgerDir := filepath.Join(dir, "..", "..", "ledger")
 	if session != "" {
-		ledgers = append(ledgers, filepath.Join(ledgerDir, sanitize(session)+".jsonl"))
+		ledgers = append(ledgers, filepath.Join(ledgerDir, Sanitize(session)+".jsonl"))
 	}
 	var problems []string
 	if accept { // the lead: rules 1-4 and 8, plus a stop check recorded for exactly this report
-		_, ap := acceptCheck(dir, stderr, true)
-		problems = append(reportProblems(dir, nil, true, ""), ap...)
+		_, ap := AcceptCheck(dir, stderr, true)
+		problems = append(ReportProblems(dir, nil, true, ""), ap...)
 	} else {
 		if len(ledgers) == 0 { // the executor's pre-check: every session's ledger
 			ledgers, _ = filepath.Glob(filepath.Join(ledgerDir, "*.jsonl"))
@@ -325,7 +325,7 @@ func runReport(args []string, stdout, stderr io.Writer) int {
 				return 1
 			}
 		}
-		problems = reportProblems(dir, ledgers, noLedger, fresh)
+		problems = ReportProblems(dir, ledgers, noLedger, fresh)
 	}
 	if len(problems) == 0 {
 		if accept {
@@ -338,7 +338,7 @@ func runReport(args []string, stdout, stderr io.Writer) int {
 	return 1
 }
 
-func fileSum(path string) string {
+func FileSum(path string) string {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return ""
@@ -364,7 +364,7 @@ func typeName(v any) string {
 }
 
 // reportProblems applies rules 1-6.
-func reportProblems(dir string, ledgers []string, noLedger bool, fresh string) []string {
+func ReportProblems(dir string, ledgers []string, noLedger bool, fresh string) []string {
 	path := filepath.Join(dir, "report.json")
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -398,7 +398,7 @@ func reportProblems(dir string, ledgers []string, noLedger bool, fresh string) [
 	if id, ok := r["task_id"].(string); ok && id != filepath.Base(dir) {
 		add("task_id: %q is not the task directory name %q", id, filepath.Base(dir))
 	}
-	brief, err := parseBrief(filepath.Join(dir, "brief.md"))
+	brief, err := ParseBrief(filepath.Join(dir, "brief.md"))
 	if err != nil {
 		add("brief.md: %v; the stage attestation needs the brief next to the report", err)
 	}
@@ -460,7 +460,7 @@ func reportProblems(dir string, ledgers []string, noLedger bool, fresh string) [
 			expected[normalise(c.Check)] = c.expectedExit
 		}
 	}
-	return append(p, ledgerProblems(dir, dw, ledgers, noLedger, fresh, changedList(r), brief.base, expected)...)
+	return append(p, ledgerProblems(dir, dw, ledgers, noLedger, fresh, changedList(r), brief.Base, expected)...)
 }
 
 // ledgerProblems applies rules 5 and 6 to the passed command checks.
@@ -500,7 +500,7 @@ func ledgerProblems(taskDir string, dw []any, ledgers []string, noLedger bool, f
 	} else if abs, err := filepath.Abs(dir); err == nil {
 		dir, fresh = abs, abs
 	}
-	tree := treeRoot(dir)
+	tree := TreeRoot(dir)
 	waiveTree, waiveReason := treeRuleWaived(taskDir, dir, tree, changed, base)
 	if tree == "" && !waiveTree {
 		probs := []string{fmt.Sprintf("ledger: %q is not inside a git checkout, so the tree the checks must have run in is unknown; run horde report check from your working tree or pass --fresh <its directory>", dir)}

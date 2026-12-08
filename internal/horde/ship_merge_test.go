@@ -14,9 +14,9 @@ func mergeFixture(t *testing.T) (mainDir, taskDir, accepted string) {
 	t.Helper()
 	mainDir, taskDir, accepted = shipFixture(t, shipLabel+"echo DONE\nPost-accept paths: docs/**")
 	brief := filepath.Join(taskDir, "brief.md")
-	write(t, brief, strings.Replace(read(t, brief), "\n", "\nTicket: none     Base: trunk @ "+accepted[:7]+"\n", 1))
-	git(t, mainDir, "remote", "add", "origin", mainDir)
-	git(t, mainDir, "branch", "trunk", accepted)
+	Write(t, brief, strings.Replace(Read(t, brief), "\n", "\nTicket: none     Base: trunk @ "+accepted[:7]+"\n", 1))
+	Git(t, mainDir, "remote", "add", "origin", mainDir)
+	Git(t, mainDir, "branch", "trunk", accepted)
 	old := shipPRTarget
 	shipPRTarget = func(string, int, string) (string, bool) { return "", false }
 	t.Cleanup(func() { shipPRTarget = old })
@@ -26,9 +26,9 @@ func mergeFixture(t *testing.T) (mainDir, taskDir, accepted string) {
 // onBranch commits files on branch and comes back to the task branch.
 func onBranch(t *testing.T, dir, branch string, files map[string]string) string {
 	t.Helper()
-	git(t, dir, "checkout", "-q", branch)
+	Git(t, dir, "checkout", "-q", branch)
 	sha := commitFiles(t, dir, files, "on "+branch)
-	git(t, dir, "checkout", "-q", "-")
+	Git(t, dir, "checkout", "-q", "-")
 	return sha
 }
 
@@ -48,11 +48,11 @@ func mergeIn(t *testing.T, dir, branch string, extra map[string]string) string {
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		write(t, p, content)
-		git(t, dir, "add", "--", rel)
+		Write(t, p, content)
+		Git(t, dir, "add", "--", rel)
 	}
-	git(t, dir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "merge "+branch)
-	return git(t, dir, "rev-parse", "HEAD")
+	Git(t, dir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "merge "+branch)
+	return Git(t, dir, "rev-parse", "HEAD")
 }
 
 func TestShipBaseMergeWithDocsShipsAndRecords(t *testing.T) {
@@ -125,7 +125,7 @@ func TestShipBaseMergeRefusesConflictResolution(t *testing.T) {
 // A single-branch clone or a custom refspec: git fetch origin trunk would not update origin/trunk.
 func TestShipBaseMergeFetchesBaseWhateverTheRefspec(t *testing.T) {
 	mainDir, taskDir, _ := mergeFixture(t)
-	git(t, mainDir, "config", "remote.origin.fetch", "+refs/heads/nothing:refs/remotes/origin/nothing")
+	Git(t, mainDir, "config", "remote.origin.fetch", "+refs/heads/nothing:refs/remotes/origin/nothing")
 	onBranch(t, mainDir, "trunk", map[string]string{"lib/base.go": "package lib\n"})
 	mergeIn(t, mainDir, "trunk", nil)
 	prH := commitFiles(t, mainDir, map[string]string{"docs/after.md": "after\n"}, "docs")
@@ -140,11 +140,11 @@ func TestShipBaseMergeRefusesAcceptedHeadOffFirstParentLine(t *testing.T) {
 	mainDir, taskDir, _ := mergeFixture(t)
 	accepted := commitFiles(t, mainDir, map[string]string{"pkg/task.go": "package pkg\n"}, "task")
 	stopCheckWith(t, taskDir, `"head": "`+accepted+`", "dirty": false`)
-	task := git(t, mainDir, "rev-parse", "--abbrev-ref", "HEAD")
+	task := Git(t, mainDir, "rev-parse", "--abbrev-ref", "HEAD")
 	onBranch(t, mainDir, "trunk", map[string]string{"lib/base.go": "package lib\n"})
-	git(t, mainDir, "checkout", "-q", "-b", "lander", "trunk")
+	Git(t, mainDir, "checkout", "-q", "-b", "lander", "trunk")
 	prH := mergeIn(t, mainDir, task, nil)
-	git(t, mainDir, "checkout", "-q", task)
+	Git(t, mainDir, "checkout", "-q", task)
 	setPRHead(t, prH, nil)
 
 	code, out := horde(t, "ship", taskDir, "7")
@@ -162,7 +162,7 @@ func TestShipBaseMergeRefusesBaseLineWithoutBranch(t *testing.T) {
 			if name == "empty" {
 				value = ""
 			}
-			write(t, brief, strings.Replace(read(t, brief), "Base: trunk @ "+accepted[:7], line+value, 1))
+			Write(t, brief, strings.Replace(Read(t, brief), "Base: trunk @ "+accepted[:7], line+value, 1))
 			onBranch(t, mainDir, "trunk", map[string]string{"lib/base.go": "package lib\n"})
 			setPRHead(t, mergeIn(t, mainDir, "trunk", nil), nil)
 
@@ -182,7 +182,7 @@ func TestShipSideBranchMerge(t *testing.T) {
 	}{"code is refused": {"pkg/side.go", false}, "docs ship": {"docs/side.md", true}} {
 		t.Run(name, func(t *testing.T) {
 			mainDir, taskDir, accepted := mergeFixture(t)
-			git(t, mainDir, "branch", "side", accepted)
+			Git(t, mainDir, "branch", "side", accepted)
 			onBranch(t, mainDir, "side", map[string]string{tc.file: "side\n"})
 			prH := mergeIn(t, mainDir, "side", nil)
 			setPRHead(t, prH, nil)
@@ -203,24 +203,24 @@ func TestShipBaseMergeRefusesRenameSubmoduleAndNonASCII(t *testing.T) {
 			if err := os.MkdirAll(filepath.Join(mainDir, "docs"), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			git(t, mainDir, "mv", "pkg/x.go", "docs/x.md")
-			git(t, mainDir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "move to docs")
-			return git(t, mainDir, "rev-parse", "HEAD"), "pkg/x.go"
+			Git(t, mainDir, "mv", "pkg/x.go", "docs/x.md")
+			Git(t, mainDir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "move to docs")
+			return Git(t, mainDir, "rev-parse", "HEAD"), "pkg/x.go"
 		},
 		"submodule": func(t *testing.T, mainDir, taskDir string) (string, string) {
-			git(t, mainDir, "config", "diff.ignoreSubmodules", "all")
-			first := git(t, mainDir, "rev-parse", "HEAD")
-			git(t, mainDir, "update-index", "--add", "--cacheinfo", "160000,"+first+",sub")
-			git(t, mainDir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "add submodule")
-			accepted := git(t, mainDir, "rev-parse", "HEAD")
+			Git(t, mainDir, "config", "diff.ignoreSubmodules", "all")
+			first := Git(t, mainDir, "rev-parse", "HEAD")
+			Git(t, mainDir, "update-index", "--add", "--cacheinfo", "160000,"+first+",sub")
+			Git(t, mainDir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "add submodule")
+			accepted := Git(t, mainDir, "rev-parse", "HEAD")
 			stopCheckWith(t, taskDir, `"head": "`+accepted+`", "dirty": false`)
 			mergeIn(t, mainDir, "trunk", nil)
-			git(t, mainDir, "update-index", "--cacheinfo", "160000,"+accepted+",sub")
-			git(t, mainDir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "bump submodule")
-			return git(t, mainDir, "rev-parse", "HEAD"), "sub"
+			Git(t, mainDir, "update-index", "--cacheinfo", "160000,"+accepted+",sub")
+			Git(t, mainDir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "bump submodule")
+			return Git(t, mainDir, "rev-parse", "HEAD"), "sub"
 		},
 		"non-ASCII": func(t *testing.T, mainDir, taskDir string) (string, string) {
-			git(t, mainDir, "config", "core.quotePath", "true")
+			Git(t, mainDir, "config", "core.quotePath", "true")
 			return mergeIn(t, mainDir, "trunk", map[string]string{"pkg/é.go": "package pkg\n"}), "pkg/é.go"
 		},
 	}
@@ -242,7 +242,7 @@ func TestShipBaseMergeRefusesFailedFetch(t *testing.T) {
 	mainDir, taskDir, _ := mergeFixture(t)
 	onBranch(t, mainDir, "trunk", map[string]string{"lib/base.go": "package lib\n"})
 	prH := mergeIn(t, mainDir, "trunk", nil)
-	git(t, mainDir, "remote", "set-url", "origin", filepath.Join(t.TempDir(), "gone"))
+	Git(t, mainDir, "remote", "set-url", "origin", filepath.Join(t.TempDir(), "gone"))
 	setPRHead(t, prH, nil)
 
 	code, out := horde(t, "ship", taskDir, "7")
@@ -265,17 +265,17 @@ func TestShipBaseMergeRefusesWhenBaseHoldsThePRHead(t *testing.T) {
 					mergeIn(t, mainDir, "trunk", nil)
 					prH = commitFiles(t, mainDir, map[string]string{"docs/after.md": "x\n"}, "after the merge")
 				} else {
-					git(t, mainDir, "branch", "side", accepted)
+					Git(t, mainDir, "branch", "side", accepted)
 					onBranch(t, mainDir, "side", map[string]string{"pkg/side.go": "package pkg\n"})
 					prH = mergeIn(t, mainDir, "side", nil)
 				}
-				task := git(t, mainDir, "rev-parse", "--abbrev-ref", "HEAD")
+				task := Git(t, mainDir, "rev-parse", "--abbrev-ref", "HEAD")
 				if how == "fast-forward" {
-					git(t, mainDir, "branch", "-f", "trunk", prH)
+					Git(t, mainDir, "branch", "-f", "trunk", prH)
 				} else {
-					git(t, mainDir, "checkout", "-q", "trunk")
+					Git(t, mainDir, "checkout", "-q", "trunk")
 					mergeIn(t, mainDir, task, nil)
-					git(t, mainDir, "checkout", "-q", task)
+					Git(t, mainDir, "checkout", "-q", task)
 				}
 				setPRHead(t, prH, nil)
 				code, out := horde(t, "ship", taskDir, "7")

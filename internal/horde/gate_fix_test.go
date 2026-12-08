@@ -101,7 +101,7 @@ func (r *gateRig) shiftSends(d time.Duration) {
 		line, _ := json.Marshal(row)
 		b.Write(append(line, '\n'))
 	}
-	write(r.t, filepath.Join(r.taskDir, "sends.jsonl"), b.String())
+	Write(r.t, filepath.Join(r.taskDir, "sends.jsonl"), b.String())
 }
 
 func (r *gateRig) gateRounds() (n int) {
@@ -146,7 +146,7 @@ func TestGateFixRoundsUntilClean(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(r.taskDir, "fix-round-3.md")); err == nil {
 		t.Error("round 3 was written without the lead's decision")
 	}
-	write(t, filepath.Join(r.taskDir, "decision-round-3.md"), "mostly [execution]: go on\n")
+	Write(t, filepath.Join(r.taskDir, "decision-round-3.md"), "mostly [execution]: go on\n")
 	if code, out, last = r.gate(); code != 0 || last != "gate: fix round 3 sent (4 findings)" || len(r.runs()) != 6 {
 		t.Fatalf("round 3 after the decision: %d %s", code, out)
 	}
@@ -179,12 +179,12 @@ func TestGateFixRoundNotDelivered(t *testing.T) {
 		t.Fatal("the undelivered round was not kept")
 	}
 	mine := "# Fix round 1, edited by the lead\n- [review] F1 kept\n- [fix] the lead's own finding\n"
-	write(t, fix, mine)
+	Write(t, fix, mine)
 	r.delivery(`{"state":"landed"}`)
 	if code, out, last = r.gate(); code != 0 || last != "gate: fix round 1 sent (2 findings)" || len(r.runs()) != 2 || r.gateRounds() != 1 {
 		t.Fatalf("resend: %d %s %q", code, out, r.runs())
 	}
-	if got := read(t, fix); got != mine || !strings.HasSuffix(read(t, filepath.Join(r.fake, "sent.txt")), mine) {
+	if got := Read(t, fix); got != mine || !strings.HasSuffix(Read(t, filepath.Join(r.fake, "sent.txt")), mine) {
 		t.Errorf("the round was rewritten or not sent as it is: %q", got)
 	}
 	if _, err := os.Stat(filepath.Join(r.taskDir, "fix-round-2.md")); err == nil {
@@ -205,7 +205,7 @@ func TestGateFixRoundRowWithoutFile(t *testing.T) {
 }
 
 func TestGateLeadDecides(t *testing.T) {
-	freeform := read(t, "testdata/review-freeform-fix-first.md")
+	freeform := Read(t, "testdata/review-freeform-fix-first.md")
 	for name, tc := range map[string]struct {
 		arrange func(r *gateRig)
 		want    string
@@ -213,7 +213,7 @@ func TestGateLeadDecides(t *testing.T) {
 		"free-form report": {func(r *gateRig) { r.answerAs("reviewer", freeform) }, "unparsed review reviewer: GATE-1 silent-failure review (read-only)"},
 		"no findings, fix first": {func(r *gateRig) { r.answerAs("silent-failure", "No findings.\nVerdict: fix first") },
 			"unparsed review silent-failure: Verdict: fix first"},
-		"a draft of the lead": {func(r *gateRig) { write(r.t, filepath.Join(r.taskDir, "fix-round-1.md"), "- [fix] mine\n") },
+		"a draft of the lead": {func(r *gateRig) { Write(r.t, filepath.Join(r.taskDir, "fix-round-1.md"), "- [fix] mine\n") },
 			"fix-round-1.md was never delivered and horde gate did not write it: send it or remove it"},
 		"subagent": {func(r *gateRig) { r.setBrief("subagent", pkgSpecS) }, "Mode: subagent: send the findings to the executor with SendMessage yourself"},
 		"a finding after a clean verdict": {func(r *gateRig) {
@@ -222,7 +222,7 @@ func TestGateLeadDecides(t *testing.T) {
 		}, "unparsed review reviewer: after Verdict: ship: - F1 | important | a.go:1 | late"},
 		"round delivered on an unknown head": {func(r *gateRig) {
 			fix := filepath.Join(r.taskDir, "fix-round-1.md")
-			write(r.t, fix, "- [fix] mine\n")
+			Write(r.t, fix, "- [fix] mine\n")
 			if err := appendSendRow(r.taskDir, sendRow{At: time.Now().UTC().Format(time.RFC3339), Kind: "message", File: fix, Result: "landed"}); err != nil {
 				r.t.Fatal(err)
 			}
@@ -251,7 +251,7 @@ func TestGateLeadDecides(t *testing.T) {
 
 func TestParseReview(t *testing.T) {
 	for _, f := range []string{"testdata/review-freeform-fix-first.md", "testdata/review-freeform-ship.md"} {
-		if p := parseReview(read(t, f)); p.bad == "" {
+		if p := parseReview(Read(t, f)); p.bad == "" {
 			t.Errorf("%s parsed: %+v", f, p)
 		}
 	}
@@ -303,7 +303,7 @@ func TestGateUncertainRoundKeepsItsNumber(t *testing.T) {
 	if code, out, _ := r.gate(); code != 2 || !strings.Contains(out, "gate: incomplete (fix round: fix-round-1.md not delivered: send: uncertain") {
 		t.Fatalf("%d %s", code, out)
 	}
-	fix1 := read(t, filepath.Join(r.taskDir, "fix-round-1.md"))
+	fix1 := Read(t, filepath.Join(r.taskDir, "fix-round-1.md"))
 	// the executor never claims: the gate does not wait forever on a round that may not have arrived
 	r.shiftSends(time.Minute)
 	if code, out, last := r.gate(); code != 3 || last != "gate: lead decides (fix round 1 delivery unproven: look, then send it again with horde send)" || len(r.runs()) != 2 {
@@ -315,7 +315,7 @@ func TestGateUncertainRoundKeepsItsNumber(t *testing.T) {
 	if code, out, last := r.gate(); code != 0 || last != "gate: fix round 2 sent (4 findings)" {
 		t.Fatalf("%d %s", code, out)
 	}
-	if read(t, filepath.Join(r.taskDir, "fix-round-1.md")) != fix1 {
+	if Read(t, filepath.Join(r.taskDir, "fix-round-1.md")) != fix1 {
 		t.Error("round 1 was overwritten")
 	}
 }
@@ -338,7 +338,7 @@ func TestGateUnsentRoundOfAnotherHead(t *testing.T) {
 	if code, out, _ := r.gate(); code != 2 {
 		t.Fatalf("%d %s", code, out)
 	}
-	fix := read(t, filepath.Join(r.taskDir, "fix-round-1.md"))
+	fix := Read(t, filepath.Join(r.taskDir, "fix-round-1.md"))
 	r.delivery(`{"state":"landed"}`)
 	h2 := r.commitInWorktree("c.txt", "c\n", "fix: c")
 	r.claim(3 * time.Second)
@@ -347,7 +347,7 @@ func TestGateUnsentRoundOfAnotherHead(t *testing.T) {
 	if code != 3 || last != "gate: lead decides (fix round 1 was built for "+h1[:7]+", the head is now "+h2[:7]+")" || len(r.sends()) != sent {
 		t.Fatalf("%d %s", code, out)
 	}
-	if read(t, filepath.Join(r.taskDir, "fix-round-1.md")) != fix {
+	if Read(t, filepath.Join(r.taskDir, "fix-round-1.md")) != fix {
 		t.Error("the round was rewritten")
 	}
 }
@@ -377,7 +377,7 @@ func TestGateStaleRoundRemovedByTheLead(t *testing.T) {
 	}
 	fix := filepath.Join(r.taskDir, "fix-round-1.md")
 	os.Remove(fix)
-	if code, out, _ := r.gate(); code != 2 || !strings.Contains(read(t, fix), "reviews of "+h2[:7]) {
+	if code, out, _ := r.gate(); code != 2 || !strings.Contains(Read(t, fix), "reviews of "+h2[:7]) {
 		t.Fatalf("rewritten for h2: %d %s", code, out)
 	}
 	if got := r.gateHeads(); !slices.Equal(got, []string{h1[:7], h2[:7]}) {

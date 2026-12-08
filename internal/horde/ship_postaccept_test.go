@@ -16,12 +16,12 @@ func commitFiles(t *testing.T, dir string, files map[string]string, msg string) 
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		write(t, p, content)
+		Write(t, p, content)
 		args = append(args, rel)
 	}
-	git(t, dir, args...)
-	git(t, dir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", msg)
-	return git(t, dir, "rev-parse", "HEAD")
+	Git(t, dir, args...)
+	Git(t, dir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", msg)
+	return Git(t, dir, "rev-parse", "HEAD")
 }
 
 func TestShipPostAcceptDocsOnlyShipsAndRecords(t *testing.T) {
@@ -82,11 +82,11 @@ func TestShipPostAcceptRefusesCodeFile(t *testing.T) {
 
 func TestShipPostAcceptRefusesRebasedBranch(t *testing.T) {
 	mainDir, taskDir, _ := shipFixture(t, shipLabel+"echo DONE\nPost-accept paths: docs/**")
-	origBranch := git(t, mainDir, "rev-parse", "--abbrev-ref", "HEAD")
-	git(t, mainDir, "checkout", "-b", "rebased")
-	git(t, mainDir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "--amend", "--allow-empty", "-qm", "rebased")
+	origBranch := Git(t, mainDir, "rev-parse", "--abbrev-ref", "HEAD")
+	Git(t, mainDir, "checkout", "-b", "rebased")
+	Git(t, mainDir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "--amend", "--allow-empty", "-qm", "rebased")
 	prH := commitFiles(t, mainDir, map[string]string{"docs/a.md": "rebased\n"}, "rebased docs")
-	git(t, mainDir, "checkout", origBranch)
+	Git(t, mainDir, "checkout", origBranch)
 	setPRHead(t, prH, nil)
 
 	code, out := horde(t, "ship", taskDir, "7")
@@ -97,12 +97,12 @@ func TestShipPostAcceptRefusesRebasedBranch(t *testing.T) {
 
 func TestShipPostAcceptRefusesMergeCommit(t *testing.T) {
 	mainDir, taskDir, _ := shipFixture(t, shipLabel+"echo DONE\nPost-accept paths: docs/**")
-	git(t, mainDir, "checkout", "-b", "side")
+	Git(t, mainDir, "checkout", "-b", "side")
 	commitFiles(t, mainDir, map[string]string{"docs/side.md": "side\n"}, "side docs")
-	git(t, mainDir, "checkout", "-")
+	Git(t, mainDir, "checkout", "-")
 	commitFiles(t, mainDir, map[string]string{"docs/main.md": "main\n"}, "main docs")
-	git(t, mainDir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "merge", "--no-ff", "side", "-m", "merge side")
-	mergeSHA := git(t, mainDir, "rev-parse", "HEAD")
+	Git(t, mainDir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "merge", "--no-ff", "side", "-m", "merge side")
+	mergeSHA := Git(t, mainDir, "rev-parse", "HEAD")
 	setPRHead(t, mergeSHA, nil)
 
 	code, out := horde(t, "ship", taskDir, "7")
@@ -162,9 +162,9 @@ func TestShipPostAcceptRefusesRenameFromCodeIntoDocs(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(mainDir, "docs"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	git(t, mainDir, "mv", "pkg/x.go", "docs/x.md")
-	git(t, mainDir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "move to docs")
-	prH := git(t, mainDir, "rev-parse", "HEAD")
+	Git(t, mainDir, "mv", "pkg/x.go", "docs/x.md")
+	Git(t, mainDir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "move to docs")
+	prH := Git(t, mainDir, "rev-parse", "HEAD")
 	setPRHead(t, prH, nil)
 
 	code, out := horde(t, "ship", taskDir, "7")
@@ -175,7 +175,7 @@ func TestShipPostAcceptRefusesRenameFromCodeIntoDocs(t *testing.T) {
 
 func TestShipPostAcceptNonASCIIPathShips(t *testing.T) {
 	mainDir, taskDir, _ := shipFixture(t, shipLabel+"echo DONE\nPost-accept paths: docs/**")
-	git(t, mainDir, "config", "core.quotePath", "true")
+	Git(t, mainDir, "config", "core.quotePath", "true")
 	prH := commitFiles(t, mainDir, map[string]string{"docs/é.md": "café\n"}, "non-ascii docs")
 	setPRHead(t, prH, nil)
 
@@ -218,15 +218,15 @@ func TestShipPostAcceptRefusesLeadingSpaceFilename(t *testing.T) {
 
 func TestShipPostAcceptRefusesSubmoduleBumpWithIgnoreSubmodulesAll(t *testing.T) {
 	mainDir, taskDir, head := shipFixture(t, shipLabel+"echo DONE\nPost-accept paths: docs/**")
-	git(t, mainDir, "config", "diff.ignoreSubmodules", "all")
-	git(t, mainDir, "update-index", "--add", "--cacheinfo", "160000,"+head+",sub")
-	git(t, mainDir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "add submodule")
-	accepted := git(t, mainDir, "rev-parse", "HEAD")
+	Git(t, mainDir, "config", "diff.ignoreSubmodules", "all")
+	Git(t, mainDir, "update-index", "--add", "--cacheinfo", "160000,"+head+",sub")
+	Git(t, mainDir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "add submodule")
+	accepted := Git(t, mainDir, "rev-parse", "HEAD")
 	stopCheckWith(t, taskDir, `"head": "`+accepted+`", "dirty": false`)
 
-	git(t, mainDir, "update-index", "--cacheinfo", "160000,"+accepted+",sub")
-	git(t, mainDir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "bump submodule")
-	prH := git(t, mainDir, "rev-parse", "HEAD")
+	Git(t, mainDir, "update-index", "--cacheinfo", "160000,"+accepted+",sub")
+	Git(t, mainDir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "bump submodule")
+	prH := Git(t, mainDir, "rev-parse", "HEAD")
 	setPRHead(t, prH, nil)
 
 	code, out := horde(t, "ship", taskDir, "7")
@@ -238,10 +238,10 @@ func TestShipPostAcceptRefusesSubmoduleBumpWithIgnoreSubmodulesAll(t *testing.T)
 // A stop-check head is executor-written text: only a commit id may reach git.
 func TestStopCheckHeadThatIsNotACommitIDIsRefused(t *testing.T) {
 	mainDir, taskDir, _ := shipFixture(t, shipLabel+"echo DONE")
-	write(t, filepath.Join(mainDir, ".horde", "profile.md"), shipLabel+"echo DONE\nPost-accept paths: docs/**\n")
+	Write(t, filepath.Join(mainDir, ".horde", "profile.md"), shipLabel+"echo DONE\nPost-accept paths: docs/**\n")
 	log := filepath.Join(t.TempDir(), "git.log")
 	bin := t.TempDir()
-	write(t, filepath.Join(bin, "git"), "#!/bin/sh\necho \"$*\" >> '"+log+"'\nexec '"+realGit+"' \"$@\"\n")
+	Write(t, filepath.Join(bin, "git"), "#!/bin/sh\necho \"$*\" >> '"+log+"'\nexec '"+RealGit+"' \"$@\"\n")
 	if err := os.Chmod(filepath.Join(bin, "git"), 0o755); err != nil {
 		t.Fatal(err)
 	}

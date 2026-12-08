@@ -69,7 +69,7 @@ func runRemind(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	row := reminderRow{Due: dueStr, Text: text}
-	if common, err := commonDir("."); err == nil {
+	if common, err := CommonDir("."); err == nil {
 		row.Repo = filepath.Dir(common)
 	}
 	id, err := recordReminder(row)

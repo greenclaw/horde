@@ -58,7 +58,7 @@ func directoryInTree(dir, tree string) bool {
 	if err != nil {
 		return false
 	}
-	root := treeRoot(resolved)
+	root := TreeRoot(resolved)
 	return root != "" && sameTree(root, tree)
 }
 

@@ -33,7 +33,7 @@ Package review:     none
 `
 
 // realGit is resolved before any rig puts the logging wrapper first on PATH; a second rig must not wrap the wrapper.
-var realGit, _ = exec.LookPath("git")
+var RealGit, _ = exec.LookPath("git")
 
 // doneRig is a session-mode task T1 whose executor worked in its own worktree on feature/task/T1, one commit ahead of
 // main, with fake agent-deck and gh and a logging git first on PATH.
@@ -45,16 +45,16 @@ type doneRig struct {
 
 func newDoneRig(t *testing.T) *doneRig {
 	t.Helper()
-	mainDir, _ := repo(t)
+	mainDir, _ := Repo(t)
 	r := &doneRig{t: t, main: mainDir, tree: filepath.Join(mainDir, ".worktrees", "t1"),
 		task: filepath.Join(mainDir, ".horde", "tasks", "T1"), fake: t.TempDir(), branch: "feature/task/T1"}
-	write(t, filepath.Join(mainDir, ".git", "info", "exclude"), ".horde/\n.worktrees/\n")
-	r.start = git(t, mainDir, "rev-parse", "HEAD")
-	git(t, mainDir, "worktree", "add", "-q", r.tree, "-b", r.branch)
-	write(t, filepath.Join(r.tree, "b.txt"), "b\n")
-	git(t, r.tree, "add", "-A")
-	git(t, r.tree, "commit", "-q", "-m", "work")
-	r.head = git(t, r.tree, "rev-parse", "HEAD")
+	Write(t, filepath.Join(mainDir, ".git", "info", "exclude"), ".horde/\n.worktrees/\n")
+	r.start = Git(t, mainDir, "rev-parse", "HEAD")
+	Git(t, mainDir, "worktree", "add", "-q", r.tree, "-b", r.branch)
+	Write(t, filepath.Join(r.tree, "b.txt"), "b\n")
+	Git(t, r.tree, "add", "-A")
+	Git(t, r.tree, "commit", "-q", "-m", "work")
+	r.head = Git(t, r.tree, "rev-parse", "HEAD")
 	if err := os.MkdirAll(r.task, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +62,7 @@ func newDoneRig(t *testing.T) *doneRig {
 	r.stopCheck("claude-1", r.tree)
 	r.sessions(r.session("ad-1", "T1", r.tree, "claude-1", "default"))
 
-	if realGit == "" {
+	if RealGit == "" {
 		t.Fatal("no git on PATH")
 	}
 	bin := t.TempDir()
@@ -100,7 +100,7 @@ fi
 		executable(t, path, "#!/bin/sh\n"+script)
 	}
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
-	t.Setenv("REAL_GIT", realGit)
+	t.Setenv("REAL_GIT", RealGit)
 	t.Setenv("FAKE", r.fake)
 	t.Setenv("FAKE_MAIN", r.main)
 	t.Setenv("FAKE_TREE", r.tree)
@@ -114,11 +114,11 @@ fi
 
 func (r *doneRig) brief(base, mode string) {
 	s := strings.NewReplacer("§", "`", "@BASE@", base, "@SHA@", r.start, "@MODE@", mode).Replace(doneBrief)
-	write(r.t, filepath.Join(r.task, "brief.md"), s)
+	Write(r.t, filepath.Join(r.task, "brief.md"), s)
 }
 
 func (r *doneRig) stopCheck(session, tree string) {
-	write(r.t, filepath.Join(r.task, "stop-check.json"), fmt.Sprintf(`{"ok":true,"session":%q,"tree":%q,"head":%q}`, session, tree, r.head))
+	Write(r.t, filepath.Join(r.task, "stop-check.json"), fmt.Sprintf(`{"ok":true,"session":%q,"tree":%q,"head":%q}`, session, tree, r.head))
 }
 
 // session is one row of `agent-deck list --json -all`: it names the profile and has no status.
@@ -127,11 +127,11 @@ func (r *doneRig) session(id, title, path, claude, profile string) string {
 }
 
 func (r *doneRig) sessions(s ...string) {
-	write(r.t, filepath.Join(r.fake, "sessions.json"), "["+strings.Join(s, ",")+"]")
+	Write(r.t, filepath.Join(r.fake, "sessions.json"), "["+strings.Join(s, ",")+"]")
 }
 
 func (r *doneRig) shipped(pr int) {
-	write(r.t, filepath.Join(r.task, "ship.json"), fmt.Sprintf(`{"pr":%d,"ok":true,"pr_head":%q}`, pr, r.head))
+	Write(r.t, filepath.Join(r.task, "ship.json"), fmt.Sprintf(`{"pr":%d,"ok":true,"pr_head":%q}`, pr, r.head))
 }
 
 func (r *doneRig) log() string {
@@ -140,7 +140,7 @@ func (r *doneRig) log() string {
 }
 
 func (r *doneRig) hasBranch() bool {
-	return git(r.t, r.main, "branch", "--list", r.branch) != ""
+	return Git(r.t, r.main, "branch", "--list", r.branch) != ""
 }
 
 func (r *doneRig) hasTree() bool {
@@ -376,9 +376,9 @@ func TestDoneWithoutAgentDeckRowChecksTmuxPanes(t *testing.T) {
 func TestDoneDirtyTreeRemovesNothing(t *testing.T) {
 	r := newDoneRig(t)
 	r.shipped(7)
-	write(t, filepath.Join(r.tree, "a.txt"), "edited\n")
-	write(t, filepath.Join(r.tree, "new.txt"), "n\n")
-	git(t, r.main, "config", "status.showUntrackedFiles", "no") // must not hide new.txt
+	Write(t, filepath.Join(r.tree, "a.txt"), "edited\n")
+	Write(t, filepath.Join(r.tree, "new.txt"), "n\n")
+	Git(t, r.main, "config", "status.showUntrackedFiles", "no") // must not hide new.txt
 	code, out := horde(t, "done", r.task)
 	if code != 1 || !strings.Contains(out, " M a.txt") || !strings.Contains(out, "?? new.txt") || !strings.HasPrefix(lastOf(out), "done: left ") {
 		t.Errorf("%d\n%s", code, out)
@@ -428,9 +428,9 @@ func TestDoneRefusals(t *testing.T) {
 		}, "the tree on branch feature/task/T1 is the caller's working tree"},
 		"no stop check, tree is main": {func(t *testing.T, r *doneRig) {
 			os.Remove(filepath.Join(r.task, "stop-check.json"))
-			git(t, r.tree, "branch", "-m", "other")
+			Git(t, r.tree, "branch", "-m", "other")
 			r.branch = "other"
-			git(t, r.main, "checkout", "-q", "-b", "feature/task/T1")
+			Git(t, r.main, "checkout", "-q", "-b", "feature/task/T1")
 		}, "the tree on branch feature/task/T1 is the main checkout"},
 		"another session shares the tree": {func(t *testing.T, r *doneRig) {
 			r.sessions(r.session("ad-1", "T1", r.tree, "claude-1", "default"), r.session("ad-2", "other", r.tree, "claude-2", "default"))
@@ -456,24 +456,24 @@ func TestDoneRefusals(t *testing.T) {
 		}, "stop-check.json"},
 		"no stop check, no matching worktree": {func(t *testing.T, r *doneRig) {
 			os.Remove(filepath.Join(r.task, "stop-check.json"))
-			git(t, r.tree, "checkout", "-q", "-b", "other")
+			Git(t, r.tree, "checkout", "-q", "-b", "other")
 		}, "no worktree for branch"},
 		"no stop check, decoy branches only": {func(t *testing.T, r *doneRig) {
 			os.Remove(filepath.Join(r.task, "stop-check.json"))
-			git(t, r.tree, "checkout", "-q", "-b", "task/T10")
-			git(t, r.main, "worktree", "add", "-q", filepath.Join(r.main, ".worktrees", "t1-old"), "-b", "feature/task/T1-old")
+			Git(t, r.tree, "checkout", "-q", "-b", "task/T10")
+			Git(t, r.main, "worktree", "add", "-q", filepath.Join(r.main, ".worktrees", "t1-old"), "-b", "feature/task/T1-old")
 		}, "no worktree for branch"},
 		"no stop check, two matching worktrees": {func(t *testing.T, r *doneRig) {
 			os.Remove(filepath.Join(r.task, "stop-check.json"))
-			git(t, r.main, "worktree", "add", "-q", filepath.Join(r.main, ".worktrees", "t1-alt"), "-b", "task/T1")
+			Git(t, r.main, "worktree", "add", "-q", filepath.Join(r.main, ".worktrees", "t1-alt"), "-b", "task/T1")
 		}, "multiple worktrees"},
 		"stop check without a tree": {func(t *testing.T, r *doneRig) { r.stopCheck("claude-1", "") }, "stop-check.json"},
 		"tree of another repository": {func(t *testing.T, r *doneRig) {
-			_, other := repo(t)
+			_, other := Repo(t)
 			r.stopCheck("claude-1", other)
 			r.sessions(r.session("ad-1", "T1", other, "claude-1", "default"))
 		}, "not a worktree"},
-		"detached tree": {func(t *testing.T, r *doneRig) { git(t, r.tree, "checkout", "-q", "--detach") }, "detached"},
+		"detached tree": {func(t *testing.T, r *doneRig) { Git(t, r.tree, "checkout", "-q", "--detach") }, "detached"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -503,7 +503,7 @@ func TestDoneWithoutStopCheckFindsTreeByBranch(t *testing.T) {
 		t.Run(branch, func(t *testing.T) {
 			r := newDoneRig(t)
 			if branch != r.branch {
-				git(t, r.tree, "branch", "-m", branch)
+				Git(t, r.tree, "branch", "-m", branch)
 				r.branch = branch
 			}
 			os.Remove(filepath.Join(r.task, "stop-check.json"))
@@ -544,7 +544,7 @@ func TestDoneWithoutStopCheckRefusesTwoSessions(t *testing.T) {
 func TestDoneWithoutStopCheckOrShipKeepsBranch(t *testing.T) {
 	r := newDoneRig(t)
 	os.Remove(filepath.Join(r.task, "stop-check.json"))
-	git(t, r.main, "merge", "-q", "--no-ff", "-m", "merge", r.branch)
+	Git(t, r.main, "merge", "-q", "--no-ff", "-m", "merge", r.branch)
 	code, out := horde(t, "done", r.task)
 	if code != 1 || r.hasTree() || !r.hasBranch() || !strings.Contains(out, "no recorded head") || lastOf(out) != "done: left branch "+r.branch {
 		t.Errorf("%d tree %v branch %v\n%s", code, r.hasTree(), r.hasBranch(), out)
@@ -582,17 +582,17 @@ func TestDoneUnprovenBranchIsKept(t *testing.T) {
 		"PR not merged": func(t *testing.T, r *doneRig) { r.shipped(7); t.Setenv("FAKE_STATE", "OPEN") },
 		"commit after the PR head": func(t *testing.T, r *doneRig) {
 			r.shipped(7)
-			git(t, r.tree, "commit", "-q", "--allow-empty", "-m", "later")
+			Git(t, r.tree, "commit", "-q", "--allow-empty", "-m", "later")
 		},
 		"head not in the base": func(t *testing.T, r *doneRig) {},
 		"recorded head merged, a later commit not": func(t *testing.T, r *doneRig) {
-			git(t, r.main, "merge", "-q", "--ff-only", r.branch)
-			git(t, r.tree, "commit", "-q", "--allow-empty", "-m", "later")
+			Git(t, r.main, "merge", "-q", "--ff-only", r.branch)
+			Git(t, r.tree, "commit", "-q", "--allow-empty", "-m", "later")
 		},
 		"base does not exist": func(t *testing.T, r *doneRig) { r.brief("nope", "session") },
 		"task closed": func(t *testing.T, r *doneRig) {
 			r.shipped(7)
-			write(t, filepath.Join(r.task, "closed.json"), `{"reason":"x"}`)
+			Write(t, filepath.Join(r.task, "closed.json"), `{"reason":"x"}`)
 		},
 	}
 	for name, set := range cases {
@@ -609,7 +609,7 @@ func TestDoneUnprovenBranchIsKept(t *testing.T) {
 
 func TestDoneWithoutRemoteProvesAgainstTheLocalBase(t *testing.T) {
 	r := newDoneRig(t)
-	git(t, r.main, "merge", "-q", "--no-ff", "-m", "merge", r.branch)
+	Git(t, r.main, "merge", "-q", "--no-ff", "-m", "merge", r.branch)
 	code, out := horde(t, "done", r.task)
 	if code != 0 || r.hasBranch() {
 		t.Fatalf("%d %s", code, out)
@@ -625,16 +625,16 @@ func TestDoneFetchesTheBaseOfTheBrief(t *testing.T) {
 	for _, base := range []string{"dev", "origin/dev", ""} {
 		r := newDoneRig(t)
 		origin := filepath.Join(t.TempDir(), "origin.git")
-		git(t, r.main, "init", "-q", "--bare", origin)
-		git(t, r.main, "remote", "add", "origin", origin)
-		git(t, r.main, "branch", "dev")
-		git(t, r.main, "push", "-q", "origin", "dev", r.branch+":refs/heads/merged")
-		git(t, origin, "update-ref", "refs/heads/dev", r.head) // merged on the server only
+		Git(t, r.main, "init", "-q", "--bare", origin)
+		Git(t, r.main, "remote", "add", "origin", origin)
+		Git(t, r.main, "branch", "dev")
+		Git(t, r.main, "push", "-q", "origin", "dev", r.branch+":refs/heads/merged")
+		Git(t, origin, "update-ref", "refs/heads/dev", r.head) // merged on the server only
 		r.brief(base, "session")
 		if base == "" {
-			git(t, r.main, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/dev")
-			s := read(t, filepath.Join(r.task, "brief.md"))
-			write(t, filepath.Join(r.task, "brief.md"), strings.Replace(s, "Base:  @ "+r.start, "", 1))
+			Git(t, r.main, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/dev")
+			s := Read(t, filepath.Join(r.task, "brief.md"))
+			Write(t, filepath.Join(r.task, "brief.md"), strings.Replace(s, "Base:  @ "+r.start, "", 1))
 		}
 		code, out := horde(t, "done", r.task)
 		if code != 0 || r.hasBranch() {
@@ -677,9 +677,9 @@ func TestCloseCleansUpAndKeepsTheBranch(t *testing.T) {
 // ship accepts the rig's task and runs a ship command; it returns stdout and stderr apart.
 func (r *doneRig) ship(command string, flags ...string) (int, string, string) {
 	writeReport(r.t, r.task, goodReport())
-	write(r.t, filepath.Join(r.task, "stop-check.json"), fmt.Sprintf(`{"ok":true,"report_sha256":%q,"session":"claude-1","tree":%q,"head":%q,"dirty":false}`,
-		fileSum(filepath.Join(r.task, "report.json")), r.tree, r.head))
-	write(r.t, filepath.Join(r.main, ".horde", "profile.md"), shipLabel+command+"\n")
+	Write(r.t, filepath.Join(r.task, "stop-check.json"), fmt.Sprintf(`{"ok":true,"report_sha256":%q,"session":"claude-1","tree":%q,"head":%q,"dirty":false}`,
+		FileSum(filepath.Join(r.task, "report.json")), r.tree, r.head))
+	Write(r.t, filepath.Join(r.main, ".horde", "profile.md"), shipLabel+command+"\n")
 	setPRHead(r.t, r.head, nil)
 	var out, errb strings.Builder
 	code := run(append(append([]string{"ship"}, flags...), r.task, "7"), &out, &errb)
@@ -704,7 +704,7 @@ func TestShipKeepSkipsCleanupAndDoneCleansLater(t *testing.T) {
 	if code != 0 || out != want {
 		t.Fatalf("%d %q %s", code, out, errs)
 	}
-	if rec := read(t, filepath.Join(r.task, "ship.json")); !strings.Contains(rec, `"ok": true`) || !strings.Contains(rec, `"last_line": "DONE"`) {
+	if rec := Read(t, filepath.Join(r.task, "ship.json")); !strings.Contains(rec, `"ok": true`) || !strings.Contains(rec, `"last_line": "DONE"`) {
 		t.Errorf("ship.json: %s", rec)
 	}
 	r.untouched("ship --keep", out)
@@ -725,8 +725,8 @@ func TestDoneAfterShipKeepNamesALaterCommit(t *testing.T) {
 	if code, out, errs := r.ship("echo DONE", "--keep"); code != 0 {
 		t.Fatalf("%d %q %s", code, out, errs)
 	}
-	git(t, r.tree, "commit", "-q", "--allow-empty", "-m", "after the ship")
-	tip := git(t, r.tree, "rev-parse", "HEAD")
+	Git(t, r.tree, "commit", "-q", "--allow-empty", "-m", "after the ship")
+	tip := Git(t, r.tree, "rev-parse", "HEAD")
 	code, out := horde(t, "done", r.task)
 	why := "kept branch " + r.branch + ": " + tip + " is not proven to be in " + r.head
 	if code != 1 || !strings.Contains(out, why) || lastOf(out) != "done: left branch "+r.branch || !r.hasBranch() || r.hasTree() {
@@ -749,7 +749,7 @@ func TestShipKeepUsage(t *testing.T) {
 
 func TestShipLastLineStaysDoneWhenCleanupLeavesSomething(t *testing.T) {
 	r := newDoneRig(t)
-	write(t, filepath.Join(r.tree, "new.txt"), "n\n")
+	Write(t, filepath.Join(r.tree, "new.txt"), "n\n")
 	code, out, errs := r.ship(`printf 'DONE\nmore\nDONE'`)
 	if code != 0 || !strings.HasPrefix(out, "DONE\nmore\n") || !strings.Contains(out, "done: left everything") || !strings.HasSuffix(out, "\nDONE") {
 		t.Errorf("%d %q %s", code, out, errs)
@@ -799,32 +799,32 @@ func TestDoneProvesThroughTheDefaultBranch(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			r := newDoneRig(t)
 			origin := filepath.Join(t.TempDir(), "origin.git")
-			git(t, r.main, "init", "-q", "--bare", origin)
-			git(t, r.main, "remote", "add", "origin", origin)
-			git(t, r.main, "branch", "feat")
-			git(t, r.main, "branch", "dev")
-			git(t, r.main, "push", "-q", "origin", "feat", "dev", "main")
+			Git(t, r.main, "init", "-q", "--bare", origin)
+			Git(t, r.main, "remote", "add", "origin", origin)
+			Git(t, r.main, "branch", "feat")
+			Git(t, r.main, "branch", "dev")
+			Git(t, r.main, "push", "-q", "origin", "feat", "dev", "main")
 			// the HEAD of the server decides what a fetch (git 2.48+) sets as origin/HEAD: a missing branch sets nothing
 			head := c.def
 			if head == "" {
 				head = "nope"
 			}
-			git(t, origin, "symbolic-ref", "HEAD", "refs/heads/"+head)
-			git(t, r.main, "fetch", "-q", "origin")
-			git(t, r.main, "update-ref", "-d", "refs/remotes/origin/HEAD") // works on every git version, set or not
+			Git(t, origin, "symbolic-ref", "HEAD", "refs/heads/"+head)
+			Git(t, r.main, "fetch", "-q", "origin")
+			Git(t, r.main, "update-ref", "-d", "refs/remotes/origin/HEAD") // works on every git version, set or not
 			if c.def != "" {
-				git(t, r.main, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main") // stale: the server says c.def
+				Git(t, r.main, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main") // stale: the server says c.def
 			}
 			if c.partial {
-				git(t, r.main, "push", "-q", "origin", r.branch+":refs/heads/merged")
-				git(t, origin, "update-ref", "refs/heads/"+c.into, r.head)
+				Git(t, r.main, "push", "-q", "origin", r.branch+":refs/heads/merged")
+				Git(t, origin, "update-ref", "refs/heads/"+c.into, r.head)
 			}
 			if c.later {
-				git(t, r.tree, "commit", "-q", "--allow-empty", "-m", "later")
+				Git(t, r.tree, "commit", "-q", "--allow-empty", "-m", "later")
 			}
-			git(t, r.main, "push", "-q", "-f", "origin", r.branch+":refs/heads/merged")
+			Git(t, r.main, "push", "-q", "-f", "origin", r.branch+":refs/heads/merged")
 			if c.into != "" && !c.partial {
-				git(t, origin, "update-ref", "refs/heads/"+c.into, git(t, r.tree, "rev-parse", "HEAD"))
+				Git(t, origin, "update-ref", "refs/heads/"+c.into, Git(t, r.tree, "rev-parse", "HEAD"))
 			}
 			base := "feat"
 			if strings.HasPrefix(c.name, "unusable") {
@@ -855,17 +855,17 @@ func TestDoneProvesThroughTheDefaultBranch(t *testing.T) {
 func TestDoneWithoutBaseUsesTheDefaultBranchResolver(t *testing.T) {
 	r := newDoneRig(t)
 	origin := filepath.Join(t.TempDir(), "origin.git")
-	git(t, r.main, "init", "-q", "--bare", origin)
-	git(t, r.main, "remote", "add", "origin", origin)
-	git(t, r.main, "branch", "dev")
-	git(t, r.main, "push", "-q", "origin", "dev", r.branch+":refs/heads/merged")
-	git(t, origin, "update-ref", "refs/heads/dev", r.head)
-	git(t, origin, "symbolic-ref", "HEAD", "refs/heads/dev")
-	git(t, r.main, "fetch", "-q", "origin")
-	git(t, r.main, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/dev")
-	git(t, r.main, "branch", "origin/dev") // a local branch with the ambiguous name
-	s := read(t, filepath.Join(r.task, "brief.md"))
-	write(t, filepath.Join(r.task, "brief.md"), strings.Replace(s, "Base: main @ "+r.start, "", 1))
+	Git(t, r.main, "init", "-q", "--bare", origin)
+	Git(t, r.main, "remote", "add", "origin", origin)
+	Git(t, r.main, "branch", "dev")
+	Git(t, r.main, "push", "-q", "origin", "dev", r.branch+":refs/heads/merged")
+	Git(t, origin, "update-ref", "refs/heads/dev", r.head)
+	Git(t, origin, "symbolic-ref", "HEAD", "refs/heads/dev")
+	Git(t, r.main, "fetch", "-q", "origin")
+	Git(t, r.main, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/dev")
+	Git(t, r.main, "branch", "origin/dev") // a local branch with the ambiguous name
+	s := Read(t, filepath.Join(r.task, "brief.md"))
+	Write(t, filepath.Join(r.task, "brief.md"), strings.Replace(s, "Base: main @ "+r.start, "", 1))
 	code, out := horde(t, "done", r.task)
 	if code != 0 || r.hasBranch() || strings.Contains(out, "proven through") {
 		t.Errorf("%d branch %v\n%s", code, r.hasBranch(), out)

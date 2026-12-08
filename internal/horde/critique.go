@@ -52,7 +52,7 @@ func runCritique(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, critiqueUsage)
 		return 64
 	}
-	taskDir, err := resolveTask(pos[0])
+	taskDir, err := ResolveTask(pos[0])
 	if err != nil {
 		fmt.Fprintf(stderr, "horde: %v\n", err)
 		return 1

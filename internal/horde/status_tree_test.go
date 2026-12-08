@@ -22,29 +22,29 @@ func treeRig(t *testing.T) *statusRig {
 		"changed_files": []string{"a.txt"}, "decisions_made": []string{}, "deviations": []string{},
 		"shared_file_requests": []string{}, "residual_risk": []string{}, "reading_list": []string{}, "lessons": []string{},
 	})
-	write(t, filepath.Join(r.taskDir, "report.json"), string(rep))
+	Write(t, filepath.Join(r.taskDir, "report.json"), string(rep))
 	return r
 }
 
 func (r *statusRig) ledger(session string, at time.Time, ok bool) {
 	r.t.Helper()
-	b, _ := json.Marshal(entry{TS: at, OK: ok, Cmd: "go test ./...", Tree: r.worktree})
+	b, _ := json.Marshal(Entry{TS: at, OK: ok, Cmd: "go test ./...", Tree: r.worktree})
 	dir := filepath.Join(r.mainDir, ".horde", "ledger")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		r.t.Fatal(err)
 	}
-	write(r.t, filepath.Join(dir, session+".jsonl"), string(b)+"\n")
+	Write(r.t, filepath.Join(dir, session+".jsonl"), string(b)+"\n")
 }
 
-func (r *statusRig) stopCheck(sc stopCheck) {
+func (r *statusRig) stopCheck(sc StopCheck) {
 	r.t.Helper()
 	b, _ := json.Marshal(sc)
-	write(r.t, filepath.Join(r.taskDir, "stop-check.json"), string(b))
+	Write(r.t, filepath.Join(r.taskDir, "stop-check.json"), string(b))
 }
 
 func (r *statusRig) reportLine() string {
 	r.t.Helper()
-	brief, err := parseBrief(filepath.Join(r.taskDir, "brief.md"))
+	brief, err := ParseBrief(filepath.Join(r.taskDir, "brief.md"))
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -60,31 +60,31 @@ func TestStatusReportChecksExecutorTree(t *testing.T) {
 	}{
 		{"stop-check tree", func(r *statusRig) {
 			r.ledger("S1", soon, true)
-			r.stopCheck(stopCheck{OK: true, Tree: r.worktree, Session: "S1"})
+			r.stopCheck(StopCheck{OK: true, Tree: r.worktree, Session: "S1"})
 		}, []string{"status=success, check=pass"}},
 		{"no stop-check", func(r *statusRig) { r.ledger("S1", soon, true) }, []string{"status=success, check=pass"}},
 		{"stop-check without a tree", func(r *statusRig) {
 			r.ledger("S1", soon, true)
-			r.stopCheck(stopCheck{Session: "S1"})
+			r.stopCheck(StopCheck{Session: "S1"})
 		}, []string{"status=success, check=pass"}},
 		{"stop-check does not parse", func(r *statusRig) {
 			r.ledger("S1", soon, true)
-			write(r.t, filepath.Join(r.taskDir, "stop-check.json"), "{half")
+			Write(r.t, filepath.Join(r.taskDir, "stop-check.json"), "{half")
 		}, []string{"status=success, check=unknown (ledger rules skipped: stop-check.json: not valid JSON"}},
 		{"another session failed later", func(r *statusRig) {
 			r.ledger("S1", soon, true)
 			r.ledger("S2", soon.Add(time.Minute), false)
-			r.stopCheck(stopCheck{OK: true, Tree: r.worktree, Session: "S1"})
+			r.stopCheck(StopCheck{OK: true, Tree: r.worktree, Session: "S1"})
 		}, []string{"status=success, check=pass"}},
 		{"changed after the pass", func(r *statusRig) { r.ledger("S1", time.Now().Add(-time.Hour), true) },
 			[]string{"check=fail (", "a.txt changed at"}},
 		{"gave up", func(r *statusRig) {
 			r.ledger("S1", soon, true)
-			r.stopCheck(stopCheck{GaveUp: true, Problems: []string{"first problem", "second"}, Session: "S1"})
+			r.stopCheck(StopCheck{GaveUp: true, Problems: []string{"first problem", "second"}, Session: "S1"})
 		}, []string{"status=success, check=fail (stop hook gave up: first problem)"}},
 		{"tree gone", func(r *statusRig) {
 			r.ledger("S1", soon, true)
-			r.stopCheck(stopCheck{OK: true, Tree: r.worktree + "-gone", Session: "S1"})
+			r.stopCheck(StopCheck{OK: true, Tree: r.worktree + "-gone", Session: "S1"})
 		}, []string{"status=success, check=unknown (ledger rules skipped: ", "-gone"}},
 		{"tree path is no longer a checkout", func(r *statusRig) {
 			r.ledger("S1", soon, true)
@@ -92,19 +92,19 @@ func TestStatusReportChecksExecutorTree(t *testing.T) {
 			if err := os.MkdirAll(left, 0o755); err != nil {
 				r.t.Fatal(err)
 			}
-			r.stopCheck(stopCheck{OK: true, Tree: left, Session: "S1"})
+			r.stopCheck(StopCheck{OK: true, Tree: left, Session: "S1"})
 		}, []string{"status=success, check=unknown (ledger rules skipped: ", "not a git checkout"}},
 		// Decided limit: until the new session stops, only the session of the last stop is read.
 		{"newer pass only in another session", func(r *statusRig) {
 			r.ledger("S1", time.Now().Add(-time.Hour), true)
 			r.ledger("S2", soon, true)
-			r.stopCheck(stopCheck{OK: true, Tree: r.worktree, Session: "S1"})
+			r.stopCheck(StopCheck{OK: true, Tree: r.worktree, Session: "S1"})
 		}, []string{"check=fail (", "a.txt changed at"}},
-		{"tree unknown", func(r *statusRig) { git(r.t, r.mainDir, "worktree", "remove", "--force", r.worktree) },
+		{"tree unknown", func(r *statusRig) { Git(r.t, r.mainDir, "worktree", "remove", "--force", r.worktree) },
 			[]string{"status=success, check=unknown (ledger rules skipped: "}},
 		{"tree unknown, report invalid", func(r *statusRig) {
-			git(r.t, r.mainDir, "worktree", "remove", "--force", r.worktree)
-			write(r.t, filepath.Join(r.taskDir, "report.json"), `{"status":"success","summary":"x"}`)
+			Git(r.t, r.mainDir, "worktree", "remove", "--force", r.worktree)
+			Write(r.t, filepath.Join(r.taskDir, "report.json"), `{"status":"success","summary":"x"}`)
 		}, []string{"status=success, check=fail ("}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

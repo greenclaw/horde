@@ -35,15 +35,15 @@ func launchRepo(t *testing.T, replace ...string) (f *beckFake, main, task string
 	if err := os.MkdirAll(task, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	brief := strings.Replace(launchBrief, "BASE", git(t, main, "rev-parse", "--short", "HEAD~1"), 1)
+	brief := strings.Replace(launchBrief, "BASE", Git(t, main, "rev-parse", "--short", "HEAD~1"), 1)
 	for i := 0; i+1 < len(replace); i += 2 {
 		if !strings.Contains(brief, replace[i]) {
 			t.Fatalf("brief has no %q", replace[i])
 		}
 		brief = strings.Replace(brief, replace[i], replace[i+1], 1)
 	}
-	write(t, filepath.Join(task, "brief.md"), brief)
-	write(t, filepath.Join(f.dir, "current.json"), `{"id":"beck-1","group":"g"}`)
+	Write(t, filepath.Join(task, "brief.md"), brief)
+	Write(t, filepath.Join(f.dir, "current.json"), `{"id":"beck-1","group":"g"}`)
 	// in front of the beck fake: a launch adds the worktree on the branch, as agent-deck does, and prints its JSON;
 	// FAKE_NOPATH=1 prints JSON with no worktree path; FAKE_ODD=1 prints a line before JSON with no id and a relative path; FAKE_MOVE=1 commits on the branch once the worktree is there
 	bin := filepath.Join(f.dir, "front")
@@ -93,7 +93,7 @@ func TestLaunchArgv(t *testing.T) {
 			if len(calls) != 1 || !reflect.DeepEqual(calls[0], want) {
 				t.Errorf("calls = %q\nwant %q", calls, want)
 			}
-			if got, want := read(t, filepath.Join(task, "launch.txt")), "Task T1: implement. Brief: "+filepath.Join(task, "brief.md")+"\n"; got != want {
+			if got, want := Read(t, filepath.Join(task, "launch.txt")), "Task T1: implement. Brief: "+filepath.Join(task, "brief.md")+"\n"; got != want {
 				t.Errorf("launch.txt = %q, want %q", got, want)
 			}
 		})
@@ -128,7 +128,7 @@ func TestLaunchTimeoutNamesWhatMayRemain(t *testing.T) {
 
 func TestLaunchNamesTheParentOfASubSession(t *testing.T) {
 	f, main, task := launchRepo(t)
-	write(t, filepath.Join(f.dir, "current.json"), `{"id":"beck-1","parent_session_id":"top-1"}`)
+	Write(t, filepath.Join(f.dir, "current.json"), `{"id":"beck-1","parent_session_id":"top-1"}`)
 	var out, errb bytes.Buffer
 	if code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb); code != 0 {
 		t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
@@ -181,7 +181,7 @@ func TestLaunchRefusesAnEndedTask(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			f, _, task := launchRepo(t)
-			write(t, filepath.Join(task, c.file), c.body)
+			Write(t, filepath.Join(task, c.file), c.body)
 			var out, errb bytes.Buffer
 			if code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb); code != 1 || !strings.Contains(errb.String(), c.want) {
 				t.Errorf("exit %d: %s%s", code, out.String(), errb.String())
@@ -197,7 +197,7 @@ func TestLaunchNotEndedStaysAllowed(t *testing.T) {
 	for name, body := range map[string]string{"failed ship": `{"ok":false}`, "unreadable ship": "not json"} {
 		t.Run(name, func(t *testing.T) {
 			f, _, task := launchRepo(t)
-			write(t, filepath.Join(task, "ship.json"), body)
+			Write(t, filepath.Join(task, "ship.json"), body)
 			var out, errb bytes.Buffer
 			if code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb); code != 0 {
 				t.Errorf("exit %d: %s%s", code, out.String(), errb.String())
@@ -211,7 +211,7 @@ func TestLaunchNotEndedStaysAllowed(t *testing.T) {
 
 func TestLaunchClosedWithoutReason(t *testing.T) {
 	_, _, task := launchRepo(t)
-	write(t, filepath.Join(task, "closed.json"), "{}")
+	Write(t, filepath.Join(task, "closed.json"), "{}")
 	var out, errb bytes.Buffer
 	if code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb); code != 1 || !strings.Contains(errb.String(), "already ended (closed, closed.json)") {
 		t.Errorf("exit %d: %s%s", code, out.String(), errb.String())
@@ -221,7 +221,7 @@ func TestLaunchClosedWithoutReason(t *testing.T) {
 func TestLaunchRefusesWithoutAValidBrief(t *testing.T) {
 	f, main, task := launchRepo(t)
 	var out, errb bytes.Buffer
-	brief := read(t, filepath.Join(task, "brief.md"))
+	brief := Read(t, filepath.Join(task, "brief.md"))
 	if err := os.Remove(filepath.Join(task, "brief.md")); err != nil {
 		t.Fatal(err)
 	}
@@ -231,15 +231,15 @@ func TestLaunchRefusesWithoutAValidBrief(t *testing.T) {
 	if code := run([]string{"launch", "NOPE", "--harness", "claude"}, &out, &errb); code != 1 { // an id with no task directory
 		t.Errorf("unknown task: exit %d", code)
 	}
-	write(t, filepath.Join(task, "brief.md"), brief)
+	Write(t, filepath.Join(task, "brief.md"), brief)
 	for _, name := range []string{"report.json", "stop-check.json"} {
-		write(t, filepath.Join(task, name), "{}")
+		Write(t, filepath.Join(task, name), "{}")
 		if code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb); code != 1 || !strings.Contains(errb.String(), name) {
 			t.Errorf("%s present: exit %d: %s", name, code, out.String())
 		}
 		os.Remove(filepath.Join(task, name))
 	}
-	write(t, filepath.Join(task, "launch.txt"), "Task T2: implement. Brief: elsewhere\n")
+	Write(t, filepath.Join(task, "launch.txt"), "Task T2: implement. Brief: elsewhere\n")
 	if code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb); code != 1 || !strings.Contains(errb.String(), "launch form") {
 		t.Errorf("bad launch.txt: exit %d: %s", code, out.String())
 	}
@@ -247,7 +247,7 @@ func TestLaunchRefusesWithoutAValidBrief(t *testing.T) {
 	if err := os.MkdirAll(other, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	write(t, filepath.Join(other, "brief.md"), brief)
+	Write(t, filepath.Join(other, "brief.md"), brief)
 	if code := run([]string{"launch", other, "--harness", "claude"}, &out, &errb); code != 1 || !strings.Contains(errb.String(), ".horde/tasks") {
 		t.Errorf("task dir outside .horde/tasks: exit %d: %s", code, out.String())
 	}
@@ -261,15 +261,15 @@ func TestLaunchRefusesWithoutAValidBrief(t *testing.T) {
 func setBase(t *testing.T, task, line string) {
 	t.Helper()
 	p := filepath.Join(task, "brief.md")
-	b := read(t, p)
+	b := Read(t, p)
 	i := strings.Index(b, "Base: ")
 	j := i + strings.Index(b[i:], "\n")
-	write(t, p, b[:i]+line+b[j:])
+	Write(t, p, b[:i]+line+b[j:])
 }
 
 func TestLaunchStartsTheBranchAtBase(t *testing.T) {
 	f, main, task := launchRepo(t) // Base is HEAD~1, not the default branch head
-	base := git(t, main, "rev-parse", "HEAD~1")
+	base := Git(t, main, "rev-parse", "HEAD~1")
 	var out, errb bytes.Buffer
 	if code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb); code != 0 {
 		t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
@@ -277,16 +277,16 @@ func TestLaunchStartsTheBranchAtBase(t *testing.T) {
 	if len(f.changes()) != 1 {
 		t.Errorf("calls = %q", f.changes())
 	}
-	if got := git(t, filepath.Join(main, ".worktrees", "feature-task-T1"), "rev-parse", "HEAD"); got != base {
+	if got := Git(t, filepath.Join(main, ".worktrees", "feature-task-T1"), "rev-parse", "HEAD"); got != base {
 		t.Errorf("worktree HEAD %s, want Base %s", got, base)
 	}
 	// a branch already on Base, one commit ahead, is used as it is
 	f, main, task = launchRepo(t)
-	git(t, main, "branch", "feature/task/T1", "HEAD")
+	Git(t, main, "branch", "feature/task/T1", "HEAD")
 	if code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb); code != 0 {
 		t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
 	}
-	if got, want := git(t, filepath.Join(main, ".worktrees", "feature-task-T1"), "rev-parse", "HEAD"), git(t, main, "rev-parse", "HEAD"); got != want {
+	if got, want := Git(t, filepath.Join(main, ".worktrees", "feature-task-T1"), "rev-parse", "HEAD"), Git(t, main, "rev-parse", "HEAD"); got != want {
 		t.Errorf("worktree HEAD %s, want the branch tip %s", got, want)
 	}
 }
@@ -300,18 +300,18 @@ func TestLaunchRefusesABadBase(t *testing.T) {
 		{"no Base line", func(t *testing.T, main, task string) { setBase(t, task, "Ticket: none") }, "brief has no Base commit"},
 		{"unknown Base", func(t *testing.T, main, task string) { setBase(t, task, "Base: main @ deadbee") }, "brief Base deadbee is not a commit here"},
 		{"branch not on Base", func(t *testing.T, main, task string) {
-			setBase(t, task, "Base: main @ "+git(t, main, "rev-parse", "HEAD"))
-			git(t, main, "branch", "feature/task/T1", "HEAD~1")
+			setBase(t, task, "Base: main @ "+Git(t, main, "rev-parse", "HEAD"))
+			Git(t, main, "branch", "feature/task/T1", "HEAD~1")
 		}, "branch feature/task/T1 exists at "},
 		{"stale worktree entry", func(t *testing.T, main, task string) {
 			gone := filepath.Join(t.TempDir(), "gone")
-			git(t, main, "worktree", "add", "-q", gone, "-b", "feature/task/T1", "HEAD~1")
+			Git(t, main, "worktree", "add", "-q", gone, "-b", "feature/task/T1", "HEAD~1")
 			if err := os.RemoveAll(gone); err != nil {
 				t.Fatal(err)
 			}
 		}, "worktree prune"},
 		{"branch checked out", func(t *testing.T, main, task string) {
-			git(t, main, "worktree", "add", "-q", filepath.Join(t.TempDir(), "other"), "-b", "feature/task/T1", "HEAD~1")
+			Git(t, main, "worktree", "add", "-q", filepath.Join(t.TempDir(), "other"), "-b", "feature/task/T1", "HEAD~1")
 		}, "branch feature/task/T1 is checked out in worktree "},
 	}
 	for _, c := range cases {
@@ -379,13 +379,13 @@ func TestWorktreeBranchPrefix(t *testing.T) {
 		"[worktree] # agent-deck worktrees\nbranch_prefix = 'me/' # mine\n":    "me/",
 		"bad = [worktree]\n[worktree]\nbranch_prefix = 'lit/'\n":               "lit/",
 	} {
-		write(t, filepath.Join(home, ".agent-deck", "config.toml"), body)
+		Write(t, filepath.Join(home, ".agent-deck", "config.toml"), body)
 		if got, err := worktreeBranchPrefix(home); got != want || err != nil {
 			t.Errorf("%q: got %q %v, want %q", body, got, err, want)
 		}
 	}
 	for _, line := range []string{"branch_prefix = \"a\\\\b/\"", "branch_prefix = me/", "branch_prefix = '''x/'''"} {
-		write(t, filepath.Join(home, ".agent-deck", "config.toml"), "[worktree]\n"+line+"\n")
+		Write(t, filepath.Join(home, ".agent-deck", "config.toml"), "[worktree]\n"+line+"\n")
 		if _, err := worktreeBranchPrefix(home); err == nil || !strings.Contains(err.Error(), line) {
 			t.Errorf("%q: err %v", line, err)
 		}
@@ -397,7 +397,7 @@ func TestLaunchRefusesAnUnreadableBranchPrefix(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(f.home, ".agent-deck"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	write(t, filepath.Join(f.home, ".agent-deck", "config.toml"), "[worktree]\nbranch_prefix = me/\n")
+	Write(t, filepath.Join(f.home, ".agent-deck", "config.toml"), "[worktree]\nbranch_prefix = me/\n")
 	var out, errb bytes.Buffer
 	if code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb); code != 1 || !strings.Contains(errb.String(), "branch_prefix = me/") {
 		t.Errorf("exit %d: %s%s", code, out.String(), errb.String())
@@ -405,7 +405,7 @@ func TestLaunchRefusesAnUnreadableBranchPrefix(t *testing.T) {
 	if ch := f.changes(); len(ch) != 0 {
 		t.Errorf("agent-deck launched: %q", ch)
 	}
-	if b := git(t, main, "branch", "--list", "*task/T1"); b != "" {
+	if b := Git(t, main, "branch", "--list", "*task/T1"); b != "" {
 		t.Errorf("branch created: %q", b)
 	}
 }

@@ -22,7 +22,7 @@ func runReportPut(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "horde: "+format+"\n", a...)
 		return 1
 	}
-	dir, err := resolveTask(args[0])
+	dir, err := ResolveTask(args[0])
 	if err != nil {
 		return fail("%v", err)
 	}
@@ -55,7 +55,7 @@ func runReportPut(args []string, stdout, stderr io.Writer) int {
 		return fail("the report is not a JSON object (got %s); nothing written", typeName(v))
 	}
 	path := filepath.Join(dir, "report.json")
-	if err := writeAtomic(path, data); err != nil {
+	if err := WriteAtomic(path, data); err != nil {
 		return fail("%v", err)
 	}
 	fmt.Fprintln(stdout, "written: "+path)

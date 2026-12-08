@@ -12,13 +12,13 @@ func setPackageReview(t *testing.T, taskDir, value string) {
 	t.Helper()
 	p := filepath.Join(taskDir, "brief.md")
 	var out []string
-	for _, l := range strings.Split(read(t, p), "\n") {
+	for _, l := range strings.Split(Read(t, p), "\n") {
 		if strings.HasPrefix(l, "Package review:") {
 			l = "Package review:     " + value
 		}
 		out = append(out, l)
 	}
-	write(t, p, strings.Join(out, "\n"))
+	Write(t, p, strings.Join(out, "\n"))
 }
 
 const (
@@ -28,7 +28,7 @@ const (
 
 func reviewFile(t *testing.T, text string) string {
 	p := filepath.Join(t.TempDir(), "r.md")
-	write(t, p, text)
+	Write(t, p, text)
 	return p
 }
 
@@ -42,7 +42,7 @@ func TestReviewRecordsCopyAndRow(t *testing.T) {
 	if err != nil || len(rows) != 1 || rows[0].Kind != "reviewer" || rows[0].Head != head || rows[0].SHA256 == "" {
 		t.Fatalf("%v %+v", err, rows)
 	}
-	if got := read(t, filepath.Join(taskDir, "reviews", rows[0].File)); got != "no findings\n" || !strings.HasSuffix(rows[0].File, "-reviewer.md") {
+	if got := Read(t, filepath.Join(taskDir, "reviews", rows[0].File)); got != "no findings\n" || !strings.HasSuffix(rows[0].File, "-reviewer.md") {
 		t.Errorf("%q %s", got, rows[0].File)
 	}
 	if code, _ := horde(t, "review", taskDir, "reviewer", reviewFile(t, "again")); code != 0 { // same second: no clobber
@@ -121,13 +121,13 @@ func TestShipRefusesBadPackageReviewLineAndMalformedRows(t *testing.T) {
 	if code, out := horde(t, "ship", taskDir, "7"); code != 1 || !strings.Contains(out, "pick one") {
 		t.Errorf("template: %d %s", code, out)
 	}
-	write(t, filepath.Join(taskDir, "brief.md"), strings.Replace(read(t, filepath.Join(taskDir, "brief.md")), "Package review:", "Pkg:", 1))
+	Write(t, filepath.Join(taskDir, "brief.md"), strings.Replace(Read(t, filepath.Join(taskDir, "brief.md")), "Package review:", "Pkg:", 1))
 	if code, out := horde(t, "ship", taskDir, "7"); code != 1 || !strings.Contains(out, "no Package review line") {
 		t.Errorf("absent: %d %s", code, out)
 	}
 	_, taskDir, _ = shipFixture(t, shipLabel+"echo DONE")
 	setPackageReview(t, taskDir, pkgDev)
-	write(t, filepath.Join(taskDir, "reviews.jsonl"), "not json\n")
+	Write(t, filepath.Join(taskDir, "reviews.jsonl"), "not json\n")
 	if code, out := horde(t, "ship", taskDir, "7"); code != 1 || !strings.Contains(out, "reviews.jsonl line 1 is malformed") {
 		t.Errorf("malformed: %d %s", code, out)
 	}
@@ -147,7 +147,7 @@ func TestRequiredReviewKindsRealForms(t *testing.T) {
 		"lead (fresh reviewer + the matching specialist: security, performance)": "reviewer,security,performance",
 		"lead (dev-review-gate + fresh reviewer)":                                "dev-review-gate,reviewer",
 	}
-	_, taskDir := taskFixture(t)
+	_, taskDir := TaskFixture(t)
 	for v, want := range cases {
 		setPackageReview(t, taskDir, v)
 		got, err := requiredReviewKinds(taskDir)
@@ -163,7 +163,7 @@ func TestShipRefusesTamperedReviewRecords(t *testing.T) {
 	horde(t, "review", taskDir, "dev-review-gate", reviewFile(t, "ok"))
 	rows, _ := readReviewRows(taskDir)
 	cp := filepath.Join(taskDir, "reviews", rows[0].File)
-	write(t, cp, "edited")
+	Write(t, cp, "edited")
 	if code, out := horde(t, "ship", taskDir, "7"); code != 1 || !strings.Contains(out, "changed after") {
 		t.Errorf("edited: %d %s", code, out)
 	}
@@ -171,7 +171,7 @@ func TestShipRefusesTamperedReviewRecords(t *testing.T) {
 	if code, out := horde(t, "ship", taskDir, "7"); code != 1 || !strings.Contains(out, "is missing") {
 		t.Errorf("missing: %d %s", code, out)
 	}
-	write(t, filepath.Join(taskDir, "reviews.jsonl"), `{"ts":"t","kind":"bogus","head":"h","file":"f.md","sha256":"s"}`+"\n")
+	Write(t, filepath.Join(taskDir, "reviews.jsonl"), `{"ts":"t","kind":"bogus","head":"h","file":"f.md","sha256":"s"}`+"\n")
 	if code, out := horde(t, "ship", taskDir, "7"); code != 1 || !strings.Contains(out, "malformed") {
 		t.Errorf("kind: %d %s", code, out)
 	}
@@ -187,18 +187,18 @@ func TestDecisionNote(t *testing.T) {
 	if err := decisionNote(dir, "fix-round-3.md"); err == nil || !strings.Contains(err.Error(), "decision-round-3.md") {
 		t.Errorf("%v", err)
 	}
-	write(t, filepath.Join(dir, "decision-round-3.md"), " \n")
+	Write(t, filepath.Join(dir, "decision-round-3.md"), " \n")
 	if decisionNote(dir, "fix-round-3.md") == nil {
 		t.Error("empty note accepted")
 	}
-	write(t, filepath.Join(dir, "decision-round-3.md"), "mostly [brief]: rewrite\n")
+	Write(t, filepath.Join(dir, "decision-round-3.md"), "mostly [brief]: rewrite\n")
 	if err := decisionNote(dir, "fix-round-03.md"); err != nil {
 		t.Error(err)
 	}
 }
 
 func TestRequiredReviewKindsRefusals(t *testing.T) {
-	_, taskDir := taskFixture(t)
+	_, taskDir := TaskFixture(t)
 	for _, v := range []string{"lead", "lead (fresh reviewer) | none", "lead (fresh reviewer + the matching specialist: ui)", "lead (something else)"} {
 		setPackageReview(t, taskDir, v)
 		if got, err := requiredReviewKinds(taskDir); err == nil || !strings.Contains(err.Error(), v) {
@@ -225,9 +225,9 @@ func TestReviewWithHeadlessStopCheck(t *testing.T) {
 
 func TestAppendLineAddsMissingNewline(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "r.jsonl")
-	write(t, p, "a")
-	if err := appendLine(p, []byte("b\n")); err != nil || read(t, p) != "a\nb\n" {
-		t.Errorf("%v %q", err, read(t, p))
+	Write(t, p, "a")
+	if err := appendLine(p, []byte("b\n")); err != nil || Read(t, p) != "a\nb\n" {
+		t.Errorf("%v %q", err, Read(t, p))
 	}
 }
 

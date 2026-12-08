@@ -14,7 +14,7 @@ import (
 )
 
 // entry is one line of a run ledger: a Bash command a session or its subagents ran, and whether it succeeded.
-type entry struct {
+type Entry struct {
 	TS    time.Time `json:"ts"`
 	Agent string    `json:"agent"`
 	OK    bool      `json:"ok"`
@@ -31,7 +31,7 @@ const idTail = 16 << 10
 
 // appendLedger adds one line with a single O_APPEND write, so concurrent agents do not interleave.
 // A row whose non-empty id is already in the last idTail bytes is skipped: one Bash call, one row.
-func appendLedger(path string, e entry) error {
+func AppendLedger(path string, e Entry) error {
 	line, err := json.Marshal(e)
 	if err != nil {
 		return err
@@ -79,7 +79,7 @@ func lockLedger(f *os.File) {
 }
 
 // loadLedgers reads every readable ledger file; found says whether at least one was. Broken lines are skipped.
-func loadLedgers(paths []string) (entries []entry, found bool) {
+func loadLedgers(paths []string) (entries []Entry, found bool) {
 	for _, p := range paths {
 		data, err := os.ReadFile(p)
 		if err != nil {
@@ -87,7 +87,7 @@ func loadLedgers(paths []string) (entries []entry, found bool) {
 		}
 		found = true
 		for _, line := range bytes.Split(data, []byte("\n")) {
-			var e entry
+			var e Entry
 			if json.Unmarshal(line, &e) == nil && e.Cmd != "" {
 				entries = append(entries, e)
 			}
@@ -310,7 +310,7 @@ type proof struct {
 // symlinks resolved so that /var and /private/var compare equal. "" when dir is not inside a checkout.
 // No subprocess. ponytail: the tree is the shell's cwd, so `go test -C <other>` or `(cd <other> && go test)` is
 // recorded under the cwd's tree; binding by the tree the command really touched is not attempted.
-func treeRoot(dir string) string {
+func TreeRoot(dir string) string {
 	if !filepath.IsAbs(dir) {
 		return ""
 	}
@@ -338,7 +338,7 @@ func sameTree(rowTree, tree string) bool {
 
 // runPassed compares the recorded exit with the brief's expectation. Successful rows of older ledgers have no exit
 // field, so OK remains their proof only for the default expectation of zero.
-func runPassed(e entry, expected int) bool {
+func runPassed(e Entry, expected int) bool {
 	if e.Exit != nil {
 		return *e.Exit == expected
 	}
@@ -350,7 +350,7 @@ func runPassed(e entry, expected int) bool {
 // tree is neither proof nor failure. A passing entry with expected exit 0 proves only the && segments of its
 // LAST ;/newline group: an earlier group's exit code is hidden by what follows it. A non-zero expectation instead
 // requires the whole line, because no other segment of a chain can be credited with the line's exit code.
-func proofOf(entries []entry, check, tree string, expected int, waiveTree bool) proof {
+func proofOf(entries []Entry, check, tree string, expected int, waiveTree bool) proof {
 	want := normalise(check)
 	wantTokens := shellWords(want)
 	var p proof
@@ -363,7 +363,7 @@ func proofOf(entries []entry, check, tree string, expected int, waiveTree bool) 
 	}
 	var newestAt time.Time // newest run that decides: a failure, or a pass as its own command; ties go to the later line
 	newestFailed := false
-	decide := func(e entry, passed bool) {
+	decide := func(e Entry, passed bool) {
 		if !e.TS.Before(newestAt) {
 			newestAt, newestFailed = e.TS, !passed
 			if !passed {

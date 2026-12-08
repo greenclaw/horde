@@ -115,7 +115,7 @@ func runWatch(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "seeded: %d note(s) recorded so far will not be offered\n", n)
 		return 0
 	}
-	common, err := commonDir(*repoDir)
+	common, err := CommonDir(*repoDir)
 	if *plist {
 		var text string
 		if err == nil {
@@ -768,7 +768,7 @@ func capRunes(s string, n int) string {
 	return string(r[:n])
 }
 
-func claimedEventID(taskDir string, sc stopCheck) string {
+func claimedEventID(taskDir string, sc StopCheck) string {
 	return "ex-" + sum(fmt.Sprintf("%s\n%t\n%t\n%s\n%s", taskDir, sc.OK, sc.GaveUp, sc.ReportSHA256, sc.Head))[:10]
 }
 
@@ -780,7 +780,7 @@ func shellWord(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-func claimedEventText(taskID, taskDir string, sc stopCheck) string {
+func claimedEventText(taskID, taskDir string, sc StopCheck) string {
 	// The plain check dates the files of the directory it runs in; the lead runs it elsewhere, so name the executor's tree.
 	read := "horde report check " + shellWord(taskDir)
 	if sc.Tree != "" {
@@ -802,7 +802,7 @@ func stalledEventID(taskDir string, activity time.Time) string {
 	return "ex-" + sum(fmt.Sprintf("%s\nstalled\n%s", taskDir, activity.UTC().Format(time.RFC3339Nano)))[:10]
 }
 
-func stopCheckTime(path string, sc stopCheck, warn func(string, ...any), taskID string) (time.Time, bool) {
+func stopCheckTime(path string, sc StopCheck, warn func(string, ...any), taskID string) (time.Time, bool) {
 	if sc.CheckedAt != "" {
 		if t, err := time.Parse(time.RFC3339Nano, sc.CheckedAt); err == nil {
 			return t, true
@@ -910,7 +910,7 @@ func collectExecutorEvents(repoTasks map[string][]string, wd *watchDeck, state *
 				markErr()
 				continue
 			}
-			var sc stopCheck
+			var sc StopCheck
 			if hasSC {
 				if err := json.Unmarshal(scData, &sc); err != nil {
 					warn("%s: invalid stop-check.json: %v", taskID, err)
@@ -1218,7 +1218,7 @@ func saveWatchState(path string, s watchState) error {
 	if err != nil {
 		return err
 	}
-	return writeAtomicMode(path, append(data, '\n'), 0o600)
+	return WriteAtomicMode(path, append(data, '\n'), 0o600)
 }
 
 // watchMessage is typed into another session's prompt, so event text keeps only what prints.

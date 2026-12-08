@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-const sampleBrief = `# Task T1: x
+const SampleBrief = `# Task T1: x
 ## Stage owners
 Spec:               lead (below)
 Spec-vs-code check: executor
@@ -29,22 +29,22 @@ x
 `
 
 // taskFixture is a main checkout with .horde/tasks/T1/brief.md.
-func taskFixture(t *testing.T) (mainDir, taskDir string) {
+func TaskFixture(t *testing.T) (mainDir, taskDir string) {
 	t.Helper()
-	mainDir, _ = repo(t)
+	mainDir, _ = Repo(t)
 	taskDir = filepath.Join(mainDir, ".horde", "tasks", "T1")
 	if err := os.MkdirAll(taskDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	write(t, filepath.Join(taskDir, "brief.md"), strings.ReplaceAll(sampleBrief, "§", "`"))
+	Write(t, filepath.Join(taskDir, "brief.md"), strings.ReplaceAll(SampleBrief, "§", "`"))
 	return mainDir, taskDir
 }
 
 // checkFixture is taskFixture run from the main checkout: a plain report check dates the files of the tree it
 // runs in, which must be the fixture's, not the checkout running go test.
-func checkFixture(t *testing.T) (mainDir, taskDir string) {
+func CheckFixture(t *testing.T) (mainDir, taskDir string) {
 	t.Helper()
-	mainDir, taskDir = taskFixture(t)
+	mainDir, taskDir = TaskFixture(t)
 	t.Chdir(mainDir)
 	return mainDir, taskDir
 }
@@ -73,7 +73,7 @@ func writeReport(t *testing.T, taskDir string, r map[string]any) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	write(t, filepath.Join(taskDir, "report.json"), string(b))
+	Write(t, filepath.Join(taskDir, "report.json"), string(b))
 }
 
 // horde runs the CLI and returns exit code and stdout.
@@ -97,12 +97,12 @@ func wantProblem(t *testing.T, taskDir, substr string, extra ...string) {
 }
 
 func TestReportNewWritesSkeleton(t *testing.T) {
-	_, taskDir := taskFixture(t)
+	_, taskDir := TaskFixture(t)
 	if code, out := horde(t, "report", "new", taskDir); code != 0 {
 		t.Fatalf("exit %d: %s", code, out)
 	}
 	var r map[string]any
-	if err := json.Unmarshal([]byte(read(t, filepath.Join(taskDir, "report.json"))), &r); err != nil {
+	if err := json.Unmarshal([]byte(Read(t, filepath.Join(taskDir, "report.json"))), &r); err != nil {
 		t.Fatal(err)
 	}
 	if r["task_id"] != "T1" || r["status"] != "" || r["summary"] != "" {
@@ -140,10 +140,10 @@ func TestReportNewWritesSkeleton(t *testing.T) {
 }
 
 func TestNonStringStatusIsNamed(t *testing.T) {
-	_, taskDir := taskFixture(t)
+	_, taskDir := TaskFixture(t)
 	// null too: `report new` writes "", so a null was typed by someone.
 	for body, got := range map[string]string{`{"status":5}`: "got a number", `{"status":null}`: "got null"} {
-		write(t, filepath.Join(taskDir, "report.json"), body)
+		Write(t, filepath.Join(taskDir, "report.json"), body)
 		code, out := checkNoLedger(t, taskDir)
 		if code != 1 || !strings.Contains(out, "status: must be a string") || !strings.Contains(out, got) || strings.Contains(out, "unfilled skeleton") {
 			t.Errorf("%s: %d\n%s", body, code, out)
@@ -152,8 +152,8 @@ func TestNonStringStatusIsNamed(t *testing.T) {
 }
 
 func TestNonStringSummaryIsNamed(t *testing.T) {
-	_, taskDir := taskFixture(t)
-	write(t, filepath.Join(taskDir, "report.json"), `{"status":"","summary":5}`)
+	_, taskDir := TaskFixture(t)
+	Write(t, filepath.Join(taskDir, "report.json"), `{"status":"","summary":5}`)
 	code, out := checkNoLedger(t, taskDir)
 	if code != 1 || !strings.Contains(out, "summary: must be a string, got a number") || strings.Contains(out, "unfilled skeleton") {
 		t.Errorf("%d\n%s", code, out)
@@ -161,25 +161,25 @@ func TestNonStringSummaryIsNamed(t *testing.T) {
 }
 
 func TestReportNewPrintsAllowedValues(t *testing.T) {
-	_, taskDir := taskFixture(t)
+	_, taskDir := TaskFixture(t)
 	if code, out := horde(t, "report", "new", taskDir); code != 0 || !strings.Contains(out, fillLine+"\n") {
 		t.Errorf("no fill line; got %d:\n%s", code, out)
 	}
 }
 
 func TestReportNewRefusesToOverwrite(t *testing.T) {
-	_, taskDir := taskFixture(t)
-	write(t, filepath.Join(taskDir, "report.json"), "mine")
+	_, taskDir := TaskFixture(t)
+	Write(t, filepath.Join(taskDir, "report.json"), "mine")
 	if code, _ := horde(t, "report", "new", taskDir); code == 0 {
 		t.Error("must refuse")
 	}
-	if read(t, filepath.Join(taskDir, "report.json")) != "mine" {
+	if Read(t, filepath.Join(taskDir, "report.json")) != "mine" {
 		t.Error("file was overwritten")
 	}
 }
 
 func TestReportNewResolvesTaskId(t *testing.T) {
-	mainDir, taskDir := taskFixture(t)
+	mainDir, taskDir := TaskFixture(t)
 	t.Chdir(mainDir)
 	if code, out := horde(t, "report", "new", "T1"); code != 0 {
 		t.Fatalf("exit %d: %s", code, out)
@@ -191,7 +191,7 @@ func TestReportNewResolvesTaskId(t *testing.T) {
 
 // Rule 1 (schema).
 func TestReportCheckAcceptsGoodReport(t *testing.T) {
-	_, taskDir := taskFixture(t)
+	_, taskDir := TaskFixture(t)
 	r := goodReport()
 	r["extra_key"] = 1
 	writeReport(t, taskDir, r)
@@ -223,7 +223,7 @@ func TestReportSchemaViolations(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			_, taskDir := taskFixture(t)
+			_, taskDir := TaskFixture(t)
 			r := goodReport()
 			c.mutate(r)
 			writeReport(t, taskDir, r)
@@ -233,7 +233,7 @@ func TestReportSchemaViolations(t *testing.T) {
 }
 
 func TestEachViolationIsItsOwnLine(t *testing.T) {
-	_, taskDir := taskFixture(t)
+	_, taskDir := TaskFixture(t)
 	r := goodReport()
 	r["status"], r["summary"] = "done", ""
 	delete(r, "lessons")
@@ -245,17 +245,17 @@ func TestEachViolationIsItsOwnLine(t *testing.T) {
 }
 
 func TestMalformedAndMissingReport(t *testing.T) {
-	_, taskDir := taskFixture(t)
+	_, taskDir := TaskFixture(t)
 	wantProblem(t, taskDir, "report.json")
-	write(t, filepath.Join(taskDir, "report.json"), "{nope")
+	Write(t, filepath.Join(taskDir, "report.json"), "{nope")
 	wantProblem(t, taskDir, "not valid JSON")
-	write(t, filepath.Join(taskDir, "report.json"), "[]")
+	Write(t, filepath.Join(taskDir, "report.json"), "[]")
 	wantProblem(t, taskDir, "expected an object")
 }
 
 // Rule 2.
 func TestTaskIdMustMatchDirectory(t *testing.T) {
-	_, taskDir := taskFixture(t)
+	_, taskDir := TaskFixture(t)
 	r := goodReport()
 	r["task_id"] = "OTHER"
 	writeReport(t, taskDir, r)
@@ -264,7 +264,7 @@ func TestTaskIdMustMatchDirectory(t *testing.T) {
 
 // Rule 3.
 func TestStageAttestation(t *testing.T) {
-	_, taskDir := taskFixture(t)
+	_, taskDir := TaskFixture(t)
 	r := goodReport()
 	r["stages"] = []any{map[string]any{"name": "implement", "status": "done"}}
 	writeReport(t, taskDir, r)
@@ -276,7 +276,7 @@ func TestStageAttestation(t *testing.T) {
 }
 
 func TestStageNamesAreNormalised(t *testing.T) {
-	_, taskDir := taskFixture(t)
+	_, taskDir := TaskFixture(t)
 	r := goodReport()
 	r["stages"] = []any{
 		map[string]any{"name": "Spec-vs-code check", "status": "done"},
@@ -290,7 +290,7 @@ func TestStageNamesAreNormalised(t *testing.T) {
 }
 
 func TestMissingBriefIsAProblem(t *testing.T) {
-	_, taskDir := taskFixture(t)
+	_, taskDir := TaskFixture(t)
 	writeReport(t, taskDir, goodReport())
 	os.Remove(filepath.Join(taskDir, "brief.md"))
 	wantProblem(t, taskDir, "brief.md")
@@ -298,7 +298,7 @@ func TestMissingBriefIsAProblem(t *testing.T) {
 
 // Rule 4.
 func TestSuccessNeedsEveryCheckPassingAndNoSkippedStage(t *testing.T) {
-	_, taskDir := taskFixture(t)
+	_, taskDir := TaskFixture(t)
 	r := goodReport()
 	r["done_when"].([]any)[0].(map[string]any)["result"] = "fail"
 	writeReport(t, taskDir, r)
@@ -317,14 +317,14 @@ func TestSuccessNeedsEveryCheckPassingAndNoSkippedStage(t *testing.T) {
 
 // --accept replaces rule 7: the lead needs a stop check recorded for exactly this report.
 func TestAcceptNeedsAStopCheckOfThisReport(t *testing.T) {
-	_, taskDir := taskFixture(t)
+	_, taskDir := TaskFixture(t)
 	writeReport(t, taskDir, goodReport())
 	acc := func() (int, string) { return horde(t, "report", "check", taskDir, "--accept") }
 	if code, out := acc(); code != 1 || !strings.Contains(out, "no stop check recorded") {
 		t.Errorf("%d %s", code, out)
 	}
 	stop := filepath.Join(taskDir, "stop-check.json")
-	write(t, stop, `{"ok": true, "report_sha256": "`+fileSum(filepath.Join(taskDir, "report.json"))+`"}`)
+	Write(t, stop, `{"ok": true, "report_sha256": "`+FileSum(filepath.Join(taskDir, "report.json"))+`"}`)
 	if code, out := acc(); code != 0 {
 		t.Errorf("%d %s", code, out)
 	}
@@ -334,22 +334,22 @@ func TestAcceptNeedsAStopCheckOfThisReport(t *testing.T) {
 	if code, out := acc(); code != 1 || !strings.Contains(out, "changed after the stop check") {
 		t.Errorf("%d %s", code, out)
 	}
-	write(t, stop, `{"ok": true}`)
+	Write(t, stop, `{"ok": true}`)
 	if code, out := acc(); code != 1 || !strings.Contains(out, "changed after the stop check") {
 		t.Errorf("a stop check without a hash proves nothing: %d %s", code, out)
 	}
-	write(t, stop, `{"ok": false, "gave_up": true, "problems": ["ledger: broken thing"]}`)
+	Write(t, stop, `{"ok": false, "gave_up": true, "problems": ["ledger: broken thing"]}`)
 	if code, out := acc(); code != 1 || !strings.Contains(out, "gave up") || !strings.Contains(out, "ledger: broken thing") {
 		t.Errorf("%d %s", code, out)
 	}
 }
 
 func TestAcceptStillAppliesTheSchemaAndTheBrief(t *testing.T) {
-	_, taskDir := taskFixture(t)
+	_, taskDir := TaskFixture(t)
 	r := goodReport()
 	r["status"] = "done"
 	writeReport(t, taskDir, r)
-	write(t, filepath.Join(taskDir, "stop-check.json"), `{"ok": true, "report_sha256": "`+fileSum(filepath.Join(taskDir, "report.json"))+`"}`)
+	Write(t, filepath.Join(taskDir, "stop-check.json"), `{"ok": true, "report_sha256": "`+FileSum(filepath.Join(taskDir, "report.json"))+`"}`)
 	if code, out := horde(t, "report", "check", taskDir, "--accept"); code != 1 || !strings.Contains(out, "status:") {
 		t.Errorf("%d %s", code, out)
 	}
@@ -357,13 +357,13 @@ func TestAcceptStillAppliesTheSchemaAndTheBrief(t *testing.T) {
 
 // Default mode is the executor's pre-check: every session's ledger, no stop-check rule, freshness of the current directory.
 func TestDefaultCheckReadsEveryLedgerOfTheMainCheckout(t *testing.T) {
-	mainDir, taskDir := checkFixture(t)
+	mainDir, taskDir := CheckFixture(t)
 	writeReport(t, taskDir, goodReport())
 	dir := filepath.Join(mainDir, ".horde", "ledger")
 	os.MkdirAll(dir, 0o755)
-	write(t, filepath.Join(dir, "A.jsonl"), ledgerLine(t, time.Now(), true, "other"))
-	write(t, filepath.Join(dir, "B.jsonl"), ledgerLine(t, time.Now(), true, "go test ./..."))
-	write(t, filepath.Join(taskDir, "stop-check.json"), `{"ok": false, "gave_up": true}`)
+	Write(t, filepath.Join(dir, "A.jsonl"), ledgerLine(t, time.Now(), true, "other"))
+	Write(t, filepath.Join(dir, "B.jsonl"), ledgerLine(t, time.Now(), true, "go test ./..."))
+	Write(t, filepath.Join(taskDir, "stop-check.json"), `{"ok": false, "gave_up": true}`)
 	if code, out := horde(t, "report", "check", taskDir); code != 0 || strings.TrimSpace(out) != "ok" {
 		t.Errorf("%d %s", code, out)
 	}
@@ -385,7 +385,7 @@ func TestBriefCommandChecksMustBeInTheReport(t *testing.T) {
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
-			_, taskDir := taskFixture(t)
+			_, taskDir := TaskFixture(t)
 			r := goodReport()
 			mutate(r)
 			r["status"] = "partial_success"
@@ -393,7 +393,7 @@ func TestBriefCommandChecksMustBeInTheReport(t *testing.T) {
 			wantProblem(t, taskDir, want)
 		})
 	}
-	_, taskDir := taskFixture(t)
+	_, taskDir := TaskFixture(t)
 	r := goodReport()
 	r["status"] = "partial_success"
 	r["done_when"].([]any)[0].(map[string]any)["result"] = "fail"
@@ -405,7 +405,7 @@ func TestBriefCommandChecksMustBeInTheReport(t *testing.T) {
 
 func TestCommandCheckMustBeOneCommand(t *testing.T) {
 	for _, c := range []string{"cd x && go test ./...", "go test ./... | tail", "a; b"} {
-		_, taskDir := taskFixture(t)
+		_, taskDir := TaskFixture(t)
 		r := goodReport()
 		r["done_when"] = append(r["done_when"].([]any), map[string]any{"check": c, "kind": "command", "result": "pass", "evidence": ""})
 		writeReport(t, taskDir, r)
@@ -469,11 +469,11 @@ func TestSmokeItemOnlyForItsExecutorOwner(t *testing.T) {
 		{lead, "Behaviour: smoke is visible", true},
 	}
 	for _, c := range cases {
-		_, taskDir := taskFixture(t)
+		_, taskDir := TaskFixture(t)
 		// Done when comes first: the filter must not depend on the section order.
 		brief := "# Task T1: x\n## Done when\n- " + c.bullet + "\n## Stage owners\nImplement: executor\n" + c.owner + "\n"
-		write(t, filepath.Join(taskDir, "brief.md"), brief)
-		b, err := parseBrief(filepath.Join(taskDir, "brief.md"))
+		Write(t, filepath.Join(taskDir, "brief.md"), brief)
+		b, err := ParseBrief(filepath.Join(taskDir, "brief.md"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -485,13 +485,13 @@ func TestSmokeItemOnlyForItsExecutorOwner(t *testing.T) {
 
 func TestLeadSmokeNeedsNoReportRow(t *testing.T) {
 	for _, bullet := range []string{"none (the lead runs it)", "§bin/horde init§"} {
-		_, taskDir := taskFixture(t)
-		brief := strings.Replace(sampleBrief, "- Smoke: none", "- Smoke: "+bullet, 1)
-		write(t, filepath.Join(taskDir, "brief.md"), strings.ReplaceAll(brief, "§", "`"))
+		_, taskDir := TaskFixture(t)
+		brief := strings.Replace(SampleBrief, "- Smoke: none", "- Smoke: "+bullet, 1)
+		Write(t, filepath.Join(taskDir, "brief.md"), strings.ReplaceAll(brief, "§", "`"))
 		if code, out := horde(t, "report", "new", taskDir); code != 0 {
 			t.Fatalf("exit %d: %s", code, out)
 		}
-		if got := read(t, filepath.Join(taskDir, "report.json")); strings.Contains(got, strings.Trim(bullet, "§")) {
+		if got := Read(t, filepath.Join(taskDir, "report.json")); strings.Contains(got, strings.Trim(bullet, "§")) {
 			t.Errorf("%q: the skeleton has a Smoke item:\n%s", bullet, got)
 		}
 		r := goodReport()
@@ -505,7 +505,7 @@ func TestLeadSmokeNeedsNoReportRow(t *testing.T) {
 
 // --accept names the status; a valid report that says blocked or failed is not accepted work.
 func TestAcceptSaysTheStatusAndRefusesBlockedOrFailed(t *testing.T) {
-	_, taskDir := taskFixture(t)
+	_, taskDir := TaskFixture(t)
 	for _, c := range []struct {
 		status string
 		code   int
@@ -526,7 +526,7 @@ func TestAcceptSaysTheStatusAndRefusesBlockedOrFailed(t *testing.T) {
 			}
 		}
 		writeReport(t, taskDir, r)
-		write(t, filepath.Join(taskDir, "stop-check.json"), `{"ok": true, "checked_at": "2020-01-01T00:00:00Z", "report_sha256": "`+fileSum(filepath.Join(taskDir, "report.json"))+`"}`)
+		Write(t, filepath.Join(taskDir, "stop-check.json"), `{"ok": true, "checked_at": "2020-01-01T00:00:00Z", "report_sha256": "`+FileSum(filepath.Join(taskDir, "report.json"))+`"}`)
 		code, out := horde(t, "report", "check", taskDir, "--accept")
 		if code != c.code || strings.TrimSpace(out) != c.want {
 			t.Errorf("%s: want %d %q, got %d %q", c.status, c.code, c.want, code, out)
@@ -538,11 +538,11 @@ func TestAcceptSaysTheStatusAndRefusesBlockedOrFailed(t *testing.T) {
 }
 
 func TestResolveTaskMissingPathNamedAsGiven(t *testing.T) {
-	_, err := resolveTask("/nonexistent/x/TASK-9")
+	_, err := ResolveTask("/nonexistent/x/TASK-9")
 	if err == nil || err.Error() != "no task directory /nonexistent/x/TASK-9" {
 		t.Fatalf("got %v", err)
 	}
-	_, err = resolveTask("NOPE-123")
+	_, err = ResolveTask("NOPE-123")
 	if err == nil || !strings.Contains(err.Error(), filepath.Join(".horde", "tasks", "NOPE-123")) {
 		t.Fatalf("bare id: got %v", err)
 	}

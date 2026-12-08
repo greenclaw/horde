@@ -235,7 +235,7 @@ func runTriage(stdout, stderr io.Writer) int {
 	}
 	prompt := dg.String()
 	if strings.Contains(prompt, "no new signals for") && !strings.Contains(prompt, "## ") {
-		_ = writeAtomic(seenPath, []byte(until.Format(time.RFC3339Nano)+"\n"))
+		_ = WriteAtomic(seenPath, []byte(until.Format(time.RFC3339Nano)+"\n"))
 		_ = os.Remove(flag)
 		logf("no new signals since %s; no claude run", since.Format(time.RFC3339))
 		return 0
@@ -265,7 +265,7 @@ func runTriage(stdout, stderr io.Writer) int {
 		}
 		written++
 	}
-	if err := writeAtomic(seenPath, []byte(until.Format(time.RFC3339Nano)+"\n")); err != nil {
+	if err := WriteAtomic(seenPath, []byte(until.Format(time.RFC3339Nano)+"\n")); err != nil {
 		return failed(err.Error())
 	}
 	_ = os.Remove(flag)

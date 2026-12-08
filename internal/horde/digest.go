@@ -381,7 +381,7 @@ func runDigest(args []string, stdout, stderr io.Writer) int {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return fail(err)
 		}
-		if err := writeAtomic(seenPath, []byte(d.Until.Format(time.RFC3339Nano)+"\n")); err != nil {
+		if err := WriteAtomic(seenPath, []byte(d.Until.Format(time.RFC3339Nano)+"\n")); err != nil {
 			return fail(err)
 		}
 	}

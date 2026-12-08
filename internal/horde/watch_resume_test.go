@@ -37,7 +37,7 @@ func resumeRigFull(t *testing.T, status, last, msgResult string) (*deckRig, stri
 	)
 	tr := filepath.Join(t.TempDir(), "cc-sess-1.jsonl")
 	if last != "" {
-		write(t, tr, normalEntry+"\n"+last+"\n")
+		Write(t, tr, normalEntry+"\n"+last+"\n")
 	}
 	r.transcript(wt, status, tr)
 	sendRowAt(t, dir, "message", msgResult, time.Now())
@@ -55,7 +55,7 @@ func (r *deckRig) transcript(wt, status, path string) {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	write(r.t, filepath.Join(r.fake, "profile.personal.json"), string(b))
+	Write(r.t, filepath.Join(r.fake, "profile.personal.json"), string(b))
 }
 
 func sendRowAt(t *testing.T, dir, kind, result string, at time.Time) {
@@ -83,7 +83,7 @@ func resumedOnTheNextTick(t *testing.T, msgResult string) {
 	if resumes(r) != 1 || !strings.Contains(out, "CC1: executor stopped on an API overload") {
 		t.Fatalf("want one resume, got %d:\n%s", resumes(r), out)
 	}
-	if rows := read(t, filepath.Join(dir, "sends.jsonl")); !strings.Contains(rows, `"kind":"resume","file":"","head":"","status_at":"","result":"queued","send_id":"s-exec-cc-`) {
+	if rows := Read(t, filepath.Join(dir, "sends.jsonl")); !strings.Contains(rows, `"kind":"resume","file":"","head":"","status_at":"","result":"queued","send_id":"s-exec-cc-`) {
 		t.Fatalf("no resume row:\n%s", rows)
 	}
 	if fileExists(filepath.Join(dir, "status.json")) {
@@ -119,13 +119,13 @@ func TestWatchResumeLeavesOthersAlone(t *testing.T) {
 		"subagent mode": func(t *testing.T) *deckRig {
 			r, dir := resumeRig(t, "waiting", overloadEntry)
 			brief := filepath.Join(dir, "brief.md")
-			write(t, brief, strings.Replace(read(t, brief), "Mode: session", "Mode: subagent", 1))
+			Write(t, brief, strings.Replace(Read(t, brief), "Mode: session", "Mode: subagent", 1))
 			return r
 		},
 		"lead's own session": func(t *testing.T) *deckRig {
 			r, dir := resumeRig(t, "waiting", overloadEntry)
 			brief := filepath.Join(dir, "brief.md")
-			write(t, brief, strings.Replace(read(t, brief), "Lead session: my-lead", "Lead session: CC1", 1))
+			Write(t, brief, strings.Replace(Read(t, brief), "Lead session: my-lead", "Lead session: CC1", 1))
 			return r
 		},
 		"no open work": func(t *testing.T) *deckRig {
@@ -162,7 +162,7 @@ func TestWatchResumeNoticeAfterThreeResumes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	write(t, filepath.Join(r.home, "watch.json"), string(b))
+	Write(t, filepath.Join(r.home, "watch.json"), string(b))
 	r.tick()
 	id := resumeNoticeID(canon(dir), "2026-12-07T07:39:38.927Z")
 	if resumes(r) != 3 || r.received("lead-1", id) != 1 || !strings.Contains(r.sent("lead-1"), "3 resumes within 1h0m0s did not help") {
@@ -211,7 +211,7 @@ func TestWatchResumeCapAcrossNewOverloads(t *testing.T) {
 		}
 		last = fmt.Sprintf("2026-12-07T08:0%d:00.000Z", i)
 		user := `{"type":"user","isSidechain":false,"timestamp":"` + last + `","message":{"role":"user","content":"x"}}`
-		write(t, tr, read(t, tr)+user+"\n"+overloadAt(last)+"\n")
+		Write(t, tr, Read(t, tr)+user+"\n"+overloadAt(last)+"\n")
 	}
 	r.tick() // first seen
 	r.tick() // the fourth within the hour: the notice
@@ -254,12 +254,12 @@ func TestWatchResumeNoticeNotRepeatedAfterAFailedLookup(t *testing.T) {
 	if r.received("lead-1", id) != 1 {
 		t.Fatalf("no notice:\n%s", r.sent("lead-1"))
 	}
-	text := read(t, tr)
+	text := Read(t, tr)
 	if err := os.Remove(tr); err != nil {
 		t.Fatal(err)
 	}
 	r.tick()
-	write(t, tr, text)
+	Write(t, tr, text)
 	r.tick()
 	if r.received("lead-1", id) != 1 {
 		t.Fatalf("notice sent %d times", r.received("lead-1", id))
@@ -279,7 +279,7 @@ func TestWatchResumeAfterALaunchWithoutAClaim(t *testing.T) {
 	if resumes(r) != 0 {
 		t.Fatal("resumed without a launch")
 	}
-	write(t, filepath.Join(dir, "launch.txt"), "Task CC1: implement. Brief: "+filepath.Join(dir, "brief.md")+"\n")
+	Write(t, filepath.Join(dir, "launch.txt"), "Task CC1: implement. Brief: "+filepath.Join(dir, "brief.md")+"\n")
 	r.tick()
 	r.tick()
 	if resumes(r) != 1 {
@@ -298,7 +298,7 @@ func TestWatchResumeFailedCheckDoesNotSeedALaterClaim(t *testing.T) {
 	if out := r.tick(); !strings.Contains(out, "transcript unreadable") {
 		t.Fatalf("the resume check did not fail:\n%s", out)
 	}
-	sc := stopCheck{OK: true, Tree: wt, Session: "cc-sess-1", ReportSHA256: "s2", Head: "h2", CheckedAt: time.Now().Format(time.RFC3339Nano)}
+	sc := StopCheck{OK: true, Tree: wt, Session: "cc-sess-1", ReportSHA256: "s2", Head: "h2", CheckedAt: time.Now().Format(time.RFC3339Nano)}
 	r.writeStopCheck(dir, sc)
 	r.tick()
 	if r.received("lead-1", claimedEventID(canon(dir), sc)) != 1 {
@@ -310,7 +310,7 @@ func TestWatchResumeFailedCheckDoesNotSeedALaterClaim(t *testing.T) {
 func TestWatchResumeRecoveredThenStoppedIsNoNotice(t *testing.T) {
 	r, _, wt, tr := resumeRigFull(t, "waiting", overloadEntry, "landed")
 	r.tick() // first seen
-	write(t, tr, read(t, tr)+`{"type":"user","isSidechain":false,"timestamp":"2026-12-07T07:45:00.000Z","message":{"role":"user","content":"continue"}}`+"\n"+normalEntry+"\n")
+	Write(t, tr, Read(t, tr)+`{"type":"user","isSidechain":false,"timestamp":"2026-12-07T07:45:00.000Z","message":{"role":"user","content":"continue"}}`+"\n"+normalEntry+"\n")
 	r.transcript(wt, "stopped", tr)
 	r.tick()
 	r.tick()

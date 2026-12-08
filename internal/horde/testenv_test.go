@@ -35,11 +35,11 @@ func hermeticGit(dir string) {
 		return
 	}
 	bin := filepath.Join(dir, "gitbin") // a dir of its own: nothing else from the toolchain joins PATH
-	realGit = filepath.Join(bin, "git")
+	RealGit = filepath.Join(bin, "git")
 	if err := os.MkdirAll(bin, 0o755); err != nil {
 		panic(err)
 	}
-	if err := os.Symlink(strings.TrimSpace(string(out)), realGit); err != nil {
+	if err := os.Symlink(strings.TrimSpace(string(out)), RealGit); err != nil {
 		panic(err)
 	}
 	os.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -52,7 +52,7 @@ func hermeticGit(dir string) {
 func executable(t *testing.T, path, text string) {
 	t.Helper()
 	h := sha256.Sum256([]byte(text))
-	shared := filepath.Join(testRoot, "exe", hex.EncodeToString(h[:]))
+	shared := filepath.Join(TestRoot, "exe", hex.EncodeToString(h[:]))
 	if _, err := os.Stat(shared); err != nil {
 		if err := os.MkdirAll(filepath.Dir(shared), 0o755); err != nil {
 			t.Fatal(err)

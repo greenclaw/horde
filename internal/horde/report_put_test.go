@@ -21,15 +21,15 @@ func putStdin(t *testing.T, input string, args ...string) (int, string) {
 }
 
 func TestReportPutFromStdinAndFile(t *testing.T) {
-	_, taskDir := taskFixture(t)
+	_, taskDir := TaskFixture(t)
 	path := filepath.Join(taskDir, "report.json")
 	code, out := putStdin(t, `{"a":1}`, taskDir)
-	if code != 0 || strings.TrimSpace(out) != "written: "+path || read(t, path) != `{"a":1}` {
+	if code != 0 || strings.TrimSpace(out) != "written: "+path || Read(t, path) != `{"a":1}` {
 		t.Fatalf("stdin: %d %q", code, out)
 	}
 	src := filepath.Join(t.TempDir(), "mine.json")
-	write(t, src, `{"b":2}`)
-	if code, out = putStdin(t, "", taskDir, src); code != 0 || read(t, path) != `{"b":2}` {
+	Write(t, src, `{"b":2}`)
+	if code, out = putStdin(t, "", taskDir, src); code != 0 || Read(t, path) != `{"b":2}` {
 		t.Fatalf("file: %d %q", code, out)
 	}
 	if m, _ := filepath.Glob(filepath.Join(taskDir, ".horde-tmp-*")); len(m) != 0 {
@@ -38,9 +38,9 @@ func TestReportPutFromStdinAndFile(t *testing.T) {
 }
 
 func TestReportPutRefusals(t *testing.T) {
-	_, taskDir := taskFixture(t)
+	_, taskDir := TaskFixture(t)
 	path := filepath.Join(taskDir, "report.json")
-	write(t, path, `{"keep":1}`)
+	Write(t, path, `{"keep":1}`)
 	noBrief := t.TempDir()
 	big := `{"x":"` + strings.Repeat("a", 1<<20) + `"}`
 	cases := []struct{ name, dir, in, want string }{
@@ -56,7 +56,7 @@ func TestReportPutRefusals(t *testing.T) {
 			t.Errorf("%s: want one line with %q, exit 1; got %d %q", c.name, c.want, code, out)
 		}
 	}
-	if read(t, path) != `{"keep":1}` {
+	if Read(t, path) != `{"keep":1}` {
 		t.Error("a refused put must leave the existing report alone")
 	}
 	if _, err := os.Stat(filepath.Join(noBrief, "report.json")); err == nil {
@@ -65,18 +65,18 @@ func TestReportPutRefusals(t *testing.T) {
 }
 
 func TestReportPutReplacesExistingReport(t *testing.T) {
-	_, taskDir := taskFixture(t)
+	_, taskDir := TaskFixture(t)
 	writeReport(t, taskDir, goodReport())
 	if code, out := putStdin(t, `{"new":true}`, taskDir); code != 0 {
 		t.Fatal(out)
 	}
-	if got := read(t, filepath.Join(taskDir, "report.json")); got != `{"new":true}` {
+	if got := Read(t, filepath.Join(taskDir, "report.json")); got != `{"new":true}` {
 		t.Errorf("not replaced: %s", got)
 	}
 }
 
 func TestUnfilledSkeletonIsOneLine(t *testing.T) {
-	_, taskDir := taskFixture(t)
+	_, taskDir := TaskFixture(t)
 	if code, out := horde(t, "report", "new", taskDir); code != 0 {
 		t.Fatal(out)
 	}
@@ -87,7 +87,7 @@ func TestUnfilledSkeletonIsOneLine(t *testing.T) {
 }
 
 func TestStopSaysSkeletonInOneLine(t *testing.T) {
-	mainDir, taskDir := taskFixture(t)
+	mainDir, taskDir := TaskFixture(t)
 	horde(t, "report", "new", taskDir)
 	_, out := hookRun(t, "stop", stopEvent(mainDir, execTranscript(t, mainDir), claim, nil))
 	d, reason := decision(t, out)
@@ -97,7 +97,7 @@ func TestStopSaysSkeletonInOneLine(t *testing.T) {
 }
 
 func TestStatusWithOtherEmptyFieldsKeepsFieldProblems(t *testing.T) {
-	_, taskDir := taskFixture(t)
+	_, taskDir := TaskFixture(t)
 	r := goodReport()
 	r["summary"] = ""
 	r["stages"] = []any{map[string]any{"name": "implement", "status": ""}}

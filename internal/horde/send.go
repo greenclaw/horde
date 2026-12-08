@@ -63,7 +63,7 @@ func runSend(args []string, stdout, stderr io.Writer) int {
 		task, file = args[1], ""
 		row.Kind = "pause"
 	}
-	dir, err := resolveTask(task)
+	dir, err := ResolveTask(task)
 	if err != nil {
 		fmt.Fprintln(stderr, "horde:", err)
 		return 1
@@ -166,7 +166,7 @@ func seenHeads(dir string) []string {
 
 // freshStatus collects the status as `horde status` does. An error means nothing may be sent on it.
 func freshStatus(dir string) (statusView, error) {
-	brief, briefErr := parseBrief(filepath.Join(dir, "brief.md"))
+	brief, briefErr := ParseBrief(filepath.Join(dir, "brief.md"))
 	v := collectTaskStatus(dir, brief)
 	if briefErr != nil { // only the commit list needs the brief: say why it is missing, and do not refuse
 		v.commits = "unknown: " + briefErr.Error()
@@ -272,7 +272,7 @@ type sendExecutor struct {
 // An error means the tree is unknown; an unreadable head is only left empty, since a pause needs no head.
 func findSendExecutor(dir string) (sendExecutor, error) {
 	var ex sendExecutor
-	var sc stopCheck
+	var sc StopCheck
 	data, err := os.ReadFile(filepath.Join(dir, "stop-check.json"))
 	ex.byBranch = errors.Is(err, os.ErrNotExist)
 	switch {
@@ -284,7 +284,7 @@ func findSendExecutor(dir string) (sendExecutor, error) {
 	case !ex.byBranch:
 		return ex, err
 	}
-	common, err := commonDirBy(func(args ...string) (string, error) { return doneRun(".", "git", args...) }, dir)
+	common, err := CommonDirBy(func(args ...string) (string, error) { return doneRun(".", "git", args...) }, dir)
 	if err != nil {
 		return ex, err
 	}

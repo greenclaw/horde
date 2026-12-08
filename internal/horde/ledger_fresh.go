@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-func firstLine(s string) string {
+func FirstLine(s string) string {
 	line, _, _ := strings.Cut(strings.TrimSpace(s), "\n")
 	return line
 }
@@ -137,9 +137,9 @@ func treeRuleWaived(taskDir, checkDir, tree string, changed []string, base strin
 	if len(changed) == 0 {
 		return false, ""
 	}
-	mainDir, ok := mainCheckout(taskDir)
+	mainDir, ok := MainCheckout(taskDir)
 	if !ok && tree != "" {
-		mainDir, ok = mainCheckout(tree)
+		mainDir, ok = MainCheckout(tree)
 	}
 	var mainHorde string
 	var mainHordeErr error
@@ -166,20 +166,20 @@ func treeRuleWaived(taskDir, checkDir, tree string, changed []string, base strin
 		}
 		resolved, err := evalPath(full)
 		if err != nil {
-			setErr(fmt.Sprintf("cannot resolve %q: %s", raw, firstLine(err.Error())))
+			setErr(fmt.Sprintf("cannot resolve %q: %s", raw, FirstLine(err.Error())))
 			continue
 		}
 		if mainHorde != "" && isWithinDir(resolved, mainHorde) {
 			continue
 		}
-		if treeRoot(resolved) != "" {
+		if TreeRoot(resolved) != "" {
 			return false, ""
 		}
 		if _, err := os.Lstat(full); err != nil {
 			if os.IsNotExist(err) {
 				setErr(fmt.Sprintf("%q does not exist", raw))
 			} else {
-				setErr(fmt.Sprintf("cannot stat %q: %s", raw, firstLine(err.Error())))
+				setErr(fmt.Sprintf("cannot stat %q: %s", raw, FirstLine(err.Error())))
 			}
 		}
 	}
@@ -187,7 +187,7 @@ func treeRuleWaived(taskDir, checkDir, tree string, changed []string, base strin
 		return false, firstErrReason
 	}
 	if mainHordeErr != nil {
-		return false, "cannot resolve .horde: " + firstLine(mainHordeErr.Error())
+		return false, "cannot resolve .horde: " + FirstLine(mainHordeErr.Error())
 	}
 	if newest, _ := newestChangedFiles(taskDir, checkDir, tree, changed); newest.IsZero() {
 		return false, "no changed_files entry resolved to a file for freshness"
@@ -201,23 +201,23 @@ func treeRuleWaived(taskDir, checkDir, tree string, changed []string, base strin
 	if exec.Command("git", "-C", tree, "cat-file", "-e", base+"^{commit}").Run() != nil {
 		return false, fmt.Sprintf("unknown Base commit %s", base)
 	}
-	diffHead, err := gitOut("-C", tree, "-c", "core.quotePath=false", "diff", "--name-only", "HEAD")
+	diffHead, err := GitOut("-C", tree, "-c", "core.quotePath=false", "diff", "--name-only", "HEAD")
 	if err != nil {
-		return false, firstLine(err.Error())
+		return false, FirstLine(err.Error())
 	}
 	if f := firstOutsideHorde(diffHead); f != "" {
 		return false, fmt.Sprintf("checked tree has uncommitted change %s", f)
 	}
-	diffBase, err := gitOut("-C", tree, "-c", "core.quotePath=false", "diff", "--name-only", base+"..HEAD")
+	diffBase, err := GitOut("-C", tree, "-c", "core.quotePath=false", "diff", "--name-only", base+"..HEAD")
 	if err != nil {
-		return false, firstLine(err.Error())
+		return false, FirstLine(err.Error())
 	}
 	if f := firstOutsideHorde(diffBase); f != "" {
 		return false, fmt.Sprintf("checked tree has commit since Base touching %s", f)
 	}
-	untracked, err := gitOut("-C", tree, "-c", "core.quotePath=false", "ls-files", "--others", "--exclude-standard")
+	untracked, err := GitOut("-C", tree, "-c", "core.quotePath=false", "ls-files", "--others", "--exclude-standard")
 	if err != nil {
-		return false, firstLine(err.Error())
+		return false, FirstLine(err.Error())
 	}
 	if f := firstOutsideHorde(untracked); f != "" {
 		return false, fmt.Sprintf("checked tree has untracked file %s", f)
@@ -237,7 +237,7 @@ func newestChange(dir string, changed []string, base string) (time.Time, string,
 // newestOutside is newestChange without the files that match the docs globs, unless a listed code file is gone;
 // gone names that file.
 func newestOutside(dir string, changed []string, base string, docs []string) (newest time.Time, name, gone string, err error) {
-	top, err := gitOut("-C", dir, "rev-parse", "--show-toplevel")
+	top, err := GitOut("-C", dir, "rev-parse", "--show-toplevel")
 	if err != nil {
 		return time.Time{}, "", "", err
 	}
@@ -245,13 +245,13 @@ func newestOutside(dir string, changed []string, base string, docs []string) (ne
 	if err != nil {
 		return time.Time{}, "", "", err
 	}
-	out, err := gitOut("-C", top, "-c", "core.quotePath=false", "diff", "--name-only", "--no-renames", "HEAD")
+	out, err := GitOut("-C", top, "-c", "core.quotePath=false", "diff", "--name-only", "--no-renames", "HEAD")
 	if err != nil {
 		return time.Time{}, "", "", err
 	}
 	if base != "" && exec.Command("git", "-C", top, "cat-file", "-e", base+"^{commit}").Run() == nil {
 		// files committed since the brief's Base sha; an unknown sha adds nothing
-		if more, err := gitOut("-C", top, "-c", "core.quotePath=false", "diff", "--name-only", "--no-renames", base+"..HEAD"); err == nil {
+		if more, err := GitOut("-C", top, "-c", "core.quotePath=false", "diff", "--name-only", "--no-renames", base+"..HEAD"); err == nil {
 			out += "\n" + more
 		}
 	}
@@ -280,7 +280,7 @@ func newestOutside(dir string, changed []string, base string, docs []string) (ne
 		if err != nil {
 			return
 		}
-		if treeRoot(resolved) != topResolved {
+		if TreeRoot(resolved) != topResolved {
 			return
 		}
 		rel, err := filepath.Rel(topResolved, resolved)
@@ -312,9 +312,9 @@ func newestOutside(dir string, changed []string, base string, docs []string) (ne
 // newestChangedFiles computes freshness over changed_files when the tree rule is waived
 // (files under main/.horde/ or outside any git checkout).
 func newestChangedFiles(taskDir, checkDir, tree string, changed []string) (time.Time, string) {
-	mainDir, ok := mainCheckout(taskDir)
+	mainDir, ok := MainCheckout(taskDir)
 	if !ok && tree != "" {
-		mainDir, ok = mainCheckout(tree)
+		mainDir, ok = MainCheckout(tree)
 	}
 	var mainResolved string
 	if ok {

@@ -12,9 +12,9 @@ import (
 // checkCmdIn runs report check for a single command check in tree against the given ledger rows.
 func checkCmdIn(t *testing.T, cmdCheck, tree string, rows ...string) (int, string) {
 	t.Helper()
-	_, taskDir := taskFixture(t)
-	brief := strings.Replace(sampleBrief, "- §go test ./...§ passes", "- §"+cmdCheck+"§ passes", 1)
-	write(t, filepath.Join(taskDir, "brief.md"), strings.ReplaceAll(brief, "§", "`"))
+	_, taskDir := TaskFixture(t)
+	brief := strings.Replace(SampleBrief, "- §go test ./...§ passes", "- §"+cmdCheck+"§ passes", 1)
+	Write(t, filepath.Join(taskDir, "brief.md"), strings.ReplaceAll(brief, "§", "`"))
 	r := goodReport()
 	r["done_when"].([]any)[0].(map[string]any)["check"] = cmdCheck
 	writeReport(t, taskDir, r)
@@ -268,14 +268,14 @@ func TestLedger12ClosestRecorded(t *testing.T) {
 func TestLedger12FreshnessOutsideTree(t *testing.T) {
 	// Reproduces DIGEST-2 (fb-ab2793156e): a changed file outside the checked tree (e.g. ~/.claude/workflows/dev-review-gate.js)
 	// must not make a passing check stale.
-	mainDir, taskDir := taskFixture(t)
+	mainDir, taskDir := TaskFixture(t)
 	wt := filepath.Join(filepath.Dir(mainDir), "wt")
 	base := time.Now().Add(-time.Hour)
 	passAt := base.Add(time.Minute)
 
 	outsideDir := t.TempDir()
 	outsideFile := filepath.Join(outsideDir, "dev-review-gate.js")
-	write(t, outsideFile, "export const meta = {};\n")
+	Write(t, outsideFile, "export const meta = {};\n")
 	if err := os.Chtimes(outsideFile, base.Add(10*time.Minute), base.Add(10*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
@@ -294,7 +294,7 @@ func TestLedger12FreshnessOutsideTree(t *testing.T) {
 
 	// File inside another worktree wt, newer than pass
 	wtFile := filepath.Join(wt, "wt-only.go")
-	write(t, wtFile, "package main\n")
+	Write(t, wtFile, "package main\n")
 	if err := os.Chtimes(wtFile, base.Add(10*time.Minute), base.Add(10*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
@@ -315,7 +315,7 @@ func TestLedger12FreshnessOutsideTree(t *testing.T) {
 	}
 
 	// File inside mainDir modified after pass still makes it stale
-	write(t, inTree, "changed\n")
+	Write(t, inTree, "changed\n")
 	if err := os.Chtimes(inTree, base.Add(10*time.Minute), base.Add(10*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
@@ -334,8 +334,8 @@ func TestLedger12TreeRuleWaiver(t *testing.T) {
 	passAt := baseTime.Add(time.Minute)
 	setup := func(t *testing.T) (mainDir, wt, taskDir, benchDir, checkCmd, ledger string) {
 		t.Helper()
-		mainDir, wt = repo(t)
-		baseSHA := git(t, mainDir, "rev-parse", "HEAD")
+		mainDir, wt = Repo(t)
+		baseSHA := Git(t, mainDir, "rev-parse", "HEAD")
 		taskDir = filepath.Join(mainDir, ".horde", "tasks", "BENCH-1")
 		benchDir = filepath.Join(mainDir, ".horde", "tasks", "BENCH")
 		for _, d := range []string{taskDir, benchDir} {
@@ -345,8 +345,8 @@ func TestLedger12TreeRuleWaiver(t *testing.T) {
 		}
 		benchPy := filepath.Join(benchDir, "bench.py")
 		testBenchPy := filepath.Join(benchDir, "test_bench.py")
-		write(t, benchPy, "print('bench')\n")
-		write(t, testBenchPy, "print('test')\n")
+		Write(t, benchPy, "print('bench')\n")
+		Write(t, testBenchPy, "print('test')\n")
 		for _, p := range []string{benchPy, testBenchPy} {
 			if err := os.Chtimes(p, baseTime, baseTime); err != nil {
 				t.Fatal(err)
@@ -355,8 +355,8 @@ func TestLedger12TreeRuleWaiver(t *testing.T) {
 
 		checkCmd = "python3 -m unittest discover -s " + benchDir
 		brief := "Ticket: none     Base: main @ " + baseSHA + "\n" +
-			strings.Replace(sampleBrief, "- §go test ./...§ passes", "- §"+checkCmd+"§ passes", 1)
-		write(t, filepath.Join(taskDir, "brief.md"), strings.ReplaceAll(brief, "§", "`"))
+			strings.Replace(SampleBrief, "- §go test ./...§ passes", "- §"+checkCmd+"§ passes", 1)
+		Write(t, filepath.Join(taskDir, "brief.md"), strings.ReplaceAll(brief, "§", "`"))
 
 		ledger = ledgerFile(t, treeRowAt(t, passAt, true, wt, checkCmd))
 		return mainDir, wt, taskDir, benchDir, checkCmd, ledger
@@ -392,7 +392,7 @@ func TestLedger12TreeRuleWaiver(t *testing.T) {
 	t.Run("outside-git changed_files passes when fresh is outside any git checkout", func(t *testing.T) {
 		_, _, taskDir, _, checkCmd, ledger := setup(t)
 		outsideFile := filepath.Join(t.TempDir(), "workflow.js")
-		write(t, outsideFile, "export const meta = {};\n")
+		Write(t, outsideFile, "export const meta = {};\n")
 		if err := os.Chtimes(outsideFile, baseTime, baseTime); err != nil {
 			t.Fatal(err)
 		}
@@ -409,7 +409,7 @@ func TestLedger12TreeRuleWaiver(t *testing.T) {
 
 	t.Run("untracked non-ignored file blocks waiver", func(t *testing.T) {
 		mainDir, _, taskDir, benchDir, checkCmd, ledger := setup(t)
-		write(t, filepath.Join(mainDir, "new.go"), "package main\n")
+		Write(t, filepath.Join(mainDir, "new.go"), "package main\n")
 		r := goodReport()
 		r["task_id"] = "BENCH-1"
 		r["done_when"].([]any)[0].(map[string]any)["check"] = checkCmd
@@ -423,14 +423,14 @@ func TestLedger12TreeRuleWaiver(t *testing.T) {
 
 	t.Run("gitignored file does not block waiver", func(t *testing.T) {
 		mainDir, _, taskDir, benchDir, checkCmd, ledger := setup(t)
-		write(t, filepath.Join(mainDir, ".gitignore"), "*.tmp\n")
-		git(t, mainDir, "add", ".gitignore")
-		git(t, mainDir, "commit", "-q", "-m", "ignore tmp")
-		write(t, filepath.Join(mainDir, "scratch.tmp"), "tmp\n")
-		baseSHA := git(t, mainDir, "rev-parse", "HEAD")
+		Write(t, filepath.Join(mainDir, ".gitignore"), "*.tmp\n")
+		Git(t, mainDir, "add", ".gitignore")
+		Git(t, mainDir, "commit", "-q", "-m", "ignore tmp")
+		Write(t, filepath.Join(mainDir, "scratch.tmp"), "tmp\n")
+		baseSHA := Git(t, mainDir, "rev-parse", "HEAD")
 		brief := "Ticket: none     Base: main @ " + baseSHA + "\n" +
-			strings.Replace(sampleBrief, "- §go test ./...§ passes", "- §"+checkCmd+"§ passes", 1)
-		write(t, filepath.Join(taskDir, "brief.md"), strings.ReplaceAll(brief, "§", "`"))
+			strings.Replace(SampleBrief, "- §go test ./...§ passes", "- §"+checkCmd+"§ passes", 1)
+		Write(t, filepath.Join(taskDir, "brief.md"), strings.ReplaceAll(brief, "§", "`"))
 
 		r := goodReport()
 		r["task_id"] = "BENCH-1"
@@ -464,7 +464,7 @@ func TestLedger12TreeRuleWaiver(t *testing.T) {
 	t.Run("waived outside-git changed_files edited after pass is stale", func(t *testing.T) {
 		_, _, taskDir, _, checkCmd, ledger := setup(t)
 		outsideFile := filepath.Join(t.TempDir(), "workflow.js")
-		write(t, outsideFile, "export const meta = {};\n")
+		Write(t, outsideFile, "export const meta = {};\n")
 		afterPass := passAt.Add(10 * time.Minute)
 		if err := os.Chtimes(outsideFile, afterPass, afterPass); err != nil {
 			t.Fatal(err)
@@ -499,7 +499,7 @@ func TestLedger12TreeRuleWaiver(t *testing.T) {
 
 	t.Run("dirty tracked file blocks waiver", func(t *testing.T) {
 		mainDir, _, taskDir, benchDir, checkCmd, ledger := setup(t)
-		write(t, filepath.Join(mainDir, "a.txt"), "dirty\n")
+		Write(t, filepath.Join(mainDir, "a.txt"), "dirty\n")
 		r := goodReport()
 		r["task_id"] = "BENCH-1"
 		r["done_when"].([]any)[0].(map[string]any)["check"] = checkCmd
@@ -513,8 +513,8 @@ func TestLedger12TreeRuleWaiver(t *testing.T) {
 
 	t.Run("committed tracked file since base blocks waiver", func(t *testing.T) {
 		mainDir, _, taskDir, benchDir, checkCmd, ledger := setup(t)
-		write(t, filepath.Join(mainDir, "a.txt"), "committed\n")
-		git(t, mainDir, "commit", "-q", "-am", "after base")
+		Write(t, filepath.Join(mainDir, "a.txt"), "committed\n")
+		Git(t, mainDir, "commit", "-q", "-am", "after base")
 		r := goodReport()
 		r["task_id"] = "BENCH-1"
 		r["done_when"].([]any)[0].(map[string]any)["check"] = checkCmd
@@ -597,8 +597,8 @@ func TestLedger12TreeRuleWaiver(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				mainDir, _, taskDir, benchDir, checkCmd, ledger := setup(t)
-				brief := tc.header + strings.Replace(sampleBrief, "- §go test ./...§ passes", "- §"+checkCmd+"§ passes", 1)
-				write(t, filepath.Join(taskDir, "brief.md"), strings.ReplaceAll(brief, "§", "`"))
+				brief := tc.header + strings.Replace(SampleBrief, "- §go test ./...§ passes", "- §"+checkCmd+"§ passes", 1)
+				Write(t, filepath.Join(taskDir, "brief.md"), strings.ReplaceAll(brief, "§", "`"))
 
 				r := goodReport()
 				r["task_id"] = "BENCH-1"
@@ -621,7 +621,7 @@ func TestLedger12TreeRuleWaiver(t *testing.T) {
 
 	t.Run("git error inside treeRuleWaived is reported", func(t *testing.T) {
 		mainDir, _, taskDir, benchDir, checkCmd, ledger := setup(t)
-		write(t, filepath.Join(mainDir, ".git", "HEAD"), "ref: refs/heads/missing\n")
+		Write(t, filepath.Join(mainDir, ".git", "HEAD"), "ref: refs/heads/missing\n")
 
 		r := goodReport()
 		r["task_id"] = "BENCH-1"
@@ -636,7 +636,7 @@ func TestLedger12TreeRuleWaiver(t *testing.T) {
 
 	t.Run("non-ASCII untracked file blocks waiver with unquoted name", func(t *testing.T) {
 		mainDir, _, taskDir, benchDir, checkCmd, ledger := setup(t)
-		write(t, filepath.Join(mainDir, "café.go"), "package main\n")
+		Write(t, filepath.Join(mainDir, "café.go"), "package main\n")
 		r := goodReport()
 		r["task_id"] = "BENCH-1"
 		r["done_when"].([]any)[0].(map[string]any)["check"] = checkCmd
@@ -704,13 +704,13 @@ func TestLedger12EmptyRowTreeUsesCheckedTree(t *testing.T) {
 }
 
 func TestLedger12NonASCIIFreshness(t *testing.T) {
-	mainDir, taskDir := taskFixture(t)
+	mainDir, taskDir := TaskFixture(t)
 	base := time.Now().Add(-time.Hour)
 	passAt := base.Add(time.Minute)
 	cafe := filepath.Join(mainDir, "café.go")
-	write(t, cafe, "package main\n")
-	git(t, mainDir, "add", "café.go")
-	git(t, mainDir, "commit", "-q", "-m", "add non-ascii file")
+	Write(t, cafe, "package main\n")
+	Git(t, mainDir, "add", "café.go")
+	Git(t, mainDir, "commit", "-q", "-m", "add non-ascii file")
 	if err := os.Chtimes(cafe, base, base); err != nil {
 		t.Fatal(err)
 	}
@@ -722,7 +722,7 @@ func TestLedger12NonASCIIFreshness(t *testing.T) {
 		t.Fatalf("clean non-ASCII tracked file must pass, got %d:\n%s", code, out)
 	}
 
-	write(t, cafe, "package main\n// edited\n")
+	Write(t, cafe, "package main\n// edited\n")
 	afterPass := passAt.Add(10 * time.Minute)
 	if err := os.Chtimes(cafe, afterPass, afterPass); err != nil {
 		t.Fatal(err)
@@ -735,7 +735,7 @@ func TestLedger12NonASCIIFreshness(t *testing.T) {
 func TestLedger12OtherTreeWrappers(t *testing.T) {
 	a, b := twoTrees(t)
 	c := filepath.Join(filepath.Dir(a), "wt-c")
-	git(t, a, "worktree", "add", "-q", c, "-b", "wt-c")
+	Git(t, a, "worktree", "add", "-q", c, "-b", "wt-c")
 	for _, dir := range []string{filepath.Join(a, "sub"), filepath.Join(b, "sub")} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)

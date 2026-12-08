@@ -46,13 +46,13 @@ esac
 
 func newQueueRig(t *testing.T, shipCmd string, extraProfile ...string) *queueRig {
 	t.Helper()
-	mainDir, _ := repo(t)
+	mainDir, _ := Repo(t)
 	r := &queueRig{t: t, main: mainDir, origin: filepath.Join(t.TempDir(), "origin.git"), fake: t.TempDir()}
-	write(t, filepath.Join(mainDir, ".git", "info", "exclude"), ".horde/\n.worktrees/\n")
-	r.start = git(t, mainDir, "rev-parse", "HEAD")
-	git(t, mainDir, "init", "-q", "--bare", "-b", "main", r.origin)
-	git(t, mainDir, "remote", "add", "origin", r.origin)
-	git(t, mainDir, "push", "-q", "origin", "main")
+	Write(t, filepath.Join(mainDir, ".git", "info", "exclude"), ".horde/\n.worktrees/\n")
+	r.start = Git(t, mainDir, "rev-parse", "HEAD")
+	Git(t, mainDir, "init", "-q", "--bare", "-b", "main", r.origin)
+	Git(t, mainDir, "remote", "add", "origin", r.origin)
+	Git(t, mainDir, "push", "-q", "origin", "main")
 	if err := os.MkdirAll(filepath.Join(mainDir, ".horde", "tasks"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +60,7 @@ func newQueueRig(t *testing.T, shipCmd string, extraProfile ...string) *queueRig
 	bin := t.TempDir()
 	for name, script := range map[string]string{"gh": queueGH, "agent-deck": "echo '[]'\n", "tmux": "true\n"} {
 		path := filepath.Join(bin, name)
-		write(t, path, "#!/bin/sh\n"+script)
+		Write(t, path, "#!/bin/sh\n"+script)
 		if err := os.Chmod(path, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -84,7 +84,7 @@ func newQueueRig(t *testing.T, shipCmd string, extraProfile ...string) *queueRig
 }
 
 func (r *queueRig) profile(shipCmd string, extra ...string) {
-	write(r.t, filepath.Join(r.main, ".horde", "profile.md"), shipLabel+shipCmd+"\n"+strings.Join(extra, "\n")+"\n")
+	Write(r.t, filepath.Join(r.main, ".horde", "profile.md"), shipLabel+shipCmd+"\n"+strings.Join(extra, "\n")+"\n")
 }
 
 // queueShip is a ship command that records each run and succeeds.
@@ -101,13 +101,13 @@ type queueTask struct{ id, dir, tree, head string }
 func (r *queueRig) task(id, file, content string) queueTask {
 	r.t.Helper()
 	q := queueTask{id: id, dir: filepath.Join(r.main, ".horde", "tasks", id), tree: filepath.Join(r.main, ".worktrees", id)}
-	git(r.t, r.main, "worktree", "add", "-q", q.tree, "-b", "task/"+id, r.start)
+	Git(r.t, r.main, "worktree", "add", "-q", q.tree, "-b", "task/"+id, r.start)
 	q.head = commitFiles(r.t, q.tree, map[string]string{file: content}, "work "+id)
 	if err := os.MkdirAll(q.dir, 0o755); err != nil {
 		r.t.Fatal(err)
 	}
 	brief := strings.NewReplacer("`", "\x60", "@BASE@", "main", "@SHA@", r.start, "@MODE@", "session", "# Task T1: x", "# Task "+id+": title of "+id).Replace(doneBrief)
-	write(r.t, filepath.Join(q.dir, "brief.md"), brief)
+	Write(r.t, filepath.Join(q.dir, "brief.md"), brief)
 	rep := goodReport()
 	rep["task_id"], rep["summary"] = id, "summary of "+id
 	writeReport(r.t, q.dir, rep)
@@ -117,16 +117,16 @@ func (r *queueRig) task(id, file, content string) queueTask {
 
 // originRef is the sha origin holds for ref, "" when it has none.
 func (r *queueRig) originRef(ref string) string {
-	return git(r.t, r.origin, "for-each-ref", "--format=%(objectname)", ref)
+	return Git(r.t, r.origin, "for-each-ref", "--format=%(objectname)", ref)
 }
 
 // noTrace: no local integration branch and only the worktrees of the rig and its tasks.
 func (r *queueRig) noTrace(worktrees int) {
 	r.t.Helper()
-	if got := git(r.t, r.main, "branch", "--list", "integration/*"); got != "" {
+	if got := Git(r.t, r.main, "branch", "--list", "integration/*"); got != "" {
 		r.t.Errorf("local integration branch left: %s", got)
 	}
-	if list := git(r.t, r.main, "worktree", "list"); len(strings.Split(list, "\n")) != worktrees {
+	if list := Git(r.t, r.main, "worktree", "list"); len(strings.Split(list, "\n")) != worktrees {
 		r.t.Errorf("want %d worktrees:\n%s", worktrees, list)
 	}
 }
@@ -147,7 +147,7 @@ func TestShipWithoutNumberPushesOpensAndShips(t *testing.T) {
 		t.Errorf("origin has %q, want %s", got, a.head)
 	}
 	for file, want := range map[string]string{"pr7.title": "title of A", "pr7.body": "summary of A\n\nTask: A", "pr7.base": "main"} {
-		if got := read(t, filepath.Join(r.fake, file)); got != want {
+		if got := Read(t, filepath.Join(r.fake, file)); got != want {
 			t.Errorf("%s: %q, want %q", file, got, want)
 		}
 	}
@@ -175,8 +175,8 @@ func TestShipWithoutNumberRefusesAMergedPullRequest(t *testing.T) {
 	if code, out := horde(t, "ship", a.dir); code != 2 {
 		t.Fatalf("%d %s", code, out)
 	}
-	write(t, filepath.Join(r.fake, "pr7.state"), "MERGED")
-	git(t, r.origin, "update-ref", "-d", "refs/heads/task/A")
+	Write(t, filepath.Join(r.fake, "pr7.state"), "MERGED")
+	Git(t, r.origin, "update-ref", "-d", "refs/heads/task/A")
 	code, out := horde(t, "ship", a.dir)
 	if code != 1 || !strings.Contains(out, "already merged as #7; run horde ship "+a.dir+" 7") {
 		t.Errorf("%d %s", code, out)
@@ -212,7 +212,7 @@ func TestShipTasksBuildsOnePullRequestAndRunsNothing(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("%d %s", code, out)
 	}
-	branch := read(t, filepath.Join(r.fake, "pr7.branch"))
+	branch := Read(t, filepath.Join(r.fake, "pr7.branch"))
 	head := r.originRef("refs/heads/" + branch)
 	if !strings.HasPrefix(branch, "integration/") || head == "" {
 		t.Fatalf("branch %q head %q", branch, head)
@@ -221,17 +221,17 @@ func TestShipTasksBuildsOnePullRequestAndRunsNothing(t *testing.T) {
 	if !strings.Contains(out, want) {
 		t.Errorf("want %q in\n%s", want, out)
 	}
-	merges := strings.Split(git(t, r.origin, "log", "--first-parent", "--reverse", "--format=%P", r.start+".."+head), "\n")
+	merges := strings.Split(Git(t, r.origin, "log", "--first-parent", "--reverse", "--format=%P", r.start+".."+head), "\n")
 	if len(merges) != 2 || !strings.HasSuffix(merges[0], " "+a.head) || !strings.HasSuffix(merges[1], " "+b.head) {
 		t.Errorf("merge parents %q", merges)
 	}
-	if got := read(t, filepath.Join(r.fake, "pr7.body")); got != "- A: title of A\n- B: title of B" {
+	if got := Read(t, filepath.Join(r.fake, "pr7.body")); got != "- A: title of A\n- B: title of B" {
 		t.Errorf("body %q", got)
 	}
 	if r.ran() != 0 || exists(filepath.Join(a.dir, "ship.json")) {
 		t.Error("something shipped")
 	}
-	if got := git(t, r.main, "rev-parse", "HEAD"); got != r.start {
+	if got := Git(t, r.main, "rev-parse", "HEAD"); got != r.start {
 		t.Errorf("the main checkout moved to %s", got)
 	}
 	r.noTrace(4)
@@ -255,11 +255,11 @@ func TestShipTasksFailedWorktreeAddLeavesNothing(t *testing.T) {
 	r := newQueueRig(t, queueShip)
 	a, b := r.task("A", "a1.txt", "a\n"), r.task("B", "b1.txt", "b\n")
 	hooks := t.TempDir()
-	write(t, filepath.Join(hooks, "post-checkout"), "#!/bin/sh\nexit 1\n")
+	Write(t, filepath.Join(hooks, "post-checkout"), "#!/bin/sh\nexit 1\n")
 	if err := os.Chmod(filepath.Join(hooks, "post-checkout"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	git(t, r.main, "config", "core.hooksPath", hooks)
+	Git(t, r.main, "config", "core.hooksPath", hooks)
 	if code, out := horde(t, "ship", "--tasks", a.dir, b.dir); code != 1 || r.originRef("refs/heads/integration/*") != "" {
 		t.Errorf("%d %s", code, out)
 	}
@@ -271,11 +271,11 @@ func TestShipTasksInterruptLeavesNothing(t *testing.T) {
 	r := newQueueRig(t, queueShip)
 	a, b := r.task("A", "a1.txt", "a\n"), r.task("B", "b1.txt", "b\n")
 	hooks := t.TempDir()
-	write(t, filepath.Join(hooks, "prepare-commit-msg"), "#!/bin/sh\nkill -INT "+strconv.Itoa(os.Getpid())+"\n")
+	Write(t, filepath.Join(hooks, "prepare-commit-msg"), "#!/bin/sh\nkill -INT "+strconv.Itoa(os.Getpid())+"\n")
 	if err := os.Chmod(filepath.Join(hooks, "prepare-commit-msg"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	git(t, r.main, "config", "core.hooksPath", hooks)
+	Git(t, r.main, "config", "core.hooksPath", hooks)
 	code, out := horde(t, "ship", "--tasks", a.dir, b.dir)
 	if code != 130 || !strings.Contains(out, "interrupted") || r.originRef("refs/heads/integration/*") != "" || exists(filepath.Join(r.fake, "pr7.branch")) {
 		t.Errorf("%d %s", code, out)
@@ -287,11 +287,11 @@ func TestShipTasksInterruptLeavesNothing(t *testing.T) {
 func signalHook(t *testing.T, r *queueRig, hook, code string) {
 	t.Helper()
 	hooks := t.TempDir()
-	write(t, filepath.Join(hooks, hook), "#!/bin/sh\nkill -TERM "+strconv.Itoa(os.Getpid())+"\nexit "+code+"\n")
+	Write(t, filepath.Join(hooks, hook), "#!/bin/sh\nkill -TERM "+strconv.Itoa(os.Getpid())+"\nexit "+code+"\n")
 	if err := os.Chmod(filepath.Join(hooks, hook), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	git(t, r.main, "config", "core.hooksPath", hooks)
+	Git(t, r.main, "config", "core.hooksPath", hooks)
 }
 
 func TestShipTasksSignalAtEveryStepLeavesNothing(t *testing.T) {
@@ -326,20 +326,20 @@ func TestShipTasksKeepsAPeerWorktreeEntry(t *testing.T) {
 		r := newQueueRig(t, queueShip)
 		a, b := r.task("A", "a1.txt", "a\n"), r.task("B", "b1.txt", "b\n")
 		peer := filepath.Join(r.main, ".worktrees", "peer")
-		git(t, r.main, "worktree", "add", "-q", peer, "-b", "peer")
+		Git(t, r.main, "worktree", "add", "-q", peer, "-b", "peer")
 		if err := os.Rename(peer, peer+".away"); err != nil {
 			t.Fatal(err)
 		}
 		if failAdd {
 			hooks := t.TempDir()
-			write(t, filepath.Join(hooks, "post-checkout"), "#!/bin/sh\nexit 1\n")
+			Write(t, filepath.Join(hooks, "post-checkout"), "#!/bin/sh\nexit 1\n")
 			if err := os.Chmod(filepath.Join(hooks, "post-checkout"), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			git(t, r.main, "config", "core.hooksPath", hooks)
+			Git(t, r.main, "config", "core.hooksPath", hooks)
 		}
 		horde(t, "ship", "--tasks", a.dir, b.dir)
-		if !strings.Contains(git(t, r.main, "worktree", "list"), peer) {
+		if !strings.Contains(Git(t, r.main, "worktree", "list"), peer) {
 			t.Errorf("failed add %v: the peer's entry was pruned", failAdd)
 		}
 		r.noTrace(5)
@@ -350,7 +350,7 @@ func TestShipTasksRefusesOverlappingTasks(t *testing.T) {
 	r := newQueueRig(t, queueShip)
 	a := r.task("A", "a1.txt", "a\n")
 	b := r.task("B", "b1.txt", "b\n")
-	git(t, b.tree, "reset", "-q", "--hard", a.head) // B was branched from A
+	Git(t, b.tree, "reset", "-q", "--hard", a.head) // B was branched from A
 	b.head = commitFiles(t, b.tree, map[string]string{"b1.txt": "b\n"}, "work B")
 	stopCheckWith(t, b.dir, `"head": "`+b.head+`", "dirty": false, "tree": "`+b.tree+`"`)
 	code, out := horde(t, "ship", "--tasks", a.dir, b.dir)
@@ -406,13 +406,13 @@ func TestShipTasksRefusals(t *testing.T) {
 	if code, out := horde(t, "ship", "--tasks", a.dir, a.dir); code != 1 || !strings.Contains(out, "task A is given twice") {
 		t.Errorf("%d %s", code, out)
 	}
-	brief := read(t, filepath.Join(b.dir, "brief.md"))
-	write(t, filepath.Join(b.dir, "brief.md"), strings.Replace(brief, "Base: main", "Base: dev", 1))
+	brief := Read(t, filepath.Join(b.dir, "brief.md"))
+	Write(t, filepath.Join(b.dir, "brief.md"), strings.Replace(brief, "Base: main", "Base: dev", 1))
 	if code, out := horde(t, "ship", "--tasks", a.dir, b.dir); code != 1 || !strings.Contains(out, "task B: its base is dev") {
 		t.Errorf("%d %s", code, out)
 	}
-	write(t, filepath.Join(b.dir, "brief.md"), brief)
-	git(t, r.main, "push", "-q", "origin", b.head+":refs/heads/main")
+	Write(t, filepath.Join(b.dir, "brief.md"), brief)
+	Git(t, r.main, "push", "-q", "origin", b.head+":refs/heads/main")
 	if code, out := horde(t, "ship", "--tasks", a.dir, b.dir); code != 1 || !strings.Contains(out, "task B: its tip "+b.head+" is already in origin/main") {
 		t.Errorf("%d %s", code, out)
 	}
@@ -444,7 +444,7 @@ func TestShipTasksShipsAndRecordsEveryTask(t *testing.T) {
 	if code != 0 || lastOf(out) != "DONE" || r.ran() != 1 {
 		t.Fatalf("%d ran %d\n%s", code, r.ran(), out)
 	}
-	if got := read(t, filepath.Join(r.fake, "ran")); got != "run 7 "+head+"\n" {
+	if got := Read(t, filepath.Join(r.fake, "ran")); got != "run 7 "+head+"\n" {
 		t.Errorf("ran %q", got)
 	}
 	for _, q := range []queueTask{a, b} {
@@ -453,17 +453,17 @@ func TestShipTasksShipsAndRecordsEveryTask(t *testing.T) {
 		if m["ok"] != true || m["pr"] != float64(7) || m["pr_head"] != head || m["tip"] != q.head || len(ids) != 2 || ids[0] != "A" || ids[1] != "B" {
 			t.Errorf("%s: %v", q.id, m)
 		}
-		if exists(q.tree) || git(t, r.main, "branch", "--list", "task/"+q.id) != "" {
+		if exists(q.tree) || Git(t, r.main, "branch", "--list", "task/"+q.id) != "" {
 			t.Errorf("%s: not cleaned up\n%s", q.id, out)
 		}
 	}
 	dir := filepath.Join(r.main, ".horde", "integrations", "7")
-	row := read(t, filepath.Join(dir, "reviews.jsonl"))
-	if !strings.Contains(row, `"head":"`+head+`"`) || !strings.Contains(row, `"sha256":"`+fileSum(review)+`"`) {
+	row := Read(t, filepath.Join(dir, "reviews.jsonl"))
+	if !strings.Contains(row, `"head":"`+head+`"`) || !strings.Contains(row, `"sha256":"`+FileSum(review)+`"`) {
 		t.Errorf("row %s", row)
 	}
 	copies, _ := filepath.Glob(filepath.Join(dir, "*.md"))
-	if len(copies) != 1 || read(t, copies[0]) != read(t, review) || !strings.Contains(row, filepath.Base(copies[0])) {
+	if len(copies) != 1 || Read(t, copies[0]) != Read(t, review) || !strings.Contains(row, filepath.Base(copies[0])) {
 		t.Errorf("copies %v, row %s", copies, row)
 	}
 }
@@ -491,10 +491,10 @@ func TestShipTasksShipRefusesAndRunsNothing(t *testing.T) {
 	}
 	code, out := shipBoth(t, a, b, strings.Repeat("a", 40), review)
 	refused("wrong head", "does not match", code, out)
-	write(t, filepath.Join(r.fake, "pr7.base"), "dev")
+	Write(t, filepath.Join(r.fake, "pr7.base"), "dev")
 	code, out = shipBoth(t, a, b, head, review)
 	refused("another base", "pull request #7 targets dev, not main", code, out)
-	write(t, filepath.Join(r.fake, "pr7.base"), "main")
+	Write(t, filepath.Join(r.fake, "pr7.base"), "main")
 	t.Setenv("FAKE_CROSS", "true")
 	code, out = shipBoth(t, a, b, head, review)
 	refused("from a fork", "pull request #7 comes from another repository", code, out)
@@ -530,9 +530,9 @@ func TestShipTasksShipRefusesAndRunsNothing(t *testing.T) {
 func TestShipTasksRefusesALaggingPullRef(t *testing.T) {
 	r := newQueueRig(t, queueShip)
 	a, b, head, review := built(t, r)
-	branch := read(t, filepath.Join(r.fake, "pr7.branch"))
-	fixed := git(t, r.main, "commit-tree", head+"^{tree}", "-p", head, "-m", "fix by hand")
-	git(t, r.main, "push", "-q", "origin", fixed+":refs/heads/"+branch)
+	branch := Read(t, filepath.Join(r.fake, "pr7.branch"))
+	fixed := Git(t, r.main, "commit-tree", head+"^{tree}", "-p", head, "-m", "fix by hand")
+	Git(t, r.main, "push", "-q", "origin", fixed+":refs/heads/"+branch)
 	t.Setenv("FAKE_PULL_LAG", "1")
 	code, out := shipBoth(t, a, b, fixed, review)
 	if code != 1 || !strings.Contains(out, "refs/pull/7/head is at "+head+" but GitHub shows "+fixed+"; the pull ref lags") || r.ran() != 0 {
@@ -557,8 +557,8 @@ func TestShipTasksRerunAfterAFailureOnAMergedPR(t *testing.T) {
 		}
 	}
 	// an earlier cleanup already took one task's worktree and branch
-	git(t, r.main, "worktree", "remove", a.tree)
-	git(t, r.main, "branch", "-D", "task/A")
+	Git(t, r.main, "worktree", "remove", a.tree)
+	Git(t, r.main, "branch", "-D", "task/A")
 	code, out = shipBoth(t, a, b, head, review)
 	if code != 0 || lastOf(out) != "DONE" {
 		t.Fatalf("%d %s", code, out)

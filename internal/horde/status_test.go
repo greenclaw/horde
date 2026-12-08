@@ -25,11 +25,11 @@ type statusRig struct {
 
 func newStatusRig(t *testing.T, id, branch string) *statusRig {
 	t.Helper()
-	mainDir, _ := repo(t)
-	baseSHA := git(t, mainDir, "rev-parse", "HEAD")
+	mainDir, _ := Repo(t)
+	baseSHA := Git(t, mainDir, "rev-parse", "HEAD")
 	base := t.TempDir()
 	wt := filepath.Join(base, "wt-"+id)
-	git(t, mainDir, "worktree", "add", "-b", branch, wt, baseSHA)
+	Git(t, mainDir, "worktree", "add", "-b", branch, wt, baseSHA)
 	taskDir := filepath.Join(mainDir, ".horde", "tasks", id)
 	fake := filepath.Join(base, "fake")
 	bin := filepath.Join(base, "bin")
@@ -39,7 +39,7 @@ func newStatusRig(t *testing.T, id, branch string) *statusRig {
 		}
 	}
 	brief := fmt.Sprintf("# Task %s: test\nBase: main @ %s\n\n## Run config\nMode: session\nMethodology: dev\n\n## Stage owners\nImplement: executor\n\n## Done when\n- Behaviour: it works\n", id, baseSHA)
-	write(t, filepath.Join(taskDir, "brief.md"), brief)
+	Write(t, filepath.Join(taskDir, "brief.md"), brief)
 
 	deckBin := filepath.Join(bin, "agent-deck")
 	executable(t, deckBin, `#!/bin/sh
@@ -114,10 +114,10 @@ exit 2
 
 func (r *statusRig) commitInWorktree(name, content, msg string) string {
 	r.t.Helper()
-	write(r.t, filepath.Join(r.worktree, name), content)
-	git(r.t, r.worktree, "add", name)
-	git(r.t, r.worktree, "commit", "-m", msg)
-	r.headSHA = git(r.t, r.worktree, "rev-parse", "HEAD")
+	Write(r.t, filepath.Join(r.worktree, name), content)
+	Git(r.t, r.worktree, "add", name)
+	Git(r.t, r.worktree, "commit", "-m", msg)
+	r.headSHA = Git(r.t, r.worktree, "rev-parse", "HEAD")
 	return r.headSHA
 }
 
@@ -134,10 +134,10 @@ func TestStatusClaudeExecutor(t *testing.T) {
 	r := newStatusRig(t, "CL-1", "feature/task/CL-1")
 	r.commitInWorktree("a.txt", "one\n", "first commit")
 	r.commitInWorktree("b.txt", "two\n", "second commit")
-	write(t, filepath.Join(r.worktree, "dirty.txt"), "uncommitted\n")
+	Write(t, filepath.Join(r.worktree, "dirty.txt"), "uncommitted\n")
 
 	for _, name := range []string{"fix-round-10.md", "fix-round-2.md", "fix-round-1.md"} {
-		write(t, filepath.Join(r.taskDir, name), "fix\n")
+		Write(t, filepath.Join(r.taskDir, name), "fix\n")
 	}
 	// Passing report.json (use --no-ledger-like minimal valid report? No, runReport checks ledger, so test failing report check or valid report)
 	rep := map[string]any{
@@ -155,14 +155,14 @@ func TestStatusClaudeExecutor(t *testing.T) {
 		"lessons":              []string{},
 	}
 	repData, _ := json.Marshal(rep)
-	write(t, filepath.Join(r.taskDir, "report.json"), string(repData))
+	Write(t, filepath.Join(r.taskDir, "report.json"), string(repData))
 
 	var outLines []string
 	for i := 1; i <= 25; i++ {
 		outLines = append(outLines, fmt.Sprintf("line %02d", i))
 	}
-	write(t, filepath.Join(r.fake, "output.txt"), strings.Join(outLines, "\n")+"\n")
-	write(t, r.transcript, strings.Join([]string{
+	Write(t, filepath.Join(r.fake, "output.txt"), strings.Join(outLines, "\n")+"\n")
+	Write(t, r.transcript, strings.Join([]string{
 		`{"type":"assistant","message":{"model":"claude-sonnet-4-6","usage":{"input_tokens":10,"cache_read_input_tokens":100,"cache_creation_input_tokens":5}}}`,
 		`{"type":"assistant","message":{"model":"claude-sonnet-4-6","usage":{"input_tokens":1200,"cache_read_input_tokens":50000,"cache_creation_input_tokens":300}}}`,
 		`{"type":"assistant","isSidechain":true,"message":{"model":"claude-sonnet-4-6","usage":{"input_tokens":999,"cache_read_input_tokens":999,"cache_creation_input_tokens":999}}}`,
@@ -171,8 +171,8 @@ func TestStatusClaudeExecutor(t *testing.T) {
 
 	allJSON := fmt.Sprintf(`[{"id":"sess-cl1","title":"CL-1","path":%q,"claude_session_id":"claude-cl1","profile":"personal","tool":"claude","transcript_path":%q}]`, r.worktree, r.transcript)
 	profJSON := fmt.Sprintf(`[{"id":"sess-cl1","status":"running","status_source":"cached","tmux_session":"tmux-cl1","tool":"claude","transcript_path":%q}]`, r.transcript)
-	write(t, filepath.Join(r.fake, "all.json"), allJSON)
-	write(t, filepath.Join(r.fake, "profile.json"), profJSON)
+	Write(t, filepath.Join(r.fake, "all.json"), allJSON)
+	Write(t, filepath.Join(r.fake, "profile.json"), profJSON)
 
 	var out, errBuf bytes.Buffer
 	code := runStatus([]string{r.taskDir}, &out, &errBuf)
@@ -223,18 +223,18 @@ func TestStatusClaudeExecutor(t *testing.T) {
 
 func TestStatusAntigravityExecutor(t *testing.T) {
 	r := newStatusRig(t, "AG-1", "task/AG-1")
-	write(t, filepath.Join(r.fake, "output.txt"), "ready\n")
+	Write(t, filepath.Join(r.fake, "output.txt"), "ready\n")
 	allJSON := fmt.Sprintf(`[{"id":"sess-ag1","title":"AG-1","path":%q,"profile":"personal","tool":"antigravity"}]`, r.worktree)
 	profJSON := `[{"id":"sess-ag1","status":"idle","status_source":"live","tmux_session":"tmux-ag1","tool":"antigravity"}]`
-	write(t, filepath.Join(r.fake, "all.json"), allJSON)
-	write(t, filepath.Join(r.fake, "profile.json"), profJSON)
-	write(t, filepath.Join(r.fake, "agy.txt"), "ID SIZE MODIFIED STATUS TITLE\nconv-ag1-uuid 1.0 MB 2026-12-01 15:46 active Implement Task AG-1\n")
+	Write(t, filepath.Join(r.fake, "all.json"), allJSON)
+	Write(t, filepath.Join(r.fake, "profile.json"), profJSON)
+	Write(t, filepath.Join(r.fake, "agy.txt"), "ID SIZE MODIFIED STATUS TITLE\nconv-ag1-uuid 1.0 MB 2026-12-01 15:46 active Implement Task AG-1\n")
 
 	convDir := filepath.Join(os.Getenv("HOME"), ".gemini", "antigravity-cli", "conversations")
 	dbPath := filepath.Join(convDir, "conv-ag1-uuid.db")
 	walPath := filepath.Join(convDir, "conv-ag1-uuid.db-wal")
-	write(t, dbPath, "sqlite")
-	write(t, walPath, "wal")
+	Write(t, dbPath, "sqlite")
+	Write(t, walPath, "wal")
 	old := time.Now().Add(-10 * time.Minute)
 	if err := os.Chtimes(dbPath, old, old); err != nil {
 		t.Fatal(err)
@@ -275,15 +275,15 @@ func TestStatusAntigravityExecutor(t *testing.T) {
 
 func TestStatusAntigravityIdleNoWalAndNotFound(t *testing.T) {
 	r := newStatusRig(t, "AG-2", "task/AG-2")
-	write(t, filepath.Join(r.fake, "output.txt"), "done\n")
+	Write(t, filepath.Join(r.fake, "output.txt"), "done\n")
 	allJSON := fmt.Sprintf(`[{"id":"sess-ag2","title":"AG-2","path":%q,"profile":"personal","tool":"antigravity"}]`, r.worktree)
 	profJSON := `[{"id":"sess-ag2","status":"idle","status_source":"live","tmux_session":"tmux-ag2","tool":"antigravity","command":"agy --conversation conv-ag2-uuid"}]`
-	write(t, filepath.Join(r.fake, "all.json"), allJSON)
-	write(t, filepath.Join(r.fake, "profile.json"), profJSON)
+	Write(t, filepath.Join(r.fake, "all.json"), allJSON)
+	Write(t, filepath.Join(r.fake, "profile.json"), profJSON)
 
 	convDir := filepath.Join(os.Getenv("HOME"), ".gemini", "antigravity-cli", "conversations")
 	dbPath := filepath.Join(convDir, "conv-ag2-uuid.db")
-	write(t, dbPath, "sqlite")
+	Write(t, dbPath, "sqlite")
 	old := time.Now().Add(-5 * time.Minute)
 	if err := os.Chtimes(dbPath, old, old); err != nil {
 		t.Fatal(err)
@@ -304,7 +304,7 @@ func TestStatusAntigravityIdleNoWalAndNotFound(t *testing.T) {
 	}
 
 	// Conversation not found -> unknown
-	write(t, filepath.Join(r.fake, "profile.json"), `[{"id":"sess-ag2","status":"idle","status_source":"live","tmux_session":"tmux-ag2","tool":"antigravity","command":"agy"}]`)
+	Write(t, filepath.Join(r.fake, "profile.json"), `[{"id":"sess-ag2","status":"idle","status_source":"live","tmux_session":"tmux-ag2","tool":"antigravity","command":"agy"}]`)
 	out.Reset()
 	if code := runStatus([]string{r.taskDir}, &out, &errBuf); code != 0 {
 		t.Fatalf("got exit %d, want 0", code)
@@ -321,13 +321,13 @@ func TestStatusAntigravityIdleNoWalAndNotFound(t *testing.T) {
 
 func TestStatusAntigravityTitleNewestWins(t *testing.T) {
 	r := newStatusRig(t, "AGT-1", "task/AGT-1")
-	write(t, filepath.Join(r.fake, "output.txt"), "ok\n")
+	Write(t, filepath.Join(r.fake, "output.txt"), "ok\n")
 	allJSON := fmt.Sprintf(`[{"id":"sess-agt1","title":"AGT-1","path":%q,"profile":"personal","tool":"antigravity"}]`, r.worktree)
 	profJSON := `[{"id":"sess-agt1","status":"idle","status_source":"live","tmux_session":"tmux-agt1","tool":"antigravity"}]`
-	write(t, filepath.Join(r.fake, "all.json"), allJSON)
-	write(t, filepath.Join(r.fake, "profile.json"), profJSON)
+	Write(t, filepath.Join(r.fake, "all.json"), allJSON)
+	Write(t, filepath.Join(r.fake, "profile.json"), profJSON)
 	// Older conversation listed first, newer "Task AGT-1: ..." listed second.
-	write(t, filepath.Join(r.fake, "agy.txt"), strings.Join([]string{
+	Write(t, filepath.Join(r.fake, "agy.txt"), strings.Join([]string{
 		"ID SIZE MODIFIED STATUS TITLE",
 		"conv-old-uuid 1.0 MB 2026-12-01 15:40 idle Implement Task AGT-1",
 		"conv-new-uuid 1.0 MB 2026-12-01 15:46 active Task AGT-1: implement",
@@ -336,8 +336,8 @@ func TestStatusAntigravityTitleNewestWins(t *testing.T) {
 	convDir := filepath.Join(os.Getenv("HOME"), ".gemini", "antigravity-cli", "conversations")
 	oldDB := filepath.Join(convDir, "conv-old-uuid.db")
 	newDB := filepath.Join(convDir, "conv-new-uuid.db")
-	write(t, oldDB, "old")
-	write(t, newDB, "new")
+	Write(t, oldDB, "old")
+	Write(t, newDB, "new")
 	oldT := time.Now().Add(-10 * time.Minute)
 	if err := os.Chtimes(oldDB, oldT, oldT); err != nil {
 		t.Fatal(err)
@@ -354,17 +354,17 @@ func TestStatusAntigravityTitleNewestWins(t *testing.T) {
 
 func TestStatusAntigravityIgnoresPathMentionWithoutTitle(t *testing.T) {
 	r := newStatusRig(t, "STATUS-1", "feature/task/STATUS-1")
-	write(t, filepath.Join(r.fake, "output.txt"), "ok\n")
+	Write(t, filepath.Join(r.fake, "output.txt"), "ok\n")
 	allJSON := fmt.Sprintf(`[{"id":"sess-st1","title":"STATUS-1","path":%q,"profile":"personal","tool":"antigravity"}]`, r.worktree)
 	profJSON := `[{"id":"sess-st1","status":"idle","status_source":"live","tmux_session":"tmux-st1","tool":"antigravity"}]`
-	write(t, filepath.Join(r.fake, "all.json"), allJSON)
-	write(t, filepath.Join(r.fake, "profile.json"), profJSON)
+	Write(t, filepath.Join(r.fake, "all.json"), allJSON)
+	Write(t, filepath.Join(r.fake, "profile.json"), profJSON)
 
 	convDir := filepath.Join(os.Getenv("HOME"), ".gemini", "antigravity-cli", "conversations")
 	leadDB := filepath.Join(convDir, "conv-lead-uuid.db")
-	write(t, leadDB, "path="+r.worktree+" ")
+	Write(t, leadDB, "path="+r.worktree+" ")
 
-	write(t, filepath.Join(r.fake, "agy.txt"), strings.Join([]string{
+	Write(t, filepath.Join(r.fake, "agy.txt"), strings.Join([]string{
 		"ID SIZE MODIFIED STATUS TITLE",
 		"conv-lead-uuid 1.0 MB 2026-12-01 15:43 active Lead session",
 	}, "\n")+"\n")
@@ -390,12 +390,12 @@ func TestStatusAntigravityIgnoresPathMentionWithoutTitle(t *testing.T) {
 
 	// Title match still resolves to working/idle for the executor's conversation.
 	execDB := filepath.Join(convDir, "conv-exec-uuid.db")
-	write(t, execDB, "sqlite")
+	Write(t, execDB, "sqlite")
 	execT := time.Now().Add(-30 * time.Second).Truncate(time.Second)
 	if err := os.Chtimes(execDB, execT, execT); err != nil {
 		t.Fatal(err)
 	}
-	write(t, filepath.Join(r.fake, "agy.txt"), strings.Join([]string{
+	Write(t, filepath.Join(r.fake, "agy.txt"), strings.Join([]string{
 		"ID SIZE MODIFIED STATUS TITLE",
 		"conv-lead-uuid 1.0 MB 2026-12-01 15:43 active Lead session",
 		"conv-exec-uuid 1.0 MB 2026-12-01 15:46 active Task STATUS-1: implement",
@@ -412,12 +412,12 @@ func TestStatusAntigravityIgnoresPathMentionWithoutTitle(t *testing.T) {
 
 func TestStatusAntigravityListFailed(t *testing.T) {
 	r := newStatusRig(t, "AG-ERR", "feature/task/AG-ERR")
-	write(t, filepath.Join(r.fake, "output.txt"), "ok\n")
+	Write(t, filepath.Join(r.fake, "output.txt"), "ok\n")
 	allJSON := fmt.Sprintf(`[{"id":"sess-agerr","title":"AG-ERR","path":%q,"profile":"personal","tool":"antigravity"}]`, r.worktree)
 	profJSON := `[{"id":"sess-agerr","status":"idle","status_source":"live","tmux_session":"tmux-agerr","tool":"antigravity"}]`
-	write(t, filepath.Join(r.fake, "all.json"), allJSON)
-	write(t, filepath.Join(r.fake, "profile.json"), profJSON)
-	write(t, filepath.Join(r.fake, "agy.fail"), "daemon down\n")
+	Write(t, filepath.Join(r.fake, "all.json"), allJSON)
+	Write(t, filepath.Join(r.fake, "profile.json"), profJSON)
+	Write(t, filepath.Join(r.fake, "agy.fail"), "daemon down\n")
 
 	var out, errBuf bytes.Buffer
 	if code := runStatus([]string{r.taskDir}, &out, &errBuf); code != 0 {
@@ -441,8 +441,8 @@ func TestStatusAntigravityListFailed(t *testing.T) {
 
 func TestStatusSessionGone(t *testing.T) {
 	r := newStatusRig(t, "GONE-1", "feature/task/GONE-1")
-	write(t, filepath.Join(r.fake, "all.json"), `[]`)
-	write(t, filepath.Join(r.fake, "profile.json"), `[]`)
+	Write(t, filepath.Join(r.fake, "all.json"), `[]`)
+	Write(t, filepath.Join(r.fake, "profile.json"), `[]`)
 
 	var out, errBuf bytes.Buffer
 	code := runStatus([]string{r.taskDir}, &out, &errBuf)
@@ -479,7 +479,7 @@ func TestStatusLookupErrorAndUnknownHead(t *testing.T) {
 	r := newStatusRig(t, "ERR-1", "feature/task/ERR-1")
 	missingTree := filepath.Join(t.TempDir(), "missing-tree")
 	sc := fmt.Sprintf(`{"tree":%q,"head":"deadbeef1234567","session":"claude-err1"}`, missingTree)
-	write(t, filepath.Join(r.taskDir, "stop-check.json"), sc)
+	Write(t, filepath.Join(r.taskDir, "stop-check.json"), sc)
 	t.Setenv("FAKE_ALL_FAIL", "1")
 
 	var out, errBuf bytes.Buffer

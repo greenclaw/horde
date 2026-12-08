@@ -27,8 +27,8 @@ func newBeckFake(t *testing.T) *beckFake {
 			t.Fatal(err)
 		}
 	}
-	write(t, filepath.Join(f.dir, "sessions.json"), "[]")
-	write(t, filepath.Join(f.dir, "rows.json"), "[]")
+	Write(t, filepath.Join(f.dir, "sessions.json"), "[]")
+	Write(t, filepath.Join(f.dir, "rows.json"), "[]")
 	bin := filepath.Join(base, "bin", "agent-deck")
 	executable(t, bin, "#!/bin/sh\n"+
 		"printf '%s\\037' \"$@\" >> \"$FAKE/log\"; printf '\\n' >> \"$FAKE/log\"\n"+
@@ -78,20 +78,20 @@ func (f *beckFake) changes() [][]string {
 // beckRepo is a main checkout with tracked backend/, docs/, main.go and a profile holding the given lines.
 func beckRepo(t *testing.T, profile string) string {
 	t.Helper()
-	mainDir, _ := repo(t)
+	mainDir, _ := Repo(t)
 	for _, f := range []string{"backend/a.py", "docs/d.md", "main.go"} {
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(mainDir, f)), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		write(t, filepath.Join(mainDir, f), "x\n")
+		Write(t, filepath.Join(mainDir, f), "x\n")
 	}
-	git(t, mainDir, "rm", "-q", "a.txt")
-	git(t, mainDir, "add", "-A")
-	git(t, mainDir, "commit", "-q", "-m", "files")
+	Git(t, mainDir, "rm", "-q", "a.txt")
+	Git(t, mainDir, "add", "-A")
+	Git(t, mainDir, "commit", "-q", "-m", "files")
 	if err := os.MkdirAll(filepath.Join(mainDir, ".horde"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	write(t, filepath.Join(mainDir, ".horde", "profile.md"), "# profile\n"+profile)
+	Write(t, filepath.Join(mainDir, ".horde", "profile.md"), "# profile\n"+profile)
 	return mainDir
 }
 
@@ -99,7 +99,7 @@ const beckOn = "Beck: on\nCode dirs: backend, *.go\nOpen dirs: docs, .horde\n"
 
 func readJSON(t *testing.T, path string, v any) {
 	t.Helper()
-	if err := json.Unmarshal([]byte(read(t, path)), v); err != nil {
+	if err := json.Unmarshal([]byte(Read(t, path)), v); err != nil {
 		t.Fatalf("%s: %v", path, err)
 	}
 }
@@ -157,7 +157,7 @@ func TestBeckSettingsContent(t *testing.T) {
 			}
 		}
 	}
-	if role := read(t, p.role); !strings.Contains(role, "horde launch") || !strings.Contains(role, "backend, *.go") {
+	if role := Read(t, p.role); !strings.Contains(role, "horde launch") || !strings.Contains(role, "backend, *.go") {
 		t.Errorf("role text: %s", role)
 	}
 }
@@ -179,8 +179,8 @@ func TestBeckRefusals(t *testing.T) {
 				if err := os.MkdirAll(filepath.Dir(filepath.Join(main, c.extra)), 0o755); err != nil {
 					t.Fatal(err)
 				}
-				write(t, filepath.Join(main, c.extra), "x\n")
-				git(t, main, "add", "-A")
+				Write(t, filepath.Join(main, c.extra), "x\n")
+				Git(t, main, "add", "-A")
 			}
 			if _, err := beckPrepare(main, false); err == nil || !strings.Contains(err.Error(), c.want) {
 				t.Fatalf("err = %v, want it to contain %q", err, c.want)
@@ -227,7 +227,7 @@ func TestBeckLaunchArgvAndLog(t *testing.T) {
 	if got := f.calls(); len(got) != 1 || !reflect.DeepEqual(got[0], want) {
 		t.Errorf("calls = %q\nwant %q", got, want)
 	}
-	rows := strings.Split(strings.TrimSpace(read(t, filepath.Join(data, "log.jsonl"))), "\n")
+	rows := strings.Split(strings.TrimSpace(Read(t, filepath.Join(data, "log.jsonl"))), "\n")
 	var row map[string]string
 	if len(rows) != 1 || json.Unmarshal([]byte(rows[0]), &row) != nil ||
 		row["event"] != "launch" || row["session"] != "new-1" || row["repo"] != main || row["time"] == "" {
@@ -242,7 +242,7 @@ func TestBeckRefusedLaunchStartsNothing(t *testing.T) {
 	if code := run([]string{"beck", main}, &out, &errb); code != 1 || !strings.Contains(out.String(), "horde beck --on") {
 		t.Errorf("exit %d: %s", code, out.String())
 	}
-	_, wt := repo(t)
+	_, wt := Repo(t)
 	if code := run([]string{"beck", wt}, &out, &errb); code != 1 { // a tree outside <main>/.worktrees is not closed by the anchors
 		t.Errorf("a foreign tree: exit %d", code)
 	}
@@ -268,12 +268,12 @@ func TestBeckOffAndOn(t *testing.T) {
 	f := newBeckFake(t)
 	main := beckRepo(t, beckOn)
 	name := filepath.Base(main) + "-beck"
-	write(t, filepath.Join(f.dir, "sessions.json"), fmt.Sprintf(`[
+	Write(t, filepath.Join(f.dir, "sessions.json"), fmt.Sprintf(`[
 {"id":"b-live","title":%q,"path":%q,"profile":"personal"},
 {"id":"b-stopped","title":%q,"path":%q,"profile":"personal"},
 {"id":"other","title":"horde-lead","path":%q,"profile":"personal"},
 {"id":"elsewhere","title":%q,"path":"/nowhere","profile":"personal"}]`, name, main, name, filepath.Join(main, ".worktrees", "x"), main, name))
-	write(t, filepath.Join(f.dir, "rows.json"), `[{"id":"b-live","status":"waiting","status_source":"live"},{"id":"b-stopped","status":"stopped","status_source":"live"}]`)
+	Write(t, filepath.Join(f.dir, "rows.json"), `[{"id":"b-live","status":"waiting","status_source":"live"},{"id":"b-stopped","status":"stopped","status_source":"live"}]`)
 	profile := filepath.Join(main, ".horde", "profile.md")
 	log := filepath.Join(os.Getenv("HORDE_HOME"), "beck", "log.jsonl")
 	var out, errb bytes.Buffer
@@ -281,8 +281,8 @@ func TestBeckOffAndOn(t *testing.T) {
 	if code := run([]string{"beck", "--off", main}, &out, &errb); code != 0 {
 		t.Fatalf("--off exit %d: %s%s", code, out.String(), errb.String())
 	}
-	if !strings.Contains(read(t, profile), "Beck: off\n") || strings.Contains(read(t, profile), "Beck: on") {
-		t.Errorf("profile after --off:\n%s", read(t, profile))
+	if !strings.Contains(Read(t, profile), "Beck: off\n") || strings.Contains(Read(t, profile), "Beck: on") {
+		t.Errorf("profile after --off:\n%s", Read(t, profile))
 	}
 	wantOff := [][]string{
 		{"session", "set", "b-live", "extra-args", ""}, {"session", "set", "b-live", "instructions-file", ""}, {"session", "restart", "--force", "b-live"},
@@ -300,8 +300,8 @@ func TestBeckOffAndOn(t *testing.T) {
 	if code := run([]string{"beck", "--on", main}, &out, &errb); code != 0 {
 		t.Fatalf("--on exit %d: %s%s", code, out.String(), errb.String())
 	}
-	if !strings.Contains(read(t, profile), "Beck: on\n") {
-		t.Errorf("profile after --on:\n%s", read(t, profile))
+	if !strings.Contains(Read(t, profile), "Beck: on\n") {
+		t.Errorf("profile after --on:\n%s", Read(t, profile))
 	}
 	wantOn := append(append([][]string{}, wantOff...), [][]string{
 		{"session", "set", "b-live", "extra-args", "--", "--settings", settings}, {"session", "set", "b-live", "instructions-file", role}, {"session", "restart", "--force", "b-live"},
@@ -311,7 +311,7 @@ func TestBeckOffAndOn(t *testing.T) {
 		t.Errorf("--on calls = %q\nwant %q", got, wantOn)
 	}
 	var events []string
-	for _, line := range strings.Split(strings.TrimSpace(read(t, log)), "\n") {
+	for _, line := range strings.Split(strings.TrimSpace(Read(t, log)), "\n") {
 		var row map[string]string
 		if err := json.Unmarshal([]byte(line), &row); err != nil || row["repo"] != main || row["time"] == "" {
 			t.Fatalf("log row %q: %v", line, err)
@@ -330,7 +330,7 @@ func TestBeckOnRefusedChangesNothing(t *testing.T) {
 	if code := run([]string{"beck", "--on", main}, &out, &errb); code != 1 || !strings.Contains(out.String(), "Code dirs is TODO") {
 		t.Errorf("exit %d: %s", code, out.String())
 	}
-	if !strings.Contains(read(t, filepath.Join(main, ".horde", "profile.md")), "Beck: off\n") || len(f.calls()) != 0 {
+	if !strings.Contains(Read(t, filepath.Join(main, ".horde", "profile.md")), "Beck: off\n") || len(f.calls()) != 0 {
 		t.Errorf("--on changed something: calls %q", f.calls())
 	}
 }
@@ -341,13 +341,13 @@ func TestBeckSwitchWithoutSessionRefuses(t *testing.T) {
 			f := newBeckFake(t)
 			main := beckRepo(t, beckOn)
 			profile := filepath.Join(main, ".horde", "profile.md")
-			before := read(t, profile)
+			before := Read(t, profile)
 			var out, errb bytes.Buffer
 			if code := run([]string{"beck", flag, main}, &out, &errb); code != 1 ||
 				!strings.Contains(out.String(), "no beck session matched "+filepath.Base(main)+"-beck in "+main+"; pass a session id") {
 				t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
 			}
-			if read(t, profile) != before || len(f.changes()) != 0 {
+			if Read(t, profile) != before || len(f.changes()) != 0 {
 				t.Errorf("the profile or a session changed: calls %q", f.changes())
 			}
 			if _, err := os.Stat(filepath.Join(os.Getenv("HORDE_HOME"), "beck", "log.jsonl")); err == nil {
@@ -360,7 +360,7 @@ func TestBeckSwitchWithoutSessionRefuses(t *testing.T) {
 func TestBeckSwitchBySessionID(t *testing.T) {
 	f := newBeckFake(t)
 	main := beckRepo(t, beckOn)
-	write(t, filepath.Join(f.dir, "sessions.json"), fmt.Sprintf(`[
+	Write(t, filepath.Join(f.dir, "sessions.json"), fmt.Sprintf(`[
 {"id":"exec","title":"T1","path":%q,"profile":"personal"},
 {"id":"foreign","title":"x-beck","path":"/nowhere","profile":"personal"},
 {"id":"named","title":%q,"path":%q,"profile":"personal"}]`, filepath.Join(main, ".worktrees", "t1"), filepath.Base(main)+"-beck", main))
@@ -440,11 +440,11 @@ func TestBeckUserSettingsRefused(t *testing.T) {
 			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			write(t, path, bad)
+			Write(t, path, bad)
 			if _, err := beckPrepare(main, false); err == nil || !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), c.want) {
 				t.Fatalf("err = %v, want the file %s and %q", err, path, c.want)
 			}
-			write(t, path, `{"permissions":{"allow":["Write(//x)"]}}`)
+			Write(t, path, `{"permissions":{"allow":["Write(//x)"]}}`)
 			if _, err := beckPrepare(main, false); err == nil || !strings.Contains(err.Error(), "Write(//x)") {
 				t.Errorf("user Write allow: err = %v", err)
 			}
@@ -463,7 +463,7 @@ func TestBeckUnreadableSettingsRefuse(t *testing.T) {
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		write(t, path, "{}")
+		Write(t, path, "{}")
 		if err := os.Chmod(path, 0); err != nil {
 			t.Fatal(err)
 		}
@@ -477,7 +477,7 @@ func TestBeckUnreadableSettingsRefuse(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(deep), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	write(t, deep, `{"sandbox":{"excludedCommands":["x"]}}`)
+	Write(t, deep, `{"sandbox":{"excludedCommands":["x"]}}`)
 	if _, err := beckPrepare(main, false); err != nil {
 		t.Errorf("a settings file two levels under .worktrees is outside the covered depth: %v", err)
 	}
@@ -497,7 +497,7 @@ func TestBeckProjectSettingsRefused(t *testing.T) {
 			if err := os.MkdirAll(filepath.Dir(filepath.Join(main, c.path)), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			write(t, filepath.Join(main, c.path), c.content)
+			Write(t, filepath.Join(main, c.path), c.content)
 			_, err := beckPrepare(main, false)
 			if err == nil || !strings.Contains(err.Error(), c.want) || !strings.Contains(err.Error(), c.path) {
 				t.Fatalf("err = %v, want the file %s and %q", err, c.path, c.want)
@@ -509,7 +509,7 @@ func TestBeckProjectSettingsRefused(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(main, ".claude"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	write(t, filepath.Join(main, ".claude", "settings.json"), `{"permissions":{"allow":["Bash(ls)"]},"sandbox":{"excludedCommands":[]}}`)
+	Write(t, filepath.Join(main, ".claude", "settings.json"), `{"permissions":{"allow":["Bash(ls)"]},"sandbox":{"excludedCommands":[]}}`)
 	if _, err := beckPrepare(main, false); err != nil {
 		t.Errorf("harmless project settings refused: %v", err)
 	}

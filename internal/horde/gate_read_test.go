@@ -41,7 +41,7 @@ func (r *gateRig) transcript(kind string, calls ...toolCall) {
 		b.WriteString(jsonLine(r.t, map[string]any{"type": "user", "toolUseResult": result, "message": map[string]any{"content": []any{
 			map[string]any{"type": "tool_result", "tool_use_id": id, "is_error": !c.ok, "content": out}}}}))
 	}
-	write(r.t, filepath.Join(r.fake, "transcript-"+kind), b.String())
+	Write(r.t, filepath.Join(r.fake, "transcript-"+kind), b.String())
 }
 
 func TestGateRefusedCallStillRecorded(t *testing.T) {
@@ -57,7 +57,7 @@ func TestGateRefusedCallStillRecorded(t *testing.T) {
 	if code != 0 || last != "gate: fix round 1 sent (2 findings)" || !strings.Contains(out, summary+file) {
 		t.Fatalf("%d %s", code, out)
 	}
-	if got := read(t, file); got != gateReviewAnswer+"\n\nRefused calls:\n- Bash go test ./...\n" {
+	if got := Read(t, file); got != gateReviewAnswer+"\n\nRefused calls:\n- Bash go test ./...\n" {
 		t.Errorf("review-reviewer.md: %q", got)
 	}
 	for _, kind := range []string{"risk", "reviewer"} {
@@ -222,7 +222,7 @@ func TestTranscriptFoundByIDAlone(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	write(t, p, "")
+	Write(t, p, "")
 	if got, err := transcriptPath(t.TempDir(), "s-1"); err != nil || got != p {
 		t.Errorf("%q %v", got, err)
 	}

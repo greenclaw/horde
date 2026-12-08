@@ -41,11 +41,11 @@ esac
 	r.session(tool, "waiting", "live")
 	r.answer(0, `{"send_id":"q-1","state":"queued"}`)
 	r.delivery(`{"state":"landed"}`)
-	write(t, filepath.Join(r.fake, "command.json"), `{"ok":true,"kind":"model","after":"Opus 5.5"}`)
-	write(t, filepath.Join(r.fake, "command.exit"), "0")
-	write(t, filepath.Join(r.fake, "set.exit"), "0")
+	Write(t, filepath.Join(r.fake, "command.json"), `{"ok":true,"kind":"model","after":"Opus 5.5"}`)
+	Write(t, filepath.Join(r.fake, "command.exit"), "0")
+	Write(t, filepath.Join(r.fake, "set.exit"), "0")
 	r.msg = filepath.Join(t.TempDir(), "fix-round-1.md")
-	write(t, r.msg, "drop round 3; $(touch nope) \"quoted\"\n")
+	Write(t, r.msg, "drop round 3; $(touch nope) \"quoted\"\n")
 	every, limit := sendPollEvery, sendPollLimit
 	sendPollEvery, sendPollLimit = time.Millisecond, 200*time.Millisecond
 	t.Cleanup(func() { sendPollEvery, sendPollLimit = every, limit })
@@ -59,18 +59,18 @@ func (r *sendRig) session(tool, status, source string) {
 		if err != nil {
 			r.t.Fatal(err)
 		}
-		write(r.t, filepath.Join(r.fake, name), string(b))
+		Write(r.t, filepath.Join(r.fake, name), string(b))
 	}
 	put("all.json", map[string]string{"id": "sess-1", "title": "SD-1", "path": r.worktree, "profile": "personal"})
 	put("profile.json", map[string]string{"id": "sess-1", "tool": tool, "status": status, "status_source": source, "tmux_session": "tm-1", "model": "sonnet"})
 }
 
 func (r *sendRig) answer(exit int, reply string) {
-	write(r.t, filepath.Join(r.fake, "send.json"), reply)
-	write(r.t, filepath.Join(r.fake, "send.exit"), strconv.Itoa(exit))
+	Write(r.t, filepath.Join(r.fake, "send.json"), reply)
+	Write(r.t, filepath.Join(r.fake, "send.exit"), strconv.Itoa(exit))
 }
 
-func (r *sendRig) delivery(reply string) { write(r.t, filepath.Join(r.fake, "delivery.json"), reply) }
+func (r *sendRig) delivery(reply string) { Write(r.t, filepath.Join(r.fake, "delivery.json"), reply) }
 
 // looked writes status.json as a `horde status` run age ago would have, at the branch head of that moment.
 func (r *sendRig) looked(age time.Duration) string {
@@ -80,7 +80,7 @@ func (r *sendRig) looked(age time.Duration) string {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	write(r.t, filepath.Join(r.taskDir, "status.json"), string(b))
+	Write(r.t, filepath.Join(r.taskDir, "status.json"), string(b))
 	return at
 }
 
@@ -105,7 +105,7 @@ func (r *sendRig) sends() []string {
 func (r *sendRig) rows() []sendRow {
 	r.t.Helper()
 	var rows []sendRow
-	for _, line := range strings.Split(strings.TrimSpace(read(r.t, filepath.Join(r.taskDir, "sends.jsonl"))), "\n") {
+	for _, line := range strings.Split(strings.TrimSpace(Read(r.t, filepath.Join(r.taskDir, "sends.jsonl"))), "\n") {
 		var row sendRow
 		if err := json.Unmarshal([]byte(line), &row); err != nil {
 			r.t.Fatalf("row %q: %v", line, err)
@@ -144,11 +144,11 @@ func TestSendRefused(t *testing.T) {
 		}, "is not live"},
 		"no session": {func(r *sendRig) {
 			r.looked(0)
-			write(r.t, filepath.Join(r.fake, "all.json"), "[]")
+			Write(r.t, filepath.Join(r.fake, "all.json"), "[]")
 		}, "executor's session cannot be found"},
 		"session not listed in its profile": {func(r *sendRig) {
 			r.looked(0)
-			write(r.t, filepath.Join(r.fake, "profile.json"), "[]")
+			Write(r.t, filepath.Join(r.fake, "profile.json"), "[]")
 		}, "executor's session cannot be found"},
 		"agent-deck fails": {func(r *sendRig) {
 			r.looked(0)
@@ -156,21 +156,21 @@ func TestSendRefused(t *testing.T) {
 		}, "boom second line"},
 		"no worktree for the task": {func(r *sendRig) {
 			r.looked(0)
-			git(r.t, r.mainDir, "worktree", "remove", r.worktree)
+			Git(r.t, r.mainDir, "worktree", "remove", r.worktree)
 		}, "executor's session cannot be found"},
 		"head unknown": {func(r *sendRig) {
 			r.looked(0)
-			write(r.t, filepath.Join(r.taskDir, "stop-check.json"), fmt.Sprintf(`{"tree":%q}`, filepath.Join(r.t.TempDir(), "gone")))
+			Write(r.t, filepath.Join(r.taskDir, "stop-check.json"), fmt.Sprintf(`{"tree":%q}`, filepath.Join(r.t.TempDir(), "gone")))
 		}, "the branch head is unknown"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
 			r := newSendRig(t, "claude")
 			c.arrange(r) // every case looks first
-			before := read(t, filepath.Join(r.taskDir, "status.json"))
+			before := Read(t, filepath.Join(r.taskDir, "status.json"))
 			code, out, errOut := r.send(r.taskDir, r.msg)
 			// Neither a failed collection nor a dead session moves the baseline.
-			if after := read(t, filepath.Join(r.taskDir, "status.json")); after != before {
+			if after := Read(t, filepath.Join(r.taskDir, "status.json")); after != before {
 				t.Errorf("status.json changed by a refusal:\n%s", after)
 			}
 			if code != 1 {
@@ -202,7 +202,7 @@ func TestSendBadFile(t *testing.T) {
 	r := newSendRig(t, "claude")
 	r.looked(0)
 	empty := filepath.Join(t.TempDir(), "empty.md")
-	write(t, empty, " \n")
+	Write(t, empty, " \n")
 	for file, cause := range map[string]string{empty: "is empty", r.msg + ".gone": "no such file"} {
 		code, _, errOut := r.send(r.taskDir, file)
 		if code != 1 || !strings.Contains(errOut, cause) || strings.Contains(errOut, "horde status") {
@@ -232,10 +232,10 @@ func TestSendFreshStatus(t *testing.T) {
 	if want := []string{"-p personal session send --queue --json --message-file - sess-1"}; !slices.Equal(r.sends(), want) {
 		t.Errorf("calls %v, want %v", r.sends(), want)
 	}
-	if got := read(t, filepath.Join(r.fake, "sent.txt")); got != read(t, r.msg) {
+	if got := Read(t, filepath.Join(r.fake, "sent.txt")); got != Read(t, r.msg) {
 		t.Errorf("sent %q", got)
 	}
-	if log := read(t, filepath.Join(r.fake, "deck.log")); !strings.Contains(log, "-p personal session send-status q-1 --json") {
+	if log := Read(t, filepath.Join(r.fake, "deck.log")); !strings.Contains(log, "-p personal session send-status q-1 --json") {
 		t.Errorf("delivery was not asked about:\n%s", log)
 	}
 	row := r.onlyRow()
@@ -267,7 +267,7 @@ func afterSummary(t *testing.T, out string) string {
 func (r *sendRig) statusHead() string {
 	r.t.Helper()
 	var rec taskStatusRecord
-	if err := json.Unmarshal([]byte(read(r.t, filepath.Join(r.taskDir, "status.json"))), &rec); err != nil {
+	if err := json.Unmarshal([]byte(Read(r.t, filepath.Join(r.taskDir, "status.json"))), &rec); err != nil {
 		r.t.Fatal(err)
 	}
 	return rec.Head
@@ -276,15 +276,15 @@ func (r *sendRig) statusHead() string {
 // reported writes stop-check.json as an accepted claim at the branch head of this moment.
 func (r *sendRig) reported() {
 	r.t.Helper()
-	write(r.t, filepath.Join(r.taskDir, "stop-check.json"), fmt.Sprintf(`{"ok":true,"tree":%q,"head":%q}`, r.worktree, r.headSHA))
+	Write(r.t, filepath.Join(r.taskDir, "stop-check.json"), fmt.Sprintf(`{"ok":true,"tree":%q,"head":%q}`, r.worktree, r.headSHA))
 }
 
 func TestSendLooksByItself(t *testing.T) {
 	cases := map[string]func(r *sendRig){
 		"nothing seen yet":       func(r *sendRig) {},
-		"unreadable status.json": func(r *sendRig) { write(r.t, filepath.Join(r.taskDir, "status.json"), "{") },
+		"unreadable status.json": func(r *sendRig) { Write(r.t, filepath.Join(r.taskDir, "status.json"), "{") },
 		"unknown head seen": func(r *sendRig) {
-			write(r.t, filepath.Join(r.taskDir, "status.json"), `{"head":"unknown"}`)
+			Write(r.t, filepath.Join(r.taskDir, "status.json"), `{"head":"unknown"}`)
 		},
 		"old status, same head": func(r *sendRig) { r.looked(10 * time.Minute) },
 		"report newer than the last look": func(r *sendRig) {
@@ -377,10 +377,10 @@ func TestSendDeadSessionWritesNoStatus(t *testing.T) {
 func TestSendSwitchComparesOneHeadSource(t *testing.T) {
 	r := newSendRig(t, "claude")
 	clone := filepath.Join(t.TempDir(), "clone")
-	git(t, r.mainDir, "clone", "-q", "-b", "feature/task/SD-1", r.mainDir, clone)
-	git(t, clone, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "ahead")
-	write(t, filepath.Join(r.taskDir, "stop-check.json"), fmt.Sprintf(`{"tree":%q}`, clone))
-	write(t, filepath.Join(r.fake, "all.json"), fmt.Sprintf(`[{"id":"sess-1","title":"SD-1","path":%q,"profile":"personal"}]`, clone))
+	Git(t, r.mainDir, "clone", "-q", "-b", "feature/task/SD-1", r.mainDir, clone)
+	Git(t, clone, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "ahead")
+	Write(t, filepath.Join(r.taskDir, "stop-check.json"), fmt.Sprintf(`{"tree":%q}`, clone))
+	Write(t, filepath.Join(r.fake, "all.json"), fmt.Sprintf(`[{"id":"sess-1","title":"SD-1","path":%q,"profile":"personal"}]`, clone))
 	if code, out, errOut := r.send(r.taskDir, r.fixRound(2, executionRound)); code != 0 {
 		t.Fatalf("exit %d: %q %q", code, out, errOut)
 	}
@@ -443,7 +443,7 @@ func TestSendWaitsForTheFinalState(t *testing.T) {
 	r := newSendRig(t, "claude")
 	r.looked(0)
 	// queued on the first two questions, then landed
-	executable(t, filepath.Join(r.bin, "agent-deck"), strings.Replace(read(t, filepath.Join(r.bin, "agent-deck")),
+	executable(t, filepath.Join(r.bin, "agent-deck"), strings.Replace(Read(t, filepath.Join(r.bin, "agent-deck")),
 		`"session send-status") cat "$FAKE/delivery.json" ;;`,
 		`"session send-status") echo x >> "$FAKE/asked"; if [ "$(wc -l < "$FAKE/asked")" -lt 3 ]; then echo '{"state":"typed"}'; else cat "$FAKE/delivery.json"; fi ;;`, 1))
 	sendPollLimit = time.Minute
@@ -496,7 +496,7 @@ func TestSendPause(t *testing.T) {
 				t.Errorf("a pause collected a status: %q", out)
 			}
 			want := "Pause: finish the command you are running, then stop and report your state (last commit, what is done, what is left). Do not start new work until the lead answers."
-			if got := read(t, filepath.Join(r.fake, "sent.txt")); got != want {
+			if got := Read(t, filepath.Join(r.fake, "sent.txt")); got != want {
 				t.Errorf("sent %q", got)
 			}
 			if n := len(r.sends()); n != 1 {
@@ -513,8 +513,8 @@ func TestSendPause(t *testing.T) {
 func TestSendPauseWithUnknownHead(t *testing.T) {
 	r := newSendRig(t, "claude")
 	gone := filepath.Join(t.TempDir(), "gone")
-	write(t, filepath.Join(r.taskDir, "stop-check.json"), fmt.Sprintf(`{"tree":%q}`, gone))
-	write(t, filepath.Join(r.fake, "all.json"), fmt.Sprintf(`[{"id":"sess-1","title":"SD-1","path":%q,"profile":"personal"}]`, gone))
+	Write(t, filepath.Join(r.taskDir, "stop-check.json"), fmt.Sprintf(`{"tree":%q}`, gone))
+	Write(t, filepath.Join(r.fake, "all.json"), fmt.Sprintf(`[{"id":"sess-1","title":"SD-1","path":%q,"profile":"personal"}]`, gone))
 	if code, out, errOut := r.send("--pause", r.taskDir); code != 0 {
 		t.Fatalf("exit %d: %q %q", code, out, errOut)
 	}
@@ -525,7 +525,7 @@ func TestSendPauseWithUnknownHead(t *testing.T) {
 
 func TestSendPauseWithoutSession(t *testing.T) {
 	r := newSendRig(t, "claude")
-	write(t, filepath.Join(r.fake, "all.json"), "[]")
+	Write(t, filepath.Join(r.fake, "all.json"), "[]")
 	code, _, errOut := r.send("--pause", r.taskDir)
 	if code != 1 || !strings.Contains(errOut, "executor's session cannot be found") {
 		t.Fatalf("exit %d: %q", code, errOut)
@@ -570,7 +570,7 @@ func TestSendAntigravity(t *testing.T) {
 			if want := []string{"-p personal session send --no-wait --json --message-file - sess-1"}; !slices.Equal(r.sends(), want) {
 				t.Errorf("calls %v, want %v", r.sends(), want)
 			}
-			if got := read(t, filepath.Join(r.fake, "sent.txt")); got != read(t, r.msg) {
+			if got := Read(t, filepath.Join(r.fake, "sent.txt")); got != Read(t, r.msg) {
 				t.Errorf("sent %q", got)
 			}
 			if row := r.onlyRow(); row.SendID != "" || !strings.Contains(row.Result, c.verdict) {
@@ -593,14 +593,14 @@ func TestSendUsage(t *testing.T) {
 func (r *sendRig) fixRound(n int, body string) string {
 	r.t.Helper()
 	p := filepath.Join(r.t.TempDir(), fmt.Sprintf("fix-round-%d.md", n))
-	write(r.t, p, body)
+	Write(r.t, p, body)
 	if n >= 3 { // the lead's decision on the labels, required from round 3
-		write(r.t, filepath.Join(r.taskDir, fmt.Sprintf("decision-round-%d.md", n)), "decision\n")
+		Write(r.t, filepath.Join(r.taskDir, fmt.Sprintf("decision-round-%d.md", n)), "decision\n")
 	}
 	return p
 }
 
-func (r *sendRig) deckLog() string { return read(r.t, filepath.Join(r.fake, "deck.log")) }
+func (r *sendRig) deckLog() string { return Read(r.t, filepath.Join(r.fake, "deck.log")) }
 
 const executionRound = "Fix round 2\n- [execution] the code got the stated decision wrong\n"
 
@@ -641,13 +641,13 @@ func TestSendSwitchOnce(t *testing.T) {
 func TestSendSwitchNotProven(t *testing.T) {
 	cases := map[string]func(r *sendRig){
 		"verdict not ok": func(r *sendRig) {
-			write(r.t, filepath.Join(r.fake, "command.json"), `{"ok":false,"error":"composer holds unsent text"}`)
+			Write(r.t, filepath.Join(r.fake, "command.json"), `{"ok":false,"error":"composer holds unsent text"}`)
 		},
 		"command fails": func(r *sendRig) {
-			write(r.t, filepath.Join(r.fake, "command.json"), "boom")
-			write(r.t, filepath.Join(r.fake, "command.exit"), "1")
+			Write(r.t, filepath.Join(r.fake, "command.json"), "boom")
+			Write(r.t, filepath.Join(r.fake, "command.exit"), "1")
 		},
-		"unreadable verdict": func(r *sendRig) { write(r.t, filepath.Join(r.fake, "command.json"), "not json") },
+		"unreadable verdict": func(r *sendRig) { Write(r.t, filepath.Join(r.fake, "command.json"), "not json") },
 	}
 	for name, arrange := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -677,7 +677,7 @@ func TestSendSwitchNotProven(t *testing.T) {
 func TestSendSetFailureIsAWarning(t *testing.T) {
 	r := newSendRig(t, "claude")
 	r.looked(0)
-	write(t, filepath.Join(r.fake, "set.exit"), "1")
+	Write(t, filepath.Join(r.fake, "set.exit"), "1")
 	code, _, errOut := r.send(r.taskDir, r.fixRound(2, executionRound))
 	if code != 0 || !strings.Contains(errOut, "warning") {
 		t.Fatalf("exit %d, stderr %q", code, errOut)
@@ -707,7 +707,7 @@ func TestSendNoSwitch(t *testing.T) {
 			r := newSendRig(t, c.tool)
 			r.looked(0)
 			b, _ := json.Marshal([]map[string]string{{"id": "sess-1", "tool": c.tool, "status": "waiting", "status_source": "live", "tmux_session": "tm-1", "model": c.model}})
-			write(t, filepath.Join(r.fake, "profile.json"), string(b))
+			Write(t, filepath.Join(r.fake, "profile.json"), string(b))
 			if c.tool == "antigravity" {
 				r.answer(0, `{"delivery":"delivered"}`)
 			}
@@ -763,7 +763,7 @@ func TestEscalationTrigger(t *testing.T) {
 
 // The delegate skill tells the lead to label findings "- [execution] text"; the trigger must read exactly that.
 func TestSkillLabelMatchesTrigger(t *testing.T) {
-	skill := read(t, "../../skills/delegate/SKILL.md")
+	skill := Read(t, "../../skills/delegate/SKILL.md")
 	if !strings.Contains(skill, "- [execution]") {
 		t.Fatal("skills/delegate/SKILL.md no longer states the label format `- [execution]`")
 	}
@@ -792,13 +792,13 @@ func TestLiveEscalation(t *testing.T) {
 if [ "$1 $2 $3" = "list --json -all" ]; then cat "$FAKE/all.json"; exit 0; fi
 HOME=` + home + ` PATH=` + origPath + ` exec ` + real + ` "$@"
 `
-	write(t, filepath.Join(bin, "agent-deck"), shim)
+	Write(t, filepath.Join(bin, "agent-deck"), shim)
 	if err := os.Chmod(filepath.Join(bin, "agent-deck"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	b, _ := json.Marshal([]map[string]string{{"id": id, "title": "SD-1", "path": r.worktree, "profile": "personal"}})
-	write(t, filepath.Join(r.fake, "all.json"), string(b))
+	Write(t, filepath.Join(r.fake, "all.json"), string(b))
 	sendPollEvery, sendPollLimit = time.Second, 3*time.Minute
 	code, out, errOut := r.send(r.taskDir, r.fixRound(2, executionRound))
 	t.Logf("exit %d, stdout: %q, stderr: %q", code, out, errOut)
@@ -814,7 +814,7 @@ HOME=` + home + ` PATH=` + origPath + ` exec ` + real + ` "$@"
 func TestSendSwitchIgnoresStderr(t *testing.T) {
 	r := newSendRig(t, "claude")
 	r.looked(0)
-	write(t, filepath.Join(r.fake, "command.err"), "notice: update available\n")
+	Write(t, filepath.Join(r.fake, "command.err"), "notice: update available\n")
 	code, out, errOut := r.send(r.taskDir, r.fixRound(2, executionRound))
 	if code != 0 {
 		t.Fatalf("exit %d: %s%s", code, out, errOut)
@@ -829,7 +829,7 @@ func TestSendHeadMovesDuringSwitch(t *testing.T) {
 	r := newSendRig(t, "claude")
 	r.looked(0)
 	script := fmt.Sprintf("#!/bin/sh\nset -e\ngit -C %s -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m during-switch\n", r.worktree)
-	write(t, filepath.Join(r.fake, "on-command"), script)
+	Write(t, filepath.Join(r.fake, "on-command"), script)
 	if err := os.Chmod(filepath.Join(r.fake, "on-command"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -838,7 +838,7 @@ func TestSendHeadMovesDuringSwitch(t *testing.T) {
 	if code != 1 || strings.TrimSpace(errOut) != want {
 		t.Fatalf("exit %d, stderr %q", code, errOut)
 	}
-	moved := strings.TrimSpace(git(t, r.worktree, "rev-parse", "HEAD"))
+	moved := strings.TrimSpace(Git(t, r.worktree, "rev-parse", "HEAD"))
 	if got := r.statusHead(); got != moved {
 		t.Errorf("status.json head %s, want %s", got, moved)
 	}
@@ -865,7 +865,7 @@ func TestSendThirdRoundNeedsDecisionNote(t *testing.T) {
 	r := newSendRig(t, "claude")
 	r.looked(0)
 	round3 := filepath.Join(t.TempDir(), "fix-round-3.md")
-	write(t, round3, "- [fix] again\n")
+	Write(t, round3, "- [fix] again\n")
 	code, _, errOut := r.send(r.taskDir, round3)
 	if code != 1 || !strings.Contains(errOut, "decision-round-3.md") || len(r.sends()) != 0 {
 		t.Fatalf("%d %s %v", code, errOut, r.sends())
@@ -873,7 +873,7 @@ func TestSendThirdRoundNeedsDecisionNote(t *testing.T) {
 	if row := r.onlyRow(); !strings.HasPrefix(row.Result, "refused: ") {
 		t.Errorf("%+v", row)
 	}
-	write(t, filepath.Join(r.taskDir, "decision-round-3.md"), "mostly [brief]: rewrite the brief\n")
+	Write(t, filepath.Join(r.taskDir, "decision-round-3.md"), "mostly [brief]: rewrite the brief\n")
 	if code, _, errOut := r.send(r.taskDir, round3); code != 0 || len(r.sends()) != 1 {
 		t.Errorf("%d %s %v", code, errOut, r.sends())
 	}
@@ -883,7 +883,7 @@ func TestSendSecondRoundNeedsNoNote(t *testing.T) {
 	r := newSendRig(t, "claude")
 	r.looked(0)
 	round2 := filepath.Join(t.TempDir(), "fix-round-2.md")
-	write(t, round2, "- [fix] again\n")
+	Write(t, round2, "- [fix] again\n")
 	if code, _, errOut := r.send(r.taskDir, round2, "--keep-model"); code != 0 {
 		t.Errorf("%d %s", code, errOut)
 	}
@@ -893,7 +893,7 @@ func TestSendKeepModelStillNeedsDecisionNote(t *testing.T) {
 	r := newSendRig(t, "claude")
 	r.looked(0)
 	round3 := filepath.Join(t.TempDir(), "fix-round-3.md")
-	write(t, round3, "- [execution] x\n")
+	Write(t, round3, "- [execution] x\n")
 	if code, _, errOut := r.send(r.taskDir, round3, "--keep-model"); code != 1 || !strings.Contains(errOut, "decision-round-3.md") || len(r.sends()) != 0 {
 		t.Errorf("%d %s", code, errOut)
 	}

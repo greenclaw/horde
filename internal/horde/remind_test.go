@@ -33,7 +33,7 @@ func rmRows(t *testing.T, dir string) []reminderRow {
 
 func TestRemindRecordsAndPrintsID(t *testing.T) {
 	dir := fbHome(t)
-	mainDir, wt := repo(t)
+	mainDir, wt := Repo(t)
 	old, _ := os.Getwd()
 	if err := os.Chdir(wt); err != nil {
 		t.Fatal(err)

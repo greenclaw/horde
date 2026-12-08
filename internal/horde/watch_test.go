@@ -25,7 +25,7 @@ type fakeSession struct{ id, profile, path, status string }
 
 func newDeckRig(t *testing.T) *deckRig {
 	t.Helper()
-	mainDir, wt := repo(t)
+	mainDir, wt := Repo(t)
 	r := &deckRig{t: t, main: mainDir, wt: wt, home: fbHome(t), fake: t.TempDir(), bin: t.TempDir()}
 	script := `#!/bin/sh
 p=default
@@ -84,7 +84,7 @@ func (r *deckRig) sessions(s ...fakeSession) {
 		if err != nil {
 			r.t.Fatal(err)
 		}
-		write(r.t, filepath.Join(r.fake, name), string(b))
+		Write(r.t, filepath.Join(r.fake, name), string(b))
 	}
 	put("all.json", all)
 	for p, rows := range profiles {
@@ -96,7 +96,7 @@ func (r *deckRig) sessions(s ...fakeSession) {
 func (r *deckRig) taskTree(branch, task string) string {
 	r.t.Helper()
 	dir := filepath.Join(filepath.Dir(r.main), strings.ReplaceAll(branch, "/", "-"))
-	git(r.t, r.main, "worktree", "add", "-q", dir, "-b", branch)
+	Git(r.t, r.main, "worktree", "add", "-q", dir, "-b", branch)
 	if task != "" {
 		if err := os.MkdirAll(filepath.Join(r.main, ".horde", "tasks", task), 0o755); err != nil {
 			r.t.Fatal(err)
@@ -135,15 +135,15 @@ func (r *deckRig) sends() int {
 	return strings.Count(string(b), " session send ")
 }
 
-func (r *deckRig) alive(id string) { write(r.t, filepath.Join(r.fake, "alive.ad_"+id), "") }
+func (r *deckRig) alive(id string) { Write(r.t, filepath.Join(r.fake, "alive.ad_"+id), "") }
 
 // status sets what send-status answers for the sends to id.
-func (r *deckRig) status(id, answer string) { write(r.t, filepath.Join(r.fake, "status."+id), answer) }
+func (r *deckRig) status(id, answer string) { Write(r.t, filepath.Join(r.fake, "status."+id), answer) }
 
 func (r *deckRig) state() watchState {
 	r.t.Helper()
 	var s watchState
-	if err := json.Unmarshal([]byte(read(r.t, filepath.Join(r.home, "watch.json"))), &s); err != nil {
+	if err := json.Unmarshal([]byte(Read(r.t, filepath.Join(r.home, "watch.json"))), &s); err != nil {
 		r.t.Fatal(err)
 	}
 	return s
@@ -190,7 +190,7 @@ func (r *deckRig) age(d time.Duration) {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	write(r.t, filepath.Join(r.home, "watch.json"), string(b))
+	Write(r.t, filepath.Join(r.home, "watch.json"), string(b))
 }
 
 // claimed writes a claim file by hand.
@@ -208,7 +208,7 @@ func (r *deckRig) claimed(id, session string, lease time.Duration, done bool) {
 	if err := os.MkdirAll(filepath.Join(r.home, "claims"), 0o700); err != nil {
 		r.t.Fatal(err)
 	}
-	write(r.t, filepath.Join(r.home, "claims", id+".json"), string(b))
+	Write(r.t, filepath.Join(r.home, "claims", id+".json"), string(b))
 }
 
 func TestWatchOneMessagePerLiveLead(t *testing.T) {
@@ -256,7 +256,7 @@ func TestWatchOneMessagePerLiveLead(t *testing.T) {
 			t.Errorf("no send line for %s:\n%s", id, out)
 		}
 	}
-	log := read(t, filepath.Join(r.fake, "log"))
+	log := Read(t, filepath.Join(r.fake, "log"))
 	for _, want := range []string{"personal session send --queue --json --message-file - lead-main", "default session send --queue --json --message-file - lead-wt"} {
 		if !strings.Contains(log, want) {
 			t.Errorf("missing %q:\n%s", want, log)
@@ -293,7 +293,7 @@ func TestWatchRefusedSendIsRetriedOnlyToThatLead(t *testing.T) {
 	r.sessions(fakeSession{"a", "personal", r.main, "waiting"}, fakeSession{"b", "personal", r.wt, "waiting"})
 	id := r.note("x")
 	fail := filepath.Join(r.fake, "fail.a")
-	write(t, fail, "")
+	Write(t, fail, "")
 	out := r.tick()
 	if o := r.to(id, "a"); !o.Offered.IsZero() || o.Failed != 1 || !strings.Contains(out, "target not running") || !strings.Contains(out, "exit status 1") {
 		t.Fatalf("%+v:\n%s", o, out)
@@ -315,7 +315,7 @@ func TestWatchSendWithALingeringChildSucceeds(t *testing.T) {
 	id := r.note("x")
 	path := filepath.Join(r.bin, "agent-deck")
 	const last = `log")" ;;`
-	script := read(t, path)
+	script := Read(t, path)
 	if !strings.Contains(script, last) {
 		t.Fatal("the fake changed")
 	}
@@ -418,7 +418,7 @@ func TestWatchBadStateSendsNothingAndSeeds(t *testing.T) {
 			r.sessions(fakeSession{"lead", "personal", r.main, "waiting"})
 			old := r.note("old")
 			state := filepath.Join(r.home, "watch.json")
-			write(t, state, content)
+			Write(t, state, content)
 			if name == "unreadable" {
 				if err := os.Chmod(state, 0); err != nil {
 					t.Fatal(err)
@@ -503,7 +503,7 @@ func TestWatchPlist(t *testing.T) {
 	}
 	if runtime.GOOS == "darwin" {
 		file := filepath.Join(t.TempDir(), "w.plist")
-		write(t, file, out)
+		Write(t, file, out)
 		if o, err := exec.Command("/usr/bin/plutil", "-lint", file).CombinedOutput(); err != nil {
 			t.Errorf("plutil: %v: %s", err, o)
 		}
@@ -547,12 +547,12 @@ func TestWatchForgetsDoneAndVanishedIDs(t *testing.T) {
 	r.claimed(done, "lead", time.Hour, true)
 	path := filepath.Join(r.home, "feedback.jsonl")
 	var rest []string
-	for _, line := range strings.SplitAfter(read(t, path), "\n") {
+	for _, line := range strings.SplitAfter(Read(t, path), "\n") {
 		if !strings.Contains(line, `"text":"gone"`) {
 			rest = append(rest, line)
 		}
 	}
-	write(t, path, strings.Join(rest, ""))
+	Write(t, path, strings.Join(rest, ""))
 	r.tick()
 	if o := r.offered(); len(o) != 1 || r.to(kept, "lead").Offered.IsZero() || o[gone] != nil {
 		t.Fatalf("%+v", o)
@@ -627,7 +627,7 @@ func TestWatchFailedDeliveryIsResentOnlyToThatLead(t *testing.T) {
 	if r.received("a", id) != 2 || r.received("b", id) != 1 {
 		t.Fatalf("after delivery: a %d, b %d", r.received("a", id), r.received("b", id))
 	}
-	if log := read(t, filepath.Join(r.fake, "log")); !strings.Contains(log, "default session send-status s-a-") {
+	if log := Read(t, filepath.Join(r.fake, "log")); !strings.Contains(log, "default session send-status s-a-") {
 		t.Errorf("not asked in the recipient's profile:\n%s", log)
 	}
 }
@@ -639,7 +639,7 @@ func TestWatchFailedAttemptsStopAtThree(t *testing.T) {
 			if how == "failed later" {
 				r.status("a", `{"state":"failed"}`)
 			} else {
-				write(t, filepath.Join(r.fake, "fail.a"), "")
+				Write(t, filepath.Join(r.fake, "fail.a"), "")
 			}
 			var out strings.Builder
 			for range 6 {
@@ -647,7 +647,7 @@ func TestWatchFailedAttemptsStopAtThree(t *testing.T) {
 			}
 			r.age(3 * time.Hour) // the 2h re-offer does not revive it either
 			out.WriteString(r.tick())
-			attempts := strings.Count(read(t, filepath.Join(r.fake, "log")), "--message-file - a\n")
+			attempts := strings.Count(Read(t, filepath.Join(r.fake, "log")), "--message-file - a\n")
 			if attempts != 3 || r.to(id, "a").Failed != 3 {
 				t.Fatalf("%d attempts, %+v:\n%s", attempts, r.to(id, "a"), out.String())
 			}
@@ -825,7 +825,7 @@ func TestWatchReminders(t *testing.T) {
 
 func TestWatchRemindersMultiRepoDoesNotPruneOtherRepo(t *testing.T) {
 	r := newDeckRig(t)
-	repoB, _ := repo(t)
+	repoB, _ := Repo(t)
 	r.sessions(
 		fakeSession{"lead-a", "personal", r.main, "waiting"},
 		fakeSession{"lead-b", "personal", repoB, "waiting"},
@@ -867,7 +867,7 @@ func TestWatchBadStateSeedsRemindersToo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	write(t, filepath.Join(r.home, "watch.json"), "{not json")
+	Write(t, filepath.Join(r.home, "watch.json"), "{not json")
 	out := r.tick()
 	if r.sends() != 0 || !strings.Contains(out, "nothing sent") {
 		t.Fatalf("%d sends: %s", r.sends(), out)
@@ -948,7 +948,7 @@ func (r *deckRig) sessionsFull(s ...fakeFullSession) {
 		if err != nil {
 			r.t.Fatal(err)
 		}
-		write(r.t, filepath.Join(r.fake, name), string(b))
+		Write(r.t, filepath.Join(r.fake, name), string(b))
 	}
 	put("all.json", all)
 	for p, rows := range profiles {
@@ -958,7 +958,7 @@ func (r *deckRig) sessionsFull(s ...fakeFullSession) {
 
 func (r *deckRig) registerRepos(repos ...string) {
 	r.t.Helper()
-	write(r.t, filepath.Join(r.home, "repos"), strings.Join(repos, "\n")+"\n")
+	Write(r.t, filepath.Join(r.home, "repos"), strings.Join(repos, "\n")+"\n")
 }
 
 func (r *deckRig) writeBrief(repoMain, taskID, leadTitle string) string {
@@ -968,17 +968,17 @@ func (r *deckRig) writeBrief(repoMain, taskID, leadTitle string) string {
 		r.t.Fatal(err)
 	}
 	content := fmt.Sprintf("# Task %s: test\nTicket: none     Lead session: %s     Base: main @ abcdef1\n\n## Run config\nMode: session\n", taskID, leadTitle)
-	write(r.t, filepath.Join(taskDir, "brief.md"), content)
+	Write(r.t, filepath.Join(taskDir, "brief.md"), content)
 	return taskDir
 }
 
-func (r *deckRig) writeStopCheck(taskDir string, sc stopCheck) {
+func (r *deckRig) writeStopCheck(taskDir string, sc StopCheck) {
 	r.t.Helper()
 	b, err := json.Marshal(sc)
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	write(r.t, filepath.Join(taskDir, "stop-check.json"), string(b))
+	Write(r.t, filepath.Join(taskDir, "stop-check.json"), string(b))
 }
 
 func (r *deckRig) setupAgy() string {
@@ -1018,7 +1018,7 @@ func TestWatchExecClaimedOfferedOnceAndPrunedOnShip(t *testing.T) {
 	}
 
 	taskDir := r.writeBrief(r.main, "T1", "my-lead")
-	sc := stopCheck{OK: true, ReportSHA256: "abc123", Head: "deadbeef", CheckedAt: time.Now().Format(time.RFC3339Nano)}
+	sc := StopCheck{OK: true, ReportSHA256: "abc123", Head: "deadbeef", CheckedAt: time.Now().Format(time.RFC3339Nano)}
 	r.writeStopCheck(taskDir, sc)
 	wantID := claimedEventID(canon(taskDir), sc)
 
@@ -1046,7 +1046,7 @@ func TestWatchExecClaimedOfferedOnceAndPrunedOnShip(t *testing.T) {
 	}
 
 	// Shipping the task removes the ex- event from state.
-	write(t, filepath.Join(taskDir, "ship.json"), `{"pr":1}`)
+	Write(t, filepath.Join(taskDir, "ship.json"), `{"pr":1}`)
 	r.tick()
 	if r.offered()[wantID] != nil {
 		t.Fatalf("expected %s to be pruned after ship.json, offers=%+v", wantID, r.offered())
@@ -1060,7 +1060,7 @@ func TestWatchExecClaimedGaveUpRewriteSameID(t *testing.T) {
 	r.tick() // seed repo
 
 	taskDir := r.writeBrief(r.main, "T2", "my-lead")
-	sc := stopCheck{
+	sc := StopCheck{
 		OK:        false,
 		GaveUp:    true,
 		Problems:  []string{"report.json is missing", "second problem"},
@@ -1105,9 +1105,9 @@ func TestWatchExecClaimedSkipsClaudeChildOfLead(t *testing.T) {
 	)
 
 	ccDir := r.writeBrief(r.main, "CC1", "my-lead")
-	r.writeStopCheck(ccDir, stopCheck{OK: true, Tree: wtCC, Session: "cc-sess-1", ReportSHA256: "s1", Head: "h1"})
+	r.writeStopCheck(ccDir, StopCheck{OK: true, Tree: wtCC, Session: "cc-sess-1", ReportSHA256: "s1", Head: "h1"})
 	agyDir := r.writeBrief(r.main, "AGY1", "my-lead")
-	agySC := stopCheck{OK: true, Tree: wtAgy, ReportSHA256: "s2", Head: "h2"}
+	agySC := StopCheck{OK: true, Tree: wtAgy, ReportSHA256: "s2", Head: "h2"}
 	r.writeStopCheck(agyDir, agySC)
 
 	r.tick()
@@ -1136,7 +1136,7 @@ func TestWatchExecClaimedNestedLeadGetsNotice(t *testing.T) {
 	r.tick() // seed repo
 
 	taskDir := r.writeBrief(r.main, "NEST1", "nested-lead")
-	sc := stopCheck{OK: true, Tree: wtExec, Session: "cc-nest-1", ReportSHA256: "r1", Head: "h1"}
+	sc := StopCheck{OK: true, Tree: wtExec, Session: "cc-nest-1", ReportSHA256: "r1", Head: "h1"}
 	r.writeStopCheck(taskDir, sc)
 
 	r.tick()
@@ -1147,7 +1147,7 @@ func TestWatchExecClaimedNestedLeadGetsNotice(t *testing.T) {
 
 func TestWatchExecLeadFallbackAndProfilePreference(t *testing.T) {
 	r := newDeckRig(t)
-	otherRepo, _ := repo(t)
+	otherRepo, _ := Repo(t)
 	r.registerRepos(r.main, otherRepo)
 
 	// Two sessions share title "shared-lead": one in r.main's profile ("personal"), one in "work".
@@ -1161,7 +1161,7 @@ func TestWatchExecLeadFallbackAndProfilePreference(t *testing.T) {
 
 	// 1. Profile preference: "shared-lead" resolves uniquely to lead-repo in r.main's profile.
 	tPref := r.writeBrief(r.main, "PREF", "shared-lead")
-	scPref := stopCheck{OK: true, ReportSHA256: "p1", Head: "h1"}
+	scPref := StopCheck{OK: true, ReportSHA256: "p1", Head: "h1"}
 	r.writeStopCheck(tPref, scPref)
 	r.tick()
 	if r.received("lead-repo", claimedEventID(canon(tPref), scPref)) != 1 || r.sent("lead-other-prof") != "" {
@@ -1171,7 +1171,7 @@ func TestWatchExecLeadFallbackAndProfilePreference(t *testing.T) {
 
 	// 2. Missing lead: falls back to r.main's live non-executor leads with "lead session ghost not found".
 	tMiss := r.writeBrief(r.main, "MISS", "ghost")
-	scMiss := stopCheck{OK: true, ReportSHA256: "m1", Head: "h1"}
+	scMiss := StopCheck{OK: true, ReportSHA256: "m1", Head: "h1"}
 	r.writeStopCheck(tMiss, scMiss)
 	r.tick()
 	missID := claimedEventID(canon(tMiss), scMiss)
@@ -1187,7 +1187,7 @@ func TestWatchExecLeadFallbackAndProfilePreference(t *testing.T) {
 
 	// 3. Ambiguous lead ("dup-lead" has 2 live matches in personal): falls back with "lead session dup-lead ambiguous".
 	tAmb := r.writeBrief(r.main, "AMB", "dup-lead")
-	scAmb := stopCheck{OK: true, ReportSHA256: "a1", Head: "h1"}
+	scAmb := StopCheck{OK: true, ReportSHA256: "a1", Head: "h1"}
 	r.writeStopCheck(tAmb, scAmb)
 	r.tick()
 	ambID := claimedEventID(canon(tAmb), scAmb)
@@ -1198,7 +1198,7 @@ func TestWatchExecLeadFallbackAndProfilePreference(t *testing.T) {
 
 	// 4. agent-deck profile list failing during lead lookup: NO offer and NO fallback; retries next tick.
 	tErr := r.writeBrief(r.main, "PERR", "work-lead")
-	scErr := stopCheck{OK: true, ReportSHA256: "e1", Head: "h1"}
+	scErr := StopCheck{OK: true, ReportSHA256: "e1", Head: "h1"}
 	r.writeStopCheck(tErr, scErr)
 	r.sessionsFull(
 		fakeFullSession{id: "lead-repo", title: "shared-lead", profile: "personal", path: r.main, status: "waiting"},
@@ -1246,7 +1246,7 @@ func TestWatchExecStalledAntigravity(t *testing.T) {
 	recentTime := time.Now().Add(-5 * time.Minute).Truncate(time.Second)
 	touchDB := func(name string, mt time.Time) {
 		p := filepath.Join(convDir, name+".db")
-		write(t, p, "db")
+		Write(t, p, "db")
 		if err := os.Chtimes(p, mt, mt); err != nil {
 			t.Fatal(err)
 		}
@@ -1258,7 +1258,7 @@ func TestWatchExecStalledAntigravity(t *testing.T) {
 	dIdle := r.writeBrief(r.main, "STALL1", "my-lead")
 	r.writeBrief(r.main, "FRESH1", "my-lead")
 	dClaimed := r.writeBrief(r.main, "DONE1", "my-lead")
-	r.writeStopCheck(dClaimed, stopCheck{OK: true, Tree: wtClaimed, CheckedAt: oldTime.Add(time.Minute).Format(time.RFC3339Nano), ReportSHA256: "r1", Head: "h1"})
+	r.writeStopCheck(dClaimed, StopCheck{OK: true, Tree: wtClaimed, CheckedAt: oldTime.Add(time.Minute).Format(time.RFC3339Nano), ReportSHA256: "r1", Head: "h1"})
 	r.writeBrief(r.main, "UNK1", "my-lead")
 
 	out := r.tick()
@@ -1291,14 +1291,14 @@ func TestWatchExecStalledIgnoresAClaim(t *testing.T) {
 	activity := time.Now().Add(-20 * time.Minute).Truncate(time.Second)
 	cases := []struct {
 		task   string
-		sc     stopCheck
+		sc     StopCheck
 		before time.Duration // the check's age relative to the activity
 		stalls bool
 	}{
-		{"OKNEAR", stopCheck{OK: true, ReportSHA256: "r1", Head: "h1"}, 30 * time.Second, false},
-		{"OKFAR", stopCheck{OK: true, ReportSHA256: "r2", Head: "h2"}, 2 * time.Hour, true}, // a fix round after the claim went idle
-		{"REFNEAR", stopCheck{Problems: []string{"p"}, ReportSHA256: "r3", Head: "h3"}, 4 * time.Minute, false},
-		{"REFOLD", stopCheck{Problems: []string{"p"}, ReportSHA256: "r4", Head: "h4"}, 10 * time.Minute, true},
+		{"OKNEAR", StopCheck{OK: true, ReportSHA256: "r1", Head: "h1"}, 30 * time.Second, false},
+		{"OKFAR", StopCheck{OK: true, ReportSHA256: "r2", Head: "h2"}, 2 * time.Hour, true}, // a fix round after the claim went idle
+		{"REFNEAR", StopCheck{Problems: []string{"p"}, ReportSHA256: "r3", Head: "h3"}, 4 * time.Minute, false},
+		{"REFOLD", StopCheck{Problems: []string{"p"}, ReportSHA256: "r4", Head: "h4"}, 10 * time.Minute, true},
 	}
 	sessions := []fakeFullSession{{id: "lead-1", title: "my-lead", profile: "personal", path: r.main, status: "waiting"}}
 	dirs := map[string]string{}
@@ -1306,7 +1306,7 @@ func TestWatchExecStalledIgnoresAClaim(t *testing.T) {
 		wt := r.taskTree("feature/task/"+c.task, c.task)
 		sessions = append(sessions, fakeFullSession{id: "agy-" + c.task, title: c.task, profile: "personal", path: wt, status: "waiting", tool: "antigravity", conversation: "conv-" + c.task})
 		p := filepath.Join(convDir, "conv-"+c.task+".db")
-		write(t, p, "db")
+		Write(t, p, "db")
 		if err := os.Chtimes(p, activity, activity); err != nil {
 			t.Fatal(err)
 		}
@@ -1329,12 +1329,12 @@ func TestWatchExecStalledIgnoresAClaim(t *testing.T) {
 
 func TestWatchExecPerRepoSeed(t *testing.T) {
 	r := newDeckRig(t)
-	repoB, _ := repo(t)
+	repoB, _ := Repo(t)
 	r.sessionsFull(fakeFullSession{id: "lead-1", title: "my-lead", profile: "personal", path: r.main, status: "waiting"})
 
 	// Repo A already has a task with stop-check.json before first tick.
 	oldA := r.writeBrief(r.main, "OLDA", "my-lead")
-	r.writeStopCheck(oldA, stopCheck{OK: true, ReportSHA256: "a0", Head: "h0"})
+	r.writeStopCheck(oldA, StopCheck{OK: true, ReportSHA256: "a0", Head: "h0"})
 	r.registerRepos(r.main)
 
 	r.tick()
@@ -1344,9 +1344,9 @@ func TestWatchExecPerRepoSeed(t *testing.T) {
 
 	// Register repo B which already has an old task, and add a new task in repo A.
 	oldB := r.writeBrief(repoB, "OLDB", "my-lead")
-	r.writeStopCheck(oldB, stopCheck{OK: true, ReportSHA256: "b0", Head: "h0"})
+	r.writeStopCheck(oldB, StopCheck{OK: true, ReportSHA256: "b0", Head: "h0"})
 	newA := r.writeBrief(r.main, "NEWA", "my-lead")
-	scNewA := stopCheck{OK: true, ReportSHA256: "a1", Head: "h1"}
+	scNewA := StopCheck{OK: true, ReportSHA256: "a1", Head: "h1"}
 	r.writeStopCheck(newA, scNewA)
 	r.registerRepos(r.main, repoB)
 
@@ -1370,18 +1370,18 @@ func TestWatchExecLookupErrorsSkipWithoutStoppingTick(t *testing.T) {
 
 	// 1. Corrupt stop-check.json
 	badSC := r.writeBrief(r.main, "BADSC", "my-lead")
-	write(t, filepath.Join(badSC, "stop-check.json"), "{not json")
+	Write(t, filepath.Join(badSC, "stop-check.json"), "{not json")
 
 	// 2. Missing brief.md
 	noBrief := filepath.Join(r.main, ".horde", "tasks", "NOBRIEF")
 	if err := os.MkdirAll(noBrief, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	r.writeStopCheck(noBrief, stopCheck{OK: true, ReportSHA256: "nb", Head: "h"})
+	r.writeStopCheck(noBrief, StopCheck{OK: true, ReportSHA256: "nb", Head: "h"})
 
 	// 3. Healthy task in the same repo
 	good := r.writeBrief(r.main, "GOOD1", "my-lead")
-	scGood := stopCheck{OK: true, ReportSHA256: "g1", Head: "h1"}
+	scGood := StopCheck{OK: true, ReportSHA256: "g1", Head: "h1"}
 	r.writeStopCheck(good, scGood)
 
 	out := r.tick()
@@ -1398,9 +1398,9 @@ func TestWatchExecSeedDeferredOnSkippedTask(t *testing.T) {
 	r.sessionsFull(fakeFullSession{id: "lead-1", title: "my-lead", profile: "personal", path: r.main, status: "waiting"})
 
 	goodOld := r.writeBrief(r.main, "OLDGOOD", "my-lead")
-	r.writeStopCheck(goodOld, stopCheck{OK: true, ReportSHA256: "g0", Head: "h0"})
+	r.writeStopCheck(goodOld, StopCheck{OK: true, ReportSHA256: "g0", Head: "h0"})
 	badOld := r.writeBrief(r.main, "OLDBAD", "my-lead")
-	write(t, filepath.Join(badOld, "stop-check.json"), "{corrupt")
+	Write(t, filepath.Join(badOld, "stop-check.json"), "{corrupt")
 	r.registerRepos(r.main)
 
 	// First tick: repo IS seeded, OLDBAD goes into PendingSeedTasks, nothing sent.
@@ -1411,7 +1411,7 @@ func TestWatchExecSeedDeferredOnSkippedTask(t *testing.T) {
 	}
 
 	// Fix OLDBAD's stop-check.json: second tick seeds OLDBAD's claim without offering and clears PendingSeedTasks.
-	r.writeStopCheck(badOld, stopCheck{OK: true, Tree: r.wt, ReportSHA256: "b0", Head: "h0"})
+	r.writeStopCheck(badOld, StopCheck{OK: true, Tree: r.wt, ReportSHA256: "b0", Head: "h0"})
 	out = r.tick()
 	if r.sends() != 0 || slices.Contains(r.state().PendingSeedTasks, canon(badOld)) {
 		t.Fatalf("second tick should seed OLDBAD without sending: sends=%d pending=%v out:\n%s",
@@ -1420,7 +1420,7 @@ func TestWatchExecSeedDeferredOnSkippedTask(t *testing.T) {
 
 	// Third tick: a newly claimed task IS offered.
 	fresh := r.writeBrief(r.main, "NEW1", "my-lead")
-	scFresh := stopCheck{OK: true, ReportSHA256: "n1", Head: "h1"}
+	scFresh := StopCheck{OK: true, ReportSHA256: "n1", Head: "h1"}
 	r.writeStopCheck(fresh, scFresh)
 	r.tick()
 	if r.sends() != 1 || r.received("lead-1", claimedEventID(canon(fresh), scFresh)) != 1 {
@@ -1442,13 +1442,13 @@ func TestWatchExecPerTaskRetentionPrunesShippedAndKeepsErrored(t *testing.T) {
 
 	// Create a shipped-to-be claimed task and a stalled agy task.
 	shipDir := r.writeBrief(r.main, "SHIP1", "my-lead")
-	scShip := stopCheck{OK: true, ReportSHA256: "s1", Head: "h1"}
+	scShip := StopCheck{OK: true, ReportSHA256: "s1", Head: "h1"}
 	r.writeStopCheck(shipDir, scShip)
 	shipID := claimedEventID(canon(shipDir), scShip)
 
 	oldTime := time.Now().Add(-20 * time.Minute).Truncate(time.Second)
 	convPath := filepath.Join(convDir, "conv-keep.db")
-	write(t, convPath, "db")
+	Write(t, convPath, "db")
 	if err := os.Chtimes(convPath, oldTime, oldTime); err != nil {
 		t.Fatal(err)
 	}
@@ -1464,8 +1464,8 @@ func TestWatchExecPerTaskRetentionPrunesShippedAndKeepsErrored(t *testing.T) {
 
 	// Add a permanently broken sibling, ship SHIP1, and break KEEP1's conv lookup temporarily.
 	broken := r.writeBrief(r.main, "BROKEN1", "my-lead")
-	write(t, filepath.Join(broken, "stop-check.json"), "{bad")
-	write(t, filepath.Join(shipDir, "ship.json"), `{"pr":42}`)
+	Write(t, filepath.Join(broken, "stop-check.json"), "{bad")
+	Write(t, filepath.Join(shipDir, "ship.json"), `{"pr":42}`)
 	if err := os.Remove(convPath); err != nil {
 		t.Fatal(err)
 	}
@@ -1480,7 +1480,7 @@ func TestWatchExecPerTaskRetentionPrunesShippedAndKeepsErrored(t *testing.T) {
 	}
 
 	// Restore KEEP1's conv file: KEEP1 must NOT be re-offered.
-	write(t, convPath, "db")
+	Write(t, convPath, "db")
 	if err := os.Chtimes(convPath, oldTime, oldTime); err != nil {
 		t.Fatal(err)
 	}
@@ -1503,7 +1503,7 @@ func TestWatchExecLookupErrorStillOffersClaim(t *testing.T) {
 		fakeFullSession{id: "exec-b", title: "stray", profile: "personal", path: wt, status: "waiting", tool: "claude"},
 	)
 	taskDir := r.writeBrief(r.main, "TWO1", "my-lead")
-	sc := stopCheck{OK: true, Tree: wt, Session: "cc-two", ReportSHA256: "t1", Head: "h1"}
+	sc := StopCheck{OK: true, Tree: wt, Session: "cc-two", ReportSHA256: "t1", Head: "h1"}
 	r.writeStopCheck(taskDir, sc)
 	wantID := claimedEventID(canon(taskDir), sc)
 
@@ -1536,13 +1536,13 @@ func TestWatchExecEmptyToolStatusRowErrorWarnsAndKeeps(t *testing.T) {
 
 func TestWatchExecOfferContinuesOnMainLeadError(t *testing.T) {
 	r := newDeckRig(t)
-	otherRepo, _ := repo(t)
+	otherRepo, _ := Repo(t)
 	r.registerRepos(otherRepo)
 	r.sessionsFull(fakeFullSession{id: "other-lead", title: "other-lead", profile: "personal", path: otherRepo, status: "waiting"})
 	r.tick() // seed otherRepo
 
 	taskDir := r.writeBrief(otherRepo, "EX1", "other-lead")
-	sc := stopCheck{OK: true, ReportSHA256: "x1", Head: "h1"}
+	sc := StopCheck{OK: true, ReportSHA256: "x1", Head: "h1"}
 	r.writeStopCheck(taskDir, sc)
 	wantID := claimedEventID(canon(taskDir), sc)
 
@@ -1585,13 +1585,13 @@ func TestWatchExecStopCheckTimeUnparseableAndMissing(t *testing.T) {
 	warn := func(f string, a ...any) { warns = append(warns, fmt.Sprintf(f, a...)) }
 
 	p := filepath.Join(t.TempDir(), "stop-check.json")
-	write(t, p, "{}")
-	if _, ok := stopCheckTime(p, stopCheck{CheckedAt: "not-a-time"}, warn, "T1"); !ok || len(warns) != 1 || !strings.Contains(warns[0], "unparseable") {
+	Write(t, p, "{}")
+	if _, ok := stopCheckTime(p, StopCheck{CheckedAt: "not-a-time"}, warn, "T1"); !ok || len(warns) != 1 || !strings.Contains(warns[0], "unparseable") {
 		t.Fatalf("expected warning + mtime fallback, ok=%v warns=%v", ok, warns)
 	}
 
 	warns = nil
-	if _, ok := stopCheckTime(filepath.Join(t.TempDir(), "missing.json"), stopCheck{CheckedAt: "not-a-time"}, warn, "T2"); ok || len(warns) != 2 {
+	if _, ok := stopCheckTime(filepath.Join(t.TempDir(), "missing.json"), StopCheck{CheckedAt: "not-a-time"}, warn, "T2"); ok || len(warns) != 2 {
 		t.Fatalf("expected false + 2 warnings when both parse and stat fail, ok=%v warns=%v", ok, warns)
 	}
 }
@@ -1603,10 +1603,10 @@ func TestWatchExecOneShotLimitLogsWarn(t *testing.T) {
 	r.tick() // seed
 
 	taskDir := r.writeBrief(r.main, "FAIL1", "my-lead")
-	sc := stopCheck{OK: true, ReportSHA256: "f1", Head: "h1"}
+	sc := StopCheck{OK: true, ReportSHA256: "f1", Head: "h1"}
 	r.writeStopCheck(taskDir, sc)
 	wantID := claimedEventID(canon(taskDir), sc)
-	write(t, filepath.Join(r.fake, "fail.lead-1"), "")
+	Write(t, filepath.Join(r.fake, "fail.lead-1"), "")
 
 	var outBuf, errBuf strings.Builder
 	for range 4 {
@@ -1626,7 +1626,7 @@ func TestWatchExecOneShotLimitLogsWarn(t *testing.T) {
 func TestWatchExecIdleTickSkipsAgentDeck(t *testing.T) {
 	r := newDeckRig(t)
 	taskDir := r.writeBrief(r.main, "SHIPPED1", "my-lead")
-	write(t, filepath.Join(taskDir, "ship.json"), `{"pr":1}`)
+	Write(t, filepath.Join(taskDir, "ship.json"), `{"pr":1}`)
 	r.registerRepos(r.main)
 
 	r.tick()
@@ -1644,7 +1644,7 @@ func TestWatchExecDeckListFailureRetriesNextTick(t *testing.T) {
 	r.tick() // seed
 
 	taskDir := r.writeBrief(r.main, "RETRY1", "my-lead")
-	sc := stopCheck{OK: true, ReportSHA256: "r1", Head: "h1"}
+	sc := StopCheck{OK: true, ReportSHA256: "r1", Head: "h1"}
 	r.writeStopCheck(taskDir, sc)
 	wantID := claimedEventID(canon(taskDir), sc)
 
@@ -1670,7 +1670,7 @@ func TestWatchExecPermanentBrokenTaskDoesNotBlockNewClaims(t *testing.T) {
 	r.sessionsFull(fakeFullSession{id: "lead-1", title: "my-lead", profile: "personal", path: r.main, status: "waiting"})
 
 	broken := r.writeBrief(r.main, "PERMBAD", "my-lead")
-	write(t, filepath.Join(broken, "stop-check.json"), "{corrupt")
+	Write(t, filepath.Join(broken, "stop-check.json"), "{corrupt")
 	r.registerRepos(r.main)
 
 	// Tick 1: repo is seeded immediately; PERMBAD stays in PendingSeedTasks.
@@ -1681,7 +1681,7 @@ func TestWatchExecPermanentBrokenTaskDoesNotBlockNewClaims(t *testing.T) {
 
 	// Create a new valid claim after tick 1 while PERMBAD remains corrupt.
 	fresh := r.writeBrief(r.main, "FRESHCLAIM", "my-lead")
-	scFresh := stopCheck{OK: true, Tree: r.wt, ReportSHA256: "fc1", Head: "h1"}
+	scFresh := StopCheck{OK: true, Tree: r.wt, ReportSHA256: "fc1", Head: "h1"}
 	r.writeStopCheck(fresh, scFresh)
 	wantID := claimedEventID(canon(fresh), scFresh)
 
@@ -1708,14 +1708,14 @@ func TestWatchExecNonAbsStopCheckTreeMatchesStatus(t *testing.T) {
 	)
 	oldTime := time.Now().Add(-20 * time.Minute).Truncate(time.Second)
 	convPath := filepath.Join(convDir, "conv-rel.db")
-	write(t, convPath, "db")
+	Write(t, convPath, "db")
 	if err := os.Chtimes(convPath, oldTime, oldTime); err != nil {
 		t.Fatal(err)
 	}
 
 	taskDir := r.writeBrief(r.main, "REL1", "my-lead")
 	// stop-check.json with non-absolute tree and older checked_at: must NOT fall back to worktree-by-branch.
-	sc := stopCheck{OK: true, Tree: "relative/path", CheckedAt: oldTime.Add(-5 * time.Minute).Format(time.RFC3339Nano), ReportSHA256: "r1", Head: "h1"}
+	sc := StopCheck{OK: true, Tree: "relative/path", CheckedAt: oldTime.Add(-5 * time.Minute).Format(time.RFC3339Nano), ReportSHA256: "r1", Head: "h1"}
 	r.writeStopCheck(taskDir, sc)
 	claimID := claimedEventID(canon(taskDir), sc)
 
@@ -1759,7 +1759,7 @@ func TestWatchExecDoneClaimStopsTheOffer(t *testing.T) {
 	r.sessionsFull(fakeFullSession{id: "lead-1", title: "my-lead", profile: "personal", path: r.main, status: "waiting"})
 	r.tick() // seeds the repository
 	taskDir := r.writeBrief(r.main, "T1", "my-lead")
-	sc := stopCheck{OK: true, ReportSHA256: "abc123", Head: "deadbeef", CheckedAt: time.Now().Format(time.RFC3339Nano)}
+	sc := StopCheck{OK: true, ReportSHA256: "abc123", Head: "deadbeef", CheckedAt: time.Now().Format(time.RFC3339Nano)}
 	r.writeStopCheck(taskDir, sc)
 	id := claimedEventID(canon(taskDir), sc)
 	r.claimed(id, "lead-1", time.Hour, true)
@@ -1781,7 +1781,7 @@ func execRig(t *testing.T) (*deckRig, string) {
 	)
 	r.tick() // seeds the repository
 	taskDir := r.writeBrief(r.main, "T1", "my-lead")
-	sc := stopCheck{OK: true, ReportSHA256: "abc123", Head: "deadbeef", CheckedAt: time.Now().Format(time.RFC3339Nano)}
+	sc := StopCheck{OK: true, ReportSHA256: "abc123", Head: "deadbeef", CheckedAt: time.Now().Format(time.RFC3339Nano)}
 	r.writeStopCheck(taskDir, sc)
 	return r, claimedEventID(canon(taskDir), sc)
 }
@@ -1815,7 +1815,7 @@ func TestWatchOwnerLiveClaimHoldsTheOffer(t *testing.T) {
 
 func TestWatchExecDoneTakeThenRealTickDoesNotOffer(t *testing.T) {
 	r, id := execRig(t)
-	write(t, filepath.Join(r.fake, "fail.lead-1"), "") // the first send fails, so the id is in the state and still due
+	Write(t, filepath.Join(r.fake, "fail.lead-1"), "") // the first send fails, so the id is in the state and still due
 	r.tick()
 	if _, ok := r.offered()[id]; !ok || r.sent("lead-1") != "" {
 		t.Fatalf("setup: offers %v, sent %q", r.offered(), r.sent("lead-1"))
@@ -1840,12 +1840,12 @@ func TestWatchClaimReadFailureLeavesNoticesUnclaimedAndOffersGoOn(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	write(t, filepath.Join(r.home, "watch.json"), string(b))
+	Write(t, filepath.Join(r.home, "watch.json"), string(b))
 	// agent-deck runs after the first claim read: it turns the claims directory into a file
 	claims := filepath.Join(r.home, "claims")
 	t.Setenv("CLAIMS", claims)
 	path := filepath.Join(r.bin, "agent-deck")
-	executable(t, path, strings.Replace(read(t, path), "echo \"$p $*\"", "[ -f \"$CLAIMS\" ] || { rm -rf \"$CLAIMS\"; : > \"$CLAIMS\"; }\necho \"$p $*\"", 1))
+	executable(t, path, strings.Replace(Read(t, path), "echo \"$p $*\"", "[ -f \"$CLAIMS\" ] || { rm -rf \"$CLAIMS\"; : > \"$CLAIMS\"; }\necho \"$p $*\"", 1))
 	code, out := horde(t, "watch", "--repo", r.main)
 	if code != 0 || strings.Count(out, "reading claims for executor and owner notices") != 1 {
 		t.Fatalf("want one warning and exit 0, got %d: %s", code, out)

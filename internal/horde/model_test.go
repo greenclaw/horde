@@ -30,10 +30,10 @@ esac
 `)
 	all, _ := json.Marshal([]map[string]string{{"id": "sess-1", "title": "MC-1", "path": r.worktree, "profile": "personal"}})
 	show, _ := json.Marshal(map[string]string{"id": "sess-1", "tool": tool, "wrapper": wrapper, "model": model, "model_id": model, "model_version": "alias", "command": "claude"})
-	write(t, filepath.Join(r.fake, "all.json"), string(all))
-	write(t, filepath.Join(r.fake, "show.json"), string(show))
-	write(t, filepath.Join(r.fake, "command.json"), `{"ok":true,"kind":"model"}`)
-	write(t, filepath.Join(r.fake, "command.exit"), "0")
+	Write(t, filepath.Join(r.fake, "all.json"), string(all))
+	Write(t, filepath.Join(r.fake, "show.json"), string(show))
+	Write(t, filepath.Join(r.fake, "command.json"), `{"ok":true,"kind":"model"}`)
+	Write(t, filepath.Join(r.fake, "command.exit"), "0")
 	return r
 }
 
@@ -50,7 +50,7 @@ func (r *modelRig) sends() string {
 
 func TestModelSwitchRecordsReason(t *testing.T) {
 	r := newModelRig(t, "claude", "/x/ctx-500k {command}", "sonnet")
-	brief := read(t, filepath.Join(r.taskDir, "brief.md"))
+	brief := Read(t, filepath.Join(r.taskDir, "brief.md"))
 	code, out, errOut := r.model("opus", "hard", "task")
 	if code != 0 || !strings.Contains(out, "switched to opus") {
 		t.Fatalf("code %d out %q err %q", code, out, errOut)
@@ -62,17 +62,17 @@ func TestModelSwitchRecordsReason(t *testing.T) {
 	if row.Kind != "model" || row.Model != "opus" || row.Result != "switched" || row.Reason != "hard task" || row.At == "" {
 		t.Errorf("row: %+v", row)
 	}
-	if !strings.Contains(read(t, filepath.Join(r.fake, "deck.log")), "session command sess-1 /model opus") {
+	if !strings.Contains(Read(t, filepath.Join(r.fake, "deck.log")), "session command sess-1 /model opus") {
 		t.Errorf("no /model opus command")
 	}
-	if read(t, filepath.Join(r.taskDir, "brief.md")) != brief {
+	if Read(t, filepath.Join(r.taskDir, "brief.md")) != brief {
 		t.Error("brief changed")
 	}
 }
 
 func TestModelRefusedVerdictRecordsRefusedRow(t *testing.T) {
 	r := newModelRig(t, "claude", "", "sonnet")
-	write(t, filepath.Join(r.fake, "command.json"), `{"ok":false,"error":"busy"}`)
+	Write(t, filepath.Join(r.fake, "command.json"), `{"ok":false,"error":"busy"}`)
 	code, _, _ := r.model("opus", "why")
 	if code != 1 || !strings.Contains(r.sends(), `"result":"refused: busy"`) {
 		t.Fatalf("code %d sends %q", code, r.sends())
@@ -92,7 +92,7 @@ func TestModelRefusedBeforeAnySwitch(t *testing.T) {
 			if code, _, _ := r.model("opus"); code != 1 {
 				t.Errorf("code %d", code)
 			}
-			if r.sends() != "" || strings.Contains(read(t, filepath.Join(r.fake, "deck.log")), "session command") {
+			if r.sends() != "" || strings.Contains(Read(t, filepath.Join(r.fake, "deck.log")), "session command") {
 				t.Errorf("recorded or switched: %q", r.sends())
 			}
 		})
@@ -117,7 +117,7 @@ func TestModelFullIdSwitchesAndSymlinkedTaskDir(t *testing.T) {
 // After "switched; set failed" agent-deck still shows sonnet; the row says opus, so a switch back to sonnet runs.
 func TestModelSwitchBackAfterSetFailed(t *testing.T) {
 	r := newModelRig(t, "claude", "", "sonnet")
-	write(t, filepath.Join(r.taskDir, "sends.jsonl"), `{"kind":"model","model":"opus","result":"switched; set failed: x"}`+"\n")
+	Write(t, filepath.Join(r.taskDir, "sends.jsonl"), `{"kind":"model","model":"opus","result":"switched; set failed: x"}`+"\n")
 	if code, _, errOut := r.model("sonnet"); code != 0 {
 		t.Fatalf("code %d err %q", code, errOut)
 	}
@@ -129,7 +129,7 @@ func TestModelSwitchBackAfterSetFailed(t *testing.T) {
 // A switched row without "set failed" is no proof: agent-deck shows another model (restart, manual set), so the switch runs.
 func TestModelStaleSwitchedRowDoesNotBlock(t *testing.T) {
 	r := newModelRig(t, "claude", "", "sonnet")
-	write(t, filepath.Join(r.taskDir, "sends.jsonl"), `{"kind":"model","model":"opus","result":"switched"}`+"\n")
+	Write(t, filepath.Join(r.taskDir, "sends.jsonl"), `{"kind":"model","model":"opus","result":"switched"}`+"\n")
 	if code, _, errOut := r.model("opus"); code != 0 {
 		t.Fatalf("code %d err %q", code, errOut)
 	}
@@ -141,7 +141,7 @@ func TestModelRefusalNamesSource(t *testing.T) {
 		t.Errorf("err %q", errOut)
 	}
 	r = newModelRig(t, "claude", "", "sonnet")
-	write(t, filepath.Join(r.taskDir, "sends.jsonl"), `{"kind":"model","model":"opus","result":"switched; set failed: x"}`+"\n")
+	Write(t, filepath.Join(r.taskDir, "sends.jsonl"), `{"kind":"model","model":"opus","result":"switched; set failed: x"}`+"\n")
 	if _, _, errOut := r.model("opus"); !strings.Contains(errOut, "per sends.jsonl, set failed") {
 		t.Errorf("err %q", errOut)
 	}
@@ -153,7 +153,7 @@ func TestModelUnreadableSendsRefuses(t *testing.T) {
 		t.Fatal(err)
 	}
 	code, _, _ := r.model("opus")
-	if code != 1 || strings.Contains(read(t, filepath.Join(r.fake, "deck.log")), "session command") {
+	if code != 1 || strings.Contains(Read(t, filepath.Join(r.fake, "deck.log")), "session command") {
 		t.Errorf("code %d, switch ran", code)
 	}
 }
@@ -189,7 +189,7 @@ func TestModelUsage(t *testing.T) {
 func TestAlreadySwitchedFollowsLastSwitchedRow(t *testing.T) {
 	dir := t.TempDir()
 	put := func(lines ...string) {
-		write(t, filepath.Join(dir, "sends.jsonl"), strings.Join(lines, "\n")+"\n")
+		Write(t, filepath.Join(dir, "sends.jsonl"), strings.Join(lines, "\n")+"\n")
 	}
 	opus := `{"kind":"model","model":"opus","result":"switched"}`
 	sonnet := `{"kind":"model","model":"sonnet","result":"switched"}`

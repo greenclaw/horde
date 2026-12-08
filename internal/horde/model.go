@@ -25,7 +25,7 @@ func runModel(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "horde: model refused: "+format+"\n", a...)
 		return 1
 	}
-	dir, err := resolveTask(args[0])
+	dir, err := ResolveTask(args[0])
 	if err != nil {
 		fmt.Fprintln(stderr, "horde:", err)
 		return 1

@@ -38,19 +38,19 @@ type integrationShip struct {
 // gateTask applies what `horde ship <task> <pr>` applies, with the branch tip in the place of the pull request head.
 // pr is the integration pull request being shipped, 0 when there is none yet.
 func gateTask(arg string, pr int, stderr io.Writer) (t shipTask, err error) {
-	if t.dir, err = resolveTask(arg); err != nil {
+	if t.dir, err = ResolveTask(arg); err != nil {
 		return t, fmt.Errorf("task %s: %w", arg, err)
 	}
 	t.id = filepath.Base(t.dir)
 	fail := func(format string, a ...any) (shipTask, error) {
 		return t, fmt.Errorf("task %s: "+format, append([]any{t.id}, a...)...)
 	}
-	sc, problems := acceptCheck(t.dir, stderr, false)
-	if problems = append(reportProblems(t.dir, nil, true, ""), problems...); len(problems) > 0 {
+	sc, problems := AcceptCheck(t.dir, stderr, false)
+	if problems = append(ReportProblems(t.dir, nil, true, ""), problems...); len(problems) > 0 {
 		return fail("%s", strings.Join(problems, "\n"))
 	}
-	status, summary := reportStatus(t.dir)
-	if !acceptedStatus(status) {
+	status, summary := ReportStatus(t.dir)
+	if !AcceptedStatus(status) {
 		return fail("the executor reports status %s\n%s", status, summary)
 	}
 	t.summary = summary
@@ -60,7 +60,7 @@ func gateTask(arg string, pr int, stderr io.Writer) (t shipTask, err error) {
 	if why := critiqueRefusal(t.dir); why != "" {
 		return fail("%s", why)
 	}
-	common, err := commonDir(t.dir)
+	common, err := CommonDir(t.dir)
 	if err != nil {
 		return fail("%w", err)
 	}
@@ -118,7 +118,7 @@ func taskTip(t shipTask, pr int) (branch, tip string, err error) {
 	if tip == "" && pr > 0 {
 		var rec integrationShip
 		if data, err := os.ReadFile(filepath.Join(t.dir, "ship.json")); err == nil && json.Unmarshal(data, &rec) == nil &&
-			rec.PR == pr && commitIDRe.MatchString(rec.Tip) {
+			rec.PR == pr && CommitIDRe.MatchString(rec.Tip) {
 			tip = rec.Tip
 		}
 	}
