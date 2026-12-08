@@ -6,7 +6,7 @@ COMMIT ?= $(shell git rev-parse --short HEAD)
 
 .PHONY: build install test ship-bin
 build:
-	@mkdir -p bin && go build -ldflags "-s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT)" -o $(BIN) .
+	@mkdir -p bin && go build -ldflags "-s -w -X horde/internal/horde.version=$(VERSION) -X horde/internal/horde.commit=$(COMMIT)" -o $(BIN) ./cmd/horde
 test:
 	@go test ./...
 install: test build

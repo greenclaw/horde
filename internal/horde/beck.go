@@ -1,0 +1,462 @@
+package horde
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+)
+
+const beckUsage = "usage: horde beck [--on|--off [--session <id> [--force]]|--settings-only] [dir] [-- agent-deck launch flags]\n       --session names a session whose title is not <repo>-beck only together with --force"
+
+// beckExcluded run outside the sandbox (they need the network, the keychain or agent-deck's state). Every entry is an exact
+// subcommand prefix: a generic "horde *", "agent-deck *" or "gh *" would let the beck switch its own restriction off, launch an
+// unrestricted session or write code through gh. Never bare "git *": git apply, checkout and stash pop write tracked files.
+// "horde beck" is not listed, so inside the sandbox it cannot write the profile or the settings.
+var beckExcluded = []string{
+	"horde report *", "horde ship *", "horde close *", "horde done *", "horde adopt *", "horde tasks *", "horde status *",
+	"horde send *", "horde take *", "horde feedback *", "horde remind *", "horde launch *", "horde digest *", "horde version",
+	"agent-deck list *", "agent-deck session send *", "agent-deck session output *", "agent-deck session show *",
+	"agent-deck session children *", "agent-deck session current *", "agent-deck inbox drain *",
+	"gh pr create *", "gh pr view *", "gh pr list *", "gh pr checks *", "gh issue *", "gh run view *", "gh run list *",
+	"git push *", "git fetch *", "git -C * push *", "git -C * fetch *",
+}
+
+var anyCommentRe = regexp.MustCompile(`\s*<!--.*?-->`)
+
+// profileField is the value of a column-0 "Key:" line: comments cut, and the "TODO (default: X)" that syncProfile appends
+// for a template key with a default read as X. "" when the key is missing.
+func profileField(text, key string) string {
+	for _, line := range strings.Split(text, "\n") {
+		k, v, ok := strings.Cut(line, ":")
+		if !ok || k != key {
+			continue
+		}
+		v = strings.TrimSpace(anyCommentRe.ReplaceAllString(v, ""))
+		if rest, ok := strings.CutPrefix(v, "TODO (default:"); ok {
+			v = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(rest), ")"))
+		}
+		return v
+	}
+	return ""
+}
+
+// profileList splits a comma-separated profile value; TODO, none and empty give no entries.
+func profileList(v string) []string {
+	if strings.HasPrefix(v, "TODO") || strings.EqualFold(v, "none") {
+		return nil
+	}
+	var out []string
+	for _, e := range strings.Split(v, ",") {
+		if e = strings.Trim(strings.TrimSpace(e), "`"); e != "" {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// setProfileKey rewrites the "Key:" line to "Key: value" (keeping a trailing comment) or appends it.
+func setProfileKey(text, key, value string) string {
+	lines := strings.Split(text, "\n")
+	for i, line := range lines {
+		if k, _, ok := strings.Cut(line, ":"); ok && k == key {
+			lines[i] = key + ": " + value + commentRe.FindString(line)
+			return strings.Join(lines, "\n")
+		}
+	}
+	if text != "" && !strings.HasSuffix(text, "\n") {
+		text += "\n"
+	}
+	return text + key + ": " + value + "\n"
+}
+
+// beckPlan is what a launch needs from the profile and the tree.
+type beckPlan struct {
+	main, id, settings, role string
+	code                     []string
+}
+
+// beckID names the repository's files in <data dir>/beck.
+func beckID(main string) string {
+	return strings.Trim(nonAlnumRe.ReplaceAllString(strings.ToLower(filepath.Base(main)), "-"), "-") + "-" + sum(main)[:6]
+}
+
+// beckMain finds the main checkout of dir's repository.
+func beckMain(dir string) (string, error) {
+	common, err := commonDir(dir)
+	if err != nil {
+		return "", err
+	}
+	return realPath(filepath.Dir(common)), nil
+}
+
+// beckPrepare checks the profile and the tree, then regenerates the settings and role files. forceOn skips the
+// "Beck: on" check (--on validates before it flips the key).
+func beckPrepare(main string, forceOn bool) (beckPlan, error) {
+	p := beckPlan{main: main, id: beckID(main)}
+	profile := filepath.Join(main, ".horde", "profile.md")
+	data, err := os.ReadFile(profile)
+	if err != nil {
+		return p, fmt.Errorf("no %s: run horde init first", profile)
+	}
+	text := string(data)
+	if !forceOn && !strings.EqualFold(profileField(text, "Beck"), "on") {
+		return p, fmt.Errorf("Beck is off in %s: run horde beck --on", profile)
+	}
+	p.code = profileList(profileField(text, "Code dirs"))
+	if len(p.code) == 0 {
+		return p, fmt.Errorf("Code dirs is TODO or empty in %s: a beck with nothing closed is the old coordinator", profile)
+	}
+	open := []string{"docs", ".horde"}
+	if v := profileField(text, "Open dirs"); v != "" {
+		open = profileList(v)
+	}
+	for _, e := range append(append([]string{}, p.code...), open...) {
+		// ponytail: top-level names only, so every tracked top-level entry can be classified by name
+		if filepath.IsAbs(e) || strings.Contains(e, "/") || strings.Contains(e, "..") {
+			return p, fmt.Errorf("%q in Code dirs or Open dirs is not a top-level name or glob of the repository root", e)
+		}
+	}
+	files, err := gitOut("-c", "core.quotepath=off", "-C", main, "ls-files")
+	if err != nil {
+		return p, err
+	}
+	seen, unclassified := map[string]bool{}, []string{}
+	for _, f := range strings.Split(files, "\n") {
+		name, _, _ := strings.Cut(f, "/")
+		if name == "" || seen[name] {
+			continue
+		}
+		seen[name] = true
+		if !beckMatches(p.code, name) && !beckMatches(open, name) {
+			unclassified = append(unclassified, name)
+		}
+	}
+	if len(unclassified) > 0 {
+		return p, fmt.Errorf("top-level entries in neither Code dirs nor Open dirs of %s (a new code dir would stay open): %s", profile, strings.Join(unclassified, ", "))
+	}
+	if err := beckProjectSettings(main); err != nil {
+		return p, err
+	}
+	data2, err := dataDir()
+	if err != nil {
+		return p, err
+	}
+	dir := filepath.Join(data2, "beck")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return p, err
+	}
+	dir = realPath(dir)
+	p.settings, p.role = filepath.Join(dir, p.id+".json"), filepath.Join(dir, p.id+".md")
+	if strings.ContainsAny(p.settings, " \t") {
+		return p, fmt.Errorf("settings path %s has whitespace: agent-deck stores --settings as a split string", p.settings)
+	}
+	out, err := json.MarshalIndent(beckSettings(main, dir, p.code), "", "  ")
+	if err != nil {
+		return p, err
+	}
+	if err := writeAtomic(p.settings, append(out, '\n')); err != nil {
+		return p, err
+	}
+	role := fmt.Sprintf("You are the beck of %s (%s), launched by horde beck.\n"+
+		"Product code is closed to you in every tree of this repository (%s): the session's sandbox and permission rules refuse any write there, so do not try.\n"+
+		"Hand code changes to executors: write the brief with the delegate skill, then run horde launch <task dir> --harness claude|kimi. No other way of launching an executor is open to you.\n"+
+		"The owner switches this experiment off with horde beck --off.\n", filepath.Base(main), main, strings.Join(p.code, ", "))
+	return p, writeAtomic(p.role, []byte(role))
+}
+
+// beckConfigDirs are the Claude Code user-scope directories whose settings the beck must not write or inherit: the default
+// ~/.claude and, when set, $CLAUDE_CONFIG_DIR (the one Claude Code actually reads).
+func beckConfigDirs() []string {
+	var dirs []string
+	if home, err := os.UserHomeDir(); err == nil {
+		dirs = append(dirs, filepath.Join(home, ".claude"))
+	}
+	if d := os.Getenv("CLAUDE_CONFIG_DIR"); d != "" && (len(dirs) == 0 || filepath.Clean(d) != dirs[0]) {
+		dirs = append(dirs, filepath.Clean(d))
+	}
+	return dirs
+}
+
+// beckProjectSettings refuses a start whose settings already reopen what the beck's settings close: settings arrays merge
+// across scopes, so sandbox.excludedCommands there frees a command from the sandbox, and an Edit or Write allow rule is the
+// permission side of the same thing. It reads the user-scope settings.json (Claude Code's $CLAUDE_CONFIG_DIR, else
+// ~/.claude), the main tree's .claude/settings*.json and those one level under .worktrees/ (the depth the deny globs
+// cover). A file it cannot read or parse refuses the start: an unchecked file would fail open.
+func beckProjectSettings(main string) error {
+	var files []string
+	for _, pattern := range []string{filepath.Join(main, ".claude", "settings*.json"), filepath.Join(main, ".worktrees", "*", ".claude", "settings*.json")} {
+		got, err := filepath.Glob(pattern)
+		if err != nil {
+			return fmt.Errorf("cannot list %s: %v", pattern, err)
+		}
+		files = append(files, got...)
+	}
+	if dirs := beckConfigDirs(); len(dirs) > 0 {
+		user := filepath.Join(dirs[len(dirs)-1], "settings.json")
+		if _, err := os.Stat(user); !errors.Is(err, os.ErrNotExist) { // any other outcome, a permission error included, goes to the read below
+			files = append(files, user)
+		}
+	}
+	for _, f := range files {
+		data, err := os.ReadFile(f)
+		if err != nil {
+			return fmt.Errorf("cannot read %s: %v: the beck cannot tell what it allows", f, err)
+		}
+		var s struct {
+			Sandbox struct {
+				ExcludedCommands []any `json:"excludedCommands"`
+			}
+			Permissions struct {
+				Allow []string `json:"allow"`
+			}
+		}
+		if err := json.Unmarshal(data, &s); err != nil {
+			return fmt.Errorf("%s is not valid JSON (%v): the beck cannot tell what it allows", f, err)
+		}
+		if len(s.Sandbox.ExcludedCommands) > 0 {
+			return fmt.Errorf("%s sets sandbox.excludedCommands: those commands would run outside the beck's sandbox; remove the key", f)
+		}
+		for _, a := range s.Permissions.Allow {
+			if strings.HasPrefix(a, "Edit") || strings.HasPrefix(a, "Write") || strings.HasPrefix(a, "NotebookEdit") {
+				return fmt.Errorf("%s allows %q in permissions.allow: remove the entry", f, a)
+			}
+		}
+	}
+	return nil
+}
+
+func beckMatches(entries []string, name string) bool {
+	for _, e := range entries {
+		if ok, _ := filepath.Match(e, name); ok || e == name {
+			return true
+		}
+	}
+	return false
+}
+
+// beckSettings is the --settings file: the code entries are denied in the main checkout and in every worktree under
+// .worktrees/ (the sandbox covers Bash and what it starts, the Edit deny rules cover Edit, Write and NotebookEdit),
+// and so are the restriction's own inputs: the profile and <data dir>/beck.
+func beckSettings(main, beckDir string, code []string) map[string]any {
+	var deny, edit []string
+	for _, tree := range []string{main, filepath.Join(main, ".worktrees", "*")} {
+		for _, e := range code {
+			// both forms for every entry: a file, a directory, a glob and a path that does not exist yet (a worktree's go.mod)
+			// cannot be told apart from the main tree, and a rule that matches nothing fails open
+			p := filepath.Join(tree, e)
+			deny = append(deny, p)
+			edit = append(edit, "Edit(/"+p+")", "Edit(/"+filepath.Join(p, "**")+")")
+		}
+		// project settings merge with the --settings file: a beck that could write one could add an excluded command
+		s := filepath.Join(tree, ".claude", "settings*.json")
+		deny, edit = append(deny, s), append(edit, "Edit(/"+s+")")
+	}
+	for _, dir := range beckConfigDirs() {
+		s := filepath.Join(dir, "settings*.json")
+		deny, edit = append(deny, s), append(edit, "Edit(/"+s+")")
+	}
+	profile := filepath.Join(main, ".horde", "profile.md")
+	deny = append(deny, profile, beckDir)
+	edit = append(edit, "Edit(/"+profile+")", "Edit(/"+filepath.Join(beckDir, "**")+")")
+	return map[string]any{
+		"sandbox": map[string]any{
+			"enabled": true, "failIfUnavailable": true, "allowUnsandboxedCommands": false,
+			"filesystem":       map[string]any{"denyWrite": deny},
+			"excludedCommands": beckExcluded,
+			"network":          map[string]any{"allowLocalBinding": true},
+		},
+		"permissions": map[string]any{"deny": edit},
+	}
+}
+
+// beckLog appends one row to <data dir>/beck/log.jsonl: when the restriction was launched, switched on or off.
+func beckLog(main, event, session string) error {
+	data, err := dataDir()
+	if err != nil {
+		return err
+	}
+	dir := filepath.Join(data, "beck")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	row, _ := json.Marshal(struct {
+		Time    string `json:"time"`
+		Repo    string `json:"repo"`
+		Event   string `json:"event"`
+		Session string `json:"session"`
+	}{time.Now().Format(time.RFC3339), main, event, session})
+	f, err := os.OpenFile(filepath.Join(dir, "log.jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(append(row, '\n'))
+	return errors.Join(err, f.Close())
+}
+
+// beckSessions are the repository's beck sessions: titled <repo>-beck (or, with id, that session), with a path in the main
+// checkout or under it.
+func beckSessions(main, id string, force bool) (*deck, []deckSession, error) {
+	d, err := readDeck()
+	if err != nil {
+		return nil, nil, err
+	}
+	var out []deckSession
+	for _, s := range d.all {
+		p := realPath(s.Path)
+		if (id == "" && s.Title == filepath.Base(main)+"-beck" || id != "" && s.ID == id) && (p == main || strings.HasPrefix(p, main+string(filepath.Separator))) {
+			if id != "" && !force && s.Title != filepath.Base(main)+"-beck" { // an executor's id must not be switched by mistake
+				return nil, nil, fmt.Errorf("session %s is titled %q, not %s-beck: pass --force to switch it anyway", s.ID, s.Title, filepath.Base(main))
+			}
+			out = append(out, s)
+		}
+	}
+	return d, out, nil
+}
+
+func runBeck(args []string, stdout, stderr io.Writer) int {
+	var mode, dir string
+	var pass []string
+	for i, a := range args {
+		if a == "--" {
+			pass, args = args[i+1:], args[:i]
+			break
+		}
+	}
+	var session string
+	var force bool
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--session" && i+1 < len(args):
+			i++
+			session = args[i]
+		case strings.HasPrefix(a, "--session="):
+			session = strings.TrimPrefix(a, "--session=")
+		case a == "--force":
+			force = true
+		case a == "--on" || a == "--off" || a == "--settings-only":
+			if mode != "" {
+				fmt.Fprintln(stderr, beckUsage)
+				return 64
+			}
+			mode = a
+		case strings.HasPrefix(a, "-") || dir != "":
+			fmt.Fprintln(stderr, beckUsage)
+			return 64
+		default:
+			dir = a
+		}
+	}
+	if dir == "" {
+		dir = "."
+	}
+	if (session != "" || force) && (mode != "--on" && mode != "--off" || session == "") {
+		fmt.Fprintln(stderr, beckUsage)
+		return 64
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		fmt.Fprintln(stderr, "horde beck:", err)
+		return 1
+	}
+	fail := func(format string, a ...any) int {
+		fmt.Fprintf(stdout, "beck: refused "+format+"\n", a...)
+		return 1
+	}
+	main, err := beckMain(abs)
+	if err != nil {
+		return fail("%v", err)
+	}
+	switch mode {
+	case "--off":
+		return beckSwitch(main, false, session, force, stdout, fail)
+	case "--on":
+		return beckSwitch(main, true, session, force, stdout, fail)
+	}
+	abs = realPath(abs)
+	if abs != main && !strings.HasPrefix(abs, filepath.Join(main, ".worktrees")+string(filepath.Separator)) {
+		return fail("a beck runs in the main checkout or a tree under %s/.worktrees, not in %s", main, abs)
+	}
+	p, err := beckPrepare(main, false)
+	if err != nil {
+		return fail("%v", err)
+	}
+	if mode == "--settings-only" {
+		fmt.Fprintln(stdout, p.settings)
+		return 0
+	}
+	launch := append([]string{"launch", "-c", "claude", "-t", filepath.Base(main) + "-beck", "-g", filepath.Base(main),
+		"-model", "opus", "-effort", "high", "-no-parent", "-json", "-extra-arg", "--settings", "-extra-arg", p.settings,
+		"-instructions-file", p.role}, pass...)
+	out, err := doneRun(".", "agent-deck", append(launch, abs)...)
+	if err != nil {
+		return fail("%v", err)
+	}
+	fmt.Fprintln(stdout, out)
+	var row struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal([]byte(out), &row)
+	if err := beckLog(main, "launch", row.ID); err != nil {
+		fmt.Fprintln(stderr, "horde beck: log:", err)
+	}
+	fmt.Fprintf(stdout, "beck: launched with %s\n", p.settings)
+	return 0
+}
+
+// beckSwitch flips "Beck:" in the profile and moves the repository's beck sessions: on sets --settings and the role text,
+// off clears both (agent-deck session set), then a live session restarts and its conversation continues.
+func beckSwitch(main string, on bool, id string, force bool, stdout io.Writer, fail func(string, ...any) int) int {
+	event, value := "off", "off"
+	var p beckPlan
+	if on {
+		event, value = "on", "on"
+		var err error
+		if p, err = beckPrepare(main, true); err != nil {
+			return fail("%v", err)
+		}
+	}
+	// find the sessions first: a switch that reaches none must not flip the profile, or the owner believes a session is restricted
+	d, sessions, err := beckSessions(main, id, force)
+	if err != nil {
+		return fail("beck sessions: %v", err)
+	}
+	if len(sessions) == 0 {
+		fmt.Fprintf(stdout, "beck: no beck session matched %s in %s; pass a session id: horde beck --%s --session <id>\n", filepath.Base(main)+"-beck", main, event)
+		return 1
+	}
+	profile := filepath.Join(main, ".horde", "profile.md")
+	data, err := os.ReadFile(profile)
+	if err != nil {
+		return fail("no %s: run horde init first", profile)
+	}
+	if err := writeAtomic(profile, []byte(setProfileKey(string(data), "Beck", value))); err != nil {
+		return fail("%v", err)
+	}
+	fmt.Fprintf(stdout, "beck: Beck: %s in %s\n", value, profile)
+	for _, s := range sessions {
+		extra, instr := []string{"session", "set", s.ID, "extra-args", ""}, []string{"session", "set", s.ID, "instructions-file", ""}
+		if on {
+			extra, instr = []string{"session", "set", s.ID, "extra-args", "--", "--settings", p.settings}, []string{"session", "set", s.ID, "instructions-file", p.role}
+		}
+		live, lerr := d.live(s)
+		err := errors.Join(s.run(".", extra...), s.run(".", instr...), lerr)
+		if err == nil && live {
+			err = s.run(".", "session", "restart", "--force", s.ID)
+		}
+		if err != nil {
+			fmt.Fprintf(stdout, "beck: session %s (%s): %v; set extra-args and instructions-file and restart it by hand\n", s.ID, s.Title, err)
+			continue
+		}
+		beckLog(main, event, s.ID)
+		fmt.Fprintf(stdout, "beck: session %s (%s) %s", s.ID, s.Title, map[bool]string{true: "restricted", false: "unrestricted"}[on])
+		fmt.Fprintln(stdout, map[bool]string{true: ", restarted", false: ", not running: takes effect at its next start"}[live])
+	}
+	return 0
+}
