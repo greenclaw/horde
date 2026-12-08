@@ -55,7 +55,7 @@ func shipIntegration(args []string, pr int, review, reviewed string, keep bool, 
 		fmt.Fprintln(stdout, refuse)
 		return 1
 	}
-	if why := prTarget(main, pr, tasks[0].base); why != "" {
+	if why, _ := prTarget(main, pr, tasks[0].base); why != "" {
 		return notAccepted(stdout, why)
 	}
 	if !strings.HasPrefix(head, reviewed) {
@@ -115,8 +115,9 @@ func shipIntegration(args []string, pr int, review, reviewed string, keep bool, 
 	return 0
 }
 
-// prTarget refuses a pull request into another branch than the tasks' base, or one from a fork.
-func prTarget(main string, pr int, base string) string {
+// prTarget refuses a pull request into another branch than the tasks' base, or one from a fork; unknown: GitHub
+// could not be read (worth a re-run).
+func prTarget(main string, pr int, base string) (why string, unknown bool) {
 	out, err := doneRunFor(shipCallTimeout, nil, main, "gh", "pr", "view", strconv.Itoa(pr), "--json", "baseRefName,isCrossRepository")
 	var info struct {
 		BaseRefName       string
@@ -127,13 +128,13 @@ func prTarget(main string, pr int, base string) string {
 	}
 	switch {
 	case err != nil:
-		return fmt.Sprintf("the base branch of pull request #%d is unknown (%v)", pr, err)
+		return fmt.Sprintf("the base branch of pull request #%d is unknown (%v)", pr, err), true
 	case info.IsCrossRepository:
-		return fmt.Sprintf("pull request #%d comes from another repository", pr)
+		return fmt.Sprintf("pull request #%d comes from another repository", pr), false
 	case info.BaseRefName != base:
-		return fmt.Sprintf("pull request #%d targets %s, not %s, the base of the tasks", pr, info.BaseRefName, base)
+		return fmt.Sprintf("pull request #%d targets %s, not %s, the base of the tasks", pr, info.BaseRefName, base), false
 	}
-	return ""
+	return "", false
 }
 
 // recordIntegrationReview keeps the review of the integrated result: a copy and a row under .horde/integrations/<pr>/.

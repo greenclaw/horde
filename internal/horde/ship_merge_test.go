@@ -18,7 +18,7 @@ func mergeFixture(t *testing.T) (mainDir, taskDir, accepted string) {
 	git(t, mainDir, "remote", "add", "origin", mainDir)
 	git(t, mainDir, "branch", "trunk", accepted)
 	old := shipPRTarget
-	shipPRTarget = func(string, int, string) string { return "" }
+	shipPRTarget = func(string, int, string) (string, bool) { return "", false }
 	t.Cleanup(func() { shipPRTarget = old })
 	return mainDir, taskDir, accepted
 }
@@ -246,16 +246,23 @@ func TestShipBaseMergeRefusesFailedFetch(t *testing.T) {
 	}
 }
 
-// Base already holds the PR head (merged by hand, or a re-run after the ship command merged): B still comes from what
-// the lead's merges brought in, so code after the base merge is refused and docs still ship.
-func TestShipBaseMergeWhenBaseHoldsThePRHead(t *testing.T) {
+// Base already holds the PR head (merged by hand, or a re-run after the ship command merged): every parent of the lead's
+// merges is then in base, so a side branch would pass as base; the ship is refused whatever the files.
+func TestShipBaseMergeRefusesWhenBaseHoldsThePRHead(t *testing.T) {
 	for _, how := range []string{"fast-forward", "merge commit"} {
-		for file, ok := range map[string]bool{"pkg/evil.go": false, "docs/after.md": true} {
-			t.Run(how+" "+file, func(t *testing.T) {
-				mainDir, taskDir, _ := mergeFixture(t)
-				onBranch(t, mainDir, "trunk", map[string]string{"lib/base.go": "package lib\n"})
-				mergeIn(t, mainDir, "trunk", nil)
-				prH := commitFiles(t, mainDir, map[string]string{file: "x\n"}, "after the merge")
+		for _, merged := range []string{"base then docs", "side branch with code"} {
+			t.Run(how+" "+merged, func(t *testing.T) {
+				mainDir, taskDir, accepted := mergeFixture(t)
+				var prH string
+				if merged == "base then docs" {
+					onBranch(t, mainDir, "trunk", map[string]string{"lib/base.go": "package lib\n"})
+					mergeIn(t, mainDir, "trunk", nil)
+					prH = commitFiles(t, mainDir, map[string]string{"docs/after.md": "x\n"}, "after the merge")
+				} else {
+					git(t, mainDir, "branch", "side", accepted)
+					onBranch(t, mainDir, "side", map[string]string{"pkg/side.go": "package pkg\n"})
+					prH = mergeIn(t, mainDir, "side", nil)
+				}
 				task := git(t, mainDir, "rev-parse", "--abbrev-ref", "HEAD")
 				if how == "fast-forward" {
 					git(t, mainDir, "branch", "-f", "trunk", prH)
@@ -266,11 +273,30 @@ func TestShipBaseMergeWhenBaseHoldsThePRHead(t *testing.T) {
 				}
 				setPRHead(t, prH, nil)
 				code, out := horde(t, "ship", taskDir, "7")
-				if ok && code != 0 || !ok && (code != 1 || !strings.Contains(out, "(pkg/evil.go is outside Post-accept paths); the executor must claim completion again")) {
-					t.Errorf("got %d: %s", code, out)
+				want := "not accepted, nothing was run: pull request 7 is already in trunk; horde ship cannot tell what the merges brought in; the executor must claim completion again\n"
+				if code != 1 || out != want {
+					t.Errorf("got (%d, %q), want (1, %q)", code, out, want)
+				}
+				if _, err := os.Stat(filepath.Join(taskDir, "ship.json")); err == nil {
+					t.Error("ship.json written on refusal")
 				}
 			})
 		}
+	}
+}
+
+// GitHub could not be read for the PR target: a transient failure, the lead runs horde ship again.
+func TestShipBaseMergePRTargetUnknownSaysRunAgain(t *testing.T) {
+	mainDir, taskDir, _ := mergeFixture(t)
+	shipPRTarget = func(_ string, pr int, _ string) (string, bool) {
+		return "the base branch of pull request #7 is unknown (gh: timed out)", true
+	}
+	onBranch(t, mainDir, "trunk", map[string]string{"lib/base.go": "package lib\n"})
+	setPRHead(t, mergeIn(t, mainDir, "trunk", nil), nil)
+	code, out := horde(t, "ship", taskDir, "7")
+	want := "not accepted, nothing was run: base merge: the base branch of pull request #7 is unknown (gh: timed out); run horde ship again\n"
+	if code != 1 || out != want {
+		t.Errorf("got (%d, %q), want (1, %q)", code, out, want)
 	}
 }
 
@@ -289,8 +315,8 @@ func TestShipBaseMergePathRefusalIsNeverALeadStep(t *testing.T) {
 // Commits base brought in ship only into base: a pull request into another branch is refused.
 func TestShipBaseMergeRefusesPRIntoAnotherBranch(t *testing.T) {
 	mainDir, taskDir, _ := mergeFixture(t)
-	shipPRTarget = func(_ string, pr int, base string) string {
-		return "pull request #7 targets main, not " + base + ", the base of the tasks"
+	shipPRTarget = func(_ string, pr int, base string) (string, bool) {
+		return "pull request #7 targets main, not " + base + ", the base of the tasks", false
 	}
 	onBranch(t, mainDir, "trunk", map[string]string{"lib/base.go": "package lib\n"})
 	setPRHead(t, mergeIn(t, mainDir, "trunk", nil), nil)

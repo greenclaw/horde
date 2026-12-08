@@ -235,7 +235,8 @@ func matchPostAcceptGlob(pat, filePath string) bool {
 // one of globs. Without merges on prHead's first-parent line every commit must be a non-merge; with them (the lead
 // merged base, the brief's Base branch), the changes are read against a clean merge of base into acceptedHead.
 // lead is true when the refusal names the lead's own next step (no new claim from the executor).
-func checkPostAccept(main, base, acceptedHead, prHead string, globs []string) (rec *postAcceptRecord, reason string, lead bool) {
+// pr names the pull request in a refusal; 0 when there is none yet.
+func checkPostAccept(main, base, acceptedHead, prHead string, pr int, globs []string) (rec *postAcceptRecord, reason string, lead bool) {
 	if _, err := gitOut("-C", main, "cat-file", "-e", prHead+"^{commit}"); err != nil {
 		return nil, fmt.Sprintf("PR head %s not found locally; git fetch first", prHead), true
 	}
@@ -255,7 +256,7 @@ func checkPostAccept(main, base, acceptedHead, prHead string, globs []string) (r
 		return nil, fmt.Sprintf("git rev-list --merges failed: %v", err), false
 	}
 	if fields := strings.Fields(leadMerges); len(fields) > 0 {
-		return checkBaseMerge(main, base, acceptedHead, prHead, fields, globs)
+		return checkBaseMerge(main, base, acceptedHead, prHead, pr, fields, globs)
 	}
 	merges, err := gitOut("-C", main, "rev-list", "--merges", acceptedHead+".."+prHead)
 	if err != nil {
@@ -275,7 +276,7 @@ func checkPostAccept(main, base, acceptedHead, prHead string, globs []string) (r
 // of those merges that origin/<base> contains (what the lead's merges brought in from base, never the PR's own commits
 // even once base holds them), T a clean merge of B into acceptedHead, and T..prHead may touch only Post-accept paths.
 // Without such a parent (side-branch merges only) T is acceptedHead, so whatever the merges brought lands in T..prHead.
-func checkBaseMerge(main, base, acceptedHead, prHead string, merges, globs []string) (*postAcceptRecord, string, bool) {
+func checkBaseMerge(main, base, acceptedHead, prHead string, pr int, merges, globs []string) (*postAcceptRecord, string, bool) {
 	gitFailed := func(err error) (*postAcceptRecord, string, bool) {
 		return nil, baseMergeStep + "git failed (" + err.Error() + "); fix it and run horde ship again", true
 	}
@@ -300,6 +301,17 @@ func checkBaseMerge(main, base, acceptedHead, prHead string, merges, globs []str
 	if _, err := doneRunFor(netTimeout, nil, main, "git", "fetch", "origin", "+refs/heads/"+base+":refs/remotes/origin/"+base); err != nil {
 		line, _, _ := strings.Cut(err.Error(), "\n")
 		return nil, baseMergeStep + "git fetch origin " + base + " failed (" + line + "); check the brief's Base branch and the fetch, then run horde ship again", true
+	}
+	// once base holds the PR head, every parent of the merges is in base too: a side branch would pass as base
+	inBase := exec.Command("git", "-C", main, "merge-base", "--is-ancestor", prHead, "refs/remotes/origin/"+base)
+	if err := inBase.Run(); err == nil {
+		what := fmt.Sprintf("pull request %d", pr)
+		if pr == 0 {
+			what = "the tip " + prHead
+		}
+		return nil, what + " is already in " + base + "; horde ship cannot tell what the merges brought in; the executor must claim completion again", true
+	} else if ee := (*exec.ExitError)(nil); !errors.As(err, &ee) || ee.ExitCode() != 1 {
+		return gitFailed(fmt.Errorf("git merge-base --is-ancestor %s origin/%s: %v", prHead, base, err))
 	}
 	from, b := acceptedHead, ""
 	for _, m := range merges { // newest first
@@ -582,10 +594,12 @@ func runShip(args []string, stdout, stderr io.Writer) int {
 			var reason string
 			var lead bool
 			base := briefBase(taskDir)
-			postAccept, reason, lead = checkPostAccept(main, base, sc.Head, head, globs)
+			postAccept, reason, lead = checkPostAccept(main, base, sc.Head, head, pr, globs)
 			if reason == "" && postAccept != nil && len(postAccept.Merges) > 0 {
 				// commits that base brought in ship only into base itself
-				if why := shipPRTarget(main, pr, base); why != "" {
+				if why, unknown := shipPRTarget(main, pr, base); unknown {
+					reason, lead = baseMergeStep+why+"; run horde ship again", true
+				} else if why != "" {
 					reason, lead = baseMergeStep+why+"; ship it into "+base+" or have the executor claim completion again", true
 				}
 			}
