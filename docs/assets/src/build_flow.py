@@ -22,8 +22,8 @@ from fontTools.varLib import instancer
 from fontTools import subset
 
 OUT = Path(__file__).resolve().parent.parent
-W, H = 1200, 520          # px; scene units are px / 2
-OX, OY = 190, 56          # scene origin of iso point (0, 0)
+W, H = 1200, 480          # px; scene units are px / 2
+OX, OY = 190, 36          # scene origin of iso point (0, 0)
 LOOP = 12.0
 
 PAL = {  # the greenclaw profile palette, backgrounds set to GitHub's

@@ -1,4 +1,6 @@
-<h1>Parallel Claude Code sessions.<br>Done means the checks passed.</h1>
+<h1>horde</h1>
+
+<p><b>Parallel Claude Code sessions. Done means the checks passed.</b></p>
 
 <p>
   horde lets one developer run many Claude Code sessions at once: a lead session writes the brief,
@@ -16,8 +18,8 @@
 
 <p>
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/terminal-dark.svg">
-    <img alt="A terminal: horde launches an executor for task FIX-1, the stop hook refuses its first claim of done because go test never ran, horde gate sends one fix round and then reports clean, horde ship prints DONE." src="docs/assets/terminal-light.svg" width="100%">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/flow-dark.svg">
+    <img alt="How a horde task moves: the lead writes a brief, horde launch hands work to three executors in their own worktrees, the stop hook refuses one executor's first claim of done until its checks pass, horde gate sends one fix round back to the same executor and then turns clean, and horde ship merges the pull request and removes the worktree." src="docs/assets/flow-light.svg" width="100%">
   </picture>
 </p>
 
@@ -35,11 +37,11 @@ With many sessions running at once, two things go wrong: an agent reports done w
 ## How it works
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/flow-dark.svg">
-  <img alt="The lead writes a brief, horde launch hands work to three executors in their own worktrees, the stop hook refuses one executor's first claim of done until its checks pass, horde gate sends one fix round back to the same executor and then turns clean, and horde ship merges the pull request and removes the worktree." src="docs/assets/flow-light.svg" width="100%">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/terminal-dark.svg">
+  <img alt="The same task in the lead's terminal: horde launch starts the executor, the stop hook refuses its first claim of done because go test never ran, horde gate sends one fix round and then reports clean, and horde ship prints DONE." src="docs/assets/terminal-light.svg" width="100%">
 </picture>
 
-The scene follows one task. The **lead** is the Claude Code session you talk to: it writes specs and ships, and does not write the code. An **executor** is a child session that implements one task in its own worktree. The **brief** is the task file the lead writes; the **report** is the file the executor hands back.
+The terminal shows the same task from the lead's side. The **lead** is the Claude Code session you talk to: it writes specs and ships, and does not write the code. An **executor** is a child session that implements one task in its own worktree. The **brief** is the task file the lead writes; the **report** is the file the executor hands back.
 
 <details>
 <summary>The same flow as a diagram</summary>

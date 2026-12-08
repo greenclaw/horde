@@ -8,9 +8,9 @@ ofl/jetbrainsmono; see docs/assets/NOTICE). The SVG embeds a woff2 subset as bas
 because an SVG shown through <img> cannot load web fonts.
 
 The terminal replays one task with real horde output lines: each command types itself
-with a cursor, a running state shows, then its output appears. CSS @keyframes only; under prefers-reduced-motion, and wherever CSS animation does not run,
-the SVG shows the final frame. The canvas outside the window is transparent, so the
-image sits on the GitHub page colour of either theme.
+behind a cursor, a running state shows, then its output appears. CSS @keyframes only.
+The static frame (prefers-reduced-motion, or no CSS animation) is the finished screen.
+Palette and window style match the flow scene (build_flow.py) and the profile terminal.
 """
 import argparse, base64, io
 from pathlib import Path
@@ -22,37 +22,36 @@ from fontTools import subset
 OUT = Path(__file__).resolve().parent.parent
 CHARS = "".join(chr(c) for c in range(0x20, 0x7F))
 
-THEMES = {  # the greenclaw profile palette (bg and grid unused: the canvas is transparent)
-    "dark": dict(bg="#0A0E14", panel="#0F161F", line="#1F2B3A", text="#E8EEF5", mute="#93A1B2",
-                 amber="#F4A63B", teal="#43D1BC", grid="#1B2634", glow=0.20),
-    "light": dict(bg="#F5F0E6", panel="#FBF8F1", line="#D8CDB8", text="#121C26", mute="#55626F",
-                  amber="#A85A00", teal="#0B7468", grid="#E3DAC8", glow=0.12),
+THEMES = {  # the greenclaw profile palette, backgrounds set to GitHub's (as in build_flow.py)
+    "dark": dict(bg="#0d1117", line="#1F2B3A", sep="#1A2430", text="#E8EEF5", mute="#93A1B2",
+                 amber="#F4A63B", teal="#43D1BC"),
+    "light": dict(bg="#ffffff", line="#D8CDB8", sep="#EAE3D6", text="#121C26", mute="#55626F",
+                  amber="#A85A00", teal="#0B7468"),
 }
 
-# Rows of the scene. cmd: typed at the prompt (type = start, end of typing); its output rows follow.
-# out rows: icon ("ok", "fail" or ""), colour class, text, t = second the row appears, run = second its
-# "running" state starts (shown on the same line until t). note = narration between commands.
-# Every out line is printed by horde (launch.go, hooks.go + ledger.go, gate_agent.go, ship_tasks.go,
-# the ship command's DONE); paths shortened to the task directory.
+# Rows. cmd: (verb, args) typed at the prompt during type=(start, end). out: icon ok/fail/"",
+# colour class, text, t = second it appears, run = second its running state starts.
+# Every out line is printed by horde (launch.go, hooks.go + ledger.go, gate_agent.go,
+# ship_tasks.go, the ship command's DONE); paths shortened to the task directory.
 ROWS = [
-    dict(kind="cmd", text="horde launch .horde/tasks/FIX-1 --harness claude", type=(0.6, 2.1)),
-    dict(kind="out", icon="ok", cls="out", text="launch: ok (claude on opus, effort medium)", run=2.3, t=3.6),
-    dict(kind="note", text="# executor implements, then claims it is done", t=4.6),
-    dict(kind="out", icon="fail", cls="bad", text="Stop refused: .horde/tasks/FIX-1/report.json is missing or invalid.", t=5.8),
-    dict(kind="out", icon="", cls="bad", text='- done_when[1] "go test ./...": never ran in the recorded session', t=6.2),
-    dict(kind="note", text="# executor runs go test ./..., claims again: accepted", t=7.4),
-    dict(kind="cmd", text="horde gate .horde/tasks/FIX-1", type=(8.4, 9.6)),
-    dict(kind="out", icon="ok", cls="out", text="gate: fix round 1 sent (1 findings)", run=9.8, t=11.8),
-    dict(kind="note", text="# executor fixes the finding, claims again", t=12.8),
-    dict(kind="cmd", text="horde gate .horde/tasks/FIX-1", type=(13.8, 15.0)),
-    dict(kind="out", icon="ok", cls="good", text="gate: clean, ready for the lead's ship", run=15.2, t=17.2),
-    dict(kind="cmd", text="horde ship .horde/tasks/FIX-1", type=(18.2, 19.4)),
-    dict(kind="out", icon="", cls="out", text="pull request #42", run=19.6, t=21.0),
-    dict(kind="out", icon="ok", cls="good", text="DONE", t=21.8),
-    dict(kind="prompt", t=22.6),
+    dict(kind="cmd", verb="horde launch", args=" .horde/tasks/FIX-1 --harness claude", type=(0.3, 0.95)),
+    dict(kind="out", icon="ok", cls="out", text="launch: ok (claude on opus, effort medium)", run=1.05, t=1.7),
+    dict(kind="note", text="# executor implements, then claims it is done", t=2.1),
+    dict(kind="out", icon="fail", cls="bad", text="Stop refused: .horde/tasks/FIX-1/report.json is missing or invalid.", t=2.5),
+    dict(kind="out", icon="", cls="bad", text='- done_when[1] "go test ./...": never ran in the recorded session', t=2.7),
+    dict(kind="note", text="# executor runs go test ./..., claims again: accepted", t=3.2),
+    dict(kind="cmd", verb="horde gate", args=" .horde/tasks/FIX-1", type=(3.6, 4.15)),
+    dict(kind="out", icon="", cls="out", text="gate: fix round 1 sent (1 findings)", run=4.25, t=4.95),
+    dict(kind="note", text="# executor fixes the finding, claims again", t=5.4),
+    dict(kind="cmd", verb="horde gate", args=" .horde/tasks/FIX-1", type=(5.8, 6.35)),
+    dict(kind="out", icon="ok", cls="good", text="gate: clean, ready for the lead's ship", run=6.45, t=7.15),
+    dict(kind="cmd", verb="horde ship", args=" .horde/tasks/FIX-1", type=(7.55, 8.1)),
+    dict(kind="out", icon="", cls="out", text="pull request #42", run=8.2, t=8.9),
+    dict(kind="out", icon="ok", cls="good", text="DONE", t=9.3),
+    dict(kind="prompt", t=9.7),
 ]
-LOOP = 30.0
-FADE = (28.6, 29.4)        # the final frame holds from 22.6 s to here
+LOOP = 13.4
+FADE = (12.4, 12.9)        # the final frame holds from 9.7 s to 12.4 s
 
 FACES = {}
 
@@ -81,10 +80,12 @@ def css_fonts():
 
 JB = "'JetBrains Mono',monospace"
 
-W, H = 1200, 540
-TX, TY, TW_, TH = 60, 40, 1080, 460        # terminal frame
-X_ICON, X_TEXT = TX + 30, TX + 52
-LINE, FS = 26, 15
+W = 1200
+FS, LINE = 17, 30
+BAR = 40                   # title bar height
+X_ICON, X_TEXT = 32, 58
+Y0 = BAR + 34              # first baseline
+H = Y0 + (len(ROWS) - 1) * LINE + 26
 
 KF = {}
 def pct(t): return f"{t / LOOP * 100:.2f}%"
@@ -93,80 +94,75 @@ def window(t0, t1=None):
     """class visible from t0 to t1 (or the loop end), hidden otherwise."""
     key = (t0, t1)
     if key not in KF:
-        fr = f"0%,{pct(t0)}{{opacity:0}}{pct(t0 + 0.05)}{{opacity:1}}"
-        fr += f"{pct(t1)}{{opacity:1}}{pct(t1 + 0.05)},100%{{opacity:0}}" if t1 else "100%{opacity:1}"
+        fr = f"0%,{pct(t0)}{{opacity:0}}{pct(t0 + 0.04)}{{opacity:1}}"
+        fr += f"{pct(t1)}{{opacity:1}}{pct(t1 + 0.04)},100%{{opacity:0}}" if t1 else "100%{opacity:1}"
         KF[key] = (f"w{len(KF)}", f"{{{fr}}}")
     return KF[key][0]
 
-def txt(x, y, s, cls, extra=""):
-    return f'<text class="t {cls}" x="{x:.1f}" y="{y}"{extra}>{escape(s)}</text>'
-
-def icon(kind, x, y, c):
-    m = y - 5
+def icon(kind, y, c):
+    x, m = X_ICON + 6, y - 6
     if kind == "ok":
-        return (f'<path d="M{x-5} {m}l3.5 3.5 6.5-7" fill="none" stroke="{c["teal"]}" stroke-width="1.8" '
+        return (f'<path d="M{x-5} {m}l3.5 3.5 6.5-7" fill="none" stroke="{c["teal"]}" stroke-width="2" '
                 f'stroke-linecap="round" stroke-linejoin="round"/>')
     if kind == "fail":
-        return (f'<path d="M{x-4} {m-4}l8 8M{x+4} {m-4}l-8 8" fill="none" stroke="{c["amber"]}" '
-                f'stroke-width="1.8" stroke-linecap="round"/>')
+        return (f'<path d="M{x-4.5} {m-4.5}l9 9M{x+4.5} {m-4.5}l-9 9" fill="none" stroke="{c["amber"]}" '
+                f'stroke-width="2" stroke-linecap="round"/>')
     if kind == "run":
-        return f'<circle cx="{x}" cy="{m}" r="4" fill="none" stroke="{c["mute"]}" stroke-width="1.5"/>'
+        return f'<circle cx="{x}" cy="{m}" r="5" fill="none" stroke="{c["mute"]}" stroke-width="1.6"/>'
     return ""
+
+def t(x, y, s, cls):
+    return f'<text class="t {cls}" x="{x:.1f}" y="{y}">{escape(s)}</text>'
 
 def terminal(theme):
     KF.clear()
     c = THEMES[theme]
-    ch = tw("jb500", "a", FS)              # advance of one mono character
+    ch = tw("jb500", "a", FS)
     rows, typing = [], []
-    y = TY + 76
     for i, r in enumerate(ROWS):
+        y = Y0 + i * LINE
         if r["kind"] == "cmd":
             t0, t1 = r["type"]
-            assert X_TEXT + len(r["text"]) * ch < TX + TW_ - 30, r["text"]
-            rows.append(f'<g class="{window(t0)}">{txt(X_ICON, y, "$", "pr")}{txt(X_TEXT, y, r["text"], "cmd")}</g>')
-            # a cover in the panel colour and the cursor slide right one character per step: the command types itself
-            n, wpx = len(r["text"]), len(r["text"]) * ch
+            text = r["verb"] + r["args"]
+            assert X_TEXT + len(text) * ch < W - 40, text
+            rows.append(f'<g class="{window(t0)}">{t(X_ICON, y, "$", "pr")}'
+                        f'<text class="t" x="{X_TEXT}" y="{y}"><tspan class="cmd">{escape(r["verb"])}</tspan>'
+                        f'<tspan class="arg">{escape(r["args"])}</tspan></text></g>')
+            n, wpx = len(text), len(text) * ch
             name = f"ty{i}"
-            typing.append(f"@keyframes {name}{{0%,{pct(t0 - 0.02)}{{transform:translateX(0);opacity:0}}{pct(t0)}{{transform:translateX(0);opacity:1}}"
+            typing.append(f"@keyframes {name}{{0%,{pct(t0 - 0.02)}{{transform:translateX(0);opacity:0}}"
+                          f"{pct(t0)}{{transform:translateX(0);opacity:1}}"
                           f"{pct(t1)}{{transform:translateX({wpx:.1f}px);opacity:1}}"
-                          f"{pct(t1 + 0.15)},100%{{transform:translateX({wpx:.1f}px);opacity:0}}}}"
+                          f"{pct(t1 + 0.1)},100%{{transform:translateX({wpx:.1f}px);opacity:0}}}}"
                           f".{name}{{animation:{name} {LOOP}s steps({n},end) infinite}}")
-            rows.append(f'<g class="tr {name}"><rect x="{X_TEXT - 1:.1f}" y="{y - 17}" width="{wpx + 16:.1f}" height="24" '
-                        f'fill="{c["panel"]}"/><rect x="{X_TEXT:.1f}" y="{y - 14}" width="{ch:.1f}" height="18" fill="{c["amber"]}"/></g>')
+            rows.append(f'<g class="tr {name}"><rect x="{X_TEXT - 1:.1f}" y="{y - 19}" width="{wpx + 18:.1f}" height="26" '
+                        f'fill="{c["bg"]}"/><rect x="{X_TEXT:.1f}" y="{y - 16}" width="{ch:.1f}" height="21" fill="{c["amber"]}"/></g>')
         elif r["kind"] == "prompt":
-            rows.append(f'<g class="{window(r["t"])}">{txt(X_ICON, y, "$", "pr")}'
-                        f'<rect x="{X_TEXT:.1f}" y="{y - 14}" width="{ch:.1f}" height="18" fill="{c["amber"]}"/></g>')
+            rows.append(f'<g class="{window(r["t"])}">{t(X_ICON, y, "$", "pr")}'
+                        f'<rect x="{X_TEXT:.1f}" y="{y - 16}" width="{ch:.1f}" height="21" fill="{c["amber"]}"/></g>')
         else:
-            assert X_TEXT + len(r["text"]) * ch < TX + TW_ - 30, r["text"]
-            final = icon(r.get("icon", ""), X_ICON + 4, y, c) + txt(X_TEXT, y, r["text"], r.get("cls", "note"))
+            assert X_TEXT + len(r["text"]) * ch < W - 40, r["text"]
+            final = icon(r.get("icon", ""), y, c) + t(X_TEXT, y, r["text"], r.get("cls", "note"))
             if "run" in r:
-                rows.append(f'<g class="tr {window(r["run"], r["t"])}">{icon("run", X_ICON + 4, y, c)}'
-                            f'{txt(X_TEXT, y, "running", "out")}</g>')
+                rows.append(f'<g class="tr {window(r["run"], r["t"])}">{icon("run", y, c)}{t(X_TEXT, y, "running", "out")}</g>')
             rows.append(f'<g class="{window(r["t"])}">{final}</g>')
-        y += LINE
-    assert y - LINE < TY + TH - 16
     anim = ("".join(f"@keyframes {n}{fr}.{n}{{animation:{n} {LOOP}s linear infinite}}" for n, fr in KF.values())
             + "".join(typing)
             + f".scene{{animation:fade {LOOP}s linear infinite}}"
             f"@keyframes fade{{0%,{pct(FADE[0])}{{opacity:1}}{pct(FADE[1])},100%{{opacity:0}}}}")
     css = (css_fonts()
            + f".t{{font-family:{JB};font-weight:500;font-size:{FS}px;white-space:pre}}"
-           + f".cmd{{fill:{c['text']}}}.pr{{fill:{c['amber']}}}.out{{fill:{c['mute']}}}.note{{fill:{c['mute']};opacity:.75}}"
-           + f".bad{{fill:{c['amber']}}}.good{{fill:{c['teal']}}}.ttl{{fill:{c['mute']}}}"
+           + f".cmd{{fill:{c['text']}}}.arg{{fill:{c['mute']}}}.pr{{fill:{c['teal']}}}.out{{fill:{c['mute']}}}"
+           + f".note{{fill:{c['mute']};opacity:.7}}.bad{{fill:{c['amber']}}}.good{{fill:{c['teal']}}}"
+           + f".ttl{{font-family:{JB};font-weight:500;font-size:14px;fill:{c['mute']}}}"
            + ".tr{opacity:0}"   # typing covers and running states: absent from the static final frame
-           # static final frame by default; the loop runs only when the viewer has not asked for reduced motion
            + "@media (prefers-reduced-motion:no-preference){" + anim + "}")
-    body = f'''<defs>
-<radialGradient id="glow" cx="50%" cy="50%" r="50%"><stop offset="0" stop-color="{c['teal']}" stop-opacity="{c['glow']}"/><stop offset="1" stop-color="{c['teal']}" stop-opacity="0"/></radialGradient>
-<radialGradient id="glow2" cx="50%" cy="50%" r="50%"><stop offset="0" stop-color="{c['amber']}" stop-opacity="{c['glow'] * 0.7:.3f}"/><stop offset="1" stop-color="{c['amber']}" stop-opacity="0"/></radialGradient>
-</defs>
-<ellipse cx="{W * 0.36:.0f}" cy="{H / 2:.0f}" rx="{W * 0.42:.0f}" ry="{H * 0.5:.0f}" fill="url(#glow)"/>
-<ellipse cx="{W * 0.68:.0f}" cy="{H / 2 + 20:.0f}" rx="{W * 0.36:.0f}" ry="{H * 0.45:.0f}" fill="url(#glow2)"/>
-<rect x="{TX}" y="{TY}" width="{TW_}" height="{TH}" rx="12" fill="{c['panel']}" stroke="{c['line']}" stroke-width="1.5"/>
-<path d="M{TX} {TY + 40}H{TX + TW_}" stroke="{c['line']}" stroke-width="1.5"/>
-<g fill="{c['line']}"><circle cx="{TX + 22}" cy="{TY + 20}" r="6"/><circle cx="{TX + 42}" cy="{TY + 20}" r="6"/><circle cx="{TX + 62}" cy="{TY + 20}" r="6"/></g>
-<text class="t ttl" x="{TX + TW_ / 2}" y="{TY + 25}" text-anchor="middle">myapp: lead session, task FIX-1</text>
-<g class="scene">{"".join(rows)}</g>'''
+    body = (f'<rect x=".75" y=".75" width="{W - 1.5}" height="{H - 1.5}" rx="10" fill="{c["bg"]}" stroke="{c["line"]}" stroke-width="1.5"/>'
+            f'<line x1="1.5" x2="{W - 1.5}" y1="{BAR}" y2="{BAR}" stroke="{c["sep"]}" stroke-width="1.5"/>'
+            f'<rect x="{X_ICON}" y="16" width="8" height="8" fill="{c["amber"]}"/>'
+            f'<text class="ttl" x="{X_ICON + 18}" y="25">lead session: myapp, task FIX-1</text>'
+            f'<text class="ttl" x="{W - X_ICON}" y="25" text-anchor="end">zsh</text>'
+            f'<g class="scene">{"".join(rows)}</g>')
     title = "horde in a terminal: one task from launch to ship"
     desc = ("The lead launches an executor for task FIX-1; the stop hook refuses its first claim of done "
             "because go test never ran; horde gate sends one fix round, then reports clean; horde ship prints DONE.")
