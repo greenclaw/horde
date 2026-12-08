@@ -94,7 +94,10 @@ func gateTask(arg string, pr int, stderr io.Writer) (t shipTask, err error) {
 			return fail("%s", refused+again)
 		}
 		var reason string
-		if t.postAccept, reason = checkPostAccept(t.main, sc.Head, t.tip, globs); reason != "" {
+		var lead bool
+		if t.postAccept, reason, lead = checkPostAccept(t.main, t.base, sc.Head, t.tip, pr, globs); lead {
+			return fail("%s", reason)
+		} else if reason != "" {
 			return fail("%s", refused+" ("+reason+")"+again)
 		}
 	}
