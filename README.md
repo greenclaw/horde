@@ -9,7 +9,10 @@
 
 <p>
   <a href="LICENSE"><img alt="License: AGPL-3.0" src="https://img.shields.io/badge/license-AGPL--3.0-0B7468"></a>
-  <img alt="Go 1.27" src="https://img.shields.io/badge/go-1.27-0B7468">
+  <img alt="Go version" src="https://img.shields.io/github/go-mod/go-version/greenclaw/horde?color=0B7468">
+  <a href="https://github.com/greenclaw/horde/actions/workflows/ci.yml"><img alt="CI status" src="https://img.shields.io/github/actions/workflow/status/greenclaw/horde/ci.yml?branch=main&label=ci"></a>
+  <a href="https://github.com/greenclaw/horde/actions/workflows/security.yml"><img alt="Security status" src="https://img.shields.io/github/actions/workflow/status/greenclaw/horde/security.yml?branch=main&label=security"></a>
+  <a href="https://github.com/greenclaw/horde/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/greenclaw/horde?color=0B7468"></a>
 </p>
 
 <p>
