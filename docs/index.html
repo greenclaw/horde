@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Horde: parallel Claude Code sessions, done means the checks passed</title>
+<meta name="description" content="Horde lets one developer run many Claude Code sessions at once: a lead writes the brief, executors work in their own git worktrees, code checks every claim of done, and fresh reviewers gate the merge.">
+<meta name="color-scheme" content="light dark">
+<link rel="stylesheet" href="site/site.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect x='3' y='3' width='10' height='10' fill='%23F4A63B'/%3E%3C/svg%3E">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<div class="backdrop" aria-hidden="true"></div>
+
+<header class="top">
+  <nav class="wrap nav" aria-label="Sections">
+    <a class="brand" href="#top"><span class="mark" aria-hidden="true"></span>horde</a>
+    <ul>
+      <li><a href="#follow">Follow a task</a></li>
+      <li><a href="#parallel">Many at once</a></li>
+      <li><a href="#guarantees">Guarantees</a></li>
+      <li><a href="#commands">Commands</a></li>
+      <li><a href="https://github.com/greenclaw/horde">GitHub</a></li>
+    </ul>
+  </nav>
+</header>
+
+<main id="main">
+
+<section class="hero wrap" id="top" aria-labelledby="hero-title">
+  <div class="hero-text">
+    <p class="eyebrow">for Claude Code &middot; AGPL-3.0 &middot; early</p>
+    <h1 id="hero-title">Horde<span class="cursor" aria-hidden="true"></span></h1>
+    <p class="tagline">Parallel Claude Code sessions. <em>Done means the checks passed.</em></p>
+    <p class="lede">A lead session writes the brief, executors work in their own git worktrees, code checks every claim of done, and fresh reviewers gate the merge.</p>
+  </div>
+  <div class="hero-side">
+    <div class="install" role="group" aria-labelledby="install-label">
+      <div class="install-head">
+        <span id="install-label">install from source</span>
+        <button type="button" class="copy" data-copy="install-cmd" aria-label="Copy the install commands">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5" y="5" width="8" height="8"/><path d="M3 10V3h7"/></svg>
+          <span class="copy-label">copy</span>
+        </button>
+      </div>
+<pre id="install-cmd"><code><span class="p" aria-hidden="true">$ </span>git clone https://github.com/greenclaw/horde.git
+<span class="p" aria-hidden="true">$ </span>cd horde
+<span class="p" aria-hidden="true">$ </span>make install
+<span class="p" aria-hidden="true">$ </span>horde install</code></pre>
+      <p class="copy-status" role="status" aria-live="polite"></p>
+    </div>
+    <p class="hero-links">
+      <a class="btn primary" href="https://github.com/greenclaw/horde">greenclaw/horde on GitHub</a>
+      <a class="btn" href="#follow">Follow one task</a>
+    </p>
+  </div>
+  <figure class="scene">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/flow-dark.svg">
+      <img src="assets/flow-light.svg" width="1200" height="480" alt="How a Horde task moves: the lead writes a brief, horde launch hands work to three executors in their own worktrees, the stop hook refuses one executor's first claim of done until its checks pass, horde gate sends one fix round back to the same executor and then turns clean, and horde ship merges the pull request and removes the worktree.">
+    </picture>
+  </figure>
+</section>
+
+<section class="band" id="follow" aria-labelledby="follow-title">
+  <div class="wrap">
+    <header class="sec-head">
+      <p class="num" aria-hidden="true">01</p>
+      <h2 id="follow-title">Follow one task</h2>
+      <p>Task FIX-1 in a repository called myapp, from the brief to the merge. Every command and output line is what Horde prints.</p>
+    </header>
+    <div class="player" id="player">
+      <ol class="stages" id="stage-list" aria-label="Stages of the task"></ol>
+      <div class="viewer">
+        <div class="rail" aria-hidden="true"><div class="rail-fill" id="rail-fill"></div><div class="token" id="rail-token"></div></div>
+        <div class="stage-head">
+          <p class="who" id="stage-who"></p>
+          <h3 id="stage-title"></h3>
+          <p class="caption" id="stage-caption"></p>
+        </div>
+        <div class="term" role="region" aria-label="Terminal for the current stage">
+          <div class="term-bar"><span class="mark" aria-hidden="true"></span><span>lead session: myapp, task FIX-1</span><span class="term-sh">zsh</span></div>
+          <pre class="term-body" id="term" tabindex="0"></pre>
+        </div>
+        <div class="controls">
+          <button type="button" class="ctl" id="prev" aria-label="Previous stage"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3 5 8l5 5"/></svg></button>
+          <button type="button" class="ctl play" id="play" aria-label="Play"><svg viewBox="0 0 16 16" aria-hidden="true" class="i-play"><path d="M5 3v10l8-5z"/></svg><svg viewBox="0 0 16 16" aria-hidden="true" class="i-pause"><path d="M5 3v10M11 3v10"/></svg></button>
+          <button type="button" class="ctl" id="next" aria-label="Next stage"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3 5 5-5 5"/></svg></button>
+          <div class="progress" aria-hidden="true"><div id="progress-fill"></div></div>
+          <p class="pos" id="stage-pos"></p>
+          <p class="sr-only" id="stage-live" aria-live="polite"></p>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="wrap" id="parallel" aria-labelledby="parallel-title">
+  <header class="sec-head">
+    <p class="num" aria-hidden="true">02</p>
+    <h2 id="parallel-title">Many at once</h2>
+    <p>One lead, many executors. Each task has its own brief, worktree and branch, so one executor's refusal or fix round never blocks another. This is the lead's view at one moment.</p>
+  </header>
+  <div class="fleet-controls">
+    <button type="button" class="btn small" id="fleet-toggle" aria-pressed="false">Pause</button>
+    <span class="legend"><i class="dot working"></i>working <i class="dot refused"></i>refused <i class="dot fix"></i>fix round <i class="dot clean"></i>clean <i class="dot shipped"></i>shipped</span>
+  </div>
+  <ul class="fleet" id="fleet" aria-live="off"></ul>
+</section>
+
+<section class="band" id="guarantees" aria-labelledby="guarantees-title">
+  <div class="wrap">
+    <header class="sec-head">
+      <p class="num" aria-hidden="true">03</p>
+      <h2 id="guarantees-title">What Horde guarantees</h2>
+      <p>Each guarantee is enforced by code, not by an instruction an agent may skip. The checks stop a careless agent, not a cheating one; reviewers read the code itself.</p>
+    </header>
+    <ol class="guarantees">
+      <li>
+        <h3>An executor cannot finish on a claim alone.</h3>
+        <p>Its report must be valid, and every check it lists must have run and passed after its last change.</p>
+        <p class="by">Enforced by the Claude Code stop hook and a per-session ledger of the commands it ran.</p>
+        <pre class="code"><span class="f">internal/horde/hooks.go</span>  stopHook
+<span class="f">internal/horde/ledger.go</span> proofOf, proofProblem
+<span class="o">"decision": "block"</span>
+<span class="w">Stop refused: .../report.json is missing or invalid.</span></pre>
+      </li>
+      <li>
+        <h3>Only accepted, reviewed work ships, at the commit that was accepted.</h3>
+        <p><code>horde ship</code> refuses a task without acceptance, without a review its brief names, or with a pull request head past the accepted commit, unless the later commits touch only the profile's post-accept paths.</p>
+        <pre class="code"><span class="f">internal/horde/ship.go</span>   runShip, checkPostAccept
+<span class="f">internal/horde/review.go</span> reviewGate
+<span class="w">not accepted, nothing was run: no review recorded on the accepted head ...</span></pre>
+      </li>
+      <li>
+        <h3>Every reviewer finding reaches the executor.</h3>
+        <p><code>horde gate</code> sends each one as a fix round; a third round needs the lead's written decision.</p>
+        <pre class="code"><span class="f">internal/horde/gate_agent.go</span> decide, fixRound
+<span class="f">internal/horde/review.go</span>     decisionNote  <span class="c">// decision-round-N.md</span>
+<span class="o">- [review] ...</span>
+<span class="o">gate: fix round 1 sent (1 findings)</span></pre>
+      </li>
+      <li>
+        <h3>Cleanup never loses work.</h3>
+        <p><code>horde done</code>, run by <code>horde ship</code> and <code>horde close</code>, removes the session, worktree and branch only once the merge is proven, and leaves anything it cannot prove safe.</p>
+        <pre class="code"><span class="f">internal/horde/done.go</span>       cleanupInto, deleteBranch
+<span class="f">internal/horde/done_cherry.go</span> merge proof without a PR
+<span class="o">cleanup: merge proven through ...</span>
+<span class="w">done: left ...</span></pre>
+      </li>
+    </ol>
+  </div>
+</section>
+
+<section class="wrap" id="commands" aria-labelledby="commands-title">
+  <header class="sec-head">
+    <p class="num" aria-hidden="true">04</p>
+    <h2 id="commands-title">Commands</h2>
+    <p><code>&lt;task&gt;</code> is a task directory such as <code>~/projects/myapp/.horde/tasks/FIX-1</code>. The syntax is from <code>horde --help</code>.</p>
+  </header>
+  <div class="search">
+    <label for="cmd-filter">Filter commands</label>
+    <input id="cmd-filter" type="search" placeholder="gate, ship, --keep, report..." autocomplete="off" spellcheck="false" aria-describedby="cmd-count">
+    <p id="cmd-count" class="count" role="status" aria-live="polite"></p>
+  </div>
+  <div id="cmd-groups" class="cmd-groups"></div>
+  <noscript><p>The command list needs JavaScript. <code>horde --help</code> prints the same list.</p></noscript>
+</section>
+
+</main>
+
+<footer class="foot">
+  <div class="wrap foot-in">
+    <p><span class="mark" aria-hidden="true"></span>Horde is licensed under the <a href="https://github.com/greenclaw/horde/blob/main/LICENSE">GNU Affero General Public License v3.0</a>.</p>
+    <p>Copyright (C) 2026 Roman Varnava (@greenclaw)</p>
+    <p><a href="https://github.com/greenclaw/horde">github.com/greenclaw/horde</a> &middot; JetBrains Mono under the <a href="site/fonts/JetBrainsMono-OFL.txt">SIL Open Font License 1.1</a></p>
+  </div>
+</footer>
+
+<script src="site/site.js" defer></script>
+</body>
+</html>

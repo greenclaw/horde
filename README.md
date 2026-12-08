@@ -13,7 +13,7 @@
 </p>
 
 <p>
-  <a href="#install">Install</a> &middot; <a href="#how-it-works">How it works</a> &middot; <a href="#commands">Commands</a>
+  <a href="#install">Install</a> &middot; <a href="#how-it-works">How it works</a> &middot; <a href="#commands">Commands</a> &middot; <a href="https://greenclaw.github.io/horde/">Site</a>
 </p>
 
 <p>
