@@ -82,6 +82,20 @@ func TestStatusReportChecksExecutorTree(t *testing.T) {
 			r.ledger("S1", soon, true)
 			r.stopCheck(stopCheck{OK: true, Tree: r.worktree + "-gone", Session: "S1"})
 		}, []string{"status=success, check=unknown (ledger rules skipped: ", "-gone"}},
+		{"tree path is no longer a checkout", func(r *statusRig) {
+			r.ledger("S1", soon, true)
+			left := filepath.Join(r.mainDir, ".worktrees", "left")
+			if err := os.MkdirAll(left, 0o755); err != nil {
+				r.t.Fatal(err)
+			}
+			r.stopCheck(stopCheck{OK: true, Tree: left, Session: "S1"})
+		}, []string{"status=success, check=unknown (ledger rules skipped: ", "not a git checkout"}},
+		// Decided limit: until the new session stops, only the session of the last stop is read.
+		{"newer pass only in another session", func(r *statusRig) {
+			r.ledger("S1", time.Now().Add(-time.Hour), true)
+			r.ledger("S2", soon, true)
+			r.stopCheck(stopCheck{OK: true, Tree: r.worktree, Session: "S1"})
+		}, []string{"check=fail (", "a.txt changed at"}},
 		{"tree unknown", func(r *statusRig) { git(r.t, r.mainDir, "worktree", "remove", "--force", r.worktree) },
 			[]string{"status=success, check=unknown (ledger rules skipped: "}},
 		{"tree unknown, report invalid", func(r *statusRig) {

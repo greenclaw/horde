@@ -655,7 +655,10 @@ func taskReportStatus(dir, tree string, treeErr error, sc stopCheck) string {
 		return fmt.Sprintf("status=%s, check=fail (stop hook gave up%s)", status, why)
 	}
 	if tree != "" {
-		_, treeErr = os.Stat(tree)
+		// A plain directory left at the path would be checked as the checkout around it.
+		if _, treeErr = os.Stat(tree); treeErr == nil && !samePath(treeRoot(tree), tree) {
+			treeErr = fmt.Errorf("%s is not a git checkout", tree)
+		}
 	} else if treeErr == nil {
 		treeErr = errors.New("executor tree is unknown")
 	}
