@@ -7,13 +7,15 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"horde/internal/repo"
+	"horde/internal/report"
 )
 
 const shipUsage = "usage: horde ship [--keep] <task> [<pr>]\n       horde ship [--keep] --tasks <task> <task>...\n" +
@@ -142,8 +144,7 @@ func readPRHead(main string, pr int, stderr io.Writer) (head string, w *waitedRe
 var shell = "sh"
 
 var (
-	digitsRe  = regexp.MustCompile(`^[0-9]+$`)
-	commentRe = regexp.MustCompile(`\s*<!--.*-->\s*$`)
+	digitsRe = regexp.MustCompile(`^[0-9]+$`)
 )
 
 // shipCommand reads the ship command from the profile; "" means the project has none.
@@ -161,7 +162,7 @@ func shipCommand(profile string) string {
 		if !ok {
 			return ""
 		}
-		v = strings.TrimSpace(commentRe.ReplaceAllString(strings.TrimSpace(v), ""))
+		v = strings.TrimSpace(repo.CommentRe.ReplaceAllString(strings.TrimSpace(v), ""))
 		if len(v) >= 2 && strings.ContainsRune("\"'`", rune(v[0])) && v[len(v)-1] == v[0] {
 			v = strings.TrimSpace(v[1 : len(v)-1])
 		}
@@ -173,62 +174,10 @@ func shipCommand(profile string) string {
 	return ""
 }
 
-// profileLine is the first profile line that starts with key, after any indent and list marker.
-func profileLine(data []byte, key string) (string, bool) {
-	for _, line := range strings.Split(string(data), "\n") {
-		line = strings.TrimSpace(line)
-		if len(line) > 1 && strings.ContainsRune("-*+", rune(line[0])) && line[1] == ' ' {
-			line = strings.TrimSpace(line[2:])
-		}
-		if strings.HasPrefix(line, key) {
-			return line, true
-		}
-	}
-	return "", false
-}
-
-// profileValue strips a value's HTML comment and quotes; none and TODO mean no value.
-func profileValue(v string) string {
-	v = unquote(strings.TrimSpace(commentRe.ReplaceAllString(strings.TrimSpace(v), "")))
-	if strings.EqualFold(v, "none") || strings.HasPrefix(v, "TODO") {
-		return ""
-	}
-	return v
-}
-
-func unquote(v string) string {
-	if len(v) >= 2 && strings.ContainsRune("\"'`", rune(v[0])) && v[len(v)-1] == v[0] {
-		return strings.TrimSpace(v[1 : len(v)-1])
-	}
-	return v
-}
-
 // postAcceptPaths reads the Post-accept paths globs from the profile; nil means none are allowed.
 func postAcceptPaths(profile string) []string {
 	data, _ := os.ReadFile(profile)
-	return parsePostAcceptPaths(data)
-}
-
-func parsePostAcceptPaths(data []byte) []string {
-	line, _ := profileLine(data, "Post-accept paths")
-	_, v, _ := strings.Cut(line, ":")
-	var globs []string
-	for _, part := range strings.Split(profileValue(v), ",") {
-		if p := unquote(strings.TrimSpace(part)); p != "" {
-			globs = append(globs, p)
-		}
-	}
-	return globs
-}
-
-// matchPostAcceptGlob reports whether filePath matches pat under the Post-accept paths rules:
-// "dir/**" matches every path under dir; any other pattern is matched with path.Match against the whole path.
-func matchPostAcceptGlob(pat, filePath string) bool {
-	if strings.HasSuffix(pat, "/**") {
-		return strings.HasPrefix(filePath, strings.TrimSuffix(pat, "**"))
-	}
-	ok, err := path.Match(pat, filePath)
-	return err == nil && ok
+	return repo.ParsePostAcceptPaths(data)
 }
 
 // checkPostAccept verifies that prHead is a descendant of acceptedHead in main and that every changed path matches
@@ -237,7 +186,7 @@ func matchPostAcceptGlob(pat, filePath string) bool {
 // lead is true when the refusal names the lead's own next step (no new claim from the executor).
 // pr names the pull request in a refusal; 0 when there is none yet.
 func checkPostAccept(main, base, acceptedHead, prHead string, pr int, globs []string) (rec *postAcceptRecord, reason string, lead bool) {
-	if _, err := gitOut("-C", main, "cat-file", "-e", prHead+"^{commit}"); err != nil {
+	if _, err := repo.GitOut("-C", main, "cat-file", "-e", prHead+"^{commit}"); err != nil {
 		return nil, fmt.Sprintf("PR head %s not found locally; git fetch first", prHead), true
 	}
 	ancCmd := exec.Command("git", "-C", main, "merge-base", "--is-ancestor", acceptedHead, prHead)
@@ -251,14 +200,14 @@ func checkPostAccept(main, base, acceptedHead, prHead string, pr int, globs []st
 		}
 		return nil, fmt.Sprintf("git failed: %v", err), false
 	}
-	leadMerges, err := gitOut("-C", main, "rev-list", "--first-parent", "--merges", acceptedHead+".."+prHead)
+	leadMerges, err := repo.GitOut("-C", main, "rev-list", "--first-parent", "--merges", acceptedHead+".."+prHead)
 	if err != nil {
 		return nil, fmt.Sprintf("git rev-list --merges failed: %v", err), false
 	}
 	if fields := strings.Fields(leadMerges); len(fields) > 0 {
 		return checkBaseMerge(main, base, acceptedHead, prHead, pr, fields, globs)
 	}
-	merges, err := gitOut("-C", main, "rev-list", "--merges", acceptedHead+".."+prHead)
+	merges, err := repo.GitOut("-C", main, "rev-list", "--merges", acceptedHead+".."+prHead)
 	if err != nil {
 		return nil, fmt.Sprintf("git rev-list --merges failed: %v", err), false
 	}
@@ -281,12 +230,12 @@ func checkBaseMerge(main, base, acceptedHead, prHead string, pr int, merges, glo
 		return nil, baseMergeStep + "git failed (" + err.Error() + "); fix it and run horde ship again", true
 	}
 	// the accepted head must be on the first-parent line, else the walk lists other merges (a task merged into base)
-	line, err := gitOut("-C", main, "rev-list", "--first-parent", acceptedHead+".."+prHead)
+	line, err := repo.GitOut("-C", main, "rev-list", "--first-parent", acceptedHead+".."+prHead)
 	if err != nil {
 		return gitFailed(err)
 	}
 	walk := strings.Fields(line)
-	parent, err := gitOut("-C", main, "rev-parse", "--verify", "--quiet", walk[len(walk)-1]+"^1^{commit}")
+	parent, err := repo.GitOut("-C", main, "rev-parse", "--verify", "--quiet", walk[len(walk)-1]+"^1^{commit}")
 	if err != nil {
 		return gitFailed(err)
 	}
@@ -315,7 +264,7 @@ func checkBaseMerge(main, base, acceptedHead, prHead string, pr int, merges, glo
 	}
 	from, b := acceptedHead, ""
 	for _, m := range merges { // newest first
-		p2, err := gitOut("-C", main, "rev-parse", "--verify", "--quiet", m+"^2^{commit}")
+		p2, err := repo.GitOut("-C", main, "rev-parse", "--verify", "--quiet", m+"^2^{commit}")
 		if err != nil {
 			return gitFailed(err)
 		}
@@ -375,7 +324,7 @@ func postAcceptFiles(main, from, to string, globs []string) (files []string, rea
 	for _, p := range files {
 		matched := false
 		for _, g := range globs {
-			if matchPostAcceptGlob(g, p) {
+			if repo.MatchPostAcceptGlob(g, p) {
 				matched = true
 				break
 			}
@@ -528,27 +477,27 @@ func runShip(args []string, stdout, stderr io.Writer) int {
 	if noTask {
 		probe = "."
 	} else {
-		if taskDir, err = resolveTask(args[0]); err != nil {
+		if taskDir, err = report.ResolveTask(args[0]); err != nil {
 			return fail(1, "%v", err)
 		}
 		probe = taskDir
 	}
-	common, err := commonDir(probe)
+	common, err := repo.CommonDir(probe)
 	if err != nil {
 		return fail(1, "%v", err)
 	}
 	main := filepath.Dir(common)
 
-	var sc stopCheck
+	var sc report.StopCheck
 	if !noTask {
 		var problems []string
-		sc, problems = acceptCheck(taskDir, stderr, false)
-		problems = append(reportProblems(taskDir, nil, true, ""), problems...)
+		sc, problems = report.AcceptCheck(taskDir, stderr, false)
+		problems = append(report.ReportProblems(taskDir, nil, true, ""), problems...)
 		if len(problems) > 0 {
 			fmt.Fprintln(stdout, "not accepted, nothing was run:\n"+strings.Join(problems, "\n"))
 			return 1
 		}
-		if status, summary := reportStatus(taskDir); !acceptedStatus(status) {
+		if status, summary := report.ReportStatus(taskDir); !report.AcceptedStatus(status) {
 			fmt.Fprintf(stdout, "not accepted, nothing was run: the executor reports status %s\n%s\n", status, summary)
 			return 1
 		}
@@ -666,7 +615,7 @@ func runShipCommand(main, command string, pr int, head string, stdout, stderr io
 	rec = shipRecord{PR: pr, Command: command, StartedAt: started.Format(time.RFC3339), FinishedAt: time.Now().Format(time.RFC3339),
 		Exit: code, LastLine: last.result(), PRHead: head}
 	rec.OK = code == 0 && rec.LastLine == "DONE"
-	rec.Head, _ = gitOut("-C", main, "rev-parse", "HEAD")
+	rec.Head, _ = repo.GitOut("-C", main, "rev-parse", "HEAD")
 	return rec, out
 }
 

@@ -123,8 +123,8 @@
         <h3>An executor cannot finish on a claim alone.</h3>
         <p>Its report must be valid, and every check it lists must have run and passed after its last change.</p>
         <p class="by">Enforced by the Claude Code stop hook and a per-session ledger of the commands it ran.</p>
-        <pre class="code"><span class="f">internal/horde/hooks.go</span>  stopHook
-<span class="f">internal/horde/ledger.go</span> proofOf, proofProblem
+        <pre class="code"><span class="f">internal/horde/hooks.go</span>   stopHook
+<span class="f">internal/report/ledger.go</span> proofOf, proofProblem
 <span class="o">"decision": "block"</span>
 <span class="w">Stop refused: .../report.json is missing or invalid.</span></pre>
       </li>

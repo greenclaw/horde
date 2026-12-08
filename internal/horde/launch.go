@@ -13,6 +13,9 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"horde/internal/repo"
+	"horde/internal/report"
 )
 
 // launchTimeout bounds agent-deck launch, which waits for the session to be ready before it sends the message.
@@ -85,12 +88,12 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 	if harness != "claude" && harness != "kimi" {
 		return refuse("harness %q: only claude and kimi are launched here (agy stays an owner or lead launch)", harness)
 	}
-	dir, err := resolveTask(task)
+	dir, err := report.ResolveTask(task)
 	if err != nil {
 		return refuse("%v", err)
 	}
 	id := filepath.Base(dir)
-	main, ok := mainCheckout(dir)
+	main, ok := repo.MainCheckout(dir)
 	if !ok || !samePath(dir, filepath.Join(main, ".horde", "tasks", id)) {
 		return refuse("task dir is not under .horde/tasks")
 	}
@@ -98,17 +101,17 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 		return refuse("%s", msg)
 	}
 	briefPath := filepath.Join(dir, "brief.md")
-	brief, err := parseBrief(briefPath)
+	brief, err := report.ParseBrief(briefPath)
 	if err != nil {
 		return refuse("%v", err)
 	}
 	text, _ := os.ReadFile(briefPath)
 	switch m := modeRe.FindSubmatch(text); {
-	case brief.methodology == "" || strings.Contains(brief.methodology, " | "):
+	case brief.Methodology == "" || strings.Contains(brief.Methodology, " | "):
 		return refuse("brief Methodology must have one chosen value")
-	case !brief.hasStageOwners:
+	case !brief.HasStageOwners:
 		return refuse("brief has no ## Stage owners section")
-	case !brief.hasDoneWhen:
+	case !brief.HasDoneWhen:
 		return refuse("brief has no ## Done when section")
 	case m == nil || string(m[1]) != "session":
 		return refuse("brief Mode must be session: an executor launched here is a child session in its own worktree")
@@ -151,7 +154,7 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 		return refuse("%v", err)
 	}
 	branch := prefix + "task/" + id
-	tip, create, msg := launchBranch(main, brief.base, branch, stderr)
+	tip, create, msg := launchBranch(main, brief.Base, branch, stderr)
 	if msg != "" {
 		return refuse("%s", msg)
 	}
@@ -166,13 +169,13 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return refuse("%v", err)
-	} else if err := writeAtomic(launchPath, []byte(launch+"\n")); err != nil {
+	} else if err := repo.WriteAtomic(launchPath, []byte(launch+"\n")); err != nil {
 		return refuse("cannot write launch.txt: %v", err)
 	}
 
 	cleanup := ""
 	if create {
-		if _, err := gitOut("-C", main, "branch", branch, tip); err != nil {
+		if _, err := repo.GitOut("-C", main, "branch", branch, tip); err != nil {
 			return refuse("%v", err)
 		}
 		cleanup = fmt.Sprintf("; then git -C %s branch -D %s (horde created it at %s)", main, branch, tip)
@@ -228,7 +231,7 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 	}
 	head := "unknown"
 	if out.Path != "" {
-		if h, err := gitOut("-C", out.Path, "rev-parse", "HEAD"); err == nil {
+		if h, err := repo.GitOut("-C", out.Path, "rev-parse", "HEAD"); err == nil {
 			head = h
 		}
 	}
@@ -255,11 +258,11 @@ func launchBranch(main, base, branch string, stderr io.Writer) (tip string, crea
 	if _, err := doneRunFor(netTimeout, nil, main, "git", "fetch", "origin"); err != nil {
 		fmt.Fprintf(stderr, "launch: warning: %v\n", err)
 	}
-	full, err := gitOut("-C", main, "rev-parse", "--verify", base+"^{commit}")
+	full, err := repo.GitOut("-C", main, "rev-parse", "--verify", base+"^{commit}")
 	if err != nil { // git's text tells an ambiguous short sha from an unknown one
 		return "", false, fmt.Sprintf("brief Base %s is not a commit here: %v", base, err)
 	}
-	wts, err := gitOut("-C", main, "worktree", "list", "--porcelain")
+	wts, err := repo.GitOut("-C", main, "worktree", "list", "--porcelain")
 	if err != nil {
 		return "", false, err.Error()
 	}
@@ -273,7 +276,7 @@ func launchBranch(main, base, branch string, stderr io.Writer) (tip string, crea
 		}
 		return "", false, fmt.Sprintf("branch %s is checked out in worktree %s", branch, wt)
 	}
-	tip, err = gitOut("-C", main, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch)
+	tip, err = repo.GitOut("-C", main, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch)
 	if err != nil {
 		return full, true, ""
 	}

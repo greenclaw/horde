@@ -8,6 +8,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"horde/internal/report"
+	"horde/internal/testkit"
 )
 
 func (e digestEnv) repo(side string) string {
@@ -35,7 +38,7 @@ func (e digestEnv) report(t *testing.T, side, task, checkedAt string, body any) 
 	t.Helper()
 	dir := filepath.Join(e.repo(side), ".horde", "tasks", task)
 	appendFile(t, filepath.Join(dir, "report.json"), jsonLine(t, body))
-	appendFile(t, filepath.Join(dir, "stop-check.json"), jsonLine(t, stopCheck{OK: true, CheckedAt: checkedAt}))
+	appendFile(t, filepath.Join(dir, "stop-check.json"), jsonLine(t, report.StopCheck{OK: true, CheckedAt: checkedAt}))
 	return filepath.Join(dir, "report.json")
 }
 
@@ -45,8 +48,8 @@ func (e digestEnv) ledger(t *testing.T, side, session, ts string, ok bool, id, c
 	if err != nil {
 		t.Fatal(err)
 	}
-	// written raw, not through appendLedger, so a twin row of one call can exist as in old ledgers
-	appendFile(t, filepath.Join(e.repo(side), ".horde", "ledger", session+".jsonl"), jsonLine(t, entry{TS: at, OK: ok, ID: id, Cmd: cmd}))
+	// written raw, not through report.AppendLedger, so a twin row of one call can exist as in old ledgers
+	appendFile(t, filepath.Join(e.repo(side), ".horde", "ledger", session+".jsonl"), jsonLine(t, report.Entry{TS: at, OK: ok, ID: id, Cmd: cmd}))
 }
 
 func TestDigestLedgerRepeats(t *testing.T) {
@@ -209,7 +212,7 @@ func TestDigestPremise(t *testing.T) {
 		t.Errorf("obsolete: %d %q\n%s", code, errs, out)
 	}
 	// rules that all hold are not a signal on their own, and are listed next to other signals
-	write(t, def, `{"results":[{"rule":"glob","holds":true}]}`)
+	testkit.Write(t, def, `{"results":[{"rule":"glob","holds":true}]}`)
 	if out, _, _ := digestRun(t, args...); out != "no new signals for personal since "+winSince+"\n" {
 		t.Errorf("all rules hold: %q", out)
 	}
@@ -250,7 +253,7 @@ func TestDigestSeen(t *testing.T) {
 	if code != 0 || !strings.Contains(out, "refusals 1,") {
 		t.Fatalf("first run covers 14 days: %d %q %s", code, errs, out)
 	}
-	mark, err := time.Parse(time.RFC3339, strings.TrimSpace(read(t, seen)))
+	mark, err := time.Parse(time.RFC3339, strings.TrimSpace(testkit.Read(t, seen)))
 	if err != nil || mark.Before(now) || mark.After(time.Now()) {
 		t.Fatalf("seen holds the end of the run: %v %v", mark, err)
 	}
@@ -263,12 +266,12 @@ func TestDigestSeen(t *testing.T) {
 		t.Errorf("a new refusal shows up: %s", out)
 	}
 
-	before := read(t, seen)
+	before := testkit.Read(t, seen)
 	for _, args := range [][]string{{"--since", winSince}, {"--until", at(time.Hour)}, {"--all"}, {"--since", winSince, "--until", winUntil}} {
 		if _, errs, code := digestRun(t, append([]string{"--side", "personal"}, args...)...); code != 0 {
 			t.Errorf("%v: %d %s", args, code, errs)
 		}
-		if read(t, seen) != before {
+		if testkit.Read(t, seen) != before {
 			t.Errorf("%v moved the seen mark", args)
 		}
 	}
@@ -279,19 +282,19 @@ func TestDigestSeen(t *testing.T) {
 		t.Error("the other side has its own mark")
 	}
 
-	write(t, seen, "garbage\n")
+	testkit.Write(t, seen, "garbage\n")
 	if out, errs, code := digestRun(t, "--side", "personal"); code != 1 || out != "" || !strings.Contains(errs, seen) {
 		t.Errorf("a broken mark is an error: %d %q %q", code, out, errs)
 	}
 	future := time.Now().Add(time.Hour).Format(time.RFC3339) + "\n"
-	write(t, seen, future)
+	testkit.Write(t, seen, future)
 	for _, args := range [][]string{nil, {"--until", time.Now().Add(2 * time.Hour).Format(time.RFC3339)}} {
 		out, errs, code := digestRun(t, append([]string{"--side", "personal"}, args...)...)
 		if code != 1 || out != "" || !strings.Contains(errs, seen) || !strings.Contains(errs, "future") || !strings.Contains(errs, "remove the file") {
 			t.Errorf("%v: a mark in the future is an error that says what to do: %d %q %q", args, code, out, errs)
 		}
 	}
-	if read(t, seen) != future {
+	if testkit.Read(t, seen) != future {
 		t.Error("the mark was overwritten")
 	}
 }
@@ -339,7 +342,7 @@ func TestDigestIsReadOnly(t *testing.T) {
 		for _, root := range []string{e.home, e.data} {
 			err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 				if err == nil && !d.IsDir() {
-					m[p] = fileSum(p)
+					m[p] = report.FileSum(p)
 				}
 				return err
 			})

@@ -1,96 +1,18 @@
 package horde
 
 import (
-	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
+
+	"horde/internal/testkit"
 )
 
-func git(t *testing.T, dir string, args ...string) string {
-	t.Helper()
-	cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.invalid"}, args...)...)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git %v: %v\n%s", args, err, out)
-	}
-	return strings.TrimSpace(string(out))
-}
-
-// repoTemplate is built once in TestMain, before any test changes the environment, and copied by every repo call:
-// the same four git commands per test cost more than the rest of many tests.
-var repoTemplate string
-
-// repo returns a main checkout with one commit and a worktree of it.
-func repo(t *testing.T) (mainDir, worktree string) {
-	t.Helper()
-	base, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.CopyFS(base, os.DirFS(repoTemplate)); err != nil {
-		t.Fatal(err)
-	}
-	mainDir, worktree = filepath.Join(base, "main"), filepath.Join(base, "wt")
-	// A linked worktree and its main checkout name each other by absolute path.
-	for _, link := range []string{filepath.Join(worktree, ".git"), filepath.Join(mainDir, ".git", "worktrees", "wt", "gitdir")} {
-		write(t, link, strings.ReplaceAll(read(t, link), repoTemplate, base))
-	}
-	// The copies have new inodes and times: plumbing that does not refresh (diff-files, diff-index) would see every
-	// tracked file as changed until the index is refreshed.
-	for _, dir := range []string{mainDir, worktree} {
-		git(t, dir, "update-index", "-q", "--refresh")
-	}
-	return mainDir, worktree
-}
-
-// buildRepo makes the template under testRoot: a main checkout with one commit and a worktree of it.
-func buildRepo() string {
-	base, err := filepath.EvalSymlinks(testRoot)
-	if err != nil {
-		panic(err)
-	}
-	base = filepath.Join(base, "repo")
-	mainDir := filepath.Join(base, "main")
-	if err := os.MkdirAll(mainDir, 0o755); err != nil {
-		panic(err)
-	}
-	if err := os.WriteFile(filepath.Join(mainDir, "a.txt"), []byte("a\n"), 0o644); err != nil {
-		panic(err)
-	}
-	for _, args := range [][]string{{"init", "-q", "-b", "main"}, {"add", "-A"}, {"commit", "-q", "-m", "init"},
-		{"worktree", "add", "-q", filepath.Join(base, "wt"), "-b", "wt"}} {
-		cmd := exec.Command("git", append([]string{"-C", mainDir, "-c", "user.name=t", "-c", "user.email=t@example.invalid"}, args...)...)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			panic(fmt.Sprintf("git %v: %v\n%s", args, err, out))
-		}
-	}
-	return base
-}
-
-func write(t *testing.T, path, content string) {
-	t.Helper()
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func read(t *testing.T, path string) string {
-	t.Helper()
-	b, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(b)
-}
-
 func TestInitCreatesLayoutInMainCheckout(t *testing.T) {
-	mainDir, _ := repo(t)
+	mainDir, _ := testkit.Repo(t)
 	if _, err := initRepo(mainDir); err != nil {
 		t.Fatal(err)
 	}
@@ -99,20 +21,20 @@ func TestInitCreatesLayoutInMainCheckout(t *testing.T) {
 			t.Errorf("missing .horde/%s: %v", p, err)
 		}
 	}
-	if got := read(t, filepath.Join(mainDir, ".horde", "HORDE.md")); got != hordeMD {
+	if got := testkit.Read(t, filepath.Join(mainDir, ".horde", "HORDE.md")); got != hordeMD {
 		t.Error("HORDE.md differs from the embedded template")
 	}
-	if status := git(t, mainDir, "status", "--porcelain"); status != "" {
+	if status := testkit.Git(t, mainDir, "status", "--porcelain"); status != "" {
 		t.Errorf(".horde/ must be excluded from git without touching tracked files, got status:\n%s", status)
 	}
 }
 
 func TestInitSeedsNoOpusExecutorClasses(t *testing.T) {
-	mainDir, _ := repo(t)
+	mainDir, _ := testkit.Repo(t)
 	if _, err := initRepo(mainDir); err != nil {
 		t.Fatal(err)
 	}
-	profile := read(t, filepath.Join(mainDir, ".horde", "profile.md"))
+	profile := testkit.Read(t, filepath.Join(mainDir, ".horde", "profile.md"))
 	want := "Use opus for: none <!-- executor task classes the owner moved to opus after sonnet repeatedly failed them; empty until then -->"
 	if !strings.Contains(profile, "\n"+want+"\n") {
 		t.Errorf("fresh profile must not seed opus executor classes; want line %q, got:\n%s", want, profile)
@@ -120,7 +42,7 @@ func TestInitSeedsNoOpusExecutorClasses(t *testing.T) {
 }
 
 func TestInitFromWorktreeWritesToMainCheckout(t *testing.T) {
-	mainDir, worktree := repo(t)
+	mainDir, worktree := testkit.Repo(t)
 	if _, err := initRepo(worktree); err != nil {
 		t.Fatal(err)
 	}
@@ -133,11 +55,11 @@ func TestInitFromWorktreeWritesToMainCheckout(t *testing.T) {
 }
 
 func TestSecondInitChangesNothing(t *testing.T) {
-	mainDir, _ := repo(t)
+	mainDir, _ := testkit.Repo(t)
 	if _, err := initRepo(mainDir); err != nil {
 		t.Fatal(err)
 	}
-	exclude := read(t, filepath.Join(mainDir, ".git", "info", "exclude"))
+	exclude := testkit.Read(t, filepath.Join(mainDir, ".git", "info", "exclude"))
 	actions, err := initRepo(mainDir)
 	if err != nil {
 		t.Fatal(err)
@@ -145,28 +67,28 @@ func TestSecondInitChangesNothing(t *testing.T) {
 	if len(actions) != 0 {
 		t.Errorf("second init reported changes: %v", actions)
 	}
-	if again := read(t, filepath.Join(mainDir, ".git", "info", "exclude")); again != exclude {
+	if again := testkit.Read(t, filepath.Join(mainDir, ".git", "info", "exclude")); again != exclude {
 		t.Errorf("exclude file changed on the second run:\n%s", again)
 	}
 }
 
 func TestProfileIsNeverOverwritten(t *testing.T) {
-	mainDir, _ := repo(t)
+	mainDir, _ := testkit.Repo(t)
 	if _, err := initRepo(mainDir); err != nil {
 		t.Fatal(err)
 	}
 	profile := filepath.Join(mainDir, ".horde", "profile.md")
-	write(t, profile, "mine\n")
+	testkit.Write(t, profile, "mine\n")
 	if _, err := initRepo(mainDir); err != nil {
 		t.Fatal(err)
 	}
-	if got := read(t, profile); got != "mine\n" {
+	if got := testkit.Read(t, profile); got != "mine\n" {
 		t.Errorf("profile.md was overwritten: %q", got)
 	}
 }
 
 func TestManagedFileUpdatesOnlyWhenUnedited(t *testing.T) {
-	mainDir, _ := repo(t)
+	mainDir, _ := testkit.Repo(t)
 	if _, err := initRepo(mainDir); err != nil {
 		t.Fatal(err)
 	}
@@ -174,23 +96,23 @@ func TestManagedFileUpdatesOnlyWhenUnedited(t *testing.T) {
 
 	// An older installed copy that nobody edited: the next init replaces it.
 	old := "<!-- horde-version: 0 -->\nold text\n"
-	write(t, path, old)
+	testkit.Write(t, path, old)
 	recordInstalled(t, mainDir, "HORDE.md", old)
 	actions, err := initRepo(mainDir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := read(t, path); got != hordeMD {
+	if got := testkit.Read(t, path); got != hordeMD {
 		t.Errorf("an unedited old HORDE.md must be updated; actions: %v", actions)
 	}
 
 	// A locally edited copy stays, and init says so.
-	write(t, path, hordeMD+"local note\n")
+	testkit.Write(t, path, hordeMD+"local note\n")
 	actions, err = initRepo(mainDir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := read(t, path); got != hordeMD+"local note\n" {
+	if got := testkit.Read(t, path); got != hordeMD+"local note\n" {
 		t.Error("a locally edited HORDE.md must not be touched")
 	}
 	if !strings.Contains(strings.Join(actions, "\n"), "edited locally") {
@@ -232,19 +154,19 @@ func TestManagedTemplatesStartWithVersionMarker(t *testing.T) {
 
 // Decision 1.
 func TestNewerInstalledFileIsKeptAndReported(t *testing.T) {
-	mainDir, _ := repo(t)
+	mainDir, _ := testkit.Repo(t)
 	if _, err := initRepo(mainDir); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(hordeDir(mainDir), "HORDE.md")
 	newer := "<!-- horde-version: 99 -->\nfrom a newer binary\n"
-	write(t, path, newer)
+	testkit.Write(t, path, newer)
 	recordInstalled(t, mainDir, "HORDE.md", newer) // unedited, yet newer than this binary
 	actions, err := initRepo(mainDir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := read(t, path); got != newer {
+	if got := testkit.Read(t, path); got != newer {
 		t.Errorf("a newer installed file was downgraded: %q", got)
 	}
 	want := "kept " + path + ": installed version 99 is newer than this binary's " + strconv.Itoa(versionOf(hordeMD))
@@ -255,18 +177,18 @@ func TestNewerInstalledFileIsKeptAndReported(t *testing.T) {
 
 // Decision 1: an unedited file of the same version but different text is replaced (>=, not >).
 func TestSameVersionUneditedFileIsReplaced(t *testing.T) {
-	mainDir, _ := repo(t)
+	mainDir, _ := testkit.Repo(t)
 	if _, err := initRepo(mainDir); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(hordeDir(mainDir), "HORDE.md")
 	old := "<!-- horde-version: " + strconv.Itoa(versionOf(hordeMD)) + " -->\nsame version, other text\n"
-	write(t, path, old)
+	testkit.Write(t, path, old)
 	recordInstalled(t, mainDir, "HORDE.md", old)
 	if _, err := initRepo(mainDir); err != nil {
 		t.Fatal(err)
 	}
-	if got := read(t, path); got != hordeMD {
+	if got := testkit.Read(t, path); got != hordeMD {
 		t.Error("an unedited same-version file must be replaced")
 	}
 }
@@ -297,7 +219,7 @@ func TestBareRepositoryIsRejectedInEveryLayout(t *testing.T) {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		git(t, dir, "init", "-q", "--bare")
+		testkit.Git(t, dir, "init", "-q", "--bare")
 		_, err := initRepo(dir)
 		if err == nil || !strings.Contains(err.Error(), "bare") {
 			t.Errorf("%s: want an error naming the bare repository, got %v", dir, err)
@@ -310,15 +232,15 @@ func TestBareRepositoryIsRejectedInEveryLayout(t *testing.T) {
 
 // Decision 4: every write replaces the file (new inode) and leaves no temp file behind.
 func TestWritesAreAtomic(t *testing.T) {
-	mainDir, _ := repo(t)
+	mainDir, _ := testkit.Repo(t)
 	h := hordeDir(mainDir)
 	exclude := filepath.Join(mainDir, ".git", "info", "exclude")
-	write(t, exclude, "*.log") // no trailing newline
+	testkit.Write(t, exclude, "*.log") // no trailing newline
 	if _, err := initRepo(mainDir); err != nil {
 		t.Fatal(err)
 	}
 	old := "<!-- horde-version: 0 -->\nold\n"
-	write(t, filepath.Join(h, "HORDE.md"), old)
+	testkit.Write(t, filepath.Join(h, "HORDE.md"), old)
 	recordInstalled(t, mainDir, "HORDE.md", old)
 	paths := []string{filepath.Join(h, "HORDE.md"), filepath.Join(h, recordName)}
 	before := map[string]os.FileInfo{}
@@ -330,7 +252,7 @@ func TestWritesAreAtomic(t *testing.T) {
 		before[p] = fi
 	}
 	// Re-arm the exclude file so init has to rewrite it.
-	write(t, exclude, "*.log")
+	testkit.Write(t, exclude, "*.log")
 	exFi, _ := os.Stat(exclude)
 	if _, err := initRepo(mainDir); err != nil {
 		t.Fatal(err)
@@ -362,26 +284,26 @@ func TestWritesAreAtomic(t *testing.T) {
 
 // Done-when: exclude file without a trailing newline keeps its last line intact.
 func TestExcludeWithoutTrailingNewline(t *testing.T) {
-	mainDir, _ := repo(t)
+	mainDir, _ := testkit.Repo(t)
 	exclude := filepath.Join(mainDir, ".git", "info", "exclude")
-	write(t, exclude, "*.log")
+	testkit.Write(t, exclude, "*.log")
 	if _, err := initRepo(mainDir); err != nil {
 		t.Fatal(err)
 	}
-	if got := read(t, exclude); got != "*.log\n.horde/\n" {
+	if got := testkit.Read(t, exclude); got != "*.log\n.horde/\n" {
 		t.Errorf("exclude = %q", got)
 	}
 	if _, err := initRepo(mainDir); err != nil {
 		t.Fatal(err)
 	}
-	if got := read(t, exclude); got != "*.log\n.horde/\n" {
+	if got := testkit.Read(t, exclude); got != "*.log\n.horde/\n" {
 		t.Errorf("exclude after second run = %q", got)
 	}
 }
 
 // Decision 5: a lost installed.json must not turn untouched current files into "edited".
 func TestLostRecordIsRefreshedForCurrentFiles(t *testing.T) {
-	mainDir, _ := repo(t)
+	mainDir, _ := testkit.Repo(t)
 	if _, err := initRepo(mainDir); err != nil {
 		t.Fatal(err)
 	}
@@ -409,7 +331,7 @@ func TestLostRecordIsRefreshedForCurrentFiles(t *testing.T) {
 
 // Decision 6.
 func TestStatErrorIsReturned(t *testing.T) {
-	mainDir, _ := repo(t)
+	mainDir, _ := testkit.Repo(t)
 	if _, err := initRepo(mainDir); err != nil {
 		t.Fatal(err)
 	}
@@ -427,12 +349,12 @@ func TestStatErrorIsReturned(t *testing.T) {
 
 // Decision 6.
 func TestCorruptRecordErrorNamesFullPath(t *testing.T) {
-	mainDir, _ := repo(t)
+	mainDir, _ := testkit.Repo(t)
 	if _, err := initRepo(mainDir); err != nil {
 		t.Fatal(err)
 	}
 	rec := filepath.Join(hordeDir(mainDir), recordName)
-	write(t, rec, `{"HORDE.md": "ab`)
+	testkit.Write(t, rec, `{"HORDE.md": "ab`)
 	_, err := initRepo(mainDir)
 	if err == nil || !strings.Contains(err.Error(), rec) {
 		t.Errorf("error must name %s, got %v", rec, err)
@@ -441,7 +363,7 @@ func TestCorruptRecordErrorNamesFullPath(t *testing.T) {
 
 // Decision 7.
 func TestCLIArguments(t *testing.T) {
-	mainDir, _ := repo(t)
+	mainDir, _ := testkit.Repo(t)
 	const usage = "usage: horde init [dir]"
 	cases := []struct {
 		args       []string
@@ -479,7 +401,7 @@ func TestCLIArguments(t *testing.T) {
 
 // profile.md is created atomically: a dangling symlink in its place is replaced, not written through.
 func TestProfileIsCreatedAtomically(t *testing.T) {
-	mainDir, _ := repo(t)
+	mainDir, _ := testkit.Repo(t)
 	if err := os.MkdirAll(hordeDir(mainDir), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -500,7 +422,7 @@ func TestProfileIsCreatedAtomically(t *testing.T) {
 }
 
 func TestUnreadableManagedFileIsAnError(t *testing.T) {
-	mainDir, _ := repo(t)
+	mainDir, _ := testkit.Repo(t)
 	if err := os.MkdirAll(filepath.Join(hordeDir(mainDir), "HORDE.md"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -510,7 +432,7 @@ func TestUnreadableManagedFileIsAnError(t *testing.T) {
 }
 
 func TestCLIDirThenHelpIsUsageError(t *testing.T) {
-	mainDir, _ := repo(t)
+	mainDir, _ := testkit.Repo(t)
 	var out, errb strings.Builder
 	if code := run([]string{"init", mainDir, "-h"}, &out, &errb); code != 64 {
 		t.Errorf("exit %d, want 64", code)
@@ -520,43 +442,10 @@ func TestCLIDirThenHelpIsUsageError(t *testing.T) {
 	}
 }
 
-func TestFailedWriteLeavesNoTempFile(t *testing.T) {
-	dir := t.TempDir()
-	target := filepath.Join(dir, "target")
-	if err := os.MkdirAll(filepath.Join(target, "child"), 0o755); err != nil { // rename onto a non-empty directory fails
-		t.Fatal(err)
-	}
-	if err := writeAtomic(target, []byte("x")); err == nil {
-		t.Fatal("rename onto a directory must fail")
-	}
-	entries, _ := os.ReadDir(dir)
-	if len(entries) != 1 {
-		t.Errorf("temp file left behind: %v", entries)
-	}
-}
-
-func TestWrittenFilesFollowUmask(t *testing.T) {
-	for _, c := range []struct {
-		umask int
-		want  os.FileMode
-	}{{0o022, 0o644}, {0o077, 0o600}} {
-		old := syscall.Umask(c.umask)
-		path := filepath.Join(t.TempDir(), "f")
-		err := writeAtomic(path, []byte("x"))
-		syscall.Umask(old)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if fi, _ := os.Stat(path); fi.Mode().Perm() != c.want {
-			t.Errorf("umask %o: mode %o, want %o", c.umask, fi.Mode().Perm(), c.want)
-		}
-	}
-}
-
 func TestSymlinkedExcludeIsWrittenThrough(t *testing.T) {
-	mainDir, _ := repo(t)
+	mainDir, _ := testkit.Repo(t)
 	shared := filepath.Join(t.TempDir(), "shared-exclude")
-	write(t, shared, "*.log\n")
+	testkit.Write(t, shared, "*.log\n")
 	exclude := filepath.Join(mainDir, ".git", "info", "exclude")
 	if err := os.Remove(exclude); err != nil && !os.IsNotExist(err) {
 		t.Fatal(err)
@@ -573,7 +462,7 @@ func TestSymlinkedExcludeIsWrittenThrough(t *testing.T) {
 	if fi, err := os.Lstat(exclude); err != nil || fi.Mode()&os.ModeSymlink == 0 {
 		t.Errorf("the exclude symlink must stay a symlink, got %v, %v", fi, err)
 	}
-	if got := read(t, shared); got != "*.log\n.horde/\n" {
+	if got := testkit.Read(t, shared); got != "*.log\n.horde/\n" {
 		t.Errorf("shared file = %q", got)
 	}
 }
@@ -582,18 +471,18 @@ func TestSpacedVersionMarkerIsHonoured(t *testing.T) {
 	if v := versionOf("<!--  horde-version:   7  -->\nx"); v != 7 {
 		t.Errorf("versionOf = %d, want 7", v)
 	}
-	mainDir, _ := repo(t)
+	mainDir, _ := testkit.Repo(t)
 	if _, err := initRepo(mainDir); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(hordeDir(mainDir), "HORDE.md")
 	newer := "<!--  horde-version:   99  -->\nnewer\n"
-	write(t, path, newer)
+	testkit.Write(t, path, newer)
 	recordInstalled(t, mainDir, "HORDE.md", newer)
 	if _, err := initRepo(mainDir); err != nil {
 		t.Fatal(err)
 	}
-	if got := read(t, path); got != newer {
+	if got := testkit.Read(t, path); got != newer {
 		t.Errorf("a newer file with a spaced marker was rolled back: %q", got)
 	}
 }
@@ -664,7 +553,7 @@ func TestSubcommandHelp(t *testing.T) {
 }
 
 func TestProfileKeySyncAppendsMissingKeys(t *testing.T) {
-	mainDir, _ := repo(t)
+	mainDir, _ := testkit.Repo(t)
 	if _, err := initRepo(mainDir); err != nil {
 		t.Fatal(err)
 	}
@@ -696,13 +585,13 @@ func TestProfileKeySyncAppendsMissingKeys(t *testing.T) {
 		"## Boundaries",
 		"Shared files only the lead edits: main.go",
 	}, "\n") + "\n"
-	write(t, profile, existing)
+	testkit.Write(t, profile, existing)
 
 	actions, err := initRepo(mainDir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := read(t, profile)
+	got := testkit.Read(t, profile)
 	// Existing content must stay intact.
 	if !strings.HasPrefix(got, existing) {
 		t.Errorf("existing profile content was modified:\n%s", got)

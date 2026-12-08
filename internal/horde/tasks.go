@@ -9,6 +9,9 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"horde/internal/repo"
+	"horde/internal/report"
 )
 
 // taskState derives a task's state from the files in its directory, first match wins.
@@ -37,7 +40,7 @@ func taskState(dir string) (state, detail, file string, finished bool) {
 		}
 		return "ship-failed", s.LastLine, "ship.json", false
 	case exists("report.json"):
-		if status, summary := reportStatus(dir); status == "blocked" || status == "failed" {
+		if status, summary := report.ReportStatus(dir); status == "blocked" || status == "failed" {
 			if rs := []rune(summary); len(rs) > 60 {
 				summary = string(rs[:60])
 			}
@@ -66,7 +69,7 @@ func runTasks(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 1 {
 		dir = args[0]
 	}
-	common, err := commonDir(dir)
+	common, err := repo.CommonDir(dir)
 	if err != nil {
 		fmt.Fprintln(stderr, "horde:", err)
 		return 1
@@ -120,7 +123,7 @@ func runClose(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail("%v", err)
 	}
-	if err := writeAtomic(filepath.Join(dir, "closed.json"), append(data, '\n')); err != nil {
+	if err := repo.WriteAtomic(filepath.Join(dir, "closed.json"), append(data, '\n')); err != nil {
 		return fail("%v", err)
 	}
 	if task, err := filepath.Abs(dir); err == nil {

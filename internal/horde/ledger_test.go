@@ -2,58 +2,14 @@ package horde
 
 import (
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
-)
 
-func TestSplitSegments(t *testing.T) {
-	cases := []struct {
-		cmd  string
-		want string // segments joined by " ## ", a trailing "|" marks a piped one
-	}{
-		{"go test ./...", "go test ./..."},
-		{"  go   test\t./...  ", "go test ./..."},
-		{"cd /x && go vet ./... ; go test ./...", "cd /x ## go vet ./... ## go test ./..."},
-		{"a\nb", "a ## b"},
-		{"FOO=1 BAR=2 go test ./...", "go test ./..."},
-		{"go test ./... 2>&1", "go test ./..."},
-		{"go test ./... > out.txt", "go test ./..."},
-		{"go test ./... 2> err.txt >> out.txt", "go test ./..."},
-		{`echo "a && go test ./..."`, `echo "a && go test ./..."`},
-		{`echo 'x; y' && true`, `echo 'x; y' ## true`},
-		{"go test ./... | tail -3", "go test ./... | tail -3|"},
-		{"go test ./... || true", "go test ./... || true|"},
-		{`echo "a|b"`, `echo "a|b"`},
-		{"true && go test ./... | tail", "true ## go test ./... | tail|"},
-		{"cat <<EOF\ngo test ./...\nEOF\nreal", "cat <<EOF ## real"},
-		{"cat <<-'X' > f\n  a\n\tX\nb", "cat <<-'X' ## b"},
-		{"go test \\\n  ./...", "go test ./..."},
-		{"cat <<<x ; y", "cat <<<x ## y"},
-		{"cat <<<x\ngo test ./...", "cat <<<x ## go test ./..."},
-		{"echo $((1<<2))\ngo test ./...", "echo $((1<<2)) ## go test ./..."},
-		{"echo $(( a << b ))\ngo test ./...", "echo $(( a << b )) ## go test ./..."},
-		{"cat<<EOF\nx\nEOF\ngo test ./...", "cat<<EOF ## go test ./..."},
-		{"cat << \"EOF\"\nx\nEOF\ngo test ./...", "cat << \"EOF\" ## go test ./..."},
-	}
-	for _, c := range cases {
-		var parts []string
-		for _, s := range splitSegments(c.cmd) {
-			p := s.text
-			if s.piped {
-				p += "|"
-			}
-			parts = append(parts, p)
-		}
-		if got := strings.Join(parts, " ## "); got != c.want {
-			t.Errorf("%q: got %q, want %q", c.cmd, got, c.want)
-		}
-	}
-}
+	"horde/internal/testkit"
+)
 
 func ledgerLine(t *testing.T, ts time.Time, ok bool, cmd string) string {
 	t.Helper()
@@ -74,7 +30,7 @@ func ledgerExitLine(t *testing.T, ts time.Time, exit int, cmd string, id ...stri
 func ledgerFile(t *testing.T, lines ...string) string {
 	t.Helper()
 	p := filepath.Join(t.TempDir(), "l.jsonl")
-	write(t, p, strings.Join(lines, ""))
+	testkit.Write(t, p, strings.Join(lines, ""))
 	return p
 }
 
@@ -83,7 +39,7 @@ func reportWithCmdCheck(t *testing.T, taskDir string) {
 }
 
 func ledgerOutcome(t *testing.T, lines ...string) (int, string) {
-	_, taskDir := checkFixture(t)
+	_, taskDir := testkit.CheckFixture(t)
 	reportWithCmdCheck(t, taskDir)
 	return horde(t, "report", "check", taskDir, "--ledger", ledgerFile(t, lines...))
 }
@@ -146,9 +102,9 @@ func TestRanAndPassedRule(t *testing.T) {
 
 func expectedExitTask(t *testing.T, bullet string, checks []string) string {
 	t.Helper()
-	_, taskDir := checkFixture(t)
-	brief := strings.Replace(sampleBrief, "- §go test ./...§ passes", "- "+bullet, 1)
-	write(t, filepath.Join(taskDir, "brief.md"), strings.ReplaceAll(brief, "§", "`"))
+	_, taskDir := testkit.CheckFixture(t)
+	brief := strings.Replace(testkit.SampleBrief, "- §go test ./...§ passes", "- "+bullet, 1)
+	testkit.Write(t, filepath.Join(taskDir, "brief.md"), strings.ReplaceAll(brief, "§", "`"))
 	r := goodReport()
 	var items []any
 	for _, check := range checks {
@@ -310,7 +266,7 @@ func TestPipeProblemTellsWhatToDo(t *testing.T) {
 }
 
 func TestOnlyPassedCommandChecksNeedTheLedger(t *testing.T) {
-	_, taskDir := checkFixture(t)
+	_, taskDir := testkit.CheckFixture(t)
 	r := goodReport()
 	r["status"] = "partial_success"
 	r["done_when"] = []any{
@@ -326,7 +282,7 @@ func TestOnlyPassedCommandChecksNeedTheLedger(t *testing.T) {
 }
 
 func TestNoLedgerIsOneProblemNotACrash(t *testing.T) {
-	_, taskDir := checkFixture(t)
+	_, taskDir := testkit.CheckFixture(t)
 	writeReport(t, taskDir, goodReport())
 	for _, args := range [][]string{
 		{"report", "check", taskDir},
@@ -341,18 +297,18 @@ func TestNoLedgerIsOneProblemNotACrash(t *testing.T) {
 }
 
 func TestSessionLedgerIsReadFromMainCheckout(t *testing.T) {
-	mainDir, taskDir := checkFixture(t)
+	mainDir, taskDir := testkit.CheckFixture(t)
 	writeReport(t, taskDir, goodReport())
 	dir := filepath.Join(mainDir, ".horde", "ledger")
 	os.MkdirAll(dir, 0o755)
-	write(t, filepath.Join(dir, "S1.jsonl"), ledgerLine(t, time.Now(), true, "go test ./..."))
+	testkit.Write(t, filepath.Join(dir, "S1.jsonl"), ledgerLine(t, time.Now(), true, "go test ./..."))
 	if code, out := horde(t, "report", "check", taskDir, "--session", "S1"); code != 0 {
 		t.Errorf("exit %d: %s", code, out)
 	}
 }
 
 func TestSeveralLedgersAreMerged(t *testing.T) {
-	_, taskDir := checkFixture(t)
+	_, taskDir := testkit.CheckFixture(t)
 	writeReport(t, taskDir, goodReport())
 	a := ledgerFile(t, ledgerLine(t, time.Now(), true, "other"))
 	b := ledgerFile(t, ledgerLine(t, time.Now(), true, "go test ./..."))
@@ -363,14 +319,14 @@ func TestSeveralLedgersAreMerged(t *testing.T) {
 
 // Rule 6: the reference time is the newest of the tracked files that differ from HEAD and the files in changed_files.
 func TestFreshnessRule(t *testing.T) {
-	mainDir, taskDir := taskFixture(t)
+	mainDir, taskDir := testkit.TaskFixture(t)
 	r := goodReport()
 	writeReport(t, taskDir, r)
 	base := time.Now().Add(-time.Hour)
 	edit := func(rel, content string, at time.Time) {
 		p := filepath.Join(mainDir, rel)
 		os.MkdirAll(filepath.Dir(p), 0o755)
-		write(t, p, content)
+		testkit.Write(t, p, content)
 		os.Chtimes(p, at, at)
 	}
 	run := func(passAt time.Time, fresh string) (int, string) {
@@ -409,10 +365,10 @@ func TestFreshnessRule(t *testing.T) {
 }
 
 func TestFreshnessUsesNewestPassingEntryNotTheLastInTheFile(t *testing.T) {
-	mainDir, taskDir := taskFixture(t)
+	mainDir, taskDir := testkit.TaskFixture(t)
 	writeReport(t, taskDir, goodReport())
 	base := time.Now().Add(-time.Hour)
-	write(t, filepath.Join(mainDir, "a.txt"), "changed\n")
+	testkit.Write(t, filepath.Join(mainDir, "a.txt"), "changed\n")
 	os.Chtimes(filepath.Join(mainDir, "a.txt"), base, base)
 	l := ledgerFile(t,
 		ledgerLine(t, base.Add(time.Minute), true, "go test ./..."),
@@ -425,9 +381,9 @@ func TestFreshnessUsesNewestPassingEntryNotTheLastInTheFile(t *testing.T) {
 
 // Both sides of the comparison go through the same normalisation.
 func TestChecksWithEnvRedirectsAndQuotesMatchThemselves(t *testing.T) {
-	mainDir, taskDir := taskFixture(t)
-	brief := strings.ReplaceAll(sampleBrief, "- §go test ./...§ passes", "- §CGO_ENABLED=0 go build ./... 2>&1§ passes\n- §go test -run 'A  B'§ passes")
-	write(t, filepath.Join(taskDir, "brief.md"), strings.ReplaceAll(brief, "§", "`"))
+	mainDir, taskDir := testkit.TaskFixture(t)
+	brief := strings.ReplaceAll(testkit.SampleBrief, "- §go test ./...§ passes", "- §CGO_ENABLED=0 go build ./... 2>&1§ passes\n- §go test -run 'A  B'§ passes")
+	testkit.Write(t, filepath.Join(taskDir, "brief.md"), strings.ReplaceAll(brief, "§", "`"))
 	r := goodReport()
 	item := func(c string) any {
 		return map[string]any{"check": c, "kind": "command", "result": "pass", "evidence": ""}
@@ -457,19 +413,6 @@ func event(m map[string]any) string {
 	return string(b)
 }
 
-func readLedger(t *testing.T, path string) []map[string]any {
-	t.Helper()
-	var out []map[string]any
-	for _, l := range strings.Split(strings.TrimSpace(read(t, path)), "\n") {
-		var m map[string]any
-		if err := json.Unmarshal([]byte(l), &m); err != nil {
-			t.Fatalf("bad ledger line %q: %v", l, err)
-		}
-		out = append(out, m)
-	}
-	return out
-}
-
 func bashEvent(mainDir, name string, extra map[string]any) string {
 	m := map[string]any{"session_id": "S1", "cwd": mainDir, "hook_event_name": name, "tool_name": "Bash",
 		"tool_input": map[string]any{"command": "go test ./..."}}
@@ -480,7 +423,7 @@ func bashEvent(mainDir, name string, extra map[string]any) string {
 }
 
 func TestPostToolLineShapes(t *testing.T) {
-	mainDir, _ := taskFixture(t)
+	mainDir, _ := testkit.TaskFixture(t)
 	path := filepath.Join(mainDir, ".horde", "ledger", "S1.jsonl")
 	cases := []struct {
 		name  string
@@ -501,7 +444,7 @@ func TestPostToolLineShapes(t *testing.T) {
 		if code != 0 || out != "" {
 			t.Fatalf("%s: exit %d output %q", c.name, code, out)
 		}
-		l := readLedger(t, path)
+		l := testkit.ReadLedger(t, path)
 		if len(l) != 1 || l[0]["ok"] != c.ok || l[0]["exit"] != c.exit || l[0]["cmd"] != "go test ./..." || l[0]["agent"] != "" {
 			t.Errorf("case %d %s: %v", i, c.name, l)
 		}
@@ -512,17 +455,17 @@ func TestPostToolLineShapes(t *testing.T) {
 }
 
 func TestPostToolRecordsAgentAndAppends(t *testing.T) {
-	mainDir, _ := taskFixture(t)
+	mainDir, _ := testkit.TaskFixture(t)
 	hookRun(t, "post-tool", bashEvent(mainDir, "PostToolUse", nil))
 	hookRun(t, "post-tool", bashEvent(mainDir, "PostToolUse", map[string]any{"agent_id": "A9", "agent_type": "x"}))
-	l := readLedger(t, filepath.Join(mainDir, ".horde", "ledger", "S1.jsonl"))
+	l := testkit.ReadLedger(t, filepath.Join(mainDir, ".horde", "ledger", "S1.jsonl"))
 	if len(l) != 2 || l[0]["agent"] != "" || l[1]["agent"] != "A9" {
 		t.Errorf("%v", l)
 	}
 }
 
 func TestPostToolIgnoresOtherToolsAndSanitisesSessionId(t *testing.T) {
-	mainDir, _ := taskFixture(t)
+	mainDir, _ := testkit.TaskFixture(t)
 	hookRun(t, "post-tool", bashEvent(mainDir, "PostToolUse", map[string]any{"tool_name": "Edit"}))
 	hookRun(t, "post-tool", bashEvent(mainDir, "PostToolUse", map[string]any{"session_id": "../../x y"}))
 	entries, _ := os.ReadDir(filepath.Join(mainDir, ".horde", "ledger"))
@@ -532,33 +475,17 @@ func TestPostToolIgnoresOtherToolsAndSanitisesSessionId(t *testing.T) {
 }
 
 func TestPostToolTruncatesCommand(t *testing.T) {
-	mainDir, _ := taskFixture(t)
+	mainDir, _ := testkit.TaskFixture(t)
 	hookRun(t, "post-tool", bashEvent(mainDir, "PostToolUse", map[string]any{"tool_input": map[string]any{"command": strings.Repeat("x", 9000)}}))
-	l := readLedger(t, filepath.Join(mainDir, ".horde", "ledger", "S1.jsonl"))
+	l := testkit.ReadLedger(t, filepath.Join(mainDir, ".horde", "ledger", "S1.jsonl"))
 	if n := len(l[0]["cmd"].(string)); n != 4000 {
 		t.Errorf("cmd is %d bytes", n)
 	}
 }
 
-func TestConcurrentAppendsDoNotInterleave(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "l.jsonl")
-	var wg sync.WaitGroup
-	for i := 0; i < 40; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			appendLedger(path, entry{TS: time.Now(), OK: true, Cmd: strings.Repeat(fmt.Sprint(i%10), 3900)})
-		}()
-	}
-	wg.Wait()
-	if l := readLedger(t, path); len(l) != 40 {
-		t.Errorf("%d lines", len(l))
-	}
-}
-
 // never fails, never prints.
 func TestHooksNeverFailAndNeverPrint(t *testing.T) {
-	mainDir, _ := taskFixture(t)
+	mainDir, _ := testkit.TaskFixture(t)
 	bare := t.TempDir()
 	for _, name := range []string{"post-tool", "stop"} {
 		for label, in := range map[string]string{
@@ -592,7 +519,7 @@ func TestHooksRecoverFromPanics(t *testing.T) {
 }
 
 func TestHordeWorkerDisablesHooks(t *testing.T) {
-	mainDir, _ := taskFixture(t)
+	mainDir, _ := testkit.TaskFixture(t)
 	t.Setenv("HORDE_WORKER", "1")
 	hookRun(t, "post-tool", bashEvent(mainDir, "PostToolUse", nil))
 	if _, err := os.Stat(filepath.Join(mainDir, ".horde", "ledger")); err == nil {
@@ -601,7 +528,7 @@ func TestHordeWorkerDisablesHooks(t *testing.T) {
 }
 
 func TestNoHordeDirectoryMeansSilence(t *testing.T) {
-	mainDir, _ := repo(t)
+	mainDir, _ := testkit.Repo(t)
 	if code, out := hookRun(t, "post-tool", bashEvent(mainDir, "PostToolUse", nil)); code != 0 || out != "" {
 		t.Errorf("%d %q", code, out)
 	}
@@ -612,14 +539,14 @@ func TestNoHordeDirectoryMeansSilence(t *testing.T) {
 
 // The post-tool hook starts no subprocess: with an empty PATH any git call would fail.
 func TestPostToolStartsNoSubprocess(t *testing.T) {
-	mainDir, wt := repo(t)
+	mainDir, wt := testkit.Repo(t)
 	os.MkdirAll(filepath.Join(mainDir, ".horde"), 0o755)
 	// a worktree whose .git file holds a relative path, as `git worktree add --relative-paths` writes
 	rel, err := filepath.Rel(wt, filepath.Join(mainDir, ".git", "worktrees", "wt"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	write(t, filepath.Join(wt, ".git"), "gitdir: "+rel+"\n")
+	testkit.Write(t, filepath.Join(wt, ".git"), "gitdir: "+rel+"\n")
 	if !strings.HasPrefix(rel, "..") {
 		t.Fatalf("gitdir not relative: %s", rel)
 	}
@@ -633,7 +560,7 @@ func TestPostToolStartsNoSubprocess(t *testing.T) {
 		if code != 0 || out != "" {
 			t.Fatalf("%s: %d %q", cwd, code, out)
 		}
-		if l := readLedger(t, filepath.Join(mainDir, ".horde", "ledger", "S1.jsonl")); len(l) != 1 {
+		if l := testkit.ReadLedger(t, filepath.Join(mainDir, ".horde", "ledger", "S1.jsonl")); len(l) != 1 {
 			t.Errorf("%s: %v", cwd, l)
 		}
 	}
@@ -643,7 +570,7 @@ func TestSubmoduleCheckoutIsItsOwnMain(t *testing.T) {
 	root := t.TempDir()
 	os.MkdirAll(filepath.Join(root, "sub", ".horde"), 0o755)
 	os.MkdirAll(filepath.Join(root, "modules", "sub"), 0o755)
-	write(t, filepath.Join(root, "sub", ".git"), "gitdir: ../modules/sub\n")
+	testkit.Write(t, filepath.Join(root, "sub", ".git"), "gitdir: ../modules/sub\n")
 	hookRun(t, "post-tool", bashEvent(filepath.Join(root, "sub"), "PostToolUse", nil))
 	if _, err := os.Stat(filepath.Join(root, "sub", ".horde", "ledger", "S1.jsonl")); err != nil {
 		t.Error(err)
@@ -652,15 +579,15 @@ func TestSubmoduleCheckoutIsItsOwnMain(t *testing.T) {
 
 // Point 5: files committed since the brief's Base sha are part of the freshness set.
 func TestFreshnessCoversCommitsSinceTheBriefBase(t *testing.T) {
-	mainDir, taskDir := taskFixture(t)
-	base := git(t, mainDir, "rev-parse", "HEAD")
-	write(t, filepath.Join(mainDir, "a.txt"), "committed\n")
-	git(t, mainDir, "commit", "-q", "-am", "work")
+	mainDir, taskDir := testkit.TaskFixture(t)
+	base := testkit.Git(t, mainDir, "rev-parse", "HEAD")
+	testkit.Write(t, filepath.Join(mainDir, "a.txt"), "committed\n")
+	testkit.Git(t, mainDir, "commit", "-q", "-am", "work")
 	at := time.Now().Add(-time.Hour)
 	os.Chtimes(filepath.Join(mainDir, "a.txt"), at, at)
 	writeReport(t, taskDir, goodReport())
 	withBase := func(sha string) {
-		write(t, filepath.Join(taskDir, "brief.md"), "Ticket: none     Base: main @ "+sha+"\n"+strings.ReplaceAll(sampleBrief, "§", "`"))
+		testkit.Write(t, filepath.Join(taskDir, "brief.md"), "Ticket: none     Base: main @ "+sha+"\n"+strings.ReplaceAll(testkit.SampleBrief, "§", "`"))
 	}
 	run := func() (int, string) {
 		l := ledgerFile(t, ledgerLine(t, at.Add(-time.Minute), true, "go test ./..."))

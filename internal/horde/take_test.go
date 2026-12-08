@@ -11,12 +11,14 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"horde/internal/testkit"
 )
 
 func (r *deckRig) claim(id string) takeClaim {
 	r.t.Helper()
 	var c takeClaim
-	if err := json.Unmarshal([]byte(read(r.t, filepath.Join(r.home, "claims", id+".json"))), &c); err != nil {
+	if err := json.Unmarshal([]byte(testkit.Read(r.t, filepath.Join(r.home, "claims", id+".json"))), &c); err != nil {
 		r.t.Fatal(err)
 	}
 	return c
@@ -42,7 +44,7 @@ func TestTakeCreatesAndRenews(t *testing.T) {
 	if d := c.LeaseUntil.Sub(c.At); d != 2*time.Hour {
 		t.Fatalf("lease %v", d)
 	}
-	raw := read(t, filepath.Join(r.home, "claims", id+".json"))
+	raw := testkit.Read(t, filepath.Join(r.home, "claims", id+".json"))
 	for _, key := range []string{`"id"`, `"session"`, `"profile"`, `"at"`, `"lease_until"`} {
 		if !strings.Contains(raw, key) {
 			t.Errorf("missing %s in %s", key, raw)
@@ -92,7 +94,7 @@ func TestTakeHold(t *testing.T) {
 	r.claimed(dead, "dead", time.Hour, false)
 	r.take(0, "held "+dead+", lease until ", "--hold", dead)
 	cut := r.note("f")
-	write(t, filepath.Join(r.home, "claims", cut+".json"), "")
+	testkit.Write(t, filepath.Join(r.home, "claims", cut+".json"), "")
 	r.take(0, "held "+cut+", lease until ", "--hold", cut)
 }
 
@@ -128,7 +130,7 @@ func TestTakeOverDeadOrExpired(t *testing.T) {
 	}
 	// A claim file cut short by a crash holds nobody.
 	cut := r.note("cut")
-	write(t, filepath.Join(r.home, "claims", cut+".json"), "")
+	testkit.Write(t, filepath.Join(r.home, "claims", cut+".json"), "")
 	r.take(0, "took over "+cut, cut)
 }
 
@@ -158,7 +160,7 @@ func TestTakeHolderLivenessAsksTmux(t *testing.T) {
 	r.claimed(id, "other", time.Hour, false)
 	r.alive("other")
 	r.take(1, "held by session other", id)
-	write(t, filepath.Join(r.fake, "tmux.broken"), "")
+	testkit.Write(t, filepath.Join(r.fake, "tmux.broken"), "")
 	r.take(1, "cannot check", id)
 	for _, f := range []string{"tmux.broken", "alive.ad_other"} {
 		if err := os.Remove(filepath.Join(r.fake, f)); err != nil {
@@ -316,7 +318,7 @@ func TestTakeAcceptsWatchNoticeIDsAndDoneStopsTheOffer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	write(t, filepath.Join(r.home, "watch.json"), string(b))
+	testkit.Write(t, filepath.Join(r.home, "watch.json"), string(b))
 	r.take(0, "took "+exID, exID)
 	r.take(0, "held "+owID, "--hold", owID)
 	r.take(1, "no longer in the watch state", "ex-unknown000")
@@ -332,6 +334,6 @@ func TestTakeAcceptsWatchNoticeIDsAndDoneStopsTheOffer(t *testing.T) {
 
 func TestTakeWatchIDRefusedWhenStateUnreadable(t *testing.T) {
 	r := newDeckRig(t)
-	write(t, filepath.Join(r.home, "watch.json"), "{not json")
+	testkit.Write(t, filepath.Join(r.home, "watch.json"), "{not json")
 	r.take(1, "watch state", "ex-aaaaaaaaaa")
 }

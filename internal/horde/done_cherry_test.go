@@ -8,29 +8,31 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"horde/internal/testkit"
 )
 
 // cherryRig adds a bare origin holding main, and a clone that moves main on and cherry-picks the task's commits onto it.
 func cherryRig(t *testing.T) (*doneRig, string) {
 	r := newDoneRig(t)
 	origin := filepath.Join(t.TempDir(), "origin.git")
-	git(t, r.main, "init", "-q", "--bare", origin)
-	git(t, r.main, "remote", "add", "origin", origin)
-	git(t, r.main, "push", "-q", "origin", "main")
-	git(t, origin, "symbolic-ref", "HEAD", "refs/heads/main")
+	testkit.Git(t, r.main, "init", "-q", "--bare", origin)
+	testkit.Git(t, r.main, "remote", "add", "origin", origin)
+	testkit.Git(t, r.main, "push", "-q", "origin", "main")
+	testkit.Git(t, origin, "symbolic-ref", "HEAD", "refs/heads/main")
 	return r, origin
 }
 
 // pick moves origin/main on by one commit, then cherry-picks the task branch's commits (revs) onto it.
 func pick(t *testing.T, r *doneRig, origin string, revs ...string) {
 	clone := filepath.Join(t.TempDir(), "clone")
-	git(t, r.main, "clone", "-q", origin, clone)
-	git(t, clone, "fetch", "-q", r.main, r.branch)
-	write(t, filepath.Join(clone, "other.txt"), "o\n")
-	git(t, clone, "add", "-A")
-	git(t, clone, "commit", "-q", "-m", "other")
-	git(t, clone, append([]string{"cherry-pick"}, revs...)...)
-	git(t, clone, "push", "-q", "origin", "HEAD:refs/heads/main")
+	testkit.Git(t, r.main, "clone", "-q", origin, clone)
+	testkit.Git(t, clone, "fetch", "-q", r.main, r.branch)
+	testkit.Write(t, filepath.Join(clone, "other.txt"), "o\n")
+	testkit.Git(t, clone, "add", "-A")
+	testkit.Git(t, clone, "commit", "-q", "-m", "other")
+	testkit.Git(t, clone, append([]string{"cherry-pick"}, revs...)...)
+	testkit.Git(t, clone, "push", "-q", "origin", "HEAD:refs/heads/main")
 }
 
 func TestDoneCherryPickedBranchIsDeleted(t *testing.T) {
@@ -45,9 +47,9 @@ func TestDoneCherryPickedBranchIsDeleted(t *testing.T) {
 func TestDoneCherryWithAnUnpickedCommitIsKept(t *testing.T) {
 	r, origin := cherryRig(t)
 	pick(t, r, origin, r.head)
-	write(t, filepath.Join(r.tree, "c.txt"), "c\n")
-	git(t, r.tree, "add", "-A")
-	git(t, r.tree, "commit", "-q", "-m", "extra")
+	testkit.Write(t, filepath.Join(r.tree, "c.txt"), "c\n")
+	testkit.Git(t, r.tree, "add", "-A")
+	testkit.Git(t, r.tree, "commit", "-q", "-m", "extra")
 	code, out := horde(t, "done", r.task)
 	if code != 1 || !r.hasBranch() || !strings.Contains(out, "1 commit(s) are not in refs/remotes/origin/main") {
 		t.Errorf("%d branch %v\n%s", code, r.hasBranch(), out)
@@ -56,9 +58,9 @@ func TestDoneCherryWithAnUnpickedCommitIsKept(t *testing.T) {
 
 func TestDoneCherryNeverProvesABranchWithAMergeCommit(t *testing.T) {
 	r, origin := cherryRig(t)
-	git(t, r.main, "branch", "side", "main")
-	git(t, r.tree, "merge", "-q", "--no-ff", "-m", "merge side", "side")
-	git(t, r.tree, "commit", "-q", "--allow-empty", "-m", "after")
+	testkit.Git(t, r.main, "branch", "side", "main")
+	testkit.Git(t, r.tree, "merge", "-q", "--no-ff", "-m", "merge side", "side")
+	testkit.Git(t, r.tree, "commit", "-q", "--allow-empty", "-m", "after")
 	pick(t, r, origin, r.head)
 	code, out := horde(t, "done", r.task)
 	if code != 1 || !r.hasBranch() {
@@ -68,8 +70,8 @@ func TestDoneCherryNeverProvesABranchWithAMergeCommit(t *testing.T) {
 
 func TestDoneIntoProvesThroughTheNamedBranch(t *testing.T) {
 	r, origin := cherryRig(t)
-	git(t, r.main, "push", "-q", "origin", r.branch+":refs/heads/dev")
-	git(t, r.main, "push", "-q", "origin", r.branch+":refs/heads/merged")
+	testkit.Git(t, r.main, "push", "-q", "origin", r.branch+":refs/heads/dev")
+	testkit.Git(t, r.main, "push", "-q", "origin", r.branch+":refs/heads/merged")
 	if code, out := horde(t, "done", r.task); code != 1 || !r.hasBranch() {
 		t.Fatalf("without --into: %d branch %v\n%s", code, r.hasBranch(), out)
 	}
@@ -98,7 +100,7 @@ func TestDoneIntoUnusableOrOwnBranchIsRefused(t *testing.T) {
 
 func TestDoneIntoWithoutOriginUsesTheLocalBranch(t *testing.T) {
 	r := newDoneRig(t)
-	git(t, r.main, "branch", "dev", r.branch)
+	testkit.Git(t, r.main, "branch", "dev", r.branch)
 	code, out := horde(t, "done", "--into", "dev", r.task)
 	if code != 0 || r.hasBranch() || !strings.Contains(out, "merge proven through dev") {
 		t.Errorf("%d branch %v\n%s", code, r.hasBranch(), out)
@@ -110,24 +112,24 @@ func TestDoneCherryKeepsWhatPatchIdsCannotProve(t *testing.T) {
 		"pick reverted later": func(t *testing.T, r *doneRig, origin string) {
 			pick(t, r, origin, r.head)
 			clone := filepath.Join(t.TempDir(), "c2")
-			git(t, r.main, "clone", "-q", origin, clone)
-			git(t, clone, "revert", "--no-edit", "HEAD")
-			git(t, clone, "push", "-q", "origin", "HEAD:refs/heads/main")
+			testkit.Git(t, r.main, "clone", "-q", origin, clone)
+			testkit.Git(t, clone, "revert", "--no-edit", "HEAD")
+			testkit.Git(t, clone, "push", "-q", "origin", "HEAD:refs/heads/main")
 		},
 		"empty commit not picked": func(t *testing.T, r *doneRig, origin string) {
 			pick(t, r, origin, r.head)
-			git(t, r.tree, "commit", "-q", "--allow-empty", "-m", "empty")
+			testkit.Git(t, r.tree, "commit", "-q", "--allow-empty", "-m", "empty")
 		},
 		"squash of two commits": func(t *testing.T, r *doneRig, origin string) {
-			write(t, filepath.Join(r.tree, "c.txt"), "c\n")
-			git(t, r.tree, "add", "-A")
-			git(t, r.tree, "commit", "-q", "-m", "second")
+			testkit.Write(t, filepath.Join(r.tree, "c.txt"), "c\n")
+			testkit.Git(t, r.tree, "add", "-A")
+			testkit.Git(t, r.tree, "commit", "-q", "-m", "second")
 			clone := filepath.Join(t.TempDir(), "c3")
-			git(t, r.main, "clone", "-q", origin, clone)
-			git(t, clone, "fetch", "-q", r.main, r.branch)
-			git(t, clone, "merge", "-q", "--squash", "FETCH_HEAD")
-			git(t, clone, "commit", "-q", "-m", "squash")
-			git(t, clone, "push", "-q", "origin", "HEAD:refs/heads/main")
+			testkit.Git(t, r.main, "clone", "-q", origin, clone)
+			testkit.Git(t, clone, "fetch", "-q", r.main, r.branch)
+			testkit.Git(t, clone, "merge", "-q", "--squash", "FETCH_HEAD")
+			testkit.Git(t, clone, "commit", "-q", "-m", "squash")
+			testkit.Git(t, clone, "push", "-q", "origin", "HEAD:refs/heads/main")
 		},
 	}
 	for name, set := range cases {
@@ -138,7 +140,7 @@ func TestDoneCherryKeepsWhatPatchIdsCannotProve(t *testing.T) {
 			if code != 1 || !r.hasBranch() || !strings.Contains(out, "patch equivalence:") {
 				t.Errorf("%d branch %v\n%s", code, r.hasBranch(), out)
 			}
-			git(t, r.main, "push", "-q", "origin", r.branch+":refs/heads/dev")
+			testkit.Git(t, r.main, "push", "-q", "origin", r.branch+":refs/heads/dev")
 			r.sessions()
 			code, out = horde(t, "done", "--into", "dev", r.task) // --into proves by ancestry only here, so this does delete
 			if code != 0 || r.hasBranch() {
@@ -150,7 +152,7 @@ func TestDoneCherryKeepsWhatPatchIdsCannotProve(t *testing.T) {
 
 func TestDoneIntoCannotNameTheTasksOtherBranchName(t *testing.T) {
 	r, _ := cherryRig(t)
-	git(t, r.main, "branch", "task/T1", r.branch)
+	testkit.Git(t, r.main, "branch", "task/T1", r.branch)
 	code, out := horde(t, "done", "--into", "task/T1", r.task)
 	if code != 1 || !strings.Contains(out, "own branch") {
 		t.Errorf("%d\n%s", code, out)
@@ -161,11 +163,11 @@ func TestDoneIntoCannotNameTheTasksOtherBranchName(t *testing.T) {
 func TestDoneBranchLookupIsExact(t *testing.T) {
 	r, origin := cherryRig(t)
 	pick(t, r, origin, r.head)
-	git(t, r.main, "branch", "task/T1/x", r.branch)
+	testkit.Git(t, r.main, "branch", "task/T1/x", r.branch)
 	horde(t, "done", r.task)
 	r.sessions()
 	code, out := horde(t, "done", r.task)
-	if code != 0 || !strings.Contains(out, "already gone") || git(t, r.main, "branch", "--list", "task/T1/x") == "" {
+	if code != 0 || !strings.Contains(out, "already gone") || testkit.Git(t, r.main, "branch", "--list", "task/T1/x") == "" {
 		t.Errorf("%d\n%s", code, out)
 	}
 }
@@ -173,15 +175,15 @@ func TestDoneBranchLookupIsExact(t *testing.T) {
 // A rename a->b lists only b without --no-renames; main restoring a later must keep the branch.
 func TestDoneCherryRenameRestoredLaterIsKept(t *testing.T) {
 	r, origin := cherryRig(t)
-	git(t, r.tree, "mv", "a.txt", "z.txt")
-	git(t, r.tree, "commit", "-q", "-m", "rename")
-	pick(t, r, origin, r.head, git(t, r.tree, "rev-parse", "HEAD"))
+	testkit.Git(t, r.tree, "mv", "a.txt", "z.txt")
+	testkit.Git(t, r.tree, "commit", "-q", "-m", "rename")
+	pick(t, r, origin, r.head, testkit.Git(t, r.tree, "rev-parse", "HEAD"))
 	clone := filepath.Join(t.TempDir(), "c4")
-	git(t, r.main, "clone", "-q", origin, clone)
-	write(t, filepath.Join(clone, "a.txt"), "back\n")
-	git(t, clone, "add", "-A")
-	git(t, clone, "commit", "-q", "-m", "restore a")
-	git(t, clone, "push", "-q", "origin", "HEAD:refs/heads/main")
+	testkit.Git(t, r.main, "clone", "-q", origin, clone)
+	testkit.Write(t, filepath.Join(clone, "a.txt"), "back\n")
+	testkit.Git(t, clone, "add", "-A")
+	testkit.Git(t, clone, "commit", "-q", "-m", "restore a")
+	testkit.Git(t, clone, "push", "-q", "origin", "HEAD:refs/heads/main")
 	code, out := horde(t, "done", r.task)
 	if code != 1 || !r.hasBranch() || !strings.Contains(out, "files the branch changed differ") {
 		t.Errorf("%d branch %v\n%s", code, r.hasBranch(), out)
@@ -200,10 +202,10 @@ func TestDoneIntoIsIgnoredWhenAPullRequestProvesTheMerge(t *testing.T) {
 // A file named ":(nope)foo" is a pathspec magic prefix unless --literal-pathspecs is on; git then exits 128.
 func TestDoneCherryFileNamedLikePathspecMagic(t *testing.T) {
 	r, origin := cherryRig(t)
-	write(t, filepath.Join(r.tree, ":(nope)foo"), "x\n")
-	git(t, r.tree, "add", "-A")
-	git(t, r.tree, "commit", "-q", "-m", "colon")
-	pick(t, r, origin, r.head, git(t, r.tree, "rev-parse", "HEAD"))
+	testkit.Write(t, filepath.Join(r.tree, ":(nope)foo"), "x\n")
+	testkit.Git(t, r.tree, "add", "-A")
+	testkit.Git(t, r.tree, "commit", "-q", "-m", "colon")
+	pick(t, r, origin, r.head, testkit.Git(t, r.tree, "rev-parse", "HEAD"))
 	code, out := horde(t, "done", r.task)
 	if code != 0 || r.hasBranch() {
 		t.Errorf("%d branch %v\n%s", code, r.hasBranch(), out)
@@ -244,7 +246,7 @@ func TestDoneIntoOriginSlashIsRefusedByItsGivenName(t *testing.T) {
 
 func TestDoneBadStopCheckHeadKeepsBranchAndNeverReachesGit(t *testing.T) {
 	r := newDoneRig(t)
-	git(t, r.main, "merge", "-q", r.branch) // merged, so the proof gets as far as the recorded head
+	testkit.Git(t, r.main, "merge", "-q", r.branch) // merged, so the proof gets as far as the recorded head
 	r.head = "--output=" + filepath.Join(t.TempDir(), "x")
 	r.stopCheck("claude-1", r.tree)
 	_, out := horde(t, "done", r.task)
@@ -267,7 +269,9 @@ func (r *doneRig) record() (rec shipRecord, ok bool) {
 	return rec, true
 }
 
-func (r *doneRig) merge() { git(r.t, r.main, "merge", "-q", "--no-ff", "-m", "merge", r.branch) }
+func (r *doneRig) merge() {
+	testkit.Git(r.t, r.main, "merge", "-q", "--no-ff", "-m", "merge", r.branch)
+}
 
 // A merge proven without a pull request is recorded, whatever the cleanup can still remove.
 func TestDoneRecordsAProvenMerge(t *testing.T) {
@@ -277,11 +281,11 @@ func TestDoneRecordsAProvenMerge(t *testing.T) {
 	}{
 		"merged": {func(*testing.T, *doneRig) {}, 0},
 		"everything already gone": {func(t *testing.T, r *doneRig) {
-			git(t, r.main, "worktree", "remove", r.tree)
-			git(t, r.main, "branch", "-q", "-d", r.branch)
+			testkit.Git(t, r.main, "worktree", "remove", r.tree)
+			testkit.Git(t, r.main, "branch", "-q", "-d", r.branch)
 			r.sessions()
 		}, 0},
-		"dirty tree":       {func(t *testing.T, r *doneRig) { write(t, filepath.Join(r.tree, "new.txt"), "n\n") }, 1},
+		"dirty tree":       {func(t *testing.T, r *doneRig) { testkit.Write(t, filepath.Join(r.tree, "new.txt"), "n\n") }, 1},
 		"agent-deck fails": {func(t *testing.T, r *doneRig) { t.Setenv("FAKE_LIST_FAIL", "1") }, 1},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -317,7 +321,7 @@ func TestDoneRecordsAgainstOriginAndByPatch(t *testing.T) {
 	}
 	r, _ = cherryRig(t)
 	r.merge()
-	git(t, r.main, "push", "-q", "origin", "main")
+	testkit.Git(t, r.main, "push", "-q", "origin", "main")
 	code, out = horde(t, "done", r.task)
 	if rec, _ := r.record(); code != 0 || rec.Proof != "origin/main" {
 		t.Errorf("%d %+v\n%s", code, rec, out)
@@ -343,17 +347,17 @@ func TestDoneNoRecord(t *testing.T) {
 	}
 	const noWork = "done: no record: the stop check holds no commit of this task\n"
 	stop := func(r *doneRig, head string, dirty bool) {
-		write(t, filepath.Join(r.task, "stop-check.json"), fmt.Sprintf(`{"session":"claude-1","tree":%q,"head":%q,"dirty":%v}`, r.tree, head, dirty))
+		testkit.Write(t, filepath.Join(r.task, "stop-check.json"), fmt.Sprintf(`{"session":"claude-1","tree":%q,"head":%q,"dirty":%v}`, r.tree, head, dirty))
 	}
 	gone := func(r *doneRig) {
-		git(t, r.main, "worktree", "remove", r.tree)
-		git(t, r.main, "branch", "-q", "-D", r.branch)
+		testkit.Git(t, r.main, "worktree", "remove", r.tree)
+		testkit.Git(t, r.main, "branch", "-q", "-D", r.branch)
 		r.sessions()
 	}
 	later := func(r *doneRig) {
-		write(t, filepath.Join(r.tree, "c.txt"), "c\n")
-		git(t, r.tree, "add", "-A")
-		git(t, r.tree, "commit", "-q", "-m", "later")
+		testkit.Write(t, filepath.Join(r.tree, "c.txt"), "c\n")
+		testkit.Git(t, r.tree, "add", "-A")
+		testkit.Git(t, r.tree, "commit", "-q", "-m", "later")
 	}
 	for name, c := range map[string]struct {
 		set  func(*doneRig)
@@ -365,14 +369,14 @@ func TestDoneNoRecord(t *testing.T) {
 		"head is the Base commit": {set: func(r *doneRig) { stop(r, r.start, false) }, want: noWork},
 		"dirty stop check":        {set: func(r *doneRig) { r.merge(); stop(r, r.head, true) }, want: noWork},
 		"commits after the head":  {set: func(r *doneRig) { r.merge(); later(r) }, want: "done: no record: feature/task/T1 has commits after the accepted head\n"},
-		"unreadable record":       {set: func(r *doneRig) { r.merge(); write(t, filepath.Join(r.task, "stop-check.json"), "{") }, want: "done: no record: stop-check.json: "},
+		"unreadable record":       {set: func(r *doneRig) { r.merge(); testkit.Write(t, filepath.Join(r.task, "stop-check.json"), "{") }, want: "done: no record: stop-check.json: "},
 		"into is the task branch": {set: func(*doneRig) {}, want: "done: no record: feature/task/T1 is the task's own branch\n", into: "feature/task/T1"},
 		"into is it, renamed": {set: func(r *doneRig) {
-			git(t, r.main, "branch", "renamed", r.head)
+			testkit.Git(t, r.main, "branch", "renamed", r.head)
 			gone(r)
 		}, want: "done: no record: --into renamed is at the accepted head, so it proves nothing; main: ", into: "renamed"},
 		"head git cannot resolve": {set: func(r *doneRig) { stop(r, strings.Repeat("1", 40), false) }, want: "is not proven to be in " + strings.Repeat("1", 40)},
-		"closed":                  {set: func(r *doneRig) { r.merge(); write(t, filepath.Join(r.task, "closed.json"), "{}") }},
+		"closed":                  {set: func(r *doneRig) { r.merge(); testkit.Write(t, filepath.Join(r.task, "closed.json"), "{}") }},
 		"subagent":                {set: func(r *doneRig) { r.merge(); r.brief("main", "subagent") }},
 		"no stop check": {set: func(r *doneRig) {
 			r.merge()
@@ -402,10 +406,10 @@ func TestDoneNoRecord(t *testing.T) {
 func TestDoneTipFetchFailureIsNotAVerdict(t *testing.T) {
 	r, _ := cherryRig(t)
 	r.merge()
-	git(t, r.main, "push", "-q", "origin", "main")
-	write(t, filepath.Join(r.tree, "c.txt"), "c\n")
-	git(t, r.tree, "add", "-A")
-	git(t, r.tree, "commit", "-q", "-m", "later")
+	testkit.Git(t, r.main, "push", "-q", "origin", "main")
+	testkit.Write(t, filepath.Join(r.tree, "c.txt"), "c\n")
+	testkit.Git(t, r.tree, "add", "-A")
+	testkit.Git(t, r.tree, "commit", "-q", "-m", "later")
 	t.Setenv("FAKE_FETCH_ONCE", "1")
 	_, out := horde(t, "done", r.task)
 	line, _, _ := strings.Cut(out, "\n")
@@ -417,7 +421,7 @@ func TestDoneTipFetchFailureIsNotAVerdict(t *testing.T) {
 func TestDoneBaseProofSurvivesAnUnfetchableInto(t *testing.T) {
 	r, _ := cherryRig(t)
 	r.merge()
-	git(t, r.main, "push", "-q", "origin", "main")
+	testkit.Git(t, r.main, "push", "-q", "origin", "main")
 	_, out := horde(t, "done", "--into", "nosuch", r.task)
 	if rec, ok := r.record(); !ok || rec.Proof != "origin/main" {
 		t.Errorf("%v %+v\n%s", ok, rec, out)
@@ -427,9 +431,9 @@ func TestDoneBaseProofSurvivesAnUnfetchableInto(t *testing.T) {
 // Later commits that did reach the base do not block the record.
 func TestDoneRecordsWhenTheTipIsMergedToo(t *testing.T) {
 	r := newDoneRig(t)
-	write(t, filepath.Join(r.tree, "c.txt"), "c\n")
-	git(t, r.tree, "add", "-A")
-	git(t, r.tree, "commit", "-q", "-m", "later")
+	testkit.Write(t, filepath.Join(r.tree, "c.txt"), "c\n")
+	testkit.Git(t, r.tree, "add", "-A")
+	testkit.Git(t, r.tree, "commit", "-q", "-m", "later")
 	r.merge()
 	_, out := horde(t, "done", r.task)
 	if rec, ok := r.record(); !ok || rec.Head != r.head {
@@ -442,9 +446,9 @@ func TestDoneLeavesAnExistingShipRecord(t *testing.T) {
 		r := newDoneRig(t)
 		r.merge()
 		path := filepath.Join(r.task, "ship.json")
-		write(t, path, old)
+		testkit.Write(t, path, old)
 		_, out := horde(t, "done", r.task)
-		if got := read(t, path); got != old || strings.Contains(out, "recorded") {
+		if got := testkit.Read(t, path); got != old || strings.Contains(out, "recorded") {
 			t.Errorf("%s became %s\n%s", old, got, out)
 		}
 	}
@@ -454,14 +458,14 @@ func TestDoneAgainAfterTheRecordRemovesLeftovers(t *testing.T) {
 	r := newDoneRig(t)
 	r.merge()
 	dirt := filepath.Join(r.tree, "new.txt")
-	write(t, dirt, "n\n")
+	testkit.Write(t, dirt, "n\n")
 	horde(t, "done", r.task)
-	first := read(t, filepath.Join(r.task, "ship.json"))
+	first := testkit.Read(t, filepath.Join(r.task, "ship.json"))
 	if err := os.Remove(dirt); err != nil {
 		t.Fatal(err)
 	}
 	code, out := horde(t, "done", r.task)
-	if code != 0 || r.hasTree() || r.hasBranch() || read(t, filepath.Join(r.task, "ship.json")) != first {
+	if code != 0 || r.hasTree() || r.hasBranch() || testkit.Read(t, filepath.Join(r.task, "ship.json")) != first {
 		t.Errorf("%d tree %v branch %v\n%s", code, r.hasTree(), r.hasBranch(), out)
 	}
 }

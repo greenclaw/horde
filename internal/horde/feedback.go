@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"horde/internal/repo"
 )
 
 const maxFeedbackText = 4000
@@ -134,7 +136,7 @@ func runFeedback(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	row := feedbackRow{Kind: "note", Session: os.Getenv("CLAUDE_SESSION_ID"), Text: text}
-	if common, err := commonDir("."); err == nil {
+	if common, err := repo.CommonDir("."); err == nil {
 		row.Repo = filepath.Dir(common)
 	}
 	if err := recordFeedback(row); err != nil {
@@ -190,7 +192,7 @@ func listFeedback(out io.Writer, all bool) error {
 	if all || end == start {
 		return nil
 	}
-	return writeAtomic(seenPath, []byte(strconv.Itoa(end)+"\n"))
+	return repo.WriteAtomic(seenPath, []byte(strconv.Itoa(end)+"\n"))
 }
 
 // showFeedback prints one event in full: the feedback row for an fb-<hash> id, the reminder for an rm-<hash> id.

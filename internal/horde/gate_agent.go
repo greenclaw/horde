@@ -20,6 +20,8 @@ import (
 	"syscall"
 	"text/template" // nosemgrep: go.lang.security.audit.xss.import-text-template.import-text-template -- renders prompts for headless agents, never HTML
 	"time"
+
+	"horde/internal/repo"
 )
 
 var (
@@ -345,7 +347,7 @@ func (g *gateRun) fixRound(findings string, k int, delivered []sentRow, bad int)
 			return failed(err.Error())
 		}
 	}
-	if err := writeAtomic(path, []byte(fmt.Sprintf(fixRoundHeader, n, g.head)+findings)); err != nil {
+	if err := repo.WriteAtomic(path, []byte(fmt.Sprintf(fixRoundHeader, n, g.head)+findings)); err != nil {
 		return failed(err.Error())
 	}
 	return g.sendRound(path, n, k, failed)

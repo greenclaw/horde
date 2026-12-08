@@ -6,6 +6,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"horde/internal/report"
+	"horde/internal/testkit"
 )
 
 // peekFake puts a wrapper over the rig's fake agent-deck that answers `inbox peek --json <id>` from
@@ -40,7 +43,7 @@ exec "$0.real" "$@"
 // pending makes the inbox of lead hold a record from child.
 func (r *deckRig) pending(lead, child string) {
 	r.t.Helper()
-	write(r.t, filepath.Join(r.fake, "peek."+lead), `[{"child_session_id":"`+child+`","target_session_id":"`+lead+`"}]`)
+	testkit.Write(r.t, filepath.Join(r.fake, "peek."+lead), `[{"child_session_id":"`+child+`","target_session_id":"`+lead+`"}]`)
 }
 
 func (r *deckRig) peeks() int {
@@ -58,7 +61,7 @@ func claudeChildRig(t *testing.T, childTool string) (*deckRig, string, string) {
 	child := fakeFullSession{id: "exec-cc", title: "CC1", profile: "personal", path: wt, status: "waiting", tool: childTool, parentID: "lead-1", claude: "cc-sess-1"}
 	r.sessionsFull(fakeFullSession{id: "lead-1", title: "my-lead", profile: "personal", path: r.main, status: "waiting"}, child)
 	dir := r.writeBrief(r.main, "CC1", "my-lead")
-	r.writeStopCheck(dir, stopCheck{OK: true, Tree: wt, Session: "cc-sess-1", ReportSHA256: "s1", Head: "h1", CheckedAt: time.Now().Add(-10 * time.Minute).Format(time.RFC3339Nano)})
+	r.writeStopCheck(dir, report.StopCheck{OK: true, Tree: wt, Session: "cc-sess-1", ReportSHA256: "s1", Head: "h1", CheckedAt: time.Now().Add(-10 * time.Minute).Format(time.RFC3339Nano)})
 	return r, dir, wt
 }
 
@@ -109,8 +112,8 @@ func TestWatchLeadPeekFailureOffersAndWarnsOnce(t *testing.T) {
 		fakeFullSession{id: "exec-cc2", title: "CC2", profile: "personal", path: wt2, status: "waiting", tool: "claude", parentID: "lead-1", claude: "cc-sess-2"},
 	)
 	dir2 := r.writeBrief(r.main, "CC2", "my-lead")
-	r.writeStopCheck(dir2, stopCheck{OK: true, Tree: wt2, Session: "cc-sess-2", ReportSHA256: "s2", Head: "h2"})
-	write(t, filepath.Join(r.fake, "peek.fail"), "")
+	r.writeStopCheck(dir2, report.StopCheck{OK: true, Tree: wt2, Session: "cc-sess-2", ReportSHA256: "s2", Head: "h2"})
+	testkit.Write(t, filepath.Join(r.fake, "peek.fail"), "")
 	out := r.tick()
 	if got := r.sent("lead-1"); !strings.Contains(got, "CC1:") || !strings.Contains(got, "CC2:") {
 		t.Fatalf("a failed peek must offer both:\n%s", got)
@@ -133,7 +136,7 @@ func TestWatchLeadNonClaudeChildNoPeek(t *testing.T) {
 
 func TestWatchLeadYoungClaimNotMarked(t *testing.T) {
 	r, dir, wt := claudeChildRig(t, "claude")
-	r.writeStopCheck(dir, stopCheck{OK: true, Tree: wt, Session: "cc-sess-1", ReportSHA256: "s1", Head: "h1", CheckedAt: time.Now().Format(time.RFC3339Nano)})
+	r.writeStopCheck(dir, report.StopCheck{OK: true, Tree: wt, Session: "cc-sess-1", ReportSHA256: "s1", Head: "h1", CheckedAt: time.Now().Format(time.RFC3339Nano)})
 	r.tick()
 	if r.sends() != 0 || len(r.offered()) != 0 {
 		t.Fatalf("a young claim without a record was sent or marked: %+v", r.state().Offers)
@@ -159,7 +162,7 @@ func TestWatchLeadPeekAnswers(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r, _, _ := claudeChildRig(t, "claude")
-			write(t, filepath.Join(r.fake, "peek.lead-1"), c.answer)
+			testkit.Write(t, filepath.Join(r.fake, "peek.lead-1"), c.answer)
 			out := r.tick()
 			if got := strings.Contains(r.sent("lead-1"), "CC1:"); got != c.offered {
 				t.Fatalf("offered = %v, want %v:\n%s", got, c.offered, out)
@@ -173,7 +176,7 @@ func TestWatchLeadPeekAnswers(t *testing.T) {
 
 func TestWatchLeadDeadLetterCountsAsPending(t *testing.T) {
 	r, _, _ := claudeChildRig(t, "claude")
-	write(t, filepath.Join(r.fake, "dead"), `[{"store":"dead-letter","child_session_id":"exec-cc"}]`)
+	testkit.Write(t, filepath.Join(r.fake, "dead"), `[{"store":"dead-letter","child_session_id":"exec-cc"}]`)
 	r.tick()
 	if got := r.sent("lead-1"); !strings.Contains(got, "CC1: executor claimed completion") {
 		t.Fatalf("a dead-lettered completion must be offered:\n%s", got)
@@ -182,7 +185,7 @@ func TestWatchLeadDeadLetterCountsAsPending(t *testing.T) {
 
 func TestWatchLeadDeadLetterListFailsOffers(t *testing.T) {
 	r, _, _ := claudeChildRig(t, "claude")
-	write(t, filepath.Join(r.fake, "dead.fail"), "")
+	testkit.Write(t, filepath.Join(r.fake, "dead.fail"), "")
 	out := r.tick()
 	if !strings.Contains(r.sent("lead-1"), "CC1:") || !strings.Contains(out, "inbox dead-letter list of lead-1") {
 		t.Fatalf("a failed dead-letter list must offer and warn:\n%s", out)
@@ -191,7 +194,7 @@ func TestWatchLeadDeadLetterListFailsOffers(t *testing.T) {
 
 func TestWatchLeadClaimCrossesGrace(t *testing.T) {
 	r, dir, wt := claudeChildRig(t, "claude")
-	sc := stopCheck{OK: true, Tree: wt, Session: "cc-sess-1", ReportSHA256: "s1", Head: "h1"}
+	sc := report.StopCheck{OK: true, Tree: wt, Session: "cc-sess-1", ReportSHA256: "s1", Head: "h1"}
 	// checked 30 s short of a full grace ago: still young
 	sc.CheckedAt = time.Now().Add(-recordGrace + 30*time.Second).Format(time.RFC3339Nano)
 	r.writeStopCheck(dir, sc)
@@ -214,7 +217,7 @@ func TestWatchLeadClaimCrossesGrace(t *testing.T) {
 func TestWatchLeadUnownedRecordNotPending(t *testing.T) {
 	r, _, _ := claudeChildRig(t, "claude")
 	// the fake honours --store like agent-deck: only dead-letter records are answered
-	write(t, filepath.Join(r.fake, "dead"), `[{"store":"unowned","child_session_id":"exec-cc"}]`)
+	testkit.Write(t, filepath.Join(r.fake, "dead"), `[{"store":"unowned","child_session_id":"exec-cc"}]`)
 	r.tick()
 	if r.sends() != 0 {
 		t.Fatalf("a stale unowned record counted as pending:\n%s", r.sent("lead-1"))

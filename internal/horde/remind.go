@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"horde/internal/repo"
 )
 
 const remindUsage = "usage: horde remind <YYYY-MM-DD> <text...> | list [--all]"
@@ -69,7 +71,7 @@ func runRemind(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	row := reminderRow{Due: dueStr, Text: text}
-	if common, err := commonDir("."); err == nil {
+	if common, err := repo.CommonDir("."); err == nil {
 		row.Repo = filepath.Dir(common)
 	}
 	id, err := recordReminder(row)

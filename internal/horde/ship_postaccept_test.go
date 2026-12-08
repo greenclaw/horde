@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"horde/internal/testkit"
 )
 
 func commitFiles(t *testing.T, dir string, files map[string]string, msg string) string {
@@ -16,12 +18,12 @@ func commitFiles(t *testing.T, dir string, files map[string]string, msg string) 
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		write(t, p, content)
+		testkit.Write(t, p, content)
 		args = append(args, rel)
 	}
-	git(t, dir, args...)
-	git(t, dir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", msg)
-	return git(t, dir, "rev-parse", "HEAD")
+	testkit.Git(t, dir, args...)
+	testkit.Git(t, dir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", msg)
+	return testkit.Git(t, dir, "rev-parse", "HEAD")
 }
 
 func TestShipPostAcceptDocsOnlyShipsAndRecords(t *testing.T) {
@@ -82,11 +84,11 @@ func TestShipPostAcceptRefusesCodeFile(t *testing.T) {
 
 func TestShipPostAcceptRefusesRebasedBranch(t *testing.T) {
 	mainDir, taskDir, _ := shipFixture(t, shipLabel+"echo DONE\nPost-accept paths: docs/**")
-	origBranch := git(t, mainDir, "rev-parse", "--abbrev-ref", "HEAD")
-	git(t, mainDir, "checkout", "-b", "rebased")
-	git(t, mainDir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "--amend", "--allow-empty", "-qm", "rebased")
+	origBranch := testkit.Git(t, mainDir, "rev-parse", "--abbrev-ref", "HEAD")
+	testkit.Git(t, mainDir, "checkout", "-b", "rebased")
+	testkit.Git(t, mainDir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "--amend", "--allow-empty", "-qm", "rebased")
 	prH := commitFiles(t, mainDir, map[string]string{"docs/a.md": "rebased\n"}, "rebased docs")
-	git(t, mainDir, "checkout", origBranch)
+	testkit.Git(t, mainDir, "checkout", origBranch)
 	setPRHead(t, prH, nil)
 
 	code, out := horde(t, "ship", taskDir, "7")
@@ -97,12 +99,12 @@ func TestShipPostAcceptRefusesRebasedBranch(t *testing.T) {
 
 func TestShipPostAcceptRefusesMergeCommit(t *testing.T) {
 	mainDir, taskDir, _ := shipFixture(t, shipLabel+"echo DONE\nPost-accept paths: docs/**")
-	git(t, mainDir, "checkout", "-b", "side")
+	testkit.Git(t, mainDir, "checkout", "-b", "side")
 	commitFiles(t, mainDir, map[string]string{"docs/side.md": "side\n"}, "side docs")
-	git(t, mainDir, "checkout", "-")
+	testkit.Git(t, mainDir, "checkout", "-")
 	commitFiles(t, mainDir, map[string]string{"docs/main.md": "main\n"}, "main docs")
-	git(t, mainDir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "merge", "--no-ff", "side", "-m", "merge side")
-	mergeSHA := git(t, mainDir, "rev-parse", "HEAD")
+	testkit.Git(t, mainDir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "merge", "--no-ff", "side", "-m", "merge side")
+	mergeSHA := testkit.Git(t, mainDir, "rev-parse", "HEAD")
 	setPRHead(t, mergeSHA, nil)
 
 	code, out := horde(t, "ship", taskDir, "7")
@@ -162,9 +164,9 @@ func TestShipPostAcceptRefusesRenameFromCodeIntoDocs(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(mainDir, "docs"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	git(t, mainDir, "mv", "pkg/x.go", "docs/x.md")
-	git(t, mainDir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "move to docs")
-	prH := git(t, mainDir, "rev-parse", "HEAD")
+	testkit.Git(t, mainDir, "mv", "pkg/x.go", "docs/x.md")
+	testkit.Git(t, mainDir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "move to docs")
+	prH := testkit.Git(t, mainDir, "rev-parse", "HEAD")
 	setPRHead(t, prH, nil)
 
 	code, out := horde(t, "ship", taskDir, "7")
@@ -175,7 +177,7 @@ func TestShipPostAcceptRefusesRenameFromCodeIntoDocs(t *testing.T) {
 
 func TestShipPostAcceptNonASCIIPathShips(t *testing.T) {
 	mainDir, taskDir, _ := shipFixture(t, shipLabel+"echo DONE\nPost-accept paths: docs/**")
-	git(t, mainDir, "config", "core.quotePath", "true")
+	testkit.Git(t, mainDir, "config", "core.quotePath", "true")
 	prH := commitFiles(t, mainDir, map[string]string{"docs/é.md": "café\n"}, "non-ascii docs")
 	setPRHead(t, prH, nil)
 
@@ -218,15 +220,15 @@ func TestShipPostAcceptRefusesLeadingSpaceFilename(t *testing.T) {
 
 func TestShipPostAcceptRefusesSubmoduleBumpWithIgnoreSubmodulesAll(t *testing.T) {
 	mainDir, taskDir, head := shipFixture(t, shipLabel+"echo DONE\nPost-accept paths: docs/**")
-	git(t, mainDir, "config", "diff.ignoreSubmodules", "all")
-	git(t, mainDir, "update-index", "--add", "--cacheinfo", "160000,"+head+",sub")
-	git(t, mainDir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "add submodule")
-	accepted := git(t, mainDir, "rev-parse", "HEAD")
+	testkit.Git(t, mainDir, "config", "diff.ignoreSubmodules", "all")
+	testkit.Git(t, mainDir, "update-index", "--add", "--cacheinfo", "160000,"+head+",sub")
+	testkit.Git(t, mainDir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "add submodule")
+	accepted := testkit.Git(t, mainDir, "rev-parse", "HEAD")
 	stopCheckWith(t, taskDir, `"head": "`+accepted+`", "dirty": false`)
 
-	git(t, mainDir, "update-index", "--cacheinfo", "160000,"+accepted+",sub")
-	git(t, mainDir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "bump submodule")
-	prH := git(t, mainDir, "rev-parse", "HEAD")
+	testkit.Git(t, mainDir, "update-index", "--cacheinfo", "160000,"+accepted+",sub")
+	testkit.Git(t, mainDir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "bump submodule")
+	prH := testkit.Git(t, mainDir, "rev-parse", "HEAD")
 	setPRHead(t, prH, nil)
 
 	code, out := horde(t, "ship", taskDir, "7")
@@ -238,10 +240,10 @@ func TestShipPostAcceptRefusesSubmoduleBumpWithIgnoreSubmodulesAll(t *testing.T)
 // A stop-check head is executor-written text: only a commit id may reach git.
 func TestStopCheckHeadThatIsNotACommitIDIsRefused(t *testing.T) {
 	mainDir, taskDir, _ := shipFixture(t, shipLabel+"echo DONE")
-	write(t, filepath.Join(mainDir, ".horde", "profile.md"), shipLabel+"echo DONE\nPost-accept paths: docs/**\n")
+	testkit.Write(t, filepath.Join(mainDir, ".horde", "profile.md"), shipLabel+"echo DONE\nPost-accept paths: docs/**\n")
 	log := filepath.Join(t.TempDir(), "git.log")
 	bin := t.TempDir()
-	write(t, filepath.Join(bin, "git"), "#!/bin/sh\necho \"$*\" >> '"+log+"'\nexec '"+realGit+"' \"$@\"\n")
+	testkit.Write(t, filepath.Join(bin, "git"), "#!/bin/sh\necho \"$*\" >> '"+log+"'\nexec '"+testkit.RealGit+"' \"$@\"\n")
 	if err := os.Chmod(filepath.Join(bin, "git"), 0o755); err != nil {
 		t.Fatal(err)
 	}

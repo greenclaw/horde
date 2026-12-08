@@ -16,6 +16,9 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"horde/internal/repo"
+	"horde/internal/report"
 )
 
 const statusUsage = "usage: horde status <task dir>"
@@ -40,12 +43,12 @@ func runStatus(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, statusUsage)
 		return 64
 	}
-	dir, err := resolveTask(args[0])
+	dir, err := report.ResolveTask(args[0])
 	if err != nil {
 		fmt.Fprintln(stderr, "horde:", err)
 		return 1
 	}
-	brief, err := parseBrief(filepath.Join(dir, "brief.md"))
+	brief, err := report.ParseBrief(filepath.Join(dir, "brief.md"))
 	if err != nil {
 		fmt.Fprintln(stderr, "horde:", err)
 		return 1
@@ -71,7 +74,7 @@ func writeStatusRecord(dir string, view statusView) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return rec.At, writeAtomic(filepath.Join(dir, "status.json"), append(data, '\n'))
+	return rec.At, repo.WriteAtomic(filepath.Join(dir, "status.json"), append(data, '\n'))
 }
 
 type statusView struct {
@@ -94,13 +97,13 @@ type statusView struct {
 	sessErr error // why the session was not found; nil when sess and row are set
 }
 
-func collectTaskStatus(dir string, brief briefInfo) statusView {
+func collectTaskStatus(dir string, brief report.BriefInfo) statusView {
 	id := filepath.Base(dir)
 	v := statusView{
 		executorState: "unknown",
 	}
 
-	var sc stopCheck
+	var sc report.StopCheck
 	var tree string
 	var treeErr error
 	var scBad error // the file was read but not parsed: its tree, session and give-up are all unknown
@@ -108,7 +111,7 @@ func collectTaskStatus(dir string, brief briefInfo) statusView {
 	byBranch := errors.Is(scErr, os.ErrNotExist)
 	if scErr == nil {
 		if err := json.Unmarshal(scData, &sc); err != nil {
-			sc, scBad = stopCheck{}, fmt.Errorf("stop-check.json: not valid JSON: %w", err)
+			sc, scBad = report.StopCheck{}, fmt.Errorf("stop-check.json: not valid JSON: %w", err)
 		}
 		if !filepath.IsAbs(sc.Tree) {
 			treeErr = errors.New("stop-check.json names no executor tree")
@@ -119,7 +122,7 @@ func collectTaskStatus(dir string, brief briefInfo) statusView {
 		treeErr = scErr
 	}
 
-	common, mainErr := commonDirBy(func(args ...string) (string, error) { return doneRun(".", "git", args...) }, dir)
+	common, mainErr := repo.CommonDirBy(func(args ...string) (string, error) { return doneRun(".", "git", args...) }, dir)
 	mainDir := ""
 	var wts []worktreeEntry
 	var wtErr error
@@ -207,7 +210,7 @@ func collectTaskStatus(dir string, brief briefInfo) statusView {
 	}
 
 	v.tree, v.sessErr = tree, sessErr
-	v.commits = branchCommits(mainDir, mainErr, brief.base, v.branch)
+	v.commits = branchCommits(mainDir, mainErr, brief.Base, v.branch)
 	v.dirty = treeDirty(tree, treeErr)
 	// A stop-check.json without a tree says nothing about where the executor works: look the worktree up.
 	repTree, repErr := tree, treeErr
@@ -286,7 +289,7 @@ func executorSessionForTree(tree, branch, claude, id string, byBranch bool) (dec
 
 // taskExecutorLookup finds a task's executor session the same way horde status does.
 // Returns (sess, found, err): found=false with err=nil means no worktree or no session uses it.
-func taskExecutorLookup(id string, sc stopCheck, hasSC bool, wts []worktreeEntry) (deckSession, bool, error) {
+func taskExecutorLookup(id string, sc report.StopCheck, hasSC bool, wts []worktreeEntry) (deckSession, bool, error) {
 	var tree, branch string
 	byBranch := !hasSC
 	if hasSC {
@@ -637,7 +640,7 @@ func treeDirty(tree string, treeErr error) string {
 
 // taskReportStatus checks the report as the stop hook did: in the executor's tree, against its session's
 // ledger. The ledger rules are never run against the current directory.
-func taskReportStatus(dir, tree string, treeErr error, sc stopCheck) string {
+func taskReportStatus(dir, tree string, treeErr error, sc report.StopCheck) string {
 	path := filepath.Join(dir, "report.json")
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -656,13 +659,13 @@ func taskReportStatus(dir, tree string, treeErr error, sc stopCheck) string {
 	if sc.GaveUp {
 		why := ""
 		if len(sc.Problems) > 0 {
-			why = ": " + firstLine(sc.Problems[0])
+			why = ": " + report.FirstLine(sc.Problems[0])
 		}
 		return fmt.Sprintf("status=%s, check=fail (stop hook gave up%s)", status, why)
 	}
 	if tree != "" {
 		// A plain directory left at the path would be checked as the checkout around it.
-		if _, treeErr = os.Stat(tree); treeErr == nil && !samePath(treeRoot(tree), tree) {
+		if _, treeErr = os.Stat(tree); treeErr == nil && !samePath(report.TreeRoot(tree), tree) {
 			treeErr = fmt.Errorf("%s is not a git checkout", tree)
 		}
 	} else if treeErr == nil {
@@ -676,7 +679,7 @@ func taskReportStatus(dir, tree string, treeErr error, sc stopCheck) string {
 		}
 	}
 	var outBuf, errBuf bytes.Buffer
-	code := runReport(args, &outBuf, &errBuf)
+	code := report.RunReport(args, stdin, &outBuf, &errBuf)
 	if code == 0 {
 		if treeErr != nil {
 			return fmt.Sprintf("status=%s, check=unknown (ledger rules skipped: %v)", status, treeErr)

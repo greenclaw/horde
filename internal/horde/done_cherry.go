@@ -10,6 +10,9 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"horde/internal/repo"
+	"horde/internal/report"
 )
 
 // parseInto takes `--into <branch>` out of the arguments; given is true when the flag was typed (its value may be
@@ -163,11 +166,11 @@ func recordMerged(task, baseSHA, base, into string, w io.Writer) bool {
 			return none(err)
 		}
 	}
-	sc, err := readStopCheck(task) // validates the head: it goes to git below
+	sc, err := report.ReadStopCheck(task) // validates the head: it goes to git below
 	if errors.Is(err, os.ErrNotExist) {
 		return true
 	}
-	if errors.Is(err, errStopHead) {
+	if errors.Is(err, report.ErrStopHead) {
 		return none(err)
 	}
 	if err != nil {
@@ -191,8 +194,8 @@ func recordMerged(task, baseSHA, base, into string, w io.Writer) bool {
 }
 
 // proveMerged names the ref that holds the task's work; the error says why there is no record.
-func proveMerged(task string, sc stopCheck, baseSHA, base, into string) (string, error) {
-	common, err := commonDirBy(func(args ...string) (string, error) { return doneRun(".", "git", args...) }, task)
+func proveMerged(task string, sc report.StopCheck, baseSHA, base, into string) (string, error) {
+	common, err := repo.CommonDirBy(func(args ...string) (string, error) { return doneRun(".", "git", args...) }, task)
 	if err != nil {
 		return "", err
 	}

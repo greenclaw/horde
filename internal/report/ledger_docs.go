@@ -1,4 +1,4 @@
-package horde
+package report
 
 import (
 	"errors"
@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"horde/internal/repo"
 )
 
 // docsRule is what the profile says about files whose change does not void a check: the Post-accept paths
@@ -20,12 +22,12 @@ type docsRule struct {
 // readDocsRule reads the main checkout's profile. A missing profile means no docs paths; any other read
 // error is returned, and means no docs paths too.
 func readDocsRule(taskDir, tree string) (docsRule, error) {
-	main, ok := mainCheckout(taskDir)
+	main, ok := repo.MainCheckout(taskDir)
 	if !ok {
-		if _, found := checkoutAt(tree); !found {
+		if _, found := repo.CheckoutAt(tree); !found {
 			return docsRule{}, errors.New("main checkout not found; checks cannot be dated against the profile")
 		}
-		if main, ok = mainCheckout(tree); !ok {
+		if main, ok = repo.MainCheckout(tree); !ok {
 			return docsRule{}, nil // no .horde, so no profile
 		}
 	}
@@ -35,9 +37,9 @@ func readDocsRule(taskDir, tree string) (docsRule, error) {
 	} else if err != nil {
 		return docsRule{}, fmt.Errorf("cannot read the profile, so no path counts as docs: %w", err)
 	}
-	r := docsRule{globs: parsePostAcceptPaths(data), commands: map[string]bool{}}
-	line, _ := profileLine(data, "Docs:")
-	for _, s := range splitSegments(profileValue(strings.TrimPrefix(line, "Docs:"))) {
+	r := docsRule{globs: repo.ParsePostAcceptPaths(data), commands: map[string]bool{}}
+	line, _ := repo.ProfileLine(data, "Docs:")
+	for _, s := range splitSegments(repo.ProfileValue(strings.TrimPrefix(line, "Docs:"))) {
 		for _, c := range s.stages {
 			if c != "cd" && !strings.HasPrefix(c, "cd ") { // set-up, not the docs check
 				r.commands[c] = true
@@ -62,7 +64,7 @@ func (r docsRule) readsDocs(check string) bool {
 func isDocs(globs []string, rel string) bool {
 	rel = filepath.ToSlash(filepath.Clean(rel))
 	for _, g := range globs {
-		if matchPostAcceptGlob(g, rel) {
+		if repo.MatchPostAcceptGlob(g, rel) {
 			return true
 		}
 	}
@@ -90,7 +92,7 @@ func treeRel(top, p string) string {
 // time of its own and may have moved into the docs, so the exemption is then off.
 func codeGone(top string, listed, changed, globs []string) string {
 	var horde string // the main checkout's .horde, which a worktree names by an absolute path
-	if main, ok := mainCheckout(top); ok {
+	if main, ok := repo.MainCheckout(top); ok {
 		horde, _ = evalPath(filepath.Join(main, ".horde"))
 	}
 	// gone: a path that is neither docs nor under .horde and is not on disk

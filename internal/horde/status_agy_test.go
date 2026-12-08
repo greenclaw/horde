@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"horde/internal/testkit"
 )
 
 func TestAgyTitleMatches(t *testing.T) {
@@ -33,9 +35,9 @@ func TestAgyTitleMatches(t *testing.T) {
 func agyRig(t *testing.T, id string) *statusRig {
 	t.Helper()
 	r := newStatusRig(t, id, "task/"+id)
-	write(t, filepath.Join(r.fake, "output.txt"), "ok\n")
-	write(t, filepath.Join(r.fake, "all.json"), fmt.Sprintf(`[{"id":"sess-x","title":%q,"path":%q,"profile":"personal","tool":"antigravity"}]`, id, r.worktree))
-	write(t, filepath.Join(r.fake, "profile.json"), `[{"id":"sess-x","status":"idle","status_source":"live","tmux_session":"tmux-x","tool":"antigravity"}]`)
+	testkit.Write(t, filepath.Join(r.fake, "output.txt"), "ok\n")
+	testkit.Write(t, filepath.Join(r.fake, "all.json"), fmt.Sprintf(`[{"id":"sess-x","title":%q,"path":%q,"profile":"personal","tool":"antigravity"}]`, id, r.worktree))
+	testkit.Write(t, filepath.Join(r.fake, "profile.json"), `[{"id":"sess-x","status":"idle","status_source":"live","tmux_session":"tmux-x","tool":"antigravity"}]`)
 	return r
 }
 
@@ -45,7 +47,7 @@ func agyConvDir() string {
 
 func TestStatusAntigravityFixRoundTitleNewestWins(t *testing.T) {
 	r := agyRig(t, "LEDGER-12")
-	write(t, filepath.Join(r.fake, "agy.txt"), strings.Join([]string{
+	testkit.Write(t, filepath.Join(r.fake, "agy.txt"), strings.Join([]string{
 		"ID SIZE MODIFIED STATUS TITLE",
 		"conv-impl-uuid 1.0 MB 2026-12-01 15:40 idle Implement Task LEDGER-12",
 		"conv-fix-uuid 1.0 MB 2026-12-01 15:46 active LEDGER-12 Fix Round 2",
@@ -53,7 +55,7 @@ func TestStatusAntigravityFixRoundTitleNewestWins(t *testing.T) {
 	}, "\n")+"\n")
 	for id, age := range map[string]time.Duration{"conv-impl-uuid": 10 * time.Minute, "conv-fix-uuid": 0, "conv-other-uuid": 0} {
 		p := filepath.Join(agyConvDir(), id+".db")
-		write(t, p, "x")
+		testkit.Write(t, p, "x")
 		ts := time.Now().Add(-age)
 		if err := os.Chtimes(p, ts, ts); err != nil {
 			t.Fatal(err)
@@ -68,7 +70,7 @@ func TestStatusAntigravityFixRoundTitleNewestWins(t *testing.T) {
 		t.Errorf("want working, got:\n%s", out.String())
 	}
 	// only the unrelated LEDGER-123 conversation: unknown
-	write(t, filepath.Join(r.fake, "agy.txt"), "ID SIZE MODIFIED STATUS TITLE\nconv-other-uuid 1.0 MB 2026-12-01 15:47 active LEDGER-123 x\n")
+	testkit.Write(t, filepath.Join(r.fake, "agy.txt"), "ID SIZE MODIFIED STATUS TITLE\nconv-other-uuid 1.0 MB 2026-12-01 15:47 active LEDGER-123 x\n")
 	out.Reset()
 	runStatus([]string{r.taskDir}, &out, &errBuf)
 	if !strings.Contains(out.String(), "state: unknown: no antigravity conversation titled for task LEDGER-12") {
@@ -117,9 +119,9 @@ func TestStatusAntigravityWorkspaceBeatsOtherTitle(t *testing.T) {
 	})
 	before := dirNames(t, cli)
 	// workspace conversation is old (idle); a title match of another tree and a fresh subagent row must not win
-	write(t, filepath.Join(r.fake, "agy.txt"), "ID SIZE MODIFIED STATUS TITLE\nconv-ws-uuid 1.0 MB 2026-12-01 15:40 idle (untitled)\nconv-title-uuid 1.0 MB 2026-12-01 15:47 active Implement Task WS-1\n")
+	testkit.Write(t, filepath.Join(r.fake, "agy.txt"), "ID SIZE MODIFIED STATUS TITLE\nconv-ws-uuid 1.0 MB 2026-12-01 15:40 idle (untitled)\nconv-title-uuid 1.0 MB 2026-12-01 15:47 active Implement Task WS-1\n")
 	for _, id := range []string{"conv-ws-uuid", "conv-title-uuid", "conv-sub-uuid"} {
-		write(t, filepath.Join(agyConvDir(), id+".db"), "x")
+		testkit.Write(t, filepath.Join(agyConvDir(), id+".db"), "x")
 	}
 	old := time.Now().Add(-10 * time.Minute)
 	if err := os.Chtimes(filepath.Join(agyConvDir(), "conv-ws-uuid.db"), old, old); err != nil {
@@ -166,8 +168,8 @@ func TestAgyWorkspaceURIForms(t *testing.T) {
 
 func TestStatusAntigravityWorkspaceFailureShownWhenTitleMatches(t *testing.T) {
 	r := agyRig(t, "WF-1") // no conversation_summaries.db in the fake home
-	write(t, filepath.Join(r.fake, "agy.txt"), "ID SIZE MODIFIED STATUS TITLE\nconv-wf-uuid 1.0 MB 2026-12-01 15:40 idle WF-1 fix\n")
-	write(t, filepath.Join(agyConvDir(), "conv-wf-uuid.db"), "x")
+	testkit.Write(t, filepath.Join(r.fake, "agy.txt"), "ID SIZE MODIFIED STATUS TITLE\nconv-wf-uuid 1.0 MB 2026-12-01 15:40 idle WF-1 fix\n")
+	testkit.Write(t, filepath.Join(agyConvDir(), "conv-wf-uuid.db"), "x")
 	var out, errBuf bytes.Buffer
 	if code := runStatus([]string{r.taskDir}, &out, &errBuf); code != 0 {
 		t.Fatalf("exit %d", code)
@@ -181,7 +183,7 @@ func setAgyConvs(t *testing.T, ages map[string]time.Duration) {
 	t.Helper()
 	for id, age := range ages {
 		p := filepath.Join(agyConvDir(), id+".db")
-		write(t, p, "x")
+		testkit.Write(t, p, "x")
 		ts := time.Now().Add(-age)
 		if err := os.Chtimes(p, ts, ts); err != nil {
 			t.Fatal(err)
@@ -227,7 +229,7 @@ func TestAgyWorkspaceConvsFormatChangeIsAnError(t *testing.T) {
 
 func TestStatusAntigravityBothRoutesFailKeepsBothErrors(t *testing.T) {
 	r := agyRig(t, "BF-1") // no summaries db
-	write(t, filepath.Join(r.fake, "agy.fail"), "daemon down\n")
+	testkit.Write(t, filepath.Join(r.fake, "agy.fail"), "daemon down\n")
 	var out, errBuf bytes.Buffer
 	runStatus([]string{r.taskDir}, &out, &errBuf)
 	if !strings.Contains(out.String(), "agy conversations list: ") || !strings.Contains(out.String(), "workspace lookup also failed: conversation_summaries.db") {

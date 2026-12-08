@@ -1,4 +1,4 @@
-package horde
+package report
 
 import "strings"
 
