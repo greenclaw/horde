@@ -70,6 +70,7 @@
       <h2 id="follow-title">Follow one task</h2>
       <p>Task FIX-1 in a repository called myapp, from the brief to the merge. Every command and output line is what Horde prints.</p>
     </header>
+    <noscript><p class="noscript">The task player needs JavaScript. The scene at the top of the page shows the same task.</p></noscript>
     <div class="player" id="player">
       <ol class="stages" id="stage-list" aria-label="Stages of the task"></ol>
       <div class="viewer">
@@ -80,7 +81,7 @@
           <p class="caption" id="stage-caption"></p>
         </div>
         <div class="term" role="region" aria-label="Terminal for the current stage">
-          <div class="term-bar"><span class="mark" aria-hidden="true"></span><span>lead session: myapp, task FIX-1</span><span class="term-sh">zsh</span></div>
+          <div class="term-bar"><span class="mark" aria-hidden="true"></span><span id="term-title">lead session: myapp, task FIX-1</span><span class="term-sh">zsh</span></div>
           <pre class="term-body" id="term" tabindex="0"></pre>
         </div>
         <div class="controls">
@@ -106,6 +107,7 @@
     <button type="button" class="btn small" id="fleet-toggle" aria-label="Play the executors">Play</button>
     <span class="legend"><i class="dot working"></i>working <i class="dot refused"></i>refused <i class="dot fix"></i>fix round <i class="dot clean"></i>clean <i class="dot shipped"></i>shipped</span>
   </div>
+  <noscript><p class="noscript">The executors view needs JavaScript.</p></noscript>
   <ul class="fleet" id="fleet" aria-live="off"></ul>
 </section>
 
@@ -143,7 +145,7 @@
       </li>
       <li>
         <h3>Cleanup never loses work.</h3>
-        <p><code>horde done</code>, run by <code>horde ship</code> and <code>horde close</code>, removes the session, worktree and branch only once the merge is proven, and leaves anything it cannot prove safe.</p>
+        <p><code>horde done</code>, run by <code>horde ship</code> and <code>horde close</code>, removes the session and the worktree only from a clean tree, deletes the branch only once the merge is proven, and leaves anything it cannot prove safe.</p>
         <pre class="code"><span class="f">internal/horde/done.go</span>       cleanupInto, deleteBranch
 <span class="f">internal/horde/done_cherry.go</span> merge proof without a PR
 <span class="o">cleanup: merge proven through ...</span>

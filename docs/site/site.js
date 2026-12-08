@@ -9,44 +9,44 @@
   var C = function (v, a) { return { k: "cmd", v: v, a: a || "" }; };
   var L = function (k, t) { return { k: k, t: t }; };
   var STAGES = [
-    { name: "Brief", tag: "brief.md", who: "lead", title: "The lead writes the brief",
+    { name: "Brief", tag: "brief.md", who: "lead", at: "lead", title: "The lead writes the brief",
       caption: "The brief is a file in the main checkout: the objective, the decisions already made, the scope, the commands that prove the task is done, and who owns each stage. The executor gets nothing else.",
       lines: [L("note", "# " + T + "/brief.md"), L("file", "# Task FIX-1: an empty config file crashes myapp"), L("file", "## Run config"),
         L("file", "Mode: session"), L("file", "## Stage owners"), L("file", "## Objective"),
         L("file", "## Decisions already made (do not revisit; if one is wrong, stop and report)"), L("file", "## Scope"),
         L("file", "## Done when"), L("file", "- `go vet ./...` passes"), L("file", "- `go test ./...` passes"), L("file", "## If blocked")] },
-    { name: "Launch", tag: "horde launch", who: "lead", title: "horde launch starts the executor",
+    { name: "Launch", tag: "horde launch", who: "lead", at: "lead", title: "horde launch starts the executor",
       caption: "Horde checks the brief, creates the task branch at the brief's base and starts a Claude Code session in its own worktree. The launch message carries only the task id and the brief's path.",
       lines: [C("horde launch", " " + T + " --harness claude"), L("good", "launch: ok (claude on opus, effort medium)"),
         L("note", "# the executor's first message:"), L("out", "Task FIX-1: implement. Brief: " + T + "/brief.md")] },
-    { name: "Work", tag: "own worktree", who: "executor", title: "The executor works in its worktree",
+    { name: "Work", tag: "own worktree", who: "executor", at: "executor", title: "The executor works in its worktree",
       caption: "It implements the change, runs the checks the brief lists, commits to its own branch and writes report.json. A post-tool hook records every command it runs, with its exit code. It never pushes or merges.",
       lines: [C("horde report new", " " + T), L("out", "created " + T + "/report.json"),
         L("note", "# implements, commits to its own branch, fills the report"), L("note", "# then claims it is done")] },
-    { name: "Stop hook refusal", tag: "stop hook", who: "stop hook", bad: true, title: "The stop hook refuses the claim",
-      caption: "The Claude Code stop hook compares the report with the session's ledger of commands. The brief says go test ./... must pass, and it never ran after the last change, so the executor cannot stop. The refusal says what to run.",
+    { name: "Stop hook refusal", tag: "stop hook", who: "stop hook", at: "executor", bad: true, title: "The stop hook refuses the claim",
+      caption: "The Claude Code stop hook compares the report with the session's ledger of commands. The brief says go test ./... must pass, and it never ran after the last change, so the stop is refused and the refusal says what to run. After three identical refusals the hook lets the session stop, records that it gave up, and the work is never accepted.",
       lines: [L("bad", "Stop refused: " + T + "/report.json is missing or invalid."),
         L("bad", "- done_when[1] \"go test ./...\": never ran in the recorded session; run it as its own command after your last change"),
         L("out", "`horde report new " + T + "` creates the skeleton; fill it, run each Done-when command as its own command without a pipe after your last change, then re-check with `horde report check " + T + " --session <id> --fresh <worktree>` before you finish.")] },
-    { name: "Rerun", tag: "checks pass", who: "executor", title: "It runs the check and claims again",
+    { name: "Rerun", tag: "checks pass", who: "executor", at: "executor", title: "It runs the check and claims again",
       caption: "go test ./... runs as its own command, not piped, and the ledger records its exit 0. On the next claim the stop hook finds a valid report and a passing run after the last change, and lets the session stop.",
       lines: [C("go test", " ./..."), C("horde report check", " " + T), L("out", "ok"), L("note", "# claims again: accepted, the stop hook lets it stop")] },
-    { name: "Gate", tag: "horde gate", who: "lead", title: "horde gate: risk list, then reviewers",
+    { name: "Gate", tag: "horde gate", who: "lead", at: "lead", title: "horde gate: risk list, then reviewers",
       caption: "The gate repeats the acceptance, sends the executor a risk list from a read-only agent and waits for its answers. The next run starts one fresh headless reviewer per review kind the brief names, on the accepted head.",
       lines: [C("horde gate", " " + T), L("out", "ok, status: success"), L("out", "gate: phase risk list, head 3f9c2a1"),
         L("out", "risk list: sent"), L("out", "gate: risk list sent"), L("note", "# the executor answers the risk list"),
         C("horde gate", " " + T), L("out", "ok, status: success"), L("out", "gate: phase review, head 3f9c2a1")] },
-    { name: "Fix round", tag: "fix-round-1.md", who: "gate", bad: true, title: "A finding becomes a fix round",
+    { name: "Fix round", tag: "fix-round-1.md", who: "gate", at: "lead", bad: true, title: "A finding becomes a fix round",
       caption: "Every reviewer finding goes back to the same executor in fix-round-1.md. The executor fixes it, reruns its checks and claims again, and the stop hook checks that claim too. A third round needs the lead's written decision.",
       lines: [L("bad", "gate: fix round 1 sent (1 findings)"), L("note", "# fix-round-1.md, as the executor reads it:"), L("file", "## reviewer"),
-        L("file", "- [review] internal/config/load.go:42: an empty file returns a nil config without an error"),
+        L("file", "- [review] F1 | important | internal/config/load.go:42 | an empty file returns a nil config without an error"),
         L("note", "# the executor fixes it, reruns go test ./..., claims again")] },
-    { name: "Clean", tag: "gate: clean", who: "lead", good: true, title: "The next review comes back clean",
+    { name: "Clean", tag: "gate: clean", who: "lead", at: "lead", good: true, title: "The next review comes back clean",
       caption: "After the new claim only the change is reviewed. No findings: the gate records the review on the accepted head and hands the task back to the lead.",
       lines: [C("horde gate", " " + T), L("out", "ok, status: success"), L("out", "gate: phase review, head 7d41e0b"),
         L("good", "gate: clean, ready for the lead's ship")] },
-    { name: "Ship", tag: "horde ship", who: "lead", good: true, title: "horde ship merges, then cleans up",
-      caption: "Ship pushes the branch, opens the pull request and runs the project's ship command. It refuses work without acceptance, without the reviews the brief names, or with a head past the accepted commit. Then it removes the session, worktree and branch once the merge is proven.",
+    { name: "Ship", tag: "horde ship", who: "lead", at: "lead", good: true, title: "horde ship merges, then cleans up",
+      caption: "Ship pushes the branch, opens the pull request and runs the project's ship command. It refuses work without acceptance, without the reviews the brief names, or with a head past the accepted commit. Then it removes the session and the worktree from a clean tree, and deletes the branch only once the merge is proven.",
       lines: [C("horde ship", " " + T), L("out", "pull request #42"), L("out", "cleanup: removed agent-deck session 4be1c0de"),
         L("out", "cleanup: removed worktree .worktrees/feature-task-FIX-1"), L("out", "cleanup: deleted branch feature/task/FIX-1 (was 7d41e0b)"),
         L("out", "done: ok"), L("good", "DONE")] }
@@ -96,7 +96,9 @@
     $("stage-pos").textContent = "stage " + (i + 1) + " of " + STAGES.length;
     term.textContent = "";
     for (var k = 0; k <= i; k++) {
-      STAGES[k].lines.forEach(function (l, n) {
+      var lines = STAGES[k].lines;
+      if (k === 0 || STAGES[k].at !== STAGES[k - 1].at) lines = [L("sep", "--- " + STAGES[k].at + " session ---")].concat(lines);
+      lines.forEach(function (l, n) {
         var node = lineNode(l);
         if (k < i) node.classList.add("old");
         else { node.classList.add("new"); node.style.animationDelay = (n * 90) + "ms"; }
@@ -104,6 +106,11 @@
       });
     }
     term.scrollTop = term.scrollHeight;
+    $("term-title").textContent = s.at + " session: myapp, task FIX-1";
+    if (list.scrollWidth > list.clientWidth) { // the phone layout scrolls the stage list sideways: keep the current one in view
+      var lr = list.getBoundingClientRect(), br = buttons[i].getBoundingClientRect();
+      list.scrollTo({ left: list.scrollLeft + br.left + br.width / 2 - (lr.left + lr.width / 2), behavior: reduce.matches ? "auto" : "smooth" });
+    }
     var pct = (i / (STAGES.length - 1)) * 100;
     $("rail-fill").style.width = pct + "%";
     var tok = $("rail-token");

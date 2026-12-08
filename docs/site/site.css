@@ -175,7 +175,8 @@ section { padding: clamp(56px, 9vh, 104px) 0; }
 .term-body .good { color: var(--teal); }
 .term-body .note { color: var(--mute); font-style: italic; }
 .term-body .file { color: var(--text); }
-.term-body .sep { color: var(--line); }
+.term-body .sep { color: var(--mute); }
+.noscript { color: var(--amber); }
 
 .controls { display: flex; align-items: center; gap: 10px; margin-top: 16px; flex-wrap: wrap; }
 .ctl { display: inline-grid; place-items: center; width: 44px; height: 44px; border: 1px solid var(--line); border-radius: 8px; background: var(--raised); color: var(--text); cursor: pointer; }
