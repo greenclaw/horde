@@ -103,10 +103,14 @@ func collectTaskStatus(dir string, brief briefInfo) statusView {
 	var sc stopCheck
 	var tree string
 	var treeErr error
+	var scBad error // the file was read but not parsed: its tree, session and give-up are all unknown
 	scData, scErr := os.ReadFile(filepath.Join(dir, "stop-check.json"))
 	byBranch := errors.Is(scErr, os.ErrNotExist)
 	if scErr == nil {
-		if json.Unmarshal(scData, &sc) != nil || !filepath.IsAbs(sc.Tree) {
+		if err := json.Unmarshal(scData, &sc); err != nil {
+			sc, scBad = stopCheck{}, fmt.Errorf("stop-check.json: not valid JSON: %w", err)
+		}
+		if !filepath.IsAbs(sc.Tree) {
 			treeErr = errors.New("stop-check.json names no executor tree")
 		} else {
 			tree = sc.Tree
@@ -205,7 +209,18 @@ func collectTaskStatus(dir string, brief briefInfo) statusView {
 	v.tree, v.sessErr = tree, sessErr
 	v.commits = branchCommits(mainDir, mainErr, brief.base, v.branch)
 	v.dirty = treeDirty(tree, treeErr)
-	v.report = taskReportStatus(dir)
+	// A stop-check.json without a tree says nothing about where the executor works: look the worktree up.
+	repTree, repErr := tree, treeErr
+	if scBad != nil {
+		repErr = scBad
+	} else if repTree == "" && scErr == nil {
+		if repErr = errors.Join(mainErr, wtErr); repErr == nil {
+			var wt worktreeEntry
+			wt, repErr = worktreeByTask(wts, id)
+			repTree = wt.path
+		}
+	}
+	v.report = taskReportStatus(dir, repTree, repErr, sc)
 	v.fixRounds = listFixRounds(dir)
 	return v
 }
@@ -620,7 +635,9 @@ func treeDirty(tree string, treeErr error) string {
 	return fmt.Sprintf("dirty (%d)\n%s", len(lines), out)
 }
 
-func taskReportStatus(dir string) string {
+// taskReportStatus checks the report as the stop hook did: in the executor's tree, against its session's
+// ledger. The ledger rules are never run against the current directory.
+func taskReportStatus(dir, tree string, treeErr error, sc stopCheck) string {
 	path := filepath.Join(dir, "report.json")
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -636,9 +653,34 @@ func taskReportStatus(dir string) string {
 	if json.Unmarshal(data, &r) == nil && r.Status != "" {
 		status = r.Status
 	}
+	if sc.GaveUp {
+		why := ""
+		if len(sc.Problems) > 0 {
+			why = ": " + firstLine(sc.Problems[0])
+		}
+		return fmt.Sprintf("status=%s, check=fail (stop hook gave up%s)", status, why)
+	}
+	if tree != "" {
+		// A plain directory left at the path would be checked as the checkout around it.
+		if _, treeErr = os.Stat(tree); treeErr == nil && !samePath(treeRoot(tree), tree) {
+			treeErr = fmt.Errorf("%s is not a git checkout", tree)
+		}
+	} else if treeErr == nil {
+		treeErr = errors.New("executor tree is unknown")
+	}
+	args := []string{"check", dir, "--no-ledger"}
+	if treeErr == nil {
+		args = []string{"check", dir, "--fresh", tree}
+		if sc.Session != "" {
+			args = append(args, "--session", sc.Session)
+		}
+	}
 	var outBuf, errBuf bytes.Buffer
-	code := runReport([]string{"check", dir}, &outBuf, &errBuf)
+	code := runReport(args, &outBuf, &errBuf)
 	if code == 0 {
+		if treeErr != nil {
+			return fmt.Sprintf("status=%s, check=unknown (ledger rules skipped: %v)", status, treeErr)
+		}
 		return fmt.Sprintf("status=%s, check=pass", status)
 	}
 	msg := strings.TrimSpace(outBuf.String())
