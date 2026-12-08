@@ -30,7 +30,7 @@ With many sessions running at once, two things go wrong: an agent reports done w
 | Guarantee | Enforced by |
 |---|---|
 | An executor cannot finish on a claim alone: its report must be valid, and every check it lists must have run and passed after its last change. | The Claude Code stop hook and a per-session ledger of the commands it ran |
-| Only accepted, reviewed work ships, at the commit that was accepted. | `horde ship` refuses a task without acceptance, without a review its brief names, or with a pull request head past the accepted commit (unless the later commits touch only the profile's post-accept paths) |
+| Only accepted, reviewed work ships, at the commit that was accepted. | `horde ship` refuses a task without acceptance, without a review its brief names, or with a pull request head past the accepted commit (unless the later commits touch only the profile's post-accept paths, or merge the brief's base branch cleanly and otherwise touch only those paths) |
 | Every reviewer finding reaches the executor. | `horde gate` sends each one as a fix round; a third round needs the lead's written decision |
 | Cleanup never loses work. | `horde done`, run by `horde ship` and `horde close`, removes the session and the worktree only from a clean tree, deletes the branch only once the merge is proven, and leaves anything it cannot prove safe |
 
