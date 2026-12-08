@@ -14,7 +14,7 @@ horde helps one developer run many Claude Code sessions in parallel without losi
 
 ## How it works
 
-A task moves through five steps. The **lead** is the Claude Code session you talk to: it writes specs and ships, and does not write the code. An **executor** is a child session that implements one task in its own worktree. The **brief** is the task file the lead writes; the **report** is the file the executor hands back.
+The diagram shows the path of one task. The **lead** is the Claude Code session you talk to: it writes specs and ships, and does not write the code. An **executor** is a child session that implements one task in its own worktree. The **brief** is the task file the lead writes; the **report** is the file the executor hands back.
 
 ```mermaid
 flowchart LR
@@ -63,7 +63,7 @@ horde install       # run inside the clone
 | `PostToolUse`, `PostToolUseFailure` (Bash) | `horde hook post-tool` | records each command and its exit in a per-session ledger |
 | `Stop`, `SubagentStop` | `horde hook stop` | refuses an executor's claim of completion without a valid report |
 
-The hooks never fail a session: on any error they exit 0 and print nothing.
+A hook never fails a session: its handler swallows its own errors and exits 0, and it prints only a stop decision or the session-start pointer. The stop check runs only for a session launched as an executor whose last message claims completion.
 
 ## Quick start
 
@@ -82,7 +82,7 @@ Then, in a Claude Code session in that repository:
    ```
 3. Watch it with `horde status ~/projects/myapp/.horde/tasks/FIX-1`.
 4. When it claims completion, run `horde gate ~/projects/myapp/.horde/tasks/FIX-1`. Repeat after each claim until the last line reads `gate: clean, ready for the lead's ship`.
-5. Ship: `horde ship ~/projects/myapp/.horde/tasks/FIX-1` pushes the branch, opens the pull request, runs the profile's ship command and removes the executor's session, worktree and merged branch.
+5. Ship: `horde ship ~/projects/myapp/.horde/tasks/FIX-1` pushes the branch, opens the pull request, runs the profile's ship command, then removes the executor's session, worktree and branch once the merge is proven. `--keep` skips that cleanup; `horde done` runs it later.
 
 `horde tasks` lists unfinished tasks; `horde close <task dir> <reason>` ends one that will not ship.
 
@@ -95,16 +95,16 @@ Then, in a Claude Code session in that repository:
 | Set up | `horde install` | installs the binary and the `delegate` skill, prints the hooks snippet |
 | | `horde init [dir]`, `horde init --all` | installs or updates `.horde/` in a repository |
 | Launch | `horde launch <task> --harness claude\|kimi` | starts the executor session from the brief |
-| | `horde adopt <task> <session>` | makes an existing agent-deck session the executor |
+| | `horde adopt <task> <session>` | makes a fresh Claude session you started the executor; refuses an incomplete brief or a task that already has an executor |
 | Watch | `horde status <task>` | session state, last output, commits, report check, fix rounds |
 | | `horde tasks [--all]` | unfinished tasks, one line each |
-| | `horde send <task> <file>` | sends the executor a fix round or a message |
-| | `horde model <task> opus\|sonnet\|haiku` | switches a running executor's model |
+| | `horde send <task> <file>` | sends the executor a fix round or a message; prints its status first and refuses once if it committed since your last look |
+| | `horde model <task> opus\|sonnet\|haiku` | switches a running Claude executor's model |
 | Accept | `horde report new\|put\|check <task>` | report skeleton, hand-in, validation |
 | | `horde gate <task>` | acceptance, risk list, reviewers, fix rounds |
 | | `horde review <task> <kind> <file>` | records a review the lead ran itself |
 | | `horde critique <task> <run>` | records the plan critique a brief claims |
-| Ship | `horde ship <task> [<pr>]` | pushes, opens the PR, runs the ship command, cleans up |
+| Ship | `horde ship <task> [<pr>]` | pushes, opens the PR, runs the ship command, cleans up what it can prove merged |
 | | `horde ship --tasks <task> <task>...` | merges several accepted tasks into one integration PR |
 | | `horde done <task>` | removes a merged task's session, worktree and branch |
 | | `horde close <task> <reason>` | ends a task that will not ship |
