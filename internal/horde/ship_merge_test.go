@@ -36,7 +36,13 @@ func onBranch(t *testing.T, dir, branch string, files map[string]string) string 
 // A conflicted merge is resolved by writing extra.
 func mergeIn(t *testing.T, dir, branch string, extra map[string]string) string {
 	t.Helper()
-	_ = exec.Command("git", "-C", dir, "merge", "--no-ff", "--no-commit", branch).Run() // exit 1 on a conflict
+	// the identity is given here as for every test commit: git merge needs one even with --no-commit, and a runner
+	// without a derivable one fails the merge. Only a conflict may fail it, and every merge must leave MERGE_HEAD.
+	out, err := exec.Command("git", "-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+		"merge", "--no-ff", "--no-commit", branch).CombinedOutput()
+	if exec.Command("git", "-C", dir, "rev-parse", "-q", "--verify", "MERGE_HEAD").Run() != nil {
+		t.Fatalf("git merge --no-ff --no-commit %s left no merge in progress (%v): %s", branch, err, out)
+	}
 	for rel, content := range extra {
 		p := filepath.Join(dir, rel)
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
