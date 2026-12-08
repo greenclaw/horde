@@ -274,16 +274,27 @@ func checkPostAccept(main, base, acceptedHead, prHead string, globs []string) (*
 // origin/<base> in prHead, T a clean merge of B into acceptedHead, and T..prHead may touch only Post-accept paths.
 // A side-branch merge is read the same way: what it brings lands in T..prHead.
 func checkBaseMerge(main, base, acceptedHead, prHead string, merges, globs []string) (*postAcceptRecord, string) {
-	if !usableRef(base) {
-		return nil, "merge commit " + merges[0] + ", and the brief's Base line names no branch to read it against"
+	// the accepted head must be on the first-parent line, else the walk lists other merges (a task merged into base)
+	line, err := gitOut("-C", main, "rev-list", "--first-parent", acceptedHead+".."+prHead)
+	if err != nil {
+		return nil, baseMergeStep + "git failed (" + err.Error() + "); fix it and run horde ship again"
 	}
-	if _, err := doneRunFor(netTimeout, nil, main, "git", "fetch", "origin", base); err != nil {
+	walk := strings.Fields(line)
+	if parent, err := gitOut("-C", main, "rev-parse", walk[len(walk)-1]+"^1"); err != nil || parent != acceptedHead {
+		return nil, "merge commit " + merges[0] + ", and the accepted head is not on the pull request head's first-parent line"
+	}
+	if !usableRef(base) {
+		return nil, baseMergeStep + "merge commit " + merges[0] + " in the pull request, but the brief's Base line names no branch; " +
+			"write it as Base: <branch> @ <sha> and run horde ship again"
+	}
+	// an explicit refspec: a single-branch clone or a custom fetch refspec would leave origin/<base> stale
+	if _, err := doneRunFor(netTimeout, nil, main, "git", "fetch", "origin", "+refs/heads/"+base+":refs/remotes/origin/"+base); err != nil {
 		line, _, _ := strings.Cut(err.Error(), "\n")
-		return nil, "git fetch origin " + base + " failed (" + line + "); fix the fetch and run horde ship again"
+		return nil, baseMergeStep + "git fetch origin " + base + " failed (" + line + "); check the brief's Base branch and the fetch, then run horde ship again"
 	}
 	b, err := gitOut("-C", main, "merge-base", prHead, "refs/remotes/origin/"+base)
 	if err != nil {
-		return nil, "git failed: " + err.Error()
+		return nil, baseMergeStep + "git failed (" + err.Error() + "); fix it and run horde ship again"
 	}
 	mt := exec.Command("git", "-C", main, "merge-tree", "--write-tree", acceptedHead, b)
 	out, err := mt.Output()
@@ -292,10 +303,11 @@ func checkBaseMerge(main, base, acceptedHead, prHead string, merges, globs []str
 		if errors.As(err, &ee) && ee.ExitCode() == 1 {
 			return nil, "the merge of " + base + " needed conflict resolution; the executor must claim completion again"
 		}
+		why := err.Error()
 		if ee != nil && strings.TrimSpace(string(ee.Stderr)) != "" {
-			return nil, "git failed: " + strings.TrimSpace(string(ee.Stderr))
+			why = strings.TrimSpace(string(ee.Stderr))
 		}
-		return nil, fmt.Sprintf("git failed: %v", err)
+		return nil, baseMergeStep + "git merge-tree failed (" + why + "); fix it and run horde ship again"
 	}
 	tree, _, _ := strings.Cut(string(out), "\n")
 	files, reason := postAcceptFiles(main, tree, prHead, globs)
@@ -303,6 +315,14 @@ func checkBaseMerge(main, base, acceptedHead, prHead string, merges, globs []str
 		return nil, reason
 	}
 	return &postAcceptRecord{From: acceptedHead, To: prHead, Files: files, Base: b, Merges: merges}, ""
+}
+
+// baseMergeStep starts a refusal of the base-merge check whose next step is the lead's, not a new claim.
+const baseMergeStep = "base merge: "
+
+// leadStep reports whether a checkPostAccept refusal names the lead's next step itself (printed without the re-claim text).
+func leadStep(reason string) bool {
+	return strings.HasPrefix(reason, "PR head ") || strings.HasPrefix(reason, baseMergeStep) || strings.HasPrefix(reason, "the merge of ")
 }
 
 // postAcceptFiles lists the paths changed from..to and refuses the first one outside globs.
@@ -541,7 +561,7 @@ func runShip(args []string, stdout, stderr io.Writer) int {
 			var reason string
 			postAccept, reason = checkPostAccept(main, briefBase(taskDir), sc.Head, head, globs)
 			if reason != "" {
-				if strings.HasPrefix(reason, "PR head ") || strings.HasPrefix(reason, "git fetch ") || strings.HasPrefix(reason, "the merge of ") {
+				if leadStep(reason) {
 					fmt.Fprintf(stdout, "not accepted, nothing was run: %s\n", reason)
 				} else {
 					fmt.Fprintf(stdout, "not accepted, nothing was run: the pull request head is %s but the accepted work is at %s (%s); the executor must claim completion again on the new head\n", head, sc.Head, reason)

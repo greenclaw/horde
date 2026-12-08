@@ -93,17 +93,76 @@ func TestShipBaseMergeRefusesCodeOutsidePostAcceptPaths(t *testing.T) {
 	}
 }
 
+// A docs-only conflict proves the conflict refusal comes before the Post-accept diff (the resolution is docs only).
 func TestShipBaseMergeRefusesConflictResolution(t *testing.T) {
+	for _, shared := range []string{"docs/shared.md", "pkg/shared.go"} {
+		t.Run(shared, func(t *testing.T) {
+			mainDir, taskDir, _ := mergeFixture(t)
+			accepted := commitFiles(t, mainDir, map[string]string{shared: "task\n"}, "task side")
+			stopCheckWith(t, taskDir, `"head": "`+accepted+`", "dirty": false`)
+			onBranch(t, mainDir, "trunk", map[string]string{shared: "base\n"})
+			prH := mergeIn(t, mainDir, "trunk", map[string]string{shared: "both\n"})
+			setPRHead(t, prH, nil)
+
+			code, out := horde(t, "ship", taskDir, "7")
+			want := "not accepted, nothing was run: the merge of trunk needed conflict resolution; the executor must claim completion again\n"
+			if code != 1 || out != want {
+				t.Errorf("got (%d, %q), want (1, %q)", code, out, want)
+			}
+		})
+	}
+}
+
+// A single-branch clone or a custom refspec: git fetch origin trunk would not update origin/trunk.
+func TestShipBaseMergeFetchesBaseWhateverTheRefspec(t *testing.T) {
 	mainDir, taskDir, _ := mergeFixture(t)
-	accepted := commitFiles(t, mainDir, map[string]string{"docs/shared.md": "task\n"}, "task side")
+	git(t, mainDir, "config", "remote.origin.fetch", "+refs/heads/nothing:refs/remotes/origin/nothing")
+	onBranch(t, mainDir, "trunk", map[string]string{"lib/base.go": "package lib\n"})
+	mergeIn(t, mainDir, "trunk", nil)
+	prH := commitFiles(t, mainDir, map[string]string{"docs/after.md": "after\n"}, "docs")
+	setPRHead(t, prH, nil)
+	if code, out := horde(t, "ship", taskDir, "7"); code != 0 {
+		t.Errorf("got %d: %s", code, out)
+	}
+}
+
+// The lead merged the task into base: the PR head's first-parent line is base's, not the task's.
+func TestShipBaseMergeRefusesAcceptedHeadOffFirstParentLine(t *testing.T) {
+	mainDir, taskDir, _ := mergeFixture(t)
+	accepted := commitFiles(t, mainDir, map[string]string{"pkg/task.go": "package pkg\n"}, "task")
 	stopCheckWith(t, taskDir, `"head": "`+accepted+`", "dirty": false`)
-	onBranch(t, mainDir, "trunk", map[string]string{"docs/shared.md": "base\n"})
-	prH := mergeIn(t, mainDir, "trunk", map[string]string{"docs/shared.md": "both\n"})
+	task := git(t, mainDir, "rev-parse", "--abbrev-ref", "HEAD")
+	onBranch(t, mainDir, "trunk", map[string]string{"lib/base.go": "package lib\n"})
+	git(t, mainDir, "checkout", "-q", "-b", "lander", "trunk")
+	prH := mergeIn(t, mainDir, task, nil)
+	git(t, mainDir, "checkout", "-q", task)
 	setPRHead(t, prH, nil)
 
 	code, out := horde(t, "ship", taskDir, "7")
-	if code != 1 || !strings.Contains(out, "the merge of trunk needed conflict resolution; the executor must claim completion again") {
+	if code != 1 || !strings.Contains(out, "(merge commit "+prH+", and the accepted head is not on the pull request head's first-parent line); the executor must claim completion again") {
 		t.Errorf("got %d: %s", code, out)
+	}
+}
+
+func TestShipBaseMergeRefusesBaseLineWithoutBranch(t *testing.T) {
+	for name, line := range map[string]string{"sha only": "Base: ", "empty": "Base:"} {
+		t.Run(name, func(t *testing.T) {
+			mainDir, taskDir, accepted := mergeFixture(t)
+			brief := filepath.Join(taskDir, "brief.md")
+			value := accepted[:7]
+			if name == "empty" {
+				value = ""
+			}
+			write(t, brief, strings.Replace(read(t, brief), "Base: trunk @ "+accepted[:7], line+value, 1))
+			onBranch(t, mainDir, "trunk", map[string]string{"lib/base.go": "package lib\n"})
+			setPRHead(t, mergeIn(t, mainDir, "trunk", nil), nil)
+
+			code, out := horde(t, "ship", taskDir, "7")
+			if code != 1 || !strings.Contains(out, "not accepted, nothing was run: base merge: ") ||
+				!strings.Contains(out, "Base") || strings.Contains(out, "claim completion again") {
+				t.Errorf("got %d: %s", code, out)
+			}
+		})
 	}
 }
 
@@ -178,8 +237,8 @@ func TestShipBaseMergeRefusesFailedFetch(t *testing.T) {
 	setPRHead(t, prH, nil)
 
 	code, out := horde(t, "ship", taskDir, "7")
-	if code != 1 || !strings.Contains(out, "not accepted, nothing was run: git fetch origin trunk failed (") ||
-		!strings.Contains(out, "fix the fetch and run horde ship again") {
+	if code != 1 || !strings.Contains(out, "not accepted, nothing was run: base merge: git fetch origin trunk failed (") ||
+		!strings.Contains(out, "then run horde ship again") || strings.Contains(out, "claim completion again") {
 		t.Errorf("got %d: %s", code, out)
 	}
 }
