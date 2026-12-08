@@ -97,7 +97,7 @@ func wantProblem(t *testing.T, taskDir, substr string, extra ...string) {
 }
 
 func TestReportNewWritesSkeleton(t *testing.T) {
-	_, taskDir := checkFixture(t)
+	_, taskDir := taskFixture(t)
 	if code, out := horde(t, "report", "new", taskDir); code != 0 {
 		t.Fatalf("exit %d: %s", code, out)
 	}
@@ -140,7 +140,7 @@ func TestReportNewWritesSkeleton(t *testing.T) {
 }
 
 func TestNonStringStatusIsNamed(t *testing.T) {
-	_, taskDir := checkFixture(t)
+	_, taskDir := taskFixture(t)
 	// null too: `report new` writes "", so a null was typed by someone.
 	for body, got := range map[string]string{`{"status":5}`: "got a number", `{"status":null}`: "got null"} {
 		write(t, filepath.Join(taskDir, "report.json"), body)
@@ -152,7 +152,7 @@ func TestNonStringStatusIsNamed(t *testing.T) {
 }
 
 func TestNonStringSummaryIsNamed(t *testing.T) {
-	_, taskDir := checkFixture(t)
+	_, taskDir := taskFixture(t)
 	write(t, filepath.Join(taskDir, "report.json"), `{"status":"","summary":5}`)
 	code, out := checkNoLedger(t, taskDir)
 	if code != 1 || !strings.Contains(out, "summary: must be a string, got a number") || strings.Contains(out, "unfilled skeleton") {
@@ -161,14 +161,14 @@ func TestNonStringSummaryIsNamed(t *testing.T) {
 }
 
 func TestReportNewPrintsAllowedValues(t *testing.T) {
-	_, taskDir := checkFixture(t)
+	_, taskDir := taskFixture(t)
 	if code, out := horde(t, "report", "new", taskDir); code != 0 || !strings.Contains(out, fillLine+"\n") {
 		t.Errorf("no fill line; got %d:\n%s", code, out)
 	}
 }
 
 func TestReportNewRefusesToOverwrite(t *testing.T) {
-	_, taskDir := checkFixture(t)
+	_, taskDir := taskFixture(t)
 	write(t, filepath.Join(taskDir, "report.json"), "mine")
 	if code, _ := horde(t, "report", "new", taskDir); code == 0 {
 		t.Error("must refuse")
@@ -179,7 +179,7 @@ func TestReportNewRefusesToOverwrite(t *testing.T) {
 }
 
 func TestReportNewResolvesTaskId(t *testing.T) {
-	mainDir, taskDir := checkFixture(t)
+	mainDir, taskDir := taskFixture(t)
 	t.Chdir(mainDir)
 	if code, out := horde(t, "report", "new", "T1"); code != 0 {
 		t.Fatalf("exit %d: %s", code, out)
@@ -191,7 +191,7 @@ func TestReportNewResolvesTaskId(t *testing.T) {
 
 // Rule 1 (schema).
 func TestReportCheckAcceptsGoodReport(t *testing.T) {
-	_, taskDir := checkFixture(t)
+	_, taskDir := taskFixture(t)
 	r := goodReport()
 	r["extra_key"] = 1
 	writeReport(t, taskDir, r)
@@ -223,7 +223,7 @@ func TestReportSchemaViolations(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			_, taskDir := checkFixture(t)
+			_, taskDir := taskFixture(t)
 			r := goodReport()
 			c.mutate(r)
 			writeReport(t, taskDir, r)
@@ -233,7 +233,7 @@ func TestReportSchemaViolations(t *testing.T) {
 }
 
 func TestEachViolationIsItsOwnLine(t *testing.T) {
-	_, taskDir := checkFixture(t)
+	_, taskDir := taskFixture(t)
 	r := goodReport()
 	r["status"], r["summary"] = "done", ""
 	delete(r, "lessons")
@@ -245,7 +245,7 @@ func TestEachViolationIsItsOwnLine(t *testing.T) {
 }
 
 func TestMalformedAndMissingReport(t *testing.T) {
-	_, taskDir := checkFixture(t)
+	_, taskDir := taskFixture(t)
 	wantProblem(t, taskDir, "report.json")
 	write(t, filepath.Join(taskDir, "report.json"), "{nope")
 	wantProblem(t, taskDir, "not valid JSON")
@@ -255,7 +255,7 @@ func TestMalformedAndMissingReport(t *testing.T) {
 
 // Rule 2.
 func TestTaskIdMustMatchDirectory(t *testing.T) {
-	_, taskDir := checkFixture(t)
+	_, taskDir := taskFixture(t)
 	r := goodReport()
 	r["task_id"] = "OTHER"
 	writeReport(t, taskDir, r)
@@ -264,7 +264,7 @@ func TestTaskIdMustMatchDirectory(t *testing.T) {
 
 // Rule 3.
 func TestStageAttestation(t *testing.T) {
-	_, taskDir := checkFixture(t)
+	_, taskDir := taskFixture(t)
 	r := goodReport()
 	r["stages"] = []any{map[string]any{"name": "implement", "status": "done"}}
 	writeReport(t, taskDir, r)
@@ -276,7 +276,7 @@ func TestStageAttestation(t *testing.T) {
 }
 
 func TestStageNamesAreNormalised(t *testing.T) {
-	_, taskDir := checkFixture(t)
+	_, taskDir := taskFixture(t)
 	r := goodReport()
 	r["stages"] = []any{
 		map[string]any{"name": "Spec-vs-code check", "status": "done"},
@@ -290,7 +290,7 @@ func TestStageNamesAreNormalised(t *testing.T) {
 }
 
 func TestMissingBriefIsAProblem(t *testing.T) {
-	_, taskDir := checkFixture(t)
+	_, taskDir := taskFixture(t)
 	writeReport(t, taskDir, goodReport())
 	os.Remove(filepath.Join(taskDir, "brief.md"))
 	wantProblem(t, taskDir, "brief.md")
@@ -298,7 +298,7 @@ func TestMissingBriefIsAProblem(t *testing.T) {
 
 // Rule 4.
 func TestSuccessNeedsEveryCheckPassingAndNoSkippedStage(t *testing.T) {
-	_, taskDir := checkFixture(t)
+	_, taskDir := taskFixture(t)
 	r := goodReport()
 	r["done_when"].([]any)[0].(map[string]any)["result"] = "fail"
 	writeReport(t, taskDir, r)
@@ -317,7 +317,7 @@ func TestSuccessNeedsEveryCheckPassingAndNoSkippedStage(t *testing.T) {
 
 // --accept replaces rule 7: the lead needs a stop check recorded for exactly this report.
 func TestAcceptNeedsAStopCheckOfThisReport(t *testing.T) {
-	_, taskDir := checkFixture(t)
+	_, taskDir := taskFixture(t)
 	writeReport(t, taskDir, goodReport())
 	acc := func() (int, string) { return horde(t, "report", "check", taskDir, "--accept") }
 	if code, out := acc(); code != 1 || !strings.Contains(out, "no stop check recorded") {
@@ -345,7 +345,7 @@ func TestAcceptNeedsAStopCheckOfThisReport(t *testing.T) {
 }
 
 func TestAcceptStillAppliesTheSchemaAndTheBrief(t *testing.T) {
-	_, taskDir := checkFixture(t)
+	_, taskDir := taskFixture(t)
 	r := goodReport()
 	r["status"] = "done"
 	writeReport(t, taskDir, r)
@@ -385,7 +385,7 @@ func TestBriefCommandChecksMustBeInTheReport(t *testing.T) {
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
-			_, taskDir := checkFixture(t)
+			_, taskDir := taskFixture(t)
 			r := goodReport()
 			mutate(r)
 			r["status"] = "partial_success"
@@ -393,7 +393,7 @@ func TestBriefCommandChecksMustBeInTheReport(t *testing.T) {
 			wantProblem(t, taskDir, want)
 		})
 	}
-	_, taskDir := checkFixture(t)
+	_, taskDir := taskFixture(t)
 	r := goodReport()
 	r["status"] = "partial_success"
 	r["done_when"].([]any)[0].(map[string]any)["result"] = "fail"
@@ -405,7 +405,7 @@ func TestBriefCommandChecksMustBeInTheReport(t *testing.T) {
 
 func TestCommandCheckMustBeOneCommand(t *testing.T) {
 	for _, c := range []string{"cd x && go test ./...", "go test ./... | tail", "a; b"} {
-		_, taskDir := checkFixture(t)
+		_, taskDir := taskFixture(t)
 		r := goodReport()
 		r["done_when"] = append(r["done_when"].([]any), map[string]any{"check": c, "kind": "command", "result": "pass", "evidence": ""})
 		writeReport(t, taskDir, r)
@@ -469,7 +469,7 @@ func TestSmokeItemOnlyForItsExecutorOwner(t *testing.T) {
 		{lead, "Behaviour: smoke is visible", true},
 	}
 	for _, c := range cases {
-		_, taskDir := checkFixture(t)
+		_, taskDir := taskFixture(t)
 		// Done when comes first: the filter must not depend on the section order.
 		brief := "# Task T1: x\n## Done when\n- " + c.bullet + "\n## Stage owners\nImplement: executor\n" + c.owner + "\n"
 		write(t, filepath.Join(taskDir, "brief.md"), brief)
@@ -485,7 +485,7 @@ func TestSmokeItemOnlyForItsExecutorOwner(t *testing.T) {
 
 func TestLeadSmokeNeedsNoReportRow(t *testing.T) {
 	for _, bullet := range []string{"none (the lead runs it)", "§bin/horde init§"} {
-		_, taskDir := checkFixture(t)
+		_, taskDir := taskFixture(t)
 		brief := strings.Replace(sampleBrief, "- Smoke: none", "- Smoke: "+bullet, 1)
 		write(t, filepath.Join(taskDir, "brief.md"), strings.ReplaceAll(brief, "§", "`"))
 		if code, out := horde(t, "report", "new", taskDir); code != 0 {
@@ -505,7 +505,7 @@ func TestLeadSmokeNeedsNoReportRow(t *testing.T) {
 
 // --accept names the status; a valid report that says blocked or failed is not accepted work.
 func TestAcceptSaysTheStatusAndRefusesBlockedOrFailed(t *testing.T) {
-	_, taskDir := checkFixture(t)
+	_, taskDir := taskFixture(t)
 	for _, c := range []struct {
 		status string
 		code   int
