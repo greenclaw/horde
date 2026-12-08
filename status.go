@@ -103,10 +103,14 @@ func collectTaskStatus(dir string, brief briefInfo) statusView {
 	var sc stopCheck
 	var tree string
 	var treeErr error
+	var scBad error // the file was read but not parsed: its tree, session and give-up are all unknown
 	scData, scErr := os.ReadFile(filepath.Join(dir, "stop-check.json"))
 	byBranch := errors.Is(scErr, os.ErrNotExist)
 	if scErr == nil {
-		if json.Unmarshal(scData, &sc) != nil || !filepath.IsAbs(sc.Tree) {
+		if err := json.Unmarshal(scData, &sc); err != nil {
+			sc, scBad = stopCheck{}, fmt.Errorf("stop-check.json: not valid JSON: %w", err)
+		}
+		if !filepath.IsAbs(sc.Tree) {
 			treeErr = errors.New("stop-check.json names no executor tree")
 		} else {
 			tree = sc.Tree
@@ -207,7 +211,9 @@ func collectTaskStatus(dir string, brief briefInfo) statusView {
 	v.dirty = treeDirty(tree, treeErr)
 	// A stop-check.json without a tree says nothing about where the executor works: look the worktree up.
 	repTree, repErr := tree, treeErr
-	if repTree == "" && scErr == nil {
+	if scBad != nil {
+		repErr = scBad
+	} else if repTree == "" && scErr == nil {
 		if repErr = errors.Join(mainErr, wtErr); repErr == nil {
 			var wt worktreeEntry
 			wt, repErr = worktreeByTask(wts, id)

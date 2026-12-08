@@ -67,6 +67,10 @@ func TestStatusReportChecksExecutorTree(t *testing.T) {
 			r.ledger("S1", soon, true)
 			r.stopCheck(stopCheck{Session: "S1"})
 		}, []string{"status=success, check=pass"}},
+		{"stop-check does not parse", func(r *statusRig) {
+			r.ledger("S1", soon, true)
+			write(r.t, filepath.Join(r.taskDir, "stop-check.json"), "{half")
+		}, []string{"status=success, check=unknown (ledger rules skipped: stop-check.json: not valid JSON"}},
 		{"another session failed later", func(r *statusRig) {
 			r.ledger("S1", soon, true)
 			r.ledger("S2", soon.Add(time.Minute), false)
