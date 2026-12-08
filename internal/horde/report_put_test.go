@@ -1,0 +1,109 @@
+package horde
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+const skeletonLine = "report.json is the unfilled skeleton: fill it (status, summary, stages, done_when), then run horde report check; " + fillLine
+
+const fillLine = "fill: status one of success|partial_success|blocked|failed; stages[].status one of done|skipped|n/a; done_when[].result one of pass|fail|skipped"
+
+// putStdin runs horde report put with the given stdin.
+func putStdin(t *testing.T, input string, args ...string) (int, string) {
+	t.Helper()
+	old := stdin
+	stdin = strings.NewReader(input)
+	defer func() { stdin = old }()
+	return horde(t, append([]string{"report", "put"}, args...)...)
+}
+
+func TestReportPutFromStdinAndFile(t *testing.T) {
+	_, taskDir := taskFixture(t)
+	path := filepath.Join(taskDir, "report.json")
+	code, out := putStdin(t, `{"a":1}`, taskDir)
+	if code != 0 || strings.TrimSpace(out) != "written: "+path || read(t, path) != `{"a":1}` {
+		t.Fatalf("stdin: %d %q", code, out)
+	}
+	src := filepath.Join(t.TempDir(), "mine.json")
+	write(t, src, `{"b":2}`)
+	if code, out = putStdin(t, "", taskDir, src); code != 0 || read(t, path) != `{"b":2}` {
+		t.Fatalf("file: %d %q", code, out)
+	}
+	if m, _ := filepath.Glob(filepath.Join(taskDir, ".horde-tmp-*")); len(m) != 0 {
+		t.Errorf("temp files left: %v", m)
+	}
+}
+
+func TestReportPutRefusals(t *testing.T) {
+	_, taskDir := taskFixture(t)
+	path := filepath.Join(taskDir, "report.json")
+	write(t, path, `{"keep":1}`)
+	noBrief := t.TempDir()
+	big := `{"x":"` + strings.Repeat("a", 1<<20) + `"}`
+	cases := []struct{ name, dir, in, want string }{
+		{"no brief", noBrief, `{}`, "brief.md"},
+		{"empty", taskDir, "  \n", "empty"},
+		{"not an object", taskDir, `[1]`, "JSON object"},
+		{"not json", taskDir, `nope`, "JSON object"},
+		{"too big", taskDir, big, "1 MB"},
+	}
+	for _, c := range cases {
+		code, out := putStdin(t, c.in, c.dir)
+		if code != 1 || !strings.Contains(out, c.want) || strings.Count(strings.TrimSpace(out), "\n") != 0 {
+			t.Errorf("%s: want one line with %q, exit 1; got %d %q", c.name, c.want, code, out)
+		}
+	}
+	if read(t, path) != `{"keep":1}` {
+		t.Error("a refused put must leave the existing report alone")
+	}
+	if _, err := os.Stat(filepath.Join(noBrief, "report.json")); err == nil {
+		t.Error("a refused put wrote a file")
+	}
+}
+
+func TestReportPutReplacesExistingReport(t *testing.T) {
+	_, taskDir := taskFixture(t)
+	writeReport(t, taskDir, goodReport())
+	if code, out := putStdin(t, `{"new":true}`, taskDir); code != 0 {
+		t.Fatal(out)
+	}
+	if got := read(t, filepath.Join(taskDir, "report.json")); got != `{"new":true}` {
+		t.Errorf("not replaced: %s", got)
+	}
+}
+
+func TestUnfilledSkeletonIsOneLine(t *testing.T) {
+	_, taskDir := taskFixture(t)
+	if code, out := horde(t, "report", "new", taskDir); code != 0 {
+		t.Fatal(out)
+	}
+	code, out := checkNoLedger(t, taskDir)
+	if code != 1 || strings.TrimSpace(out) != skeletonLine {
+		t.Errorf("want exactly the skeleton line; got %d:\n%s", code, out)
+	}
+}
+
+func TestStopSaysSkeletonInOneLine(t *testing.T) {
+	mainDir, taskDir := taskFixture(t)
+	horde(t, "report", "new", taskDir)
+	_, out := hookRun(t, "stop", stopEvent(mainDir, execTranscript(t, mainDir), claim, nil))
+	d, reason := decision(t, out)
+	if d != "block" || !strings.Contains(reason, skeletonLine) || strings.Contains(reason, "stages[0]") {
+		t.Errorf("reason: %s", reason)
+	}
+}
+
+func TestStatusWithOtherEmptyFieldsKeepsFieldProblems(t *testing.T) {
+	_, taskDir := taskFixture(t)
+	r := goodReport()
+	r["summary"] = ""
+	r["stages"] = []any{map[string]any{"name": "implement", "status": ""}}
+	writeReport(t, taskDir, r)
+	code, out := checkNoLedger(t, taskDir)
+	if code != 1 || strings.Contains(out, "unfilled skeleton") || !strings.Contains(out, "summary: must not be empty") {
+		t.Errorf("want field-by-field problems; got %d:\n%s", code, out)
+	}
+}
