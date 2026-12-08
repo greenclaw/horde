@@ -40,7 +40,7 @@ var ErrStopHead = errors.New("stop-check.json head is not a commit id")
 var CommitIDRe = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
 
 // ReadStopCheck reads a task's stop check for a caller that hands its head to git. The file is executor-writable, so a
-// head that is not a commit id is blanked and reported as errStopHead.
+// head that is not a commit id is blanked and reported as ErrStopHead.
 func ReadStopCheck(dir string) (StopCheck, error) {
 	var sc StopCheck
 	data, err := os.ReadFile(filepath.Join(dir, "stop-check.json"))

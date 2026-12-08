@@ -5,7 +5,7 @@
   var $ = function (id) { return document.getElementById(id); };
   var T = ".horde/tasks/FIX-1";
 
-  // ---- one task. Every horde line below is printed by the code at internal/horde (paths shortened to the task dir).
+  // ---- one task. Every horde line below is printed by the code at internal/horde or internal/report (paths shortened to the task dir).
   var C = function (v, a) { return { k: "cmd", v: v, a: a || "" }; };
   var L = function (k, t) { return { k: k, t: t }; };
   var STAGES = [
