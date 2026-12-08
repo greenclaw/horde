@@ -39,12 +39,26 @@ func TestPlainCheckAppliesFreshnessFromTheCurrentDirectory(t *testing.T) {
 	if code, out := horde(t, "report", "check", taskDir, "--fresh", other); code != 0 {
 		t.Errorf("explicit --fresh must win: %d %s", code, out)
 	}
+	// and it is other's files that are dated, not the rule skipped
+	late := filepath.Join(other, "other.txt")
+	write(t, late, "before\n")
+	git(t, other, "add", "other.txt")
+	git(t, other, "commit", "-q", "-m", "other")
+	write(t, late, "after the check\n")
+	os.Chtimes(late, later, later)
+	if code, out := horde(t, "report", "check", taskDir, "--fresh", other); code != 1 || !strings.Contains(out, "other.txt changed at") {
+		t.Errorf("--fresh other: want other's change dated: %d %s", code, out)
+	}
 }
 
 // The lead's hint names the executor's tree, so a plain check run from the main checkout dates the right files.
 func TestClaimedEventTextNamesTheExecutorTree(t *testing.T) {
 	sc := stopCheck{OK: true, Tree: "/x/wt", Session: "S1"}
 	if got := claimedEventText("T1", "/m/.horde/tasks/T1", sc); !strings.HasSuffix(got, "read: horde report check /m/.horde/tasks/T1 --fresh /x/wt --session S1") {
+		t.Error(got)
+	}
+	sc.Tree = "/x/my wt"
+	if got := claimedEventText("T1", "/m/.horde/tasks/T1", sc); !strings.HasSuffix(got, "--fresh '/x/my wt' --session S1") {
 		t.Error(got)
 	}
 	sc.Tree = ""

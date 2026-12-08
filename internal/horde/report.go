@@ -320,7 +320,10 @@ func runReport(args []string, stdout, stderr io.Writer) int {
 			ledgers, _ = filepath.Glob(filepath.Join(ledgerDir, "*.jsonl"))
 		}
 		if fresh == "" { // the tree being checked, as the stop hook uses its cwd
-			fresh, _ = os.Getwd()
+			if fresh, err = os.Getwd(); err != nil {
+				fmt.Fprintln(stderr, "horde: current directory unknown, pass --fresh <your working tree>:", err)
+				return 1
+			}
 		}
 		problems = reportProblems(dir, ledgers, noLedger, fresh)
 	}
