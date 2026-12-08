@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"horde/internal/testkit"
 )
 
 func rmRows(t *testing.T, dir string) []reminderRow {
@@ -33,7 +35,7 @@ func rmRows(t *testing.T, dir string) []reminderRow {
 
 func TestRemindRecordsAndPrintsID(t *testing.T) {
 	dir := fbHome(t)
-	mainDir, wt := Repo(t)
+	mainDir, wt := testkit.Repo(t)
 	old, _ := os.Getwd()
 	if err := os.Chdir(wt); err != nil {
 		t.Fatal(err)

@@ -1,4 +1,4 @@
-package horde
+package report
 
 import (
 	"bytes"
@@ -7,13 +7,15 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+
+	"horde/internal/repo"
 )
 
 const maxReportBytes = 1 << 20
 
 // runReportPut is `horde report put <task> [file]`: the whole report from stdin (or the file) goes to
 // <task>/report.json atomically. It does not run the schema check; `report check` does.
-func runReportPut(args []string, stdout, stderr io.Writer) int {
+func runReportPut(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) < 1 || len(args) > 2 {
 		fmt.Fprintln(stderr, reportUsage)
 		return 64
@@ -55,7 +57,7 @@ func runReportPut(args []string, stdout, stderr io.Writer) int {
 		return fail("the report is not a JSON object (got %s); nothing written", typeName(v))
 	}
 	path := filepath.Join(dir, "report.json")
-	if err := WriteAtomic(path, data); err != nil {
+	if err := repo.WriteAtomic(path, data); err != nil {
 		return fail("%v", err)
 	}
 	fmt.Fprintln(stdout, "written: "+path)

@@ -15,6 +15,9 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"horde/internal/repo"
+	"horde/internal/report"
 )
 
 var stdin io.Reader = os.Stdin
@@ -87,7 +90,7 @@ func sessionStartHook(ev map[string]any) string {
 		}
 		cwd = wd
 	}
-	main, ok := MainCheckout(cwd)
+	main, ok := repo.MainCheckout(cwd)
 	if !ok {
 		return ""
 	}
@@ -244,63 +247,12 @@ func nested(m map[string]any, path ...string) any {
 	return v
 }
 
-// mainCheckout finds the main checkout from a working directory with file operations only (no git process).
-// It returns the checkout only when it holds a .horde/ directory.
-func MainCheckout(cwd string) (string, bool) {
-	if !filepath.IsAbs(cwd) {
-		return "", false
-	}
-	for d := filepath.Clean(cwd); ; d = filepath.Dir(d) {
-		if main, found := CheckoutAt(d); found {
-			fi, err := os.Stat(filepath.Join(main, ".horde"))
-			return main, err == nil && fi.IsDir()
-		}
-		if filepath.Dir(d) == d {
-			return "", false
-		}
-	}
-}
-
-// checkoutAt resolves the .git entry of d: a directory is a main checkout; a file points at a worktree's git dir,
-// whose commondir leads to the shared git dir; a file without commondir (a submodule) is its own main checkout.
-func CheckoutAt(d string) (string, bool) {
-	git := filepath.Join(d, ".git")
-	fi, err := os.Lstat(git)
-	if err != nil {
-		return "", false
-	}
-	if fi.IsDir() {
-		return d, true
-	}
-	data, err := os.ReadFile(git)
-	if err != nil {
-		return "", false
-	}
-	gitdir, ok := strings.CutPrefix(strings.TrimSpace(string(data)), "gitdir:")
-	if !ok {
-		return "", false
-	}
-	gitdir = strings.TrimSpace(gitdir)
-	if !filepath.IsAbs(gitdir) {
-		gitdir = filepath.Join(d, gitdir)
-	}
-	common, err := os.ReadFile(filepath.Join(gitdir, "commondir"))
-	if err != nil {
-		return d, true
-	}
-	c := strings.TrimSpace(string(common))
-	if !filepath.IsAbs(c) {
-		c = filepath.Join(gitdir, c)
-	}
-	return filepath.Dir(filepath.Clean(c)), true
-}
-
 const maxDebugEvents = 500
 
 // dumpEvent is a diagnosis aid: when <main checkout>/.horde/debug-events exists, keep the raw event there, up to
 // maxDebugEvents files. It never creates the directory and ignores every error.
 func dumpEvent(name string, ev map[string]any, data []byte) {
-	main, ok := MainCheckout(str(ev, "cwd"))
+	main, ok := repo.MainCheckout(str(ev, "cwd"))
 	if !ok {
 		return
 	}
@@ -309,7 +261,7 @@ func dumpEvent(name string, ev map[string]any, data []byte) {
 	if err != nil || len(files) >= maxDebugEvents {
 		return
 	}
-	file := fmt.Sprintf("%d-%s-%s.json", time.Now().UnixNano(), name, Sanitize(str(ev, "hook_event_name")))
+	file := fmt.Sprintf("%d-%s-%s.json", time.Now().UnixNano(), name, report.Sanitize(str(ev, "hook_event_name")))
 	_ = os.WriteFile(filepath.Join(dir, file), data, 0o600)
 }
 
@@ -318,12 +270,12 @@ func postTool(ev map[string]any) {
 	if str(ev, "tool_name") != "Bash" || hook != "PostToolUse" && hook != "PostToolUseFailure" {
 		return
 	}
-	main, ok := MainCheckout(str(ev, "cwd"))
-	session := Sanitize(str(ev, "session_id"))
+	main, ok := repo.MainCheckout(str(ev, "cwd"))
+	session := report.Sanitize(str(ev, "session_id"))
 	if !ok || session == "" {
 		return
 	}
-	e := Entry{TS: time.Now(), Agent: str(ev, "agent_id"), Cmd: truncate(str(ev, "tool_input", "command"), maxCmdBytes), ID: str(ev, "tool_use_id"), Tree: TreeRoot(str(ev, "cwd"))}
+	e := report.Entry{TS: time.Now(), Agent: str(ev, "agent_id"), Cmd: truncate(str(ev, "tool_input", "command"), maxCmdBytes), ID: str(ev, "tool_use_id"), Tree: report.TreeRoot(str(ev, "cwd"))}
 	e.BG, _ = nested(ev, "tool_input", "run_in_background").(bool)
 	// A failing command sends PostToolUseFailure and also a PostToolUse whose tool_response is a string.
 	// Only an object response that was not interrupted is a success.
@@ -345,7 +297,7 @@ func postTool(ev map[string]any) {
 		n, _ := strconv.Atoi(m[1])
 		e.Exit = &n
 	}
-	_ = AppendLedger(filepath.Join(main, ".horde", "ledger", session+".jsonl"), e)
+	_ = report.AppendLedger(filepath.Join(main, ".horde", "ledger", session+".jsonl"), e)
 }
 
 func truncate(s string, n int) string {
@@ -447,19 +399,6 @@ type guard struct {
 	Gave  bool   `json:"gave,omitempty"` // the give-up row has been recorded
 }
 
-type StopCheck struct {
-	OK           bool     `json:"ok"`
-	GaveUp       bool     `json:"gave_up,omitempty"`
-	Problems     []string `json:"problems,omitempty"`
-	CheckedAt    string   `json:"checked_at"`
-	ReportSHA256 string   `json:"report_sha256,omitempty"`
-	Tree         string   `json:"tree,omitempty"`
-	Head         string   `json:"head,omitempty"` // HEAD of the checked tree; empty in a file written by an older binary
-	Dirty        bool     `json:"dirty"`          // tracked files of that tree had uncommitted changes
-	Key          string   `json:"key"`
-	Session      string   `json:"session"`
-}
-
 // stopHook returns the JSON decision to print, or "" to let the stop pass.
 func stopHook(ev map[string]any) string {
 	name := str(ev, "hook_event_name")
@@ -467,14 +406,14 @@ func stopHook(ev map[string]any) string {
 		return ""
 	}
 	cwd := str(ev, "cwd")
-	main, ok := MainCheckout(cwd)
+	main, ok := repo.MainCheckout(cwd)
 	if !ok {
 		return ""
 	}
 	sessionID := str(ev, "session_id")
-	key, tr := Sanitize(sessionID), str(ev, "transcript_path")
+	key, tr := report.Sanitize(sessionID), str(ev, "transcript_path")
 	if name == "SubagentStop" {
-		key, tr = Sanitize(str(ev, "agent_id")), str(ev, "agent_transcript_path")
+		key, tr = report.Sanitize(str(ev, "agent_id")), str(ev, "agent_transcript_path")
 	}
 	if key == "" {
 		return ""
@@ -484,15 +423,15 @@ func stopHook(ev map[string]any) string {
 	if taskDir == "" {
 		return ""
 	}
-	ledger := filepath.Join(main, ".horde", "ledger", Sanitize(sessionID)+".jsonl")
-	problems := ReportProblems(taskDir, []string{ledger}, false, cwd)
-	sc := StopCheck{CheckedAt: time.Now().Format(time.RFC3339Nano), Key: key, Session: sessionID}
+	ledger := filepath.Join(main, ".horde", "ledger", report.Sanitize(sessionID)+".jsonl")
+	problems := report.ReportProblems(taskDir, []string{ledger}, false, cwd)
+	sc := report.StopCheck{CheckedAt: time.Now().Format(time.RFC3339Nano), Key: key, Session: sessionID}
 	guardPath := filepath.Join(sessions, key+".guard.json")
 	if len(problems) == 0 {
-		sc.OK, sc.ReportSHA256 = true, FileSum(filepath.Join(taskDir, "report.json"))
-		sc.Tree, _ = GitOut("-C", cwd, "rev-parse", "--show-toplevel")
-		sc.Head, _ = GitOut("-C", cwd, "rev-parse", "HEAD")
-		st, err := GitOut("-C", cwd, "status", "--porcelain", "--untracked-files=no")
+		sc.OK, sc.ReportSHA256 = true, report.FileSum(filepath.Join(taskDir, "report.json"))
+		sc.Tree, _ = repo.GitOut("-C", cwd, "rev-parse", "--show-toplevel")
+		sc.Head, _ = repo.GitOut("-C", cwd, "rev-parse", "HEAD")
+		st, err := repo.GitOut("-C", cwd, "status", "--porcelain", "--untracked-files=no")
 		sc.Dirty = err != nil || st != ""
 		_ = writeJSONMode(filepath.Join(taskDir, "stop-check.json"), sc, 0o600)
 		_ = os.Remove(guardPath)
@@ -541,7 +480,7 @@ func cachedTask(sessions, key, transcript, main string) string {
 	}
 	dir, ok := executorTask(transcript, main)
 	if ok && os.MkdirAll(sessions, 0o700) == nil {
-		_ = WriteAtomicMode(path, []byte(dir+"\n"), 0o600)
+		_ = repo.WriteAtomicMode(path, []byte(dir+"\n"), 0o600)
 	}
 	return dir
 }
@@ -554,5 +493,5 @@ func writeJSONMode(path string, v any, mode os.FileMode) error {
 	if err != nil {
 		return err
 	}
-	return WriteAtomicMode(path, append(data, '\n'), mode)
+	return repo.WriteAtomicMode(path, append(data, '\n'), mode)
 }

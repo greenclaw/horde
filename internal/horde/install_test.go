@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"horde/internal/testkit"
 )
 
 func TestDeriveProfileEmptyRepoReturnsVerbatim(t *testing.T) {
@@ -16,17 +18,17 @@ func TestDeriveProfileEmptyRepoReturnsVerbatim(t *testing.T) {
 }
 
 func TestDeriveProfileGoAndShipBin(t *testing.T) {
-	mainDir, _ := Repo(t)
-	Write(t, filepath.Join(mainDir, "go.mod"), "module example\n")
+	mainDir, _ := testkit.Repo(t)
+	testkit.Write(t, filepath.Join(mainDir, "go.mod"), "module example\n")
 	if err := os.MkdirAll(filepath.Join(mainDir, "scripts", "ship"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	Write(t, filepath.Join(mainDir, "scripts", "ship", "main.go"), "package main\n")
+	testkit.Write(t, filepath.Join(mainDir, "scripts", "ship", "main.go"), "package main\n")
 
 	if _, err := initRepo(mainDir); err != nil {
 		t.Fatal(err)
 	}
-	got := Read(t, filepath.Join(mainDir, ".horde", "profile.md"))
+	got := testkit.Read(t, filepath.Join(mainDir, ".horde", "profile.md"))
 	for _, want := range []string{
 		"\nTests: go test ./...\n",
 		"\nLint: go vet ./...\n",
@@ -42,7 +44,7 @@ func TestDeriveProfileGoAndShipBin(t *testing.T) {
 func TestDeriveProfilePythonAndRuff(t *testing.T) {
 	t.Run("pyproject without ruff", func(t *testing.T) {
 		dir := t.TempDir()
-		Write(t, filepath.Join(dir, "pyproject.toml"), "[project]\nname = \"demo\"\n")
+		testkit.Write(t, filepath.Join(dir, "pyproject.toml"), "[project]\nname = \"demo\"\n")
 		got := deriveProfile(dir, profileMD)
 		if !strings.Contains(got, "\nTests: uv run pytest -q\n") {
 			t.Errorf("missing pytest:\n%s", got)
@@ -54,7 +56,7 @@ func TestDeriveProfilePythonAndRuff(t *testing.T) {
 
 	t.Run("pyproject with ruff", func(t *testing.T) {
 		dir := t.TempDir()
-		Write(t, filepath.Join(dir, "pyproject.toml"), "[tool.ruff]\nline-length = 100\n")
+		testkit.Write(t, filepath.Join(dir, "pyproject.toml"), "[tool.ruff]\nline-length = 100\n")
 		got := deriveProfile(dir, profileMD)
 		if !strings.Contains(got, "\nTests: uv run pytest -q\n") {
 			t.Errorf("missing pytest:\n%s", got)
@@ -66,12 +68,12 @@ func TestDeriveProfilePythonAndRuff(t *testing.T) {
 
 	t.Run("ruff in github workflows", func(t *testing.T) {
 		dir := t.TempDir()
-		Write(t, filepath.Join(dir, "pyproject.toml"), "[project]\nname = \"demo\"\n")
+		testkit.Write(t, filepath.Join(dir, "pyproject.toml"), "[project]\nname = \"demo\"\n")
 		wf := filepath.Join(dir, ".github", "workflows")
 		if err := os.MkdirAll(wf, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		Write(t, filepath.Join(wf, "ci.yml"), "run: uv run ruff check .\n")
+		testkit.Write(t, filepath.Join(wf, "ci.yml"), "run: uv run ruff check .\n")
 		got := deriveProfile(dir, profileMD)
 		if !strings.Contains(got, "\nLint: uv run ruff check .\n") {
 			t.Errorf("missing ruff lint from workflow:\n%s", got)
@@ -81,11 +83,11 @@ func TestDeriveProfilePythonAndRuff(t *testing.T) {
 
 func TestDeriveProfileNodeAndShipWatch(t *testing.T) {
 	dir := t.TempDir()
-	Write(t, filepath.Join(dir, "package.json"), "{}\n")
+	testkit.Write(t, filepath.Join(dir, "package.json"), "{}\n")
 	if err := os.MkdirAll(filepath.Join(dir, ".claude", "scripts"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	Write(t, filepath.Join(dir, ".claude", "scripts", "ship-watch.sh"), "#!/bin/sh\n")
+	testkit.Write(t, filepath.Join(dir, ".claude", "scripts", "ship-watch.sh"), "#!/bin/sh\n")
 
 	got := deriveProfile(dir, profileMD)
 	for _, want := range []string{
@@ -100,15 +102,15 @@ func TestDeriveProfileNodeAndShipWatch(t *testing.T) {
 }
 
 func TestInstallBinarySkillAndHooksJSON(t *testing.T) {
-	mainDir, worktree := Repo(t)
+	mainDir, worktree := testkit.Repo(t)
 	skillDir := filepath.Join(mainDir, "skills", "delegate")
 	if err := os.MkdirAll(skillDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	Write(t, filepath.Join(skillDir, "SKILL.md"), "# delegate\n")
+	testkit.Write(t, filepath.Join(skillDir, "SKILL.md"), "# delegate\n")
 
 	fakeBin := filepath.Join(t.TempDir(), "fake-horde")
-	Write(t, fakeBin, "#!/bin/sh\necho fake\n")
+	testkit.Write(t, fakeBin, "#!/bin/sh\necho fake\n")
 	origExe := executablePath
 	executablePath = func() (string, error) { return fakeBin, nil }
 	defer func() { executablePath = origExe }()
@@ -141,7 +143,7 @@ func TestInstallBinarySkillAndHooksJSON(t *testing.T) {
 	if fi.Mode().Perm() != 0o755 {
 		t.Errorf("binary mode = %o, want 0755", fi.Mode().Perm())
 	}
-	if got := Read(t, binDst); got != "#!/bin/sh\necho fake\n" {
+	if got := testkit.Read(t, binDst); got != "#!/bin/sh\necho fake\n" {
 		t.Errorf("binary content = %q", got)
 	}
 	entries, _ := os.ReadDir(binDir)
@@ -222,7 +224,7 @@ func TestInstallRejectsBadArgsAndMissingSkill(t *testing.T) {
 	}
 
 	fakeBin := filepath.Join(t.TempDir(), "fake-horde")
-	Write(t, fakeBin, "bin")
+	testkit.Write(t, fakeBin, "bin")
 	origExe := executablePath
 	executablePath = func() (string, error) { return fakeBin, nil }
 	defer func() { executablePath = origExe }()
@@ -234,7 +236,7 @@ func TestInstallRejectsBadArgsAndMissingSkill(t *testing.T) {
 	defer os.Chdir(oldWD)
 
 	t.Run("missing skill leaves bin untouched", func(t *testing.T) {
-		noSkillRepo, _ := Repo(t)
+		noSkillRepo, _ := testkit.Repo(t)
 		if err := os.Chdir(noSkillRepo); err != nil {
 			t.Fatal(err)
 		}
@@ -251,12 +253,12 @@ func TestInstallRejectsBadArgsAndMissingSkill(t *testing.T) {
 	})
 
 	t.Run("non-symlink skill dir refused without writing bin", func(t *testing.T) {
-		mainDir, _ := Repo(t)
+		mainDir, _ := testkit.Repo(t)
 		skillDir := filepath.Join(mainDir, "skills", "delegate")
 		if err := os.MkdirAll(skillDir, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		Write(t, filepath.Join(skillDir, "SKILL.md"), "# delegate\n")
+		testkit.Write(t, filepath.Join(skillDir, "SKILL.md"), "# delegate\n")
 		if err := os.Chdir(mainDir); err != nil {
 			t.Fatal(err)
 		}
@@ -279,12 +281,12 @@ func TestInstallRejectsBadArgsAndMissingSkill(t *testing.T) {
 	})
 
 	t.Run("relative dir resolves to absolute path in hooks JSON", func(t *testing.T) {
-		mainDir, _ := Repo(t)
+		mainDir, _ := testkit.Repo(t)
 		skillDir := filepath.Join(mainDir, "skills", "delegate")
 		if err := os.MkdirAll(skillDir, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		Write(t, filepath.Join(skillDir, "SKILL.md"), "# delegate\n")
+		testkit.Write(t, filepath.Join(skillDir, "SKILL.md"), "# delegate\n")
 		if err := os.Chdir(mainDir); err != nil {
 			t.Fatal(err)
 		}

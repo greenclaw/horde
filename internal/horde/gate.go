@@ -23,6 +23,9 @@ import (
 	"syscall"
 	"time"
 
+	"horde/internal/repo"
+	"horde/internal/report"
+
 	_ "embed"
 )
 
@@ -84,7 +87,7 @@ func runGate(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "horde: gate: "+format+"\n", a...)
 		return 1
 	}
-	dir, err := ResolveTask(tasks[0])
+	dir, err := report.ResolveTask(tasks[0])
 	if err != nil {
 		return refuse("%v", err)
 	}
@@ -104,10 +107,10 @@ func runGate(args []string, stdout, stderr io.Writer) int {
 		return riskDeliveredByLead(dir, stdout, stderr)
 	}
 
-	if RunReport([]string{"check", "--accept", dir}, stdout, stderr) != 0 {
+	if report.RunReport([]string{"check", "--accept", dir}, stdin, stdout, stderr) != 0 {
 		return 1
 	}
-	sc, err := ReadStopCheck(dir)
+	sc, err := report.ReadStopCheck(dir)
 	switch {
 	case err != nil:
 		return refuse("%v", err)
@@ -121,7 +124,7 @@ func runGate(args []string, stdout, stderr io.Writer) int {
 		return refuse("%v; the executor must claim completion again", err)
 	}
 	briefPath := filepath.Join(dir, "brief.md")
-	brief, err := ParseBrief(briefPath)
+	brief, err := report.ParseBrief(briefPath)
 	if err != nil {
 		return refuse("%v", err)
 	}
@@ -194,14 +197,14 @@ func runGate(args []string, stdout, stderr io.Writer) int {
 // treeAt says why tree is not exactly head (committed, no tracked change), or nil. Every agent of a run reads the tree,
 // so it is checked before the first agent and again before each answer is kept.
 func treeAt(tree, head string) error {
-	at, err := GitOut("-C", tree, "rev-parse", "HEAD")
+	at, err := repo.GitOut("-C", tree, "rev-parse", "HEAD")
 	if err != nil {
 		return err
 	}
 	if at != head {
 		return fmt.Errorf("the tree %s moved from the accepted head %.7s to %.7s", tree, head, at)
 	}
-	st, err := GitOut("-C", tree, "status", "--porcelain", "--untracked-files=no")
+	st, err := repo.GitOut("-C", tree, "status", "--porcelain", "--untracked-files=no")
 	if err != nil {
 		return err
 	}
@@ -252,7 +255,7 @@ func riskDeliveredByLead(dir string, stdout, stderr io.Writer) int {
 	path := filepath.Join(dir, riskName)
 	_, err := sendFileText(path)
 	if err == nil {
-		sc, _ := ReadStopCheck(dir) // the head is for the reader of the row only
+		sc, _ := report.ReadStopCheck(dir) // the head is for the reader of the row only
 		err = appendSendRow(dir, sendRow{At: time.Now().UTC().Format(time.RFC3339), Kind: "message", File: path, Head: sc.Head, Result: "delivered: by the lead (--risk-delivered)"})
 	}
 	if err != nil {
@@ -271,7 +274,7 @@ func (g *gateRun) riskPhase() int {
 	}
 	path := filepath.Join(g.dir, riskName)
 	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
-		files, err := GitOut("-C", g.tree, "diff", "--name-only", g.base+".."+g.head)
+		files, err := repo.GitOut("-C", g.tree, "diff", "--name-only", g.base+".."+g.head)
 		if err != nil {
 			return failed(err.Error())
 		}
@@ -285,7 +288,7 @@ func (g *gateRun) riskPhase() int {
 			err = treeAt(g.tree, g.head)
 		}
 		if err == nil {
-			err = WriteAtomic(path, []byte(riskHeader+answer+"\n"))
+			err = repo.WriteAtomic(path, []byte(riskHeader+answer+"\n"))
 		}
 		if errors.Is(err, errInterrupted) {
 			fmt.Fprintln(g.stdout, "risk list: not written\ninterrupted")
@@ -393,7 +396,7 @@ func (g *gateRun) review(kind, model string, prev *reviewRow, delivered []sentRo
 		}
 		data["From"], data["Prev"], data["Delivered"] = prev.Head, filepath.Join(g.dir, "reviews", filepath.Base(prev.File)), sent
 	}
-	if risk := filepath.Join(g.dir, riskName); FileSum(risk) != "" {
+	if risk := filepath.Join(g.dir, riskName); report.FileSum(risk) != "" {
 		data["Risk"] = risk
 	}
 	var report map[string]any
@@ -426,7 +429,7 @@ func (g *gateRun) review(kind, model string, prev *reviewRow, delivered []sentRo
 	}
 	// The file gets its name only together with the record.
 	tmp := file + ".tmp"
-	if err := WriteAtomic(tmp, []byte(answer+"\n")); err != nil {
+	if err := repo.WriteAtomic(tmp, []byte(answer+"\n")); err != nil {
 		return "", "", err
 	}
 	defer os.Remove(tmp) // no-op once renamed
@@ -445,9 +448,9 @@ func (g *gateRun) review(kind, model string, prev *reviewRow, delivered []sentRo
 
 // profileStandard is the profile's Reviewer standard, or the repository's CLAUDE.md when it names none.
 func profileStandard(profile []byte) string {
-	line, _ := ProfileLine(profile, "Reviewer standard")
-	if _, v, ok := strings.Cut(line, ":"); ok && ProfileValue(v) != "" {
-		return ProfileValue(v)
+	line, _ := repo.ProfileLine(profile, "Reviewer standard")
+	if _, v, ok := strings.Cut(line, ":"); ok && repo.ProfileValue(v) != "" {
+		return repo.ProfileValue(v)
 	}
 	return "the CLAUDE.md of this repository"
 }

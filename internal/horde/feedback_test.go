@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"horde/internal/testkit"
 )
 
 func fbHome(t *testing.T) string {
@@ -112,7 +114,7 @@ func TestFeedbackTextCutAt4000Bytes(t *testing.T) {
 
 func TestFeedbackNoteInsideRepoHasMainCheckout(t *testing.T) {
 	dir := fbHome(t)
-	mainDir, wt := Repo(t)
+	mainDir, wt := testkit.Repo(t)
 	old, _ := os.Getwd()
 	if err := os.Chdir(wt); err != nil {
 		t.Fatal(err)
@@ -264,7 +266,7 @@ func TestDataDirPrecedence(t *testing.T) {
 
 func TestStopRefusalRecordsOneRowAndAllowedStopNone(t *testing.T) {
 	dir := fbHome(t)
-	mainDir, taskDir := TaskFixture(t)
+	mainDir, taskDir := testkit.TaskFixture(t)
 	tr := execTranscript(t, mainDir)
 	if code, out := hookRun(t, "stop", stopEvent(mainDir, tr, "Which option?", nil)); code != 0 || out != "" {
 		t.Fatal(code, out)
@@ -289,7 +291,7 @@ func TestStopRefusalRecordsOneRowAndAllowedStopNone(t *testing.T) {
 
 func TestStopGaveUpIsRecordedOnce(t *testing.T) {
 	dir := fbHome(t)
-	mainDir, _ := TaskFixture(t)
+	mainDir, _ := testkit.TaskFixture(t)
 	tr := execTranscript(t, mainDir)
 	gave := func() (n int) {
 		for _, r := range fbRows(t, dir) {
@@ -318,7 +320,7 @@ func TestStopGaveUpIsRecordedOnce(t *testing.T) {
 
 func TestStopDecisionIdenticalWhenDataDirUnwritable(t *testing.T) {
 	good := fbHome(t)
-	mainDir, _ := TaskFixture(t)
+	mainDir, _ := testkit.TaskFixture(t)
 	tr := execTranscript(t, mainDir)
 	ev := stopEvent(mainDir, tr, claim, nil)
 	_, want := hookRun(t, "stop", ev)
@@ -326,7 +328,7 @@ func TestStopDecisionIdenticalWhenDataDirUnwritable(t *testing.T) {
 		t.Fatal("the control run must record")
 	}
 	blocker := filepath.Join(t.TempDir(), "file")
-	Write(t, blocker, "x")
+	testkit.Write(t, blocker, "x")
 	t.Setenv("HORDE_HOME", filepath.Join(blocker, "sub")) // a directory cannot be created under a file
 	// the guard counts identical refusals; reset it so the second run is a first refusal again
 	_ = os.RemoveAll(filepath.Join(mainDir, ".horde", "sessions"))

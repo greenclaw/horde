@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"horde/internal/repo"
 )
 
 // executablePath returns the path of the running binary; tests override it.
@@ -151,7 +153,7 @@ func deriveProfile(repoRoot, tmpl string) string {
 
 // writeAtomicExec writes data to path atomically with mode 0o755.
 func writeAtomicExec(path string, data []byte) error {
-	return WriteAtomicMode(path, data, 0o755)
+	return repo.WriteAtomicMode(path, data, 0o755)
 }
 
 // findDelegateSkill locates <main>/skills/delegate from cwd by walking up to the git checkout's main root.
@@ -160,7 +162,7 @@ func findDelegateSkill(cwd string) (string, bool) {
 		return "", false
 	}
 	for d := filepath.Clean(cwd); ; d = filepath.Dir(d) {
-		if main, found := CheckoutAt(d); found {
+		if main, found := repo.CheckoutAt(d); found {
 			skillDir := filepath.Join(main, "skills", "delegate")
 			if fileExists(filepath.Join(skillDir, "SKILL.md")) {
 				return skillDir, true

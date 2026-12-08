@@ -1,4 +1,4 @@
-package horde
+package report
 
 import (
 	"bytes"
@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-// entry is one line of a run ledger: a Bash command a session or its subagents ran, and whether it succeeded.
+// Entry is one line of a run ledger: a Bash command a session or its subagents ran, and whether it succeeded.
 type Entry struct {
 	TS    time.Time `json:"ts"`
 	Agent string    `json:"agent"`
@@ -25,11 +25,11 @@ type Entry struct {
 	Tree  string    `json:"tree,omitempty"` // root of the checkout the shell's cwd was in; empty in old rows
 }
 
-// idTail is how much of the file end appendLedger searches for a row with the same id. A call's two events
+// idTail is how much of the file end AppendLedger searches for a row with the same id. A call's two events
 // arrive together, so a twin further back is not expected; if there is one it is appended (readers tolerate duplicates).
 const idTail = 16 << 10
 
-// appendLedger adds one line with a single O_APPEND write, so concurrent agents do not interleave.
+// AppendLedger adds one line with a single O_APPEND write, so concurrent agents do not interleave.
 // A row whose non-empty id is already in the last idTail bytes is skipped: one Bash call, one row.
 func AppendLedger(path string, e Entry) error {
 	line, err := json.Marshal(e)
@@ -306,7 +306,7 @@ type proof struct {
 	closest                        string // closest normalised command recorded in the checked tree
 }
 
-// treeRoot is the root of the checkout (main or worktree) that holds dir: the nearest ancestor with a .git entry,
+// TreeRoot is the root of the checkout (main or worktree) that holds dir: the nearest ancestor with a .git entry,
 // symlinks resolved so that /var and /private/var compare equal. "" when dir is not inside a checkout.
 // No subprocess. ponytail: the tree is the shell's cwd, so `go test -C <other>` or `(cd <other> && go test)` is
 // recorded under the cwd's tree; binding by the tree the command really touched is not attempted.

@@ -12,6 +12,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"horde/internal/report"
 )
 
 type premiseRule struct {
@@ -130,7 +132,7 @@ func (d *digest) readLedgerRepeats(repos []string) {
 				continue
 			}
 			rows := d.ledgerRows(filepath.Join(dir, f.Name()), buf)
-			rows = slices.DeleteFunc(rows, func(e Entry) bool { return !d.inWindow(e.TS) })
+			rows = slices.DeleteFunc(rows, func(e report.Entry) bool { return !d.inWindow(e.TS) })
 			length := 0
 			for i, e := range rows {
 				switch {
@@ -169,8 +171,8 @@ func (d *digest) readLedgerRepeats(repos []string) {
 }
 
 // ledgerRows is one session's ledger, one row per call (an old ledger can hold both events of one id).
-func (d *digest) ledgerRows(path string, buf []byte) []Entry {
-	var rows []Entry
+func (d *digest) ledgerRows(path string, buf []byte) []report.Entry {
+	var rows []report.Entry
 	byID := map[string]int{}
 	err := eachLine(path, buf, func(line []byte) bool {
 		row := d.decodeRow("ledgers", line)
@@ -181,7 +183,7 @@ func (d *digest) ledgerRows(path string, buf []byte) []Entry {
 		if !ok {
 			return true
 		}
-		e := Entry{TS: at, OK: row["ok"] == true, Cmd: str(row, "cmd"), ID: str(row, "id")}
+		e := report.Entry{TS: at, OK: row["ok"] == true, Cmd: str(row, "cmd"), ID: str(row, "id")}
 		if i, twin := byID[e.ID]; twin && e.ID != "" {
 			rows[i].OK = rows[i].OK && e.OK
 			return true

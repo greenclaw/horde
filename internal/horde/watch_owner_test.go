@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"horde/internal/testkit"
 )
 
 // ownerRig is a deckRig whose repository has a GitHub origin, is registered, has one live lead, and has a fake gh
@@ -14,7 +16,7 @@ import (
 func ownerRig(t *testing.T, issues string) *deckRig {
 	t.Helper()
 	r := newDeckRig(t)
-	Git(t, r.main, "remote", "add", "origin", "git@github.com:acme/widget.git")
+	testkit.Git(t, r.main, "remote", "add", "origin", "git@github.com:acme/widget.git")
 	r.registerRepos(r.main)
 	r.sessions(fakeSession{"lead", "personal", r.main, "waiting"})
 	path := filepath.Join(r.bin, "gh")
@@ -29,7 +31,7 @@ cat "$FAKE/gh.$(echo "$4" | tr / _)"
 }
 
 func (r *deckRig) ghIssues(slug, json string) {
-	Write(r.t, filepath.Join(r.fake, "gh."+strings.ReplaceAll(slug, "/", "_")), json)
+	testkit.Write(r.t, filepath.Join(r.fake, "gh."+strings.ReplaceAll(slug, "/", "_")), json)
 }
 
 func (r *deckRig) ghCalls() int {
@@ -113,7 +115,7 @@ func TestWatchOwnerEmptyListGivesNothing(t *testing.T) {
 
 func TestWatchOwnerGhFailureWarnsAndTickContinues(t *testing.T) {
 	r := ownerRig(t, twoIssues)
-	Write(t, filepath.Join(r.fake, "gh.fail"), "")
+	testkit.Write(t, filepath.Join(r.fake, "gh.fail"), "")
 	note := r.note("a note")
 	out := r.tick()
 	if !strings.Contains(out, "owner issues of acme/widget") || !strings.Contains(out, "gh auth login required") {
@@ -137,12 +139,12 @@ func TestWatchOwnerGhFailureWarnsAndTickContinues(t *testing.T) {
 
 func TestWatchOwnerSkipsRepoWithoutGitHubOrigin(t *testing.T) {
 	r := ownerRig(t, twoIssues)
-	Git(t, r.main, "remote", "set-url", "origin", "https://gitlab.com/acme/widget.git")
+	testkit.Git(t, r.main, "remote", "set-url", "origin", "https://gitlab.com/acme/widget.git")
 	out := r.tick()
 	if r.sends() != 0 || r.ghCalls() != 0 || strings.Contains(out, "owner issues") {
 		t.Fatalf("%d sends, %d gh calls:\n%s", r.sends(), r.ghCalls(), out)
 	}
-	Git(t, r.main, "remote", "remove", "origin") // no origin at all
+	testkit.Git(t, r.main, "remote", "remove", "origin") // no origin at all
 	if out := r.tick(); r.ghCalls() != 0 || strings.Contains(out, "owner issues") {
 		t.Fatalf("no origin:\n%s", out)
 	}
@@ -150,8 +152,8 @@ func TestWatchOwnerSkipsRepoWithoutGitHubOrigin(t *testing.T) {
 
 func TestWatchOwnerEachRepoGetsItsOwnEventForItsOwnLeads(t *testing.T) {
 	r := ownerRig(t, twoIssues)
-	other, _ := Repo(t)
-	Git(t, other, "remote", "add", "origin", "https://github.com/acme/gadget")
+	other, _ := testkit.Repo(t)
+	testkit.Git(t, other, "remote", "add", "origin", "https://github.com/acme/gadget")
 	r.registerRepos(r.main, other)
 	r.ghIssues("acme/gadget", `[{"number":7,"title":"gadget question"}]`)
 	r.sessions(fakeSession{"lead", "personal", r.main, "waiting"}, fakeSession{"lead2", "personal", other, "waiting"})
@@ -237,8 +239,8 @@ func TestWatchOwnerNoLiveLeadAsksNoGh(t *testing.T) {
 
 func TestWatchOwnerTwoCheckoutsOfOneOriginEachGetTheirEvent(t *testing.T) {
 	r := ownerRig(t, twoIssues)
-	other, _ := Repo(t)
-	Git(t, other, "remote", "add", "origin", "git@github.com:acme/widget.git")
+	other, _ := testkit.Repo(t)
+	testkit.Git(t, other, "remote", "add", "origin", "git@github.com:acme/widget.git")
 	r.registerRepos(r.main, other)
 	r.sessions(fakeSession{"lead", "personal", r.main, "waiting"}, fakeSession{"lead2", "personal", other, "waiting"})
 	r.tick()
@@ -258,14 +260,14 @@ func TestWatchOwnerPhaseHasAnOverallBudget(t *testing.T) {
 	sessions := []fakeSession{{"lead", "personal", r.main, "waiting"}}
 	repos := []string{r.main}
 	for i, slug := range []string{"b", "c", "d"} {
-		dir, _ := Repo(t)
-		Git(t, dir, "remote", "add", "origin", "git@github.com:acme/"+slug+".git")
+		dir, _ := testkit.Repo(t)
+		testkit.Git(t, dir, "remote", "add", "origin", "git@github.com:acme/"+slug+".git")
 		repos = append(repos, dir)
 		sessions = append(sessions, fakeSession{fmt.Sprintf("lead%d", i), "personal", dir, "waiting"})
 	}
 	r.registerRepos(repos...)
 	r.sessions(sessions...)
-	Write(t, filepath.Join(r.fake, "gh.hang"), "")
+	testkit.Write(t, filepath.Join(r.fake, "gh.hang"), "")
 	start := time.Now()
 	out := r.tick()
 	if time.Since(start) > 5*time.Second || r.ghCalls() != 2 || !strings.Contains(out, "budget is spent") {
@@ -281,8 +283,8 @@ func TestWatchOwnerPhaseHasAnOverallBudget(t *testing.T) {
 func TestWatchOwnerLeadLookupWarnsOncePerTick(t *testing.T) {
 	r := ownerRig(t, twoIssues)
 	r.sessions(fakeSession{"lead", "personal", r.main, "running@cached"})
-	Write(t, filepath.Join(r.fake, "tmux.broken"), "") // a cached status is checked against tmux, which is broken
-	r.note("a note")                                   // the feedback offer asks for the leads of the same repository
+	testkit.Write(t, filepath.Join(r.fake, "tmux.broken"), "") // a cached status is checked against tmux, which is broken
+	r.note("a note")                                           // the feedback offer asks for the leads of the same repository
 	out := r.tick()
 	if n := strings.Count(out, "skipped lead"); n != 1 {
 		t.Fatalf("%d warnings:\n%s", n, out)

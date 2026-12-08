@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"horde/internal/testkit"
 )
 
 // Events shaped on the real ones in .horde/tasks/S3-LIVE/live-events/ (ids and paths replaced).
@@ -39,7 +41,7 @@ func checkLedger(t *testing.T, mainDir, taskDir string) (int, string) {
 
 // Decision 1.
 func TestPostToolOkOnlyForAnObjectResponse(t *testing.T) {
-	mainDir, _ := TaskFixture(t)
+	mainDir, _ := testkit.TaskFixture(t)
 	cases := []struct {
 		name  string
 		extra map[string]any
@@ -56,7 +58,7 @@ func TestPostToolOkOnlyForAnObjectResponse(t *testing.T) {
 	for _, c := range cases {
 		os.Remove(ledgerPath(mainDir))
 		hookRun(t, "post-tool", liveEvent(mainDir, "PostToolUse", c.extra))
-		l := ReadLedger(t, ledgerPath(mainDir))
+		l := testkit.ReadLedger(t, ledgerPath(mainDir))
 		if len(l) != 1 || l[0]["ok"] != c.ok || l[0]["exit"] != c.exit {
 			t.Errorf("%s: %v", c.name, l)
 		}
@@ -68,13 +70,13 @@ func TestPostToolOkOnlyForAnObjectResponse(t *testing.T) {
 
 // Decision 2.
 func TestBackgroundRunProvesNothing(t *testing.T) {
-	mainDir, taskDir := TaskFixture(t)
+	mainDir, taskDir := testkit.TaskFixture(t)
 	ev := liveEvent(mainDir, "PostToolUse", map[string]any{
 		"tool_input":    map[string]any{"command": "go test ./...", "run_in_background": true},
 		"tool_response": liveSuccess["tool_response"],
 	})
 	hookRun(t, "post-tool", ev)
-	if l := ReadLedger(t, ledgerPath(mainDir)); len(l) != 1 || l[0]["bg"] != true {
+	if l := testkit.ReadLedger(t, ledgerPath(mainDir)); len(l) != 1 || l[0]["bg"] != true {
 		t.Fatalf("a background call is recorded with bg: %v", l)
 	}
 	code, out := checkLedger(t, mainDir, taskDir)
@@ -83,7 +85,7 @@ func TestBackgroundRunProvesNothing(t *testing.T) {
 	}
 	os.Remove(ledgerPath(mainDir))
 	hookRun(t, "post-tool", liveEvent(mainDir, "PostToolUse", liveSuccess))
-	if l := ReadLedger(t, ledgerPath(mainDir)); l[0]["bg"] != nil {
+	if l := testkit.ReadLedger(t, ledgerPath(mainDir)); l[0]["bg"] != nil {
 		t.Errorf("a foreground call has no bg: %v", l)
 	}
 }
@@ -116,7 +118,7 @@ func TestFailedLineCancelsPassingLinesWithTheSameID(t *testing.T) {
 
 // Decision 5: the real pair in the real order.
 func TestRealFailingPairIsNotProof(t *testing.T) {
-	mainDir, taskDir := TaskFixture(t)
+	mainDir, taskDir := testkit.TaskFixture(t)
 	hookRun(t, "post-tool", liveEvent(mainDir, "PostToolUseFailure", liveFailure))
 	hookRun(t, "post-tool", liveEvent(mainDir, "PostToolUse", liveFailed))
 	code, out := checkLedger(t, mainDir, taskDir)
@@ -126,7 +128,7 @@ func TestRealFailingPairIsNotProof(t *testing.T) {
 }
 
 func TestRealSuccessEventIsProof(t *testing.T) {
-	mainDir, taskDir := TaskFixture(t)
+	mainDir, taskDir := testkit.TaskFixture(t)
 	hookRun(t, "post-tool", liveEvent(mainDir, "PostToolUse", liveSuccess))
 	if code, out := checkLedger(t, mainDir, taskDir); code != 0 {
 		t.Errorf("%d %s", code, out)
@@ -135,7 +137,7 @@ func TestRealSuccessEventIsProof(t *testing.T) {
 
 // Decision 4.
 func TestDebugEventsAreKeptOnlyWhenTheDirectoryExistsAndStopAt500(t *testing.T) {
-	mainDir, _ := TaskFixture(t)
+	mainDir, _ := testkit.TaskFixture(t)
 	dir := filepath.Join(mainDir, ".horde", "debug-events")
 	files := func() int { e, _ := os.ReadDir(dir); return len(e) }
 	ev := liveEvent(mainDir, "PostToolUse", liveSuccess)
@@ -154,11 +156,11 @@ func TestDebugEventsAreKeptOnlyWhenTheDirectoryExistsAndStopAt500(t *testing.T) 
 	}
 	var raw map[string]any
 	entries, _ := os.ReadDir(dir)
-	if err := json.Unmarshal([]byte(Read(t, filepath.Join(dir, entries[0].Name()))), &raw); err != nil || raw["tool_use_id"] != "toolu_A" {
+	if err := json.Unmarshal([]byte(testkit.Read(t, filepath.Join(dir, entries[0].Name()))), &raw); err != nil || raw["tool_use_id"] != "toolu_A" {
 		t.Errorf("the file holds the raw event: %v %v", raw, err)
 	}
 	for i := files(); i < 500; i++ {
-		Write(t, filepath.Join(dir, fmt.Sprintf("fill-%d.json", i)), "{}")
+		testkit.Write(t, filepath.Join(dir, fmt.Sprintf("fill-%d.json", i)), "{}")
 	}
 	if code, _ := hookRun(t, "post-tool", ev); code != 0 || files() != 500 {
 		t.Errorf("stops at 500 files: code %d files %d", code, files())
@@ -166,7 +168,7 @@ func TestDebugEventsAreKeptOnlyWhenTheDirectoryExistsAndStopAt500(t *testing.T) 
 }
 
 func TestDebugEventsNeverFailTheHook(t *testing.T) {
-	mainDir, _ := TaskFixture(t)
+	mainDir, _ := testkit.TaskFixture(t)
 	dir := filepath.Join(mainDir, ".horde", "debug-events")
 	if err := os.Mkdir(dir, 0o755); err != nil {
 		t.Fatal(err)
@@ -179,7 +181,7 @@ func TestDebugEventsNeverFailTheHook(t *testing.T) {
 	if code != 0 || out != "" {
 		t.Errorf("%d %q", code, out)
 	}
-	if l := ReadLedger(t, ledgerPath(mainDir)); len(l) != 1 {
+	if l := testkit.ReadLedger(t, ledgerPath(mainDir)); len(l) != 1 {
 		t.Errorf("the ledger line is still written: %v", l)
 	}
 }
@@ -218,7 +220,7 @@ func TestNewestRunDecides(t *testing.T) {
 }
 
 func TestSuccessThenRealFailingPairIsNotProof(t *testing.T) {
-	mainDir, taskDir := TaskFixture(t)
+	mainDir, taskDir := testkit.TaskFixture(t)
 	hookRun(t, "post-tool", liveEvent(mainDir, "PostToolUse", map[string]any{"tool_use_id": "toolu_A", "tool_response": liveSuccess["tool_response"]}))
 	time.Sleep(5 * time.Millisecond)
 	hookRun(t, "post-tool", liveEvent(mainDir, "PostToolUseFailure", map[string]any{"tool_use_id": "toolu_B", "error": "Exit code 1"}))
@@ -230,14 +232,14 @@ func TestSuccessThenRealFailingPairIsNotProof(t *testing.T) {
 
 // Round 2, item 5.
 func TestResponseObjectShapes(t *testing.T) {
-	mainDir, _ := TaskFixture(t)
+	mainDir, _ := testkit.TaskFixture(t)
 	for _, c := range []struct {
 		resp any
 		ok   bool
 	}{{map[string]any{}, true}, {map[string]any{"interrupted": true}, false}, {map[string]any{"interrupted": false}, true}} {
 		os.Remove(ledgerPath(mainDir))
 		hookRun(t, "post-tool", liveEvent(mainDir, "PostToolUse", map[string]any{"tool_response": c.resp}))
-		if l := ReadLedger(t, ledgerPath(mainDir)); l[0]["ok"] != c.ok {
+		if l := testkit.ReadLedger(t, ledgerPath(mainDir)); l[0]["ok"] != c.ok {
 			t.Errorf("%v: %v", c.resp, l)
 		}
 	}
@@ -245,7 +247,7 @@ func TestResponseObjectShapes(t *testing.T) {
 
 // Round 2, item 3 and 4.
 func TestWrapperAttributeMayContainGreaterThan(t *testing.T) {
-	mainDir, taskDir := TaskFixture(t)
+	mainDir, taskDir := testkit.TaskFixture(t)
 	text := `<teammate-message teammate_id="x" summary="a > b">` + "\n" + launchText(mainDir, "T1") + "\n</teammate-message>"
 	if got, ok := executorTask(transcript(t, userLine(text)), mainDir); !ok || got != taskDir {
 		t.Errorf("%q %v", got, ok)
@@ -253,16 +255,16 @@ func TestWrapperAttributeMayContainGreaterThan(t *testing.T) {
 }
 
 func TestCachedDirectoryThatNoLongerExistsIsIgnored(t *testing.T) {
-	mainDir, _ := TaskFixture(t)
+	mainDir, _ := testkit.TaskFixture(t)
 	sessions := filepath.Join(mainDir, ".horde", "sessions")
 	os.MkdirAll(sessions, 0o755)
 	gone := filepath.Join(mainDir, ".horde", "tasks", "GONE")
-	Write(t, filepath.Join(sessions, "S6"), gone+"\n")
+	testkit.Write(t, filepath.Join(sessions, "S6"), gone+"\n")
 	ev := stopEvent(mainDir, transcript(t, userLine("hello")), claim, map[string]any{"session_id": "S6"})
 	if _, out := hookRun(t, "stop", ev); out != "" {
 		t.Errorf("a stale cache made a non-executor refuse: %q", out)
 	}
-	Write(t, filepath.Join(sessions, "S7"), gone+"\n")
+	testkit.Write(t, filepath.Join(sessions, "S7"), gone+"\n")
 	ev = stopEvent(mainDir, execTranscript(t, mainDir), claim, map[string]any{"session_id": "S7"})
 	if _, out := hookRun(t, "stop", ev); !strings.Contains(out, "block") {
 		t.Errorf("a stale cache hid an executor: %q", out)

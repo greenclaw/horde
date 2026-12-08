@@ -38,12 +38,13 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
-	"time"
+
+	"horde/internal/repo"
+	"horde/internal/report"
 )
 
 //go:embed templates/HORDE.md
@@ -81,7 +82,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	if len(args) > 0 && args[0] == "report" {
-		return RunReport(args[1:], stdout, stderr)
+		return report.RunReport(args[1:], stdin, stdout, stderr)
 	}
 	if len(args) > 0 && args[0] == "tasks" {
 		return runTasks(args[1:], stdout, stderr)
@@ -162,44 +163,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	return code
 }
 
-// gitOut runs git and returns trimmed stdout; a failure carries git's own stderr, or the exec error when git did not start.
-func GitOut(args ...string) (string, error) {
-	out, err := exec.Command("git", args...).Output()
-	var ee *exec.ExitError
-	switch {
-	case errors.As(err, &ee):
-		return "", fmt.Errorf("git %s: %s", strings.Join(args, " "), strings.TrimSpace(string(ee.Stderr)))
-	case err != nil:
-		return "", fmt.Errorf("cannot run git: %w", err)
-	}
-	return strings.TrimSpace(string(out)), nil
-}
-
-// commonDir is the repository's shared git directory, the same for the main checkout and every worktree.
-func CommonDir(dir string) (string, error) { return CommonDirBy(GitOut, dir) }
-
-// commonDirBy is commonDir with the caller's way to run git.
-func CommonDirBy(git func(args ...string) (string, error), dir string) (string, error) {
-	common, err := git("-C", dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
-	if err != nil {
-		return "", err
-	}
-	bare, err := git("--git-dir="+common, "rev-parse", "--is-bare-repository")
-	if err != nil {
-		return "", err
-	}
-	if bare == "true" {
-		return "", fmt.Errorf("unsupported layout: %s is a bare repository, horde needs a repository with a main checkout", common)
-	}
-	if filepath.Base(common) != ".git" {
-		return "", fmt.Errorf("unsupported layout: git dir %s has no main checkout next to it", common)
-	}
-	return common, nil
-}
-
 // initRepo creates or updates .horde/ in the main checkout and returns one line per change it made or skipped.
 func initRepo(dir string) ([]string, error) {
-	common, err := CommonDir(dir)
+	common, err := repo.CommonDir(dir)
 	if err != nil {
 		return nil, err
 	}
@@ -235,7 +201,7 @@ func initRepo(dir string) ([]string, error) {
 			actions = append(actions, "kept "+path+": edited locally, remove the edit to receive updates")
 			continue
 		}
-		if err := WriteAtomic(path, []byte(f.content)); err != nil {
+		if err := repo.WriteAtomic(path, []byte(f.content)); err != nil {
 			return nil, err
 		}
 		record[f.name], dirty = sum(f.content), true
@@ -244,7 +210,7 @@ func initRepo(dir string) ([]string, error) {
 	switch current, err := os.ReadFile(profile); {
 	case errors.Is(err, os.ErrNotExist):
 		content := deriveProfile(filepath.Dir(common), profileMD)
-		if err := WriteAtomic(profile, []byte(content)); err != nil {
+		if err := repo.WriteAtomic(profile, []byte(content)); err != nil {
 			return nil, err
 		}
 		actions = append(actions, "created "+profile+": fill in the TODO lines")
@@ -252,7 +218,7 @@ func initRepo(dir string) ([]string, error) {
 		return nil, err
 	default:
 		if updated, addedKeys := syncProfile(string(current), profileMD); len(addedKeys) > 0 {
-			if err := WriteAtomic(profile, []byte(updated)); err != nil {
+			if err := repo.WriteAtomic(profile, []byte(updated)); err != nil {
 				return nil, err
 			}
 			for _, key := range addedKeys {
@@ -297,7 +263,7 @@ func exclude(common string) (bool, error) {
 	if text != "" && !strings.HasSuffix(text, "\n") {
 		text += "\n"
 	}
-	return true, WriteAtomic(path, []byte(text+excludeLine+"\n"))
+	return true, repo.WriteAtomic(path, []byte(text+excludeLine+"\n"))
 }
 
 func sum(content string) string {
@@ -326,7 +292,7 @@ func saveRecord(horde string, record map[string]string) error {
 	if err != nil {
 		return err
 	}
-	return WriteAtomic(filepath.Join(horde, recordName), append(data, '\n'))
+	return repo.WriteAtomic(filepath.Join(horde, recordName), append(data, '\n'))
 }
 
 var versionRe = regexp.MustCompile(`^<!--\s*horde-version:\s*(\d+)\s*-->`)
@@ -339,42 +305,4 @@ func versionOf(content string) int {
 	}
 	n, _ := strconv.Atoi(m[1])
 	return n
-}
-
-// writeAtomic writes through a temp file in the same directory and renames it over path, so a crash never leaves a half-written file.
-// The temp file is created 0o644 before the umask, like os.WriteFile did.
-func WriteAtomic(path string, data []byte) error {
-	return WriteAtomicMode(path, data, 0o644)
-}
-
-// writeAtomicMode writes data to path atomically with perm. Executable modes (any execute bit set)
-// are enforced with Chmod before rename; non-executable modes follow the process umask.
-func WriteAtomicMode(path string, data []byte, perm os.FileMode) error {
-	dir := filepath.Dir(path)
-	var f *os.File
-	var err error
-	for i := 0; i < 100; i++ { // O_EXCL: retry on a name clash
-		name := filepath.Join(dir, fmt.Sprintf(".horde-tmp-%d-%d", os.Getpid(), time.Now().UnixNano()))
-		if f, err = os.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, perm); !errors.Is(err, os.ErrExist) {
-			break
-		}
-	}
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name()) // no-op once renamed
-	if _, err := f.Write(data); err != nil {
-		f.Close()
-		return err
-	}
-	if perm&0o111 != 0 {
-		if err := f.Chmod(perm); err != nil {
-			f.Close()
-			return err
-		}
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	return os.Rename(f.Name(), path)
 }

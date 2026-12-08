@@ -13,6 +13,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"horde/internal/report"
 )
 
 // critique.go: `horde critique` records the plan critique a brief claims (`Plan critique: lead-done (...)`)
@@ -52,7 +54,7 @@ func runCritique(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, critiqueUsage)
 		return 64
 	}
-	taskDir, err := ResolveTask(pos[0])
+	taskDir, err := report.ResolveTask(pos[0])
 	if err != nil {
 		fmt.Fprintf(stderr, "horde: %v\n", err)
 		return 1
@@ -244,7 +246,7 @@ func critiqueRefusal(taskDir string) string {
 			section = strings.TrimSpace(h)
 			continue
 		}
-		if section != "Stage owners" { // the same section rule as parseBrief: a Context bullet naming the label is not the line
+		if section != "Stage owners" { // the same section rule as report.ParseBrief: a Context bullet naming the label is not the line
 			continue
 		}
 		l = strings.ReplaceAll(strings.TrimLeft(strings.TrimSpace(l), "-*>| "), "**", "") // a list, bold, quote or table wrapper does not hide the line

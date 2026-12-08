@@ -1,0 +1,202 @@
+// Package testkit holds the test helpers that tests of several packages share. Only _test.go files import it.
+package testkit
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+)
+
+// TestRoot holds what Setup and the helpers build once per run.
+var TestRoot string
+
+// Setup is the start of every TestMain whose tests use these helpers: a temporary HORDE_HOME (no test may write the
+// real data dir), hermetic git and the repository template Repo copies. The caller removes the returned root after
+// m.Run.
+func Setup() (root string) {
+	root, err := os.MkdirTemp("", "horde-test-")
+	if err != nil {
+		panic(err)
+	}
+	home := filepath.Join(root, "home") // no test may write the real data dir
+	if err := os.Mkdir(home, 0o700); err != nil {
+		panic(err)
+	}
+	os.Setenv("HORDE_HOME", home)
+	TestRoot = filepath.Join(root, "shared") // what is built once per run, outside the data dir tests read
+	hermeticGit(TestRoot)
+	repoTemplate = buildRepo()
+	return root
+}
+
+// hermeticGit keeps the developer's git setup out of the repositories tests create, as on a CI runner: no global or
+// system config (a global hooksPath ran hooks on every test commit and push) and no background maintenance. On macOS
+// it also puts the real git first on PATH: /usr/bin/git is an Xcode stub that doubles the cost of every spawn.
+func hermeticGit(dir string) {
+	config := filepath.Join(dir, "gitconfig")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		panic(err)
+	}
+	if err := os.WriteFile(config, []byte("[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n"), 0o644); err != nil {
+		panic(err)
+	}
+	os.Setenv("GIT_CONFIG_GLOBAL", config)
+	os.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	if runtime.GOOS != "darwin" {
+		return
+	}
+	if path, err := exec.LookPath("git"); err != nil || path != "/usr/bin/git" {
+		return // the developer already chose another git
+	}
+	out, err := exec.Command("xcrun", "-f", "git").Output() // without developer tools it exits 1, as the stub would fail
+	if err != nil {
+		return
+	}
+	bin := filepath.Join(dir, "gitbin") // a dir of its own: nothing else from the toolchain joins PATH
+	RealGit = filepath.Join(bin, "git")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		panic(err)
+	}
+	if err := os.Symlink(strings.TrimSpace(string(out)), RealGit); err != nil {
+		panic(err)
+	}
+	os.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+// RealGit is resolved before any rig puts the logging wrapper first on PATH; a second rig must not wrap the wrapper.
+var RealGit, _ = exec.LookPath("git")
+
+func Git(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.invalid"}, args...)...)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// repoTemplate is built once in Setup, before any test changes the environment, and copied by every Repo call:
+// the same four git commands per test cost more than the rest of many tests.
+var repoTemplate string
+
+// Repo returns a main checkout with one commit and a worktree of it.
+func Repo(t *testing.T) (mainDir, worktree string) {
+	t.Helper()
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.CopyFS(base, os.DirFS(repoTemplate)); err != nil {
+		t.Fatal(err)
+	}
+	mainDir, worktree = filepath.Join(base, "main"), filepath.Join(base, "wt")
+	// A linked worktree and its main checkout name each other by absolute path.
+	for _, link := range []string{filepath.Join(worktree, ".git"), filepath.Join(mainDir, ".git", "worktrees", "wt", "gitdir")} {
+		Write(t, link, strings.ReplaceAll(Read(t, link), repoTemplate, base))
+	}
+	// The copies have new inodes and times: plumbing that does not refresh (diff-files, diff-index) would see every
+	// tracked file as changed until the index is refreshed.
+	for _, dir := range []string{mainDir, worktree} {
+		Git(t, dir, "update-index", "-q", "--refresh")
+	}
+	return mainDir, worktree
+}
+
+// buildRepo makes the template under TestRoot: a main checkout with one commit and a worktree of it.
+func buildRepo() string {
+	base, err := filepath.EvalSymlinks(TestRoot)
+	if err != nil {
+		panic(err)
+	}
+	base = filepath.Join(base, "repo")
+	mainDir := filepath.Join(base, "main")
+	if err := os.MkdirAll(mainDir, 0o755); err != nil {
+		panic(err)
+	}
+	if err := os.WriteFile(filepath.Join(mainDir, "a.txt"), []byte("a\n"), 0o644); err != nil {
+		panic(err)
+	}
+	for _, args := range [][]string{{"init", "-q", "-b", "main"}, {"add", "-A"}, {"commit", "-q", "-m", "init"},
+		{"worktree", "add", "-q", filepath.Join(base, "wt"), "-b", "wt"}} {
+		cmd := exec.Command("git", append([]string{"-C", mainDir, "-c", "user.name=t", "-c", "user.email=t@example.invalid"}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			panic(fmt.Sprintf("git %v: %v\n%s", args, err, out))
+		}
+	}
+	return base
+}
+
+func Write(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func Read(t *testing.T, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+const SampleBrief = `# Task T1: x
+## Stage owners
+Spec:               lead (below)
+Spec-vs-code check: executor
+Implement:          executor
+Checks:             executor (every "Done when" line)
+Package review:     lead (fresh reviewer)
+Fix rounds:         executor (same one)
+Live smoke:         lead after integration
+
+## Done when
+- §go test ./...§ passes
+- Behaviour: the thing works
+- Smoke: none
+
+## If blocked
+x
+`
+
+// TaskFixture is a main checkout with .horde/tasks/T1/brief.md.
+func TaskFixture(t *testing.T) (mainDir, taskDir string) {
+	t.Helper()
+	mainDir, _ = Repo(t)
+	taskDir = filepath.Join(mainDir, ".horde", "tasks", "T1")
+	if err := os.MkdirAll(taskDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	Write(t, filepath.Join(taskDir, "brief.md"), strings.ReplaceAll(SampleBrief, "§", "`"))
+	return mainDir, taskDir
+}
+
+// CheckFixture is TaskFixture run from the main checkout: a plain report check dates the files of the tree it
+// runs in, which must be the fixture's, not the checkout running go test.
+func CheckFixture(t *testing.T) (mainDir, taskDir string) {
+	t.Helper()
+	mainDir, taskDir = TaskFixture(t)
+	t.Chdir(mainDir)
+	return mainDir, taskDir
+}
+
+func ReadLedger(t *testing.T, path string) []map[string]any {
+	t.Helper()
+	var out []map[string]any
+	for _, l := range strings.Split(strings.TrimSpace(Read(t, path)), "\n") {
+		var m map[string]any
+		if err := json.Unmarshal([]byte(l), &m); err != nil {
+			t.Fatalf("bad ledger line %q: %v", l, err)
+		}
+		out = append(out, m)
+	}
+	return out
+}

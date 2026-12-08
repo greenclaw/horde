@@ -1,4 +1,4 @@
-package horde
+package report
 
 import (
 	"crypto/sha256"
@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"horde/internal/repo"
 )
 
 const reportUsage = `usage: horde report new <task>
@@ -120,7 +122,7 @@ var (
 // "Tests:") with backtick spans yields one command check per span, joined only by and/then/comma/&&, and a span with
 // && inside yields one per segment; prose after the spans is ignored. Exactly one span with no && segments, followed
 // by "exits N", declares expected exit N. "none" yields nothing, as does a "Smoke:" bullet that starts with the
-// word "none"; any other bullet is one behaviour check. report new and rule 8 both use it, through parseBrief.
+// word "none"; any other bullet is one behaviour check. report new and rule 8 both use it, through ParseBrief.
 func bulletChecks(text string) []doneItem {
 	rest := strings.TrimSpace(labelRe.ReplaceAllString(text, ""))
 	if strings.TrimRight(rest, ". ") == "none" || smokeRe.MatchString(text) && NoneRe.MatchString(rest) {
@@ -178,7 +180,7 @@ func changedList(r map[string]any) []string {
 	return files
 }
 
-// resolveTask accepts a task directory or an id under the main checkout's .horde/tasks/.
+// ResolveTask accepts a task directory or an id under the main checkout's .horde/tasks/.
 func ResolveTask(task string) (string, error) {
 	if fi, err := os.Stat(task); err == nil && fi.IsDir() {
 		return filepath.Abs(task)
@@ -186,7 +188,7 @@ func ResolveTask(task string) (string, error) {
 	if filepath.IsAbs(task) || strings.ContainsRune(task, filepath.Separator) {
 		return "", fmt.Errorf("no task directory %s", task)
 	}
-	common, err := CommonDir(".")
+	common, err := repo.CommonDir(".")
 	if err != nil {
 		return "", fmt.Errorf("%s is not a directory and the main checkout was not found: %w", task, err)
 	}
@@ -244,12 +246,12 @@ func reportNew(task string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return path, WriteAtomic(path, append(data, '\n'))
+	return path, repo.WriteAtomic(path, append(data, '\n'))
 }
 
-func RunReport(args []string, stdout, stderr io.Writer) int {
+func RunReport(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) > 0 && args[0] == "put" {
-		return runReportPut(args[1:], stdout, stderr)
+		return runReportPut(args[1:], stdin, stdout, stderr)
 	}
 	if len(args) < 2 || args[0] != "new" && args[0] != "check" {
 		fmt.Fprintln(stderr, reportUsage)
@@ -363,7 +365,7 @@ func typeName(v any) string {
 	return "an object"
 }
 
-// reportProblems applies rules 1-6.
+// ReportProblems applies rules 1-6.
 func ReportProblems(dir string, ledgers []string, noLedger bool, fresh string) []string {
 	path := filepath.Join(dir, "report.json")
 	data, err := os.ReadFile(path)

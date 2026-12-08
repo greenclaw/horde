@@ -21,6 +21,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"horde/internal/repo"
+	"horde/internal/report"
 )
 
 const reviewUsage = "usage: horde review <task dir> <kind> <file>   (kind: reviewer, security, performance, silent-failure, dev-review-gate)"
@@ -46,7 +49,7 @@ func runReview(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, reviewUsage)
 		return 64
 	}
-	dir, err := ResolveTask(args[0])
+	dir, err := report.ResolveTask(args[0])
 	var head string
 	if err == nil {
 		head, err = reviewHead(dir)
@@ -63,7 +66,7 @@ func runReview(args []string, stdout, stderr io.Writer) int {
 
 // reviewHead is the head `horde review` records: that of the stop check.
 func reviewHead(dir string) (string, error) {
-	var sc StopCheck
+	var sc report.StopCheck
 	data, err := os.ReadFile(filepath.Join(dir, "stop-check.json"))
 	if err == nil {
 		err = json.Unmarshal(data, &sc)
@@ -164,12 +167,12 @@ func requiredReviewKinds(taskDir string) ([]string, error) {
 		if !ok {
 			continue
 		}
-		v = strings.TrimSpace(CommentRe.ReplaceAllString(strings.TrimSpace(v), ""))
+		v = strings.TrimSpace(repo.CommentRe.ReplaceAllString(strings.TrimSpace(v), ""))
 		bad := func(why string) error {
 			return fmt.Errorf("the brief's line %q %s; fix it in brief.md", strings.TrimSpace(line), why)
 		}
 		switch {
-		case NoneRe.MatchString(v), strings.HasPrefix(v, "lead (acceptance by reading"):
+		case report.NoneRe.MatchString(v), strings.HasPrefix(v, "lead (acceptance by reading"):
 			return nil, nil
 		case strings.Contains(v, " | "):
 			return nil, bad("still lists the template options; pick one")

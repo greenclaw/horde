@@ -13,6 +13,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"horde/internal/repo"
 )
 
 var (
@@ -99,11 +101,11 @@ func readTheChange(tree, id, from, head string) error {
 		return fmt.Errorf("the run's transcript is unreadable: %w", err)
 	}
 	defer f.Close()
-	fromSHA, err := GitOut("-C", tree, "rev-parse", "--verify", from+"^{commit}")
+	fromSHA, err := repo.GitOut("-C", tree, "rev-parse", "--verify", from+"^{commit}")
 	if err != nil {
 		return err
 	}
-	names, err := GitOut("-C", tree, "diff", "--name-only", "-z", from+".."+head) // -z: a name is never quoted
+	names, err := repo.GitOut("-C", tree, "diff", "--name-only", "-z", from+".."+head) // -z: a name is never quoted
 	if err != nil {
 		return err
 	}
@@ -172,7 +174,7 @@ func readsRange(cmd string, trees []string, from, head string) bool {
 	}
 	f := strings.Fields(cmd)
 	for i := range f {
-		f[i] = Unquote(f[i])
+		f[i] = repo.Unquote(f[i])
 	}
 	if len(f) > 3 && f[0] == "git" && f[1] == "-C" && slices.Contains(trees, filepath.Clean(f[2])) {
 		f = append([]string{"git"}, f[3:]...)

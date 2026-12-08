@@ -1,4 +1,4 @@
-package horde
+package report
 
 import (
 	"encoding/json"
@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-// reportStatus reads the executor's status and summary from report.json.
+// ReportStatus reads the executor's status and summary from report.json.
 func ReportStatus(dir string) (status, summary string) {
 	var r struct{ Status, Summary string }
 	data, _ := os.ReadFile(filepath.Join(dir, "report.json"))
@@ -20,7 +20,7 @@ func ReportStatus(dir string) (status, summary string) {
 	return r.Status, r.Summary
 }
 
-// acceptedStatus: a valid report that says blocked or failed is not accepted work.
+// AcceptedStatus: a valid report that says blocked or failed is not accepted work.
 func AcceptedStatus(s string) bool { return s == "success" || s == "partial_success" }
 
 // acceptVerdict runs after every --accept rule passed.
@@ -36,10 +36,10 @@ func acceptVerdict(dir string, stdout io.Writer) int {
 
 var ErrStopHead = errors.New("stop-check.json head is not a commit id")
 
-// commitIDRe is a full object id of a SHA-1 or a SHA-256 repository.
+// CommitIDRe is a full object id of a SHA-1 or a SHA-256 repository.
 var CommitIDRe = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
 
-// readStopCheck reads a task's stop check for a caller that hands its head to git. The file is executor-writable, so a
+// ReadStopCheck reads a task's stop check for a caller that hands its head to git. The file is executor-writable, so a
 // head that is not a commit id is blanked and reported as errStopHead.
 func ReadStopCheck(dir string) (StopCheck, error) {
 	var sc StopCheck
@@ -57,7 +57,7 @@ func ReadStopCheck(dir string) (StopCheck, error) {
 	return sc, nil
 }
 
-// acceptCheck is what --accept adds: the stop hook must have checked this very report and not given up. It also
+// AcceptCheck is what --accept adds: the stop hook must have checked this very report and not given up. It also
 // returns the stop check it read. clock is false at ship time: a rebase rewrites modification times, so there the
 // commit decides, not the clock.
 func AcceptCheck(dir string, stderr io.Writer, clock bool) (StopCheck, []string) {
@@ -114,4 +114,17 @@ func acceptProblems(dir string, stderr io.Writer, clock bool, out *StopCheck) []
 		return []string{fmt.Sprintf("stop-check.json: %s changed at %s, after the stop check at %s; the executor must claim completion again", name, newest.Format(time.RFC3339), at.Format(time.RFC3339))}
 	}
 	return nil
+}
+
+type StopCheck struct {
+	OK           bool     `json:"ok"`
+	GaveUp       bool     `json:"gave_up,omitempty"`
+	Problems     []string `json:"problems,omitempty"`
+	CheckedAt    string   `json:"checked_at"`
+	ReportSHA256 string   `json:"report_sha256,omitempty"`
+	Tree         string   `json:"tree,omitempty"`
+	Head         string   `json:"head,omitempty"` // HEAD of the checked tree; empty in a file written by an older binary
+	Dirty        bool     `json:"dirty"`          // tracked files of that tree had uncommitted changes
+	Key          string   `json:"key"`
+	Session      string   `json:"session"`
 }

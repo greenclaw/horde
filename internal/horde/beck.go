@@ -10,6 +10,9 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"horde/internal/repo"
+	"horde/internal/report"
 )
 
 const beckUsage = "usage: horde beck [--on|--off [--session <id> [--force]]|--settings-only] [dir] [-- agent-deck launch flags]\n       --session names a session whose title is not <repo>-beck only together with --force"
@@ -65,7 +68,7 @@ func setProfileKey(text, key, value string) string {
 	lines := strings.Split(text, "\n")
 	for i, line := range lines {
 		if k, _, ok := strings.Cut(line, ":"); ok && k == key {
-			lines[i] = key + ": " + value + CommentRe.FindString(line)
+			lines[i] = key + ": " + value + repo.CommentRe.FindString(line)
 			return strings.Join(lines, "\n")
 		}
 	}
@@ -83,12 +86,12 @@ type beckPlan struct {
 
 // beckID names the repository's files in <data dir>/beck.
 func beckID(main string) string {
-	return strings.Trim(NonAlnumRe.ReplaceAllString(strings.ToLower(filepath.Base(main)), "-"), "-") + "-" + sum(main)[:6]
+	return strings.Trim(report.NonAlnumRe.ReplaceAllString(strings.ToLower(filepath.Base(main)), "-"), "-") + "-" + sum(main)[:6]
 }
 
 // beckMain finds the main checkout of dir's repository.
 func beckMain(dir string) (string, error) {
-	common, err := CommonDir(dir)
+	common, err := repo.CommonDir(dir)
 	if err != nil {
 		return "", err
 	}
@@ -122,7 +125,7 @@ func beckPrepare(main string, forceOn bool) (beckPlan, error) {
 			return p, fmt.Errorf("%q in Code dirs or Open dirs is not a top-level name or glob of the repository root", e)
 		}
 	}
-	files, err := GitOut("-c", "core.quotepath=off", "-C", main, "ls-files")
+	files, err := repo.GitOut("-c", "core.quotepath=off", "-C", main, "ls-files")
 	if err != nil {
 		return p, err
 	}
@@ -160,14 +163,14 @@ func beckPrepare(main string, forceOn bool) (beckPlan, error) {
 	if err != nil {
 		return p, err
 	}
-	if err := WriteAtomic(p.settings, append(out, '\n')); err != nil {
+	if err := repo.WriteAtomic(p.settings, append(out, '\n')); err != nil {
 		return p, err
 	}
 	role := fmt.Sprintf("You are the beck of %s (%s), launched by horde beck.\n"+
 		"Product code is closed to you in every tree of this repository (%s): the session's sandbox and permission rules refuse any write there, so do not try.\n"+
 		"Hand code changes to executors: write the brief with the delegate skill, then run horde launch <task dir> --harness claude|kimi. No other way of launching an executor is open to you.\n"+
 		"The owner switches this experiment off with horde beck --off.\n", filepath.Base(main), main, strings.Join(p.code, ", "))
-	return p, WriteAtomic(p.role, []byte(role))
+	return p, repo.WriteAtomic(p.role, []byte(role))
 }
 
 // beckConfigDirs are the Claude Code user-scope directories whose settings the beck must not write or inherit: the default
@@ -436,7 +439,7 @@ func beckSwitch(main string, on bool, id string, force bool, stdout io.Writer, f
 	if err != nil {
 		return fail("no %s: run horde init first", profile)
 	}
-	if err := WriteAtomic(profile, []byte(setProfileKey(string(data), "Beck", value))); err != nil {
+	if err := repo.WriteAtomic(profile, []byte(setProfileKey(string(data), "Beck", value))); err != nil {
 		return fail("%v", err)
 	}
 	fmt.Fprintf(stdout, "beck: Beck: %s in %s\n", value, profile)

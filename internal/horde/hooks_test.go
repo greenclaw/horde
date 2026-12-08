@@ -7,6 +7,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"horde/internal/report"
+	"horde/internal/testkit"
 )
 
 func jsonl(lines ...any) string {
@@ -30,12 +33,12 @@ func launchText(mainDir, id string) string {
 func transcript(t *testing.T, lines ...any) string {
 	t.Helper()
 	p := filepath.Join(t.TempDir(), "t.jsonl")
-	Write(t, p, jsonl(lines...))
+	testkit.Write(t, p, jsonl(lines...))
 	return p
 }
 
 func TestExecutorDetection(t *testing.T) {
-	mainDir, taskDir := TaskFixture(t)
+	mainDir, taskDir := testkit.TaskFixture(t)
 	launch := launchText(mainDir, "T1")
 	reviewer := "You review. Brief (the spec for this task): " + filepath.Join(taskDir, "brief.md") + " Report: x"
 	mismatch := "Task T2: x. Brief: " + filepath.Join(taskDir, "brief.md")
@@ -90,7 +93,7 @@ func TestExecutorDetection(t *testing.T) {
 // copied from live events of session 5c6a3217 on 2026-12-01 (Claude Code 2.1.332), so a Done-when command run
 // through the REPL $ helper is recorded and proves exactly like a Bash call.
 func TestPostToolRecordsCodeModeREPL(t *testing.T) {
-	mainDir, taskDir := TaskFixture(t)
+	mainDir, taskDir := testkit.TaskFixture(t)
 	cmd := "grep -n -E 'tool_name|\"Bash\"|REPL' '/repo/hooks.go'"
 	success := map[string]any{
 		"tool_use_id": "repl_f5ca382d-8515-4f52-96c4-9144bbb3867f",
@@ -101,7 +104,7 @@ func TestPostToolRecordsCodeModeREPL(t *testing.T) {
 	// the success event sent twice: the two events of one call share the id, one row
 	hookRun(t, "post-tool", liveEvent(mainDir, "PostToolUse", success))
 	hookRun(t, "post-tool", liveEvent(mainDir, "PostToolUse", success))
-	rows := ReadLedger(t, ledgerPath(mainDir))
+	rows := testkit.ReadLedger(t, ledgerPath(mainDir))
 	if len(rows) != 1 {
 		t.Fatalf("one call, one row: %v", rows)
 	}
@@ -125,7 +128,7 @@ func TestPostToolRecordsCodeModeREPL(t *testing.T) {
 		"tool_input":  map[string]any{"command": "which gemini agy antigravity codex kimi pax"},
 		"error":       "Exit code 1\ngemini not found", "is_interrupt": false,
 	}))
-	rows = ReadLedger(t, ledgerPath(mainDir))
+	rows = testkit.ReadLedger(t, ledgerPath(mainDir))
 	if len(rows) != 1 || rows[0]["ok"] != false || rows[0]["exit"] != float64(1) {
 		t.Errorf("failure row: %v", rows)
 	}
@@ -160,7 +163,7 @@ func decision(t *testing.T, out string) (string, string) {
 }
 
 func TestStopBlocksClaimWithMissingReport(t *testing.T) {
-	mainDir, taskDir := TaskFixture(t)
+	mainDir, taskDir := testkit.TaskFixture(t)
 	code, out := hookRun(t, "stop", stopEvent(mainDir, execTranscript(t, mainDir), claim, nil))
 	if code != 0 {
 		t.Fatal(code)
@@ -174,7 +177,7 @@ func TestStopBlocksClaimWithMissingReport(t *testing.T) {
 }
 
 func TestStopPassesWhenOnlyAskingAQuestion(t *testing.T) {
-	mainDir, taskDir := TaskFixture(t)
+	mainDir, taskDir := testkit.TaskFixture(t)
 	for _, msg := range []string{"Which of the two options do you want?", "Waiting for the lead.", "Partial status: 3 of 5 done.", "===AGENTDECK_DONE=== status=error"} {
 		if code, out := hookRun(t, "stop", stopEvent(mainDir, execTranscript(t, mainDir), msg, nil)); code != 0 || out != "" {
 			t.Errorf("%q: %d %q", msg, code, out)
@@ -186,7 +189,7 @@ func TestStopPassesWhenOnlyAskingAQuestion(t *testing.T) {
 }
 
 func TestStopBlocksAgentDeckSentinel(t *testing.T) {
-	mainDir, _ := TaskFixture(t)
+	mainDir, _ := testkit.TaskFixture(t)
 	_, out := hookRun(t, "stop", stopEvent(mainDir, execTranscript(t, mainDir), "finished\n===AGENTDECK_DONE=== status=ok", nil))
 	if d, _ := decision(t, out); d != "block" {
 		t.Error(out)
@@ -194,7 +197,7 @@ func TestStopBlocksAgentDeckSentinel(t *testing.T) {
 }
 
 func TestStopIgnoresNonExecutors(t *testing.T) {
-	mainDir, taskDir := TaskFixture(t)
+	mainDir, taskDir := testkit.TaskFixture(t)
 	rev := transcript(t, userLine("Review. Brief (spec): "+filepath.Join(taskDir, "brief.md")))
 	if code, out := hookRun(t, "stop", stopEvent(mainDir, rev, claim, nil)); code != 0 || out != "" {
 		t.Errorf("%d %q", code, out)
@@ -203,10 +206,10 @@ func TestStopIgnoresNonExecutors(t *testing.T) {
 
 // the answer is cached per key in .horde/sessions/.
 func TestExecutorAnswerIsCached(t *testing.T) {
-	mainDir, taskDir := TaskFixture(t)
+	mainDir, taskDir := testkit.TaskFixture(t)
 	tr := execTranscript(t, mainDir)
 	hookRun(t, "stop", stopEvent(mainDir, tr, claim, nil))
-	if got := strings.TrimSpace(Read(t, filepath.Join(mainDir, ".horde", "sessions", "S1"))); got != taskDir {
+	if got := strings.TrimSpace(testkit.Read(t, filepath.Join(mainDir, ".horde", "sessions", "S1"))); got != taskDir {
 		t.Errorf("cache: %q", got)
 	}
 	os.Remove(tr)
@@ -226,7 +229,7 @@ func TestExecutorAnswerIsCached(t *testing.T) {
 }
 
 func TestSubagentStopUsesAgentKeyAndTranscript(t *testing.T) {
-	mainDir, _ := TaskFixture(t)
+	mainDir, _ := testkit.TaskFixture(t)
 	ev := stopEvent(mainDir, "/nonexistent", claim, map[string]any{"hook_event_name": "SubagentStop", "agent_id": "A1", "agent_type": "general-purpose",
 		"agent_transcript_path": execTranscript(t, mainDir)})
 	_, out := hookRun(t, "stop", ev)
@@ -241,11 +244,11 @@ func TestSubagentStopUsesAgentKeyAndTranscript(t *testing.T) {
 func validWork(t *testing.T, mainDir, taskDir string, passAt time.Time) {
 	writeReport(t, taskDir, goodReport())
 	os.MkdirAll(filepath.Join(mainDir, ".horde", "ledger"), 0o755)
-	Write(t, filepath.Join(mainDir, ".horde", "ledger", "S1.jsonl"), ledgerLine(t, passAt, true, "go test ./..."))
+	testkit.Write(t, filepath.Join(mainDir, ".horde", "ledger", "S1.jsonl"), ledgerLine(t, passAt, true, "go test ./..."))
 }
 
 func TestStopAcceptsValidReportAndRecordsIt(t *testing.T) {
-	mainDir, taskDir := TaskFixture(t)
+	mainDir, taskDir := testkit.TaskFixture(t)
 	old := time.Now().Add(-time.Hour)
 	os.Chtimes(filepath.Join(mainDir, "a.txt"), old, old)
 	validWork(t, mainDir, taskDir, time.Now())
@@ -254,10 +257,10 @@ func TestStopAcceptsValidReportAndRecordsIt(t *testing.T) {
 		t.Fatalf("%d %q", code, out)
 	}
 	var sc map[string]any
-	if err := json.Unmarshal([]byte(Read(t, filepath.Join(taskDir, "stop-check.json"))), &sc); err != nil {
+	if err := json.Unmarshal([]byte(testkit.Read(t, filepath.Join(taskDir, "stop-check.json"))), &sc); err != nil {
 		t.Fatal(err)
 	}
-	if sc["report_sha256"] != FileSum(filepath.Join(taskDir, "report.json")) || sc["report_sha256"] == "" {
+	if sc["report_sha256"] != report.FileSum(filepath.Join(taskDir, "report.json")) || sc["report_sha256"] == "" {
 		t.Errorf("the stop check records the hash of the report it checked: %v", sc)
 	}
 	if sc["ok"] != true || sc["key"] != "S1" || sc["session"] != "S1" || sc["checked_at"] == nil {
@@ -266,8 +269,8 @@ func TestStopAcceptsValidReportAndRecordsIt(t *testing.T) {
 }
 
 func TestStopBlocksWhenAFileChangedAfterTheCheckPassed(t *testing.T) {
-	mainDir, taskDir := TaskFixture(t)
-	Write(t, filepath.Join(mainDir, "a.txt"), "changed\n")
+	mainDir, taskDir := testkit.TaskFixture(t)
+	testkit.Write(t, filepath.Join(mainDir, "a.txt"), "changed\n")
 	validWork(t, mainDir, taskDir, time.Now().Add(-time.Hour))
 	_, out := hookRun(t, "stop", stopEvent(mainDir, execTranscript(t, mainDir), claim, nil))
 	if _, reason := decision(t, out); !strings.Contains(reason, "a.txt") {
@@ -276,7 +279,7 @@ func TestStopBlocksWhenAFileChangedAfterTheCheckPassed(t *testing.T) {
 }
 
 func TestLoopGuardGivesUpAfterThreeIdenticalBlocks(t *testing.T) {
-	mainDir, taskDir := TaskFixture(t)
+	mainDir, taskDir := testkit.TaskFixture(t)
 	tr := execTranscript(t, mainDir)
 	for i := 1; i <= 3; i++ {
 		if _, out := hookRun(t, "stop", stopEvent(mainDir, tr, claim, nil)); !strings.Contains(out, "block") {
@@ -287,7 +290,7 @@ func TestLoopGuardGivesUpAfterThreeIdenticalBlocks(t *testing.T) {
 		t.Fatalf("4th: %d %q", code, out)
 	}
 	var sc map[string]any
-	json.Unmarshal([]byte(Read(t, filepath.Join(taskDir, "stop-check.json"))), &sc)
+	json.Unmarshal([]byte(testkit.Read(t, filepath.Join(taskDir, "stop-check.json"))), &sc)
 	if sc["gave_up"] != true || sc["problems"] == nil {
 		t.Errorf("%v", sc)
 	}
@@ -309,7 +312,7 @@ func TestLoopGuardGivesUpAfterThreeIdenticalBlocks(t *testing.T) {
 }
 
 func TestLoopGuardCountResetsWhenTheProblemListChanges(t *testing.T) {
-	mainDir, taskDir := TaskFixture(t)
+	mainDir, taskDir := testkit.TaskFixture(t)
 	tr := execTranscript(t, mainDir)
 	blocked := func() bool {
 		_, out := hookRun(t, "stop", stopEvent(mainDir, tr, claim, nil))
@@ -330,7 +333,7 @@ func TestLoopGuardCountResetsWhenTheProblemListChanges(t *testing.T) {
 
 // a passing stop resets the loop guard: the next three identical refusals start from zero.
 func TestPassingStopResetsTheGuard(t *testing.T) {
-	mainDir, taskDir := TaskFixture(t)
+	mainDir, taskDir := testkit.TaskFixture(t)
 	tr := execTranscript(t, mainDir)
 	blocked := func() bool {
 		_, out := hookRun(t, "stop", stopEvent(mainDir, tr, claim, nil))
@@ -357,7 +360,7 @@ func TestPassingStopResetsTheGuard(t *testing.T) {
 
 // an unreadable transcript is not an answer: nothing is cached, and a later readable one still counts.
 func TestUnreadableTranscriptIsNotCachedAsNone(t *testing.T) {
-	mainDir, _ := TaskFixture(t)
+	mainDir, _ := testkit.TaskFixture(t)
 	ev := func(tr string) string { return stopEvent(mainDir, tr, claim, map[string]any{"session_id": "S5"}) }
 	if _, out := hookRun(t, "stop", ev("/nonexistent/t.jsonl")); out != "" {
 		t.Errorf("%q", out)
@@ -372,7 +375,7 @@ func TestUnreadableTranscriptIsNotCachedAsNone(t *testing.T) {
 
 // no hook code path creates a directory other than .horde/ledger and .horde/sessions.
 func TestHooksCreateNoOtherDirectories(t *testing.T) {
-	mainDir, _ := TaskFixture(t)
+	mainDir, _ := testkit.TaskFixture(t)
 	snapshot := func() string {
 		var all []string
 		filepath.WalkDir(mainDir, func(p string, d os.DirEntry, err error) error {
@@ -400,7 +403,7 @@ func TestHooksCreateNoOtherDirectories(t *testing.T) {
 
 // --accept also fails when the tree changed after the stop check.
 func TestAcceptFailsWhenAFileChangedAfterTheStopCheck(t *testing.T) {
-	mainDir, taskDir := TaskFixture(t)
+	mainDir, taskDir := testkit.TaskFixture(t)
 	old := time.Now().Add(-time.Hour)
 	os.Chtimes(filepath.Join(mainDir, "a.txt"), old, old)
 	validWork(t, mainDir, taskDir, time.Now())
@@ -408,14 +411,14 @@ func TestAcceptFailsWhenAFileChangedAfterTheStopCheck(t *testing.T) {
 		t.Fatal(out)
 	}
 	var sc map[string]any
-	json.Unmarshal([]byte(Read(t, filepath.Join(taskDir, "stop-check.json"))), &sc)
+	json.Unmarshal([]byte(testkit.Read(t, filepath.Join(taskDir, "stop-check.json"))), &sc)
 	if sc["tree"] != mainDir {
 		t.Errorf("the stop check records the tree it checked: %v", sc["tree"])
 	}
 	if code, out := horde(t, "report", "check", taskDir, "--accept"); code != 0 {
 		t.Fatalf("%d %s", code, out)
 	}
-	Write(t, filepath.Join(mainDir, "a.txt"), "edited after the stop\n")
+	testkit.Write(t, filepath.Join(mainDir, "a.txt"), "edited after the stop\n")
 	code, out := horde(t, "report", "check", taskDir, "--accept")
 	if code != 1 || !strings.Contains(out, "a.txt") || !strings.Contains(out, "claim completion again") {
 		t.Errorf("%d %s", code, out)
@@ -423,9 +426,9 @@ func TestAcceptFailsWhenAFileChangedAfterTheStopCheck(t *testing.T) {
 }
 
 func TestAcceptNotesAMissingTreeAndDoesNotFail(t *testing.T) {
-	_, taskDir := TaskFixture(t)
+	_, taskDir := testkit.TaskFixture(t)
 	writeReport(t, taskDir, goodReport())
-	Write(t, filepath.Join(taskDir, "stop-check.json"), `{"ok": true, "tree": "/nonexistent/tree", "checked_at": "2020-01-01T00:00:00Z", "report_sha256": "`+FileSum(filepath.Join(taskDir, "report.json"))+`"}`)
+	testkit.Write(t, filepath.Join(taskDir, "stop-check.json"), `{"ok": true, "tree": "/nonexistent/tree", "checked_at": "2020-01-01T00:00:00Z", "report_sha256": "`+report.FileSum(filepath.Join(taskDir, "report.json"))+`"}`)
 	code, out := horde(t, "report", "check", taskDir, "--accept")
 	if code != 0 || !strings.Contains(out, "note") || !strings.Contains(out, "/nonexistent/tree") {
 		t.Errorf("%d %s", code, out)
@@ -435,7 +438,7 @@ func TestAcceptNotesAMissingTreeAndDoesNotFail(t *testing.T) {
 // session-start hook ----------------------------------------------------------
 
 func TestSessionStartHook(t *testing.T) {
-	mainDir, worktree := Repo(t)
+	mainDir, worktree := testkit.Repo(t)
 	if _, err := initRepo(mainDir); err != nil {
 		t.Fatal(err)
 	}
@@ -499,7 +502,7 @@ func TestSessionStartHook(t *testing.T) {
 	})
 
 	t.Run("outside horde repo is silent", func(t *testing.T) {
-		nonHorde, _ := Repo(t)
+		nonHorde, _ := testkit.Repo(t)
 		code, out := hookRun(t, "session-start", event(map[string]any{"cwd": nonHorde}))
 		if code != 0 || out != "" {
 			t.Errorf("got (%d, %q), want (0, \"\")", code, out)
@@ -507,7 +510,7 @@ func TestSessionStartHook(t *testing.T) {
 	})
 
 	t.Run("missing HORDE.md is silent", func(t *testing.T) {
-		dir, _ := Repo(t)
+		dir, _ := testkit.Repo(t)
 		if err := os.MkdirAll(filepath.Join(dir, ".horde"), 0o755); err != nil {
 			t.Fatal(err)
 		}

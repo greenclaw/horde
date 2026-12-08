@@ -18,6 +18,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"horde/internal/repo"
 )
 
 const (
@@ -195,7 +197,7 @@ func runTriage(stdout, stderr io.Writer) int {
 	hide := workPathRe(home)
 	windowNote := ""
 	flag := filepath.Join(dir, "digest-error.flag")
-	repo := triageRepo(dir)
+	repoDir := triageRepo(dir)
 	failed := func(why string) int {
 		if windowNote != "" { // its own line: a work path in the reason must not hide it
 			why = strings.TrimSpace(windowNote) + "\n" + why
@@ -209,7 +211,7 @@ func runTriage(stdout, stderr io.Writer) int {
 		why = strings.Join(lines, "\n")
 		logf("error: %s", why)
 		if _, err := os.Stat(flag); err != nil { // one row per streak
-			if recordFeedback(feedbackRow{Kind: "digest-error", Repo: repo, Text: "triage run failed: " + why}) == nil {
+			if recordFeedback(feedbackRow{Kind: "digest-error", Repo: repoDir, Text: "triage run failed: " + why}) == nil {
 				_ = os.WriteFile(flag, []byte(why+"\n"), 0o600)
 			}
 		}
@@ -235,7 +237,7 @@ func runTriage(stdout, stderr io.Writer) int {
 	}
 	prompt := dg.String()
 	if strings.Contains(prompt, "no new signals for") && !strings.Contains(prompt, "## ") {
-		_ = WriteAtomic(seenPath, []byte(until.Format(time.RFC3339Nano)+"\n"))
+		_ = repo.WriteAtomic(seenPath, []byte(until.Format(time.RFC3339Nano)+"\n"))
 		_ = os.Remove(flag)
 		logf("no new signals since %s; no claude run", since.Format(time.RFC3339))
 		return 0
@@ -260,12 +262,12 @@ func runTriage(stdout, stderr io.Writer) int {
 		if hide.MatchString(text) {
 			continue // C3: never a work path in a shared row
 		}
-		if err := recordFeedback(feedbackRow{Kind: "digest", Repo: repo, Text: text}); err != nil {
+		if err := recordFeedback(feedbackRow{Kind: "digest", Repo: repoDir, Text: text}); err != nil {
 			return failed("cannot record a row: " + err.Error())
 		}
 		written++
 	}
-	if err := WriteAtomic(seenPath, []byte(until.Format(time.RFC3339Nano)+"\n")); err != nil {
+	if err := repo.WriteAtomic(seenPath, []byte(until.Format(time.RFC3339Nano)+"\n")); err != nil {
 		return failed(err.Error())
 	}
 	_ = os.Remove(flag)

@@ -17,6 +17,9 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"horde/internal/repo"
+	"horde/internal/report"
 )
 
 // netTimeout bounds a fetch or a push: a pre-push hook may run checks.
@@ -38,19 +41,19 @@ type integrationShip struct {
 // gateTask applies what `horde ship <task> <pr>` applies, with the branch tip in the place of the pull request head.
 // pr is the integration pull request being shipped, 0 when there is none yet.
 func gateTask(arg string, pr int, stderr io.Writer) (t shipTask, err error) {
-	if t.dir, err = ResolveTask(arg); err != nil {
+	if t.dir, err = report.ResolveTask(arg); err != nil {
 		return t, fmt.Errorf("task %s: %w", arg, err)
 	}
 	t.id = filepath.Base(t.dir)
 	fail := func(format string, a ...any) (shipTask, error) {
 		return t, fmt.Errorf("task %s: "+format, append([]any{t.id}, a...)...)
 	}
-	sc, problems := AcceptCheck(t.dir, stderr, false)
-	if problems = append(ReportProblems(t.dir, nil, true, ""), problems...); len(problems) > 0 {
+	sc, problems := report.AcceptCheck(t.dir, stderr, false)
+	if problems = append(report.ReportProblems(t.dir, nil, true, ""), problems...); len(problems) > 0 {
 		return fail("%s", strings.Join(problems, "\n"))
 	}
-	status, summary := ReportStatus(t.dir)
-	if !AcceptedStatus(status) {
+	status, summary := report.ReportStatus(t.dir)
+	if !report.AcceptedStatus(status) {
 		return fail("the executor reports status %s\n%s", status, summary)
 	}
 	t.summary = summary
@@ -60,7 +63,7 @@ func gateTask(arg string, pr int, stderr io.Writer) (t shipTask, err error) {
 	if why := critiqueRefusal(t.dir); why != "" {
 		return fail("%s", why)
 	}
-	common, err := CommonDir(t.dir)
+	common, err := repo.CommonDir(t.dir)
 	if err != nil {
 		return fail("%w", err)
 	}
@@ -118,7 +121,7 @@ func taskTip(t shipTask, pr int) (branch, tip string, err error) {
 	if tip == "" && pr > 0 {
 		var rec integrationShip
 		if data, err := os.ReadFile(filepath.Join(t.dir, "ship.json")); err == nil && json.Unmarshal(data, &rec) == nil &&
-			rec.PR == pr && CommitIDRe.MatchString(rec.Tip) {
+			rec.PR == pr && report.CommitIDRe.MatchString(rec.Tip) {
 			tip = rec.Tip
 		}
 	}

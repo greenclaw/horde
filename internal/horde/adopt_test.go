@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"horde/internal/testkit"
 )
 
 const adoptBrief = `# Task T1: x
@@ -30,7 +32,7 @@ type adoptRig struct {
 
 func newAdoptRig(t *testing.T) *adoptRig {
 	t.Helper()
-	mainDir, _ := Repo(t)
+	mainDir, _ := testkit.Repo(t)
 	base := t.TempDir()
 	r := &adoptRig{t: t, task: filepath.Join(mainDir, ".horde", "tasks", "T1"), fake: filepath.Join(base, "fake"),
 		home: filepath.Join(base, "home"), targetPath: filepath.Join(base, "work.tree")}
@@ -39,10 +41,10 @@ func newAdoptRig(t *testing.T) *adoptRig {
 			t.Fatal(err)
 		}
 	}
-	Write(t, filepath.Join(r.task, "brief.md"), adoptBrief)
+	testkit.Write(t, filepath.Join(r.task, "brief.md"), adoptBrief)
 	r.transcript = filepath.Join(r.fake, "transcript.jsonl")
-	Write(t, filepath.Join(r.fake, "current.json"), `{"id":"lead-1","profile":"default"}`)
-	Write(t, filepath.Join(r.fake, "show.json"), fmt.Sprintf(`{"id":"ad-1","transcript_path":%q}`, r.transcript))
+	testkit.Write(t, filepath.Join(r.fake, "current.json"), `{"id":"lead-1","profile":"default"}`)
+	testkit.Write(t, filepath.Join(r.fake, "show.json"), fmt.Sprintf(`{"id":"ad-1","transcript_path":%q}`, r.transcript))
 	r.session("ad-1", "claude", "default")
 	fake := filepath.Join(base, "bin", "agent-deck")
 	executable(t, fake, `#!/bin/sh
@@ -72,7 +74,7 @@ esac
 }
 
 func (r *adoptRig) session(id, tool, profile string) {
-	Write(r.t, filepath.Join(r.fake, "sessions.json"), fmt.Sprintf(
+	testkit.Write(r.t, filepath.Join(r.fake, "sessions.json"), fmt.Sprintf(
 		`[{"id":%q,"title":"worker","path":%q,"claude_session_id":"claude-1","profile":%q,"tool":%q}]`,
 		id, r.targetPath, profile, tool))
 }
@@ -84,7 +86,7 @@ func (r *adoptRig) log() string {
 
 func (r *adoptRig) writeLaunch(content string) {
 	r.t.Helper()
-	Write(r.t, filepath.Join(r.task, "launch.txt"), content)
+	testkit.Write(r.t, filepath.Join(r.task, "launch.txt"), content)
 	r.launch = &content
 }
 
@@ -115,7 +117,7 @@ func TestAdoptFreshSessionSetsParentThenSends(t *testing.T) {
 	if parent < 0 || send < 0 || parent > send {
 		t.Errorf("parent must be set before one send:\n%s", log)
 	}
-	if got := Read(t, filepath.Join(r.task, "launch.txt")); got != "Task T1: implement. Brief: "+filepath.Join(r.task, "brief.md")+"\n" {
+	if got := testkit.Read(t, filepath.Join(r.task, "launch.txt")); got != "Task T1: implement. Brief: "+filepath.Join(r.task, "brief.md")+"\n" {
 		t.Errorf("launch.txt = %q", got)
 	}
 }
@@ -124,7 +126,7 @@ func TestAdoptNotEndedStaysAllowed(t *testing.T) {
 	for name, body := range map[string]string{"failed ship": `{"ok":false}`, "unreadable ship": "not json"} {
 		t.Run(name, func(t *testing.T) {
 			r := newAdoptRig(t)
-			Write(t, filepath.Join(r.task, "ship.json"), body)
+			testkit.Write(t, filepath.Join(r.task, "ship.json"), body)
 			if code, out := horde(t, "adopt", r.task, "worker"); code != 0 {
 				t.Errorf("exit %d:\n%s", code, out)
 			}
@@ -135,7 +137,7 @@ func TestAdoptNotEndedStaysAllowed(t *testing.T) {
 func TestAdoptSendsExistingLaunchFile(t *testing.T) {
 	r := newAdoptRig(t)
 	launch := "Task T1: fix. Brief: " + filepath.Join(r.task, "brief.md")
-	Write(t, filepath.Join(r.task, "launch.txt"), launch+"\n")
+	testkit.Write(t, filepath.Join(r.task, "launch.txt"), launch+"\n")
 	code, out := horde(t, "adopt", r.task, "ad-1")
 	if code != 0 || !strings.Contains(r.log(), "session send ad-1 "+launch) {
 		t.Errorf("exit %d:\n%s\n%s", code, out, r.log())
@@ -160,25 +162,25 @@ func TestAdoptRefusalsChangeNothing(t *testing.T) {
 		want string
 	}{
 		"methodology alternatives": {func(r *adoptRig) {
-			Write(r.t, filepath.Join(r.task, "brief.md"), strings.Replace(adoptBrief, "Methodology: dev", "Methodology: dev | ultra-dev", 1))
+			testkit.Write(r.t, filepath.Join(r.task, "brief.md"), strings.Replace(adoptBrief, "Methodology: dev", "Methodology: dev | ultra-dev", 1))
 		}, "Methodology"},
 		"no stage owners": {func(r *adoptRig) {
-			Write(r.t, filepath.Join(r.task, "brief.md"), strings.Replace(adoptBrief, "## Stage owners", "## Owners", 1))
+			testkit.Write(r.t, filepath.Join(r.task, "brief.md"), strings.Replace(adoptBrief, "## Stage owners", "## Owners", 1))
 		}, "Stage owners"},
 		"no done when": {func(r *adoptRig) {
-			Write(r.t, filepath.Join(r.task, "brief.md"), strings.Replace(adoptBrief, "## Done when", "## Checks", 1))
+			testkit.Write(r.t, filepath.Join(r.task, "brief.md"), strings.Replace(adoptBrief, "## Done when", "## Checks", 1))
 		}, "Done when"},
 		"existing report": {func(r *adoptRig) {
-			Write(r.t, filepath.Join(r.task, "report.json"), `{}`)
+			testkit.Write(r.t, filepath.Join(r.task, "report.json"), `{}`)
 		}, "report.json"},
 		"existing stop check": {func(r *adoptRig) {
-			Write(r.t, filepath.Join(r.task, "stop-check.json"), `{}`)
+			testkit.Write(r.t, filepath.Join(r.task, "stop-check.json"), `{}`)
 		}, "stop-check.json"},
 		"closed task": {func(r *adoptRig) {
-			Write(r.t, filepath.Join(r.task, "closed.json"), `{"Reason":"superseded"}`)
+			testkit.Write(r.t, filepath.Join(r.task, "closed.json"), `{"Reason":"superseded"}`)
 		}, "task T1 already ended (closed superseded, closed.json); write the new brief under a new task id"},
 		"shipped task": {func(r *adoptRig) {
-			Write(r.t, filepath.Join(r.task, "ship.json"), `{"ok":true,"pr":7}`)
+			testkit.Write(r.t, filepath.Join(r.task, "ship.json"), `{"ok":true,"pr":7}`)
 		}, "task T1 already ended (shipped #7, ship.json)"},
 		"launch names another task": {func(r *adoptRig) {
 			r.writeLaunch("Task T2: implement. Brief: " + filepath.Join(r.task, "brief.md") + "\n")
@@ -195,13 +197,13 @@ func TestAdoptRefusalsChangeNothing(t *testing.T) {
 			if err := os.MkdirAll(r.task, 0o755); err != nil {
 				r.t.Fatal(err)
 			}
-			Write(r.t, filepath.Join(r.task, "brief.md"), adoptBrief)
+			testkit.Write(r.t, filepath.Join(r.task, "brief.md"), adoptBrief)
 		}, "task dir is not under .horde/tasks"},
 		"not claude":      {func(r *adoptRig) { r.session("ad-1", "codex", "default") }, "not claude"},
 		"another profile": {func(r *adoptRig) { r.session("ad-1", "claude", "work") }, "profile"},
 		"calling session": {func(r *adoptRig) { r.session("lead-1", "claude", "default") }, "calling session"},
 		"existing user message": {func(r *adoptRig) {
-			Write(r.t, r.transcript, "{\"type\":\"user\",\"message\":{\"content\":\"hello\"}}\n")
+			testkit.Write(r.t, r.transcript, "{\"type\":\"user\",\"message\":{\"content\":\"hello\"}}\n")
 		}, "/clear"},
 	}
 	for name, tc := range cases {
@@ -227,13 +229,13 @@ func TestAdoptTranscriptFallbackDetectsUserMessage(t *testing.T) {
 			r := newAdoptRig(t)
 			r.targetPath = filepath.Join(filepath.Dir(r.targetPath), tc.dir)
 			r.session("ad-1", "claude", "default")
-			Write(t, filepath.Join(r.fake, "show.json"), `{"id":"ad-1"}`)
+			testkit.Write(t, filepath.Join(r.fake, "show.json"), `{"id":"ad-1"}`)
 			project := strings.NewReplacer("/", "-", ".", "-", "_", "-", " ", "-").Replace(r.targetPath)
 			transcript := filepath.Join(r.home, ".claude", "projects", project, "claude-1.jsonl")
 			if err := os.MkdirAll(filepath.Dir(transcript), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			Write(t, transcript, "{\"type\":\"user\",\"message\":{\"content\":\"hello\"}}\n")
+			testkit.Write(t, transcript, "{\"type\":\"user\",\"message\":{\"content\":\"hello\"}}\n")
 			code, out := horde(t, "adopt", r.task, "worker")
 			if code != 1 || !strings.Contains(out, "/clear") {
 				t.Errorf("exit %d:\n%s", code, out)
@@ -245,7 +247,7 @@ func TestAdoptTranscriptFallbackDetectsUserMessage(t *testing.T) {
 
 func TestAdoptTranscriptFallbackMissingProjectRefuses(t *testing.T) {
 	r := newAdoptRig(t)
-	Write(t, filepath.Join(r.fake, "show.json"), `{"id":"ad-1"}`)
+	testkit.Write(t, filepath.Join(r.fake, "show.json"), `{"id":"ad-1"}`)
 	code, out := horde(t, "adopt", r.task, "worker")
 	if code != 1 || !strings.Contains(out, "cannot find the session transcript") {
 		t.Errorf("exit %d:\n%s", code, out)

@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"horde/internal/testkit"
 )
 
 const goodAnswer = "critique: n/a\n[{\"label\":\"false-positive\",\"evidence\":\"cd refusals, 209\",\"fix_class\":\"hook change\",\"confidence\":\"high\"}]"
@@ -95,11 +97,11 @@ func TestTriageRecordsCandidates(t *testing.T) {
 	if !r.seen() {
 		t.Error("the mark must move after the rows are written")
 	}
-	log := Read(t, filepath.Join(r.data, "digest.log"))
+	log := testkit.Read(t, filepath.Join(r.data, "digest.log"))
 	if !strings.Contains(log, " prompt_bytes=") || !strings.Contains(log, "tokens=100") {
 		t.Errorf("log: %s", log)
 	}
-	stdin := Read(t, filepath.Join(r.fake, "stdin"))
+	stdin := testkit.Read(t, filepath.Join(r.fake, "stdin"))
 	if !strings.Contains(stdin, cdKey) || !strings.Contains(stdin, "critique: n/a") {
 		t.Errorf("the prompt lacks the digest or the format instruction")
 	}
@@ -134,7 +136,7 @@ func TestTriageFailuresWriteOneErrorRow(t *testing.T) {
 			if n, _ := r.rows("digest"); n != 0 || r.seen() {
 				t.Errorf("rows %d, seen %v: a failed run records nothing and does not move the mark", n, r.seen())
 			}
-			if !strings.Contains(Read(t, filepath.Join(r.data, "digest.log")), "error:") {
+			if !strings.Contains(testkit.Read(t, filepath.Join(r.data, "digest.log")), "error:") {
 				t.Error("no error line in digest.log")
 			}
 		})
@@ -257,7 +259,7 @@ func TestTriageErrorKeepsStdoutReasonBesideStderrWarning(t *testing.T) {
 	if len(texts) != 1 || !strings.Contains(texts[0], "529 overloaded") || strings.Contains(texts[0], "Warning:") {
 		t.Errorf("row: %q", texts)
 	}
-	if !strings.Contains(Read(t, filepath.Join(r.data, "digest.log")), "529 overloaded") {
+	if !strings.Contains(testkit.Read(t, filepath.Join(r.data, "digest.log")), "529 overloaded") {
 		t.Error("digest.log lacks the stdout reason")
 	}
 }
@@ -304,7 +306,7 @@ func TestTriageLogsACutWindow(t *testing.T) {
 	if out, code := r.triage(); code != 0 {
 		t.Fatalf("exit %d: %s", code, out)
 	}
-	log := Read(t, filepath.Join(r.data, "digest.log"))
+	log := testkit.Read(t, filepath.Join(r.data, "digest.log"))
 	if !strings.Contains(log, "window cut to 7 days") || !strings.Contains(log, "mark was "+old) || !strings.Contains(log, "since=") {
 		t.Errorf("log: %s", log)
 	}
@@ -314,11 +316,11 @@ func TestTriageLogsACutWindow(t *testing.T) {
 func TestTriageRunHasNoTools(t *testing.T) {
 	r := newTriageRig(t, "ok", goodAnswer)
 	path := filepath.Join(r.fake, "claude")
-	executable(t, path, strings.Replace(Read(t, path), "\n", "\nprintf '[%s]' \"$@\" > \"$FAKE/argv\"\n", 1))
+	executable(t, path, strings.Replace(testkit.Read(t, path), "\n", "\nprintf '[%s]' \"$@\" > \"$FAKE/argv\"\n", 1))
 	if out, code := r.triage(); code != 0 {
 		t.Fatalf("exit %d: %s", code, out)
 	}
-	argv := Read(t, filepath.Join(r.fake, "argv"))
+	argv := testkit.Read(t, filepath.Join(r.fake, "argv"))
 	for _, want := range []string{"[--tools][]", "[--strict-mcp-config]"} {
 		if !strings.Contains(argv, want) {
 			t.Errorf("argv %s lacks %s", argv, want)

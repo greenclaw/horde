@@ -1,4 +1,4 @@
-package horde
+package report
 
 import (
 	"fmt"
@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"horde/internal/repo"
 )
 
 func FirstLine(s string) string {
@@ -137,9 +139,9 @@ func treeRuleWaived(taskDir, checkDir, tree string, changed []string, base strin
 	if len(changed) == 0 {
 		return false, ""
 	}
-	mainDir, ok := MainCheckout(taskDir)
+	mainDir, ok := repo.MainCheckout(taskDir)
 	if !ok && tree != "" {
-		mainDir, ok = MainCheckout(tree)
+		mainDir, ok = repo.MainCheckout(tree)
 	}
 	var mainHorde string
 	var mainHordeErr error
@@ -201,21 +203,21 @@ func treeRuleWaived(taskDir, checkDir, tree string, changed []string, base strin
 	if exec.Command("git", "-C", tree, "cat-file", "-e", base+"^{commit}").Run() != nil {
 		return false, fmt.Sprintf("unknown Base commit %s", base)
 	}
-	diffHead, err := GitOut("-C", tree, "-c", "core.quotePath=false", "diff", "--name-only", "HEAD")
+	diffHead, err := repo.GitOut("-C", tree, "-c", "core.quotePath=false", "diff", "--name-only", "HEAD")
 	if err != nil {
 		return false, FirstLine(err.Error())
 	}
 	if f := firstOutsideHorde(diffHead); f != "" {
 		return false, fmt.Sprintf("checked tree has uncommitted change %s", f)
 	}
-	diffBase, err := GitOut("-C", tree, "-c", "core.quotePath=false", "diff", "--name-only", base+"..HEAD")
+	diffBase, err := repo.GitOut("-C", tree, "-c", "core.quotePath=false", "diff", "--name-only", base+"..HEAD")
 	if err != nil {
 		return false, FirstLine(err.Error())
 	}
 	if f := firstOutsideHorde(diffBase); f != "" {
 		return false, fmt.Sprintf("checked tree has commit since Base touching %s", f)
 	}
-	untracked, err := GitOut("-C", tree, "-c", "core.quotePath=false", "ls-files", "--others", "--exclude-standard")
+	untracked, err := repo.GitOut("-C", tree, "-c", "core.quotePath=false", "ls-files", "--others", "--exclude-standard")
 	if err != nil {
 		return false, FirstLine(err.Error())
 	}
@@ -237,7 +239,7 @@ func newestChange(dir string, changed []string, base string) (time.Time, string,
 // newestOutside is newestChange without the files that match the docs globs, unless a listed code file is gone;
 // gone names that file.
 func newestOutside(dir string, changed []string, base string, docs []string) (newest time.Time, name, gone string, err error) {
-	top, err := GitOut("-C", dir, "rev-parse", "--show-toplevel")
+	top, err := repo.GitOut("-C", dir, "rev-parse", "--show-toplevel")
 	if err != nil {
 		return time.Time{}, "", "", err
 	}
@@ -245,13 +247,13 @@ func newestOutside(dir string, changed []string, base string, docs []string) (ne
 	if err != nil {
 		return time.Time{}, "", "", err
 	}
-	out, err := GitOut("-C", top, "-c", "core.quotePath=false", "diff", "--name-only", "--no-renames", "HEAD")
+	out, err := repo.GitOut("-C", top, "-c", "core.quotePath=false", "diff", "--name-only", "--no-renames", "HEAD")
 	if err != nil {
 		return time.Time{}, "", "", err
 	}
 	if base != "" && exec.Command("git", "-C", top, "cat-file", "-e", base+"^{commit}").Run() == nil {
 		// files committed since the brief's Base sha; an unknown sha adds nothing
-		if more, err := GitOut("-C", top, "-c", "core.quotePath=false", "diff", "--name-only", "--no-renames", base+"..HEAD"); err == nil {
+		if more, err := repo.GitOut("-C", top, "-c", "core.quotePath=false", "diff", "--name-only", "--no-renames", base+"..HEAD"); err == nil {
 			out += "\n" + more
 		}
 	}
@@ -312,9 +314,9 @@ func newestOutside(dir string, changed []string, base string, docs []string) (ne
 // newestChangedFiles computes freshness over changed_files when the tree rule is waived
 // (files under main/.horde/ or outside any git checkout).
 func newestChangedFiles(taskDir, checkDir, tree string, changed []string) (time.Time, string) {
-	mainDir, ok := MainCheckout(taskDir)
+	mainDir, ok := repo.MainCheckout(taskDir)
 	if !ok && tree != "" {
-		mainDir, ok = MainCheckout(tree)
+		mainDir, ok = repo.MainCheckout(tree)
 	}
 	var mainResolved string
 	if ok {

@@ -11,6 +11,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"horde/internal/testkit"
 )
 
 const (
@@ -440,7 +442,7 @@ func TestDigestPrompt(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit %d: %s", code, errs)
 	}
-	if want := Read(t, "templates/triage.md") + "---\n" + plain; out != want {
+	if want := testkit.Read(t, "templates/triage.md") + "---\n" + plain; out != want {
 		t.Errorf("--prompt:\n%s\nwant:\n%s", out, want)
 	}
 	if !strings.HasPrefix(out, "<!-- horde-version: 5 -->\nYou are the triage step of horde's learning loop.") ||

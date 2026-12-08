@@ -14,6 +14,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"horde/internal/report"
 )
 
 const (
@@ -42,7 +44,7 @@ func resumeNoticeID(taskDir, errorAt string) string {
 
 // resumeExecutor runs the resume rule for one open task and returns the executor notice to raise, if any. errored:
 // a lookup failed this tick, so the caller keeps the task's offers (a raised notice is not sent twice).
-func resumeExecutor(taskID, taskDir, repoCanon string, sc StopCheck, hasSC bool, scPath string, execSess watchSession, hasExec bool, wd *watchDeck, state *watchState, say, warn func(string, ...any)) (ev execEvent, notice, errored bool) {
+func resumeExecutor(taskID, taskDir, repoCanon string, sc report.StopCheck, hasSC bool, scPath string, execSess watchSession, hasExec bool, wd *watchDeck, state *watchState, say, warn func(string, ...any)) (ev execEvent, notice, errored bool) {
 	if !hasExec || !isClaudeSession(execSess) {
 		return
 	}
@@ -198,7 +200,7 @@ func resumeExecutor(taskID, taskDir, repoCanon string, sc StopCheck, hasSC bool,
 
 // openWork: a message after the last claim, or no claim and a launch; and no pause after that message. A row counts
 // when it may have arrived: not refused, not failed (uncertain counts both ways: a missed resume costs more).
-func openWork(taskDir string, sc StopCheck, hasSC bool, scPath string, warn func(string, ...any), taskID string) (bool, error) {
+func openWork(taskDir string, sc report.StopCheck, hasSC bool, scPath string, warn func(string, ...any), taskID string) (bool, error) {
 	data, err := os.ReadFile(filepath.Join(taskDir, "sends.jsonl"))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return false, err

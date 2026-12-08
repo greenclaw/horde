@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"horde/internal/testkit"
 )
 
 func watchAgyRig(t *testing.T, task string) (r *deckRig, convDir, brief, wt string) {
@@ -32,7 +34,7 @@ func TestWatchStalledAntigravityFoundByWorkspace(t *testing.T) {
 	agySummariesDB(t, filepath.Dir(convDir), [][4]string{{"conv-wsw-uuid", "0", "file://" + wt, "WSW1 Fix Round 2"}})
 	oldTime := time.Now().Add(-20 * time.Minute).Truncate(time.Second)
 	p := filepath.Join(convDir, "conv-wsw-uuid.db")
-	Write(t, p, "db")
+	testkit.Write(t, p, "db")
 	if err := os.Chtimes(p, oldTime, oldTime); err != nil {
 		t.Fatal(err)
 	}
@@ -48,10 +50,10 @@ func TestWatchStalledAntigravityFoundByWorkspace(t *testing.T) {
 
 func TestWatchAntigravityWorkspaceFailureWarns(t *testing.T) {
 	r, convDir, _, _ := watchAgyRig(t, "WSW2") // no summaries db: the title route answers
-	Write(t, filepath.Join(r.fake, "agy.txt"), "ID SIZE MODIFIED STATUS TITLE\nconv-wsw2-uuid 1.0 MB 2026-12-01 15:40 idle WSW2 Fix Round 1\n")
+	testkit.Write(t, filepath.Join(r.fake, "agy.txt"), "ID SIZE MODIFIED STATUS TITLE\nconv-wsw2-uuid 1.0 MB 2026-12-01 15:40 idle WSW2 Fix Round 1\n")
 	oldTime := time.Now().Add(-20 * time.Minute)
 	p := filepath.Join(convDir, "conv-wsw2-uuid.db")
-	Write(t, p, "db")
+	testkit.Write(t, p, "db")
 	if err := os.Chtimes(p, oldTime, oldTime); err != nil {
 		t.Fatal(err)
 	}

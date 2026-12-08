@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"horde/internal/testkit"
 )
 
 // treeLine is a ledger row for "go test ./..." run in tree; tree "" writes a row without the field (old binary).
@@ -23,14 +25,14 @@ func treeLine(t *testing.T, ok bool, tree string) string {
 // checkIn runs the executor's self-check of tree (--fresh) against one shared session ledger.
 func checkIn(t *testing.T, tree string, rows ...string) (int, string) {
 	t.Helper()
-	_, taskDir := TaskFixture(t)
+	_, taskDir := testkit.TaskFixture(t)
 	writeReport(t, taskDir, goodReport())
 	return horde(t, "report", "check", taskDir, "--ledger", ledgerFile(t, rows...), "--fresh", tree)
 }
 
 func twoTrees(t *testing.T) (a, b string) {
 	t.Helper()
-	return Repo(t) // a main checkout and a worktree of it: two trees
+	return testkit.Repo(t) // a main checkout and a worktree of it: two trees
 }
 
 func treeCommandLine(t *testing.T, tree, cmd string) string {
@@ -160,14 +162,14 @@ func TestTreesCompareThroughSymlinks(t *testing.T) {
 }
 
 func TestPostToolRecordsTheTreeOfCwd(t *testing.T) {
-	a, _ := TaskFixture(t)
+	a, _ := testkit.TaskFixture(t)
 	b := filepath.Join(filepath.Dir(a), "wt")
 	sub := filepath.Join(b, "deep")
 	if err := os.MkdirAll(sub, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	hookRun(t, "post-tool", liveEvent(sub, "PostToolUse", liveSuccess))
-	rows := ReadLedger(t, ledgerPath(a))
+	rows := testkit.ReadLedger(t, ledgerPath(a))
 	if len(rows) != 1 || rows[0]["tree"] != b {
 		t.Errorf("want tree %s, got %v", b, rows)
 	}

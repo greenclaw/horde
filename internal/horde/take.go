@@ -18,6 +18,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"horde/internal/repo"
 )
 
 const (
@@ -256,7 +258,7 @@ func writeClaim(path string, c takeClaim) error {
 	if err != nil {
 		return err
 	}
-	return WriteAtomicMode(path, append(data, '\n'), 0o600)
+	return repo.WriteAtomicMode(path, append(data, '\n'), 0o600)
 }
 
 // Everything below talks to agent-deck, for claim holders and for the recipients of `horde watch`.

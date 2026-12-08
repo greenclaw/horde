@@ -12,6 +12,9 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"horde/internal/repo"
+	"horde/internal/report"
 )
 
 const adoptUsage = "usage: horde adopt <task dir> <session id or title>"
@@ -47,12 +50,12 @@ func runAdopt(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "adopt: refused "+format+"\n", a...)
 		return 1
 	}
-	task, err := ResolveTask(args[0])
+	task, err := report.ResolveTask(args[0])
 	if err != nil {
 		return refuse("%v", err)
 	}
 	id := filepath.Base(task)
-	main, ok := MainCheckout(task)
+	main, ok := repo.MainCheckout(task)
 	if !ok || !samePath(task, filepath.Join(main, ".horde", "tasks", id)) {
 		return refuse("task dir is not under .horde/tasks")
 	}
@@ -60,7 +63,7 @@ func runAdopt(args []string, stdout, stderr io.Writer) int {
 		return refuse("%s", msg)
 	}
 	briefPath := filepath.Join(task, "brief.md")
-	brief, err := ParseBrief(briefPath)
+	brief, err := report.ParseBrief(briefPath)
 	if err != nil {
 		return refuse("%v", err)
 	}
@@ -185,7 +188,7 @@ func runAdopt(args []string, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintf(stdout, "adopt: parent set to %s\n", parent)
 	if !launchExists {
-		if err := WriteAtomic(launchPath, []byte(launch+"\n")); err != nil {
+		if err := repo.WriteAtomic(launchPath, []byte(launch+"\n")); err != nil {
 			return refuse("cannot write launch.txt: %v; parent is already set", err)
 		}
 	}

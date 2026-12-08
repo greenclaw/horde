@@ -10,29 +10,32 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"horde/internal/report"
+	"horde/internal/testkit"
 )
 
 // shipFixture is an accepted task T1 in a main checkout whose profile has the given ship command line.
 // The stop check recorded a committed (not dirty) tree at head; prHead fakes what `gh pr view` answers.
 func shipFixture(t *testing.T, profileLine string) (mainDir, taskDir, head string) {
 	t.Helper()
-	mainDir, taskDir = TaskFixture(t)
+	mainDir, taskDir = testkit.TaskFixture(t)
 	setPackageReview(t, taskDir, "none")
 	writeReport(t, taskDir, goodReport())
-	head = Git(t, mainDir, "rev-parse", "HEAD")
+	head = testkit.Git(t, mainDir, "rev-parse", "HEAD")
 	stopCheckWith(t, taskDir, `"head": "`+head+`", "dirty": false`)
-	Write(t, filepath.Join(mainDir, ".horde", "profile.md"), "# p\n\n## Ship\n"+profileLine+"\n")
+	testkit.Write(t, filepath.Join(mainDir, ".horde", "profile.md"), "# p\n\n## Ship\n"+profileLine+"\n")
 	setPRHead(t, head, nil)
 	return mainDir, taskDir, head
 }
 
 func stopCheckWith(t *testing.T, taskDir, fields string) {
 	t.Helper()
-	sum := FileSum(filepath.Join(taskDir, "report.json"))
+	sum := report.FileSum(filepath.Join(taskDir, "report.json"))
 	if fields != "" {
 		fields = ", " + fields
 	}
-	Write(t, filepath.Join(taskDir, "stop-check.json"), `{"ok": true, "report_sha256": "`+sum+`"`+fields+`}`)
+	testkit.Write(t, filepath.Join(taskDir, "stop-check.json"), `{"ok": true, "report_sha256": "`+sum+`"`+fields+`}`)
 }
 
 func setPRHead(t *testing.T, head string, err error) {
@@ -45,7 +48,7 @@ func setPRHead(t *testing.T, head string, err error) {
 func readShip(t *testing.T, path string) map[string]any {
 	t.Helper()
 	var m map[string]any
-	if err := json.Unmarshal([]byte(Read(t, path)), &m); err != nil {
+	if err := json.Unmarshal([]byte(testkit.Read(t, path)), &m); err != nil {
 		t.Fatal(err)
 	}
 	return m
@@ -56,7 +59,7 @@ const shipLabel = "Ship command (the lead runs it through `horde ship`; `{pr}` i
 func TestShipRefusesUnacceptedWorkAndRunsNothing(t *testing.T) {
 	mainDir, taskDir, _ := shipFixture(t, "")
 	side := filepath.Join(t.TempDir(), "side")
-	Write(t, filepath.Join(mainDir, ".horde", "profile.md"), shipLabel+"touch "+side+"; echo DONE\n")
+	testkit.Write(t, filepath.Join(mainDir, ".horde", "profile.md"), shipLabel+"touch "+side+"; echo DONE\n")
 	os.Remove(filepath.Join(taskDir, "stop-check.json"))
 	code, out := horde(t, "ship", taskDir, "7")
 	if code != 1 || !strings.Contains(out, "stop-check.json") {
@@ -74,11 +77,11 @@ func TestShipRefusesBlockedOrFailedReportAndRunsNothing(t *testing.T) {
 	for _, status := range []string{"blocked", "failed"} {
 		mainDir, taskDir, _ := shipFixture(t, "")
 		side := filepath.Join(t.TempDir(), "side")
-		Write(t, filepath.Join(mainDir, ".horde", "profile.md"), shipLabel+"touch "+side+"; echo DONE\n")
+		testkit.Write(t, filepath.Join(mainDir, ".horde", "profile.md"), shipLabel+"touch "+side+"; echo DONE\n")
 		rep := goodReport()
 		rep["status"], rep["summary"] = status, "cannot go on"
 		writeReport(t, taskDir, rep)
-		stopCheckWith(t, taskDir, `"head": "`+Git(t, mainDir, "rev-parse", "HEAD")+`", "dirty": false`)
+		stopCheckWith(t, taskDir, `"head": "`+testkit.Git(t, mainDir, "rev-parse", "HEAD")+`", "dirty": false`)
 		code, out := horde(t, "ship", taskDir, "7")
 		if code != 1 || !strings.Contains(out, "the executor reports status "+status) {
 			t.Errorf("%s: %d %s", status, code, out)
@@ -173,7 +176,7 @@ func TestShipExitZeroWithoutDoneIsAFailure(t *testing.T) {
 func TestShipSecondRunOverwritesTheRecord(t *testing.T) {
 	_, taskDir, _ := shipFixture(t, shipLabel+"echo bad; exit 5")
 	horde(t, "ship", taskDir, "7")
-	Write(t, filepath.Join(filepath.Dir(filepath.Dir(taskDir)), "profile.md"), shipLabel+"echo DONE\n")
+	testkit.Write(t, filepath.Join(filepath.Dir(filepath.Dir(taskDir)), "profile.md"), shipLabel+"echo DONE\n")
 	if code, out := horde(t, "ship", taskDir, "7"); code != 0 {
 		t.Fatalf("%d %s", code, out)
 	}
@@ -251,8 +254,8 @@ func TestShipOldStopCheckIsTreatedAsDirtyWithNote(t *testing.T) {
 // A rebase or checkout rewrites modification times: at ship time the clock is not a rule, report.json changes still are.
 func TestShipIgnoresClockButNotReportChange(t *testing.T) {
 	mainDir, taskDir, head := shipFixture(t, shipLabel+"echo DONE")
-	Write(t, filepath.Join(mainDir, "a.txt"), "changed later\n")
-	Write(t, filepath.Join(taskDir, "stop-check.json"), `{"ok": true, "tree": "`+mainDir+`", "checked_at": "2020-01-01T00:00:00Z", "head": "`+head+`", "dirty": false, "report_sha256": "`+FileSum(filepath.Join(taskDir, "report.json"))+`"}`)
+	testkit.Write(t, filepath.Join(mainDir, "a.txt"), "changed later\n")
+	testkit.Write(t, filepath.Join(taskDir, "stop-check.json"), `{"ok": true, "tree": "`+mainDir+`", "checked_at": "2020-01-01T00:00:00Z", "head": "`+head+`", "dirty": false, "report_sha256": "`+report.FileSum(filepath.Join(taskDir, "report.json"))+`"}`)
 	if code, out := horde(t, "ship", taskDir, "7"); code != 0 {
 		t.Fatalf("clock rule applied: %d %s", code, out)
 	}
@@ -265,22 +268,22 @@ func TestShipIgnoresClockButNotReportChange(t *testing.T) {
 }
 
 func TestStopCheckRecordsHeadAndDirty(t *testing.T) {
-	mainDir, taskDir := TaskFixture(t)
+	mainDir, taskDir := testkit.TaskFixture(t)
 	old := time.Now().Add(-time.Hour)
 	os.Chtimes(filepath.Join(mainDir, "a.txt"), old, old)
 	validWork(t, mainDir, taskDir, time.Now())
 	hookRun(t, "stop", stopEvent(mainDir, execTranscript(t, mainDir), claim, nil))
 	var sc map[string]any
-	json.Unmarshal([]byte(Read(t, filepath.Join(taskDir, "stop-check.json"))), &sc)
-	if sc["head"] != Git(t, mainDir, "rev-parse", "HEAD") || sc["dirty"] != false {
+	json.Unmarshal([]byte(testkit.Read(t, filepath.Join(taskDir, "stop-check.json"))), &sc)
+	if sc["head"] != testkit.Git(t, mainDir, "rev-parse", "HEAD") || sc["dirty"] != false {
 		t.Errorf("%v", sc)
 	}
-	Write(t, filepath.Join(mainDir, "a.txt"), "xxxx\n")
+	testkit.Write(t, filepath.Join(mainDir, "a.txt"), "xxxx\n")
 	os.Chtimes(filepath.Join(mainDir, "a.txt"), old, old)
 	if _, o := hookRun(t, "stop", stopEvent(mainDir, execTranscript(t, mainDir), claim, nil)); o != "" {
 		t.Fatal(o)
 	}
-	json.Unmarshal([]byte(Read(t, filepath.Join(taskDir, "stop-check.json"))), &sc)
+	json.Unmarshal([]byte(testkit.Read(t, filepath.Join(taskDir, "stop-check.json"))), &sc)
 	if sc["dirty"] != true {
 		t.Errorf("tracked change must mark dirty: %v", sc)
 	}
@@ -350,7 +353,7 @@ func TestShipCommandAndGhRunInTheMainCheckout(t *testing.T) {
 	t.Setenv("HORDE_CWD_FILE", cmdCwd)
 	bin := filepath.Join(scratch, "bin")
 	os.Mkdir(bin, 0o755)
-	Write(t, filepath.Join(bin, "gh"), "#!/bin/sh\npwd > "+ghCwd+"\necho '{\"headRefOid\":\""+head+"\"}'\n")
+	testkit.Write(t, filepath.Join(bin, "gh"), "#!/bin/sh\npwd > "+ghCwd+"\necho '{\"headRefOid\":\""+head+"\"}'\n")
 	os.Chmod(filepath.Join(bin, "gh"), 0o755)
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 	prHead = realPRHead
@@ -358,7 +361,7 @@ func TestShipCommandAndGhRunInTheMainCheckout(t *testing.T) {
 		t.Fatalf("%d %s", code, out)
 	}
 	for _, f := range []string{cmdCwd, ghCwd} {
-		got, _ := filepath.EvalSymlinks(strings.TrimSpace(Read(t, f)))
+		got, _ := filepath.EvalSymlinks(strings.TrimSpace(testkit.Read(t, f)))
 		if got != mainDir {
 			t.Errorf("%s ran in %s, want %s", filepath.Base(f), got, mainDir)
 		}
@@ -371,7 +374,7 @@ func TestShipRecordHeadIsMainHeadAfterTheRunNotThePRHead(t *testing.T) {
 		t.Fatalf("%d %s", code, out)
 	}
 	m := readShip(t, filepath.Join(taskDir, "ship.json"))
-	now := Git(t, mainDir, "rev-parse", "HEAD")
+	now := testkit.Git(t, mainDir, "rev-parse", "HEAD")
 	if m["head"] != now || m["head"] == head || m["pr_head"] != head {
 		t.Errorf("head %v pr_head %v, main HEAD now %s, pr head %s", m["head"], m["pr_head"], now, head)
 	}
@@ -397,9 +400,9 @@ func shipLag(t *testing.T, mainDir, head string, oldCalls int, cross bool, ref s
 func shipLagSeq(t *testing.T, mainDir string, cross bool, ref string, seq ...string) (seen string) {
 	t.Helper()
 	origin := filepath.Join(t.TempDir(), "origin.git")
-	Git(t, mainDir, "init", "-q", "--bare", origin)
-	Git(t, mainDir, "remote", "add", "origin", origin)
-	Git(t, mainDir, "push", "-q", "origin", "HEAD:refs/heads/pr-branch")
+	testkit.Git(t, mainDir, "init", "-q", "--bare", origin)
+	testkit.Git(t, mainDir, "remote", "add", "origin", origin)
+	testkit.Git(t, mainDir, "push", "-q", "origin", "HEAD:refs/heads/pr-branch")
 	scratch := t.TempDir()
 	bin := filepath.Join(scratch, "bin")
 	os.Mkdir(bin, 0o755)
@@ -415,7 +418,7 @@ func shipLagSeq(t *testing.T, mainDir string, cross bool, ref string, seq ...str
 			script += pat + ") echo '{\"headRefOid\":\"" + oid + "\",\"headRefName\":\"" + ref + "\",\"isCrossRepository\":" + strconv.FormatBool(cross) + "}';;\n"
 		}
 	}
-	Write(t, filepath.Join(bin, "gh"), script+"esac\n")
+	testkit.Write(t, filepath.Join(bin, "gh"), script+"esac\n")
 	os.Chmod(filepath.Join(bin, "gh"), 0o755)
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 	prHead = realPRHead
@@ -434,7 +437,7 @@ func wantCaughtUp(t *testing.T, code int, out, path, seen, head string, wantSeco
 	if code != 0 || strings.Count(out, "waiting for GitHub to show the pushed head "+head+" on PR 7") != 1 {
 		t.Fatalf("%d %s", code, out)
 	}
-	if got := strings.TrimSpace(Read(t, seen)); got != head {
+	if got := strings.TrimSpace(testkit.Read(t, seen)); got != head {
 		t.Errorf("HORDE_PR_HEAD %s", got)
 	}
 	m := readShip(t, path)
@@ -498,7 +501,7 @@ func TestShipDoesNotWaitWhenLsRemoteCannotTell(t *testing.T) {
 			}
 			shipLag(t, mainDir, head, 1000, cross, ref)
 			if name == "ls-remote fails" {
-				Git(t, mainDir, "remote", "set-url", "origin", "/nonexistent/origin.git")
+				testkit.Git(t, mainDir, "remote", "set-url", "origin", "/nonexistent/origin.git")
 			}
 			code, out := horde(t, "ship", taskDir, "7")
 			if code != 1 || strings.Contains(out, "waiting") || !strings.Contains(out, "claim completion again") {
@@ -581,7 +584,7 @@ func TestShipPushedHeadTakesTheExactRef(t *testing.T) {
 	mainDir, _, head := shipFixture(t, shipLabel+"echo DONE")
 	shipLagSeq(t, mainDir, false, "pr-branch", head)
 	other := commitFiles(t, mainDir, map[string]string{"o.txt": "o\n"}, "other")
-	Git(t, mainDir, "push", "-q", "origin", other+":refs/heads/x/refs/heads/pr-branch")
+	testkit.Git(t, mainDir, "push", "-q", "origin", other+":refs/heads/x/refs/heads/pr-branch")
 	if got := pushedHead(mainDir, "pr-branch", io.Discard); got != head {
 		t.Errorf("got %s want %s (other %s)", got, head, other)
 	}

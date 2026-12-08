@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"horde/internal/testkit"
 )
 
 // setBriefCritique puts line (a whole brief line, or several) first in the brief's Stage owners section.
@@ -16,14 +18,14 @@ func setBriefCritique(t *testing.T, taskDir, line string) {
 	if !strings.Contains(s, "## Stage owners\n") {
 		s += "\n## Stage owners\n"
 	}
-	Write(t, p, strings.Replace(s, "## Stage owners\n", "## Stage owners\n"+line+"\n", 1))
+	testkit.Write(t, p, strings.Replace(s, "## Stage owners\n", "## Stage owners\n"+line+"\n", 1))
 }
 
 func pgateFixture(t *testing.T, verdict, status string) string {
 	t.Helper()
 	dir := t.TempDir()
-	Write(t, filepath.Join(dir, "result.json"), `{"verdict": "`+verdict+`", "objections": []}`)
-	Write(t, filepath.Join(dir, "stats.json"), `{"conversation_id": "conv-123", "status": "`+status+`", "verdict": "`+verdict+`"}`)
+	testkit.Write(t, filepath.Join(dir, "result.json"), `{"verdict": "`+verdict+`", "objections": []}`)
+	testkit.Write(t, filepath.Join(dir, "stats.json"), `{"conversation_id": "conv-123", "status": "`+status+`", "verdict": "`+verdict+`"}`)
 	return filepath.Join(dir, "result.json")
 }
 
@@ -35,7 +37,7 @@ func fakeWorkflow(t *testing.T, name, status, result string) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	Write(t, filepath.Join(dir, "wf_abc-123.json"),
+	testkit.Write(t, filepath.Join(dir, "wf_abc-123.json"),
 		`{"workflowName": "`+name+`", "status": "`+status+`", "result": `+result+`}`)
 }
 
@@ -59,8 +61,8 @@ func TestCritiqueRecordsPgateAndShipAccepts(t *testing.T) {
 func TestCritiqueRefusesUnprovenAndWritesNothing(t *testing.T) {
 	_, taskDir, _ := shipFixture(t, shipLabel+"echo DONE")
 	bad := t.TempDir()
-	Write(t, filepath.Join(bad, "result.json"), "{not json")
-	Write(t, filepath.Join(bad, "stats.json"), `{"conversation_id": "c", "status": "SUCCESS"}`)
+	testkit.Write(t, filepath.Join(bad, "result.json"), "{not json")
+	testkit.Write(t, filepath.Join(bad, "stats.json"), `{"conversation_id": "c", "status": "SUCCESS"}`)
 	cases := map[string]string{
 		"unparseable":  filepath.Join(bad, "result.json"),
 		"incomplete":   pgateFixture(t, "incomplete", "SUCCESS"),
@@ -108,7 +110,7 @@ func TestCritiqueWorkflowRun(t *testing.T) {
 func TestShipChecksPlanCritiqueRecord(t *testing.T) {
 	side := func(mainDir string) string {
 		s := filepath.Join(t.TempDir(), "side")
-		Write(t, filepath.Join(mainDir, ".horde", "profile.md"), shipLabel+"touch "+s+"; echo DONE\n")
+		testkit.Write(t, filepath.Join(mainDir, ".horde", "profile.md"), shipLabel+"touch "+s+"; echo DONE\n")
 		return s
 	}
 	const leadDone = "Plan critique: lead-done (plan-review-gate run conv-123) (do not repeat)"
@@ -138,7 +140,7 @@ func TestShipChecksPlanCritiqueRecord(t *testing.T) {
 		s := side(mainDir)
 		setBriefCritique(t, taskDir, c.brief)
 		if c.record != "" {
-			Write(t, filepath.Join(taskDir, "plan-critique.json"), c.record)
+			testkit.Write(t, filepath.Join(taskDir, "plan-critique.json"), c.record)
 		}
 		code, out := horde(t, "ship", taskDir, "7")
 		_, ran := os.Stat(s)
@@ -161,7 +163,7 @@ func TestCritiqueArgsAndStatsChoice(t *testing.T) {
 		t.Errorf("wf with --stats: %d", code)
 	}
 	dir := filepath.Dir(res)
-	Write(t, filepath.Join(dir, "result.stats.json"), `{"conversation_id": "own", "status": "SUCCESS"}`)
+	testkit.Write(t, filepath.Join(dir, "result.stats.json"), `{"conversation_id": "own", "status": "SUCCESS"}`)
 	if code, out := horde(t, "critique", taskDir, res); code != 0 || !strings.Contains(out, "own") {
 		t.Errorf("%d %s", code, out)
 	}
@@ -171,8 +173,8 @@ func TestCritiqueFixRound1(t *testing.T) {
 	_, taskDir, _ := shipFixture(t, shipLabel+"echo DONE")
 	// stats.json of another result: verdict differs
 	dir := t.TempDir()
-	Write(t, filepath.Join(dir, "result.json"), `{"verdict": "proceed"}`)
-	Write(t, filepath.Join(dir, "stats.json"), `{"conversation_id": "x", "status": "SUCCESS", "verdict": "revise"}`)
+	testkit.Write(t, filepath.Join(dir, "result.json"), `{"verdict": "proceed"}`)
+	testkit.Write(t, filepath.Join(dir, "stats.json"), `{"conversation_id": "x", "status": "SUCCESS", "verdict": "revise"}`)
 	if code, out := horde(t, "critique", taskDir, filepath.Join(dir, "result.json")); code != 1 || !strings.Contains(out, "--stats") {
 		t.Errorf("%d %s", code, out)
 	}
