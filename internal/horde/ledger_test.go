@@ -146,7 +146,7 @@ func TestRanAndPassedRule(t *testing.T) {
 
 func expectedExitTask(t *testing.T, bullet string, checks []string) string {
 	t.Helper()
-	_, taskDir := taskFixture(t)
+	_, taskDir := checkFixture(t)
 	brief := strings.Replace(sampleBrief, "- §go test ./...§ passes", "- "+bullet, 1)
 	write(t, filepath.Join(taskDir, "brief.md"), strings.ReplaceAll(brief, "§", "`"))
 	r := goodReport()
