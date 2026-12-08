@@ -1,20 +1,20 @@
-<h1 align="center">Parallel Claude Code sessions.<br>Done means the checks passed.</h1>
+<h1>Parallel Claude Code sessions.<br>Done means the checks passed.</h1>
 
-<p align="center">
+<p>
   horde lets one developer run many Claude Code sessions at once: a lead session writes the brief,
   executors work in their own git worktrees, code checks every claim of done, and fresh reviewers gate the merge.
 </p>
 
-<p align="center">
+<p>
   <a href="LICENSE"><img alt="License: AGPL-3.0" src="https://img.shields.io/badge/license-AGPL--3.0-0B7468"></a>
   <img alt="Go 1.27" src="https://img.shields.io/badge/go-1.27-0B7468">
 </p>
 
-<p align="center">
+<p>
   <a href="#install">Install</a> &middot; <a href="#how-it-works">How it works</a> &middot; <a href="#commands">Commands</a>
 </p>
 
-<p align="center">
+<p>
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/terminal-dark.svg">
     <img alt="A terminal: horde launches an executor for task FIX-1, the stop hook refuses its first claim of done because go test never ran, horde gate sends one fix round and then reports clean, horde ship prints DONE." src="docs/assets/terminal-light.svg" width="100%">
