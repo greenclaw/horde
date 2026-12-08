@@ -163,7 +163,7 @@ def terminal(theme):
             f'<text class="ttl" x="{X_ICON + 18}" y="25">lead session: myapp, task FIX-1</text>'
             f'<text class="ttl" x="{W - X_ICON}" y="25" text-anchor="end">zsh</text>'
             f'<g class="scene">{"".join(rows)}</g>')
-    title = "horde in a terminal: one task from launch to ship"
+    title = "Horde in a terminal: one task from launch to ship"
     desc = ("The lead launches an executor for task FIX-1; the stop hook refuses its first claim of done "
             "because go test never ran; horde gate sends one fix round, then reports clean; horde ship prints DONE.")
     return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}" role="img" '

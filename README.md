@@ -1,9 +1,9 @@
-<h1>horde</h1>
+<h1>Horde</h1>
 
 <p><b>Parallel Claude Code sessions. Done means the checks passed.</b></p>
 
 <p>
-  horde lets one developer run many Claude Code sessions at once: a lead session writes the brief,
+  Horde lets one developer run many Claude Code sessions at once: a lead session writes the brief,
   executors work in their own git worktrees, code checks every claim of done, and fresh reviewers gate the merge.
 </p>
 
@@ -19,13 +19,13 @@
 <p>
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/flow-dark.svg">
-    <img alt="How a horde task moves: the lead writes a brief, horde launch hands work to three executors in their own worktrees, the stop hook refuses one executor's first claim of done until its checks pass, horde gate sends one fix round back to the same executor and then turns clean, and horde ship merges the pull request and removes the worktree." src="docs/assets/flow-light.svg" width="100%">
+    <img alt="How a Horde task moves: the lead writes a brief, horde launch hands work to three executors in their own worktrees, the stop hook refuses one executor's first claim of done until its checks pass, horde gate sends one fix round back to the same executor and then turns clean, and horde ship merges the pull request and removes the worktree." src="docs/assets/flow-light.svg" width="100%">
   </picture>
 </p>
 
-With many sessions running at once, two things go wrong: an agent reports done when its checks never ran, and review findings get lost between sessions. horde writes each hand-off down as a file, checks every claim of done with code, and sends every review finding back to the session that made the change.
+With many sessions running at once, two things go wrong: an agent reports done when its checks never ran, and review findings get lost between sessions. Horde writes each hand-off down as a file, checks every claim of done with code, and sends every review finding back to the session that made the change.
 
-## What horde guarantees
+## What Horde guarantees
 
 | Guarantee | Enforced by |
 |---|---|
@@ -66,11 +66,11 @@ flowchart LR
 - **Report.** `report.json` next to the brief: what changed, which checks ran, decisions, deviations, residual risk. A Claude Code stop hook refuses the executor's "done" while the report is missing, invalid, or names a check that did not run and pass after the last change.
 - **Gate.** `horde gate` accepts the report, sends the executor a risk list from a read-only agent, then runs one fresh headless reviewer per review kind the brief names. Every finding goes back to the same executor as a fix round until the reviews come back clean, or the gate hands the decision to the lead.
 
-horde lives in the repository it manages: `.horde/` sits in the main checkout, is kept out of git through `.git/info/exclude`, and is found from any worktree.
+Horde lives in the repository it manages: `.horde/` sits in the main checkout, is kept out of git through `.git/info/exclude`, and is found from any worktree.
 
 ## Install
 
-horde is built from source. You need:
+Horde is built from source. You need:
 
 | Tool | Used for |
 |---|---|
@@ -87,14 +87,14 @@ make install        # runs go test, builds bin/horde, copies it to ~/.local/bin/
 horde install       # run inside the clone
 ```
 
-`horde install` copies the running binary to `~/.local/bin` (or `--dir`), links `skills/delegate` into `~/.claude/skills/delegate` (or under `--claude-dir`), and prints a hooks snippet. horde does not edit your settings: add the snippet to your Claude Code settings yourself (`~/.claude/settings.json`, or your managed settings if only managed hooks are allowed).
+`horde install` copies the running binary to `~/.local/bin` (or `--dir`), links `skills/delegate` into `~/.claude/skills/delegate` (or under `--claude-dir`), and prints a hooks snippet. Horde does not edit your settings: add the snippet to your Claude Code settings yourself (`~/.claude/settings.json`, or your managed settings if only managed hooks are allowed).
 
 <details>
 <summary>The five hooks it registers</summary>
 
 | Claude Code hook | Command | What it does |
 |---|---|---|
-| `SessionStart` | `horde hook session-start` | points a session in a horde repository to `.horde/HORDE.md` |
+| `SessionStart` | `horde hook session-start` | points a session in a Horde repository to `.horde/HORDE.md` |
 | `PostToolUse`, `PostToolUseFailure` (Bash) | `horde hook post-tool` | records each command and its exit in a per-session ledger |
 | `Stop`, `SubagentStop` | `horde hook stop` | refuses an executor's claim of completion without a valid report |
 
@@ -108,7 +108,7 @@ A hook never fails a session: its handler swallows its own errors and exits 0, a
 horde init ~/projects/myapp
 ```
 
-This creates `.horde/` in the main checkout of `~/projects/myapp`: `HORDE.md` (the contract every session reads), `brief-template.md`, `profile.md` (this project's checks, ship command and boundaries) and `tasks/`. It fills what it can detect, such as `go test ./...` for a Go module, and leaves `TODO` lines for the rest. It never touches `CLAUDE.md` or `.gitignore`. Run it again after upgrading horde; `horde init --all` updates every repository you initialised.
+This creates `.horde/` in the main checkout of `~/projects/myapp`: `HORDE.md` (the contract every session reads), `brief-template.md`, `profile.md` (this project's checks, ship command and boundaries) and `tasks/`. It fills what it can detect, such as `go test ./...` for a Go module, and leaves `TODO` lines for the rest. It never touches `CLAUDE.md` or `.gitignore`. Run it again after upgrading Horde; `horde init --all` updates every repository you initialised.
 
 Then, in a Claude Code session in that repository:
 
@@ -148,7 +148,7 @@ Then, in a Claude Code session in that repository:
 | | `horde ship --tasks <task> <task>...` | merges several accepted tasks into one integration PR |
 | | `horde done <task>` | removes a merged task's session, worktree and branch |
 | | `horde close <task> <reason>` | ends a task that will not ship |
-| Improve | `horde feedback <text>` | records a problem with horde itself |
+| Improve | `horde feedback <text>` | records a problem with Horde itself |
 | | `horde remind <YYYY-MM-DD> <text>` | a dated check, offered when due |
 | | `horde watch --repo <dir>` | one tick: delivers feedback, reminders and executor notices to live leads |
 | | `horde take <id>` | claims a delivered notice |
@@ -162,18 +162,18 @@ Then, in a Claude Code session in that repository:
 ## Design principles
 
 - **Code controls what code can control.** A rule that a hook or a command can check is enforced there. A rule left in text names the code that enforces it, or says why code cannot.
-- **Each part is temporary.** Every part of horde names the native Claude Code feature that would replace it. When that feature ships, the part is deleted.
+- **Each part is temporary.** Every part of Horde names the native Claude Code feature that would replace it. When that feature ships, the part is deleted.
 - **Process weight follows risk.** Texts and documents get the executor's checks and the lead's acceptance. Code that acts in every session or cannot be undone gets reviewers and fix rounds. A heavy process on a safe change only costs speed.
 - **The checks stop a careless agent, not a cheating one.** Reviewers and the gate read the code itself.
 
 ## Status
 
-horde is early. It is built around one developer's setup: macOS, Claude Code, agent-deck and GitHub. The `--plist` options print macOS LaunchAgents. The hook that blocks a launch without a model or a brief lives outside this repository and is not installed by `horde install`. Commands, file formats and templates change without notice.
+Horde is early. It is built around one developer's setup: macOS, Claude Code, agent-deck and GitHub. The `--plist` options print macOS LaunchAgents. The hook that blocks a launch without a model or a brief lives outside this repository and is not installed by `horde install`. Commands, file formats and templates change without notice.
 
 ## Further reading
 
 - [synthesis.md](synthesis.md) compares ten agent harnesses and how each one delegates work.
-- [delegation-recommendation.md](delegation-recommendation.md) is the design horde is built from. It is written in Russian.
+- [delegation-recommendation.md](delegation-recommendation.md) is the design Horde is built from. It is written in Russian.
 - [internal/horde/templates/HORDE.md](internal/horde/templates/HORDE.md) is the contract installed into each repository, and [skills/delegate/SKILL.md](skills/delegate/SKILL.md) is the lead's procedure.
 
 ## Contributing
@@ -182,6 +182,6 @@ Issues are welcome. Pull requests from outside are not accepted yet, because a c
 
 ## License
 
-horde is licensed under the GNU Affero General Public License v3.0 - see [LICENSE](LICENSE).
+Horde is licensed under the GNU Affero General Public License v3.0 - see [LICENSE](LICENSE).
 
 Copyright (C) 2026 Roman Varnava (@greenclaw)

@@ -285,12 +285,12 @@ def build(name):
     css = (FONT + lcss + css_base
            # static end frame by default; the loop runs only when the viewer has not asked for reduced motion
            + "@media (prefers-reduced-motion:no-preference){" + css_anim + "}")
-    desc = ("One horde task as a pipe scene: the lead writes a brief; horde launch sends work to three executors, "
+    desc = ("One Horde task as a pipe scene: the lead writes a brief; horde launch sends work to three executors, "
             "each in its own worktree; the story crate reaches the stop hook, which closes once because the report "
             "is missing, goes back, reruns and passes; horde gate's reviewers send one fix round back to the same "
             "executor, then the gate turns clean; horde ship merges the pull request and removes the worktree.")
     return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}" role="img" aria-labelledby="t d">'
-            f'<title id="t">How a horde task flows from brief to ship</title><desc id="d">{escape(desc)}</desc>'
+            f'<title id="t">How a Horde task flows from brief to ship</title><desc id="d">{escape(desc)}</desc>'
             f'<style>{css}</style><defs>{defs}</defs><rect width="{W}" height="{H}" fill="{c["bg"]}"/>'
             f'<g transform="scale(2)" shape-rendering="crispEdges" stroke-width="1">{sc}</g>{labs}</svg>\n')
 
