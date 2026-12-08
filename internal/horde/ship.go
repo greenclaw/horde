@@ -231,9 +231,10 @@ func matchPostAcceptGlob(pat, filePath string) bool {
 	return err == nil && ok
 }
 
-// checkPostAccept verifies that prHead is a non-merge descendant of acceptedHead in main
-// and that every changed path matches one of globs.
-func checkPostAccept(main, acceptedHead, prHead string, globs []string) (*postAcceptRecord, string) {
+// checkPostAccept verifies that prHead is a descendant of acceptedHead in main and that every changed path matches
+// one of globs. Without merges on prHead's first-parent line every commit must be a non-merge; with them (the lead
+// merged base, the brief's Base branch), the changes are read against a clean merge of base into acceptedHead.
+func checkPostAccept(main, base, acceptedHead, prHead string, globs []string) (*postAcceptRecord, string) {
 	if _, err := gitOut("-C", main, "cat-file", "-e", prHead+"^{commit}"); err != nil {
 		return nil, fmt.Sprintf("PR head %s not found locally; git fetch first", prHead)
 	}
@@ -248,6 +249,13 @@ func checkPostAccept(main, acceptedHead, prHead string, globs []string) (*postAc
 		}
 		return nil, fmt.Sprintf("git failed: %v", err)
 	}
+	leadMerges, err := gitOut("-C", main, "rev-list", "--first-parent", "--merges", acceptedHead+".."+prHead)
+	if err != nil {
+		return nil, fmt.Sprintf("git rev-list --merges failed: %v", err)
+	}
+	if fields := strings.Fields(leadMerges); len(fields) > 0 {
+		return checkBaseMerge(main, base, acceptedHead, prHead, fields, globs)
+	}
 	merges, err := gitOut("-C", main, "rev-list", "--merges", acceptedHead+".."+prHead)
 	if err != nil {
 		return nil, fmt.Sprintf("git rev-list --merges failed: %v", err)
@@ -255,7 +263,51 @@ func checkPostAccept(main, acceptedHead, prHead string, globs []string) (*postAc
 	if fields := strings.Fields(merges); len(fields) > 0 {
 		return nil, "merge commit " + fields[0]
 	}
-	diffCmd := exec.Command("git", "-C", main, "diff", "--name-only", "-z", "--no-renames", "--ignore-submodules=none", acceptedHead+".."+prHead)
+	files, reason := postAcceptFiles(main, acceptedHead, prHead, globs)
+	if reason != "" {
+		return nil, reason
+	}
+	return &postAcceptRecord{From: acceptedHead, To: prHead, Files: files}, ""
+}
+
+// checkBaseMerge is checkPostAccept when the lead merged on prHead's first-parent line: B is the newest commit of
+// origin/<base> in prHead, T a clean merge of B into acceptedHead, and T..prHead may touch only Post-accept paths.
+// A side-branch merge is read the same way: what it brings lands in T..prHead.
+func checkBaseMerge(main, base, acceptedHead, prHead string, merges, globs []string) (*postAcceptRecord, string) {
+	if !usableRef(base) {
+		return nil, "merge commit " + merges[0] + ", and the brief's Base line names no branch to read it against"
+	}
+	if _, err := doneRunFor(netTimeout, nil, main, "git", "fetch", "origin", base); err != nil {
+		line, _, _ := strings.Cut(err.Error(), "\n")
+		return nil, "git fetch origin " + base + " failed (" + line + "); fix the fetch and run horde ship again"
+	}
+	b, err := gitOut("-C", main, "merge-base", prHead, "refs/remotes/origin/"+base)
+	if err != nil {
+		return nil, "git failed: " + err.Error()
+	}
+	mt := exec.Command("git", "-C", main, "merge-tree", "--write-tree", acceptedHead, b)
+	out, err := mt.Output()
+	if err != nil {
+		var ee *exec.ExitError
+		if errors.As(err, &ee) && ee.ExitCode() == 1 {
+			return nil, "the merge of " + base + " needed conflict resolution; the executor must claim completion again"
+		}
+		if ee != nil && strings.TrimSpace(string(ee.Stderr)) != "" {
+			return nil, "git failed: " + strings.TrimSpace(string(ee.Stderr))
+		}
+		return nil, fmt.Sprintf("git failed: %v", err)
+	}
+	tree, _, _ := strings.Cut(string(out), "\n")
+	files, reason := postAcceptFiles(main, tree, prHead, globs)
+	if reason != "" {
+		return nil, reason
+	}
+	return &postAcceptRecord{From: acceptedHead, To: prHead, Files: files, Base: b, Merges: merges}, ""
+}
+
+// postAcceptFiles lists the paths changed from..to and refuses the first one outside globs.
+func postAcceptFiles(main, from, to string, globs []string) ([]string, string) {
+	diffCmd := exec.Command("git", "-C", main, "diff", "--name-only", "-z", "--no-renames", "--ignore-submodules=none", from+".."+to)
 	diffOut, err := diffCmd.Output()
 	if err != nil {
 		var ee *exec.ExitError
@@ -282,7 +334,17 @@ func checkPostAccept(main, acceptedHead, prHead string, globs []string) (*postAc
 			return nil, p + " is outside Post-accept paths"
 		}
 	}
-	return &postAcceptRecord{From: acceptedHead, To: prHead, Files: files}, ""
+	return files, ""
+}
+
+// briefBase is the branch of the brief's Base line, "" when it names none.
+func briefBase(taskDir string) string {
+	brief, _ := os.ReadFile(filepath.Join(taskDir, "brief.md"))
+	header, _, _ := strings.Cut(string(brief), "\n## ")
+	if m := headerBaseRe.FindStringSubmatch(header); m != nil {
+		return strings.TrimPrefix(m[1], "origin/")
+	}
+	return ""
 }
 
 // lastLine remembers the last non-empty line written through it.
@@ -360,6 +422,9 @@ type postAcceptRecord struct {
 	From  string   `json:"from"`
 	To    string   `json:"to"`
 	Files []string `json:"files"`
+	// set only when the lead merged on the PR head's first-parent line: files is then read from a clean merge of Base
+	Base   string   `json:"base,omitempty"`
+	Merges []string `json:"merges,omitempty"`
 }
 
 type shipRecord struct {
@@ -474,9 +539,9 @@ func runShip(args []string, stdout, stderr io.Writer) int {
 				return 1
 			}
 			var reason string
-			postAccept, reason = checkPostAccept(main, sc.Head, head, globs)
+			postAccept, reason = checkPostAccept(main, briefBase(taskDir), sc.Head, head, globs)
 			if reason != "" {
-				if strings.HasPrefix(reason, "PR head ") {
+				if strings.HasPrefix(reason, "PR head ") || strings.HasPrefix(reason, "git fetch ") || strings.HasPrefix(reason, "the merge of ") {
 					fmt.Fprintf(stdout, "not accepted, nothing was run: %s\n", reason)
 				} else {
 					fmt.Fprintf(stdout, "not accepted, nothing was run: the pull request head is %s but the accepted work is at %s (%s); the executor must claim completion again on the new head\n", head, sc.Head, reason)
