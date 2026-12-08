@@ -772,14 +772,30 @@ func claimedEventID(taskDir string, sc stopCheck) string {
 	return "ex-" + sum(fmt.Sprintf("%s\n%t\n%t\n%s\n%s", taskDir, sc.OK, sc.GaveUp, sc.ReportSHA256, sc.Head))[:10]
 }
 
+// shellWord quotes s for a copyable command line when it holds anything but plain path characters.
+func shellWord(s string) string {
+	if s != "" && strings.Trim(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/._-+=@:,") == "" {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
 func claimedEventText(taskID, taskDir string, sc stopCheck) string {
+	// The plain check dates the files of the directory it runs in; the lead runs it elsewhere, so name the executor's tree.
+	read := "horde report check " + shellWord(taskDir)
+	if sc.Tree != "" {
+		read += " --fresh " + shellWord(sc.Tree)
+		if sc.Session != "" {
+			read += " --session " + shellWord(sc.Session)
+		}
+	}
 	if sc.OK {
-		return fmt.Sprintf("%s: executor claimed completion, stop check ok; read: horde report check %s", taskID, taskDir)
+		return fmt.Sprintf("%s: executor claimed completion, stop check ok; read: %s", taskID, read)
 	}
 	if len(sc.Problems) > 0 {
-		return fmt.Sprintf("%s: executor claimed completion, stop check refused (%s); read: horde report check %s", taskID, capRunes(sc.Problems[0], 120), taskDir)
+		return fmt.Sprintf("%s: executor claimed completion, stop check refused (%s); read: %s", taskID, capRunes(sc.Problems[0], 120), read)
 	}
-	return fmt.Sprintf("%s: executor claimed completion, stop check refused; read: horde report check %s", taskID, taskDir)
+	return fmt.Sprintf("%s: executor claimed completion, stop check refused; read: %s", taskID, read)
 }
 
 func stalledEventID(taskDir string, activity time.Time) string {

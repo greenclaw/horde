@@ -83,7 +83,7 @@ func reportWithCmdCheck(t *testing.T, taskDir string) {
 }
 
 func ledgerOutcome(t *testing.T, lines ...string) (int, string) {
-	_, taskDir := taskFixture(t)
+	_, taskDir := checkFixture(t)
 	reportWithCmdCheck(t, taskDir)
 	return horde(t, "report", "check", taskDir, "--ledger", ledgerFile(t, lines...))
 }
@@ -146,7 +146,7 @@ func TestRanAndPassedRule(t *testing.T) {
 
 func expectedExitTask(t *testing.T, bullet string, checks []string) string {
 	t.Helper()
-	_, taskDir := taskFixture(t)
+	_, taskDir := checkFixture(t)
 	brief := strings.Replace(sampleBrief, "- §go test ./...§ passes", "- "+bullet, 1)
 	write(t, filepath.Join(taskDir, "brief.md"), strings.ReplaceAll(brief, "§", "`"))
 	r := goodReport()
@@ -310,7 +310,7 @@ func TestPipeProblemTellsWhatToDo(t *testing.T) {
 }
 
 func TestOnlyPassedCommandChecksNeedTheLedger(t *testing.T) {
-	_, taskDir := taskFixture(t)
+	_, taskDir := checkFixture(t)
 	r := goodReport()
 	r["status"] = "partial_success"
 	r["done_when"] = []any{
@@ -326,7 +326,7 @@ func TestOnlyPassedCommandChecksNeedTheLedger(t *testing.T) {
 }
 
 func TestNoLedgerIsOneProblemNotACrash(t *testing.T) {
-	_, taskDir := taskFixture(t)
+	_, taskDir := checkFixture(t)
 	writeReport(t, taskDir, goodReport())
 	for _, args := range [][]string{
 		{"report", "check", taskDir},
@@ -341,7 +341,7 @@ func TestNoLedgerIsOneProblemNotACrash(t *testing.T) {
 }
 
 func TestSessionLedgerIsReadFromMainCheckout(t *testing.T) {
-	mainDir, taskDir := taskFixture(t)
+	mainDir, taskDir := checkFixture(t)
 	writeReport(t, taskDir, goodReport())
 	dir := filepath.Join(mainDir, ".horde", "ledger")
 	os.MkdirAll(dir, 0o755)
@@ -352,7 +352,7 @@ func TestSessionLedgerIsReadFromMainCheckout(t *testing.T) {
 }
 
 func TestSeveralLedgersAreMerged(t *testing.T) {
-	_, taskDir := taskFixture(t)
+	_, taskDir := checkFixture(t)
 	writeReport(t, taskDir, goodReport())
 	a := ledgerFile(t, ledgerLine(t, time.Now(), true, "other"))
 	b := ledgerFile(t, ledgerLine(t, time.Now(), true, "go test ./..."))

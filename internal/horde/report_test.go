@@ -40,6 +40,15 @@ func taskFixture(t *testing.T) (mainDir, taskDir string) {
 	return mainDir, taskDir
 }
 
+// checkFixture is taskFixture run from the main checkout: a plain report check dates the files of the tree it
+// runs in, which must be the fixture's, not the checkout running go test.
+func checkFixture(t *testing.T) (mainDir, taskDir string) {
+	t.Helper()
+	mainDir, taskDir = taskFixture(t)
+	t.Chdir(mainDir)
+	return mainDir, taskDir
+}
+
 func goodReport() map[string]any {
 	return map[string]any{
 		"task_id": "T1", "status": "success", "summary": "done",
@@ -346,9 +355,9 @@ func TestAcceptStillAppliesTheSchemaAndTheBrief(t *testing.T) {
 	}
 }
 
-// Default mode is the executor's pre-check: every session's ledger, no stop-check rule, no freshness.
+// Default mode is the executor's pre-check: every session's ledger, no stop-check rule, freshness of the current directory.
 func TestDefaultCheckReadsEveryLedgerOfTheMainCheckout(t *testing.T) {
-	mainDir, taskDir := taskFixture(t)
+	mainDir, taskDir := checkFixture(t)
 	writeReport(t, taskDir, goodReport())
 	dir := filepath.Join(mainDir, ".horde", "ledger")
 	os.MkdirAll(dir, 0o755)

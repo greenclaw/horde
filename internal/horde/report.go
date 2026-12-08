@@ -17,7 +17,8 @@ import (
 
 const reportUsage = `usage: horde report new <task>
        horde report put <task> [file]   (report from stdin or file)
-       horde report check <task> [--session <id>] [--ledger <file>]... [--no-ledger] [--fresh <dir>]`
+       horde report check <task> [--session <id>] [--ledger <file>]... [--no-ledger] [--fresh <dir>]
+         (--fresh: the tree whose changes void a passed check; default the current directory)`
 
 var (
 	stringArrays = []string{"changed_files", "decisions_made", "deviations", "shared_file_requests", "residual_risk", "reading_list", "lessons"}
@@ -317,6 +318,12 @@ func runReport(args []string, stdout, stderr io.Writer) int {
 	} else {
 		if len(ledgers) == 0 { // the executor's pre-check: every session's ledger
 			ledgers, _ = filepath.Glob(filepath.Join(ledgerDir, "*.jsonl"))
+		}
+		if fresh == "" { // the tree being checked, as the stop hook uses its cwd
+			if fresh, err = os.Getwd(); err != nil {
+				fmt.Fprintln(stderr, "horde: current directory unknown, pass --fresh <your working tree>:", err)
+				return 1
+			}
 		}
 		problems = reportProblems(dir, ledgers, noLedger, fresh)
 	}
