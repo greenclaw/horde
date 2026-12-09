@@ -1,4 +1,4 @@
-package horde
+package digest
 
 import (
 	"fmt"
@@ -163,14 +163,14 @@ func TestDigestRoundsInOutput(t *testing.T) {
 	roundsTask(t, filepath.Join(e.repo("personal"), ".horde", "tasks", "A-1"), map[string]string{"brief.md": "Model: sonnet\nMethodology: dev\n", "report.json": `{"changed_files":["a"]}`}, nil)
 	roundsTask(t, filepath.Join(e.repo("work"), ".horde", "tasks", "W-1"), map[string]string{"brief.md": "Model: haiku\n", "report.json": "{}"}, nil)
 	var out, errb strings.Builder
-	if code := runDigest([]string{"--side", "personal", "--all", "--json"}, &out, &errb); code != 0 {
+	if code := RunDigest([]string{"--side", "personal", "--all", "--json"}, &out, &errb); code != 0 {
 		t.Fatalf("exit %d: %s", code, errb.String())
 	}
 	if !strings.Contains(out.String(), `"rounds"`) || !strings.Contains(out.String(), "sonnet") || strings.Contains(out.String(), "haiku") {
 		t.Errorf("json: %s", out.String())
 	}
 	out.Reset()
-	if code := runDigest([]string{"--side", "personal", "--all"}, &out, &errb); code != 0 || !strings.Contains(out.String(), "## Fix rounds by executor model") {
+	if code := RunDigest([]string{"--side", "personal", "--all"}, &out, &errb); code != 0 || !strings.Contains(out.String(), "## Fix rounds by executor model") {
 		t.Errorf("text (exit %d): %s", code, out.String())
 	}
 }

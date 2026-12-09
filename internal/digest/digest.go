@@ -1,4 +1,4 @@
-package horde
+package digest
 
 // Digest: a read-only, deterministic summary of recurring problems for ONE side of the work/personal boundary,
 // handed to a triage agent. Only the requested side is counted and printed. The side of a transcript is recorded in
@@ -250,7 +250,7 @@ func readSeen(path string) (t time.Time, ok bool, err error) {
 	return t, true, nil
 }
 
-func runDigest(args []string, stdout, stderr io.Writer) int {
+func RunDigest(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("digest", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	side := fs.String("side", "", "")

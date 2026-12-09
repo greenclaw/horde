@@ -2,6 +2,7 @@
 package testkit
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -205,6 +206,18 @@ func ReadLedger(t *testing.T, path string) []map[string]any {
 }
 
 // Hook events, transcripts and feedback rows, shared by the hooks and horde tests.
+
+// JsonLine is v as one JSON line, HTML characters not escaped.
+func JsonLine(t *testing.T, v any) string {
+	t.Helper()
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		t.Fatal(err)
+	}
+	return b.String()
+}
 
 func Jsonl(lines ...any) string {
 	var sb strings.Builder

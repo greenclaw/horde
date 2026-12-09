@@ -1,4 +1,4 @@
-package horde
+package digest
 
 // horde digest --triage: the daily, unattended triage. It builds the personal-side digest, sends it to one
 // `claude -p` run and records each candidate as a feedback row (kind "digest") that horde watch offers to the lead.
@@ -199,7 +199,7 @@ func runTriage(stdout, stderr io.Writer) int {
 	}
 	var dg, dgErr bytes.Buffer
 	args := []string{"--side", "personal", "--prompt", "--since", since.Format(time.RFC3339Nano), "--until", until.Format(time.RFC3339Nano)}
-	if code := runDigest(args, &dg, &dgErr); code != 0 {
+	if code := RunDigest(args, &dg, &dgErr); code != 0 {
 		return failed(fmt.Sprintf("digest exit %d: %s", code, repo.OneLine(dgErr.String(), 200)))
 	}
 	prompt := dg.String()

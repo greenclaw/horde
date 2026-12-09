@@ -1,4 +1,4 @@
-package horde
+package digest
 
 // Fix rounds by executor model and change size: one cumulative table over every task of the side that has a
 // report.json (not limited to the digest window). It carries counts only, no paths.
