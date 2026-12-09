@@ -109,24 +109,32 @@ func parseReview(answer string) parsedReview {
 	return p
 }
 
-var fStartRe = regexp.MustCompile(`(?i)^[\s>*_\-]*(?:[0-9]+[.)]\s+)?(?:finding\s+[0-9]|f[0-9])`) // "F1", "- F1", "**F1**", "1. F1", "Finding 1:"
+var (
+	preambleBadRe = regexp.MustCompile(`(?i)F[0-9]|finding`)
+	preambleLead  = "-*#|[(0123456789>"
+)
 
-// skipPreamble drops the text before the "No findings." line (a reviewer's "Status: ..." paragraph), unless a line in it
-// starts like a finding: that review stays unparsed. Before findings no preamble is allowed (the first line off the format).
+// skipPreamble drops the text before the "No findings." line only when it is a Status paragraph: the first non-blank
+// line starts with "Status:" and no line starts with a list, heading, table, quote or number mark or mentions F<digit> or
+// "Finding". Anything else stays and parses as off the format (a whitelist: a finding in the preamble must never be
+// dropped). Text before findings or the verdict is never skipped.
 func skipPreamble(lines []string) []string {
 	for i, l := range lines {
-		t := strings.TrimRight(l, " \t\r")
-		if t == "No findings." {
-			for _, p := range lines[:i] {
-				if fStartRe.MatchString(p) || verdictRe.MatchString(p) {
-					return lines
-				}
+		if strings.TrimRight(l, " \t\r") != "No findings." {
+			continue
+		}
+		first := true
+		for _, p := range lines[:i] {
+			t := strings.TrimSpace(p)
+			if t == "" {
+				continue
 			}
-			return lines[i:]
+			if first && !strings.HasPrefix(t, "Status:") || strings.ContainsRune(preambleLead, rune(t[0])) || preambleBadRe.MatchString(t) || verdictRe.MatchString(p) {
+				return lines
+			}
+			first = false
 		}
-		if fLineRe.MatchString(t) || strings.HasPrefix(t, "Verdict:") {
-			break
-		}
+		return lines[i:]
 	}
 	return lines
 }

@@ -38,7 +38,7 @@ func TestParseReviewLiveShapes(t *testing.T) {
 	if p := parseReview(testkit.Read(t, "testdata/live-nodash-indented.md")); len(p.findings) != 1 || !strings.Contains(p.findings[0], "\n  Input:") || !strings.Contains(p.findings[0], "\n  A command the hook wraps") || !strings.Contains(p.findings[0], "proofOf.") {
 		t.Errorf("continuation lines lost: %q", p.findings)
 	}
-	for _, pre := range []string{"Status: ok\nF1 | x", "Note\n- F1 | bad", "**F1** | x", "* F1 | x", "1. F1 | x", "Finding 1: x", "**Verdict: fix first**", "> Verdict: fix first", "Verdict: fix first"} {
+	for _, pre := range []string{"Status: ok\nF1 | x", "Note\n- F1 | bad", "**F1** | x", "* F1 | x", "1. F1 | x", "Finding 1: x", "Findings:\n- Found a race in x.go:12", "### F1 | important | a.go:3 | x", "[F1] x", "(F1) x", "| F1 | x |", "Status: ok\n- a list", "Not a status", "**Verdict: fix first**", "> Verdict: fix first", "Verdict: fix first"} {
 		if parseReview(pre+"\nNo findings.\nVerdict: ship").bad == "" {
 			t.Errorf("preamble %q parsed", pre)
 		}
