@@ -1,4 +1,4 @@
-package horde
+package digest
 
 // Which side of the work/personal boundary something is on. The boundary is $HOME/work.
 

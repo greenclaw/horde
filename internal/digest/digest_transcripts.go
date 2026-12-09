@@ -1,4 +1,4 @@
-package horde
+package digest
 
 // Counting rules shared with an independent reference implementation (LOOP-1 counting-spec.md): events are
 // counted by their own timestamp and once per id over all files of a side. File modification times are never used,

@@ -1,4 +1,4 @@
-package horde
+package digest
 
 // Fixtures are shaped like real transcript rows (key sets taken from Claude Code 2.1.332 transcripts).
 
@@ -68,17 +68,6 @@ func appendFile(t *testing.T, path, content string) {
 	}
 }
 
-func jsonLine(t *testing.T, v any) string {
-	t.Helper()
-	var b bytes.Buffer
-	enc := json.NewEncoder(&b)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(v); err != nil {
-		t.Fatal(err)
-	}
-	return b.String()
-}
-
 // transcript appends rows to <side project dir>/<rel>; a message row without a cwd gets the side's directory.
 func (e digestEnv) transcript(t *testing.T, side, rel string, rows ...map[string]any) {
 	t.Helper()
@@ -86,7 +75,7 @@ func (e digestEnv) transcript(t *testing.T, side, rel string, rows ...map[string
 		if _, has := r["cwd"]; !has && r["type"] != "api-request-blob" {
 			r["cwd"] = e.repo(side)
 		}
-		appendFile(t, filepath.Join(e.projectDir(side), rel), jsonLine(t, r))
+		appendFile(t, filepath.Join(e.projectDir(side), rel), testkit.JsonLine(t, r))
 	}
 }
 
@@ -470,9 +459,5 @@ func TestDigestUsage(t *testing.T) {
 	}
 	if out, _, code := digestRun(t, "-h"); code != 0 || !strings.Contains(out, "--premise-state") {
 		t.Errorf("-h: %d %q", code, out)
-	}
-	var out, errb bytes.Buffer
-	if run([]string{"--help"}, &out, &errb); !strings.Contains(out.String(), "horde digest [--side work|personal] [--since T] [--until T] [--all] [--json] [--prompt]\n") {
-		t.Errorf("horde usage lacks the digest line:\n%s", out.String())
 	}
 }

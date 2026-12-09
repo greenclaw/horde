@@ -380,6 +380,7 @@ func TestCLIArguments(t *testing.T) {
 		{[]string{"init", "--help"}, 0, usage, "", false},
 		{[]string{"-h"}, 0, usage, "", false},
 		{[]string{"--help"}, 0, usage, "", false},
+		{[]string{"--help"}, 0, "horde digest [--side work|personal] [--since T] [--until T] [--all] [--json] [--prompt]\n", "", false},
 		{[]string{"frobnicate"}, 64, "", usage, false},
 		{nil, 64, "", usage, false},
 	}
@@ -504,7 +505,7 @@ func TestSubcommandHelp(t *testing.T) {
 		{"adopt", usagePrefix},
 		{"feedback", "usage: horde feedback"},
 		{"ship", usagePrefix},
-		{"digest", digestUsage},
+		{"digest", "usage: horde digest"},
 		{"hook", usagePrefix},
 		{"install", usagePrefix},
 		{"version", usagePrefix},

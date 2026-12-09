@@ -1,4 +1,4 @@
-package horde
+package digest
 
 import (
 	"bytes"
@@ -59,7 +59,7 @@ func newTriageRig(t *testing.T, mode, answer string) *triageRig {
 	t.Cleanup(func() { triageTimeout = old })
 	e.transcript(t, "personal", "s1.jsonl", refusal(time.Now().Add(-time.Hour).UTC().Format(time.RFC3339), "A", cdText))
 	// a feedback row of the personal side that names a work path
-	appendFile(t, filepath.Join(e.data, "feedback.jsonl"), jsonLine(t, map[string]any{"ts": time.Now().Add(-time.Hour).UTC().Format(time.RFC3339), "kind": "note", "repo": "", "text": "see " + filepath.Join(e.home, "work", "secret", "x.go")})+"\n")
+	appendFile(t, filepath.Join(e.data, "feedback.jsonl"), testkit.JsonLine(t, map[string]any{"ts": time.Now().Add(-time.Hour).UTC().Format(time.RFC3339), "kind": "note", "repo": "", "text": "see " + filepath.Join(e.home, "work", "secret", "x.go")})+"\n")
 	return &triageRig{e, t, fake}
 }
 

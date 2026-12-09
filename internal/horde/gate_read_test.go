@@ -29,7 +29,7 @@ func (r *gateRig) transcript(kind string, calls ...toolCall) {
 		if c.name == "Read" {
 			input = map[string]any{"file_path": c.arg}
 		}
-		b.WriteString(jsonLine(r.t, map[string]any{"type": "assistant", "message": map[string]any{"content": []any{
+		b.WriteString(testkit.JsonLine(r.t, map[string]any{"type": "assistant", "message": map[string]any{"content": []any{
 			map[string]any{"type": "tool_use", "id": id, "name": c.name, "input": input}}}}))
 		out, result := c.out, map[string]any{}
 		if out == "" {
@@ -38,7 +38,7 @@ func (r *gateRig) transcript(kind string, calls ...toolCall) {
 		if c.saved != "" {
 			result["persistedOutputPath"] = c.saved
 		}
-		b.WriteString(jsonLine(r.t, map[string]any{"type": "user", "toolUseResult": result, "message": map[string]any{"content": []any{
+		b.WriteString(testkit.JsonLine(r.t, map[string]any{"type": "user", "toolUseResult": result, "message": map[string]any{"content": []any{
 			map[string]any{"type": "tool_result", "tool_use_id": id, "is_error": !c.ok, "content": out}}}}))
 	}
 	testkit.Write(r.t, filepath.Join(r.fake, "transcript-"+kind), b.String())
