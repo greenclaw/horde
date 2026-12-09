@@ -1,6 +1,9 @@
 package repo
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -83,6 +86,18 @@ func WriteAtomicMode(path string, data []byte, perm os.FileMode) error {
 	return os.Rename(f.Name(), path)
 }
 
+// WriteJSON writes v as indented JSON with mode 0o644.
+func WriteJSON(path string, v any) error { return WriteJSONMode(path, v, 0o644) }
+
+// WriteJSONMode takes 0o600 for records that can quote commands or their output.
+func WriteJSONMode(path string, v any, mode os.FileMode) error {
+	data, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	return WriteAtomicMode(path, append(data, '\n'), mode)
+}
+
 // MainCheckout finds the main checkout from a working directory with file operations only (no git process).
 // It returns the checkout only when it holds a .horde/ directory.
 func MainCheckout(cwd string) (string, bool) {
@@ -132,4 +147,44 @@ func CheckoutAt(d string) (string, bool) {
 		c = filepath.Join(gitdir, c)
 	}
 	return filepath.Dir(filepath.Clean(c)), true
+}
+
+// DataDir: $HORDE_HOME, else $XDG_DATA_HOME/horde, else ~/.local/share/horde.
+func DataDir() (string, error) {
+	if d := os.Getenv("HORDE_HOME"); d != "" {
+		return d, nil
+	}
+	if d := os.Getenv("XDG_DATA_HOME"); d != "" {
+		return filepath.Join(d, "horde"), nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".local", "share", "horde"), nil
+}
+
+// Sum is the hex SHA-256 of content.
+func Sum(content string) string {
+	h := sha256.Sum256([]byte(content))
+	return hex.EncodeToString(h[:])
+}
+
+// Str reads a nested string field; anything else yields "".
+func Str(m map[string]any, path ...string) string {
+	s, _ := Nested(m, path...).(string)
+	return s
+}
+
+// Nested reads the value at path in nested JSON objects; a missing key or a non-object on the way yields nil.
+func Nested(m map[string]any, path ...string) any {
+	var v any = m
+	for _, k := range path {
+		mm, ok := v.(map[string]any)
+		if !ok {
+			return nil
+		}
+		v = mm[k]
+	}
+	return v
 }

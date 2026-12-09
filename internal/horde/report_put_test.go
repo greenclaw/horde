@@ -91,7 +91,7 @@ func TestUnfilledSkeletonIsOneLine(t *testing.T) {
 func TestStopSaysSkeletonInOneLine(t *testing.T) {
 	mainDir, taskDir := testkit.TaskFixture(t)
 	horde(t, "report", "new", taskDir)
-	_, out := hookRun(t, "stop", stopEvent(mainDir, execTranscript(t, mainDir), claim, nil))
+	_, out := hookRun(t, "stop", testkit.StopEvent(mainDir, testkit.ExecTranscript(t, mainDir), testkit.Claim, nil))
 	d, reason := decision(t, out)
 	if d != "block" || !strings.Contains(reason, skeletonLine) || strings.Contains(reason, "stages[0]") {
 		t.Errorf("reason: %s", reason)

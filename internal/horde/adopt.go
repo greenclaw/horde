@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"horde/internal/hooks"
 	"horde/internal/repo"
 	"horde/internal/report"
 )
@@ -89,7 +90,7 @@ func runAdopt(args []string, stdout, stderr io.Writer) int {
 	if data, err := os.ReadFile(launchPath); err == nil {
 		launchExists = true
 		launch = strings.TrimSpace(string(data))
-		m := launchRe.FindStringSubmatch(launch)
+		m := hooks.LaunchRe.FindStringSubmatch(launch)
 		if strings.Contains(launch, "\n") || m == nil || m[1] != id ||
 			!strings.Contains(launch, "/.horde/tasks/"+id+"/brief.md") {
 			return refuse("launch.txt is not in the launch form")

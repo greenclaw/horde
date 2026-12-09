@@ -12,83 +12,6 @@ import (
 	"horde/internal/testkit"
 )
 
-func jsonl(lines ...any) string {
-	var sb strings.Builder
-	for _, l := range lines {
-		b, _ := json.Marshal(l)
-		sb.Write(b)
-		sb.WriteByte('\n')
-	}
-	return sb.String()
-}
-
-func userLine(content any) map[string]any {
-	return map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": content}}
-}
-
-func launchText(mainDir, id string) string {
-	return "Task " + id + ": do it. Brief: " + filepath.Join(mainDir, ".horde", "tasks", id, "brief.md")
-}
-
-func transcript(t *testing.T, lines ...any) string {
-	t.Helper()
-	p := filepath.Join(t.TempDir(), "t.jsonl")
-	testkit.Write(t, p, jsonl(lines...))
-	return p
-}
-
-func TestExecutorDetection(t *testing.T) {
-	mainDir, taskDir := testkit.TaskFixture(t)
-	launch := launchText(mainDir, "T1")
-	reviewer := "You review. Brief (the spec for this task): " + filepath.Join(taskDir, "brief.md") + " Report: x"
-	mismatch := "Task T2: x. Brief: " + filepath.Join(taskDir, "brief.md")
-	blocks := []any{map[string]any{"type": "text", "text": "Task T1: go. "}, map[string]any{"type": "text", "text": "Brief: " + filepath.Join(taskDir, "brief.md")}}
-	wrap := `<teammate-message teammate_id="team-lead" summary="Fix ledger for real events">` + "\n"
-	meta := map[string]any{"type": "user", "isMeta": true, "message": map[string]any{"content": "caveat: local commands"}}
-	rel := "Task T1: x. Brief: .horde/tasks/T1/brief.md"
-	t.Setenv("HOME", filepath.Dir(mainDir))
-	tilde := "Task T1: x. Brief: ~/main/.horde/tasks/T1/brief.md"
-	pre := []any{map[string]any{"type": "queue-operation"}, map[string]any{"type": "summary", "summary": "Task T1: x Brief: " + filepath.Join(taskDir, "brief.md")}, map[string]any{"type": "assistant"}}
-	cases := []struct {
-		name  string
-		lines []any
-		want  bool
-	}{
-		{"launch form", []any{userLine(launch)}, true},
-		{"with envelope", []any{userLine("[agent-deck from:d45-1795]\n" + launch)}, true},
-		{"envelope and spaces", []any{userLine("  [agent-deck from:x] \n\n " + launch)}, true},
-		{"teammate wrapper", []any{userLine(wrap + launch + "\nRead the brief.\n</teammate-message>")}, true},
-		{"teammate wrapper, spaces and envelope", []any{userLine("  [agent-deck from:x]\n" + wrap + "\n " + launch)}, true},
-		{"envelope inside the wrapper", []any{userLine(wrap + "[agent-deck from:x] " + launch)}, true},
-		{"teammate-wrapped reviewer prompt", []any{userLine(wrap + "Fresh package review. Brief (the spec): " + filepath.Join(taskDir, "brief.md") + "\n</teammate-message>")}, false},
-		{"block list content", []any{userLine(blocks)}, true},
-		{"lines before the first user message", append(pre, userLine(launch)), true},
-		{"meta user lines are skipped", []any{meta, userLine(launch)}, true},
-		{"backticked path", []any{userLine("Task T1: x. Brief: `" + filepath.Join(taskDir, "brief.md") + "`")}, true},
-		{"bold path", []any{userLine("Task T1: x. Brief: **" + filepath.Join(taskDir, "brief.md") + "**")}, true},
-		{"quoted path", []any{userLine(`Task T1: x. Brief: "` + filepath.Join(taskDir, "brief.md") + `".`)}, true},
-		{"markdown link", []any{userLine("Task T1: x. Brief: [brief](" + filepath.Join(taskDir, "brief.md") + ")")}, true},
-		{"tilde path", []any{userLine(tilde)}, true},
-		{"relative path is resolved against the main checkout", []any{userLine(rel)}, true},
-		{"relative path with ./", []any{userLine("Task T1: x. Brief: ./.horde/tasks/T1/brief.md")}, true},
-		{"brief that does not exist", []any{userLine("Task T9: x. Brief: " + filepath.Join(mainDir, ".horde", "tasks", "T9", "brief.md"))}, false},
-		{"reviewer prompt naming the brief", []any{userLine(reviewer)}, false},
-		{"task and brief ids differ", []any{userLine(mismatch)}, false},
-		{"launch text in a later message only", []any{userLine("hello"), userLine(launch)}, false},
-		{"no user message", []any{map[string]any{"type": "assistant"}}, false},
-		{"launch form not at the start", []any{userLine("Please. " + launch)}, false},
-	}
-	for _, c := range cases {
-		got, ok := executorTask(transcript(t, c.lines...), mainDir)
-		if ok != c.want || (ok && got != taskDir) {
-			t.Errorf("%s: got (%q, %v), want executor=%v", c.name, got, ok, c.want)
-		}
-	}
-	if _, ok := executorTask("/nonexistent", mainDir); ok {
-		t.Error("an unreadable transcript is not an executor")
-	}
-}
-
 // Code Mode's REPL $ calls fire Bash tool events whose tool_use_id starts with "repl_"; the shapes below are
 // copied from live events of session 5c6a3217 on 2026-12-01 (Claude Code 2.1.332), so a Done-when command run
 // through the REPL $ helper is recorded and proves exactly like a Bash call.
@@ -139,20 +62,6 @@ func TestPostToolRecordsCodeModeREPL(t *testing.T) {
 
 // stop hook -------------------------------------------------------------------
 
-func stopEvent(mainDir, tr, last string, extra map[string]any) string {
-	m := map[string]any{"session_id": "S1", "transcript_path": tr, "cwd": mainDir, "hook_event_name": "Stop", "last_assistant_message": last}
-	for k, v := range extra {
-		m[k] = v
-	}
-	return event(m)
-}
-
-func execTranscript(t *testing.T, mainDir string) string {
-	return transcript(t, userLine(launchText(mainDir, "T1")), map[string]any{"type": "assistant"})
-}
-
-const claim = "All done. Report: /x/.horde/tasks/T1/report.json"
-
 func decision(t *testing.T, out string) (string, string) {
 	t.Helper()
 	var d struct{ Decision, Reason string }
@@ -164,7 +73,7 @@ func decision(t *testing.T, out string) (string, string) {
 
 func TestStopBlocksClaimWithMissingReport(t *testing.T) {
 	mainDir, taskDir := testkit.TaskFixture(t)
-	code, out := hookRun(t, "stop", stopEvent(mainDir, execTranscript(t, mainDir), claim, nil))
+	code, out := hookRun(t, "stop", testkit.StopEvent(mainDir, testkit.ExecTranscript(t, mainDir), testkit.Claim, nil))
 	if code != 0 {
 		t.Fatal(code)
 	}
@@ -179,7 +88,7 @@ func TestStopBlocksClaimWithMissingReport(t *testing.T) {
 func TestStopPassesWhenOnlyAskingAQuestion(t *testing.T) {
 	mainDir, taskDir := testkit.TaskFixture(t)
 	for _, msg := range []string{"Which of the two options do you want?", "Waiting for the lead.", "Partial status: 3 of 5 done.", "===AGENTDECK_DONE=== status=error"} {
-		if code, out := hookRun(t, "stop", stopEvent(mainDir, execTranscript(t, mainDir), msg, nil)); code != 0 || out != "" {
+		if code, out := hookRun(t, "stop", testkit.StopEvent(mainDir, testkit.ExecTranscript(t, mainDir), msg, nil)); code != 0 || out != "" {
 			t.Errorf("%q: %d %q", msg, code, out)
 		}
 	}
@@ -190,7 +99,7 @@ func TestStopPassesWhenOnlyAskingAQuestion(t *testing.T) {
 
 func TestStopBlocksAgentDeckSentinel(t *testing.T) {
 	mainDir, _ := testkit.TaskFixture(t)
-	_, out := hookRun(t, "stop", stopEvent(mainDir, execTranscript(t, mainDir), "finished\n===AGENTDECK_DONE=== status=ok", nil))
+	_, out := hookRun(t, "stop", testkit.StopEvent(mainDir, testkit.ExecTranscript(t, mainDir), "finished\n===AGENTDECK_DONE=== status=ok", nil))
 	if d, _ := decision(t, out); d != "block" {
 		t.Error(out)
 	}
@@ -198,8 +107,8 @@ func TestStopBlocksAgentDeckSentinel(t *testing.T) {
 
 func TestStopIgnoresNonExecutors(t *testing.T) {
 	mainDir, taskDir := testkit.TaskFixture(t)
-	rev := transcript(t, userLine("Review. Brief (spec): "+filepath.Join(taskDir, "brief.md")))
-	if code, out := hookRun(t, "stop", stopEvent(mainDir, rev, claim, nil)); code != 0 || out != "" {
+	rev := testkit.Transcript(t, testkit.UserLine("Review. Brief (spec): "+filepath.Join(taskDir, "brief.md")))
+	if code, out := hookRun(t, "stop", testkit.StopEvent(mainDir, rev, testkit.Claim, nil)); code != 0 || out != "" {
 		t.Errorf("%d %q", code, out)
 	}
 }
@@ -207,31 +116,31 @@ func TestStopIgnoresNonExecutors(t *testing.T) {
 // the answer is cached per key in .horde/sessions/.
 func TestExecutorAnswerIsCached(t *testing.T) {
 	mainDir, taskDir := testkit.TaskFixture(t)
-	tr := execTranscript(t, mainDir)
-	hookRun(t, "stop", stopEvent(mainDir, tr, claim, nil))
+	tr := testkit.ExecTranscript(t, mainDir)
+	hookRun(t, "stop", testkit.StopEvent(mainDir, tr, testkit.Claim, nil))
 	if got := strings.TrimSpace(testkit.Read(t, filepath.Join(mainDir, ".horde", "sessions", "S1"))); got != taskDir {
 		t.Errorf("cache: %q", got)
 	}
 	os.Remove(tr)
-	if _, out := hookRun(t, "stop", stopEvent(mainDir, tr, claim, nil)); !strings.Contains(out, "block") {
+	if _, out := hookRun(t, "stop", testkit.StopEvent(mainDir, tr, testkit.Claim, nil)); !strings.Contains(out, "block") {
 		t.Error("cached executor answer was not used")
 	}
-	rev := transcript(t, userLine("hello"))
-	hookRun(t, "stop", stopEvent(mainDir, rev, claim, map[string]any{"session_id": "S2"}))
+	rev := testkit.Transcript(t, testkit.UserLine("hello"))
+	hookRun(t, "stop", testkit.StopEvent(mainDir, rev, testkit.Claim, map[string]any{"session_id": "S2"}))
 	if _, err := os.Stat(filepath.Join(mainDir, ".horde", "sessions", "S2")); err == nil {
 		t.Error("a negative answer must not be cached")
 	}
 	// a "none" left by an older binary is treated as absent
 	os.WriteFile(filepath.Join(mainDir, ".horde", "sessions", "S3"), []byte("none\n"), 0o644)
-	if _, out := hookRun(t, "stop", stopEvent(mainDir, execTranscript(t, mainDir), claim, map[string]any{"session_id": "S3"})); !strings.Contains(out, "block") {
+	if _, out := hookRun(t, "stop", testkit.StopEvent(mainDir, testkit.ExecTranscript(t, mainDir), testkit.Claim, map[string]any{"session_id": "S3"})); !strings.Contains(out, "block") {
 		t.Error("a cached 'none' from an older binary hid an executor")
 	}
 }
 
 func TestSubagentStopUsesAgentKeyAndTranscript(t *testing.T) {
 	mainDir, _ := testkit.TaskFixture(t)
-	ev := stopEvent(mainDir, "/nonexistent", claim, map[string]any{"hook_event_name": "SubagentStop", "agent_id": "A1", "agent_type": "general-purpose",
-		"agent_transcript_path": execTranscript(t, mainDir)})
+	ev := testkit.StopEvent(mainDir, "/nonexistent", testkit.Claim, map[string]any{"hook_event_name": "SubagentStop", "agent_id": "A1", "agent_type": "general-purpose",
+		"agent_transcript_path": testkit.ExecTranscript(t, mainDir)})
 	_, out := hookRun(t, "stop", ev)
 	if d, reason := decision(t, out); d != "block" || !strings.Contains(reason, "--session S1") {
 		t.Error(out)
@@ -252,7 +161,7 @@ func TestStopAcceptsValidReportAndRecordsIt(t *testing.T) {
 	old := time.Now().Add(-time.Hour)
 	os.Chtimes(filepath.Join(mainDir, "a.txt"), old, old)
 	validWork(t, mainDir, taskDir, time.Now())
-	code, out := hookRun(t, "stop", stopEvent(mainDir, execTranscript(t, mainDir), claim, nil))
+	code, out := hookRun(t, "stop", testkit.StopEvent(mainDir, testkit.ExecTranscript(t, mainDir), testkit.Claim, nil))
 	if code != 0 || out != "" {
 		t.Fatalf("%d %q", code, out)
 	}
@@ -272,7 +181,7 @@ func TestStopBlocksWhenAFileChangedAfterTheCheckPassed(t *testing.T) {
 	mainDir, taskDir := testkit.TaskFixture(t)
 	testkit.Write(t, filepath.Join(mainDir, "a.txt"), "changed\n")
 	validWork(t, mainDir, taskDir, time.Now().Add(-time.Hour))
-	_, out := hookRun(t, "stop", stopEvent(mainDir, execTranscript(t, mainDir), claim, nil))
+	_, out := hookRun(t, "stop", testkit.StopEvent(mainDir, testkit.ExecTranscript(t, mainDir), testkit.Claim, nil))
 	if _, reason := decision(t, out); !strings.Contains(reason, "a.txt") {
 		t.Error(out)
 	}
@@ -280,13 +189,13 @@ func TestStopBlocksWhenAFileChangedAfterTheCheckPassed(t *testing.T) {
 
 func TestLoopGuardGivesUpAfterThreeIdenticalBlocks(t *testing.T) {
 	mainDir, taskDir := testkit.TaskFixture(t)
-	tr := execTranscript(t, mainDir)
+	tr := testkit.ExecTranscript(t, mainDir)
 	for i := 1; i <= 3; i++ {
-		if _, out := hookRun(t, "stop", stopEvent(mainDir, tr, claim, nil)); !strings.Contains(out, "block") {
+		if _, out := hookRun(t, "stop", testkit.StopEvent(mainDir, tr, testkit.Claim, nil)); !strings.Contains(out, "block") {
 			t.Fatalf("block %d: %q", i, out)
 		}
 	}
-	if code, out := hookRun(t, "stop", stopEvent(mainDir, tr, claim, nil)); code != 0 || out != "" {
+	if code, out := hookRun(t, "stop", testkit.StopEvent(mainDir, tr, testkit.Claim, nil)); code != 0 || out != "" {
 		t.Fatalf("4th: %d %q", code, out)
 	}
 	var sc map[string]any
@@ -303,7 +212,7 @@ func TestLoopGuardGivesUpAfterThreeIdenticalBlocks(t *testing.T) {
 	old := time.Now().Add(-time.Hour)
 	os.Chtimes(filepath.Join(mainDir, "a.txt"), old, old)
 	validWork(t, mainDir, taskDir, time.Now())
-	if _, out := hookRun(t, "stop", stopEvent(mainDir, tr, claim, nil)); out != "" {
+	if _, out := hookRun(t, "stop", testkit.StopEvent(mainDir, tr, testkit.Claim, nil)); out != "" {
 		t.Errorf("valid claim blocked: %s", out)
 	}
 	if code, out := horde(t, "report", "check", taskDir, "--accept"); code != 0 {
@@ -313,9 +222,9 @@ func TestLoopGuardGivesUpAfterThreeIdenticalBlocks(t *testing.T) {
 
 func TestLoopGuardCountResetsWhenTheProblemListChanges(t *testing.T) {
 	mainDir, taskDir := testkit.TaskFixture(t)
-	tr := execTranscript(t, mainDir)
+	tr := testkit.ExecTranscript(t, mainDir)
 	blocked := func() bool {
-		_, out := hookRun(t, "stop", stopEvent(mainDir, tr, claim, nil))
+		_, out := hookRun(t, "stop", testkit.StopEvent(mainDir, tr, testkit.Claim, nil))
 		return strings.Contains(out, "block")
 	}
 	blocked()
@@ -334,9 +243,9 @@ func TestLoopGuardCountResetsWhenTheProblemListChanges(t *testing.T) {
 // a passing stop resets the loop guard: the next three identical refusals start from zero.
 func TestPassingStopResetsTheGuard(t *testing.T) {
 	mainDir, taskDir := testkit.TaskFixture(t)
-	tr := execTranscript(t, mainDir)
+	tr := testkit.ExecTranscript(t, mainDir)
 	blocked := func() bool {
-		_, out := hookRun(t, "stop", stopEvent(mainDir, tr, claim, nil))
+		_, out := hookRun(t, "stop", testkit.StopEvent(mainDir, tr, testkit.Claim, nil))
 		return strings.Contains(out, "block")
 	}
 	blocked()
@@ -361,14 +270,16 @@ func TestPassingStopResetsTheGuard(t *testing.T) {
 // an unreadable transcript is not an answer: nothing is cached, and a later readable one still counts.
 func TestUnreadableTranscriptIsNotCachedAsNone(t *testing.T) {
 	mainDir, _ := testkit.TaskFixture(t)
-	ev := func(tr string) string { return stopEvent(mainDir, tr, claim, map[string]any{"session_id": "S5"}) }
+	ev := func(tr string) string {
+		return testkit.StopEvent(mainDir, tr, testkit.Claim, map[string]any{"session_id": "S5"})
+	}
 	if _, out := hookRun(t, "stop", ev("/nonexistent/t.jsonl")); out != "" {
 		t.Errorf("%q", out)
 	}
 	if _, err := os.Stat(filepath.Join(mainDir, ".horde", "sessions", "S5")); err == nil {
 		t.Error("cached an answer for an unreadable transcript")
 	}
-	if _, out := hookRun(t, "stop", ev(execTranscript(t, mainDir))); !strings.Contains(out, "block") {
+	if _, out := hookRun(t, "stop", ev(testkit.ExecTranscript(t, mainDir))); !strings.Contains(out, "block") {
 		t.Errorf("a later readable transcript must count: %q", out)
 	}
 }
@@ -390,9 +301,9 @@ func TestHooksCreateNoOtherDirectories(t *testing.T) {
 		return strings.Join(all, "\n")
 	}
 	before := snapshot()
-	junk := transcript(t, userLine("Task T1: x. Brief: `/nowhere/at/all/.horde/tasks/T1/brief.md`"), map[string]any{"type": "assistant"})
-	hookRun(t, "stop", stopEvent(mainDir, junk, claim, nil))
-	hookRun(t, "stop", stopEvent(mainDir, execTranscript(t, mainDir), claim, map[string]any{"session_id": "S2"}))
+	junk := testkit.Transcript(t, testkit.UserLine("Task T1: x. Brief: `/nowhere/at/all/.horde/tasks/T1/brief.md`"), map[string]any{"type": "assistant"})
+	hookRun(t, "stop", testkit.StopEvent(mainDir, junk, testkit.Claim, nil))
+	hookRun(t, "stop", testkit.StopEvent(mainDir, testkit.ExecTranscript(t, mainDir), testkit.Claim, map[string]any{"session_id": "S2"}))
 	hookRun(t, "post-tool", bashEvent(mainDir, "PostToolUse", nil))
 	for _, line := range strings.Split(snapshot(), "\n") {
 		if !strings.Contains(before, line) && !strings.HasSuffix(line, filepath.Join(".horde", "ledger")) && !strings.HasSuffix(line, filepath.Join(".horde", "sessions")) {
@@ -407,7 +318,7 @@ func TestAcceptFailsWhenAFileChangedAfterTheStopCheck(t *testing.T) {
 	old := time.Now().Add(-time.Hour)
 	os.Chtimes(filepath.Join(mainDir, "a.txt"), old, old)
 	validWork(t, mainDir, taskDir, time.Now())
-	if _, out := hookRun(t, "stop", stopEvent(mainDir, execTranscript(t, mainDir), claim, nil)); out != "" {
+	if _, out := hookRun(t, "stop", testkit.StopEvent(mainDir, testkit.ExecTranscript(t, mainDir), testkit.Claim, nil)); out != "" {
 		t.Fatal(out)
 	}
 	var sc map[string]any
@@ -472,12 +383,12 @@ func TestSessionStartHook(t *testing.T) {
 	}
 
 	t.Run("main checkout", func(t *testing.T) {
-		code, out := hookRun(t, "session-start", event(map[string]any{"cwd": mainDir}))
+		code, out := hookRun(t, "session-start", testkit.Event(map[string]any{"cwd": mainDir}))
 		checkEmit(t, code, out)
 	})
 
 	t.Run("worktree", func(t *testing.T) {
-		code, out := hookRun(t, "session-start", event(map[string]any{"cwd": worktree}))
+		code, out := hookRun(t, "session-start", testkit.Event(map[string]any{"cwd": worktree}))
 		checkEmit(t, code, out)
 	})
 
@@ -503,7 +414,7 @@ func TestSessionStartHook(t *testing.T) {
 
 	t.Run("outside horde repo is silent", func(t *testing.T) {
 		nonHorde, _ := testkit.Repo(t)
-		code, out := hookRun(t, "session-start", event(map[string]any{"cwd": nonHorde}))
+		code, out := hookRun(t, "session-start", testkit.Event(map[string]any{"cwd": nonHorde}))
 		if code != 0 || out != "" {
 			t.Errorf("got (%d, %q), want (0, \"\")", code, out)
 		}
@@ -514,7 +425,7 @@ func TestSessionStartHook(t *testing.T) {
 		if err := os.MkdirAll(filepath.Join(dir, ".horde"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		code, out := hookRun(t, "session-start", event(map[string]any{"cwd": dir}))
+		code, out := hookRun(t, "session-start", testkit.Event(map[string]any{"cwd": dir}))
 		if code != 0 || out != "" {
 			t.Errorf("got (%d, %q), want (0, \"\")", code, out)
 		}
@@ -548,7 +459,7 @@ func TestSessionStartHook(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			setProfile(t, c.body)
-			code, out := hookRun(t, "session-start", event(map[string]any{"cwd": mainDir}))
+			code, out := hookRun(t, "session-start", testkit.Event(map[string]any{"cwd": mainDir}))
 			want := wantCtx + sentence(c.keys)
 			var parsed struct {
 				HookSpecificOutput struct {
@@ -566,7 +477,7 @@ func TestSessionStartHook(t *testing.T) {
 
 	t.Run("filled profile with headings and comments gives the plain context", func(t *testing.T) {
 		setProfile(t, "# Profile\n## Smoke: TODO\n<!-- Docs: TODO -->\n<!--\nLint: TODO\n-->\nDocs: none\n")
-		code, out := hookRun(t, "session-start", event(map[string]any{"cwd": mainDir}))
+		code, out := hookRun(t, "session-start", testkit.Event(map[string]any{"cwd": mainDir}))
 		checkEmit(t, code, out)
 	})
 
@@ -575,13 +486,13 @@ func TestSessionStartHook(t *testing.T) {
 		if err := os.Remove(profile); err != nil {
 			t.Fatal(err)
 		}
-		code, out := hookRun(t, "session-start", event(map[string]any{"cwd": mainDir}))
+		code, out := hookRun(t, "session-start", testkit.Event(map[string]any{"cwd": mainDir}))
 		checkEmit(t, code, out)
 	})
 
 	t.Run("HORDE_WORKER set is silent", func(t *testing.T) {
 		t.Setenv("HORDE_WORKER", "1")
-		code, out := hookRun(t, "session-start", event(map[string]any{"cwd": mainDir}))
+		code, out := hookRun(t, "session-start", testkit.Event(map[string]any{"cwd": mainDir}))
 		if code != 0 || out != "" {
 			t.Errorf("got (%d, %q), want (0, \"\")", code, out)
 		}

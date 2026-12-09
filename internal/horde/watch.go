@@ -20,6 +20,7 @@ import (
 	"time"
 	"unicode"
 
+	"horde/internal/feedback"
 	"horde/internal/repo"
 	"horde/internal/report"
 )
@@ -142,7 +143,7 @@ func runWatch(args []string, stdout, stderr io.Writer) int {
 
 // lockWatch takes the one lock of watch.json and returns the file's path.
 func lockWatch() (dir, state string, unlock func(), err error) {
-	if dir, err = dataDir(); err != nil {
+	if dir, err = repo.DataDir(); err != nil {
 		return "", "", nil, err
 	}
 	unlock, err = lockFile(filepath.Join(dir, "watch.lock")) // a manual run may overlap the scheduled one
@@ -772,7 +773,7 @@ func capRunes(s string, n int) string {
 }
 
 func claimedEventID(taskDir string, sc report.StopCheck) string {
-	return "ex-" + sum(fmt.Sprintf("%s\n%t\n%t\n%s\n%s", taskDir, sc.OK, sc.GaveUp, sc.ReportSHA256, sc.Head))[:10]
+	return "ex-" + repo.Sum(fmt.Sprintf("%s\n%t\n%t\n%s\n%s", taskDir, sc.OK, sc.GaveUp, sc.ReportSHA256, sc.Head))[:10]
 }
 
 // shellWord quotes s for a copyable command line when it holds anything but plain path characters.
@@ -802,7 +803,7 @@ func claimedEventText(taskID, taskDir string, sc report.StopCheck) string {
 }
 
 func stalledEventID(taskDir string, activity time.Time) string {
-	return "ex-" + sum(fmt.Sprintf("%s\nstalled\n%s", taskDir, activity.UTC().Format(time.RFC3339Nano)))[:10]
+	return "ex-" + repo.Sum(fmt.Sprintf("%s\nstalled\n%s", taskDir, activity.UTC().Format(time.RFC3339Nano)))[:10]
 }
 
 func stopCheckTime(path string, sc report.StopCheck, warn func(string, ...any), taskID string) (time.Time, bool) {
@@ -1156,11 +1157,11 @@ func feedbackEvents(dir string) ([]watchEvent, error) {
 	var events []watchEvent
 	seen := map[string]bool{}
 	for _, line := range strings.SplitAfter(string(data), "\n") {
-		var r feedbackRow
+		var r feedback.FeedbackRow
 		if !strings.HasSuffix(line, "\n") || json.Unmarshal([]byte(line), &r) != nil || !watchKinds[r.Kind] {
 			continue
 		}
-		if id := feedbackID(r); !seen[id] {
+		if id := feedback.FeedbackID(r); !seen[id] {
 			seen[id] = true
 			repo := ""
 			if r.Repo != "" {
@@ -1311,7 +1312,7 @@ func watchPlist(main string) (string, error) {
 			path = append(path, d)
 		}
 	}
-	data, err := dataDir()
+	data, err := repo.DataDir()
 	if err != nil {
 		return "", err
 	}

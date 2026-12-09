@@ -200,3 +200,75 @@ func ReadLedger(t *testing.T, path string) []map[string]any {
 	}
 	return out
 }
+
+// Hook events, transcripts and feedback rows, shared by the hooks and horde tests.
+
+func Jsonl(lines ...any) string {
+	var sb strings.Builder
+	for _, l := range lines {
+		b, _ := json.Marshal(l)
+		sb.Write(b)
+		sb.WriteByte('\n')
+	}
+	return sb.String()
+}
+
+func UserLine(content any) map[string]any {
+	return map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": content}}
+}
+
+func LaunchText(mainDir, id string) string {
+	return "Task " + id + ": do it. Brief: " + filepath.Join(mainDir, ".horde", "tasks", id, "brief.md")
+}
+
+func Transcript(t *testing.T, lines ...any) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "t.jsonl")
+	Write(t, p, Jsonl(lines...))
+	return p
+}
+
+func Event(m map[string]any) string {
+	b, _ := json.Marshal(m)
+	return string(b)
+}
+
+func StopEvent(mainDir, tr, last string, extra map[string]any) string {
+	m := map[string]any{"session_id": "S1", "transcript_path": tr, "cwd": mainDir, "hook_event_name": "Stop", "last_assistant_message": last}
+	for k, v := range extra {
+		m[k] = v
+	}
+	return Event(m)
+}
+
+func ExecTranscript(t *testing.T, mainDir string) string {
+	return Transcript(t, UserLine(LaunchText(mainDir, "T1")), map[string]any{"type": "assistant"})
+}
+
+const Claim = "All done. Report: /x/.horde/tasks/T1/report.json"
+
+func FbHome(t *testing.T) string {
+	t.Helper()
+	d := t.TempDir()
+	t.Setenv("HORDE_HOME", d)
+	return d
+}
+
+// FbRows reads the rows of <dir>/feedback.jsonl as R (feedback.FeedbackRow); generic so testkit imports no horde
+// package and in-package tests of repo or buildinfo can still import it.
+func FbRows[R any](t *testing.T, dir string) []R {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(dir, "feedback.jsonl"))
+	if err != nil {
+		return nil
+	}
+	var rows []R
+	for _, l := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+		var r R
+		if err := json.Unmarshal([]byte(l), &r); err != nil {
+			t.Fatalf("bad row %q: %v", l, err)
+		}
+		rows = append(rows, r)
+	}
+	return rows
+}

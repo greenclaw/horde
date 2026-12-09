@@ -30,9 +30,7 @@
 package horde
 
 import (
-	"crypto/sha256"
 	_ "embed"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -43,6 +41,7 @@ import (
 	"strconv"
 	"strings"
 
+	"horde/internal/hooks"
 	"horde/internal/repo"
 	"horde/internal/report"
 )
@@ -66,6 +65,9 @@ const (
 	recordName  = "installed.json" // file name -> sha256 of what init last wrote
 	excludeLine = ".horde/"
 )
+
+// stdin is the CLI's input; tests replace it.
+var stdin io.Reader = os.Stdin
 
 func Main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
@@ -150,7 +152,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, usage)
 			return 64
 		}
-		return runHook(args[1], stdin, stdout)
+		return hooks.RunHook(args[1], stdin, stdout)
 	}
 	if len(args) < 1 || args[0] != "init" {
 		fmt.Fprintln(stderr, usage)
@@ -188,14 +190,14 @@ func initRepo(dir string) ([]string, error) {
 		case err != nil:
 			return nil, err
 		case string(current) == f.content:
-			if record[f.name] != sum(f.content) {
-				record[f.name], dirty = sum(f.content), true
+			if record[f.name] != repo.Sum(f.content) {
+				record[f.name], dirty = repo.Sum(f.content), true
 			}
 			continue
 		case versionOf(string(current)) > versionOf(f.content):
 			actions = append(actions, fmt.Sprintf("kept %s: installed version %d is newer than this binary's %d", path, versionOf(string(current)), versionOf(f.content)))
 			continue
-		case record[f.name] == sum(string(current)):
+		case record[f.name] == repo.Sum(string(current)):
 			actions = append(actions, "updated "+path)
 		default:
 			actions = append(actions, "kept "+path+": edited locally, remove the edit to receive updates")
@@ -204,7 +206,7 @@ func initRepo(dir string) ([]string, error) {
 		if err := repo.WriteAtomic(path, []byte(f.content)); err != nil {
 			return nil, err
 		}
-		record[f.name], dirty = sum(f.content), true
+		record[f.name], dirty = repo.Sum(f.content), true
 	}
 	profile := filepath.Join(horde, "profile.md")
 	switch current, err := os.ReadFile(profile); {
@@ -264,11 +266,6 @@ func exclude(common string) (bool, error) {
 		text += "\n"
 	}
 	return true, repo.WriteAtomic(path, []byte(text+excludeLine+"\n"))
-}
-
-func sum(content string) string {
-	h := sha256.Sum256([]byte(content))
-	return hex.EncodeToString(h[:])
 }
 
 func loadRecord(horde string) (map[string]string, error) {

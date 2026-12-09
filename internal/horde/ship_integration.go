@@ -16,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"horde/internal/repo"
 )
 
 var reviewedHeadRe = regexp.MustCompile(`^[0-9a-f]{7,40}$`)
@@ -90,7 +92,7 @@ func shipIntegration(args []string, pr int, review, reviewed string, keep bool, 
 		one := integrationShip{shipRecord: rec, Tasks: ids, Tip: t.tip}
 		one.PostAccept = t.postAccept
 		path := filepath.Join(t.dir, "ship.json")
-		if err := writeJSONMode(path, one, 0o600); err != nil { // last_line is the ship command's own output
+		if err := repo.WriteJSONMode(path, one, 0o600); err != nil { // last_line is the ship command's own output
 			fmt.Fprintf(stderr, "horde: cannot write %s: %v\n", path, err)
 			written = false
 		}

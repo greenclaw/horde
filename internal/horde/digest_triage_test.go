@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"horde/internal/feedback"
 	"horde/internal/testkit"
 )
 
@@ -71,7 +72,7 @@ func (r *triageRig) triage() (string, int) {
 func (r *triageRig) rows(kind string) (n int, texts []string) {
 	data, _ := os.ReadFile(filepath.Join(r.data, "feedback.jsonl"))
 	for _, l := range strings.Split(string(data), "\n") {
-		var row feedbackRow
+		var row feedback.FeedbackRow
 		if json.Unmarshal([]byte(l), &row) == nil && row.Kind == kind {
 			n++
 			texts = append(texts, row.Text)

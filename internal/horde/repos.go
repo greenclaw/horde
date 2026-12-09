@@ -15,7 +15,7 @@ import (
 )
 
 func reposFile() (string, error) {
-	dir, err := dataDir()
+	dir, err := repo.DataDir()
 	if err != nil {
 		return "", err
 	}

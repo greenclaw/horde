@@ -26,7 +26,7 @@ type reminderRow struct {
 
 // reminderID names a reminder as an event (`horde take <id>`).
 func reminderID(r reminderRow) string {
-	return "rm-" + sum(r.TS + "\n" + r.Due + "\n" + r.Repo + "\n" + r.Text)[:10]
+	return "rm-" + repo.Sum(r.TS + "\n" + r.Due + "\n" + r.Repo + "\n" + r.Text)[:10]
 }
 
 func runRemind(args []string, stdout, stderr io.Writer) int {
@@ -84,7 +84,7 @@ func runRemind(args []string, stdout, stderr io.Writer) int {
 }
 
 func recordReminder(r reminderRow) (string, error) {
-	dir, err := dataDir()
+	dir, err := repo.DataDir()
 	if err != nil {
 		return "", err
 	}
@@ -134,7 +134,7 @@ func readReminders(dir string) ([]reminderRow, error) {
 }
 
 func listReminders(out io.Writer, all bool) error {
-	dir, err := dataDir()
+	dir, err := repo.DataDir()
 	if err != nil {
 		return err
 	}

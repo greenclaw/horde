@@ -39,3 +39,20 @@ func TestWrittenFilesFollowUmask(t *testing.T) {
 		}
 	}
 }
+
+func TestDataDirPrecedence(t *testing.T) {
+	t.Setenv("HORDE_HOME", "/h")
+	t.Setenv("XDG_DATA_HOME", "/x")
+	if d, _ := DataDir(); d != "/h" {
+		t.Error(d)
+	}
+	t.Setenv("HORDE_HOME", "")
+	if d, _ := DataDir(); d != "/x/horde" {
+		t.Error(d)
+	}
+	t.Setenv("XDG_DATA_HOME", "")
+	t.Setenv("HOME", "/home/u")
+	if d, _ := DataDir(); d != "/home/u/.local/share/horde" {
+		t.Error(d)
+	}
+}

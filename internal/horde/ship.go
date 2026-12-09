@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"horde/internal/buildinfo"
 	"horde/internal/repo"
 	"horde/internal/report"
 )
@@ -21,17 +22,11 @@ import (
 const shipUsage = "usage: horde ship [--keep] <task> [<pr>]\n       horde ship [--keep] --tasks <task> <task>...\n" +
 	"       horde ship [--keep] --tasks <task>... <pr> --review <file> --head <sha>\n       horde ship --no-task <pr>"
 
-// version is the git tag or describe string the binary was built from (-ldflags "-X horde/internal/horde.version=<tag>").
-var version = ""
-
-// commit is the commit the binary was built from (-ldflags "-X horde/internal/horde.commit=<sha>").
-var commit = "unknown"
-
 func versionString() string {
-	if version != "" && version != commit {
-		return version + " (" + commit + ")"
+	if buildinfo.Version != "" && buildinfo.Version != buildinfo.Commit {
+		return buildinfo.Version + " (" + buildinfo.Commit + ")"
 	}
-	return commit
+	return buildinfo.Commit
 }
 
 // prInfo is what GitHub shows of a pull request's head branch.
@@ -570,7 +565,7 @@ func runShip(args []string, stdout, stderr io.Writer) int {
 		path = filepath.Join(main, ".horde", "ships", strconv.Itoa(pr)+".json")
 		_ = os.MkdirAll(filepath.Dir(path), 0o700)
 	}
-	if err := writeJSONMode(path, rec, 0o600); err != nil { // last_line is the ship command's own output
+	if err := repo.WriteJSONMode(path, rec, 0o600); err != nil { // last_line is the ship command's own output
 		return fail(1, "cannot write %s: %v", path, err)
 	}
 	switch {

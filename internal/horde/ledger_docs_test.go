@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"horde/internal/repo"
 	"horde/internal/report"
 	"horde/internal/testkit"
 )
@@ -111,7 +112,7 @@ func TestAcceptRefusesWhenChangedFilesCannotBeDated(t *testing.T) {
 	_, taskDir := testkit.TaskFixture(t)
 	writeReport(t, taskDir, goodReport())
 	sc := report.StopCheck{OK: true, CheckedAt: time.Now().Format(time.RFC3339Nano), ReportSHA256: report.FileSum(filepath.Join(taskDir, "report.json")), Tree: t.TempDir()}
-	if err := writeJSON(filepath.Join(taskDir, "stop-check.json"), sc); err != nil {
+	if err := repo.WriteJSON(filepath.Join(taskDir, "stop-check.json"), sc); err != nil {
 		t.Fatal(err)
 	}
 	if code, out := horde(t, "report", "check", "--accept", taskDir); code != 1 || !strings.Contains(out, "stop-check.json: cannot date the changed files: ") || !strings.Contains(out, "; claim completion again from the task's tree") {

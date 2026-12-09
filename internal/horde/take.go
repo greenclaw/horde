@@ -66,7 +66,7 @@ func take(op, id, session, profile string) (string, error) {
 	if session == "" {
 		return "", errors.New("not inside an agent-deck session (AGENTDECK_INSTANCE_ID is empty), a claim needs a holder")
 	}
-	dir, err := dataDir()
+	dir, err := repo.DataDir()
 	if err != nil {
 		return "", err
 	}

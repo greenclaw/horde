@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"horde/internal/hooks"
 	"horde/internal/repo"
 	"horde/internal/report"
 )
@@ -163,7 +164,7 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 	launch := fmt.Sprintf("Task %s: implement. Brief: %s", id, briefPath)
 	if data, err := os.ReadFile(launchPath); err == nil {
 		launch = strings.TrimSpace(string(data))
-		if m := launchRe.FindStringSubmatch(launch); strings.Contains(launch, "\n") || m == nil || m[1] != id ||
+		if m := hooks.LaunchRe.FindStringSubmatch(launch); strings.Contains(launch, "\n") || m == nil || m[1] != id ||
 			!strings.Contains(launch, "/.horde/tasks/"+id+"/brief.md") {
 			return refuse("launch.txt is not in the launch form")
 		}

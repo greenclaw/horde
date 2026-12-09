@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"horde/internal/feedback"
 	"horde/internal/report"
 	"horde/internal/testkit"
 )
@@ -29,7 +30,7 @@ func (e digestEnv) register(t *testing.T, sides ...string) {
 
 func (e digestEnv) feedback(t *testing.T, ts, kind, repo, text string) {
 	t.Helper()
-	appendFile(t, filepath.Join(e.data, "feedback.jsonl"), jsonLine(t, feedbackRow{TS: ts, Kind: kind, Repo: repo, Text: text}))
+	appendFile(t, filepath.Join(e.data, "feedback.jsonl"), jsonLine(t, feedback.FeedbackRow{TS: ts, Kind: kind, Repo: repo, Text: text}))
 }
 
 // report writes a task report and the stop check that dates it. The files themselves are written now: their

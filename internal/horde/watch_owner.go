@@ -13,6 +13,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"horde/internal/repo"
 )
 
 const (
@@ -43,7 +45,7 @@ type ownerEvent struct {
 
 // ownerEventID: two checkouts of one origin are two recipients' sets, so the checkout is part of the id.
 func ownerEventID(slug, main, day string) string {
-	return "ow-" + sum(slug + "\n" + main + "\n" + day)[:10]
+	return "ow-" + repo.Sum(slug + "\n" + main + "\n" + day)[:10]
 }
 
 // githubSlug is owner/repo of the repository's origin; "" when there is none or it is not on github.com.

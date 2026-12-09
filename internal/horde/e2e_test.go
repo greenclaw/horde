@@ -328,7 +328,7 @@ func mustContain(t *testing.T, what, text string, subs ...string) {
 func transcriptFile(t *testing.T, name string, content any) string {
 	t.Helper()
 	p := filepath.Join(t.TempDir(), name)
-	testkit.Write(t, p, jsonl(userLine(content), map[string]any{"type": "assistant", "message": map[string]any{"role": "assistant", "content": []any{map[string]any{"type": "text", "text": "on it"}}}}))
+	testkit.Write(t, p, testkit.Jsonl(testkit.UserLine(content), map[string]any{"type": "assistant", "message": map[string]any{"role": "assistant", "content": []any{map[string]any{"type": "text", "text": "on it"}}}}))
 	return p
 }
 
