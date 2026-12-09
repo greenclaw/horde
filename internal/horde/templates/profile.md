@@ -24,6 +24,7 @@ Smoke skill or command: TODO, or "none"
 
 ## Ship
 Ship command (the lead runs it through `horde ship`; `{pr}` is the pull request number): TODO, or "none" <!-- none: the lead pushes and opens the PR; name the project's own shipping procedure here -->
+Ship by gate: off <!-- on: a clean horde gate pushes, opens the PR and runs horde ship itself; the lead is called only for exceptions -->
 Post-accept paths: none <!-- comma-separated globs relative to the repository root the lead may change after acceptance, e.g. docs/**; none keeps every post-acceptance change refused -->
 
 ## Beck (experiment)
