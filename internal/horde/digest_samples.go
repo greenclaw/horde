@@ -40,19 +40,6 @@ var (
 	delimiterRe   = regexp.MustCompile(`^(?:'([\p{L}\p{N}_.-]+)'|"([\p{L}\p{N}_.-]+)"|\\?([\p{L}\p{N}_.-]+))$`)
 )
 
-func firstRunes(s string, n int) string {
-	for i := range s {
-		if n == 0 {
-			return s[:i]
-		}
-		n--
-	}
-	return s
-}
-
-// oneLine is the display form of a command or a text: the first n characters, newlines shown as ⏎.
-func oneLine(s string, n int) string { return strings.ReplaceAll(firstRunes(s, n), "\n", "⏎") }
-
 // triggerOf is what a refusal is about: in the clause of its raw reason before the first ". " (later ones may quote
 // what to use instead), the first backtick span, else the first word.
 func triggerOf(reason string) string {
@@ -71,7 +58,7 @@ func triggerOf(reason string) string {
 func around(line string, m []int) string {
 	r := []rune(line)
 	if len(r) <= lineLen || utf8.RuneCountInString(line[:m[1]]) <= lineLen {
-		return firstRunes(line, lineLen)
+		return repo.FirstRunes(line, lineLen)
 	}
 	from := max(0, utf8.RuneCountInString(line[:m[0]])-lineLen/3)
 	return "…" + string(r[from:min(len(r), from+lineLen-1)])
@@ -239,7 +226,7 @@ func pickSamples(c []sampleCand, shown func(string) string) []string {
 			}
 			heredocs++
 		}
-		lines := append([]string{oneLine(s.command, sampleLen)}, triggerLines(s.command, s.trigger, shown)...)
+		lines := append([]string{repo.OneLine(s.command, sampleLen)}, triggerLines(s.command, s.trigger, shown)...)
 		if out = append(out, strings.Join(lines, "\n")); len(out) == maxSamples {
 			break
 		}

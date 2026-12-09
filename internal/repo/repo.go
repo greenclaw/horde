@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -204,4 +205,64 @@ func EachLine(path string, buf []byte, fn func([]byte) bool) error {
 	for sc.Scan() && fn(sc.Bytes()) {
 	}
 	return sc.Err()
+}
+
+// FirstRunes is the first n runes of s.
+func FirstRunes(s string, n int) string {
+	for i := range s {
+		if n == 0 {
+			return s[:i]
+		}
+		n--
+	}
+	return s
+}
+
+// OneLine is the display form of a command or a text: the first n characters, newlines shown as ⏎.
+func OneLine(s string, n int) string { return strings.ReplaceAll(FirstRunes(s, n), "\n", "⏎") }
+
+// CreateUnique writes content to <dir>/<base>.md, or <base>-2.md and so on when that name is taken.
+func CreateUnique(dir, base string, content []byte) (string, error) {
+	for n := 1; ; n++ {
+		name := base + ".md"
+		if n > 1 {
+			name = base + "-" + strconv.Itoa(n) + ".md"
+		}
+		f, err := os.OpenFile(filepath.Join(dir, name), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if errors.Is(err, os.ErrExist) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		_, err = f.Write(content)
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+		if err != nil {
+			_ = os.Remove(filepath.Join(dir, name))
+			return "", err
+		}
+		return name, nil
+	}
+}
+
+// AppendLine adds one line with a single O_APPEND write.
+// A file that does not end in a newline gets one first, in the same write, so the rows stay apart.
+func AppendLine(path string, line []byte) error {
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return err
+	}
+	if fi, serr := f.Stat(); serr == nil && fi.Size() > 0 {
+		last := make([]byte, 1)
+		if _, rerr := f.ReadAt(last, fi.Size()-1); rerr == nil && last[0] != '\n' {
+			line = append([]byte{'\n'}, line...)
+		}
+	}
+	_, err = f.Write(line)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
 }

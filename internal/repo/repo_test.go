@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"syscall"
 	"testing"
+
+	"horde/internal/testkit"
 )
 
 func TestFailedWriteLeavesNoTempFile(t *testing.T) {
@@ -54,5 +56,13 @@ func TestDataDirPrecedence(t *testing.T) {
 	t.Setenv("HOME", "/home/u")
 	if d, _ := DataDir(); d != "/home/u/.local/share/horde" {
 		t.Error(d)
+	}
+}
+
+func TestAppendLineAddsMissingNewline(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "r.jsonl")
+	testkit.Write(t, p, "a")
+	if err := AppendLine(p, []byte("b\n")); err != nil || testkit.Read(t, p) != "a\nb\n" {
+		t.Errorf("%v %q", err, testkit.Read(t, p))
 	}
 }

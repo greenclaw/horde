@@ -18,7 +18,6 @@ import (
 )
 
 var (
-	modeRe       = regexp.MustCompile(`(?m)^Mode:[ \t]*(.*?)[ \t\r]*$`)
 	headerBaseRe = regexp.MustCompile(`Base:[ \t]*([^ \t\r\n@]*)`)
 )
 
@@ -70,7 +69,7 @@ func cleanupInto(task, into string, w io.Writer) bool {
 	if err != nil {
 		return refuse(err)
 	}
-	if m := modeRe.FindSubmatch(brief); m == nil || string(m[1]) != "session" {
+	if m := report.ModeRe.FindSubmatch(brief); m == nil || string(m[1]) != "session" {
 		fmt.Fprintln(w, "done: subagent task, nothing to clean")
 		return true
 	}

@@ -22,7 +22,7 @@ import (
 var (
 	briefModelWordRe = regexp.MustCompile(`(?m)^Model:[ \t]*(\S+)`)
 	briefMethodRe    = regexp.MustCompile(`(?m)^Methodology:[ \t]*(\S+)`)
-	gateRoundRe      = regexp.MustCompile(`^# Fix round [0-9]+: every finding of the reviews of \S+, written by horde gate\n`) // fixRoundHeader
+	gateRoundRe      = regexp.MustCompile(`^# Fix round [0-9]+: every finding of the reviews of \S+, written by horde gate\n`) // gate.FixRoundHeader
 	roundLabelRe     = regexp.MustCompile(`^\s*(?:(?:[-*]|[0-9]+\.)\s+)?\[(brief|fix|execution|review)\]`)
 )
 

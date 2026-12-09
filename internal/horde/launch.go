@@ -107,7 +107,7 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 		return refuse("%v", err)
 	}
 	text, _ := os.ReadFile(briefPath)
-	switch m := modeRe.FindSubmatch(text); {
+	switch m := report.ModeRe.FindSubmatch(text); {
 	case brief.Methodology == "" || strings.Contains(brief.Methodology, " | "):
 		return refuse("brief Methodology must have one chosen value")
 	case !brief.HasStageOwners:

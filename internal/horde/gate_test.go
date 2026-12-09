@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"horde/internal/gate"
 	"horde/internal/report"
 	"horde/internal/testkit"
 )
@@ -23,7 +24,6 @@ type gateRig struct {
 
 const (
 	gateReviewAnswer = "- F1 | important | a.go:1 | x -> y\n- F2 | minor | b.go:2 | p -> q\n  when p is empty\nVerdict: fix first\nVerified: the diff"
-	gateClean        = "No findings.\nVerdict: ship\nVerified: the change"
 	gateRiskAnswer   = "a.go: an empty input is not refused"
 )
 
@@ -56,7 +56,7 @@ sed "s/^{/{\"session_id\":\"$sid\",/" "$FAKE/answer-$k"
 	r.answerAs("silent-failure", review)
 	testkit.Write(t, filepath.Join(r.mainDir, ".horde", "profile.md"),
 		"## Checks\nTests: go test ./...\nLint: `go vet ./...`\nDocs: none\n## Review\nReviewer standard (what counts as a defect here): smallest change\n")
-	r.setBrief("session", pkgSpecS)
+	r.setBrief("session", testkit.PkgSpecS)
 	r.commitInWorktree("b.txt", "b\n", "feat: b")
 	r.claim(0)
 	return r
@@ -128,7 +128,7 @@ func (r *gateRig) prompts(kind string) string {
 
 func (r *gateRig) reviews() map[string][]string {
 	r.t.Helper()
-	rows, err := readReviewRows(r.taskDir)
+	rows, err := gate.ReadReviewRows(r.taskDir)
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -156,7 +156,7 @@ func TestGateRunsOnePhasePerRun(t *testing.T) {
 		t.Fatalf("%d %s", code, out)
 	}
 	risk := testkit.Read(t, filepath.Join(r.taskDir, "risk-check.md"))
-	if !strings.HasPrefix(risk, riskHeader) || !strings.Contains(risk, gateRiskAnswer) {
+	if !strings.HasPrefix(risk, gate.RiskHeader) || !strings.Contains(risk, gateRiskAnswer) {
 		t.Errorf("risk-check.md: %q", risk)
 	}
 	if row := r.onlyRow(); filepath.Base(row.File) != "risk-check.md" || row.Result != "landed" {
@@ -211,7 +211,7 @@ func TestGateRunsOnePhasePerRun(t *testing.T) {
 	}
 
 	fix := filepath.Join(r.taskDir, "fix-round-1.md")
-	want := fmt.Sprintf(fixRoundHeader, 1, head)
+	want := fmt.Sprintf(gate.FixRoundHeader, 1, head)
 	for _, kind := range []string{"reviewer", "silent-failure"} {
 		want += "\n## " + kind + "\n- [review] F1 | important | a.go:1 | x -> y\n- [review] F2 | minor | b.go:2 | p -> q\n  when p is empty\n"
 	}
@@ -230,8 +230,8 @@ func TestGateRunsOnePhasePerRun(t *testing.T) {
 
 	next := r.commitInWorktree("c.txt", "c\n", "fix: c")
 	r.claim(3 * time.Second)
-	r.answerAs("reviewer", gateClean)
-	r.answerAs("silent-failure", gateClean)
+	r.answerAs("reviewer", testkit.GateClean)
+	r.answerAs("silent-failure", testkit.GateClean)
 	if code, out, last = r.gate(); code != 0 || last != "gate: clean, ready for the lead's ship" || len(r.runs()) != 5 {
 		t.Fatalf("delta: %d %s", code, out)
 	}
@@ -261,7 +261,7 @@ func TestGateFailedReviewerRecordsNothingAndIsRepeated(t *testing.T) {
 		"no verdict": {func(r *gateRig) { r.answerAs("silent-failure", "looks fine") }, "no Verdict: line"},
 		"empty":      {func(r *gateRig) { r.answerAs("silent-failure", " ") }, "empty answer"},
 		"every call refused": {func(r *gateRig) {
-			r.answerJSON("silent-failure", map[string]any{"result": gateClean, "is_error": false, "subtype": "success",
+			r.answerJSON("silent-failure", map[string]any{"result": testkit.GateClean, "is_error": false, "subtype": "success",
 				"permission_denials": []any{map[string]any{"tool_name": "Bash", "tool_input": map[string]any{"command": "cat a.go"}}, map[string]any{"tool_name": "Read", "tool_input": map[string]any{"file_path": "/x/a.go"}}}})
 			r.transcript("silent-failure", toolCall{"Bash", "git diff " + r.baseSHA + ".." + r.headSHA, false, "", ""}, toolCall{"Read", filepath.Join(r.worktree, "b.txt"), false, "", ""})
 		}, "and no Read of a changed file; 2 tool call(s) refused: Bash cat a.go; Read /x/a.go"},
@@ -270,9 +270,9 @@ func TestGateFailedReviewerRecordsNothingAndIsRepeated(t *testing.T) {
 			r.answerJSON("silent-failure", map[string]any{"result": "Verdict: ship", "is_error": false, "subtype": "error_max_turns"})
 		}, "ended with error_max_turns"},
 		"timeout": {func(r *gateRig) {
-			old := reviewTimeout
-			reviewTimeout = time.Second
-			r.t.Cleanup(func() { reviewTimeout = old })
+			old := gate.ReviewTimeout
+			gate.ReviewTimeout = time.Second
+			r.t.Cleanup(func() { gate.ReviewTimeout = old })
 			testkit.Write(r.t, filepath.Join(r.fake, "slow-silent-failure"), "")
 		}, "timed out"},
 	} {
@@ -364,7 +364,7 @@ func TestGateDeltaNeedsReadableEarlierReview(t *testing.T) {
 	r.setBrief("session", "lead (fresh reviewer)")
 	r.answered()
 	old := r.headSHA
-	if _, err := recordReview(r.taskDir, "reviewer", reviewFile(t, "Verdict: ship"), old, &strings.Builder{}); err != nil {
+	if _, err := gate.RecordReview(r.taskDir, "reviewer", testkit.ReviewFile(t, "Verdict: ship"), old, &strings.Builder{}); err != nil {
 		t.Fatal(err)
 	}
 	p := filepath.Join(r.taskDir, "reviews.jsonl")
@@ -406,9 +406,9 @@ func TestGateRenameFailureStillRecorded(t *testing.T) {
 	r := newGateRig(t, gateReviewAnswer)
 	r.setBrief("session", "lead (fresh reviewer)")
 	r.answered()
-	old := renameFile
-	renameFile = func(string, string) error { return errors.New("disk full") }
-	t.Cleanup(func() { renameFile = old })
+	old := gate.RenameFile
+	gate.RenameFile = func(string, string) error { return errors.New("disk full") }
+	t.Cleanup(func() { gate.RenameFile = old })
 	code, out, last := r.gate()
 	if code != 0 || last != "gate: fix round 1 sent (2 findings)" || !strings.Contains(out, "review reviewer: Verdict: fix first (1 important, 1 minor) "+filepath.Join(r.taskDir, "reviews")) ||
 		!strings.Contains(out, "review reviewer: recorded, but "+filepath.Join(r.taskDir, "review-reviewer.md")+" could not be written (disk full); the report is in ") {
@@ -465,7 +465,7 @@ func TestGateRiskNotProducedOrDelivered(t *testing.T) {
 
 func TestGateSubagentMode(t *testing.T) {
 	r := newGateRig(t, gateReviewAnswer)
-	r.setBrief("subagent", pkgSpecS)
+	r.setBrief("subagent", testkit.PkgSpecS)
 	if code, out, _ := r.gate("--risk-delivered"); code != 1 {
 		t.Fatalf("no risk file yet: %d %s", code, out)
 	}

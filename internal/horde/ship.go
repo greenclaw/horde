@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"horde/internal/buildinfo"
+	"horde/internal/gate"
 	"horde/internal/repo"
 	"horde/internal/report"
 )
@@ -498,11 +499,11 @@ func runShip(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	if !noTask {
-		if why := reviewGate(taskDir, sc.Head, sc.Head == "" || sc.Dirty); why != "" {
+		if why := gate.ReviewGate(taskDir, sc.Head, sc.Head == "" || sc.Dirty); why != "" {
 			fmt.Fprintln(stdout, "not accepted, nothing was run: "+why)
 			return 1
 		}
-		if why := critiqueRefusal(taskDir); why != "" {
+		if why := gate.CritiqueRefusal(taskDir); why != "" {
 			fmt.Fprintf(stdout, "not accepted, nothing was run: %s\n", why)
 			return 1
 		}

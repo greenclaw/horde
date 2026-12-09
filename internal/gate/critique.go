@@ -1,4 +1,4 @@
-package horde
+package gate
 
 import (
 	"crypto/sha256"
@@ -36,7 +36,7 @@ type critiqueRecord struct {
 	Proven  bool   `json:"proven"`
 }
 
-func runCritique(args []string, stdout, stderr io.Writer) int {
+func RunCritique(args []string, stdout, stderr io.Writer) int {
 	var pos []string
 	stats := ""
 	for i := 0; i < len(args); i++ {
@@ -234,9 +234,9 @@ func containsToken(s, run string) bool {
 	}
 }
 
-// critiqueRefusal is ship's one call: "" when the brief needs no recorded critique or the record matches its
+// CritiqueRefusal is ship's one call: "" when the brief needs no recorded critique or the record matches its
 // `Plan critique:` line, else the refusal reason.
-func critiqueRefusal(taskDir string) string {
+func CritiqueRefusal(taskDir string) string {
 	data, err := os.ReadFile(filepath.Join(taskDir, "brief.md"))
 	if err != nil {
 		return "the brief cannot be read (" + err.Error() + "), so its Plan critique line cannot be checked"

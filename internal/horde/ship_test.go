@@ -20,7 +20,7 @@ import (
 func shipFixture(t *testing.T, profileLine string) (mainDir, taskDir, head string) {
 	t.Helper()
 	mainDir, taskDir = testkit.TaskFixture(t)
-	setPackageReview(t, taskDir, "none")
+	testkit.SetPackageReview(t, taskDir, "none")
 	writeReport(t, taskDir, goodReport())
 	head = testkit.Git(t, mainDir, "rev-parse", "HEAD")
 	stopCheckWith(t, taskDir, `"head": "`+head+`", "dirty": false`)

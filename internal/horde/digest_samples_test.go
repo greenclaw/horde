@@ -6,6 +6,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"horde/internal/repo"
 )
 
 func TestDigestSamplesStratified(t *testing.T) {
@@ -99,7 +101,7 @@ func TestDigestSampleTriggerLines(t *testing.T) {
 				t.Fatalf("samples %q", samples)
 			}
 			lines := strings.Split(samples[0], "\n")
-			if head := strings.ReplaceAll(firstRunes(c.command, 160), "\n", "⏎"); lines[0] != head {
+			if head := strings.ReplaceAll(repo.FirstRunes(c.command, 160), "\n", "⏎"); lines[0] != head {
 				t.Errorf("head %q, want %q", lines[0], head)
 			}
 			if got := lines[1:]; len(got) != len(c.want) || len(got) > 0 && !reflect.DeepEqual(got, c.want) {
@@ -122,7 +124,7 @@ func TestDigestTriggerLineInHeredocBody(t *testing.T) {
 	command := "cat > /x/.horde/tasks/HOOK-3/fix2.py <<'EOF'\nimport json\n" + strings.Repeat("p = 'filler line of thirty ch'\n", 6) +
 		"cd /inside\nEOF\ncd /outside"
 	e.transcript(t, "personal", "s1.jsonl", bashUse(ts, "A", command), refusal(ts, "A", cdText))
-	want := []string{oneLine(command, 160) + "\nline 9: cd /inside (inside a heredoc body)\nline 11: cd /outside"}
+	want := []string{repo.OneLine(command, 160) + "\nline 9: cd /inside (inside a heredoc body)\nline 11: cd /outside"}
 	if got := digestJSON(t, "personal").Groups[cdKey].Samples; !reflect.DeepEqual(got, want) {
 		t.Errorf("samples\n got %q\nwant %q", got, want)
 	}

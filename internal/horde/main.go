@@ -42,6 +42,7 @@ import (
 	"strings"
 
 	"horde/internal/executor"
+	"horde/internal/gate"
 	"horde/internal/hooks"
 	"horde/internal/repo"
 	"horde/internal/report"
@@ -127,16 +128,16 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runWatch(args[1:], stdout, stderr)
 	}
 	if len(args) > 0 && args[0] == "gate" {
-		return runGate(args[1:], stdout, stderr)
+		return gate.RunGate(args[1:], stdin, stdout, stderr)
 	}
 	if len(args) > 0 && args[0] == "review" {
-		return runReview(args[1:], stdout, stderr)
+		return gate.RunReview(args[1:], stdout, stderr)
 	}
 	if len(args) > 0 && args[0] == "ship" {
 		return runShip(args[1:], stdout, stderr)
 	}
 	if len(args) > 0 && args[0] == "critique" {
-		return runCritique(args[1:], stdout, stderr)
+		return gate.RunCritique(args[1:], stdout, stderr)
 	}
 	if len(args) > 0 && args[0] == "digest" {
 		return runDigest(args[1:], stdout, stderr)

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"horde/internal/gate"
 	"horde/internal/testkit"
 )
 
@@ -192,7 +193,7 @@ func TestCritiqueFixRound1(t *testing.T) {
 	if err := os.MkdirAll(p, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if why := critiqueRefusal(taskDir); strings.Contains(why, "missing") {
+	if why := gate.CritiqueRefusal(taskDir); strings.Contains(why, "missing") {
 		t.Errorf("%s", why)
 	}
 }

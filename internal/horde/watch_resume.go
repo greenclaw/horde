@@ -111,7 +111,7 @@ func resumeExecutor(taskID, taskDir, repoCanon string, sc report.StopCheck, hasS
 		return fail("%v", err)
 	}
 	// a subagent task's stop check names the lead's own session and tree: the lead is not resumed
-	if m := modeRe.FindSubmatch(brief); m != nil && string(m[1]) == "subagent" || lead != "" && (execSess.Title == lead || execSess.ID == lead) {
+	if m := report.ModeRe.FindSubmatch(brief); m != nil && string(m[1]) == "subagent" || lead != "" && (execSess.Title == lead || execSess.ID == lead) {
 		rs.clearCandidate()
 		rs.Resumes = nil
 		return

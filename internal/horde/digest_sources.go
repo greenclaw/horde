@@ -89,7 +89,7 @@ func (d *digest) readPremise(home, path string) {
 		if r.Rule == nil || r.Holds == nil {
 			err = fmt.Errorf("results[%d] needs a rule name and a boolean holds", i)
 		} else {
-			rules = append(rules, premiseRule{*r.Rule, *r.Holds, oneLine(strings.TrimSpace(r.Output), sampleLen), state.ClaudeVersion, state.At})
+			rules = append(rules, premiseRule{*r.Rule, *r.Holds, repo.OneLine(strings.TrimSpace(r.Output), sampleLen), state.ClaudeVersion, state.At})
 		}
 	}
 	if err != nil {
@@ -167,7 +167,7 @@ func (d *digest) readLedgerRepeats(repos []string) {
 	})
 	for _, c := range commands {
 		sort.Strings(sessions[c])
-		d.LedgerRepeats = append(d.LedgerRepeats, ledgerRepeat{oneLine(c, sampleLen), runs[c], sessions[c]})
+		d.LedgerRepeats = append(d.LedgerRepeats, ledgerRepeat{repo.OneLine(c, sampleLen), runs[c], sessions[c]})
 	}
 }
 
@@ -234,7 +234,7 @@ func (d *digest) readFeedback(home string) {
 			if kind == "digest" || kind == "digest-error" { // the triage's own rows are not a signal
 				return true
 			}
-			kinds[kind] = append(kinds[kind], row{at, feedbackText{repo.Str(r, "ts"), oneLine(repo.Str(r, "text"), 200)}})
+			kinds[kind] = append(kinds[kind], row{at, feedbackText{repo.Str(r, "ts"), repo.OneLine(repo.Str(r, "text"), 200)}})
 			d.Totals.Feedback++
 		}
 		return true
