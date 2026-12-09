@@ -1,0 +1,214 @@
+package horde
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"horde/internal/ship"
+	"horde/internal/testkit"
+)
+
+// profileSetRepo is a repository whose profile is text; it returns the main checkout and the profile path.
+func profileSetRepo(t *testing.T, text string) (string, string) {
+	t.Helper()
+	t.Setenv("HORDE_HOME", t.TempDir())
+	mainDir, _ := testkit.Repo(t)
+	if err := os.MkdirAll(filepath.Join(mainDir, ".horde"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(mainDir, ".horde", "profile.md")
+	testkit.Write(t, p, text)
+	return mainDir, p
+}
+
+func profileSet(dir string, args ...string) (int, string) {
+	var out, errb bytes.Buffer
+	code := run(append(append([]string{"profile", "set"}, args...), "--dir", dir), &out, &errb)
+	return code, out.String() + errb.String()
+}
+
+func TestProfileSetSyncedTODOForm(t *testing.T) {
+	synced, _ := syncProfile("# p\n## Executors\nDelegation policy: x\n", profileMD)
+	main, p := profileSetRepo(t, synced)
+	if code, out := profileSet(main, "Ship by gate", "on"); code != 0 || !strings.Contains(out, "profile: Ship by gate: off -> on") {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+	got := testkit.Read(t, p)
+	if profileField(got, "Ship by gate") != "on" || !strings.Contains(got, "\nShip by gate: on <!-- on: a clean horde gate") {
+		t.Errorf("profile:\n%s", got)
+	}
+	if strings.Count(got, "Ship by gate:") != 1 {
+		t.Errorf("line duplicated:\n%s", got)
+	}
+}
+
+func TestProfileSetLabelledShipCommand(t *testing.T) {
+	main, p := profileSetRepo(t, profileMD)
+	if code, out := profileSet(main, "ship command", "merge"); code != 0 {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+	want := "Ship command (the lead runs it through `horde ship`; `{pr}` is the pull request number): merge <!-- none:"
+	if got := testkit.Read(t, p); !strings.Contains(got, want) || strings.Count(got, "Ship command") != 1 {
+		t.Errorf("profile:\n%s", got)
+	}
+	if got := ship.ShipCommand(p); got != "merge" { // the reader horde ship uses sees the whole value
+		t.Errorf("ShipCommand = %q", got)
+	}
+	if code, out := profileSet(main, "Ship command", "none"); code != 0 {
+		t.Fatalf("none: exit %d: %s", code, out)
+	}
+}
+
+func TestProfileSetAppendsMissingKey(t *testing.T) {
+	main, p := profileSetRepo(t, profileMD)
+	if code, out := profileSet(main, "Lint", "make lint", "semgrep"); code != 0 {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+	if code, out := profileSet(main, "New key", "x"); code != 0 || !strings.Contains(out, "New key:  -> x") {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+	got := testkit.Read(t, p)
+	if profileField(got, "Lint") != "make lint semgrep" || !strings.HasSuffix(got, "\nNew key: x\n") {
+		t.Errorf("profile:\n%s", got)
+	}
+}
+
+func TestProfileSetRefusals(t *testing.T) {
+	main, p := profileSetRepo(t, profileMD)
+	for _, args := range [][]string{
+		{"Beck", "off"}, {"Code dirs", "none"}, {"Open dirs", "docs"}, {"beck", "on"}, {" Code dirs", "none"},
+		{"Code dirs (x)", "none"}, {"Ship command", "make ship"}, {"Ship commandX", "merge"},
+		{"Ship command (the lead runs it through `horde ship`; `{pr}` is the pull request number)", "make ship"},
+		{"Post-accept paths", "**"}, {"- post-accept paths", "docs/**"},
+		{"- Ship command", "make ship"}, {"- - Ship command", "x"}, {"* Code dirs", "none"}, {"  + Beck", "on"},
+		{"Lint\nBeck", "on"}, {"", "x"}, {"a:b", "x"}, {"a <!-- c", "x"}, {"Lint", ""}, {"Lint", "a\nBeck: on"},
+	} {
+		if code, out := profileSet(main, args...); code != 1 || !strings.Contains(out, "refused") {
+			t.Errorf("%q: exit %d: %s", args, code, out)
+		}
+	}
+	if got := testkit.Read(t, p); got != profileMD {
+		t.Errorf("profile changed:\n%s", got)
+	}
+}
+
+func TestProfileSetLogsWhenBeck(t *testing.T) {
+	main, _ := profileSetRepo(t, profileMD)
+	data := os.Getenv("HORDE_HOME")
+	if err := os.MkdirAll(filepath.Join(data, "beck"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, filepath.Join(data, "beck", beckID(main)+".json"), "{}\n")
+	if code, out := profileSet(main, "Ship by gate", "on"); code != 0 {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+	log := testkit.Read(t, filepath.Join(data, "beck", "log.jsonl"))
+	if !strings.Contains(log, `"event":"profile-set"`) || !strings.Contains(log, `"key":"Ship by gate"`) || !strings.Contains(log, `"new":"on"`) {
+		t.Errorf("log: %s", log)
+	}
+}
+
+func TestProfileSetListLineAndDirWord(t *testing.T) {
+	main, p := profileSetRepo(t, "# p\n  - Lint: old <!-- c -->\n")
+	if code, out := profileSet(main, "Lint", "a", "--dir", "b"); code != 0 || !strings.Contains(out, "Lint: old -> a --dir b") {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+	if got := testkit.Read(t, p); got != "# p\n  - Lint: a --dir b <!-- c -->\n" {
+		t.Errorf("profile:\n%s", got)
+	}
+	var out, errb bytes.Buffer
+	if code := run([]string{"profile", "set", "Lint", "x", "--dir"}, &out, &errb); code != 64 {
+		t.Errorf("bare --dir: exit %d", code)
+	}
+}
+
+func TestProfileSetLineForms(t *testing.T) {
+	for _, c := range []struct{ before, key, value, after string }{
+		{"Tests (unit, fast): make t\n", "Tests", "make all", "Tests (unit, fast): make all\n"},
+		{"Foo (note: x): v\n", "Foo", "new", "Foo (note: x): new\n"},
+		{"Lint: a <!-- one --> <!-- two -->\n", "Lint", "b", "Lint: b <!-- one --> <!-- two -->\n"},
+		{"Post_accept: a\n", "Post_accept", "b", "Post_accept: b\n"},
+	} {
+		main, p := profileSetRepo(t, c.before)
+		if code, out := profileSet(main, c.key, c.value); code != 0 {
+			t.Errorf("%q: exit %d: %s", c.before, code, out)
+		}
+		if got := testkit.Read(t, p); got != c.after {
+			t.Errorf("%q: profile %q, want %q", c.before, got, c.after)
+		}
+	}
+}
+
+func TestProfileSetRefusesShadowedLine(t *testing.T) { // an earlier "Lint extra" line is what the readers would take
+	main, p := profileSetRepo(t, "Lint extra: a\n")
+	if code, out := profileSet(main, "Lint", "b"); code != 1 || !strings.Contains(out, "refused") {
+		t.Errorf("exit %d: %s", code, out)
+	}
+	if got := testkit.Read(t, p); got != "Lint extra: a\n" {
+		t.Errorf("profile changed: %q", got)
+	}
+}
+
+func TestProfileSetNoBeckNoLogDirEqMissingProfile(t *testing.T) {
+	main, p := profileSetRepo(t, profileMD)
+	var out, errb bytes.Buffer
+	if code := run([]string{"profile", "set", "Lint", "x", "--dir=" + main}, &out, &errb); code != 0 {
+		t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
+	}
+	if profileField(testkit.Read(t, p), "Lint") != "x" {
+		t.Errorf("--dir= not used")
+	}
+	if _, err := os.Stat(filepath.Join(os.Getenv("HORDE_HOME"), "beck", "log.jsonl")); !os.IsNotExist(err) {
+		t.Errorf("log row without a beck: %v", err)
+	}
+	if err := os.Remove(p); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := profileSet(main, "Lint", "x"); code != 1 || !strings.Contains(out, "horde init") {
+		t.Errorf("missing profile: exit %d: %s", code, out)
+	}
+}
+
+func TestProfileSetRefusesMarkerOnlyKey(t *testing.T) {
+	for _, text := range []string{"", profileMD} {
+		main, p := profileSetRepo(t, text)
+		for _, key := range []string{"- ", "* ", "  + "} {
+			if code, out := profileSet(main, key, "x"); code != 1 || !strings.Contains(out, "refused") {
+				t.Errorf("%q: exit %d: %s", key, code, out)
+			}
+		}
+		if got := testkit.Read(t, p); got != text {
+			t.Errorf("profile changed: %q", got)
+		}
+	}
+}
+
+func TestProfileSetBeckStatErrorFails(t *testing.T) { // an unreadable beck dir is not "no beck"
+	main, p := profileSetRepo(t, profileMD)
+	dir := filepath.Join(os.Getenv("HORDE_HOME"), "beck")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, filepath.Join(dir, beckID(main)+".json"), "{}\n")
+	if err := os.Chmod(dir, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(dir, 0o700) })
+	code, out := profileSet(main, "Lint", "x")
+	if code != 1 || !strings.Contains(out, "profile: written, but the beck log row failed") {
+		t.Errorf("exit %d: %s", code, out)
+	}
+	if profileField(testkit.Read(t, p), "Lint") != "x" {
+		t.Errorf("profile not written")
+	}
+}
+
+func TestBeckExcludesProfile(t *testing.T) {
+	if !slices.Contains(beckExcluded, "horde profile *") || slices.Contains(beckExcluded, "horde beck *") {
+		t.Errorf("beckExcluded = %q", beckExcluded)
+	}
+}
