@@ -193,6 +193,24 @@ func TestShipOneArgumentWithoutShipCommandIsUnchanged(t *testing.T) {
 	r.unchanged("none", before, out)
 }
 
+// A merge the owner staged before the ship (a clean tree, MERGE_HEAD present) is refused and left as it was.
+func TestShipMergeRefusesAMergeInProgress(t *testing.T) {
+	r := newDoneRig(t)
+	before := r.mainCommit(map[string]string{"c.txt": "c\n"})
+	testkit.Git(t, r.main, "merge", "-q", "-s", "ours", "--no-ff", "--no-commit", r.branch)
+	code, out := r.shipLocal("merge")
+	if code != 1 || !strings.Contains(out, "a merge is in progress in "+r.main+"; conclude or abort it first") {
+		t.Errorf("%d %s", code, out)
+	}
+	if !exists(filepath.Join(r.main, ".git", "MERGE_HEAD")) || testkit.Git(t, r.main, "rev-parse", "HEAD") != before || exists(filepath.Join(r.task, "ship.json")) {
+		t.Error("the staged merge was touched or something shipped")
+	}
+	if log := r.log(); strings.Contains(log, "merge --abort") || strings.Contains(log, "merge --ff") {
+		t.Errorf("ran a merge:\n%s", log)
+	}
+	r.untouched("merge in progress", out)
+}
+
 // The executor's worktree is already gone (removed by hand after acceptance): nothing to check there, the merge goes on.
 func TestShipMergeWithTheExecutorTreeGone(t *testing.T) {
 	r := newDoneRig(t)

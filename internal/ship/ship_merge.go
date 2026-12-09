@@ -69,6 +69,13 @@ func shipMerge(t shipTask, keep bool, stdout, stderr io.Writer) int {
 	if st != "" {
 		return refuse("the main checkout %s has uncommitted changes to tracked files:\n%s", t.main, st)
 	}
+	// a merge staged before horde ship (e.g. -s ours --no-commit leaves a clean tree): --abort below must undo only ours
+	switch inMerge, err := mergeInProgress(t.main); {
+	case err != nil:
+		return refuse("%v", err)
+	case inMerge:
+		return refuse("a merge is in progress in %s; conclude or abort it first", t.main)
+	}
 	say := func(format string, a ...any) { fmt.Fprintf(stderr, format+"\n", a...) }
 	if err := (leftover{tree: t.tree}).checkClean(say); err != nil {
 		return refuse("%v", err)
@@ -103,15 +110,10 @@ func shipMerge(t shipTask, keep bool, stdout, stderr io.Writer) int {
 // mergeFailure aborts a merge git left in progress and says why it failed; the base branch is where it was unless the
 // abort itself failed, which the message then says.
 func mergeFailure(t shipTask, mergeErr error) string {
-	// --git-path: .git may be a file (a separate git dir)
-	mergeHead, err := repo.GitOut("-C", t.main, "rev-parse", "--git-path", "MERGE_HEAD")
-	if err != nil {
+	switch inMerge, err := mergeInProgress(t.main); {
+	case err != nil:
 		return fmt.Sprintf("the merge of %s into %s failed (%v) and whether git left it in progress is unknown (%v): check %s by hand", t.tip, t.base, mergeErr, err, t.main)
-	}
-	if !filepath.IsAbs(mergeHead) {
-		mergeHead = filepath.Join(t.main, mergeHead)
-	}
-	if _, err := os.Stat(mergeHead); errors.Is(err, os.ErrNotExist) {
+	case !inMerge:
 		return fmt.Sprintf("the merge of %s into %s failed: %v", t.tip, t.base, mergeErr)
 	}
 	unmerged, _ := repo.GitOut("-C", t.main, "diff", "--name-only", "--diff-filter=U")
@@ -122,4 +124,23 @@ func mergeFailure(t shipTask, mergeErr error) string {
 		return fmt.Sprintf("the merge of %s into %s conflicts in %s; aborted, %s is unchanged", t.tip, t.base, strings.Join(strings.Fields(unmerged), ", "), t.base)
 	}
 	return fmt.Sprintf("the merge of %s into %s failed: %v; aborted, %s is unchanged", t.tip, t.base, mergeErr, t.base)
+}
+
+// mergeInProgress: main has a MERGE_HEAD, found through git since .git may be a file (a separate git dir).
+func mergeInProgress(main string) (bool, error) {
+	path, err := repo.GitOut("-C", main, "rev-parse", "--git-path", "MERGE_HEAD")
+	if err != nil {
+		return false, err
+	}
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(main, path)
+	}
+	switch _, err := os.Stat(path); {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, os.ErrNotExist):
+		return false, nil
+	default:
+		return false, err
+	}
 }
