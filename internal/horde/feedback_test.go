@@ -160,6 +160,18 @@ func TestFeedbackShortTextRowUnchanged(t *testing.T) {
 	}
 }
 
+func TestFeedbackShowFullTextWithInvalidUTF8InThePrefix(t *testing.T) {
+	dir := testkit.FbHome(t)
+	full := strings.Repeat("x", 100) + "\xff" + strings.Repeat("y", 9899) // 10000 bytes, a stray byte in the kept part
+	if code, _ := horde(t, "feedback", full); code != 0 {
+		t.Fatal(code)
+	}
+	id := feedback.FeedbackID(testkit.FbRows[feedback.FeedbackRow](t, dir)[0])
+	if code, out := horde(t, "feedback", "show", id); code != 0 || !strings.HasSuffix(out, "text: "+full+"\n") {
+		t.Errorf("show: %d %q", code, out[len(out)-200:])
+	}
+}
+
 func TestFeedbackFullTextDirTightenedTo0700(t *testing.T) {
 	dir := testkit.FbHome(t)
 	if err := os.Mkdir(filepath.Join(dir, "feedback"), 0o755); err != nil {
