@@ -28,8 +28,9 @@ const (
 )
 
 var (
-	exitRe   = regexp.MustCompile(`Exit code (\d+)`)
-	LaunchRe = regexp.MustCompile(`^\s*(?:(?:\[agent-deck from:[^\]]*\]|<teammate-message\b(?:"[^"]*"|'[^']*'|[^>"'])*>)\s*)*Task ([A-Za-z0-9][A-Za-z0-9._-]*):`)
+	baseBranchRe = regexp.MustCompile(`Base:[ \t]*([^ \t\r\n@]*)`) // the branch of "Base: <branch> @ <sha>", as ship/done.go reads it
+	exitRe       = regexp.MustCompile(`Exit code (\d+)`)
+	LaunchRe     = regexp.MustCompile(`^\s*(?:(?:\[agent-deck from:[^\]]*\]|<teammate-message\b(?:"[^"]*"|'[^']*'|[^>"'])*>)\s*)*Task ([A-Za-z0-9][A-Za-z0-9._-]*):`)
 )
 
 // exit1Meaning is the Bash tool's returnCodeInterpretation vocabulary for the grep family's exit 1, which
@@ -408,12 +409,18 @@ func stopHook(ev map[string]any) string {
 	ledger := filepath.Join(main, ".horde", "ledger", report.Sanitize(sessionID)+".jsonl")
 	problems := report.ReportProblems(taskDir, []string{ledger}, false, cwd)
 	sc := report.StopCheck{CheckedAt: time.Now().Format(time.RFC3339Nano), Key: key, Session: sessionID}
+	head, _ := repo.GitOut("-C", cwd, "rev-parse", "HEAD")
+	uncommitted := false // the report is valid; the work is not committed
+	if len(problems) == 0 {
+		problems = nothingCommitted(taskDir, cwd, head)
+		uncommitted = len(problems) > 0
+	}
 	guardPath := filepath.Join(sessions, key+".guard.json")
 	if len(problems) == 0 {
-		sc.OK, sc.ReportSHA256 = true, report.FileSum(filepath.Join(taskDir, "report.json"))
+		sc.OK, sc.ReportSHA256, sc.Head = true, report.FileSum(filepath.Join(taskDir, "report.json")), head
 		sc.Tree, _ = repo.GitOut("-C", cwd, "rev-parse", "--show-toplevel")
-		sc.Head, _ = repo.GitOut("-C", cwd, "rev-parse", "HEAD")
-		st, err := repo.GitOut("-C", cwd, "status", "--porcelain", "--untracked-files=no")
+		// Untracked files count (ignored ones do not): a new file never added is work the head does not hold.
+		st, err := repo.GitOut("-C", cwd, "status", "--porcelain", "--untracked-files=normal")
 		sc.Dirty = err != nil || st != ""
 		_ = repo.WriteJSONMode(filepath.Join(taskDir, "stop-check.json"), sc, 0o600)
 		_ = os.Remove(guardPath)
@@ -440,9 +447,51 @@ func stopHook(ev map[string]any) string {
 	_ = repo.WriteJSONMode(guardPath, g, 0o600)
 	reason := fmt.Sprintf("Stop refused: %s is missing or invalid.\n- %s\n`horde report new %s` creates the skeleton; fill it, run each Done-when command as its own command without a pipe after your last change, then re-check with `horde report check %s --session %s --fresh %s` before you finish.",
 		filepath.Join(taskDir, "report.json"), strings.Join(problems, "\n- "), taskDir, taskDir, sessionID, cwd)
+	if uncommitted { // the report and the checks passed: the report advice above would send the executor in a circle
+		reason = "Stop refused: " + problems[0]
+	}
 	feedback.RecordRefusal(main, sessionID, repo.Str(ev, "agent_id"), taskDir, problems, false)
 	out, _ := json.Marshal(map[string]string{"decision": "block", "reason": reason})
 	return string(out)
+}
+
+// nothingCommitted refuses a session-mode claim whose head is still the brief's Base while the report lists changed
+// files: the work is only in the tree (often untracked), and the gate and ship act on the recorded head.
+func nothingCommitted(taskDir, cwd, head string) []string {
+	brief, err := os.ReadFile(filepath.Join(taskDir, "brief.md"))
+	if err != nil || head == "" {
+		return nil
+	}
+	if m := report.ModeRe.FindSubmatch(brief); m == nil || string(m[1]) != "session" {
+		return nil
+	}
+	m := report.BaseRe.FindSubmatch(brief)
+	if m == nil {
+		return nil
+	}
+	base := string(m[1])
+	// Nothing of its own: head is Base (a prefix match needs no lookup, so an abbreviation that became ambiguous still
+	// matches; a Base object that is missing cannot be head), or head is already in the Base branch, as after a
+	// fast-forward merge of it.
+	own := !strings.HasPrefix(head, base)
+	if b := baseBranchRe.FindSubmatch(brief); own && b != nil && len(b[1]) > 0 {
+		for _, ref := range []string{"refs/remotes/origin/" + string(b[1]), "refs/heads/" + string(b[1])} {
+			if _, err := repo.GitOut("-C", cwd, "merge-base", "--is-ancestor", head, ref); err == nil {
+				own = false
+				break
+			}
+		}
+	}
+	if own {
+		return nil
+	}
+	var r struct {
+		ChangedFiles []any `json:"changed_files"`
+	}
+	if data, err := os.ReadFile(filepath.Join(taskDir, "report.json")); err != nil || json.Unmarshal(data, &r) != nil || len(r.ChangedFiles) == 0 {
+		return nil
+	}
+	return []string{fmt.Sprintf("nothing committed: head %.7s has no commit beyond Base %s but the report lists changed files; commit your work on the task branch and claim again (move scratch files to %s or delete them)", head, base, taskDir)}
 }
 
 // cachedTask answers "which task is this key an executor of" from the cache, or from the transcript the first time.
