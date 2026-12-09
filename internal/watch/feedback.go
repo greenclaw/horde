@@ -1,4 +1,4 @@
-package horde
+package watch
 
 // Feedback: the `horde feedback` CLI over the store in internal/feedback, where sessions record what went wrong with
 // horde and the stop hook records its own refusals.
@@ -17,7 +17,7 @@ import (
 	"horde/internal/repo"
 )
 
-func runFeedback(args []string, stdout, stderr io.Writer) int {
+func RunFeedback(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) > 0 && args[0] == "show" {
 		if len(args) != 2 {
 			fmt.Fprintln(stderr, "usage: horde feedback show <id>")

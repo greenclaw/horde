@@ -123,7 +123,7 @@ func collectDigest(d *digest, home, premiseState string) error {
 	if err := d.readTranscripts(home); err != nil {
 		return err
 	}
-	registered, err := readRepos()
+	registered, err := repo.ReadRepos()
 	if err != nil {
 		return err
 	}

@@ -28,7 +28,7 @@ type sendRig struct {
 func newSendRig(t *testing.T, tool string) *sendRig {
 	t.Helper()
 	r := &sendRig{statusRig: newStatusRig(t, "SD-1", "feature/task/SD-1")}
-	executable(t, filepath.Join(r.bin, "agent-deck"), `#!/bin/sh
+	testkit.Executable(t, filepath.Join(r.bin, "agent-deck"), `#!/bin/sh
 printf '%s\n' "$*" >> "$FAKE/deck.log"
 if [ "$1" = "-p" ]; then shift 2; fi
 case "$1 $2" in
@@ -157,7 +157,7 @@ func TestSendRefused(t *testing.T) {
 		}, "executor's session cannot be found"},
 		"agent-deck fails": {func(r *sendRig) {
 			r.looked(0)
-			executable(r.t, filepath.Join(r.bin, "agent-deck"), "#!/bin/sh\nprintf '%s\\n' 'boom' 'second line' >&2; exit 1\n")
+			testkit.Executable(r.t, filepath.Join(r.bin, "agent-deck"), "#!/bin/sh\nprintf '%s\\n' 'boom' 'second line' >&2; exit 1\n")
 		}, "boom second line"},
 		"no worktree for the task": {func(r *sendRig) {
 			r.looked(0)
@@ -448,7 +448,7 @@ func TestSendWaitsForTheFinalState(t *testing.T) {
 	r := newSendRig(t, "claude")
 	r.looked(0)
 	// queued on the first two questions, then landed
-	executable(t, filepath.Join(r.bin, "agent-deck"), strings.Replace(testkit.Read(t, filepath.Join(r.bin, "agent-deck")),
+	testkit.Executable(t, filepath.Join(r.bin, "agent-deck"), strings.Replace(testkit.Read(t, filepath.Join(r.bin, "agent-deck")),
 		`"session send-status") cat "$FAKE/delivery.json" ;;`,
 		`"session send-status") echo x >> "$FAKE/asked"; if [ "$(wc -l < "$FAKE/asked")" -lt 3 ]; then echo '{"state":"typed"}'; else cat "$FAKE/delivery.json"; fi ;;`, 1))
 	executor.SendPollLimit = time.Minute

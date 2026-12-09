@@ -2,7 +2,7 @@ package horde
 
 // End-to-end test of the delegation cycle. It drives the BUILT binary through its command line and stdin only,
 // with hook events taken from testdata/events (shaped on the captures of the live run), never through Go functions
-// of the package. The helpers Git, Repo, Write and Read are plain test utilities from internal/testkit.
+// of the package. The helpers Binary, Git, Repo, Write and Read are plain test utilities from internal/testkit.
 
 import (
 	"bytes"
@@ -12,48 +12,17 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"horde/internal/testkit"
 )
 
-var (
-	e2eOnce sync.Once
-	e2eDir  string
-	e2eBin  string
-	e2eErr  string
-)
-
 func TestMain(m *testing.M) {
 	root := testkit.Setup()
 	code := m.Run()
 	os.RemoveAll(root)
-	if e2eDir != "" {
-		os.RemoveAll(e2eDir)
-	}
 	os.Exit(code)
-}
-
-// binary builds horde once per test run.
-func binary(t *testing.T) string {
-	t.Helper()
-	e2eOnce.Do(func() {
-		dir, err := os.MkdirTemp("", "horde-e2e-")
-		if err != nil {
-			e2eErr = err.Error()
-			return
-		}
-		e2eDir, e2eBin = dir, filepath.Join(dir, "horde")
-		if out, err := exec.Command("go", "build", "-o", e2eBin, "../../cmd/horde").CombinedOutput(); err != nil {
-			e2eErr = "go build: " + err.Error() + "\n" + string(out)
-		}
-	})
-	if e2eErr != "" {
-		t.Fatal(e2eErr)
-	}
-	return e2eBin
 }
 
 type result struct {
@@ -64,7 +33,7 @@ type result struct {
 // run2 executes the binary. HORDE_WORKER would silence every hook, so it is removed from the environment.
 func run2(t *testing.T, stdinText string, args ...string) result {
 	t.Helper()
-	cmd := exec.Command(binary(t), args...)
+	cmd := exec.Command(testkit.Binary(t), args...)
 	cmd.Stdin = strings.NewReader(stdinText)
 	for _, kv := range os.Environ() {
 		if !strings.HasPrefix(kv, "HORDE_WORKER=") {

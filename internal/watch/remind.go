@@ -1,4 +1,4 @@
-package horde
+package watch
 
 // Remind: dated checks in <data dir>/reminders.jsonl, offered by `horde watch` on or after their due date.
 
@@ -29,7 +29,7 @@ func reminderID(r reminderRow) string {
 	return "rm-" + repo.Sum(r.TS + "\n" + r.Due + "\n" + r.Repo + "\n" + r.Text)[:10]
 }
 
-func runRemind(args []string, stdout, stderr io.Writer) int {
+func RunRemind(args []string, stdout, stderr io.Writer) int {
 	if len(args) > 0 && (args[0] == "-h" || args[0] == "--help") {
 		fmt.Fprintln(stdout, remindUsage)
 		return 0

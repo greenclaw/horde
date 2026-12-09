@@ -4,52 +4,13 @@ package horde
 // `horde init` adds its repository; `horde init --all` refreshes every one.
 
 import (
-	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"horde/internal/repo"
 )
-
-func reposFile() (string, error) {
-	dir, err := repo.DataDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(dir, "repos"), nil
-}
-
-func readRepos() ([]string, error) {
-	path, err := reposFile()
-	if err != nil {
-		return nil, err
-	}
-	data, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	var repos []string
-	for _, l := range strings.Split(string(data), "\n") {
-		if l = strings.TrimSpace(l); l != "" {
-			repos = append(repos, l)
-		}
-	}
-	return repos, nil
-}
-
-// canon is the cleaned path with symlinks resolved; a path that cannot be resolved (gone) stays cleaned.
-func canon(p string) string {
-	if r, err := filepath.EvalSymlinks(p); err == nil {
-		p = r
-	}
-	return filepath.Clean(p)
-}
 
 // register adds the main checkout of the repository that holds dir, unless it is already listed.
 func register(dir string) error {
@@ -57,17 +18,17 @@ func register(dir string) error {
 	if err != nil {
 		return err
 	}
-	main := canon(filepath.Dir(common))
-	repos, err := readRepos()
+	main := repo.Canon(filepath.Dir(common))
+	repos, err := repo.ReadRepos()
 	if err != nil {
 		return err
 	}
 	for _, r := range repos {
-		if canon(r) == main {
+		if repo.Canon(r) == main {
 			return nil
 		}
 	}
-	path, err := reposFile()
+	path, err := repo.ReposFile()
 	if err != nil {
 		return err
 	}
@@ -130,7 +91,7 @@ func runInit(args []string, stdout, stderr io.Writer) int {
 
 // initAll refreshes every registered repository; a path that is gone or has no .horde/ is skipped and stays listed.
 func initAll(stdout, stderr io.Writer) int {
-	repos, err := readRepos()
+	repos, err := repo.ReadRepos()
 	if err != nil {
 		fmt.Fprintln(stderr, "horde:", err)
 		return 1
@@ -150,7 +111,7 @@ func initAll(stdout, stderr io.Writer) int {
 		if err != nil {
 			fmt.Fprintf(stderr, "horde: %s: %v\n", r, err) // exit code stays: one broken entry must not fail every ship
 		}
-		if err != nil || canon(filepath.Dir(common)) != canon(r) {
+		if err != nil || repo.Canon(filepath.Dir(common)) != repo.Canon(r) {
 			fmt.Fprintf(stdout, "skipped: %s: not the main checkout of a git repository\n", r)
 			continue
 		}

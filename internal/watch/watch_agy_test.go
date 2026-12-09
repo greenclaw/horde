@@ -1,6 +1,7 @@
-package horde
+package watch
 
 import (
+	"horde/internal/repo"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -40,7 +41,7 @@ func TestWatchStalledAntigravityFoundByWorkspace(t *testing.T) {
 	}
 	out := r.tick()
 	msg := r.sent("lead-1")
-	if !strings.Contains(msg, "WSW1: Antigravity executor idle since "+oldTime.Format(time.RFC3339)) || r.received("lead-1", stalledEventID(canon(brief), oldTime)) != 1 {
+	if !strings.Contains(msg, "WSW1: Antigravity executor idle since "+oldTime.Format(time.RFC3339)) || r.received("lead-1", stalledEventID(repo.Canon(brief), oldTime)) != 1 {
 		t.Fatalf("workspace route should find the conversation:\n%s\nout:\n%s", msg, out)
 	}
 	if strings.Contains(out, "workspace lookup failed") {

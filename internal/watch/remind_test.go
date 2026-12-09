@@ -1,4 +1,4 @@
-package horde
+package watch
 
 import (
 	"crypto/sha256"

@@ -1,8 +1,9 @@
-package horde
+package watch
 
 import (
 	"encoding/json"
 	"fmt"
+	"horde/internal/repo"
 	"os"
 	"path/filepath"
 	"strings"
@@ -90,7 +91,7 @@ func resumedOnTheNextTick(t *testing.T, msgResult string) {
 	if rows := testkit.Read(t, filepath.Join(dir, "sends.jsonl")); !strings.Contains(rows, `"kind":"resume","file":"","head":"","status_at":"","result":"queued","send_id":"s-exec-cc-`) {
 		t.Fatalf("no resume row:\n%s", rows)
 	}
-	if fileExists(filepath.Join(dir, "status.json")) {
+	if repo.FileExists(filepath.Join(dir, "status.json")) {
 		t.Fatal("the watch wrote status.json")
 	}
 	if strings.Contains(r.sent("lead-1"), "API overload") {
@@ -168,7 +169,7 @@ func TestWatchResumeNoticeAfterThreeResumes(t *testing.T) {
 	}
 	testkit.Write(t, filepath.Join(r.home, "watch.json"), string(b))
 	r.tick()
-	id := resumeNoticeID(canon(dir), "2026-12-07T07:39:38.927Z")
+	id := resumeNoticeID(repo.Canon(dir), "2026-12-07T07:39:38.927Z")
 	if resumes(r) != 3 || r.received("lead-1", id) != 1 || !strings.Contains(r.sent("lead-1"), "3 resumes within 1h0m0s did not help") {
 		t.Fatalf("resumes=%d lead:\n%s", resumes(r), r.sent("lead-1"))
 	}
@@ -185,7 +186,7 @@ func TestWatchResumeNoticeAfterAFailedResume(t *testing.T) {
 	r.tick() // resume queued
 	r.tick() // settled as failed: notice
 	r.tick()
-	id := resumeNoticeID(canon(dir), "2026-12-07T07:39:38.927Z")
+	id := resumeNoticeID(repo.Canon(dir), "2026-12-07T07:39:38.927Z")
 	if resumes(r) != 1 || r.received("lead-1", id) != 1 || !strings.Contains(r.sent("lead-1"), "the resume message failed or is uncertain") {
 		t.Fatalf("resumes=%d lead:\n%s", resumes(r), r.sent("lead-1"))
 	}
@@ -219,7 +220,7 @@ func TestWatchResumeCapAcrossNewOverloads(t *testing.T) {
 	}
 	r.tick() // first seen
 	r.tick() // the fourth within the hour: the notice
-	id := resumeNoticeID(canon(dir), last)
+	id := resumeNoticeID(repo.Canon(dir), last)
 	if resumes(r) != 3 || r.received("lead-1", id) != 1 {
 		t.Fatalf("resumes=%d lead:\n%s", resumes(r), r.sent("lead-1"))
 	}
@@ -240,7 +241,7 @@ func TestWatchResumeStoppedSessionRaisesTheNotice(t *testing.T) {
 			r.transcript(wt, "stopped", tr)
 			r.tick()
 			r.tick()
-			id := resumeNoticeID(canon(dir), "2026-12-07T07:39:38.927Z")
+			id := resumeNoticeID(repo.Canon(dir), "2026-12-07T07:39:38.927Z")
 			if r.received("lead-1", id) != 1 || !strings.Contains(r.sent("lead-1"), reason) {
 				t.Fatalf("resumes=%d lead:\n%s", resumes(r), r.sent("lead-1"))
 			}
@@ -254,7 +255,7 @@ func TestWatchResumeNoticeNotRepeatedAfterAFailedLookup(t *testing.T) {
 	for range 8 {
 		r.tick()
 	}
-	id := resumeNoticeID(canon(dir), "2026-12-07T07:39:38.927Z")
+	id := resumeNoticeID(repo.Canon(dir), "2026-12-07T07:39:38.927Z")
 	if r.received("lead-1", id) != 1 {
 		t.Fatalf("no notice:\n%s", r.sent("lead-1"))
 	}
@@ -305,7 +306,7 @@ func TestWatchResumeFailedCheckDoesNotSeedALaterClaim(t *testing.T) {
 	sc := report.StopCheck{OK: true, Tree: wt, Session: "cc-sess-1", ReportSHA256: "s2", Head: "h2", CheckedAt: time.Now().Format(time.RFC3339Nano)}
 	r.writeStopCheck(dir, sc)
 	r.tick()
-	if r.received("lead-1", claimedEventID(canon(dir), sc)) != 1 {
+	if r.received("lead-1", claimedEventID(repo.Canon(dir), sc)) != 1 {
 		t.Fatalf("claim not offered:\n%s", r.sent("lead-1"))
 	}
 }

@@ -1,4 +1,4 @@
-package horde
+package watch
 
 import (
 	"os"
@@ -19,7 +19,7 @@ func (r *deckRig) peekFake() {
 	if err := os.Rename(real, real+".real"); err != nil {
 		r.t.Fatal(err)
 	}
-	executable(r.t, real, `#!/bin/sh
+	testkit.Executable(r.t, real, `#!/bin/sh
 if [ "$1" = -p ]; then n=3; else n=1; fi
 eval "sub=\${$n} verb=\${$((n+1))} who=\${$((n+3))}"
 if [ "$sub $verb" = "inbox peek" ]; then

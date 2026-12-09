@@ -2,6 +2,7 @@ package horde
 
 import (
 	"encoding/json"
+	"horde/internal/feedback"
 	"os"
 	"path/filepath"
 	"strings"
@@ -497,4 +498,49 @@ func TestSessionStartHook(t *testing.T) {
 			t.Errorf("got (%d, %q), want (0, \"\")", code, out)
 		}
 	})
+}
+
+func TestStopRefusalRecordsOneRowAndAllowedStopNone(t *testing.T) {
+	dir := testkit.FbHome(t)
+	mainDir, taskDir := testkit.TaskFixture(t)
+	tr := testkit.ExecTranscript(t, mainDir)
+	if code, out := hookRun(t, "stop", testkit.StopEvent(mainDir, tr, "Which option?", nil)); code != 0 || out != "" {
+		t.Fatal(code, out)
+	}
+	if len(testkit.FbRows[feedback.FeedbackRow](t, dir)) != 0 {
+		t.Error("a stop that is not a claim leaves no row")
+	}
+	_, out := hookRun(t, "stop", testkit.StopEvent(mainDir, tr, testkit.Claim, map[string]any{"agent_id": "A1"}))
+	if d, _ := decision(t, out); d != "block" {
+		t.Fatal(out)
+	}
+	rows := testkit.FbRows[feedback.FeedbackRow](t, dir)
+	if len(rows) != 1 {
+		t.Fatalf("%+v", rows)
+	}
+	r := rows[0]
+	if r.Kind != "stop-refused" || r.Repo != mainDir || r.Session != "S1" || r.Agent != "A1" || r.Task != "T1" || r.Text == "" || strings.Contains(r.Text, "gave up") {
+		t.Errorf("%+v", r)
+	}
+	_ = taskDir
+}
+
+func TestStopDecisionIdenticalWhenDataDirUnwritable(t *testing.T) {
+	good := testkit.FbHome(t)
+	mainDir, _ := testkit.TaskFixture(t)
+	tr := testkit.ExecTranscript(t, mainDir)
+	ev := testkit.StopEvent(mainDir, tr, testkit.Claim, nil)
+	_, want := hookRun(t, "stop", ev)
+	if len(testkit.FbRows[feedback.FeedbackRow](t, good)) != 1 {
+		t.Fatal("the control run must record")
+	}
+	blocker := filepath.Join(t.TempDir(), "file")
+	testkit.Write(t, blocker, "x")
+	t.Setenv("HORDE_HOME", filepath.Join(blocker, "sub")) // a directory cannot be created under a file
+	// the guard counts identical refusals; reset it so the second run is a first refusal again
+	_ = os.RemoveAll(filepath.Join(mainDir, ".horde", "sessions"))
+	code, got := hookRun(t, "stop", ev)
+	if code != 0 || got != want || want == "" {
+		t.Errorf("decision changed:\n%q\n%q", want, got)
+	}
 }

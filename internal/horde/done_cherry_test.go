@@ -221,7 +221,7 @@ func TestDoneCherryDiffFailureIsNotADifference(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	executable(t, gitPath, "#!/bin/sh\ncase \"$*\" in *\"diff --quiet\"*) echo boom >&2; exit 128 ;; esac\nexec \"$REAL_GIT\" \"$@\"\n")
+	testkit.Executable(t, gitPath, "#!/bin/sh\ncase \"$*\" in *\"diff --quiet\"*) echo boom >&2; exit 128 ;; esac\nexec \"$REAL_GIT\" \"$@\"\n")
 	code, out := horde(t, "done", r.task)
 	if code != 1 || !r.hasBranch() || !strings.Contains(out, "exit status 128") || strings.Contains(out, "files the branch changed differ") {
 		t.Errorf("%d branch %v\n%s", code, r.hasBranch(), out)

@@ -1,4 +1,4 @@
-package horde
+package watch
 
 // Watch: one polling tick that tells the live horde leads of a repository about events nobody has taken. launchd
 // runs it every few minutes; recipients are computed from agent-deck on every tick, nothing is subscribed.
@@ -96,8 +96,8 @@ const (
 	lost                        // nothing was typed: repeated
 )
 
-// runWatch exits 64 on wrong flags. A tick otherwise always exits 0: its errors go to stderr, which launchd logs.
-func runWatch(args []string, stdout, stderr io.Writer) int {
+// RunWatch exits 64 on wrong flags. A tick otherwise always exits 0: its errors go to stderr, which launchd logs.
+func RunWatch(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("watch", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	repoDir := fs.String("repo", "", "")
@@ -215,7 +215,7 @@ func watchTick(main string, say, warn func(string, ...any)) error {
 		return fmt.Errorf("state not writable, nothing sent: %w", err)
 	}
 	state.checkSends(say, warn)
-	repos, repoErr := readRepos()
+	repos, repoErr := repo.ReadRepos()
 	if repoErr != nil {
 		warn("cannot read repos registry: %v", repoErr)
 	}
@@ -290,7 +290,7 @@ func (s *watchState) prune(open []watchEvent, erroredTasks, erroredRepos map[str
 		if strings.HasPrefix(id, "ex-") {
 			taskDir := s.ExecTasks[id]
 			if taskDir != "" {
-				if fileExists(filepath.Join(taskDir, "ship.json")) || fileExists(filepath.Join(taskDir, "closed.json")) {
+				if repo.FileExists(filepath.Join(taskDir, "ship.json")) || repo.FileExists(filepath.Join(taskDir, "closed.json")) {
 					return true
 				}
 				if keepAllExec || erroredTasks[taskDir] || erroredRepos[execRepoFromTaskDir(taskDir)] {
@@ -304,14 +304,14 @@ func (s *watchState) prune(open []watchEvent, erroredTasks, erroredRepos map[str
 	})
 	maps.DeleteFunc(s.Resume, func(taskDir string, _ *resumeState) bool {
 		fi, err := os.Stat(taskDir)
-		return err != nil || !fi.IsDir() || fileExists(filepath.Join(taskDir, "ship.json")) || fileExists(filepath.Join(taskDir, "closed.json"))
+		return err != nil || !fi.IsDir() || repo.FileExists(filepath.Join(taskDir, "ship.json")) || repo.FileExists(filepath.Join(taskDir, "closed.json"))
 	})
 	maps.DeleteFunc(s.ExecTasks, func(id, _ string) bool {
 		return s.Offers[id] == nil
 	})
 	s.PendingSeedTasks = slices.DeleteFunc(s.PendingSeedTasks, func(taskDir string) bool {
 		fi, err := os.Stat(taskDir)
-		return err != nil || !fi.IsDir() || fileExists(filepath.Join(taskDir, "ship.json")) || fileExists(filepath.Join(taskDir, "closed.json"))
+		return err != nil || !fi.IsDir() || repo.FileExists(filepath.Join(taskDir, "ship.json")) || repo.FileExists(filepath.Join(taskDir, "closed.json"))
 	})
 }
 
@@ -643,7 +643,7 @@ type leadsResult struct {
 // leadSessions is the package function once per repository and tick: its warnings are not repeated and every
 // recipient list of the tick is the same one.
 func (wd *watchDeck) leadSessions(main string, warn func(string, ...any)) ([]deck.DeckSession, error) {
-	key := canon(main)
+	key := repo.Canon(main)
 	if c, ok := wd.leads[key]; ok {
 		return c.sessions, c.err
 	}
@@ -739,7 +739,7 @@ func (wd *watchDeck) statusRow(s watchSession) (executor.StatusProfileRow, error
 }
 
 func (wd *watchDeck) repoWorktrees(repoMain string) ([]deck.WorktreeEntry, error) {
-	key := canon(repoMain)
+	key := repo.Canon(repoMain)
 	if wts, ok := wd.worktrees[key]; ok {
 		return wts, nil
 	}
@@ -833,7 +833,7 @@ func scanOpenTasks(repos []string, state *watchState, say, warn func(string, ...
 	seenRepo := map[string]bool{}
 	totalOpen := 0
 	for _, repoPath := range repos {
-		repoCanon := canon(repoPath)
+		repoCanon := repo.Canon(repoPath)
 		if seenRepo[repoCanon] {
 			continue
 		}
@@ -859,7 +859,7 @@ func scanOpenTasks(repos []string, state *watchState, say, warn func(string, ...
 			}
 			taskID := entry.Name()
 			taskDir := filepath.Join(tasksDir, taskID)
-			if fileExists(filepath.Join(taskDir, "ship.json")) || fileExists(filepath.Join(taskDir, "closed.json")) {
+			if repo.FileExists(filepath.Join(taskDir, "ship.json")) || repo.FileExists(filepath.Join(taskDir, "closed.json")) {
 				continue
 			}
 			openIDs = append(openIDs, taskID)

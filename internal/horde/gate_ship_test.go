@@ -25,7 +25,7 @@ func newShipGateRig(t *testing.T, shipLines string) *gateRig {
 	r := newGateRig(t, testkit.GateClean)
 	testkit.Write(t, filepath.Join(r.mainDir, ".horde", "profile.md"), gateProfile+"## Ship\n"+shipLines)
 	fake := filepath.Join(r.bin, "horde")
-	executable(t, fake, `#!/bin/sh
+	testkit.Executable(t, fake, `#!/bin/sh
 echo "$* dir=$(pwd -P)" >> "$FAKE/horde.log"
 [ -f "$FAKE/ship.slow" ] && { (sleep 2; touch "$FAKE/ship.late") & exec sleep 30; }
 cat "$FAKE/ship.out"

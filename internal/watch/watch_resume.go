@@ -1,4 +1,4 @@
-package horde
+package watch
 
 // Resume: an idle Claude executor whose last turn ended on a transient API overload (a synthetic transcript entry
 // with apiErrorType overloaded_error) while it had open work gets one queued line from horde watch; when that does not
@@ -234,7 +234,7 @@ func openWork(taskDir string, sc report.StopCheck, hasSC bool, scPath string, wa
 		return false, nil // the lead paused it
 	}
 	if !hasSC {
-		return !lastMsg.IsZero() || fileExists(filepath.Join(taskDir, "launch.txt")), nil
+		return !lastMsg.IsZero() || repo.FileExists(filepath.Join(taskDir, "launch.txt")), nil
 	}
 	claimAt, ok := stopCheckTime(scPath, sc, warn, taskID)
 	if !ok {

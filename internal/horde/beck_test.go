@@ -34,7 +34,7 @@ func newBeckFake(t *testing.T) *beckFake {
 	testkit.Write(t, filepath.Join(f.dir, "sessions.json"), "[]")
 	testkit.Write(t, filepath.Join(f.dir, "rows.json"), "[]")
 	bin := filepath.Join(base, "bin", "agent-deck")
-	executable(t, bin, "#!/bin/sh\n"+
+	testkit.Executable(t, bin, "#!/bin/sh\n"+
 		"printf '%s\\037' \"$@\" >> \"$FAKE/log\"; printf '\\n' >> \"$FAKE/log\"\n"+
 		"[ \"$1\" = -p ] && shift 2\n"+
 		"case \"$1 $2 $3\" in\n"+
