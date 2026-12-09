@@ -1502,7 +1502,7 @@ func TestWatchExecLookupErrorStillOffersClaim(t *testing.T) {
 	r.tick() // seed empty repo
 
 	wt := r.taskTree("feature/task/TWO1", "TWO1")
-	// Two sessions share the executor's worktree -> executorSession returns "also uses <tree>".
+	// Two sessions share the executor's worktree -> deck.ExecutorSession returns "also uses <tree>".
 	r.sessionsFull(
 		fakeFullSession{id: "lead-1", title: "my-lead", profile: "personal", path: r.main, status: "waiting"},
 		fakeFullSession{id: "exec-a", title: "TWO1", profile: "personal", path: wt, status: "waiting", tool: "claude", parentID: "lead-1", claude: "cc-two"},

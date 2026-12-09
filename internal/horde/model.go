@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strings"
 
+	"horde/internal/deck"
+	"horde/internal/repo"
 	"horde/internal/report"
 )
 
@@ -39,14 +41,14 @@ func runModel(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return refuse("the executor's session cannot be found: %v", err)
 	}
-	sess, err := executorSession(ex.tree, ex.claude, filepath.Base(dir), ex.byBranch, "the executor's tree "+ex.tree)
+	sess, err := deck.ExecutorSession(ex.tree, ex.claude, filepath.Base(dir), ex.byBranch, "the executor's tree "+ex.tree)
 	if err == nil && sess.ID == "" {
 		err = fmt.Errorf("no agent-deck session uses %s", ex.tree)
 	}
 	if err != nil {
 		return refuse("the executor's session cannot be found: %v", err)
 	}
-	shown, err := doneRun(".", "agent-deck", deckArgs(sess.Profile, "session", "show", sess.ID, "--json")...)
+	shown, err := repo.DoneRun(".", "agent-deck", deck.DeckArgs(sess.Profile, "session", "show", sess.ID, "--json")...)
 	var d struct {
 		Tool    string `json:"tool"`
 		Wrapper string `json:"wrapper"`

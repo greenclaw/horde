@@ -4,14 +4,11 @@ package horde
 // <data dir>/claims/<id>.json.
 
 import (
-	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -19,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"horde/internal/deck"
 	"horde/internal/repo"
 )
 
@@ -162,10 +160,10 @@ func take(op, id, session, profile string) (string, error) {
 	why := "lease expired"
 	if now.Before(c.LeaseUntil) {
 		why = "not live in agent-deck"
-		d, err := readDeck()
+		d, err := deck.ReadDeck()
 		live := false
 		if err == nil {
-			live, err = d.sessionLive(c.Session)
+			live, err = d.SessionLive(c.Session)
 		}
 		switch {
 		case err != nil:
@@ -261,166 +259,6 @@ func writeClaim(path string, c takeClaim) error {
 	return repo.WriteAtomicMode(path, append(data, '\n'), 0o600)
 }
 
-// Everything below talks to agent-deck, for claim holders and for the recipients of `horde watch`.
-
-// deck is one reading of agent-deck: every session of every profile, and each profile's statuses once asked for.
-type deck struct {
-	all      []deckSession
-	profiles map[string]deckProfile
-}
-
-type deckProfile struct {
-	rows map[string]deckRow
-	err  error
-}
-
-// deckRow is one row of a profile's `agent-deck list --json`. status_source says how fresh status is: "live" was just
-// refreshed, "cached" is the stored value, "stale" is the last observation because the pane capture timed out.
-type deckRow struct {
-	ID           string `json:"id"`
-	Status       string `json:"status"`
-	StatusSource string `json:"status_source"`
-	TmuxSession  string `json:"tmux_session"`
-}
-
-func readDeck() (*deck, error) {
-	d := &deck{profiles: map[string]deckProfile{}}
-	out, err := doneRun(".", "agent-deck", "list", "--json", "-all")
-	if err != nil {
-		return nil, err
-	}
-	if err := json.Unmarshal([]byte(out), &d.all); err != nil {
-		return nil, fmt.Errorf("agent-deck list --json -all: %w", err)
-	}
-	return d, nil
-}
-
-// deckArgs puts the profile in front of an agent-deck command.
-func deckArgs(profile string, args ...string) []string {
-	if profile == "" {
-		return args
-	}
-	return append([]string{"-p", profile}, args...)
-}
-
-// live reports whether s is running. A live status other than stopped or error says so; a cached or stale status
-// proves nothing, so tmux is asked whether the session exists. Only a session that `-all` listed may be asked about:
-// `agent-deck -p <unknown profile> list` creates the profile.
-func (d *deck) live(s deckSession) (bool, error) {
-	p, ok := d.profiles[s.Profile]
-	if !ok {
-		p = readProfile(s.Profile)
-		d.profiles[s.Profile] = p
-	}
-	if p.err != nil {
-		return false, fmt.Errorf("statuses of profile %s: %w", s.Profile, p.err)
-	}
-	r, listed := p.rows[s.ID]
-	switch {
-	case !listed:
-		return false, nil
-	case r.StatusSource == "live":
-		return r.Status != "stopped" && r.Status != "error", nil
-	}
-	return tmuxHasSession(r.TmuxSession)
-}
-
-func readProfile(profile string) deckProfile {
-	out, err := doneRun(".", "agent-deck", deckArgs(profile, "list", "--json")...)
-	if err != nil {
-		return deckProfile{err: err}
-	}
-	var rows []deckRow
-	if err := json.Unmarshal([]byte(out), &rows); err != nil {
-		return deckProfile{err: err}
-	}
-	byID := map[string]deckRow{}
-	for _, r := range rows {
-		byID[r.ID] = r
-	}
-	return deckProfile{rows: byID}
-}
-
-// tmuxHasSession asks the tmux server agent-deck uses (not the one this process may run inside) for this exact name.
-func tmuxHasSession(name string) (bool, error) {
-	if name == "" {
-		return false, nil
-	}
-	env := slices.DeleteFunc(os.Environ(), func(v string) bool { return strings.HasPrefix(v, "TMUX=") })
-	_, err := doneRunEnv(env, ".", "tmux", "-u", "has-session", "-t", "="+name)
-	switch {
-	case err == nil:
-		return true, nil
-	case errors.Is(err, exec.ErrNotFound): // no tmux to ask is not an answer
-		return false, err
-	case noTmux(err) || strings.Contains(err.Error(), "can't find session"):
-		return false, nil
-	}
-	return false, err
-}
-
-// sessionLive is live for a session known by id alone; a session agent-deck no longer lists is not live.
-func (d *deck) sessionLive(id string) (bool, error) {
-	i := slices.IndexFunc(d.all, func(s deckSession) bool { return s.ID == id })
-	if i < 0 {
-		return false, nil
-	}
-	return d.live(d.all[i])
-}
-
-// leadSessions are the live sessions sitting in the main checkout or one of its worktrees, minus executors: those in
-// a worktree on a task branch whose task directory exists.
-func leadSessions(main string, d *deck, warn func(string, ...any)) ([]deckSession, error) {
-	wts, err := listWorktrees(main)
-	if err != nil {
-		return nil, err
-	}
-	var leads []deckSession
-	for _, s := range d.all {
-		i := slices.IndexFunc(wts, func(wt worktreeEntry) bool { return s.Path != "" && samePath(s.Path, wt.path) })
-		if i < 0 || executorBranch(main, wts[i].branch) {
-			continue
-		}
-		live, err := d.live(s)
-		if err != nil {
-			warn("skipped %s: %v", s.ID, err)
-		}
-		if live {
-			leads = append(leads, s)
-		}
-	}
-	return leads, nil
-}
-
-func executorBranch(main, branch string) bool {
-	id, ok := strings.CutPrefix(strings.TrimPrefix(branch, "feature/"), "task/")
-	if !ok || id == "" {
-		return false
-	}
-	fi, err := os.Stat(filepath.Join(main, ".horde", "tasks", id))
-	return err == nil && fi.IsDir()
-}
-
-// sendQueued hands msg to agent-deck's send queue on stdin, so neither its length nor its text meets a command line,
-// and returns the id to ask about its delivery.
-func sendQueued(s deckSession, msg string) (string, error) {
-	args := deckArgs(s.Profile, "session", "send", "--queue", "--json", "--message-file", "-", s.ID)
-	ctx, cancel := context.WithTimeout(context.Background(), doneTimeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "agent-deck", args...)
-	var out, errOut bytes.Buffer
-	cmd.Stdin, cmd.Stdout, cmd.Stderr, cmd.WaitDelay = strings.NewReader(msg), &out, &errOut, 5*time.Second
-	// ErrWaitDelay: it exited 0 and something it started still holds an output pipe.
-	if err := cmd.Run(); err != nil && !errors.Is(err, exec.ErrWaitDelay) {
-		return "", fmt.Errorf("%w: %s", err, strings.TrimSpace(out.String()+errOut.String()))
-	}
-	var r struct {
-		SendID string `json:"send_id"`
-	}
-	_ = json.Unmarshal(out.Bytes(), &r) // queued all the same: without an id its status check gives up and counts it
-	return r.SendID, nil
-}
-
 type sendState struct {
 	State   string `json:"state"` // queued, typing, typed, uncertain, submitted, landed or failed
 	Reason  string `json:"reason"`
@@ -432,7 +270,7 @@ func sendStatus(q queuedSend) (sendState, error) {
 	if q.SendID == "" {
 		return st, errors.New("agent-deck gave no send_id")
 	}
-	out, err := doneRun(".", "agent-deck", deckArgs(q.Profile, "session", "send-status", q.SendID, "--json")...)
+	out, err := repo.DoneRun(".", "agent-deck", deck.DeckArgs(q.Profile, "session", "send-status", q.SendID, "--json")...)
 	if err != nil {
 		return st, err
 	}

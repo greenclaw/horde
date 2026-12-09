@@ -95,7 +95,7 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 	}
 	id := filepath.Base(dir)
 	main, ok := repo.MainCheckout(dir)
-	if !ok || !samePath(dir, filepath.Join(main, ".horde", "tasks", id)) {
+	if !ok || !repo.SamePath(dir, filepath.Join(main, ".horde", "tasks", id)) {
 		return refuse("task dir is not under .horde/tasks")
 	}
 	if msg := endedTask(dir); msg != "" {
@@ -185,7 +185,7 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 	argv := []string{"launch", "-c", "claude", "-t", id, "-w", "task/" + id, "-location", "subdirectory",
 		"-message-file", launchPath, "-wrapper", wrapper + " {command}", "-model", model, "-effort", effort, "-json"}
 	// one nesting level: a launch from a sub-session names that session's parent, else completion events reach nobody
-	if cur, err := doneRun(".", "agent-deck", "session", "current", "--json"); err == nil {
+	if cur, err := repo.DoneRun(".", "agent-deck", "session", "current", "--json"); err == nil {
 		var s struct {
 			Parent string `json:"parent_session_id"`
 		}
@@ -256,7 +256,7 @@ func launchBranch(main, base, branch string, stderr io.Writer) (tip string, crea
 	if base == "" {
 		return "", false, "brief has no Base commit"
 	}
-	if _, err := doneRunFor(netTimeout, nil, main, "git", "fetch", "origin"); err != nil {
+	if _, err := repo.DoneRunFor(netTimeout, nil, main, "git", "fetch", "origin"); err != nil {
 		fmt.Fprintf(stderr, "launch: warning: %v\n", err)
 	}
 	full, err := repo.GitOut("-C", main, "rev-parse", "--verify", base+"^{commit}")
@@ -282,7 +282,7 @@ func launchBranch(main, base, branch string, stderr io.Writer) (tip string, crea
 		return full, true, ""
 	}
 	var ee *exec.ExitError
-	switch _, err := doneRun(main, "git", "merge-base", "--is-ancestor", full, tip); {
+	switch _, err := repo.DoneRun(main, "git", "merge-base", "--is-ancestor", full, tip); {
 	case errors.As(err, &ee) && ee.ExitCode() == 1:
 		return "", false, fmt.Sprintf("branch %s exists at %s, not on Base %s", branch, tip, full)
 	case err != nil:

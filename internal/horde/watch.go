@@ -20,6 +20,7 @@ import (
 	"time"
 	"unicode"
 
+	"horde/internal/deck"
 	"horde/internal/feedback"
 	"horde/internal/repo"
 	"horde/internal/report"
@@ -206,7 +207,7 @@ func watchTick(main string, say, warn func(string, ...any)) error {
 	}
 	allOpen = slices.DeleteFunc(allOpen, func(e watchEvent) bool { return claims[e.id].DoneAt != nil })
 	events := slices.DeleteFunc(slices.Clone(allOpen), func(e watchEvent) bool {
-		return e.due != "" && e.repoPath != "" && !samePath(e.repoPath, main)
+		return e.due != "" && e.repoPath != "" && !repo.SamePath(e.repoPath, main)
 	})
 	// A tick that cannot remember its sends would repeat them every time, so it proves the state writable first.
 	if err := saveWatchState(path, state); err != nil {
@@ -403,12 +404,12 @@ type peekResult struct {
 // inboxChildren lists the child session ids in one non-consuming agent-deck answer (cached per key and tick). Empty or
 // null is no records. A record that should name a child and does not makes the answer unreadable: with onlyParent,
 // that is a record of target_kind "parent" (peek also holds other kinds); otherwise any record.
-func inboxChildren(cache map[string]peekResult, key, what string, s deckSession, onlyParent bool, warn func(string, ...any), args ...string) peekResult {
+func inboxChildren(cache map[string]peekResult, key, what string, s deck.DeckSession, onlyParent bool, warn func(string, ...any), args ...string) peekResult {
 	if r, ok := cache[key]; ok {
 		return r
 	}
 	r := peekResult{from: map[string]bool{}}
-	out, err := doneRun(".", "agent-deck", deckArgs(s.Profile, args...)...)
+	out, err := repo.DoneRun(".", "agent-deck", deck.DeckArgs(s.Profile, args...)...)
 	var recs []struct {
 		Child string `json:"child_session_id"`
 		Kind  string `json:"target_kind"`
@@ -435,7 +436,7 @@ func inboxChildren(cache map[string]peekResult, key, what string, s deckSession,
 // its inbox (peek, non-consuming) or in the dead-letter queue (a completion whose delivery failed; listed for the whole
 // host, a record names only its child). Then a queued notice must end the lead's wait. A failed answer says yes (a
 // duplicate notice is cheaper than a missed one) and warns once per tick.
-func pendingFrom(cache map[string]peekResult, s deckSession, child string, warn func(string, ...any)) bool {
+func pendingFrom(cache map[string]peekResult, s deck.DeckSession, child string, warn func(string, ...any)) bool {
 	p := inboxChildren(cache, "peek/"+s.Profile+"/"+s.ID, "inbox peek", s, true, warn, "inbox", "peek", "--json", s.ID)
 	if p.err != nil || p.from[child] {
 		return true
@@ -463,10 +464,10 @@ func (s *watchState) inFlight(id, session string) bool {
 // offerAll sends every due recipient one message combining feedback/reminder events (for main's live leads) and
 // executor events (for each task's brief lead, or fallback to that task repo's live leads), and records the sends.
 func offerAll(main string, open []watchEvent, claims map[string]takeClaim, execs []execEvent, owners []ownerEvent, wd *watchDeck, state *watchState, say, warn func(string, ...any)) error {
-	var order []deckSession
+	var order []deck.DeckSession
 	bySession := map[string][]watchEvent{}
 	taskByID := map[string]string{}
-	addFor := func(s deckSession, e watchEvent) {
+	addFor := func(s deck.DeckSession, e watchEvent) {
 		if _, exists := bySession[s.ID]; !exists {
 			order = append(order, s)
 		}
@@ -481,7 +482,7 @@ func offerAll(main string, open []watchEvent, claims map[string]takeClaim, execs
 		if !claimed || !time.Now().Before(c.LeaseUntil) {
 			return false
 		}
-		live, err := wd.sessionLive(c.Session)
+		live, err := wd.SessionLive(c.Session)
 		if err != nil { // unknown is not dead
 			warn("%s stays with session %s: %v", id, c.Session, err)
 		}
@@ -585,7 +586,7 @@ func offerAll(main string, open []watchEvent, claims map[string]takeClaim, execs
 		}
 		sends++
 		now := time.Now()
-		sendID, err := sendQueued(s, watchMessage(due))
+		sendID, err := deck.SendQueued(s, watchMessage(due))
 		if err != nil {
 			warn("send to %s (%s, profile %s) failed: %v", s.ID, s.Title, s.Profile, err)
 			for _, id := range ids {
@@ -612,7 +613,7 @@ func offerAll(main string, open []watchEvent, claims map[string]takeClaim, execs
 }
 
 type watchSession struct {
-	deckSession
+	deck.DeckSession
 	Tool            string `json:"tool"`
 	Command         string `json:"command"`
 	ParentSessionID string `json:"parent_session_id"`
@@ -626,21 +627,21 @@ type watchStatusProfile struct {
 }
 
 type watchDeck struct {
-	*deck
+	*deck.Deck
 	leads       map[string]leadsResult
 	sessions    []watchSession
 	statusProfs map[string]watchStatusProfile
-	worktrees   map[string][]worktreeEntry
+	worktrees   map[string][]deck.WorktreeEntry
 }
 
 type leadsResult struct {
-	sessions []deckSession
+	sessions []deck.DeckSession
 	err      error
 }
 
 // leadSessions is the package function once per repository and tick: its warnings are not repeated and every
 // recipient list of the tick is the same one.
-func (wd *watchDeck) leadSessions(main string, warn func(string, ...any)) ([]deckSession, error) {
+func (wd *watchDeck) leadSessions(main string, warn func(string, ...any)) ([]deck.DeckSession, error) {
 	key := canon(main)
 	if c, ok := wd.leads[key]; ok {
 		return c.sessions, c.err
@@ -648,13 +649,13 @@ func (wd *watchDeck) leadSessions(main string, warn func(string, ...any)) ([]dec
 	if wd.leads == nil {
 		wd.leads = map[string]leadsResult{}
 	}
-	sessions, err := leadSessions(main, wd.deck, warn)
+	sessions, err := deck.LeadSessions(main, wd.Deck, warn)
 	wd.leads[key] = leadsResult{sessions, err}
 	return sessions, err
 }
 
 func readWatchDeck() (*watchDeck, error) {
-	out, err := doneRun(".", "agent-deck", "list", "--json", "-all")
+	out, err := repo.DoneRun(".", "agent-deck", "list", "--json", "-all")
 	if err != nil {
 		return nil, err
 	}
@@ -662,15 +663,15 @@ func readWatchDeck() (*watchDeck, error) {
 	if err := json.Unmarshal([]byte(out), &sessions); err != nil {
 		return nil, fmt.Errorf("agent-deck list --json -all: %w", err)
 	}
-	all := make([]deckSession, len(sessions))
+	all := make([]deck.DeckSession, len(sessions))
 	for i, s := range sessions {
-		all[i] = s.deckSession
+		all[i] = s.DeckSession
 	}
 	return &watchDeck{
-		deck:        &deck{all: all, profiles: map[string]deckProfile{}},
+		Deck:        &deck.Deck{All: all, Profiles: map[string]deck.DeckProfile{}},
 		sessions:    sessions,
 		statusProfs: map[string]watchStatusProfile{},
-		worktrees:   map[string][]worktreeEntry{},
+		worktrees:   map[string][]deck.WorktreeEntry{},
 	}, nil
 }
 
@@ -678,35 +679,35 @@ func (wd *watchDeck) loadProfile(profile string) watchStatusProfile {
 	if p, ok := wd.statusProfs[profile]; ok {
 		return p
 	}
-	out, err := doneRun(".", "agent-deck", deckArgs(profile, "list", "--json")...)
+	out, err := repo.DoneRun(".", "agent-deck", deck.DeckArgs(profile, "list", "--json")...)
 	if err != nil {
 		p := watchStatusProfile{err: err}
 		wd.statusProfs[profile] = p
-		wd.deck.profiles[profile] = deckProfile{err: err}
+		wd.Deck.Profiles[profile] = deck.DeckProfile{Err: err}
 		return p
 	}
 	var rows []statusProfileRow
 	if err := json.Unmarshal([]byte(out), &rows); err != nil {
 		p := watchStatusProfile{err: err}
 		wd.statusProfs[profile] = p
-		wd.deck.profiles[profile] = deckProfile{err: err}
+		wd.Deck.Profiles[profile] = deck.DeckProfile{Err: err}
 		return p
 	}
 	sByID := make(map[string]statusProfileRow, len(rows))
-	dByID := make(map[string]deckRow, len(rows))
+	dByID := make(map[string]deck.DeckRow, len(rows))
 	for _, r := range rows {
 		sByID[r.ID] = r
-		dByID[r.ID] = r.deckRow
+		dByID[r.ID] = r.DeckRow
 	}
 	p := watchStatusProfile{rows: sByID}
 	wd.statusProfs[profile] = p
-	wd.deck.profiles[profile] = deckProfile{rows: dByID}
+	wd.Deck.Profiles[profile] = deck.DeckProfile{Rows: dByID}
 	return p
 }
 
-func (wd *watchDeck) live(s deckSession) (bool, error) {
+func (wd *watchDeck) live(s deck.DeckSession) (bool, error) {
 	wd.loadProfile(s.Profile)
-	return wd.deck.live(s)
+	return wd.Deck.Live(s)
 }
 
 func (wd *watchDeck) statusRow(s watchSession) (statusProfileRow, error) {
@@ -736,12 +737,12 @@ func (wd *watchDeck) statusRow(s watchSession) (statusProfileRow, error) {
 	return r, nil
 }
 
-func (wd *watchDeck) repoWorktrees(repoMain string) ([]worktreeEntry, error) {
+func (wd *watchDeck) repoWorktrees(repoMain string) ([]deck.WorktreeEntry, error) {
 	key := canon(repoMain)
 	if wts, ok := wd.worktrees[key]; ok {
 		return wts, nil
 	}
-	wts, err := listWorktrees(key)
+	wts, err := deck.ListWorktrees(key)
 	if err != nil {
 		return nil, err
 	}
@@ -922,9 +923,9 @@ func collectExecutorEvents(repoTasks map[string][]string, wd *watchDeck, state *
 					continue
 				}
 			}
-			// ponytail: taskExecutorLookup calls done.go's executorSession, which runs one
+			// ponytail: taskExecutorLookup calls deck.ExecutorSession, which runs one
 			// `agent-deck list --json -all` per open task per tick (N+1); upgrade by passing
-			// the tick's session list into executorSession when done.go may change.
+			// the tick's session list into deck.ExecutorSession when internal/deck may change.
 			deckSess, hasExec, execErr := taskExecutorLookup(taskID, sc, hasSC, wts)
 			var execSess watchSession
 			if execErr != nil {
@@ -935,7 +936,7 @@ func collectExecutorEvents(repoTasks map[string][]string, wd *watchDeck, state *
 				if ws, ok := sessionByID[deckSess.ID]; ok {
 					execSess = ws
 				} else {
-					execSess = watchSession{deckSession: deckSess}
+					execSess = watchSession{DeckSession: deckSess}
 				}
 			}
 			if hasSC {
@@ -1059,7 +1060,7 @@ func briefLeadSession(path string) (string, error) {
 	return strings.TrimSpace(val), nil
 }
 
-func resolveExecRecipients(ee execEvent, wd *watchDeck, warn func(string, ...any)) ([]deckSession, string, bool) {
+func resolveExecRecipients(ee execEvent, wd *watchDeck, warn func(string, ...any)) ([]deck.DeckSession, string, bool) {
 	taskID := filepath.Base(ee.taskDir)
 	leadTitle, err := briefLeadSession(filepath.Join(ee.taskDir, "brief.md"))
 	if err != nil {
@@ -1072,12 +1073,12 @@ func resolveExecRecipients(ee execEvent, wd *watchDeck, warn func(string, ...any
 		return nil, "", false
 	}
 	repoProfiles := map[string]bool{}
-	for _, s := range wd.deck.all {
-		if slices.ContainsFunc(wts, func(wt worktreeEntry) bool { return s.Path != "" && samePath(s.Path, wt.path) }) {
+	for _, s := range wd.Deck.All {
+		if slices.ContainsFunc(wts, func(wt deck.WorktreeEntry) bool { return s.Path != "" && repo.SamePath(s.Path, wt.Path) }) {
 			repoProfiles[s.Profile] = true
 		}
 	}
-	fallback := func(note string) ([]deckSession, string, bool) {
+	fallback := func(note string) ([]deck.DeckSession, string, bool) {
 		leads, err := wd.leadSessions(ee.repoMain, warn)
 		if err != nil {
 			warn("%s: fallback lead lookup failed: %v", taskID, err)
@@ -1092,8 +1093,8 @@ func resolveExecRecipients(ee execEvent, wd *watchDeck, warn func(string, ...any
 	if leadTitle == "" {
 		return fallback("lead session not found")
 	}
-	var inRepo, other []deckSession
-	for _, s := range wd.deck.all {
+	var inRepo, other []deck.DeckSession
+	for _, s := range wd.Deck.All {
 		if s.Title != leadTitle {
 			continue
 		}
@@ -1103,8 +1104,8 @@ func resolveExecRecipients(ee execEvent, wd *watchDeck, warn func(string, ...any
 			other = append(other, s)
 		}
 	}
-	liveOf := func(cands []deckSession) ([]deckSession, error) {
-		var live []deckSession
+	liveOf := func(cands []deck.DeckSession) ([]deck.DeckSession, error) {
+		var live []deck.DeckSession
 		for _, s := range cands {
 			ok, err := wd.live(s)
 			if err != nil {

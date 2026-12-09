@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"horde/internal/report"
 	"horde/internal/testkit"
@@ -869,11 +868,5 @@ func TestDoneWithoutBaseUsesTheDefaultBranchResolver(t *testing.T) {
 	code, out := horde(t, "done", r.task)
 	if code != 0 || r.hasBranch() || strings.Contains(out, "proven through") {
 		t.Errorf("%d branch %v\n%s", code, r.hasBranch(), out)
-	}
-}
-
-func TestDoneRunForTimeoutSaysTimedOut(t *testing.T) {
-	if _, err := doneRunFor(50*time.Millisecond, nil, ".", "sleep", "5"); err == nil || !strings.Contains(err.Error(), "timed out after 50ms") {
-		t.Errorf("%v", err)
 	}
 }

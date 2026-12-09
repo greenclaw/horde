@@ -1,0 +1,322 @@
+// Package deck talks to agent-deck and tmux and finds a task's worktree and executor session.
+package deck
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"horde/internal/repo"
+)
+
+// Deck is one reading of agent-deck: every session of every profile, and each profile's statuses once asked for.
+type Deck struct {
+	All      []DeckSession
+	Profiles map[string]DeckProfile
+}
+
+type DeckProfile struct {
+	Rows map[string]DeckRow
+	Err  error
+}
+
+// DeckRow is one row of a profile's `agent-deck list --json`. status_source says how fresh status is: "live" was just
+// refreshed, "cached" is the stored value, "stale" is the last observation because the pane capture timed out.
+type DeckRow struct {
+	ID           string `json:"id"`
+	Status       string `json:"status"`
+	StatusSource string `json:"status_source"`
+	TmuxSession  string `json:"tmux_session"`
+}
+
+func ReadDeck() (*Deck, error) {
+	d := &Deck{Profiles: map[string]DeckProfile{}}
+	out, err := repo.DoneRun(".", "agent-deck", "list", "--json", "-all")
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal([]byte(out), &d.All); err != nil {
+		return nil, fmt.Errorf("agent-deck list --json -all: %w", err)
+	}
+	return d, nil
+}
+
+// DeckArgs puts the profile in front of an agent-deck command.
+func DeckArgs(profile string, args ...string) []string {
+	if profile == "" {
+		return args
+	}
+	return append([]string{"-p", profile}, args...)
+}
+
+// Live reports whether s is running. A live status other than stopped or error says so; a cached or stale status
+// proves nothing, so tmux is asked whether the session exists. Only a session that `-all` listed may be asked about:
+// `agent-deck -p <unknown profile> list` creates the profile.
+func (d *Deck) Live(s DeckSession) (bool, error) {
+	p, ok := d.Profiles[s.Profile]
+	if !ok {
+		p = readProfile(s.Profile)
+		d.Profiles[s.Profile] = p
+	}
+	if p.Err != nil {
+		return false, fmt.Errorf("statuses of profile %s: %w", s.Profile, p.Err)
+	}
+	r, listed := p.Rows[s.ID]
+	switch {
+	case !listed:
+		return false, nil
+	case r.StatusSource == "live":
+		return r.Status != "stopped" && r.Status != "error", nil
+	}
+	return TmuxHasSession(r.TmuxSession)
+}
+
+func readProfile(profile string) DeckProfile {
+	out, err := repo.DoneRun(".", "agent-deck", DeckArgs(profile, "list", "--json")...)
+	if err != nil {
+		return DeckProfile{Err: err}
+	}
+	var rows []DeckRow
+	if err := json.Unmarshal([]byte(out), &rows); err != nil {
+		return DeckProfile{Err: err}
+	}
+	byID := map[string]DeckRow{}
+	for _, r := range rows {
+		byID[r.ID] = r
+	}
+	return DeckProfile{Rows: byID}
+}
+
+// TmuxHasSession asks the tmux server agent-deck uses (not the one this process may run inside) for this exact name.
+func TmuxHasSession(name string) (bool, error) {
+	if name == "" {
+		return false, nil
+	}
+	env := slices.DeleteFunc(os.Environ(), func(v string) bool { return strings.HasPrefix(v, "TMUX=") })
+	_, err := repo.DoneRunEnv(env, ".", "tmux", "-u", "has-session", "-t", "="+name)
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, exec.ErrNotFound): // no tmux to ask is not an answer
+		return false, err
+	case NoTmux(err) || strings.Contains(err.Error(), "can't find session"):
+		return false, nil
+	}
+	return false, err
+}
+
+// SessionLive is Live for a session known by id alone; a session agent-deck no longer lists is not live.
+func (d *Deck) SessionLive(id string) (bool, error) {
+	i := slices.IndexFunc(d.All, func(s DeckSession) bool { return s.ID == id })
+	if i < 0 {
+		return false, nil
+	}
+	return d.Live(d.All[i])
+}
+
+// LeadSessions are the live sessions sitting in the main checkout or one of its worktrees, minus executors: those in
+// a worktree on a task branch whose task directory exists.
+func LeadSessions(main string, d *Deck, warn func(string, ...any)) ([]DeckSession, error) {
+	wts, err := ListWorktrees(main)
+	if err != nil {
+		return nil, err
+	}
+	var leads []DeckSession
+	for _, s := range d.All {
+		i := slices.IndexFunc(wts, func(wt WorktreeEntry) bool { return s.Path != "" && repo.SamePath(s.Path, wt.Path) })
+		if i < 0 || executorBranch(main, wts[i].Branch) {
+			continue
+		}
+		live, err := d.Live(s)
+		if err != nil {
+			warn("skipped %s: %v", s.ID, err)
+		}
+		if live {
+			leads = append(leads, s)
+		}
+	}
+	return leads, nil
+}
+
+func executorBranch(main, branch string) bool {
+	id, ok := strings.CutPrefix(strings.TrimPrefix(branch, "feature/"), "task/")
+	if !ok || id == "" {
+		return false
+	}
+	fi, err := os.Stat(filepath.Join(main, ".horde", "tasks", id))
+	return err == nil && fi.IsDir()
+}
+
+// SendQueued hands msg to agent-deck's send queue on stdin, so neither its length nor its text meets a command line,
+// and returns the id to ask about its delivery.
+func SendQueued(s DeckSession, msg string) (string, error) {
+	args := DeckArgs(s.Profile, "session", "send", "--queue", "--json", "--message-file", "-", s.ID)
+	ctx, cancel := context.WithTimeout(context.Background(), repo.DoneTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "agent-deck", args...)
+	var out, errOut bytes.Buffer
+	cmd.Stdin, cmd.Stdout, cmd.Stderr, cmd.WaitDelay = strings.NewReader(msg), &out, &errOut, 5*time.Second
+	// ErrWaitDelay: it exited 0 and something it started still holds an output pipe.
+	if err := cmd.Run(); err != nil && !errors.Is(err, exec.ErrWaitDelay) {
+		return "", fmt.Errorf("%w: %s", err, strings.TrimSpace(out.String()+errOut.String()))
+	}
+	var r struct {
+		SendID string `json:"send_id"`
+	}
+	_ = json.Unmarshal(out.Bytes(), &r) // queued all the same: without an id its status check gives up and counts it
+	return r.SendID, nil
+}
+
+// DeckSession is one row of `agent-deck list --json -all`, which names the profile and gives no status.
+type DeckSession struct {
+	ID      string `json:"id"`
+	Title   string `json:"title"`
+	Path    string `json:"path"`
+	Claude  string `json:"claude_session_id"`
+	Profile string `json:"profile"`
+}
+
+// Run calls agent-deck in the session's own profile.
+func (s DeckSession) Run(dir string, args ...string) error {
+	if s.Profile != "" {
+		args = append([]string{"-p", s.Profile}, args...)
+	}
+	_, err := repo.DoneRun(dir, "agent-deck", args...)
+	return err
+}
+
+type WorktreeEntry struct {
+	Path, Branch string
+}
+
+func ListWorktrees(mainDir string) ([]WorktreeEntry, error) {
+	list, err := repo.DoneRun(mainDir, "git", "worktree", "list", "--porcelain")
+	if err != nil {
+		return nil, err
+	}
+	var out []WorktreeEntry
+	for _, block := range strings.Split(list, "\n\n") {
+		lines := strings.Split(block, "\n")
+		path, ok := strings.CutPrefix(lines[0], "worktree ")
+		if !ok {
+			continue
+		}
+		var branch string
+		for _, line := range lines[1:] {
+			if b, ok := strings.CutPrefix(line, "branch refs/heads/"); ok {
+				branch = b
+			}
+		}
+		out = append(out, WorktreeEntry{Path: path, Branch: branch})
+	}
+	return out, nil
+}
+
+func WorktreeByTask(wts []WorktreeEntry, id string) (WorktreeEntry, error) {
+	var matches []WorktreeEntry
+	for _, wt := range wts {
+		if wt.Branch == "feature/task/"+id || wt.Branch == "task/"+id {
+			matches = append(matches, wt)
+		}
+	}
+	switch len(matches) {
+	case 0:
+		return WorktreeEntry{}, fmt.Errorf("the executor's tree is unknown: no worktree for branch feature/task/%s or task/%s", id, id)
+	case 1:
+		return matches[0], nil
+	default:
+		return WorktreeEntry{}, fmt.Errorf("multiple worktrees match task %s: %s and %s", id, matches[0].Path, matches[1].Path)
+	}
+}
+
+// ExecutorSession finds the agent-deck session of the executor, in any profile: by its Claude session id, else the one
+// session in the tree titled with the task id. On the branch fallback, the path alone identifies the session.
+// The zero value means no session uses the tree.
+func ExecutorSession(tree, claude, id string, byBranch bool, treeDesc string) (DeckSession, error) {
+	var none DeckSession
+	out, err := repo.DoneRun(".", "agent-deck", "list", "--json", "-all")
+	if err != nil {
+		return none, err
+	}
+	var all, found []DeckSession
+	if err := json.Unmarshal([]byte(out), &all); err != nil {
+		return none, fmt.Errorf("agent-deck list --json: %w", err)
+	}
+	for _, s := range all {
+		if claude != "" && s.Claude == claude {
+			found = append(found, s)
+		}
+	}
+	if len(found) == 0 {
+		for _, s := range all {
+			if repo.SamePath(s.Path, tree) && (byBranch || s.Title == id) {
+				found = append(found, s)
+			}
+		}
+	}
+	if len(found) > 1 {
+		return none, fmt.Errorf("agent-deck sessions %s and %s both match the executor", found[0].ID, found[1].ID)
+	}
+	if len(found) == 1 {
+		none = found[0]
+		if none.ID == os.Getenv("AGENTDECK_INSTANCE_ID") {
+			return none, fmt.Errorf("agent-deck session %s is this session", none.ID)
+		}
+		if !repo.SamePath(none.Path, tree) { // remove would delete that session's tree, which nobody checked
+			return none, fmt.Errorf("agent-deck session %s is in %s, not in %s", none.ID, none.Path, treeDesc)
+		}
+	}
+	for _, s := range all {
+		if s.ID != none.ID && repo.SamePath(s.Path, tree) {
+			return none, fmt.Errorf("agent-deck session %s (%s) also uses %s", s.ID, s.Title, tree)
+		}
+	}
+	return none, nil
+}
+
+// TmuxPaneInTree returns a session with a pane at or below tree, including panes agent-deck no longer lists.
+func TmuxPaneInTree(tree string) (string, error) {
+	// Without TMUX, tmux asks the server agent-deck uses ($TMUX_TMPDIR or the default socket), not the one done runs inside.
+	env := slices.DeleteFunc(os.Environ(), func(v string) bool { return strings.HasPrefix(v, "TMUX=") })
+	out, err := repo.DoneRunEnv(env, ".", "tmux", "-u", "list-panes", "-a", "-F", "#{pane_dead}\t#{session_name}\t#{pane_current_path}")
+	if err != nil {
+		return "", err
+	}
+	if out == "" {
+		return "", nil
+	}
+	root := repo.RealPath(tree)
+	for _, line := range strings.Split(out, "\n") {
+		dead, rest, _ := strings.Cut(line, "\t")
+		if dead == "1" { // remain-on-exit keeps an exited pane, with an empty path
+			continue
+		}
+		session, pane, ok := strings.Cut(rest, "\t")
+		if dead != "0" || !ok || session == "" || pane == "" {
+			return "", fmt.Errorf("cannot parse tmux pane line %q", line)
+		}
+		pane = repo.RealPath(pane)
+		if pane == root || strings.HasPrefix(pane, root+string(filepath.Separator)) {
+			return session, nil
+		}
+	}
+	return "", nil
+}
+
+// NoTmux reports whether the error proves there is no tmux server to hold a pane; any other failure proves nothing.
+func NoTmux(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return errors.Is(err, exec.ErrNotFound) || strings.Contains(msg, "no server running") ||
+		strings.Contains(msg, "error connecting to") && strings.Contains(msg, "No such file or directory")
+}

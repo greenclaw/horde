@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"horde/internal/repo"
 	"horde/internal/testkit"
 )
 
@@ -247,8 +248,8 @@ func TestBeckLaunchArgvAndLog(t *testing.T) {
 	data := filepath.Join(os.Getenv("HORDE_HOME"), "beck")
 	want := []string{"launch", "-c", "claude", "-t", filepath.Base(main) + "-beck", "-g", filepath.Base(main),
 		"-model", "opus", "-effort", "high", "-no-parent", "-json",
-		"-extra-arg", "--settings", "-extra-arg", filepath.Join(realPath(data), beckID(main)+".json"),
-		"-instructions-file", filepath.Join(realPath(data), beckID(main)+".md"), "-model", "sonnet", main}
+		"-extra-arg", "--settings", "-extra-arg", filepath.Join(repo.RealPath(data), beckID(main)+".json"),
+		"-instructions-file", filepath.Join(repo.RealPath(data), beckID(main)+".md"), "-model", "sonnet", main}
 	if got := f.calls(); len(got) != 1 || !reflect.DeepEqual(got[0], want) {
 		t.Errorf("calls = %q\nwant %q", got, want)
 	}
@@ -280,7 +281,7 @@ func TestBeckSettingsOnly(t *testing.T) {
 	f := newBeckFake(t)
 	main := beckRepo(t, beckOn)
 	var out, errb bytes.Buffer
-	want := filepath.Join(realPath(filepath.Join(os.Getenv("HORDE_HOME"), "beck")), beckID(main)+".json")
+	want := filepath.Join(repo.RealPath(filepath.Join(os.Getenv("HORDE_HOME"), "beck")), beckID(main)+".json")
 	if code := run([]string{"beck", "--settings-only", main}, &out, &errb); code != 0 || strings.TrimSpace(out.String()) != want {
 		t.Errorf("exit %d: %s%s", code, out.String(), errb.String())
 	}
@@ -320,7 +321,7 @@ func TestBeckOffAndOn(t *testing.T) {
 		t.Errorf("launch while off: exit %d", code)
 	}
 
-	dir := realPath(filepath.Dir(log))
+	dir := repo.RealPath(filepath.Dir(log))
 	settings, role := filepath.Join(dir, beckID(main)+".json"), filepath.Join(dir, beckID(main)+".md")
 	if code := run([]string{"beck", "--on", main}, &out, &errb); code != 0 {
 		t.Fatalf("--on exit %d: %s%s", code, out.String(), errb.String())

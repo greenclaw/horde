@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"horde/internal/deck"
 	"horde/internal/repo"
 	"horde/internal/report"
 )
@@ -96,7 +97,7 @@ func beckMain(dir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return realPath(filepath.Dir(common)), nil
+	return repo.RealPath(filepath.Dir(common)), nil
 }
 
 // beckPrepare checks the profile and the tree, then regenerates the settings and role files. forceOn skips the
@@ -155,7 +156,7 @@ func beckPrepare(main string, forceOn bool) (beckPlan, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return p, err
 	}
-	dir = realPath(dir)
+	dir = repo.RealPath(dir)
 	p.settings, p.role = filepath.Join(dir, p.id+".json"), filepath.Join(dir, p.id+".md")
 	if strings.ContainsAny(p.settings, " \t") {
 		return p, fmt.Errorf("settings path %s has whitespace: agent-deck stores --settings as a split string", p.settings)
@@ -306,14 +307,14 @@ func beckLog(main, event, session string) error {
 
 // beckSessions are the repository's beck sessions: titled <repo>-beck (or, with id, that session), with a path in the main
 // checkout or under it.
-func beckSessions(main, id string, force bool) (*deck, []deckSession, error) {
-	d, err := readDeck()
+func beckSessions(main, id string, force bool) (*deck.Deck, []deck.DeckSession, error) {
+	d, err := deck.ReadDeck()
 	if err != nil {
 		return nil, nil, err
 	}
-	var out []deckSession
-	for _, s := range d.all {
-		p := realPath(s.Path)
+	var out []deck.DeckSession
+	for _, s := range d.All {
+		p := repo.RealPath(s.Path)
 		if (id == "" && s.Title == filepath.Base(main)+"-beck" || id != "" && s.ID == id) && (p == main || strings.HasPrefix(p, main+string(filepath.Separator))) {
 			if id != "" && !force && s.Title != filepath.Base(main)+"-beck" { // an executor's id must not be switched by mistake
 				return nil, nil, fmt.Errorf("session %s is titled %q, not %s-beck: pass --force to switch it anyway", s.ID, s.Title, filepath.Base(main))
@@ -384,7 +385,7 @@ func runBeck(args []string, stdout, stderr io.Writer) int {
 	case "--on":
 		return beckSwitch(main, true, session, force, stdout, fail)
 	}
-	abs = realPath(abs)
+	abs = repo.RealPath(abs)
 	if abs != main && !strings.HasPrefix(abs, filepath.Join(main, ".worktrees")+string(filepath.Separator)) {
 		return fail("a beck runs in the main checkout or a tree under %s/.worktrees, not in %s", main, abs)
 	}
@@ -399,7 +400,7 @@ func runBeck(args []string, stdout, stderr io.Writer) int {
 	launch := append([]string{"launch", "-c", "claude", "-t", filepath.Base(main) + "-beck", "-g", filepath.Base(main),
 		"-model", "opus", "-effort", "high", "-no-parent", "-json", "-extra-arg", "--settings", "-extra-arg", p.settings,
 		"-instructions-file", p.role}, pass...)
-	out, err := doneRun(".", "agent-deck", append(launch, abs)...)
+	out, err := repo.DoneRun(".", "agent-deck", append(launch, abs)...)
 	if err != nil {
 		return fail("%v", err)
 	}
@@ -450,10 +451,10 @@ func beckSwitch(main string, on bool, id string, force bool, stdout io.Writer, f
 		if on {
 			extra, instr = []string{"session", "set", s.ID, "extra-args", "--", "--settings", p.settings}, []string{"session", "set", s.ID, "instructions-file", p.role}
 		}
-		live, lerr := d.live(s)
-		err := errors.Join(s.run(".", extra...), s.run(".", instr...), lerr)
+		live, lerr := d.Live(s)
+		err := errors.Join(s.Run(".", extra...), s.Run(".", instr...), lerr)
 		if err == nil && live {
-			err = s.run(".", "session", "restart", "--force", s.ID)
+			err = s.Run(".", "session", "restart", "--force", s.ID)
 		}
 		if err != nil {
 			fmt.Fprintf(stdout, "beck: session %s (%s): %v; set extra-args and instructions-file and restart it by hand\n", s.ID, s.Title, err)

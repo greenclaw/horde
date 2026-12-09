@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"horde/internal/deck"
 	"horde/internal/repo"
 	"horde/internal/report"
 )
@@ -40,7 +41,7 @@ func usableRef(n string) bool {
 // branchTip is the tip of the local branch of exactly this name ("" when there is none); for-each-ref alone would also
 // match task/<id>/x for the pattern task/<id>.
 func (l leftover) branchTip(name string) (string, error) {
-	out, err := doneRun(l.main, "git", "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads/"+name)
+	out, err := repo.DoneRun(l.main, "git", "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads/"+name)
 	if err != nil {
 		return "", err
 	}
@@ -106,7 +107,7 @@ func (l leftover) inBase(base, tip string) (proof string, err error) {
 		ref, shown := "refs/heads/"+name, name
 		if hasOrigin {
 			ref, shown = "refs/remotes/origin/"+name, "origin/"+name
-			if _, err := doneRun(l.main, "git", "fetch", "origin", name); err != nil {
+			if _, err := repo.DoneRun(l.main, "git", "fetch", "origin", name); err != nil {
 				errs = append(errs, shown+": "+err.Error())
 				return "", false
 			}
@@ -147,7 +148,7 @@ func (l leftover) inBase(base, tip string) (proof string, err error) {
 }
 
 func (l leftover) hasOrigin() (bool, error) {
-	remotes, err := doneRun(l.main, "git", "remote")
+	remotes, err := repo.DoneRun(l.main, "git", "remote")
 	return slices.Contains(strings.Fields(remotes), "origin"), err
 }
 
@@ -195,7 +196,7 @@ func recordMerged(task, baseSHA, base, into string, w io.Writer) bool {
 
 // proveMerged names the ref that holds the task's work; the error says why there is no record.
 func proveMerged(task string, sc report.StopCheck, baseSHA, base, into string) (string, error) {
-	common, err := repo.CommonDirBy(func(args ...string) (string, error) { return doneRun(".", "git", args...) }, task)
+	common, err := repo.CommonDirBy(func(args ...string) (string, error) { return repo.DoneRun(".", "git", args...) }, task)
 	if err != nil {
 		return "", err
 	}
@@ -203,7 +204,7 @@ func proveMerged(task string, sc report.StopCheck, baseSHA, base, into string) (
 	if baseSHA == "" {
 		return "", errors.New("the brief's Base line names no commit")
 	}
-	start, err := doneRun(l.main, "git", "rev-parse", "--verify", baseSHA+"^{commit}")
+	start, err := repo.DoneRun(l.main, "git", "rev-parse", "--verify", baseSHA+"^{commit}")
 	if err != nil {
 		return "", err
 	}
@@ -219,15 +220,15 @@ func proveMerged(task string, sc report.StopCheck, baseSHA, base, into string) (
 		}
 		return "", err
 	}
-	wts, err := listWorktrees(l.main)
+	wts, err := deck.ListWorktrees(l.main)
 	if err != nil {
 		return "", err
 	}
 	// the task's own branch holds its head by definition: it proves nothing
 	own := taskBranches(filepath.Base(task))
 	for _, wt := range wts {
-		if wt.branch != "" && samePath(wt.path, sc.Tree) && !samePath(wt.path, l.main) && !slices.Contains(own, wt.branch) {
-			own = append(own, wt.branch)
+		if wt.Branch != "" && repo.SamePath(wt.Path, sc.Tree) && !repo.SamePath(wt.Path, l.main) && !slices.Contains(own, wt.Branch) {
+			own = append(own, wt.Branch)
 		}
 	}
 	for _, name := range []string{base, into} {
@@ -297,11 +298,11 @@ func (l leftover) fetchedTip(branch string, origin bool) (string, error) {
 	ref := "refs/heads/" + branch
 	if origin {
 		ref = "refs/remotes/origin/" + branch
-		if _, err := doneRun(l.main, "git", "fetch", "origin", branch); err != nil {
+		if _, err := repo.DoneRun(l.main, "git", "fetch", "origin", branch); err != nil {
 			return "", err
 		}
 	}
-	return doneRun(l.main, "git", "rev-parse", "--verify", ref)
+	return repo.DoneRun(l.main, "git", "rev-parse", "--verify", ref)
 }
 
 // proofError is inBase's refusal. baseLacksIt: the base (origin's, freshly fetched, when there is an origin) was judged
@@ -347,14 +348,14 @@ func (l leftover) contains(ref, commit string) (patch bool, err error) {
 // cherried proves every commit of ref..commit has a patch-equivalent in ref. git cherry skips merge commits, so a
 // range with one is never proven; an empty output is no proof either.
 func (l leftover) cherried(ref, commit string) error {
-	merges, err := doneRun(l.main, "git", "rev-list", "--merges", ref+".."+commit)
+	merges, err := repo.DoneRun(l.main, "git", "rev-list", "--merges", ref+".."+commit)
 	if err != nil {
 		return err
 	}
 	if merges != "" {
 		return verdict("the branch has a merge commit")
 	}
-	out, err := doneRun(l.main, "git", "cherry", ref, commit)
+	out, err := repo.DoneRun(l.main, "git", "cherry", ref, commit)
 	if err != nil {
 		return err
 	}
@@ -372,16 +373,16 @@ func (l leftover) cherried(ref, commit string) error {
 	}
 	// Patch ids do not see a pick that was reverted later (or a commit a later one undid): the files the branch changed
 	// must read the same in ref. A later legitimate edit of one of them refuses wrongly, which keeps the branch.
-	base, err := doneRun(l.main, "git", "merge-base", ref, commit)
+	base, err := repo.DoneRun(l.main, "git", "merge-base", ref, commit)
 	if err != nil {
 		return err
 	}
-	names, err := doneRun(l.main, "git", "diff", "--no-renames", "--name-only", "-z", base, commit)
+	names, err := repo.DoneRun(l.main, "git", "diff", "--no-renames", "--name-only", "-z", base, commit)
 	if err != nil {
 		return err
 	}
 	if files := strings.Split(strings.TrimRight(names, "\x00"), "\x00"); names != "" {
-		_, err := doneRun(l.main, "git", append([]string{"--literal-pathspecs", "diff", "--quiet", ref, commit, "--"}, files...)...)
+		_, err := repo.DoneRun(l.main, "git", append([]string{"--literal-pathspecs", "diff", "--quiet", ref, commit, "--"}, files...)...)
 		var ee *exec.ExitError
 		if errors.As(err, &ee) && ee.ExitCode() == 1 {
 			return verdict("the files the branch changed differ in " + ref + " (a pick reverted or edited later?)")

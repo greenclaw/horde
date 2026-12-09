@@ -17,6 +17,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"horde/internal/deck"
 )
 
 const keepModelFlag = "--keep-model"
@@ -77,18 +79,18 @@ func lastSwitched(dir string) (sendRow, error) {
 }
 
 // switchToOpus is the escalation's switch: switchRow with the send's own row, so the row keeps its file and head.
-func switchToOpus(dir string, sess deckSession, row sendRow, stderr interface{ Write([]byte) (int, error) }) string {
+func switchToOpus(dir string, sess deck.DeckSession, row sendRow, stderr interface{ Write([]byte) (int, error) }) string {
 	return switchRow(dir, sess, row, "opus", stderr)
 }
 
 // switchModel switches sess to model and records the attempt, with the reason, in sends.jsonl. It returns "" when the
 // switch is proven, else why not.
-func switchModel(dir string, sess deckSession, model, reason string, stderr interface{ Write([]byte) (int, error) }) string {
+func switchModel(dir string, sess deck.DeckSession, model, reason string, stderr interface{ Write([]byte) (int, error) }) string {
 	return switchRow(dir, sess, sendRow{Reason: reason}, model, stderr)
 }
 
 // switchRow runs the switch and records its attempt. A failed persist step is only a warning.
-func switchRow(dir string, sess deckSession, row sendRow, model string, stderr interface{ Write([]byte) (int, error) }) string {
+func switchRow(dir string, sess deck.DeckSession, row sendRow, model string, stderr interface{ Write([]byte) (int, error) }) string {
 	why := runModelCommand(sess, model)
 	row.Kind, row.Model, row.SendID = "model", model, ""
 	if why == "" {
@@ -109,7 +111,7 @@ func switchRow(dir string, sess deckSession, row sendRow, model string, stderr i
 }
 
 // runModelCommand returns "" when agent-deck's verdict says the switch succeeded, else why not.
-func runModelCommand(sess deckSession, model string) string {
+func runModelCommand(sess deck.DeckSession, model string) string {
 	out, errOut, err := deckRun(sess, "session", "command", sess.ID, "/model "+model, "--json", "--wait-idle", switchWaitIdle)
 	var v struct {
 		OK    *bool  `json:"ok"`
@@ -130,10 +132,10 @@ func runModelCommand(sess deckSession, model string) string {
 }
 
 // deckRun runs agent-deck in sess's profile and returns stdout and stderr apart.
-func deckRun(sess deckSession, args ...string) (stdout, stderr string, err error) {
+func deckRun(sess deck.DeckSession, args ...string) (stdout, stderr string, err error) {
 	ctx, cancel := context.WithTimeout(context.Background(), switchTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "agent-deck", deckArgs(sess.Profile, args...)...)
+	cmd := exec.CommandContext(ctx, "agent-deck", deck.DeckArgs(sess.Profile, args...)...)
 	var out, errOut bytes.Buffer
 	cmd.Stdout, cmd.Stderr, cmd.WaitDelay = &out, &errOut, 5*time.Second
 	err = cmd.Run()
