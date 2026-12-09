@@ -27,7 +27,7 @@ func TestFeedbackNoteFromArgsAndStdin(t *testing.T) {
 	if code, out := horde(t, "feedback", "-"); code != 0 || out != "recorded\n" {
 		t.Fatalf("%d %q", code, out)
 	}
-	rows := testkit.FbRows(t, dir)
+	rows := testkit.FbRows[feedback.FeedbackRow](t, dir)
 	if len(rows) != 2 || rows[0].Text != "a hook refused" || rows[1].Text != "from stdin\nsecond line" {
 		t.Fatalf("%+v", rows)
 	}
@@ -77,7 +77,7 @@ func TestFeedbackEmptyTextRefused(t *testing.T) {
 			t.Errorf("%v: %d %q", args, code, out)
 		}
 	}
-	if len(testkit.FbRows(t, dir)) != 0 {
+	if len(testkit.FbRows[feedback.FeedbackRow](t, dir)) != 0 {
 		t.Error("an empty note must not be recorded")
 	}
 }
@@ -85,7 +85,7 @@ func TestFeedbackEmptyTextRefused(t *testing.T) {
 func TestFeedbackTextCutAt4000Bytes(t *testing.T) {
 	dir := testkit.FbHome(t)
 	horde(t, "feedback", strings.Repeat("я", 3000))
-	if n := len(testkit.FbRows(t, dir)[0].Text); n > 4000 || n < 3990 {
+	if n := len(testkit.FbRows[feedback.FeedbackRow](t, dir)[0].Text); n > 4000 || n < 3990 {
 		t.Errorf("len %d", n)
 	}
 }
@@ -99,7 +99,7 @@ func TestFeedbackNoteInsideRepoHasMainCheckout(t *testing.T) {
 	}
 	defer os.Chdir(old)
 	horde(t, "feedback", "x")
-	if r := testkit.FbRows(t, dir)[0]; r.Repo != mainDir {
+	if r := testkit.FbRows[feedback.FeedbackRow](t, dir)[0]; r.Repo != mainDir {
 		t.Errorf("repo %q, want %q", r.Repo, mainDir)
 	}
 	if err := os.Chdir(t.TempDir()); err != nil {
@@ -108,7 +108,7 @@ func TestFeedbackNoteInsideRepoHasMainCheckout(t *testing.T) {
 	if code, _ := horde(t, "feedback", "y"); code != 0 {
 		t.Error("must work outside a repository")
 	}
-	if r := testkit.FbRows(t, dir)[1]; r.Repo != "" {
+	if r := testkit.FbRows[feedback.FeedbackRow](t, dir)[1]; r.Repo != "" {
 		t.Errorf("repo %q outside a repository", r.Repo)
 	}
 }
@@ -147,7 +147,7 @@ func TestFeedbackListStartsWithTheEventID(t *testing.T) {
 	_, first := horde(t, "feedback", "list", "--all")
 	lines := strings.Split(strings.TrimSpace(first), "\n")
 	dir, _ := repo.DataDir()
-	for i, r := range testkit.FbRows(t, dir) {
+	for i, r := range testkit.FbRows[feedback.FeedbackRow](t, dir) {
 		h := sha256.Sum256([]byte(r.TS + "\n" + r.Text))
 		if want := "fb-" + hex.EncodeToString(h[:])[:10] + "  " + r.TS + "  "; !strings.HasPrefix(lines[i], want) {
 			t.Errorf("line %q, want prefix %q", lines[i], want)
@@ -179,7 +179,7 @@ func TestFeedbackShowPrintsTheFullRow(t *testing.T) {
 	t.Setenv("CLAUDE_SESSION_ID", "S9")
 	long := strings.Repeat("x", 300) + "\nsecond line"
 	horde(t, "feedback", long)
-	r := testkit.FbRows(t, dir)[0]
+	r := testkit.FbRows[feedback.FeedbackRow](t, dir)[0]
 	id := feedback.FeedbackID(r)
 	code, out := horde(t, "feedback", "show", id)
 	if code != 0 {
@@ -232,14 +232,14 @@ func TestStopRefusalRecordsOneRowAndAllowedStopNone(t *testing.T) {
 	if code, out := hookRun(t, "stop", testkit.StopEvent(mainDir, tr, "Which option?", nil)); code != 0 || out != "" {
 		t.Fatal(code, out)
 	}
-	if len(testkit.FbRows(t, dir)) != 0 {
+	if len(testkit.FbRows[feedback.FeedbackRow](t, dir)) != 0 {
 		t.Error("a stop that is not a claim leaves no row")
 	}
 	_, out := hookRun(t, "stop", testkit.StopEvent(mainDir, tr, testkit.Claim, map[string]any{"agent_id": "A1"}))
 	if d, _ := decision(t, out); d != "block" {
 		t.Fatal(out)
 	}
-	rows := testkit.FbRows(t, dir)
+	rows := testkit.FbRows[feedback.FeedbackRow](t, dir)
 	if len(rows) != 1 {
 		t.Fatalf("%+v", rows)
 	}
@@ -256,7 +256,7 @@ func TestStopDecisionIdenticalWhenDataDirUnwritable(t *testing.T) {
 	tr := testkit.ExecTranscript(t, mainDir)
 	ev := testkit.StopEvent(mainDir, tr, testkit.Claim, nil)
 	_, want := hookRun(t, "stop", ev)
-	if len(testkit.FbRows(t, good)) != 1 {
+	if len(testkit.FbRows[feedback.FeedbackRow](t, good)) != 1 {
 		t.Fatal("the control run must record")
 	}
 	blocker := filepath.Join(t.TempDir(), "file")

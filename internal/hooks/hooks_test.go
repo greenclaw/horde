@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"horde/internal/feedback"
 	"horde/internal/testkit"
 )
 
@@ -82,7 +83,7 @@ func TestStopGaveUpIsRecordedOnce(t *testing.T) {
 	mainDir, _ := testkit.TaskFixture(t)
 	tr := testkit.ExecTranscript(t, mainDir)
 	gave := func() (n int) {
-		for _, r := range testkit.FbRows(t, dir) {
+		for _, r := range testkit.FbRows[feedback.FeedbackRow](t, dir) {
 			if strings.HasSuffix(r.Text, "gave up after three identical refusals") {
 				n++
 			}
@@ -91,17 +92,17 @@ func TestStopGaveUpIsRecordedOnce(t *testing.T) {
 	}
 	for i := 1; i <= maxBlocks; i++ { // three real refusals, one row each
 		hookRun(t, "stop", testkit.StopEvent(mainDir, tr, testkit.Claim, nil))
-		if n := len(testkit.FbRows(t, dir)); n != i {
+		if n := len(testkit.FbRows[feedback.FeedbackRow](t, dir)); n != i {
 			t.Fatalf("after refusal %d: %d rows", i, n)
 		}
 	}
 	hookRun(t, "stop", testkit.StopEvent(mainDir, tr, testkit.Claim, nil)) // the stop that gives up
-	if n := len(testkit.FbRows(t, dir)); n != maxBlocks+1 || gave() != 1 {
+	if n := len(testkit.FbRows[feedback.FeedbackRow](t, dir)); n != maxBlocks+1 || gave() != 1 {
 		t.Fatalf("%d rows, %d give-up rows", n, gave())
 	}
 	hookRun(t, "stop", testkit.StopEvent(mainDir, tr, testkit.Claim, nil)) // later stops with the same problems record nothing
 	hookRun(t, "stop", testkit.StopEvent(mainDir, tr, testkit.Claim, nil))
-	if n := len(testkit.FbRows(t, dir)); n != maxBlocks+1 || gave() != 1 {
+	if n := len(testkit.FbRows[feedback.FeedbackRow](t, dir)); n != maxBlocks+1 || gave() != 1 {
 		t.Fatalf("later stops: %d rows, %d give-up rows", n, gave())
 	}
 }

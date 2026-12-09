@@ -10,8 +10,6 @@ import (
 	"runtime"
 	"strings"
 	"testing"
-
-	"horde/internal/feedback"
 )
 
 // TestRoot holds what Setup and the helpers build once per run.
@@ -256,15 +254,17 @@ func FbHome(t *testing.T) string {
 	return d
 }
 
-func FbRows(t *testing.T, dir string) []feedback.FeedbackRow {
+// FbRows reads the rows of <dir>/feedback.jsonl as R (feedback.FeedbackRow); generic so testkit imports no horde
+// package and in-package tests of repo or buildinfo can still import it.
+func FbRows[R any](t *testing.T, dir string) []R {
 	t.Helper()
 	b, err := os.ReadFile(filepath.Join(dir, "feedback.jsonl"))
 	if err != nil {
 		return nil
 	}
-	var rows []feedback.FeedbackRow
+	var rows []R
 	for _, l := range strings.Split(strings.TrimSpace(string(b)), "\n") {
-		var r feedback.FeedbackRow
+		var r R
 		if err := json.Unmarshal([]byte(l), &r); err != nil {
 			t.Fatalf("bad row %q: %v", l, err)
 		}

@@ -221,7 +221,7 @@ func TestTakeRefusals(t *testing.T) {
 	if err := feedback.RecordFeedback(feedback.FeedbackRow{Kind: "stop-refused", Text: "refusal"}); err != nil {
 		t.Fatal(err)
 	}
-	r.take(1, "not a current event", feedback.FeedbackID(testkit.FbRows(t, r.home)[0]))
+	r.take(1, "not a current event", feedback.FeedbackID(testkit.FbRows[feedback.FeedbackRow](t, r.home)[0]))
 }
 
 // Separate processes race for one id: a fresh one, one whose lease expired and one whose holder is gone.

@@ -115,7 +115,7 @@ func (r *deckRig) note(text string) string {
 	if err := feedback.RecordFeedback(feedback.FeedbackRow{Kind: "note", Repo: r.main, Text: text}); err != nil {
 		r.t.Fatal(err)
 	}
-	rows := testkit.FbRows(r.t, r.home)
+	rows := testkit.FbRows[feedback.FeedbackRow](r.t, r.home)
 	return feedback.FeedbackID(rows[len(rows)-1])
 }
 
