@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"horde/internal/buildinfo"
 	"horde/internal/feedback"
@@ -84,9 +85,122 @@ func TestFeedbackEmptyTextRefused(t *testing.T) {
 
 func TestFeedbackTextCutAt4000Bytes(t *testing.T) {
 	dir := testkit.FbHome(t)
-	horde(t, "feedback", strings.Repeat("я", 3000))
-	if n := len(testkit.FbRows[feedback.FeedbackRow](t, dir)[0].Text); n > 4000 || n < 3990 {
-		t.Errorf("len %d", n)
+	full := strings.Repeat("я", 3000) // 6000 bytes, 2 per rune: the cut falls on a rune boundary
+	horde(t, "feedback", full)
+	r := testkit.FbRows[feedback.FeedbackRow](t, dir)[0]
+	if n := len(r.Text); n > 4000 || n < 3990 || !utf8.ValidString(r.Text) || r.Cut != 6000 {
+		t.Errorf("len %d cut %d valid %v", n, r.Cut, utf8.ValidString(r.Text))
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "feedback", feedback.FeedbackID(r)+".txt")); err != nil || string(b) != full {
+		t.Errorf("full text file: %d bytes, %v", len(b), err)
+	}
+}
+
+func TestFeedbackLongTextKeepsItsFullCopy(t *testing.T) {
+	dir := testkit.FbHome(t)
+	full := strings.Repeat("0123456789", 1000)
+	old := stdin
+	stdin = strings.NewReader(full + "\n")
+	defer func() { stdin = old }()
+	code, out := horde(t, "feedback", "-")
+	rows := testkit.FbRows[feedback.FeedbackRow](t, dir)
+	if len(rows) != 1 {
+		t.Fatalf("%d %q %+v", code, out, rows)
+	}
+	r := rows[0]
+	id := feedback.FeedbackID(r)
+	path := filepath.Join(dir, "feedback", id+".txt")
+	if r.Cut != 10000 || r.Text != full[:4000] {
+		t.Errorf("row: cut %d, text %d bytes", r.Cut, len(r.Text))
+	}
+	want := "recorded " + id + ": 10000 bytes; the row keeps the first 4000, the full text is in " + path + " (horde feedback show " + id + ")\n"
+	if code != 0 || out != want {
+		t.Errorf("%d %q, want %q", code, out, want)
+	}
+	if b, err := os.ReadFile(path); err != nil || string(b) != full {
+		t.Errorf("file: %d bytes, %v", len(b), err)
+	}
+	if fi, err := os.Stat(path); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Errorf("file mode: %v %v", fi, err)
+	}
+	if fi, err := os.Stat(filepath.Dir(path)); err != nil || fi.Mode().Perm() != 0o700 {
+		t.Errorf("dir mode: %v %v", fi, err)
+	}
+	if code, out := horde(t, "feedback", "show", id); code != 0 || !strings.HasSuffix(out, "text: "+full+"\n") {
+		t.Errorf("show: %d, %d bytes", code, len(out))
+	}
+	if _, out := horde(t, "feedback", "list"); !strings.HasSuffix(out, " [cut: horde feedback show "+id+"]\n") {
+		t.Errorf("list: %q", out)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	code, out = horde(t, "feedback", "show", id)
+	if code != 0 || !strings.Contains(out, "text: "+full[:4000]+"\n(cut at 4000 of 10000 bytes; full text file "+path+" missing)\n") {
+		t.Errorf("show without the file: %d %q", code, out)
+	}
+}
+
+func TestFeedbackShortTextRowUnchanged(t *testing.T) {
+	dir := testkit.FbHome(t)
+	if code, out := horde(t, "feedback", "short"); code != 0 || out != "recorded\n" {
+		t.Fatalf("%d %q", code, out)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "feedback.jsonl"))
+	if err != nil || strings.Contains(string(b), "\"cut\"") {
+		t.Errorf("%q %v", b, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "feedback")); err == nil {
+		t.Error("a short text must not create the full-text dir")
+	}
+}
+
+func TestFeedbackFullTextWriteFailureIsLoud(t *testing.T) {
+	dir := testkit.FbHome(t)
+	ro := filepath.Join(dir, "feedback")
+	if err := os.Mkdir(ro, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(ro, 0o700)
+	full := strings.Repeat("x", 5000)
+	var out, errb strings.Builder
+	code := run([]string{"feedback", full}, &out, &errb)
+	rows := testkit.FbRows[feedback.FeedbackRow](t, dir)
+	if len(rows) != 1 || rows[0].Cut != 5000 || len(rows[0].Text) != 4000 {
+		t.Fatalf("row: %+v", rows)
+	}
+	id := feedback.FeedbackID(rows[0])
+	if code != 1 || out.String() != "" || !strings.HasPrefix(errb.String(), "horde: recorded "+id+", but only the first 4000 of 5000 bytes were kept (") ||
+		!strings.HasSuffix(errb.String(), "); fix that and send the text again\n") {
+		t.Errorf("%d %q %q", code, out.String(), errb.String())
+	}
+	if err := feedback.RecordFeedback(feedback.FeedbackRow{Kind: "digest", Text: full}); err != nil {
+		t.Errorf("RecordFeedback must succeed once the row is appended: %v", err)
+	}
+}
+
+func TestFeedbackFullTextNeverReplacesAnotherText(t *testing.T) {
+	dir := testkit.FbHome(t)
+	kept := strings.Repeat("a", 4000)
+	if err := os.Mkdir(filepath.Join(dir, "feedback"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	for _, at := range []time.Time{now, now.Add(time.Second)} { // a text already there under the id the row will get
+		r := feedback.FeedbackRow{TS: at.Format(time.RFC3339), Text: kept}
+		testkit.Write(t, feedback.FullTextPath(dir, feedback.FeedbackID(r)), kept+"other")
+	}
+	var out, errb strings.Builder
+	code := run([]string{"feedback", kept + "mine"}, &out, &errb)
+	r := testkit.FbRows[feedback.FeedbackRow](t, dir)[0]
+	id := feedback.FeedbackID(r)
+	if code != 1 || r.Cut != 4004 || out.String() != "" ||
+		!strings.HasPrefix(errb.String(), "horde: recorded "+id+", but only the first 4000 of 4004 bytes were kept (") ||
+		!strings.Contains(errb.String(), "already holds a different text") {
+		t.Errorf("%d %q %q", code, out.String(), errb.String())
+	}
+	if b, err := os.ReadFile(feedback.FullTextPath(dir, id)); err != nil || string(b) != kept+"other" {
+		t.Errorf("the other text was replaced: %d bytes %v", len(b), err)
 	}
 }
 
