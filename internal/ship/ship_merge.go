@@ -1,0 +1,108 @@
+package ship
+
+// Ship command: merge, for a repository without a remote: `horde ship <task>` merges the accepted tip into the Base
+// branch checked out in the main checkout. No fetch, no push, no tag, no install: installing is the project's own step.
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"horde/internal/repo"
+	"horde/internal/report"
+)
+
+// mergeCommand is the reserved Ship command value; every other value is a shell command.
+const mergeCommand = "merge"
+
+// mergeRefusal is the PR forms' refusal of Ship command: merge.
+func mergeRefusal(task string) string {
+	if task == "" {
+		task = "<task dir>"
+	}
+	return "Ship command: merge ships a task without a pull request: run horde ship " + task
+}
+
+// mergeMode: the profile of arg's repository says Ship command: merge. A task that cannot be resolved is gateTask's
+// to refuse.
+func mergeMode(arg string) bool {
+	dir, err := report.ResolveTask(arg)
+	if err != nil {
+		return false
+	}
+	common, err := repo.CommonDir(dir)
+	if err != nil {
+		return false
+	}
+	return ShipCommand(filepath.Join(filepath.Dir(common), ".horde", "profile.md")) == mergeCommand
+}
+
+// shipMerge merges t's tip, which gateTask held to the accepted head, into the main checkout's Base branch.
+func shipMerge(t shipTask, keep bool, stdout, stderr io.Writer) int {
+	refuse := func(format string, a ...any) int {
+		return notAccepted(stdout, fmt.Sprintf("task %s: "+format, append([]any{t.id}, a...)...))
+	}
+	branch, err := repo.GitOut("-C", t.main, "symbolic-ref", "--quiet", "--short", "HEAD")
+	switch {
+	case err != nil && branch == "":
+		return refuse("the main checkout %s has no branch checked out (%v), not the brief's Base %s", t.main, err, t.base)
+	case branch != t.base:
+		return refuse("the main checkout %s has %s checked out, not the brief's Base %s", t.main, branch, t.base)
+	}
+	st, err := repo.GitOut("-C", t.main, "status", "--porcelain", "--untracked-files=no")
+	if err != nil {
+		return refuse("%v", err)
+	}
+	if st != "" {
+		return refuse("the main checkout %s has uncommitted changes to tracked files:\n%s", t.main, st)
+	}
+	say := func(format string, a ...any) { fmt.Fprintf(stderr, format+"\n", a...) }
+	if err := (leftover{tree: t.tree}).checkClean(say); err != nil {
+		return refuse("%v", err)
+	}
+	started := time.Now()
+	// --ff: a fast-forward when possible whatever merge.ff says; a hook may run checks, hence the long timeout
+	if _, err := repo.DoneRunFor(NetTimeout, nil, t.main, "git", "merge", "--ff", "--no-edit", "-m", "Merge branch '"+t.branch+"'", t.tip); err != nil {
+		fmt.Fprintf(stderr, "horde: %s; nothing was shipped\n", mergeFailure(t, err))
+		return 1
+	}
+	head, err := repo.GitOut("-C", t.main, "rev-parse", "HEAD")
+	if err != nil {
+		fmt.Fprintf(stderr, "horde: merged %s into %s, but %v\n", t.tip, t.base, err)
+		return 1
+	}
+	rec := ShipRecord{Command: mergeCommand, StartedAt: started.Format(time.RFC3339), FinishedAt: time.Now().Format(time.RFC3339),
+		LastLine: "DONE", OK: true, Head: head, Proof: t.base}
+	if err := repo.WriteJSONMode(filepath.Join(t.dir, "ship.json"), rec, 0o600); err != nil {
+		fmt.Fprintf(stderr, "horde: merged %s into %s, but cannot write ship.json: %v\n", t.tip, t.base, err)
+		return 1
+	}
+	fmt.Fprintf(stdout, "merged %s into %s\n", t.tip[:min(12, len(t.tip))], t.base)
+	if keep {
+		fmt.Fprintf(stdout, "cleanup skipped (--keep): run horde done %s when the worktree is no longer needed\n", t.dir)
+	} else {
+		cleanup(t.dir, stdout) // what it leaves behind is printed and never changes the result of the ship
+	}
+	fmt.Fprintln(stdout, "DONE")
+	return 0
+}
+
+// mergeFailure aborts a merge git left in progress and says why it failed; the base branch is where it was unless the
+// abort itself failed, which the message then says.
+func mergeFailure(t shipTask, mergeErr error) string {
+	if _, err := os.Stat(filepath.Join(t.main, ".git", "MERGE_HEAD")); errors.Is(err, os.ErrNotExist) {
+		return fmt.Sprintf("the merge of %s into %s failed: %v", t.tip, t.base, mergeErr)
+	}
+	unmerged, _ := repo.GitOut("-C", t.main, "diff", "--name-only", "--diff-filter=U")
+	if _, err := repo.DoneRun(t.main, "git", "merge", "--abort"); err != nil {
+		return fmt.Sprintf("the merge of %s into %s failed (%v) and git merge --abort failed too (%v): %s is mid-merge, resolve it by hand", t.tip, t.base, mergeErr, err, t.main)
+	}
+	if unmerged != "" {
+		return fmt.Sprintf("the merge of %s into %s conflicts in %s; aborted, %s is unchanged", t.tip, t.base, strings.Join(strings.Fields(unmerged), ", "), t.base)
+	}
+	return fmt.Sprintf("the merge of %s into %s failed: %v; aborted, %s is unchanged", t.tip, t.base, mergeErr, t.base)
+}

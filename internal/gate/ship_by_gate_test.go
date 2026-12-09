@@ -109,6 +109,18 @@ func TestShipByGatePipeHeldAfterDone(t *testing.T) {
 	}
 }
 
+// Ship command: merge prints no pull request; its merged line followed by DONE is the shipped result.
+func TestShipByGateMergedIntoBase(t *testing.T) {
+	g, out, _ := shipGate(t, "Ship command: merge\nShip by gate: on\n", "echo 'merged 0123456789ab into main'\necho 'done: ok'\necho DONE\n")
+	if code := g.shipByGate(); code != 0 || !strings.HasSuffix(out.String(), "gate: shipped (merged into main)\n") {
+		t.Fatalf("%d %s", code, out)
+	}
+	g, out, _ = shipGate(t, "Ship command: merge\nShip by gate: on\n", "echo 'merged 0123456789ab into main'\necho 'horde: x' >&2\nexit 1\n")
+	if code := g.shipByGate(); code != 3 || !strings.Contains(out.String(), "gate: lead decides (ship: ") {
+		t.Fatalf("failed ship: %d %s", code, out)
+	}
+}
+
 // An interrupt stops the whole group, also a ship command that ignores SIGTERM.
 func TestShipByGateInterruptKillsTheGroup(t *testing.T) {
 	g, out, d := shipGate(t, unitOn, "")

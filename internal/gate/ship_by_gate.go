@@ -27,6 +27,8 @@ var shipWaitDelay = 10 * time.Second
 
 var shipPRRe = regexp.MustCompile(`(?m)^pull request #([0-9]+)\r?$`) // shipOpen's line, printed before the ship command runs
 
+var shipMergedRe = regexp.MustCompile(`(?m)^merged [0-9a-f]+ into (\S+)\r?$`) // shipMerge's line (Ship command: merge)
+
 const cleanLine = "gate: clean, ready for the lead's ship"
 
 // shipByGate is the clean verdict. With the key off, or when the profile cannot be read, it prints today's line: the key
@@ -57,7 +59,7 @@ func (g *gateRun) shipByGate() int {
 		return g.lead("ship: " + repo.OneLine(err.Error(), 200))
 	}
 	fmt.Fprintf(g.stdout, "gate: clean, running horde ship %s\n", g.dir)
-	out, errOut := &headTail{}, &headTail{} // the output streams to the lead; only its ends are kept
+	out, errOut := &headTail{}, &headTail{}               // the output streams to the lead; only its ends are kept
 	cmd := exec.CommandContext(g.ctx, exe, "ship", g.dir) // nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command -- exe is this binary's own path (os.Executable, or a test's fake); fixed arguments; no shell
 	cmd.Dir, cmd.Stdout, cmd.Stderr = main, io.MultiWriter(g.stdout, out), io.MultiWriter(g.stderr, errOut)
 	// A group of its own, so that a signal to the gate also stops the ship command horde ship runs; a terminal's
@@ -70,10 +72,13 @@ func (g *gateRun) shipByGate() int {
 		err = nil
 	}
 	last, lastErr := lastLine(out.tail), lastLine(errOut.tail)
-	m := shipPRRe.FindSubmatch(out.head)
+	m, merged := shipPRRe.FindSubmatch(out.head), shipMergedRe.FindSubmatch(out.head)
 	switch {
 	case err == nil && last == "DONE" && m != nil: // DONE is horde ship's last stdout line; stderr may say more
 		fmt.Fprintf(g.stdout, "gate: shipped (PR %s)\n", m[1])
+		return 0
+	case err == nil && last == "DONE" && merged != nil:
+		fmt.Fprintf(g.stdout, "gate: shipped (merged into %s)\n", merged[1])
 		return 0
 	case g.ctx.Err() != nil:
 		if cmd.Process != nil {
@@ -81,7 +86,7 @@ func (g *gateRun) shipByGate() int {
 		}
 		return g.lead("ship: interrupted; it may have pushed, opened or merged the pull request: check it")
 	case err == nil && last == "DONE":
-		return g.lead("ship: DONE, but no \"pull request #N\" line before it; check what shipped")
+		return g.lead("ship: DONE, but no \"pull request #N\" or \"merged <tip> into <base>\" line before it; check what shipped")
 	}
 	// The cause may be on either stream (not accepted: stdout; horde: ...: stderr), so both last lines are named.
 	var why []string
