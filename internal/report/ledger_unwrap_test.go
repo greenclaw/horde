@@ -47,6 +47,15 @@ func TestHookWrappedCommandIsJudgedAsInner(t *testing.T) {
 	if p := proofFor(hookWrap("cd /x && go test ./..."), 0); !p.passedAt.IsZero() {
 		t.Errorf("the inner text goes through the tree rule: %+v", p)
 	}
+	// Two subshells joined by ||: the outer "(\n" and "\n)" are not one pair, so the row stays hidden (security F1).
+	for _, cmd := range []string{"(\nexit 0\n) || (\ngo test ./...\n)", "(\nexit 0\n  ) || (\ngo test ./...\n)"} {
+		if got := hookUnwrap(cmd); got != cmd {
+			t.Errorf("hookUnwrap(%q) = %q, want it unchanged", cmd, got)
+		}
+		if p := proofFor(cmd, 0); !p.passedAt.IsZero() {
+			t.Errorf("%q must not prove the check: %+v", cmd, p)
+		}
+	}
 	// A one-line subshell an agent wrote is not the hook's form: left as it is, judged by the directory-wrapper rule.
 	for _, cmd := range []string{"(cd sub && go test ./...)", "(cd sub && go test ./...\n)", "(\ncd sub && go test ./...)"} {
 		if got := hookUnwrap(cmd); got != cmd {
@@ -86,6 +95,7 @@ func unwrapReport(t *testing.T, taskDir string) {
 // The same pair through a plain report check over one ledger row, with freshness dated as for the inner form.
 func TestHookWrappedCommandThroughReportCheck(t *testing.T) {
 	inner := "cd sub && go test ./..."
+	now := time.Now() // one clock for every run: the outputs print the pass time to the second
 	check := func(cmd string, stale bool) (int, string) {
 		mainDir, taskDir := testkit.CheckFixture(t)
 		unwrapReport(t, taskDir)
@@ -95,7 +105,7 @@ func TestHookWrappedCommandThroughReportCheck(t *testing.T) {
 		}
 		changed := filepath.Join(mainDir, "x.go")
 		testkit.Write(t, changed, "package x\n")
-		ts := time.Now()
+		ts := now
 		mtime := ts.Add(-time.Hour)
 		if stale {
 			mtime = ts.Add(time.Hour)

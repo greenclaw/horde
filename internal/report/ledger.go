@@ -350,10 +350,18 @@ func runPassed(e Entry, expected int) bool {
 // Known limit: the post-tool hook cuts a recorded command at 4000 bytes, so a wrapped command longer than about
 // 3996 bytes loses its "\n)" and stays a hidden, unproven run.
 func hookUnwrap(cmd string) string {
-	if len(cmd) >= 4 && strings.HasPrefix(cmd, "(\n") && strings.HasSuffix(cmd, "\n)") {
-		return strings.TrimSuffix(strings.TrimPrefix(cmd, "(\n"), "\n)")
+	if len(cmd) < 4 || !strings.HasPrefix(cmd, "(\n") || !strings.HasSuffix(cmd, "\n)") {
+		return cmd
 	}
-	return cmd
+	inner := strings.TrimSuffix(strings.TrimPrefix(cmd, "(\n"), "\n)")
+	// The outer pair must match: an inner line starting with ")" may close the first "(" early, as in
+	// "(\nexit 0\n) || (\ngo test\n)", whose unwrapped lines would credit a command that never ran.
+	for line := range strings.Lines(inner) {
+		if strings.HasPrefix(strings.TrimSpace(line), ")") {
+			return cmd
+		}
+	}
+	return inner
 }
 
 // proofOf looks for the check among the ledger's commands. Rows from another tree are evaluated against tree and
