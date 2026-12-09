@@ -19,7 +19,6 @@ import (
 	"time"
 
 	"horde/internal/deck"
-	"horde/internal/gate"
 	"horde/internal/repo"
 	"horde/internal/report"
 )
@@ -44,34 +43,15 @@ type integrationShip struct {
 // gateTask applies what `horde ship <task> <pr>` applies, with the branch tip in the place of the pull request head.
 // pr is the integration pull request being shipped, 0 when there is none yet. exact (Ship command: merge) holds the tip
 // to the committed accepted head: no dirty or headless stop check, no post-accept commits, so never a fetch.
-func gateTask(arg string, pr int, exact bool, stderr io.Writer) (t shipTask, err error) {
-	if t.dir, err = report.ResolveTask(arg); err != nil {
-		return t, fmt.Errorf("task %s: %w", arg, err)
+// command adds the check that the profile names a ship command.
+func gateTask(arg string, pr int, exact, command bool, stderr io.Writer) (t shipTask, err error) {
+	t, sc, _, err := gateChecks(arg, command, stderr)
+	if err != nil {
+		return t, err
 	}
-	t.id = filepath.Base(t.dir)
 	fail := func(format string, a ...any) (shipTask, error) {
 		return t, fmt.Errorf("task %s: "+format, append([]any{t.id}, a...)...)
 	}
-	sc, problems := report.AcceptCheck(t.dir, stderr, false)
-	if problems = append(report.ReportProblems(t.dir, nil, true, ""), problems...); len(problems) > 0 {
-		return fail("%s", strings.Join(problems, "\n"))
-	}
-	status, summary := report.ReportStatus(t.dir)
-	if !report.AcceptedStatus(status) {
-		return fail("the executor reports status %s\n%s", status, summary)
-	}
-	t.summary, t.tree = summary, sc.Tree
-	if why := gate.ReviewGate(t.dir, sc.Head, sc.Head == "" || sc.Dirty); why != "" {
-		return fail("%s", why)
-	}
-	if why := gate.CritiqueRefusal(t.dir); why != "" {
-		return fail("%s", why)
-	}
-	common, err := repo.CommonDir(t.dir)
-	if err != nil {
-		return fail("%w", err)
-	}
-	t.main = filepath.Dir(common)
 	brief, err := os.ReadFile(filepath.Join(t.dir, "brief.md"))
 	if err != nil {
 		return fail("%w", err)
@@ -117,6 +97,40 @@ func gateTask(arg string, pr int, exact bool, stderr io.Writer) (t shipTask, err
 	return t, nil
 }
 
+// gateChecks resolves the task and its main checkout and runs preShip; its error lists every reason the checks found.
+func gateChecks(arg string, command bool, stderr io.Writer) (t shipTask, sc report.StopCheck, checks int, err error) {
+	if t.dir, err = report.ResolveTask(arg); err != nil {
+		return t, sc, 0, fmt.Errorf("task %s: %w", arg, err)
+	}
+	t.id = filepath.Base(t.dir)
+	common, err := repo.CommonDir(t.dir)
+	if err != nil {
+		return t, sc, 0, fmt.Errorf("task %s: %w", t.id, err)
+	}
+	t.main = filepath.Dir(common)
+	profile := ""
+	if command {
+		profile = filepath.Join(t.main, ".horde", "profile.md")
+	}
+	var reasons []string
+	if sc, t.summary, reasons, checks = preShip(t.dir, profile, stderr); len(reasons) > 0 {
+		return t, sc, checks, fmt.Errorf("task %s: %s", t.id, strings.Join(reasons, "\n"))
+	}
+	t.tree = sc.Tree
+	return t, sc, checks, nil
+}
+
+// shipCheck is `horde ship --check <task>`: the checks of the one-argument form that need no pull request, and nothing
+// else: no push, no pull request, no ship command, no ship.json.
+func shipCheck(arg string, stdout, stderr io.Writer) int {
+	_, _, checks, err := gateChecks(arg, true, stderr)
+	if err != nil {
+		return notAccepted(stdout, err)
+	}
+	fmt.Fprintf(stdout, "ready: %d check(s) passed\n", checks)
+	return 0
+}
+
 // taskTip is the branch named after the task and its tip; no other branch is ever pushed or integrated.
 func taskTip(t shipTask, pr int) (branch, tip string, err error) {
 	l := leftover{main: t.main}
@@ -145,7 +159,7 @@ func taskTip(t shipTask, pr int) (branch, tip string, err error) {
 func gateTasks(args []string, pr int, stderr io.Writer) ([]shipTask, error) {
 	var tasks []shipTask
 	for _, arg := range args {
-		t, err := gateTask(arg, pr, false, stderr)
+		t, err := gateTask(arg, pr, false, false, stderr)
 		if err != nil {
 			return nil, err
 		}
@@ -257,17 +271,12 @@ func shipOpen(arg string, keep bool, stdout, stderr io.Writer) int {
 		return 64
 	}
 	merge := mergeMode(arg)
-	t, err := gateTask(arg, 0, merge, stderr)
+	t, err := gateTask(arg, 0, merge, true, stderr)
 	if err != nil {
 		return notAccepted(stdout, err)
 	}
 	if merge { // ship_merge.go
 		return shipMerge(t, keep, stdout, stderr)
-	}
-	profile := filepath.Join(t.main, ".horde", "profile.md")
-	if ShipCommand(profile) == "" {
-		fmt.Fprintf(stderr, "horde: this project has no ship command: set the Ship command line in %s\n", profile)
-		return 1
 	}
 	pr, err := pushAndOpen(t.main, t.branch, t.base, t.title, t.summary+"\n\nTask: "+t.id, nil)
 	var merged mergedPR
