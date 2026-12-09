@@ -131,7 +131,7 @@
       <li>
         <h3>Only accepted, reviewed work ships, at the commit that was accepted.</h3>
         <p><code>horde ship</code> refuses a task without acceptance, without a review its brief names, or with a pull request head past the accepted commit, unless the later commits touch only the profile's post-accept paths, or merge the brief's base branch cleanly and otherwise touch only those paths.</p>
-        <pre class="code"><span class="f">internal/horde/ship.go</span>  runShip, checkPostAccept
+        <pre class="code"><span class="f">internal/ship/ship.go</span>   RunShip, checkPostAccept
 <span class="f">internal/gate/review.go</span> ReviewGate
 <span class="w">not accepted, nothing was run: no review recorded on the accepted head ...</span></pre>
       </li>
@@ -146,8 +146,8 @@
       <li>
         <h3>Cleanup never loses work.</h3>
         <p><code>horde done</code>, run by <code>horde ship</code> and <code>horde close</code>, removes the session and the worktree only from a clean tree, deletes the branch only once the merge is proven, and leaves anything it cannot prove safe.</p>
-        <pre class="code"><span class="f">internal/horde/done.go</span>       cleanupInto, deleteBranch
-<span class="f">internal/horde/done_cherry.go</span> merge proof without a PR
+        <pre class="code"><span class="f">internal/ship/done.go</span>        cleanupInto, deleteBranch
+<span class="f">internal/ship/done_cherry.go</span> merge proof without a PR
 <span class="o">cleanup: merge proven through ...</span>
 <span class="w">done: left ...</span></pre>
       </li>

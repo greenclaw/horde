@@ -9,6 +9,7 @@ import (
 
 	"horde/internal/repo"
 	"horde/internal/report"
+	"horde/internal/ship"
 	"horde/internal/testkit"
 )
 
@@ -103,7 +104,7 @@ func TestShipCommandAtColumnZeroOnly(t *testing.T) {
 	profile := filepath.Join(mainDir, ".horde", "profile.md")
 	// What ship runs through sh -c is read at column 0 only.
 	testkit.Write(t, profile, "  Ship command: echo x\n- Ship command: echo y\nShip command: make ship\n")
-	if got := shipCommand(profile); got != "make ship" {
+	if got := ship.ShipCommand(profile); got != "make ship" {
 		t.Errorf("ship command %q", got)
 	}
 }

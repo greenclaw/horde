@@ -1,4 +1,4 @@
-package horde
+package ship
 
 import (
 	"errors"
@@ -157,7 +157,7 @@ func (l leftover) hasOrigin() (bool, error) {
 // the record was due and could not be written.
 func recordMerged(task, baseSHA, base, into string, w io.Writer) bool {
 	none := func(err error) bool {
-		fmt.Fprintf(w, "done: no record: %s\n", collapseSpace(err.Error()))
+		fmt.Fprintf(w, "done: no record: %s\n", repo.CollapseSpace(err.Error()))
 		return true
 	}
 	for _, name := range []string{"closed.json", "ship.json"} {
@@ -185,7 +185,7 @@ func recordMerged(task, baseSHA, base, into string, w io.Writer) bool {
 		return none(err)
 	}
 	now := time.Now().Format(time.RFC3339)
-	rec := shipRecord{Command: "horde done", StartedAt: now, FinishedAt: now, LastLine: "DONE", OK: true, Head: sc.Head, Proof: proof}
+	rec := ShipRecord{Command: "horde done", StartedAt: now, FinishedAt: now, LastLine: "DONE", OK: true, Head: sc.Head, Proof: proof}
 	if err := repo.WriteJSONMode(filepath.Join(task, "ship.json"), rec, 0o600); err != nil { // one mode for ship.json, whoever writes it
 		fmt.Fprintf(w, "done: record not written: %v\n", err)
 		return false

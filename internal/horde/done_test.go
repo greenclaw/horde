@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"horde/internal/report"
+	"horde/internal/ship"
 	"horde/internal/testkit"
 )
 
@@ -740,7 +741,7 @@ func TestShipKeepUsage(t *testing.T) {
 		{"--keep=1", "T1", "5"}, {"--keep=1", "5"}, {"-keep", "T1", "5"}, {"-keep", "5"}, {"T1", "x"}, {"--keep", "T1", "x"},
 	} {
 		code, out := horde(t, append([]string{"ship"}, args...)...)
-		if code != 64 || !strings.Contains(out, shipUsage) {
+		if code != 64 || !strings.Contains(out, ship.ShipUsage) {
 			t.Errorf("%v: %d %s", args, code, out)
 		}
 	}

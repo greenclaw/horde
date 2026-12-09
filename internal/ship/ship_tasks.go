@@ -1,4 +1,4 @@
-package horde
+package ship
 
 // The ship forms that build the pull request: `horde ship <task>` (push, open, then ship as usual), `--tasks` without a
 // number (build one integration pull request) and `--tasks ... <pr>` (ship it, with every per-task gate applied and a
@@ -24,8 +24,8 @@ import (
 	"horde/internal/report"
 )
 
-// netTimeout bounds a fetch or a push: a pre-push hook may run checks.
-const netTimeout = 10 * time.Minute
+// NetTimeout bounds a fetch or a push: a pre-push hook may run checks.
+const NetTimeout = 10 * time.Minute
 
 // shipTask is a task that passed every per-task gate; tip is the commit that ships.
 type shipTask struct {
@@ -35,7 +35,7 @@ type shipTask struct {
 
 // integrationShip is ship.json of a task shipped through an integration pull request.
 type integrationShip struct {
-	shipRecord
+	ShipRecord
 	Tasks []string `json:"tasks"`
 	Tip   string   `json:"tip"` // the task's own commit: a re-run needs it after the cleanup took the branch
 }
@@ -218,7 +218,7 @@ func pushAndOpen(main, branch, base, title, body string, stop func() bool) (int,
 		return 0, err
 	}
 	ref := "refs/heads/" + branch
-	_, err = repo.DoneRunFor(netTimeout, nil, main, "git", "push", "-u", "origin", ref+":"+ref)
+	_, err = repo.DoneRunFor(NetTimeout, nil, main, "git", "push", "-u", "origin", ref+":"+ref)
 	if stop != nil && stop() { // first: Ctrl-C also kills the push, and its error is not the cause
 		return 0, errStopped
 	}
@@ -244,7 +244,7 @@ func bareNumber(a string) bool { return digitsRe.MatchString(a) }
 // shipOpen is `horde ship <task>`: the gates, the push and the pull request, then `horde ship <task> <pr>`.
 func shipOpen(arg string, keep bool, stdout, stderr io.Writer) int {
 	if bareNumber(arg) {
-		fmt.Fprintln(stderr, shipUsage)
+		fmt.Fprintln(stderr, ShipUsage)
 		return 64
 	}
 	t, err := gateTask(arg, 0, stderr)
@@ -252,7 +252,7 @@ func shipOpen(arg string, keep bool, stdout, stderr io.Writer) int {
 		return notAccepted(stdout, err)
 	}
 	profile := filepath.Join(t.main, ".horde", "profile.md")
-	if shipCommand(profile) == "" {
+	if ShipCommand(profile) == "" {
 		fmt.Fprintf(stderr, "horde: this project has no ship command: set the Ship command line in %s\n", profile)
 		return 1
 	}
@@ -270,13 +270,13 @@ func shipOpen(arg string, keep bool, stdout, stderr io.Writer) int {
 	if keep {
 		args = append([]string{"--keep"}, args...)
 	}
-	return runShip(args, stdout, stderr)
+	return RunShip(args, stdout, stderr)
 }
 
 // shipTasks parses what follows --tasks: without --review and --head it builds, with them it ships.
 func shipTasks(args []string, keep bool, stdout, stderr io.Writer) int {
 	usage := func() int {
-		fmt.Fprintln(stderr, shipUsage)
+		fmt.Fprintln(stderr, ShipUsage)
 		return 64
 	}
 	var pos []string
@@ -340,7 +340,7 @@ func shipBuild(args []string, stdout, stderr io.Writer) int {
 		dirs, ids, list = append(dirs, t.dir), append(ids, t.id), append(list, "- "+t.id+": "+t.title)
 	}
 	// the fetch moves only remote-tracking refs; the refusal below needs origin/<base> as it is now
-	if _, err := repo.DoneRunFor(netTimeout, nil, main, "git", "fetch", "origin"); err != nil {
+	if _, err := repo.DoneRunFor(NetTimeout, nil, main, "git", "fetch", "origin"); err != nil {
 		return fail(err)
 	}
 	onto := "refs/remotes/origin/" + base
@@ -447,7 +447,7 @@ func shipBuild(args []string, stdout, stderr io.Writer) int {
 		case on == "":
 			return interrupted("nothing was pushed")
 		}
-		if _, err := repo.DoneRunFor(netTimeout, nil, main, "git", "push", "origin", "--delete", ref); err != nil {
+		if _, err := repo.DoneRunFor(NetTimeout, nil, main, "git", "push", "origin", "--delete", ref); err != nil {
 			return interrupted(fmt.Sprintf("%s is left on origin: %v", branch, err))
 		}
 		return interrupted(branch + " was pushed and deleted again; no pull request was opened")
