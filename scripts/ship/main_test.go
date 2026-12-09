@@ -33,7 +33,10 @@ echo "git $*" >> "$FAKE_LOG"
 case "$1" in
 rev-parse) case "$*" in *git-common-dir*) echo "$FAKE_ROOT/.git";; *--short*) echo "$FAKE_SHORT";; *"origin/main^{commit}"*) [ -n "$FAKE_RESOLVE_ERR" ] && { echo "$FAKE_RESOLVE_ERR" >&2; exit 128; }; echo "$FAKE_MAIN";; esac;;
 fetch) exit ${FAKE_FETCH_RC:-0};;
-merge-base) case "$*" in *"origin/main main") exit ${FAKE_BEHIND_RC:-0};; *) exit ${FAKE_INMAIN_RC:-0};; esac;;
+merge-base) case "$*" in *"is-ancestor main "*) exit ${FAKE_FF_RC:-0};; *" main") exit ${FAKE_BEHIND_RC:-0};; *) exit ${FAKE_INMAIN_RC:-0};; esac;;
+symbolic-ref) echo "${FAKE_BRANCH:-main}";;
+status) printf '%s' "$FAKE_DIRTY";;
+merge) [ -n "$FAKE_FF_HANG" ] && exec sleep 30; [ -n "$FAKE_FF_ERR" ] && { echo "$FAKE_FF_ERR" >&2; exit 1; }; exit 0;;
 worktree) case "$2" in add) [ -n "$FAKE_WT_FAIL" ] && exit 1; exit 0;; remove) [ -n "$FAKE_WT_FAIL" ] && exit 1; rm -rf "$4"; exit 0;; esac;;
 tag) [ "$2" = "$FAKE_TAG_FAIL" ] && { echo "fatal: tag lookup broke" >&2; exit 128; }; case "$2" in --points-at*) printf '%s\n' "$FAKE_POINTS_AT"; if [ -f "$FAKE_DIR/released" ]; then awk -v c="$3" '$2==c{print $1}' "$FAKE_DIR/released"; fi;; -l*) printf '%s\n' "$FAKE_TAGS";; esac;;
 diff) printf '%s' "$FAKE_DIFF";;
@@ -127,13 +130,16 @@ func (r *rig) do(wantCode int, wantLast string) string {
 	if code != wantCode || lines[len(lines)-1] != wantLast {
 		r.t.Errorf("want %d %q, got %d:\n%s", wantCode, wantLast, code, out.String())
 	}
-	allowed := map[string]bool{"rev-parse": true, "fetch": true, "merge-base": true, "worktree": true, "diff": true, "tag": true}
+	allowed := map[string]bool{"rev-parse": true, "fetch": true, "merge-base": true, "worktree": true, "diff": true, "tag": true, "symbolic-ref": true, "status": true, "merge": true}
 	wt := ""
 	for _, l := range r.calls() {
 		f := strings.Fields(l)
 		if f[0] == "git" {
 			if f[1] == "-C" {
 				f = append(f[:1], f[3:]...)
+			}
+			if f[1] == "merge" && !(len(f) == 5 && f[2] == "--ff-only" && f[3] == "-q") {
+				r.t.Errorf("merge other than --ff-only: %s", l)
 			}
 			if !allowed[f[1]] {
 				r.t.Errorf("git call that could touch the main checkout: %s", l)
@@ -340,11 +346,68 @@ func TestWorktreeAddFailureStillCleansUp(t *testing.T) {
 	}
 }
 
-func TestLocalMainBehindIsANoteThenDone(t *testing.T) {
+func TestLocalMainBehindIsFastForwarded(t *testing.T) {
 	r := newRig(t)
 	t.Setenv("FAKE_BEHIND_RC", "1")
 	out := r.do(0, "DONE")
-	if !strings.Contains(out, "NOTE: local main is behind origin/main") {
+	if !strings.Contains(out, "ship: main checkout fast-forwarded to 9f8e7d6") || strings.Contains(out, "NOTE") {
+		t.Error(out)
+	}
+	// the guards run, in order, before the merge
+	root := "git -C " + filepath.Join(r.dir, "root") + " "
+	want := []string{"symbolic-ref --short HEAD", "status --porcelain --untracked-files=no", "merge-base --is-ancestor main 9f8e7d6000", "merge --ff-only -q 9f8e7d6000"}
+	i := 0
+	for _, l := range r.calls() {
+		if i < len(want) && l == root+want[i] {
+			i++
+		}
+	}
+	if i != len(want) {
+		t.Errorf("guards then merge, in order, not seen:\n%s", strings.Join(r.calls(), "\n"))
+	}
+}
+
+func TestMainAlreadyAtShippedCommitPrintsNothing(t *testing.T) {
+	r := newRig(t)
+	out := r.do(0, "DONE")
+	if strings.Contains(out, "NOTE") || strings.Contains(out, "fast-forwarded") || r.count("git -C "+filepath.Join(r.dir, "root")+" merge --ff-only") != 0 {
+		t.Error(out)
+	}
+}
+
+func TestOtherBranchOrDirtyOrDivergedIsANote(t *testing.T) {
+	for name, env := range map[string][2]string{"branch": {"FAKE_BRANCH", "feature/x"}, "dirty": {"FAKE_DIRTY", " M a.go\n"}, "diverged": {"FAKE_FF_RC", "1"}} {
+		t.Run(name, func(t *testing.T) { // a subtest each: t.Setenv of one case must not leak into the next
+			r := newRig(t)
+			t.Setenv("FAKE_BEHIND_RC", "1")
+			t.Setenv(env[0], env[1])
+			out := r.do(0, "DONE")
+			if !strings.Contains(out, "NOTE: local main is behind origin/main") || strings.Contains(out, "fast-forwarded") || r.count("git -C "+filepath.Join(r.dir, "root")+" merge ") != 0 {
+				t.Errorf("%s:\n%s", name, out)
+			}
+		})
+	}
+}
+
+func TestTimedOutFastForwardSaysSoThenDone(t *testing.T) {
+	r := newRig(t)
+	t.Setenv("FAKE_BEHIND_RC", "1")
+	t.Setenv("FAKE_FF_HANG", "1")
+	old := mergeTimeout
+	mergeTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { mergeTimeout = old })
+	out := r.do(0, "DONE")
+	if !strings.Contains(out, "NOTE: local main is behind origin/main") || !strings.Contains(out, "fast-forward killed after 200ms") || !strings.Contains(out, "index.lock") {
+		t.Error(out)
+	}
+}
+
+func TestFailedFastForwardIsANoteWithTheErrorThenDone(t *testing.T) {
+	r := newRig(t)
+	t.Setenv("FAKE_BEHIND_RC", "1")
+	t.Setenv("FAKE_FF_ERR", "error: untracked working tree file would be overwritten")
+	out := r.do(0, "DONE")
+	if !strings.Contains(out, "NOTE: local main is behind origin/main") || !strings.Contains(out, "untracked working tree file") || strings.Contains(out, "fast-forwarded") {
 		t.Error(out)
 	}
 }
