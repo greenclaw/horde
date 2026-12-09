@@ -236,8 +236,11 @@ func pullMain(root, head, short string, out io.Writer) {
 		note("")
 		return
 	}
-	// not run(): a signal now would kill git mid-update and leave index.lock; the ship is done, so let the merge finish
-	if o, e, c := execRun(context.Background(), "git", "-C", root, "merge", "--ff-only", "-q", head); c != 0 {
+	// not run(): the script's own cancel must not kill git mid-update (index.lock); the ship is done, so the merge finishes,
+	// bounded by a timeout so a stuck hook cannot hold DONE back. A terminal Ctrl-C still reaches git through the process group.
+	mctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if o, e, c := execRun(mctx, "git", "-C", root, "merge", "--ff-only", "-q", head); c != 0 {
 		note(o + e)
 		return
 	}
