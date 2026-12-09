@@ -83,6 +83,7 @@ func TestProfileSetRefusals(t *testing.T) {
 		{"Beck", "off"}, {"Code dirs", "none"}, {"Open dirs", "docs"}, {"beck", "on"}, {" Code dirs", "none"},
 		{"Code dirs (x)", "none"}, {"Ship command", "make ship"}, {"Ship commandX", "merge"},
 		{"Ship command (the lead runs it through `horde ship`; `{pr}` is the pull request number)", "make ship"},
+		{"Post-accept paths", "**"}, {"- post-accept paths", "docs/**"},
 		{"- Ship command", "make ship"}, {"- - Ship command", "x"}, {"* Code dirs", "none"}, {"  + Beck", "on"},
 		{"Lint\nBeck", "on"}, {"", "x"}, {"a:b", "x"}, {"a <!-- c", "x"}, {"Lint", ""}, {"Lint", "a\nBeck: on"},
 	} {

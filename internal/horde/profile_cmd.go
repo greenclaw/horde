@@ -15,9 +15,10 @@ import (
 
 const profileUsage = "usage: horde profile set <key> <value...> [--dir <dir>]"
 
-// profileRefused are the normalised keys a beck must not set: the restriction's own inputs, and Ship command, which horde
-// ship runs unsandboxed through sh -c. A key is refused when its normalised form starts with one of them.
-var profileRefused = []string{"beck", "code dirs", "open dirs", "ship command"}
+// profileRefused are the normalised keys a beck must not set: the restriction's own inputs, Ship command, which horde
+// ship runs unsandboxed through sh -c, and Post-accept paths, whose globs let commits after acceptance ship without review.
+// A key is refused when its normalised form starts with one of them.
+var profileRefused = []string{"beck", "code dirs", "open dirs", "ship command", "post-accept paths"}
 
 // profileMarkRe is the indent and the list markers before a key (repo.ProfileLine skips one marker; every one is cut here,
 // so "- - Ship command" is still refused).
@@ -44,8 +45,11 @@ func profileSetRefusal(key, value string) string {
 	}
 	for _, r := range profileRefused {
 		if strings.HasPrefix(n, r) {
-			if r == "ship command" {
+			switch r {
+			case "ship command":
 				return "Ship command takes only none or merge here: horde ship runs it outside the sandbox"
+			case "post-accept paths":
+				return "Post-accept paths: widening it lets commits made after acceptance ship without review; the owner sets it"
 			}
 			return key + " defines the beck's own restriction: the owner sets it"
 		}
