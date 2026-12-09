@@ -21,11 +21,12 @@ const beckUsage = "usage: horde beck [--on|--off [--session <id> [--force]]|--se
 // beckExcluded run outside the sandbox (they need the network, the keychain or agent-deck's state). Every entry is an exact
 // subcommand prefix: a generic "horde *", "agent-deck *" or "gh *" would let the beck switch its own restriction off, launch an
 // unrestricted session or write code through gh. Never bare "git *": git apply, checkout and stash pop write tracked files.
-// "horde beck" is not listed, so inside the sandbox it cannot write the profile or the settings.
+// "horde beck" is not listed, so inside the sandbox it cannot write the profile or the settings; "horde profile" writes the
+// profile but refuses the keys that define or bypass the restriction (profile_cmd.go).
 var beckExcluded = []string{
 	"horde report *", "horde ship *", "horde close *", "horde done *", "horde adopt *", "horde tasks *", "horde status *",
 	"horde send *", "horde take *", "horde feedback *", "horde remind *", "horde launch *", "horde digest *", "horde version",
-	"horde gate *", "horde critique *", "horde review *", "horde model *",
+	"horde gate *", "horde critique *", "horde review *", "horde model *", "horde profile *",
 	"agent-deck list *", "agent-deck session send *", "agent-deck session output *", "agent-deck session show *",
 	"agent-deck session children *", "agent-deck session current *", "agent-deck inbox drain *",
 	"gh pr create *", "gh pr view *", "gh pr list *", "gh pr checks *", "gh issue *", "gh run view *", "gh run list *",
@@ -42,13 +43,18 @@ func profileField(text, key string) string {
 		if !ok || k != key {
 			continue
 		}
-		v = strings.TrimSpace(anyCommentRe.ReplaceAllString(v, ""))
-		if rest, ok := strings.CutPrefix(v, "TODO (default:"); ok {
-			v = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(rest), ")"))
-		}
-		return v
+		return profileFieldValue(v)
 	}
 	return ""
+}
+
+// profileFieldValue is a profile value as profileField reads it: comments cut, "TODO (default: X)" read as X.
+func profileFieldValue(v string) string {
+	v = strings.TrimSpace(anyCommentRe.ReplaceAllString(v, ""))
+	if rest, ok := strings.CutPrefix(v, "TODO (default:"); ok {
+		v = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(rest), ")"))
+	}
+	return v
 }
 
 // profileList splits a comma-separated profile value; TODO, none and empty give no entries.
@@ -297,6 +303,11 @@ func beckLog(main, event, session string) error {
 		Event   string `json:"event"`
 		Session string `json:"session"`
 	}{time.Now().Format(time.RFC3339), main, event, session})
+	return beckAppend(dir, row)
+}
+
+// beckAppend appends one JSON row to <dir>/log.jsonl.
+func beckAppend(dir string, row []byte) error {
 	f, err := os.OpenFile(filepath.Join(dir, "log.jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
