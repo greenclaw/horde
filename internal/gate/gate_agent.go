@@ -27,7 +27,7 @@ import (
 
 var (
 	verdictRe = regexp.MustCompile(`(?mi)^[ \t>*_-]*Verdict:[ \t*_]*(ship|fix first)\b`)
-	fLineRe   = regexp.MustCompile(`^- F[0-9]+ \| ((?i:important|minor)) \| [^|<]*[^|\s<][^|<]* \| \S`) // templates/review.md; "<file>" is the echoed format
+	fLineRe   = regexp.MustCompile(`^(?:- )?F[0-9]+ \| ((?i:important|minor)) \| [^|<]*[^|\s<][^|<]* \| \S`) // templates/review.md; "<file>" is the echoed format
 )
 
 // userInstructions is the owner's own CLAUDE.md, which a run without user settings does not load; "" when there is none.
@@ -67,6 +67,7 @@ func parseReview(answer string) parsedReview {
 	var p parsedReview
 	none, verdict := false, ""
 	lines := strings.Split(answer, "\n")
+	lines = skipPreamble(lines)
 	i := 0
 	for ; i < len(lines) && verdict == ""; i++ {
 		line := strings.TrimRight(lines[i], " \t\r")
@@ -106,6 +107,38 @@ func parseReview(answer string) parsedReview {
 		p.bad = "no findings part before " + verdict
 	}
 	return p
+}
+
+var (
+	preambleBadRe = regexp.MustCompile(`(?i)F[0-9]|finding|:[0-9]`) // ":<digit>" is a file:line reference
+	preambleLead  = "-*#|[(0123456789>"
+)
+
+// skipPreamble drops the text before the "No findings." line only when it is one Status paragraph: the first non-blank
+// line starts with "Status:", no blank line splits it, and no line starts with a list, heading, table, quote or number
+// mark or names a file:line (":<digit>"), F<digit> or "Finding". Anything else stays and parses as off the format (a
+// whitelist: a finding in the preamble must never be dropped). Text before findings or the verdict is never skipped.
+// ponytail: a prose defect inside a one-paragraph Status line without file:line still reads clean; the shape cannot tell.
+func skipPreamble(lines []string) []string {
+	for i, l := range lines {
+		if strings.TrimRight(l, " \t\r") != "No findings." {
+			continue
+		}
+		first, gap := true, false
+		for _, p := range lines[:i] {
+			t := strings.TrimSpace(p)
+			if t == "" {
+				gap = !first
+				continue
+			}
+			if gap || first && !strings.HasPrefix(t, "Status:") || strings.ContainsRune(preambleLead, rune(t[0])) || preambleBadRe.MatchString(t) || verdictRe.MatchString(p) {
+				return lines
+			}
+			first = false
+		}
+		return lines[i:]
+	}
+	return lines
 }
 
 // counts is the summary's count of findings by the reviewer's own severity.
