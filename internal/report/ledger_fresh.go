@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -251,6 +252,10 @@ func newestOutside(dir string, changed []string, base string, docs []string) (ne
 	if err != nil {
 		return time.Time{}, "", "", err
 	}
+	dirty := map[string]bool{}
+	for _, f := range strings.Split(out, "\n") {
+		dirty[filepath.Clean(strings.TrimSpace(f))] = true
+	}
 	if base != "" && exec.Command("git", "-C", top, "cat-file", "-e", base+"^{commit}").Run() == nil {
 		// files committed since the brief's Base sha; an unknown sha adds nothing
 		if more, err := repo.GitOut("-C", top, "-c", "core.quotePath=false", "diff", "--name-only", "--no-renames", base+"..HEAD"); err == nil {
@@ -260,6 +265,11 @@ func newestOutside(dir string, changed []string, base string, docs []string) (ne
 	if gone = codeGone(topResolved, strings.Split(out, "\n"), changed, docs); gone != "" {
 		docs = nil
 	}
+	type seen struct {
+		rel string
+		mod time.Time
+	}
+	var cands []seen
 	see := func(f string) {
 		f = strings.TrimSpace(f)
 		if f == "" {
@@ -295,9 +305,7 @@ func newestOutside(dir string, changed []string, base string, docs []string) (ne
 		if listedDocs && isDocs(docs, rel) {
 			return
 		}
-		if fi.ModTime().After(newest) {
-			newest, name = fi.ModTime(), rel
-		}
+		cands = append(cands, seen{rel, fi.ModTime()})
 	}
 	for _, f := range strings.Split(out, "\n") {
 		see(f)
@@ -308,7 +316,132 @@ func newestOutside(dir string, changed []string, base string, docs []string) (ne
 			see(first)
 		}
 	}
+	var clean []string
+	for _, c := range cands {
+		if !dirty[c.rel] {
+			clean = append(clean, c.rel)
+		}
+	}
+	head := headTimes(top, clean, base)
+	for _, c := range cands {
+		mod := c.mod
+		if h, ok := head[c.rel]; ok && h.Before(mod) {
+			mod = h
+		}
+		if mod.After(newest) {
+			newest, name = mod, c.rel
+		}
+	}
 	return newest, name, gone, nil
+}
+
+// reflogLimit bounds the HEAD reflog walk of headTimes when Base is not met first.
+const reflogLimit = 200
+
+// headTimes dates each tracked file of files (relative to top, all equal to HEAD) by the newest HEAD reflog entry
+// that changed its blob, rounded up to the end of that second; a file the walk never sees change gets the oldest
+// entry walked. The caller takes min(mtime, that time): a rewrite with identical content keeps the early time, while
+// a merge, fast-forward, checkout or reset after the check is dated by the move itself, not by the commit's own time.
+// A missing or unreadable reflog, or a failed git call, yields nil: mtime alone, as before.
+// ponytail: a file that differs from HEAD and is rewritten identically still voids the check (it keeps its mtime).
+// ponytail: an edit made, checked and then reverted to HEAD's content reads fresh.
+// ponytail: cost is two git calls and one read of the reflog; the walk stops at Base or after reflogLimit entries.
+func headTimes(top string, files []string, base string) map[string]time.Time {
+	if len(files) == 0 {
+		return nil
+	}
+	ls, err := repo.GitOut(append([]string{"--literal-pathspecs", "-C", top, "-c", "core.quotePath=false", "ls-files", "--"}, files...)...)
+	if err != nil {
+		return nil
+	}
+	tracked := map[string]bool{}
+	for _, f := range strings.Split(ls, "\n") {
+		if f = strings.TrimSpace(f); f != "" {
+			tracked[filepath.Clean(f)] = true
+		}
+	}
+	if len(tracked) == 0 {
+		return nil
+	}
+	logPath, err := repo.GitOut("-C", top, "rev-parse", "--path-format=absolute", "--git-path", "logs/HEAD")
+	if err != nil {
+		return nil
+	}
+	data, err := os.ReadFile(strings.TrimSpace(logPath))
+	if err != nil {
+		return nil
+	}
+	baseSha := ""
+	if base != "" {
+		baseSha, _ = repo.GitOut("-C", top, "rev-parse", "--verify", "--quiet", base+"^{commit}")
+		baseSha = strings.TrimSpace(baseSha)
+	}
+	type entry struct {
+		old, new string
+		at       time.Time
+	}
+	var walked []entry // newest first
+	lines := strings.Split(strings.TrimRight(string(data), "\n"), "\n")
+	for i := len(lines) - 1; i >= 0 && len(walked) < reflogLimit; i-- {
+		head, _, _ := strings.Cut(lines[i], "\t")
+		f := strings.Fields(head)
+		if len(f) < 4 {
+			return nil
+		}
+		sec, err := strconv.ParseInt(f[len(f)-2], 10, 64)
+		if err != nil {
+			return nil
+		}
+		walked = append(walked, entry{f[0], f[1], time.Unix(sec+1, 0).Add(-time.Nanosecond)})
+		if baseSha != "" && f[1] == baseSha {
+			break
+		}
+	}
+	if len(walked) == 0 {
+		return nil
+	}
+	// One diff-tree for every move: --always prints each pair's old sha as a header, then the paths it changed.
+	var pairs strings.Builder
+	var moved []int // indexes into walked, in the order of the pairs
+	for i, e := range walked {
+		if strings.Trim(e.old, "0") != "" && e.old != e.new {
+			pairs.WriteString(e.old + " " + e.new + "\n")
+			moved = append(moved, i)
+		}
+	}
+	changed := make([]map[string]bool, len(walked)) // paths each entry changed
+	if len(moved) > 0 {
+		cmd := exec.Command("git", "-C", top, "diff-tree", "--stdin", "--always", "-r", "-z", "--name-only", "--no-renames")
+		cmd.Stdin = strings.NewReader(pairs.String())
+		out, err := cmd.Output()
+		if err != nil {
+			return nil
+		}
+		k := -1
+		for _, tok := range strings.Split(string(out), "\x00") {
+			switch {
+			case k+1 < len(moved) && tok == walked[moved[k+1]].old:
+				k++
+				changed[moved[k]] = map[string]bool{}
+			case k >= 0 && tok != "":
+				changed[moved[k]][tok] = true
+			}
+		}
+		if k != len(moved)-1 {
+			return nil // not one header per pair: the output is not what was asked for
+		}
+	}
+	times := map[string]time.Time{}
+	for f := range tracked {
+		times[f] = walked[len(walked)-1].at
+		for i, e := range walked {
+			if strings.Trim(e.old, "0") == "" || changed[i][f] {
+				times[f] = e.at
+				break
+			}
+		}
+	}
+	return times
 }
 
 // newestChangedFiles computes freshness over changed_files when the tree rule is waived

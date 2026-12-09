@@ -11,6 +11,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"horde/internal/repo"
 )
 
 // Entry is one line of a run ledger: a Bash command a session or its subagents ran, and whether it succeeded.
@@ -365,12 +367,13 @@ func hookUnwrap(cmd string) string {
 	return inner
 }
 
-// proofOf looks for the check among the ledger's commands. Rows from another tree are evaluated against tree and
+// proofOf looks for the check among the ledger's commands. A non-empty alias is a command that counts as the check
+// when a row holds it alone (one segment, no pipe): pushAlias. Rows from another tree are evaluated against tree and
 // count only when a directory wrapper names an absolute directory resolving into tree; otherwise a row from another
 // tree is neither proof nor failure. A passing entry with expected exit 0 proves only the && segments of its
 // LAST ;/newline group: an earlier group's exit code is hidden by what follows it. A non-zero expectation instead
 // requires the whole line, because no other segment of a chain can be credited with the line's exit code.
-func proofOf(entries []Entry, check, tree string, expected int, waiveTree bool) proof {
+func proofOf(entries []Entry, check, tree string, expected int, waiveTree bool, alias string) proof {
 	want := normalise(check)
 	wantTokens := shellWords(want)
 	var p proof
@@ -420,6 +423,9 @@ func proofOf(entries []Entry, check, tree string, expected int, waiveTree bool) 
 			ev := evals[i]
 			if !ev.inTree {
 				continue
+			}
+			if alias != "" && expected == 0 && len(segs) == 1 && !s.piped && ev.cmd == alias {
+				ev.cmd = want
 			}
 			switch {
 			case expected != 0 && s.or:
@@ -503,6 +509,9 @@ func proofProblem(pr proof, i int, check string, expected int) string {
 		why = "ran, but a later command in the same call hides its exit code; run it as its own command"
 	case pr.piped:
 		why = "ran only inside a pipe, which hides the exit code; run the check as its own command without a pipe"
+	case pr.otherTree != "" && pr.closest != "":
+		why = "ran in this tree with different arguments (as written only in another tree, " + pr.otherTree + "); run it as written in the tree you are checking"
+		noExactRun = true
 	case pr.otherTree != "":
 		why = "ran only in another tree, " + pr.otherTree + "; run it in the tree you are checking"
 		noExactRun = true
@@ -516,6 +525,20 @@ func proofProblem(pr proof, i int, check string, expected int) string {
 		}
 	}
 	return fmt.Sprintf("done_when[%d] %q: %s", i, check, why)
+}
+
+// pushAlias: a check that is exactly "git push -u origin" (or --set-upstream) is also satisfied by the same push
+// naming the checked tree's current branch, run alone; "" for every other check. The HEAD form is not accepted.
+func pushAlias(check, tree string) string {
+	want := normalise(check)
+	if (want != "git push -u origin" && want != "git push --set-upstream origin") || tree == "" {
+		return ""
+	}
+	branch, err := repo.GitOut("-C", tree, "branch", "--show-current")
+	if branch = strings.TrimSpace(branch); err != nil || branch == "" {
+		return ""
+	}
+	return normalise(want + " " + branch)
 }
 
 func anyPiped(segs []segment) bool {

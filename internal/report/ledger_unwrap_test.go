@@ -26,7 +26,7 @@ func TestHookWrappedCommandIsJudgedAsInner(t *testing.T) {
 	}
 	now := time.Now()
 	proofFor := func(cmd string, exit int) proof {
-		return proofOf([]Entry{unwrapRow(tree, cmd, exit, now)}, "go test ./...", tree, 0, false)
+		return proofOf([]Entry{unwrapRow(tree, cmd, exit, now)}, "go test ./...", tree, 0, false, "")
 	}
 	inner := "cd sub && go test ./..."
 	plain, wrapped := proofFor(inner, 0), proofFor(hookWrap(inner), 0)
