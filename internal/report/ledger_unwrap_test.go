@@ -48,12 +48,20 @@ func TestHookWrappedCommandIsJudgedAsInner(t *testing.T) {
 		t.Errorf("the inner text goes through the tree rule: %+v", p)
 	}
 	// Two subshells joined by ||: the outer "(\n" and "\n)" are not one pair, so the row stays hidden (security F1).
-	for _, cmd := range []string{"(\nexit 0\n) || (\ngo test ./...\n)", "(\nexit 0\n  ) || (\ngo test ./...\n)"} {
+	// A mid-line close too (fix round 2), and a stray opener that never closes.
+	for _, cmd := range []string{"(\nexit 0\n) || (\ngo test ./...\n)", "(\nexit 0\n  ) || (\ngo test ./...\n)",
+		"(\nexit 0) || (\ngo test ./...\n)", "(\ntrue) || (\ngo test ./...\n)", "(\n(true) || (\ngo test ./...\n)"} {
 		if got := hookUnwrap(cmd); got != cmd {
 			t.Errorf("hookUnwrap(%q) = %q, want it unchanged", cmd, got)
 		}
 		if p := proofFor(cmd, 0); !p.passedAt.IsZero() {
 			t.Errorf("%q must not prove the check: %+v", cmd, p)
+		}
+	}
+	// Balanced $( ), $(( )) and parentheses inside quotes do not block the unwrap.
+	for _, inner := range []string{"cd sub && go test ./... $(echo x)", "cd sub && echo $((1+2)) ')' \")\" && go test ./...", "cd sub && echo \\) && go test ./..."} {
+		if got := hookUnwrap(hookWrap(inner)); got != inner {
+			t.Errorf("hookUnwrap of wrapped %q = %q", inner, got)
 		}
 	}
 	// A one-line subshell an agent wrote is not the hook's form: left as it is, judged by the directory-wrapper rule.

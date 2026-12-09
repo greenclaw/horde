@@ -354,14 +354,41 @@ func hookUnwrap(cmd string) string {
 		return cmd
 	}
 	inner := strings.TrimSuffix(strings.TrimPrefix(cmd, "(\n"), "\n)")
-	// The outer pair must match: an inner line starting with ")" may close the first "(" early, as in
-	// "(\nexit 0\n) || (\ngo test\n)", whose unwrapped lines would credit a command that never ran.
-	for line := range strings.Lines(inner) {
-		if strings.HasPrefix(strings.TrimSpace(line), ")") {
-			return cmd
-		}
+	if !balanced(inner) {
+		return cmd
 	}
 	return inner
+}
+
+// balanced says whether the parentheses of s, outside quotes and backslash escapes, close in order and all close.
+// Otherwise the hook's outer pair may not match, as in "(\nexit 0) || (\ngo test\n)", whose unwrapped text would
+// credit a command that never ran. "$(" and "$((" count as openers through their "(". ponytail: no shell parser;
+// a ")" in a comment, a heredoc body or a case arm keeps the row hidden, as on Base, never a false pass.
+func balanced(s string) bool {
+	depth := 0
+	var quote rune
+	escaped := false
+	for _, r := range s {
+		switch {
+		case escaped:
+			escaped = false
+		case r == '\\' && quote != '\'':
+			escaped = true
+		case quote != 0:
+			if r == quote {
+				quote = 0
+			}
+		case r == '\'' || r == '"':
+			quote = r
+		case r == '(':
+			depth++
+		case r == ')':
+			if depth--; depth < 0 {
+				return false
+			}
+		}
+	}
+	return depth == 0 && quote == 0
 }
 
 // proofOf looks for the check among the ledger's commands. Rows from another tree are evaluated against tree and
