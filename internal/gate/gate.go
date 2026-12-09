@@ -347,7 +347,11 @@ func (g *gateRun) reviewPhase(kinds []string, model string, delivered []sentRow,
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				file, note, err := g.review(kind, model, prev, delivered)
+				file, note, err := g.review(kind, model, prev, delivered, false)
+				if data, rerr := os.ReadFile(file); err == nil && rerr == nil && parseReview(string(data)).rerun { // once per kind and run
+					g.say(fmt.Sprintf("review %s: text before \"No findings.\" in %s, asking once more", kind, file))
+					file, note, err = g.review(kind, model, prev, delivered, true)
+				}
 				if err != nil {
 					lines[i], missing[i] = fmt.Sprintf("review %s: failed (%s)", kind, executor.FoldLines(err.Error())), "review "+kind
 					g.say(lines[i])
@@ -380,16 +384,16 @@ func (g *gateRun) say(line string) {
 }
 
 // review runs one reviewer and records its report on the head. prev, an earlier record on an ancestor, makes it a
-// review of the change since then.
+// review of the change since then. rerun adds the request to answer again without text before "No findings.".
 // note, when not empty, says the record exists but review-<kind>.md could not be written; file is then the recorded copy.
-func (g *gateRun) review(kind, model string, prev *reviewRow, delivered []sentRow) (file, note string, err error) {
+func (g *gateRun) review(kind, model string, prev *reviewRow, delivered []sentRow, rerun bool) (file, note string, err error) {
 	// An earlier round's file must not read as this round's answer; its recorded copy stays in reviews/.
 	file = filepath.Join(g.dir, "review-"+kind+".md")
 	if err := os.Remove(file); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return "", "", err
 	}
 	data := map[string]any{"Kind": kind, "Brief": filepath.Join(g.dir, "brief.md"), "From": g.base, "Head": g.head, "Prev": "", "Risk": "",
-		"UserMD": userInstructions(), "Standard": g.standard, "Allowed": g.allowedText()}
+		"UserMD": userInstructions(), "Standard": g.standard, "Allowed": g.allowedText(), "Rerun": rerun}
 	if prev != nil {
 		sent, err := g.sentSince(prev.TS, delivered)
 		if err != nil {
