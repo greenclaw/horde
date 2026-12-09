@@ -1,4 +1,5 @@
-package horde
+// Package hooks holds the Claude Code hook handlers (`horde hook post-tool|stop|session-start`).
+package hooks
 
 import (
 	"bufio"
@@ -16,11 +17,10 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"horde/internal/feedback"
 	"horde/internal/repo"
 	"horde/internal/report"
 )
-
-var stdin io.Reader = os.Stdin
 
 const (
 	maxCmdBytes = 4000
@@ -29,7 +29,7 @@ const (
 
 var (
 	exitRe   = regexp.MustCompile(`Exit code (\d+)`)
-	launchRe = regexp.MustCompile(`^\s*(?:(?:\[agent-deck from:[^\]]*\]|<teammate-message\b(?:"[^"]*"|'[^']*'|[^>"'])*>)\s*)*Task ([A-Za-z0-9][A-Za-z0-9._-]*):`)
+	LaunchRe = regexp.MustCompile(`^\s*(?:(?:\[agent-deck from:[^\]]*\]|<teammate-message\b(?:"[^"]*"|'[^']*'|[^>"'])*>)\s*)*Task ([A-Za-z0-9][A-Za-z0-9._-]*):`)
 )
 
 // exit1Meaning is the Bash tool's returnCodeInterpretation vocabulary for the grep family's exit 1, which
@@ -42,8 +42,8 @@ var exit1Meaning = map[string]bool{
 	"Condition is false":                 true, // test, [
 }
 
-// runHook handles one hook event. It never fails and prints only a hook output/decision: whatever goes wrong ends in exit 0.
-func runHook(name string, in io.Reader, out io.Writer) (code int) {
+// RunHook handles one hook event. It never fails and prints only a hook output/decision: whatever goes wrong ends in exit 0.
+func RunHook(name string, in io.Reader, out io.Writer) (code int) {
 	defer func() { _ = recover() }()
 	if _, set := os.LookupEnv("HORDE_WORKER"); set {
 		return 0
@@ -82,7 +82,7 @@ type sessionStartOutput struct {
 }
 
 func sessionStartHook(ev map[string]any) string {
-	cwd := str(ev, "cwd")
+	cwd := repo.Str(ev, "cwd")
 	if cwd == "" {
 		wd, err := os.Getwd()
 		if err != nil {
@@ -229,30 +229,12 @@ func cutOutsideParens(s string) (string, string, bool) {
 	return "", "", false
 }
 
-// str reads a nested string field; anything else yields "".
-func str(m map[string]any, path ...string) string {
-	s, _ := nested(m, path...).(string)
-	return s
-}
-
-func nested(m map[string]any, path ...string) any {
-	var v any = m
-	for _, k := range path {
-		mm, ok := v.(map[string]any)
-		if !ok {
-			return nil
-		}
-		v = mm[k]
-	}
-	return v
-}
-
 const maxDebugEvents = 500
 
 // dumpEvent is a diagnosis aid: when <main checkout>/.horde/debug-events exists, keep the raw event there, up to
 // maxDebugEvents files. It never creates the directory and ignores every error.
 func dumpEvent(name string, ev map[string]any, data []byte) {
-	main, ok := repo.MainCheckout(str(ev, "cwd"))
+	main, ok := repo.MainCheckout(repo.Str(ev, "cwd"))
 	if !ok {
 		return
 	}
@@ -261,30 +243,30 @@ func dumpEvent(name string, ev map[string]any, data []byte) {
 	if err != nil || len(files) >= maxDebugEvents {
 		return
 	}
-	file := fmt.Sprintf("%d-%s-%s.json", time.Now().UnixNano(), name, report.Sanitize(str(ev, "hook_event_name")))
+	file := fmt.Sprintf("%d-%s-%s.json", time.Now().UnixNano(), name, report.Sanitize(repo.Str(ev, "hook_event_name")))
 	_ = os.WriteFile(filepath.Join(dir, file), data, 0o600)
 }
 
 func postTool(ev map[string]any) {
-	hook := str(ev, "hook_event_name")
-	if str(ev, "tool_name") != "Bash" || hook != "PostToolUse" && hook != "PostToolUseFailure" {
+	hook := repo.Str(ev, "hook_event_name")
+	if repo.Str(ev, "tool_name") != "Bash" || hook != "PostToolUse" && hook != "PostToolUseFailure" {
 		return
 	}
-	main, ok := repo.MainCheckout(str(ev, "cwd"))
-	session := report.Sanitize(str(ev, "session_id"))
+	main, ok := repo.MainCheckout(repo.Str(ev, "cwd"))
+	session := report.Sanitize(repo.Str(ev, "session_id"))
 	if !ok || session == "" {
 		return
 	}
-	e := report.Entry{TS: time.Now(), Agent: str(ev, "agent_id"), Cmd: truncate(str(ev, "tool_input", "command"), maxCmdBytes), ID: str(ev, "tool_use_id"), Tree: report.TreeRoot(str(ev, "cwd"))}
-	e.BG, _ = nested(ev, "tool_input", "run_in_background").(bool)
+	e := report.Entry{TS: time.Now(), Agent: repo.Str(ev, "agent_id"), Cmd: truncate(repo.Str(ev, "tool_input", "command"), maxCmdBytes), ID: repo.Str(ev, "tool_use_id"), Tree: report.TreeRoot(repo.Str(ev, "cwd"))}
+	e.BG, _ = repo.Nested(ev, "tool_input", "run_in_background").(bool)
 	// A failing command sends PostToolUseFailure and also a PostToolUse whose tool_response is a string.
 	// Only an object response that was not interrupted is a success.
-	text := str(ev, "error")
+	text := repo.Str(ev, "error")
 	if hook == "PostToolUse" {
 		text = ""
 		if resp, isObj := ev["tool_response"].(map[string]any); isObj {
 			e.OK = resp["interrupted"] != true
-			if exit1Meaning[str(resp, "returnCodeInterpretation")] {
+			if exit1Meaning[repo.Str(resp, "returnCodeInterpretation")] {
 				n := 1
 				e.Exit = &n
 			}
@@ -352,7 +334,7 @@ func messageText(content any) string {
 // launchTask checks the launch form. The brief path may be wrapped in quotes, backticks or emphasis, may start with
 // ~, and may be relative to the main checkout; the agent is an executor only when it names that checkout's own brief.
 func launchTask(text, main string) (string, bool) {
-	m := launchRe.FindStringSubmatch(text)
+	m := LaunchRe.FindStringSubmatch(text)
 	if m == nil {
 		return "", false
 	}
@@ -401,19 +383,19 @@ type guard struct {
 
 // stopHook returns the JSON decision to print, or "" to let the stop pass.
 func stopHook(ev map[string]any) string {
-	name := str(ev, "hook_event_name")
-	if (name != "Stop" && name != "SubagentStop") || !completionClaim(str(ev, "last_assistant_message")) {
+	name := repo.Str(ev, "hook_event_name")
+	if (name != "Stop" && name != "SubagentStop") || !completionClaim(repo.Str(ev, "last_assistant_message")) {
 		return ""
 	}
-	cwd := str(ev, "cwd")
+	cwd := repo.Str(ev, "cwd")
 	main, ok := repo.MainCheckout(cwd)
 	if !ok {
 		return ""
 	}
-	sessionID := str(ev, "session_id")
-	key, tr := report.Sanitize(sessionID), str(ev, "transcript_path")
+	sessionID := repo.Str(ev, "session_id")
+	key, tr := report.Sanitize(sessionID), repo.Str(ev, "transcript_path")
 	if name == "SubagentStop" {
-		key, tr = report.Sanitize(str(ev, "agent_id")), str(ev, "agent_transcript_path")
+		key, tr = report.Sanitize(repo.Str(ev, "agent_id")), repo.Str(ev, "agent_transcript_path")
 	}
 	if key == "" {
 		return ""
@@ -433,7 +415,7 @@ func stopHook(ev map[string]any) string {
 		sc.Head, _ = repo.GitOut("-C", cwd, "rev-parse", "HEAD")
 		st, err := repo.GitOut("-C", cwd, "status", "--porcelain", "--untracked-files=no")
 		sc.Dirty = err != nil || st != ""
-		_ = writeJSONMode(filepath.Join(taskDir, "stop-check.json"), sc, 0o600)
+		_ = repo.WriteJSONMode(filepath.Join(taskDir, "stop-check.json"), sc, 0o600)
 		_ = os.Remove(guardPath)
 		return ""
 	}
@@ -445,20 +427,20 @@ func stopHook(ev map[string]any) string {
 	}
 	if g.Count >= maxBlocks {
 		sc.GaveUp, sc.Problems = true, problems
-		_ = writeJSONMode(filepath.Join(taskDir, "stop-check.json"), sc, 0o600)
+		_ = repo.WriteJSONMode(filepath.Join(taskDir, "stop-check.json"), sc, 0o600)
 		if !g.Gave { // one row at the moment of giving up, none for later stops
 			g.Gave = true
-			_ = writeJSONMode(guardPath, g, 0o600)
-			recordRefusal(main, sessionID, str(ev, "agent_id"), taskDir, problems, true)
+			_ = repo.WriteJSONMode(guardPath, g, 0o600)
+			feedback.RecordRefusal(main, sessionID, repo.Str(ev, "agent_id"), taskDir, problems, true)
 		}
 		return ""
 	}
 	g.Count++
 	_ = os.MkdirAll(sessions, 0o700)
-	_ = writeJSONMode(guardPath, g, 0o600)
+	_ = repo.WriteJSONMode(guardPath, g, 0o600)
 	reason := fmt.Sprintf("Stop refused: %s is missing or invalid.\n- %s\n`horde report new %s` creates the skeleton; fill it, run each Done-when command as its own command without a pipe after your last change, then re-check with `horde report check %s --session %s --fresh %s` before you finish.",
 		filepath.Join(taskDir, "report.json"), strings.Join(problems, "\n- "), taskDir, taskDir, sessionID, cwd)
-	recordRefusal(main, sessionID, str(ev, "agent_id"), taskDir, problems, false)
+	feedback.RecordRefusal(main, sessionID, repo.Str(ev, "agent_id"), taskDir, problems, false)
 	out, _ := json.Marshal(map[string]string{"decision": "block", "reason": reason})
 	return string(out)
 }
@@ -483,15 +465,4 @@ func cachedTask(sessions, key, transcript, main string) string {
 		_ = repo.WriteAtomicMode(path, []byte(dir+"\n"), 0o600)
 	}
 	return dir
-}
-
-func writeJSON(path string, v any) error { return writeJSONMode(path, v, 0o644) }
-
-// writeJSONMode takes 0o600 for records that can quote commands or their output.
-func writeJSONMode(path string, v any, mode os.FileMode) error {
-	data, err := json.MarshalIndent(v, "", "  ")
-	if err != nil {
-		return err
-	}
-	return repo.WriteAtomicMode(path, append(data, '\n'), mode)
 }

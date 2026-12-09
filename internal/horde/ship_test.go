@@ -272,7 +272,7 @@ func TestStopCheckRecordsHeadAndDirty(t *testing.T) {
 	old := time.Now().Add(-time.Hour)
 	os.Chtimes(filepath.Join(mainDir, "a.txt"), old, old)
 	validWork(t, mainDir, taskDir, time.Now())
-	hookRun(t, "stop", stopEvent(mainDir, execTranscript(t, mainDir), claim, nil))
+	hookRun(t, "stop", testkit.StopEvent(mainDir, testkit.ExecTranscript(t, mainDir), testkit.Claim, nil))
 	var sc map[string]any
 	json.Unmarshal([]byte(testkit.Read(t, filepath.Join(taskDir, "stop-check.json"))), &sc)
 	if sc["head"] != testkit.Git(t, mainDir, "rev-parse", "HEAD") || sc["dirty"] != false {
@@ -280,7 +280,7 @@ func TestStopCheckRecordsHeadAndDirty(t *testing.T) {
 	}
 	testkit.Write(t, filepath.Join(mainDir, "a.txt"), "xxxx\n")
 	os.Chtimes(filepath.Join(mainDir, "a.txt"), old, old)
-	if _, o := hookRun(t, "stop", stopEvent(mainDir, execTranscript(t, mainDir), claim, nil)); o != "" {
+	if _, o := hookRun(t, "stop", testkit.StopEvent(mainDir, testkit.ExecTranscript(t, mainDir), testkit.Claim, nil)); o != "" {
 		t.Fatal(o)
 	}
 	json.Unmarshal([]byte(testkit.Read(t, filepath.Join(taskDir, "stop-check.json"))), &sc)
@@ -294,7 +294,7 @@ func TestVersionPrintsCommit(t *testing.T) {
 		t.Errorf("%d %q", code, out)
 	}
 	bin := filepath.Join(t.TempDir(), "horde")
-	if out, err := exec.Command("go", "build", "-ldflags", "-X horde/internal/horde.commit=abc1234", "-o", bin, "../../cmd/horde").CombinedOutput(); err != nil {
+	if out, err := exec.Command("go", "build", "-ldflags", "-X horde/internal/buildinfo.Commit=abc1234", "-o", bin, "../../cmd/horde").CombinedOutput(); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
 	out, err := exec.Command(bin, "version").Output()

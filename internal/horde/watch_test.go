@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode"
 
+	"horde/internal/feedback"
 	"horde/internal/report"
 	"horde/internal/testkit"
 )
@@ -29,7 +30,7 @@ type fakeSession struct{ id, profile, path, status string }
 func newDeckRig(t *testing.T) *deckRig {
 	t.Helper()
 	mainDir, wt := testkit.Repo(t)
-	r := &deckRig{t: t, main: mainDir, wt: wt, home: fbHome(t), fake: t.TempDir(), bin: t.TempDir()}
+	r := &deckRig{t: t, main: mainDir, wt: wt, home: testkit.FbHome(t), fake: t.TempDir(), bin: t.TempDir()}
 	script := `#!/bin/sh
 p=default
 if [ "$1" = -p ]; then p=$2; shift 2; fi
@@ -111,11 +112,11 @@ func (r *deckRig) taskTree(branch, task string) string {
 // note records a feedback note and returns its event id.
 func (r *deckRig) note(text string) string {
 	r.t.Helper()
-	if err := recordFeedback(feedbackRow{Kind: "note", Repo: r.main, Text: text}); err != nil {
+	if err := feedback.RecordFeedback(feedback.FeedbackRow{Kind: "note", Repo: r.main, Text: text}); err != nil {
 		r.t.Fatal(err)
 	}
-	rows := fbRows(r.t, r.home)
-	return feedbackID(rows[len(rows)-1])
+	rows := testkit.FbRows(r.t, r.home)
+	return feedback.FeedbackID(rows[len(rows)-1])
 }
 
 // tick runs one watch tick, which must exit 0, and returns its output.
@@ -238,7 +239,7 @@ func TestWatchOneMessagePerLiveLead(t *testing.T) {
 		fakeSession{"subdir", "personal", sub, "running"},
 	)
 	one, two := r.note("first note"), r.note("second note")
-	if err := recordFeedback(feedbackRow{Kind: "stop-refused", Repo: r.main, Text: "refusal text"}); err != nil {
+	if err := feedback.RecordFeedback(feedback.FeedbackRow{Kind: "stop-refused", Repo: r.main, Text: "refusal text"}); err != nil {
 		t.Fatal(err)
 	}
 	out := r.tick()
@@ -1741,7 +1742,7 @@ func TestWatchExecNonAbsStopCheckTreeMatchesStatus(t *testing.T) {
 func TestWatchOffersDigestRowsOnly(t *testing.T) {
 	r := newDeckRig(t)
 	for _, k := range []string{"note", "digest", "digest-error", "stop-refused", "launch-refused"} {
-		if err := recordFeedback(feedbackRow{Kind: k, Repo: r.main, Text: "row " + k}); err != nil {
+		if err := feedback.RecordFeedback(feedback.FeedbackRow{Kind: k, Repo: r.main, Text: "row " + k}); err != nil {
 			t.Fatal(err)
 		}
 	}

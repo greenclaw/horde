@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"horde/internal/buildinfo"
+	"horde/internal/repo"
 	"horde/internal/testkit"
 )
 
@@ -127,7 +129,7 @@ func recordInstalled(t *testing.T, mainDir, name, content string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rec[name] = sum(content)
+	rec[name] = repo.Sum(content)
 	if err := saveRecord(filepath.Join(mainDir, ".horde"), rec); err != nil {
 		t.Fatal(err)
 	}
@@ -323,7 +325,7 @@ func TestLostRecordIsRefreshedForCurrentFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, f := range managed {
-		if got[f.name] != sum(f.content) {
+		if got[f.name] != repo.Sum(f.content) {
 			t.Errorf("record for %s not restored: %q", f.name, got[f.name])
 		}
 	}
@@ -631,8 +633,8 @@ func TestProfileKeySyncAppendsMissingKeys(t *testing.T) {
 }
 
 func TestVersionFormat(t *testing.T) {
-	oldVersion, oldCommit := version, commit
-	t.Cleanup(func() { version, commit = oldVersion, oldCommit })
+	oldVersion, oldCommit := buildinfo.Version, buildinfo.Commit
+	t.Cleanup(func() { buildinfo.Version, buildinfo.Commit = oldVersion, oldCommit })
 
 	cases := []struct {
 		name    string
@@ -646,7 +648,7 @@ func TestVersionFormat(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			version, commit = c.version, c.commit
+			buildinfo.Version, buildinfo.Commit = c.version, c.commit
 			var out, errb strings.Builder
 			if code := run([]string{"version"}, &out, &errb); code != 0 {
 				t.Fatalf("exit %d, stderr %q", code, errb.String())

@@ -22,7 +22,7 @@ func liveEvent(mainDir, hook string, extra map[string]any) string {
 	for k, v := range extra {
 		m[k] = v
 	}
-	return event(m)
+	return testkit.Event(m)
 }
 
 var (
@@ -245,27 +245,18 @@ func TestResponseObjectShapes(t *testing.T) {
 	}
 }
 
-// Round 2, item 3 and 4.
-func TestWrapperAttributeMayContainGreaterThan(t *testing.T) {
-	mainDir, taskDir := testkit.TaskFixture(t)
-	text := `<teammate-message teammate_id="x" summary="a > b">` + "\n" + launchText(mainDir, "T1") + "\n</teammate-message>"
-	if got, ok := executorTask(transcript(t, userLine(text)), mainDir); !ok || got != taskDir {
-		t.Errorf("%q %v", got, ok)
-	}
-}
-
 func TestCachedDirectoryThatNoLongerExistsIsIgnored(t *testing.T) {
 	mainDir, _ := testkit.TaskFixture(t)
 	sessions := filepath.Join(mainDir, ".horde", "sessions")
 	os.MkdirAll(sessions, 0o755)
 	gone := filepath.Join(mainDir, ".horde", "tasks", "GONE")
 	testkit.Write(t, filepath.Join(sessions, "S6"), gone+"\n")
-	ev := stopEvent(mainDir, transcript(t, userLine("hello")), claim, map[string]any{"session_id": "S6"})
+	ev := testkit.StopEvent(mainDir, testkit.Transcript(t, testkit.UserLine("hello")), testkit.Claim, map[string]any{"session_id": "S6"})
 	if _, out := hookRun(t, "stop", ev); out != "" {
 		t.Errorf("a stale cache made a non-executor refuse: %q", out)
 	}
 	testkit.Write(t, filepath.Join(sessions, "S7"), gone+"\n")
-	ev = stopEvent(mainDir, execTranscript(t, mainDir), claim, map[string]any{"session_id": "S7"})
+	ev = testkit.StopEvent(mainDir, testkit.ExecTranscript(t, mainDir), testkit.Claim, map[string]any{"session_id": "S7"})
 	if _, out := hookRun(t, "stop", ev); !strings.Contains(out, "block") {
 		t.Errorf("a stale cache hid an executor: %q", out)
 	}

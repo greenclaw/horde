@@ -34,7 +34,7 @@ func rmRows(t *testing.T, dir string) []reminderRow {
 }
 
 func TestRemindRecordsAndPrintsID(t *testing.T) {
-	dir := fbHome(t)
+	dir := testkit.FbHome(t)
 	mainDir, wt := testkit.Repo(t)
 	old, _ := os.Getwd()
 	if err := os.Chdir(wt); err != nil {
@@ -77,7 +77,7 @@ func TestRemindRecordsAndPrintsID(t *testing.T) {
 }
 
 func TestRemindRefusesBadOrPastDateAndUsage(t *testing.T) {
-	dir := fbHome(t)
+	dir := testkit.FbHome(t)
 	yesterday := time.Now().AddDate(0, 0, -1).Format("2006-01-02")
 	for _, date := range []string{yesterday, "not-a-date", "2026-02-30", "2026-12-1", "12-01-2026"} {
 		code, out := horde(t, "remind", date, "something")

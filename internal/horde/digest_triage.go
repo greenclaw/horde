@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"horde/internal/feedback"
 	"horde/internal/repo"
 )
 
@@ -176,7 +177,7 @@ func runClaude(dir, prompt string) (claudeResult, error) {
 }
 
 func runTriage(stdout, stderr io.Writer) int {
-	dir, err := dataDir()
+	dir, err := repo.DataDir()
 	if err != nil {
 		fmt.Fprintln(stderr, "horde:", err)
 		return 1
@@ -211,7 +212,7 @@ func runTriage(stdout, stderr io.Writer) int {
 		why = strings.Join(lines, "\n")
 		logf("error: %s", why)
 		if _, err := os.Stat(flag); err != nil { // one row per streak
-			if recordFeedback(feedbackRow{Kind: "digest-error", Repo: repoDir, Text: "triage run failed: " + why}) == nil {
+			if feedback.RecordFeedback(feedback.FeedbackRow{Kind: "digest-error", Repo: repoDir, Text: "triage run failed: " + why}) == nil {
 				_ = os.WriteFile(flag, []byte(why+"\n"), 0o600)
 			}
 		}
@@ -262,7 +263,7 @@ func runTriage(stdout, stderr io.Writer) int {
 		if hide.MatchString(text) {
 			continue // C3: never a work path in a shared row
 		}
-		if err := recordFeedback(feedbackRow{Kind: "digest", Repo: repoDir, Text: text}); err != nil {
+		if err := feedback.RecordFeedback(feedback.FeedbackRow{Kind: "digest", Repo: repoDir, Text: text}); err != nil {
 			return failed("cannot record a row: " + err.Error())
 		}
 		written++
@@ -289,7 +290,7 @@ func digestPlist() (string, error) {
 	if claude, err = filepath.Abs(claude); err != nil {
 		return "", err
 	}
-	data, err := dataDir()
+	data, err := repo.DataDir()
 	if err != nil {
 		return "", err
 	}

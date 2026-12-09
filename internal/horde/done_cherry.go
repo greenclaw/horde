@@ -185,7 +185,7 @@ func recordMerged(task, baseSHA, base, into string, w io.Writer) bool {
 	}
 	now := time.Now().Format(time.RFC3339)
 	rec := shipRecord{Command: "horde done", StartedAt: now, FinishedAt: now, LastLine: "DONE", OK: true, Head: sc.Head, Proof: proof}
-	if err := writeJSONMode(filepath.Join(task, "ship.json"), rec, 0o600); err != nil { // one mode for ship.json, whoever writes it
+	if err := repo.WriteJSONMode(filepath.Join(task, "ship.json"), rec, 0o600); err != nil { // one mode for ship.json, whoever writes it
 		fmt.Fprintf(w, "done: record not written: %v\n", err)
 		return false
 	}

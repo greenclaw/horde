@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"horde/internal/repo"
 	"horde/internal/report"
 )
 
@@ -39,7 +40,7 @@ func (r *resumeState) clearCandidate() {
 }
 
 func resumeNoticeID(taskDir, errorAt string) string {
-	return "ex-" + sum(fmt.Sprintf("%s\nresume\n%s", taskDir, errorAt))[:10]
+	return "ex-" + repo.Sum(fmt.Sprintf("%s\nresume\n%s", taskDir, errorAt))[:10]
 }
 
 // resumeExecutor runs the resume rule for one open task and returns the executor notice to raise, if any. errored:
@@ -178,7 +179,7 @@ func resumeExecutor(taskID, taskDir, repoCanon string, sc report.StopCheck, hasS
 	if len(rs.Resumes) >= resumeMax {
 		return raise(fmt.Sprintf("%d resumes within %s did not help", resumeMax, resumeWindow))
 	}
-	id := "rs-" + sum(fmt.Sprintf("%s\n%s", taskDir, now.Format(time.RFC3339Nano)))[:10]
+	id := "rs-" + repo.Sum(fmt.Sprintf("%s\n%s", taskDir, now.Format(time.RFC3339Nano)))[:10]
 	sendID, err := sendQueued(execSess.deckSession, resumeText)
 	result := "queued"
 	if err != nil {

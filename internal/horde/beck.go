@@ -86,7 +86,7 @@ type beckPlan struct {
 
 // beckID names the repository's files in <data dir>/beck.
 func beckID(main string) string {
-	return strings.Trim(report.NonAlnumRe.ReplaceAllString(strings.ToLower(filepath.Base(main)), "-"), "-") + "-" + sum(main)[:6]
+	return strings.Trim(report.NonAlnumRe.ReplaceAllString(strings.ToLower(filepath.Base(main)), "-"), "-") + "-" + repo.Sum(main)[:6]
 }
 
 // beckMain finds the main checkout of dir's repository.
@@ -146,7 +146,7 @@ func beckPrepare(main string, forceOn bool) (beckPlan, error) {
 	if err := beckProjectSettings(main); err != nil {
 		return p, err
 	}
-	data2, err := dataDir()
+	data2, err := repo.DataDir()
 	if err != nil {
 		return p, err
 	}
@@ -280,7 +280,7 @@ func beckSettings(main, beckDir string, code []string) map[string]any {
 
 // beckLog appends one row to <data dir>/beck/log.jsonl: when the restriction was launched, switched on or off.
 func beckLog(main, event, session string) error {
-	data, err := dataDir()
+	data, err := repo.DataDir()
 	if err != nil {
 		return err
 	}

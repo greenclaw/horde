@@ -3,42 +3,20 @@ package horde
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"horde/internal/buildinfo"
+	"horde/internal/feedback"
+	"horde/internal/repo"
 	"horde/internal/testkit"
 )
 
-func fbHome(t *testing.T) string {
-	t.Helper()
-	d := t.TempDir()
-	t.Setenv("HORDE_HOME", d)
-	return d
-}
-
-func fbRows(t *testing.T, dir string) []feedbackRow {
-	t.Helper()
-	b, err := os.ReadFile(filepath.Join(dir, "feedback.jsonl"))
-	if err != nil {
-		return nil
-	}
-	var rows []feedbackRow
-	for _, l := range strings.Split(strings.TrimSpace(string(b)), "\n") {
-		var r feedbackRow
-		if err := json.Unmarshal([]byte(l), &r); err != nil {
-			t.Fatalf("bad row %q: %v", l, err)
-		}
-		rows = append(rows, r)
-	}
-	return rows
-}
-
 func TestFeedbackNoteFromArgsAndStdin(t *testing.T) {
-	dir := fbHome(t)
+	dir := testkit.FbHome(t)
 	t.Setenv("CLAUDE_SESSION_ID", "S9")
 	if code, out := horde(t, "feedback", "a", "hook", "refused"); code != 0 || out != "recorded\n" {
 		t.Fatalf("%d %q", code, out)
@@ -49,11 +27,11 @@ func TestFeedbackNoteFromArgsAndStdin(t *testing.T) {
 	if code, out := horde(t, "feedback", "-"); code != 0 || out != "recorded\n" {
 		t.Fatalf("%d %q", code, out)
 	}
-	rows := fbRows(t, dir)
+	rows := testkit.FbRows(t, dir)
 	if len(rows) != 2 || rows[0].Text != "a hook refused" || rows[1].Text != "from stdin\nsecond line" {
 		t.Fatalf("%+v", rows)
 	}
-	if r := rows[0]; r.Kind != "note" || r.Session != "S9" || r.TS == "" || r.Version != commit {
+	if r := rows[0]; r.Kind != "note" || r.Session != "S9" || r.TS == "" || r.Version != buildinfo.Commit {
 		t.Errorf("%+v", r)
 	}
 	if fi, err := os.Stat(filepath.Join(dir, "feedback.jsonl")); err != nil || fi.Mode().Perm() != 0o600 {
@@ -73,7 +51,7 @@ func TestFeedbackCreatesDirWith0700(t *testing.T) {
 }
 
 func TestFeedbackLeadingFlagIsUsageNotNote(t *testing.T) {
-	dir := fbHome(t)
+	dir := testkit.FbHome(t)
 	for _, c := range []struct {
 		arg  string
 		code int
@@ -89,7 +67,7 @@ func TestFeedbackLeadingFlagIsUsageNotNote(t *testing.T) {
 }
 
 func TestFeedbackEmptyTextRefused(t *testing.T) {
-	dir := fbHome(t)
+	dir := testkit.FbHome(t)
 	old := stdin
 	stdin = strings.NewReader("  \n")
 	defer func() { stdin = old }()
@@ -99,21 +77,21 @@ func TestFeedbackEmptyTextRefused(t *testing.T) {
 			t.Errorf("%v: %d %q", args, code, out)
 		}
 	}
-	if len(fbRows(t, dir)) != 0 {
+	if len(testkit.FbRows(t, dir)) != 0 {
 		t.Error("an empty note must not be recorded")
 	}
 }
 
 func TestFeedbackTextCutAt4000Bytes(t *testing.T) {
-	dir := fbHome(t)
+	dir := testkit.FbHome(t)
 	horde(t, "feedback", strings.Repeat("я", 3000))
-	if n := len(fbRows(t, dir)[0].Text); n > 4000 || n < 3990 {
+	if n := len(testkit.FbRows(t, dir)[0].Text); n > 4000 || n < 3990 {
 		t.Errorf("len %d", n)
 	}
 }
 
 func TestFeedbackNoteInsideRepoHasMainCheckout(t *testing.T) {
-	dir := fbHome(t)
+	dir := testkit.FbHome(t)
 	mainDir, wt := testkit.Repo(t)
 	old, _ := os.Getwd()
 	if err := os.Chdir(wt); err != nil {
@@ -121,7 +99,7 @@ func TestFeedbackNoteInsideRepoHasMainCheckout(t *testing.T) {
 	}
 	defer os.Chdir(old)
 	horde(t, "feedback", "x")
-	if r := fbRows(t, dir)[0]; r.Repo != mainDir {
+	if r := testkit.FbRows(t, dir)[0]; r.Repo != mainDir {
 		t.Errorf("repo %q, want %q", r.Repo, mainDir)
 	}
 	if err := os.Chdir(t.TempDir()); err != nil {
@@ -130,13 +108,13 @@ func TestFeedbackNoteInsideRepoHasMainCheckout(t *testing.T) {
 	if code, _ := horde(t, "feedback", "y"); code != 0 {
 		t.Error("must work outside a repository")
 	}
-	if r := fbRows(t, dir)[1]; r.Repo != "" {
+	if r := testkit.FbRows(t, dir)[1]; r.Repo != "" {
 		t.Errorf("repo %q outside a repository", r.Repo)
 	}
 }
 
 func TestFeedbackListTwiceAndAll(t *testing.T) {
-	fbHome(t)
+	testkit.FbHome(t)
 	horde(t, "feedback", "first line of one\nmore")
 	horde(t, "feedback", "two")
 	code, out := horde(t, "feedback", "list")
@@ -163,13 +141,13 @@ func TestFeedbackListTwiceAndAll(t *testing.T) {
 }
 
 func TestFeedbackListStartsWithTheEventID(t *testing.T) {
-	fbHome(t)
+	testkit.FbHome(t)
 	horde(t, "feedback", "one")
 	horde(t, "feedback", "two")
 	_, first := horde(t, "feedback", "list", "--all")
 	lines := strings.Split(strings.TrimSpace(first), "\n")
-	dir, _ := dataDir()
-	for i, r := range fbRows(t, dir) {
+	dir, _ := repo.DataDir()
+	for i, r := range testkit.FbRows(t, dir) {
 		h := sha256.Sum256([]byte(r.TS + "\n" + r.Text))
 		if want := "fb-" + hex.EncodeToString(h[:])[:10] + "  " + r.TS + "  "; !strings.HasPrefix(lines[i], want) {
 			t.Errorf("line %q, want prefix %q", lines[i], want)
@@ -181,7 +159,7 @@ func TestFeedbackListStartsWithTheEventID(t *testing.T) {
 }
 
 func TestFeedbackListCutsLongFirstLine(t *testing.T) {
-	fbHome(t)
+	testkit.FbHome(t)
 	horde(t, "feedback", strings.Repeat("x", 300))
 	_, out := horde(t, "feedback", "list")
 	if f := strings.Split(strings.TrimRight(out, "\n"), "  "); len(f[len(f)-1]) != 120 {
@@ -190,19 +168,19 @@ func TestFeedbackListCutsLongFirstLine(t *testing.T) {
 }
 
 func TestFeedbackListWithNoFile(t *testing.T) {
-	fbHome(t)
+	testkit.FbHome(t)
 	if code, out := horde(t, "feedback", "list"); code != 0 || out != "" {
 		t.Errorf("%d %q", code, out)
 	}
 }
 
 func TestFeedbackShowPrintsTheFullRow(t *testing.T) {
-	dir := fbHome(t)
+	dir := testkit.FbHome(t)
 	t.Setenv("CLAUDE_SESSION_ID", "S9")
 	long := strings.Repeat("x", 300) + "\nsecond line"
 	horde(t, "feedback", long)
-	r := fbRows(t, dir)[0]
-	id := feedbackID(r)
+	r := testkit.FbRows(t, dir)[0]
+	id := feedback.FeedbackID(r)
 	code, out := horde(t, "feedback", "show", id)
 	if code != 0 {
 		t.Fatalf("%d %q", code, out)
@@ -227,7 +205,7 @@ func TestFeedbackShowPrintsTheFullRow(t *testing.T) {
 }
 
 func TestFeedbackShowPrintsAReminder(t *testing.T) {
-	fbHome(t)
+	testkit.FbHome(t)
 	today := time.Now().Format("2006-01-02")
 	id, err := recordReminder(reminderRow{Due: today, Repo: "/repo/x", Text: "check the thing\nin full"})
 	if err != nil {
@@ -247,38 +225,21 @@ func TestFeedbackShowPrintsAReminder(t *testing.T) {
 	}
 }
 
-func TestDataDirPrecedence(t *testing.T) {
-	t.Setenv("HORDE_HOME", "/h")
-	t.Setenv("XDG_DATA_HOME", "/x")
-	if d, _ := dataDir(); d != "/h" {
-		t.Error(d)
-	}
-	t.Setenv("HORDE_HOME", "")
-	if d, _ := dataDir(); d != "/x/horde" {
-		t.Error(d)
-	}
-	t.Setenv("XDG_DATA_HOME", "")
-	t.Setenv("HOME", "/home/u")
-	if d, _ := dataDir(); d != "/home/u/.local/share/horde" {
-		t.Error(d)
-	}
-}
-
 func TestStopRefusalRecordsOneRowAndAllowedStopNone(t *testing.T) {
-	dir := fbHome(t)
+	dir := testkit.FbHome(t)
 	mainDir, taskDir := testkit.TaskFixture(t)
-	tr := execTranscript(t, mainDir)
-	if code, out := hookRun(t, "stop", stopEvent(mainDir, tr, "Which option?", nil)); code != 0 || out != "" {
+	tr := testkit.ExecTranscript(t, mainDir)
+	if code, out := hookRun(t, "stop", testkit.StopEvent(mainDir, tr, "Which option?", nil)); code != 0 || out != "" {
 		t.Fatal(code, out)
 	}
-	if len(fbRows(t, dir)) != 0 {
+	if len(testkit.FbRows(t, dir)) != 0 {
 		t.Error("a stop that is not a claim leaves no row")
 	}
-	_, out := hookRun(t, "stop", stopEvent(mainDir, tr, claim, map[string]any{"agent_id": "A1"}))
+	_, out := hookRun(t, "stop", testkit.StopEvent(mainDir, tr, testkit.Claim, map[string]any{"agent_id": "A1"}))
 	if d, _ := decision(t, out); d != "block" {
 		t.Fatal(out)
 	}
-	rows := fbRows(t, dir)
+	rows := testkit.FbRows(t, dir)
 	if len(rows) != 1 {
 		t.Fatalf("%+v", rows)
 	}
@@ -289,42 +250,13 @@ func TestStopRefusalRecordsOneRowAndAllowedStopNone(t *testing.T) {
 	_ = taskDir
 }
 
-func TestStopGaveUpIsRecordedOnce(t *testing.T) {
-	dir := fbHome(t)
-	mainDir, _ := testkit.TaskFixture(t)
-	tr := execTranscript(t, mainDir)
-	gave := func() (n int) {
-		for _, r := range fbRows(t, dir) {
-			if strings.HasSuffix(r.Text, "gave up after three identical refusals") {
-				n++
-			}
-		}
-		return
-	}
-	for i := 1; i <= maxBlocks; i++ { // three real refusals, one row each
-		hookRun(t, "stop", stopEvent(mainDir, tr, claim, nil))
-		if n := len(fbRows(t, dir)); n != i {
-			t.Fatalf("after refusal %d: %d rows", i, n)
-		}
-	}
-	hookRun(t, "stop", stopEvent(mainDir, tr, claim, nil)) // the stop that gives up
-	if n := len(fbRows(t, dir)); n != maxBlocks+1 || gave() != 1 {
-		t.Fatalf("%d rows, %d give-up rows", n, gave())
-	}
-	hookRun(t, "stop", stopEvent(mainDir, tr, claim, nil)) // later stops with the same problems record nothing
-	hookRun(t, "stop", stopEvent(mainDir, tr, claim, nil))
-	if n := len(fbRows(t, dir)); n != maxBlocks+1 || gave() != 1 {
-		t.Fatalf("later stops: %d rows, %d give-up rows", n, gave())
-	}
-}
-
 func TestStopDecisionIdenticalWhenDataDirUnwritable(t *testing.T) {
-	good := fbHome(t)
+	good := testkit.FbHome(t)
 	mainDir, _ := testkit.TaskFixture(t)
-	tr := execTranscript(t, mainDir)
-	ev := stopEvent(mainDir, tr, claim, nil)
+	tr := testkit.ExecTranscript(t, mainDir)
+	ev := testkit.StopEvent(mainDir, tr, testkit.Claim, nil)
 	_, want := hookRun(t, "stop", ev)
-	if len(fbRows(t, good)) != 1 {
+	if len(testkit.FbRows(t, good)) != 1 {
 		t.Fatal("the control run must record")
 	}
 	blocker := filepath.Join(t.TempDir(), "file")

@@ -96,7 +96,7 @@ func (d *digest) decodeRow(source string, data []byte) map[string]any {
 
 // rowTime is the instant in a row's field; a row without a parseable one is counted.
 func (d *digest) rowTime(source string, row map[string]any, field string) (time.Time, bool) {
-	at, err := time.Parse(time.RFC3339, str(row, field))
+	at, err := time.Parse(time.RFC3339, repo.Str(row, field))
 	if err != nil {
 		d.skip(source).noTime++
 	}
@@ -330,7 +330,7 @@ func runDigest(args []string, stdout, stderr io.Writer) int {
 	if d.Side == "personal" {
 		d.hide = workPathRe(home)
 	}
-	dir, err := dataDir()
+	dir, err := repo.DataDir()
 	if err != nil {
 		return fail(err)
 	}

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"horde/internal/repo"
 	"horde/internal/report"
 )
 
@@ -176,14 +177,14 @@ func (d *digest) ledgerRows(path string, buf []byte) []report.Entry {
 	byID := map[string]int{}
 	err := eachLine(path, buf, func(line []byte) bool {
 		row := d.decodeRow("ledgers", line)
-		if str(row, "cmd") == "" {
+		if repo.Str(row, "cmd") == "" {
 			return true
 		}
 		at, ok := d.rowTime("ledgers", row, "ts")
 		if !ok {
 			return true
 		}
-		e := report.Entry{TS: at, OK: row["ok"] == true, Cmd: str(row, "cmd"), ID: str(row, "id")}
+		e := report.Entry{TS: at, OK: row["ok"] == true, Cmd: repo.Str(row, "cmd"), ID: repo.Str(row, "id")}
 		if i, twin := byID[e.ID]; twin && e.ID != "" {
 			rows[i].OK = rows[i].OK && e.OK
 			return true
@@ -201,7 +202,7 @@ func (d *digest) ledgerRows(path string, buf []byte) []report.Entry {
 // readFeedback groups the side's feedback rows by kind. A row without a repository is personal; one whose
 // repository is not an absolute path is on neither side.
 func (d *digest) readFeedback(home string) {
-	dir, err := dataDir()
+	dir, err := repo.DataDir()
 	if err != nil {
 		d.cannotRead("cannot find the data directory: %v", err)
 		return
@@ -218,9 +219,9 @@ func (d *digest) readFeedback(home string) {
 		if r == nil {
 			return true
 		}
-		repo, isString := r["repo"].(string)
-		unplaced := r["repo"] != nil && !isString || repo != "" && !filepath.IsAbs(repo)
-		if !unplaced && sideOf(isWork(home, repo)) != d.Side {
+		rowRepo, isString := r["repo"].(string)
+		unplaced := r["repo"] != nil && !isString || rowRepo != "" && !filepath.IsAbs(rowRepo)
+		if !unplaced && sideOf(isWork(home, rowRepo)) != d.Side {
 			return true
 		}
 		at, ok := d.rowTime("feedback", r, "ts")
@@ -229,11 +230,11 @@ func (d *digest) readFeedback(home string) {
 		case unplaced:
 			neither++
 		default:
-			kind := str(r, "kind")
+			kind := repo.Str(r, "kind")
 			if kind == "digest" || kind == "digest-error" { // the triage's own rows are not a signal
 				return true
 			}
-			kinds[kind] = append(kinds[kind], row{at, feedbackText{str(r, "ts"), oneLine(str(r, "text"), 200)}})
+			kinds[kind] = append(kinds[kind], row{at, feedbackText{repo.Str(r, "ts"), oneLine(repo.Str(r, "text"), 200)}})
 			d.Totals.Feedback++
 		}
 		return true

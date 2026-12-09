@@ -408,18 +408,13 @@ func hookRun(t *testing.T, name, input string) (int, string) {
 	return horde(t, "hook", name)
 }
 
-func event(m map[string]any) string {
-	b, _ := json.Marshal(m)
-	return string(b)
-}
-
 func bashEvent(mainDir, name string, extra map[string]any) string {
 	m := map[string]any{"session_id": "S1", "cwd": mainDir, "hook_event_name": name, "tool_name": "Bash",
 		"tool_input": map[string]any{"command": "go test ./..."}}
 	for k, v := range extra {
 		m[k] = v
 	}
-	return event(m)
+	return testkit.Event(m)
 }
 
 func TestPostToolLineShapes(t *testing.T) {
@@ -490,10 +485,10 @@ func TestHooksNeverFailAndNeverPrint(t *testing.T) {
 	for _, name := range []string{"post-tool", "stop"} {
 		for label, in := range map[string]string{
 			"empty": "", "garbage": "{{{", "array": "[1]", "no cwd": `{"session_id":"s"}`,
-			"no repository": event(map[string]any{"session_id": "s", "cwd": bare, "tool_name": "Bash", "hook_event_name": "Stop"}),
-			"missing cwd":   event(map[string]any{"session_id": "s", "cwd": "/nonexistent/x", "tool_name": "Bash"}),
+			"no repository": testkit.Event(map[string]any{"session_id": "s", "cwd": bare, "tool_name": "Bash", "hook_event_name": "Stop"}),
+			"missing cwd":   testkit.Event(map[string]any{"session_id": "s", "cwd": "/nonexistent/x", "tool_name": "Bash"}),
 			"wrong types":   `{"session_id":5,"cwd":[],"tool_input":"x","tool_response":3,"last_assistant_message":{}}`,
-			"unwritable": event(map[string]any{"session_id": "s", "cwd": mainDir, "tool_name": "Bash", "hook_event_name": "PostToolUse",
+			"unwritable": testkit.Event(map[string]any{"session_id": "s", "cwd": mainDir, "tool_name": "Bash", "hook_event_name": "PostToolUse",
 				"tool_input": map[string]any{"command": "x"}, "last_assistant_message": "report.json"}),
 		} {
 			if code, out := hookRun(t, name, in); code != 0 || out != "" {

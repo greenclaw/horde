@@ -16,6 +16,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"horde/internal/repo"
 )
 
 const (
@@ -126,7 +128,7 @@ func partsText(content any) []string {
 
 // rowEvents finds the events of one transcript row.
 func rowEvents(row map[string]any, add func(rowEvent)) {
-	content := nested(row, "message", "content")
+	content := repo.Nested(row, "message", "content")
 	blocks, _ := content.([]any)
 	for _, b := range blocks {
 		item, ok := b.(map[string]any)
@@ -142,7 +144,7 @@ func rowEvents(row map[string]any, add func(rowEvent)) {
 		for i, m := range refusalRe.FindAllStringSubmatchIndex(text, -1) {
 			reason, _, _ := strings.Cut(text[m[1]:], "\n")
 			reason = strings.TrimRight(reason, `",.`) // the same refusal quoted in a script result (refused: "…." / message: "…",) gets the same label
-			id := str(item, "tool_use_id")
+			id := repo.Str(item, "tool_use_id")
 			if i > 0 { // several refused calls in one script result: one event each
 				id += "#" + strconv.Itoa(i)
 			}
@@ -165,7 +167,7 @@ func rowEvents(row map[string]any, add func(rowEvent)) {
 	}
 	second, _, _ := strings.Cut(rest, "\n")
 	second, _, _ = strings.Cut(second, ":")
-	add(rowEvent{id: eventID{eventStop, str(row, "uuid")}, key: "Stop: " + firstRunes(collapseSpace(second), 80)})
+	add(rowEvent{id: eventID{eventStop, repo.Str(row, "uuid")}, key: "Stop: " + firstRunes(collapseSpace(second), 80)})
 }
 
 type sessionLog struct{ path, folder string } // folder: the first path component, the encoded cwd

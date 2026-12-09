@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"horde/internal/repo"
 	"horde/internal/report"
 )
 
@@ -73,7 +74,7 @@ func runCritique(args []string, stdout, stderr io.Writer) int {
 	}
 	rec.TS = time.Now().Format(time.RFC3339)
 	rec.Task = filepath.Base(taskDir)
-	if err := writeJSON(filepath.Join(taskDir, "plan-critique.json"), rec); err != nil {
+	if err := repo.WriteJSON(filepath.Join(taskDir, "plan-critique.json"), rec); err != nil {
 		fmt.Fprintf(stderr, "horde: cannot write plan-critique.json: %v\n", err)
 		return 1
 	}
