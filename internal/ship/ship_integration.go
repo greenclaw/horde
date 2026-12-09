@@ -1,4 +1,4 @@
-package horde
+package ship
 
 // Form 3 of the ship forms: `horde ship --tasks <task>... <pr> --review <file> --head <sha>` ships an integration pull
 // request, however it was built (ship_tasks.go builds one).
@@ -45,7 +45,7 @@ func shipIntegration(args []string, pr int, review, reviewed string, keep bool, 
 	}
 	main := tasks[0].main
 	profile := filepath.Join(main, ".horde", "profile.md")
-	command := shipCommand(profile)
+	command := ShipCommand(profile)
 	if command == "" {
 		return fail(1, "this project has no ship command: set the Ship command line in %s", profile)
 	}
@@ -64,7 +64,7 @@ func shipIntegration(args []string, pr int, review, reviewed string, keep bool, 
 		return notAccepted(stdout, fmt.Sprintf("--head %s does not match the head of pull request #%d, %s; review that head", reviewed, pr, head))
 	}
 	// the pull ref outlives a merged and deleted branch
-	if _, err := repo.DoneRunFor(netTimeout, nil, main, "git", "fetch", "origin", "refs/pull/"+strconv.Itoa(pr)+"/head"); err != nil {
+	if _, err := repo.DoneRunFor(NetTimeout, nil, main, "git", "fetch", "origin", "refs/pull/"+strconv.Itoa(pr)+"/head"); err != nil {
 		return fail(3, "%v", err)
 	}
 	// GitHub moves the pull ref after the head it reports; a lagging one would read as every tip missing
@@ -89,7 +89,7 @@ func shipIntegration(args []string, pr int, review, reviewed string, keep bool, 
 	code := rec.Exit
 	written := true
 	for _, t := range tasks {
-		one := integrationShip{shipRecord: rec, Tasks: ids, Tip: t.tip}
+		one := integrationShip{ShipRecord: rec, Tasks: ids, Tip: t.tip}
 		one.PostAccept = t.postAccept
 		path := filepath.Join(t.dir, "ship.json")
 		if err := repo.WriteJSONMode(path, one, 0o600); err != nil { // last_line is the ship command's own output

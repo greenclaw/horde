@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"horde/internal/ship"
 	"horde/internal/testkit"
 )
 
@@ -19,9 +20,9 @@ func mergeFixture(t *testing.T) (mainDir, taskDir, accepted string) {
 	testkit.Write(t, brief, strings.Replace(testkit.Read(t, brief), "\n", "\nTicket: none     Base: trunk @ "+accepted[:7]+"\n", 1))
 	testkit.Git(t, mainDir, "remote", "add", "origin", mainDir)
 	testkit.Git(t, mainDir, "branch", "trunk", accepted)
-	old := shipPRTarget
-	shipPRTarget = func(string, int, string) (string, bool) { return "", false }
-	t.Cleanup(func() { shipPRTarget = old })
+	old := ship.ShipPRTarget
+	ship.ShipPRTarget = func(string, int, string) (string, bool) { return "", false }
+	t.Cleanup(func() { ship.ShipPRTarget = old })
 	return mainDir, taskDir, accepted
 }
 
@@ -296,7 +297,7 @@ func TestShipBaseMergeRefusesWhenBaseHoldsThePRHead(t *testing.T) {
 // GitHub could not be read for the PR target: a transient failure, the lead runs horde ship again.
 func TestShipBaseMergePRTargetUnknownSaysRunAgain(t *testing.T) {
 	mainDir, taskDir, _ := mergeFixture(t)
-	shipPRTarget = func(_ string, pr int, _ string) (string, bool) {
+	ship.ShipPRTarget = func(_ string, pr int, _ string) (string, bool) {
 		return "the base branch of pull request #7 is unknown (gh: timed out)", true
 	}
 	onBranch(t, mainDir, "trunk", map[string]string{"lib/base.go": "package lib\n"})
@@ -323,7 +324,7 @@ func TestShipBaseMergePathRefusalIsNeverALeadStep(t *testing.T) {
 // Commits base brought in ship only into base: a pull request into another branch is refused.
 func TestShipBaseMergeRefusesPRIntoAnotherBranch(t *testing.T) {
 	mainDir, taskDir, _ := mergeFixture(t)
-	shipPRTarget = func(_ string, pr int, base string) (string, bool) {
+	ship.ShipPRTarget = func(_ string, pr int, base string) (string, bool) {
 		return "pull request #7 targets main, not " + base + ", the base of the tasks", false
 	}
 	onBranch(t, mainDir, "trunk", map[string]string{"lib/base.go": "package lib\n"})

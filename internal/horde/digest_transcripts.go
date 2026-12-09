@@ -14,7 +14,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 
 	"horde/internal/repo"
 )
@@ -66,29 +65,8 @@ var (
 	backtickRe = regexp.MustCompile("`([^`]*)`")
 )
 
-// collapseSpace replaces every run of whitespace with one space; it does not trim.
-func collapseSpace(s string) string {
-	var b strings.Builder
-	space := false
-	for _, r := range s {
-		if unicode.IsSpace(r) {
-			space = true
-			continue
-		}
-		if space {
-			b.WriteByte(' ')
-			space = false
-		}
-		b.WriteRune(r)
-	}
-	if space {
-		b.WriteByte(' ')
-	}
-	return b.String()
-}
-
 func refusalKey(tool, reason string) string {
-	reason = collapseSpace(backtickRe.ReplaceAllLiteralString(reason, "`…`"))
+	reason = repo.CollapseSpace(backtickRe.ReplaceAllLiteralString(reason, "`…`"))
 	reason, _, _ = strings.Cut(reason, ". ")
 	return tool + ": " + repo.FirstRunes(reason, 160)
 }
@@ -150,7 +128,7 @@ func rowEvents(row map[string]any, add func(rowEvent)) {
 	}
 	second, _, _ := strings.Cut(rest, "\n")
 	second, _, _ = strings.Cut(second, ":")
-	add(rowEvent{id: eventID{eventStop, repo.Str(row, "uuid")}, key: "Stop: " + repo.FirstRunes(collapseSpace(second), 80)})
+	add(rowEvent{id: eventID{eventStop, repo.Str(row, "uuid")}, key: "Stop: " + repo.FirstRunes(repo.CollapseSpace(second), 80)})
 }
 
 type sessionLog struct{ path, folder string } // folder: the first path component, the encoded cwd

@@ -286,8 +286,8 @@ func (d *digest) readRegular(path string) ([]byte, bool) {
 // readLessons takes the lessons, deviations and residual risks of the tasks whose stop check ran in the window.
 // The time recorded in stop-check.json dates a report: touching or copying the files does not bring it back.
 func (d *digest) readLessons(repos []string) {
-	for _, repo := range repos {
-		tasks := filepath.Join(repo, ".horde", "tasks")
+	for _, repoDir := range repos {
+		tasks := filepath.Join(repoDir, ".horde", "tasks")
 		dirs, err := os.ReadDir(tasks)
 		if err != nil {
 			if !errors.Is(err, os.ErrNotExist) {
@@ -324,7 +324,7 @@ func (d *digest) readLessons(repos []string) {
 				values, _ := report[field].([]any)
 				for _, v := range values {
 					if s, _ := v.(string); strings.TrimSpace(s) != "" {
-						d.Lessons = append(d.Lessons, lesson{filepath.Base(repo), task.Name(), field, collapseSpace(strings.TrimSpace(s))})
+						d.Lessons = append(d.Lessons, lesson{filepath.Base(repoDir), task.Name(), field, repo.CollapseSpace(strings.TrimSpace(s))})
 						d.Totals.Lessons++
 					}
 				}
