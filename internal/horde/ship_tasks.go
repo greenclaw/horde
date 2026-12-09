@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"horde/internal/deck"
+	"horde/internal/gate"
 	"horde/internal/repo"
 	"horde/internal/report"
 )
@@ -58,10 +59,10 @@ func gateTask(arg string, pr int, stderr io.Writer) (t shipTask, err error) {
 		return fail("the executor reports status %s\n%s", status, summary)
 	}
 	t.summary = summary
-	if why := reviewGate(t.dir, sc.Head, sc.Head == "" || sc.Dirty); why != "" {
+	if why := gate.ReviewGate(t.dir, sc.Head, sc.Head == "" || sc.Dirty); why != "" {
 		return fail("%s", why)
 	}
-	if why := critiqueRefusal(t.dir); why != "" {
+	if why := gate.CritiqueRefusal(t.dir); why != "" {
 		return fail("%s", why)
 	}
 	common, err := repo.CommonDir(t.dir)

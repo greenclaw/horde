@@ -176,8 +176,7 @@ Horde is early. It is built around one developer's setup: macOS, Claude Code, ag
 ## Further reading
 
 - [synthesis.md](synthesis.md) compares ten agent harnesses and how each one delegates work.
-- [delegation-recommendation.md](delegation-recommendation.md) is the design Horde is built from. It is written in Russian.
-- [internal/horde/templates/HORDE.md](internal/horde/templates/HORDE.md) is the contract installed into each repository, and [skills/delegate/SKILL.md](skills/delegate/SKILL.md) is the lead's procedure.
+- [delegation-recommendation.md](delegation-recommendation.md) is the design Horde is built from.- [internal/horde/templates/HORDE.md](internal/horde/templates/HORDE.md) is the contract installed into each repository, and [skills/delegate/SKILL.md](skills/delegate/SKILL.md) is the lead's procedure.
 
 ## Contributing
 

@@ -1,4 +1,4 @@
-package horde
+package gate
 
 // Gate: `horde gate <task dir>` runs the steps between an executor's claim and the lead's ship: acceptance, then
 // either the opus risk list (written and sent to the executor) or, once the executor has answered it, one headless
@@ -39,7 +39,7 @@ var reviewTmpl string
 const (
 	gateUsage  = "usage: horde gate [--reviewer-model sonnet|opus] <task dir> | --risk-delivered <task dir>"
 	riskName   = "risk-check.md"
-	riskHeader = "# Risk list: a self-check, not a fix round\n\n" +
+	RiskHeader = "# Risk list: a self-check, not a fix round\n\n" +
 		"Answer every item below in report.json as a decisions_made or deviations entry: fixed (with the commit), or not a\n" +
 		"defect (with the reason). Then recommit, rerun every Done-when command and claim completion again. This is not a\n" +
 		"fix round.\n\n"
@@ -48,10 +48,10 @@ const (
 // variables so that a test can shorten them
 var (
 	riskTimeout   = 10 * time.Minute
-	reviewTimeout = 20 * time.Minute
+	ReviewTimeout = 20 * time.Minute
 )
 
-var renameFile = os.Rename // a test makes it fail
+var RenameFile = os.Rename // a test makes it fail
 
 // gateRun is one run on one accepted claim.
 type gateRun struct {
@@ -63,7 +63,7 @@ type gateRun struct {
 	mu                          sync.Mutex      // reviewers print and record from their own goroutines
 }
 
-func runGate(args []string, stdout, stderr io.Writer) int {
+func RunGate(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	model, delivered := "sonnet", false
 	var tasks []string
 	for i := 0; i < len(args); i++ {
@@ -92,7 +92,7 @@ func runGate(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return refuse("%v", err)
 	}
-	// The kernel drops the lock when the process dies, so it never goes stale; take.go's helper waits, this one must not.
+	// The kernel drops the lock when the process dies, so it never goes stale; horde take's helper waits, this one must not.
 	lock, err := os.OpenFile(filepath.Join(dir, "gate.lock"), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return refuse("%v", err)
@@ -144,7 +144,7 @@ func runGate(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return refuse("%v", err)
 	}
-	if m := modeRe.FindSubmatch(text); m != nil {
+	if m := report.ModeRe.FindSubmatch(text); m != nil {
 		g.mode = string(m[1])
 	}
 	profile, err := os.ReadFile(filepath.Join(dir, "..", "..", "profile.md"))
@@ -289,7 +289,7 @@ func (g *gateRun) riskPhase() int {
 			err = treeAt(g.tree, g.head)
 		}
 		if err == nil {
-			err = repo.WriteAtomic(path, []byte(riskHeader+answer+"\n"))
+			err = repo.WriteAtomic(path, []byte(RiskHeader+answer+"\n"))
 		}
 		if errors.Is(err, errInterrupted) {
 			fmt.Fprintln(g.stdout, "risk list: not written\ninterrupted")
@@ -316,7 +316,7 @@ func (g *gateRun) riskPhase() int {
 
 // reviewPhase runs, in parallel, every kind that has no record on the head, then prints the summary of all of them.
 func (g *gateRun) reviewPhase(kinds []string, model string, delivered []sentRow, bad int) int {
-	rows, err := readReviewRows(g.dir)
+	rows, err := ReadReviewRows(g.dir)
 	if err != nil {
 		fmt.Fprintln(g.stderr, "horde: gate:", err)
 		return 1
@@ -418,12 +418,12 @@ func (g *gateRun) review(kind, model string, prev *reviewRow, delivered []sentRo
 		return "", "", err
 	}
 	g.say(fmt.Sprintf("review %s: started (%s, %.7s..%.7s)", kind, model, data["From"], g.head))
-	answer, err := withRefused(g.claude(model, "high", reviewTimeout, prompt, data["From"].(string)))
+	answer, err := withRefused(g.claude(model, "high", ReviewTimeout, prompt, data["From"].(string)))
 	if err != nil {
 		return "", "", err
 	}
 	if gateVerdict(answer) == "" {
-		return "", "", fmt.Errorf("the answer has no Verdict: line: %s", oneLine(answer, 200))
+		return "", "", fmt.Errorf("the answer has no Verdict: line: %s", repo.OneLine(answer, 200))
 	}
 	if err := treeAt(g.tree, g.head); err != nil {
 		return "", "", fmt.Errorf("%w during the review; it read another tree", err)
@@ -436,11 +436,11 @@ func (g *gateRun) review(kind, model string, prev *reviewRow, delivered []sentRo
 	defer os.Remove(tmp) // no-op once renamed
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	name, err := recordReview(g.dir, kind, tmp, g.head, g.stdout)
+	name, err := RecordReview(g.dir, kind, tmp, g.head, g.stdout)
 	if err != nil {
 		return "", "", err
 	}
-	if err := renameFile(tmp, file); err != nil {
+	if err := RenameFile(tmp, file); err != nil {
 		copy := filepath.Join(g.dir, "reviews", name)
 		return copy, fmt.Sprintf("review %s: recorded, but %s could not be written (%v); the report is in %s", kind, file, executor.FoldLines(err.Error()), copy), nil
 	}

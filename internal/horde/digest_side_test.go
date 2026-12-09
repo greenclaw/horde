@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"horde/internal/repo"
 )
 
 // both fills every source on both sides; each text of a side carries that side's marker.
@@ -214,7 +216,7 @@ func TestDigestPersonalSamplesHideWorkPaths(t *testing.T) {
 		t.Run(side, func(t *testing.T) {
 			e := newDigestEnv(t)
 			filler := strings.Repeat("x", 200)
-			head := func(command string) string { return oneLine(command, 160) }
+			head := func(command string) string { return repo.OneLine(command, 160) }
 			cases := []struct {
 				command  string
 				personal func(command string) string // the sample on the personal side

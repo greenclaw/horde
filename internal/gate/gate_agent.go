@@ -1,4 +1,4 @@
-package horde
+package gate
 
 // The agents of horde gate: one headless read-only claude -p run, the reading of a reviewer's answer and the fix round
 // built from the answers.
@@ -186,7 +186,7 @@ func (g *gateRun) claude(model, effort string, timeout time.Duration, prompt, fr
 	case ctx.Err() != nil:
 		return "", nil, fmt.Errorf("claude -p timed out after %s", timeout)
 	case err != nil && !errors.Is(err, exec.ErrWaitDelay):
-		return "", nil, fmt.Errorf("claude -p failed: %v: %s %s", err, stdoutReason(stdout.Bytes()), oneLine(stderr.String(), 200))
+		return "", nil, fmt.Errorf("claude -p failed: %v: %s %s", err, repo.StdoutReason(stdout.Bytes()), repo.OneLine(stderr.String(), 200))
 	}
 	var res struct {
 		Result    string `json:"result"`
@@ -203,7 +203,7 @@ func (g *gateRun) claude(model, effort string, timeout time.Duration, prompt, fr
 	}
 	switch {
 	case res.IsError:
-		return "", nil, fmt.Errorf("claude -p reported an error: %s", oneLine(res.Result, 200))
+		return "", nil, fmt.Errorf("claude -p reported an error: %s", repo.OneLine(res.Result, 200))
 	case res.Subtype != "" && res.Subtype != "success":
 		return "", nil, fmt.Errorf("claude -p ended with %s", res.Subtype)
 	}
@@ -223,14 +223,14 @@ func (g *gateRun) claude(model, effort string, timeout time.Duration, prompt, fr
 	// the answer may rest on guesswork when no call read the change
 	if err := readTheChange(g.tree, res.SessionID, from, g.head); err != nil {
 		if len(refused) > 0 {
-			err = fmt.Errorf("%w; %d tool call(s) refused: %s", err, len(refused), oneLine(strings.Join(refused, "; "), 300))
+			err = fmt.Errorf("%w; %d tool call(s) refused: %s", err, len(refused), repo.OneLine(strings.Join(refused, "; "), 300))
 		}
 		return "", nil, err
 	}
 	return answer, refused, nil
 }
 
-const fixRoundHeader = "# Fix round %d: every finding of the reviews of %.7s, written by horde gate\n\n" +
+const FixRoundHeader = "# Fix round %d: every finding of the reviews of %.7s, written by horde gate\n\n" +
 	"Fix or answer each finding below in report.json, naming it by kind and number (reviewer F1): fixed (with the\n" +
 	"commit) or not a defect (with the reason). Make one commit, rerun every Done-when command, run horde report check\n" +
 	"and claim completion again. The severity is the reviewer's own; it decides nothing.\n"
@@ -254,7 +254,7 @@ func (g *gateRun) decide(kinds, files []string, delivered []sentRow, bad int) in
 			p.bad = err.Error()
 		}
 		if p.bad != "" {
-			return g.lead("unparsed review " + kind + ": " + oneLine(p.bad, 120))
+			return g.lead("unparsed review " + kind + ": " + repo.OneLine(p.bad, 120))
 		}
 		if len(p.findings) > 0 {
 			fmt.Fprintf(&body, "\n## %s\n", kind)
@@ -348,7 +348,7 @@ func (g *gateRun) fixRound(findings string, k int, delivered []sentRow, bad int)
 			return failed(err.Error())
 		}
 	}
-	if err := repo.WriteAtomic(path, []byte(fmt.Sprintf(fixRoundHeader, n, g.head)+findings)); err != nil {
+	if err := repo.WriteAtomic(path, []byte(fmt.Sprintf(FixRoundHeader, n, g.head)+findings)); err != nil {
 		return failed(err.Error())
 	}
 	return g.sendRound(path, n, k, failed)

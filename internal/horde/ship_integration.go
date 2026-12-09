@@ -146,7 +146,7 @@ func recordIntegrationReview(main string, pr int, head string, content []byte) e
 		return err
 	}
 	now := time.Now().UTC()
-	name, err := createUnique(dir, now.Format("20060102T150405Z")+"-review", content)
+	name, err := repo.CreateUnique(dir, now.Format("20060102T150405Z")+"-review", content)
 	if err != nil {
 		return err
 	}
@@ -160,5 +160,5 @@ func recordIntegrationReview(main string, pr int, head string, content []byte) e
 	if err != nil {
 		return err
 	}
-	return appendLine(filepath.Join(dir, "reviews.jsonl"), append(row, '\n'))
+	return repo.AppendLine(filepath.Join(dir, "reviews.jsonl"), append(row, '\n'))
 }

@@ -287,3 +287,30 @@ func AgySummariesDB(t *testing.T, cli string, rows [][4]string) {
 	}
 	_ = os.Remove(db + "-shm")
 }
+
+// SetPackageReview rewrites the fixture brief's Package review line.
+func SetPackageReview(t *testing.T, taskDir, value string) {
+	t.Helper()
+	p := filepath.Join(taskDir, "brief.md")
+	var out []string
+	for _, l := range strings.Split(Read(t, p), "\n") {
+		if strings.HasPrefix(l, "Package review:") {
+			l = "Package review:     " + value
+		}
+		out = append(out, l)
+	}
+	Write(t, p, strings.Join(out, "\n"))
+}
+
+// ReviewFile writes text to a review file of its own and returns its path.
+func ReviewFile(t *testing.T, text string) string {
+	p := filepath.Join(t.TempDir(), "r.md")
+	Write(t, p, text)
+	return p
+}
+
+// PkgSpecS is a Package review value naming a fresh reviewer and the silent-failure specialist.
+const PkgSpecS = "lead (fresh reviewer + the matching specialist: silent-failure) <!-- note -->"
+
+// GateClean is a clean review answer in the strict format of horde gate.
+const GateClean = "No findings.\nVerdict: ship\nVerified: the change"

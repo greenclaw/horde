@@ -192,12 +192,12 @@ func TestShipWithoutNumberRefusesAMergedPullRequest(t *testing.T) {
 func TestShipWithoutNumberRefusesBeforeThePush(t *testing.T) {
 	r := newQueueRig(t, queueShip, "Post-accept paths: docs/**")
 	a := r.task("A", "a1.txt", "a\n")
-	setPackageReview(t, a.dir, "lead (fresh reviewer)")
+	testkit.SetPackageReview(t, a.dir, "lead (fresh reviewer)")
 	code, out := horde(t, "ship", a.dir)
 	if code != 1 || !strings.Contains(out, "task A") || !strings.Contains(out, "no reviewer review recorded") {
 		t.Errorf("%d %s", code, out)
 	}
-	setPackageReview(t, a.dir, "none")
+	testkit.SetPackageReview(t, a.dir, "none")
 	commitFiles(t, a.tree, map[string]string{"code.go": "package x\n"}, "late")
 	code, out = horde(t, "ship", a.dir)
 	if code != 1 || !strings.Contains(out, "code.go is outside Post-accept paths") {
@@ -431,7 +431,7 @@ func built(t *testing.T, r *queueRig) (a, b queueTask, head, review string) {
 	if code, out := horde(t, "ship", "--tasks", a.dir, b.dir); code != 0 {
 		t.Fatalf("%d %s", code, out)
 	}
-	return a, b, r.originRef("refs/pull/7/head"), reviewFile(t, "the two do not collide\n")
+	return a, b, r.originRef("refs/pull/7/head"), testkit.ReviewFile(t, "the two do not collide\n")
 }
 
 func shipBoth(t *testing.T, a, b queueTask, head, review string, pre ...string) (int, string) {
@@ -504,7 +504,7 @@ func TestShipTasksShipRefusesAndRunsNothing(t *testing.T) {
 	t.Setenv("FAKE_CROSS", "false")
 	code, out = shipBoth(t, a, b, head[:6], review)
 	refused("short head", "at least 7", code, out)
-	code, out = shipBoth(t, a, b, head, reviewFile(t, " \n\n"))
+	code, out = shipBoth(t, a, b, head, testkit.ReviewFile(t, " \n\n"))
 	refused("empty review", "is empty", code, out)
 	code, out = shipBoth(t, a, b, head, filepath.Join(r.fake, "none.md"))
 	refused("missing review", "cannot read the review file", code, out)
@@ -513,14 +513,14 @@ func TestShipTasksShipRefusesAndRunsNothing(t *testing.T) {
 	code, out = shipBoth(t, a, c, head, review)
 	refused("tip outside the pull request", "task C: its tip "+c.head+" is not in pull request #7", code, out)
 
-	setPackageReview(t, b.dir, "lead (fresh reviewer)")
+	testkit.SetPackageReview(t, b.dir, "lead (fresh reviewer)")
 	_ = os.Remove(filepath.Join(r.main, ".git", "FETCH_HEAD"))
 	code, out = shipBoth(t, a, b, head, review)
 	refused("no review record", "task B: no reviewer review recorded", code, out)
 	if exists(filepath.Join(r.main, ".git", "FETCH_HEAD")) {
 		t.Error("fetched before the task gates")
 	}
-	setPackageReview(t, b.dir, "none")
+	testkit.SetPackageReview(t, b.dir, "none")
 
 	docs := commitFiles(t, a.tree, map[string]string{"docs/a.md": "d\n"}, "docs")
 	code, out = shipBoth(t, a, b, head, review)

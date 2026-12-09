@@ -1,257 +1,257 @@
-# Делегирование в Claude Code: рекомендация для хука, скилла и брифа
+# Delegation in Claude Code: a recommendation for the hook, the skill and the brief
 
-Дата: 2026-11-24. Для: соло-разработчик, Claude Code (родительская сессия → дочерние сессии в worktree через session manager + in-process сабагенты), Django/Celery/PostgreSQL, PR в dev, CI на каждый PR, скиллы full loop и light loop.
+Date: 2026-11-24. For: a solo developer, Claude Code (parent session → child sessions in worktrees through a session manager + in-process subagents), Django/Celery/PostgreSQL, PRs to dev, CI on every PR, the full loop and light loop skills.
 
-Основа: [synthesis.md](synthesis.md) и четыре групповых файла этого проекта (ключи источников `D-*`, `CX-*`, `CU-*`, `DV-*`, `F-*`, `O-*`, `AMP-*`, `HA-*`, `GT-*`, `GC*` взяты оттуда, URL и даты в их индексе). Новое в этом файле, проверено сегодня по первоисточникам: актуальные доки Claude Code по моделям, хукам и скиллам; Devin Fusion; пост Cursor про экономику свармов; дизайн-док Gas Town про Witness; Cursor Bugbot; Codex best practices (частично); три системы сверх списка (Anthropic advisor, Aider architect/editor, Kiro specs). Индекс новых ключей в конце.
+Basis: [synthesis.md](synthesis.md) and the four group files of this project (the source keys `D-*`, `CX-*`, `CU-*`, `DV-*`, `F-*`, `O-*`, `AMP-*`, `HA-*`, `GT-*`, `GC*` come from there; URLs and dates are in their index). New in this file, checked today against primary sources: the current Claude Code docs on models, hooks and skills; Devin Fusion; the Cursor post on swarm economics; the Gas Town design doc on the Witness; Cursor Bugbot; Codex best practices (partly); three systems beyond the list (Anthropic advisor, Aider architect/editor, Kiro specs). The index of new keys is at the end.
 
-**Изменения 2026-11-24, вторая версия.** Разделы 4–6 переписаны под ваши решения и под реальные скиллы. Исправлено: ревьюера пакета запускает ведущий, а не исполнитель; критику плана проводит только ведущий; хуки живут в управляемых настройках, а не в настройках проекта; лёгкий цикл `/dev` включает ревью; для ревью и проверки фактов есть ваши замеры. Добавлено: два режима исполнителя, пакет входов для ревьюера, проверка существующих хуков на пяти дочерних сессиях, обмен сообщениями, подписка, петля обучения. Позже в тот же день: хук на модель установлен; два замера моделей (4.2); раздел 6.3 переписан под установку в репозиторий, разделяемую память и три уровня применения.
+**Changes of 2026-11-24, second version.** Sections 4–6 were rewritten to match your decisions and the real skills. Fixed: the package reviewer is launched by the lead, not by the executor; only the lead critiques the plan; hooks live in the managed settings, not in the project settings; the light loop `/dev` includes review; there are your own measurements for review and fact checking. Added: two executor modes, a package of inputs for the reviewer, a check of the existing hooks on five child sessions, messaging, the subscription, the learning loop. Later the same day: the model hook is installed; two model measurements (4.2); section 6.3 was rewritten for installation into the repository, shared memory and three levels of applying changes.
 
-Правила файла: вендорские цифры остаются вендорскими; одна компания = один источник (все доки и блоги Anthropic = один источник); то, что я не подтвердил дословно, ушло в раздел «Не проверено». Пометка **[суждение]** = моё инженерное решение, не из источника.
-
----
-
-## 0. Коротко
-
-1. **Модель задаётся явно на каждом запуске, и это проверяет хук, а не бриф.** Во всех системах по умолчанию ребёнок наследует модель родителя (Claude Code, Codex, Cursor, Amp, Hermes, OpenHands, Factory) [D-sub, CX-SUB, CU-SUB, AMP-SUB, HA-DEL, O-S, F-6]. Ваш сбой №1 и есть этот дефолт. Лечится `PreToolUse`-хуком на `Agent` и на команду запуска дочерней сессии плюс запасным `CLAUDE_CODE_SUBAGENT_MODEL` / `ANTHROPIC_DEFAULT_MODEL`.
-2. **Каждый этап имеет одного владельца, записанного в брифе.** Сбой №3 (двойная критика и ревью) возникает, когда владелец не назван. Правило: план критикует ведущий, один раз, до запуска; пакет ревьюит свежий ревьюер, которого запускает ведущий; общую ветку после интеграции один раз проверяет `dev-review-gate`. Ревью на задачу плюс проверка объединённого результата есть у Gas Town [GT-POLECAT, GT-REF] и Factory [F-2].
-3. **Бриф называет методологию, отчёт её аттестует, Stop-хук это проверяет.** Сбой №2 лечится полем `Methodology:` в брифе (блок при отсутствии) и списком этапов со статусом и доказательством в отчёте (блок завершения при пропуске без причины).
-4. **Планировщик дорогой, исполнители дешевле, ревьюер свежий.** Теперь это подкреплено измерениями, которых не было в синтезе: Cursor (SQLite в Rust, 2026-07-20) — смеси моделей дали «similar quality», а стоимость от $1,339 (Opus 4.8 планировщик + Composer 2.5 исполнители) до $10,565 (GPT-5.5 везде) [CU-SWARM]; Cognition Fusion — $1.35 / 63.1 против Opus 5 medium $3.51 / 63.6 [DV-FUS]; Anthropic advisor — Sonnet + Opus-советник +2.7 п.п. на SWE-bench Multilingual при −11.9% стоимости [A-ADV]. Все три — вендорские, но независимые друг от друга.
-5. **Родитель принимает результат по отчёту и по повторному прогону проверок скриптом, а не по чтению кода.** Читать нужно только то, что отчёт помечает как отклонение, новое решение или остаточный риск.
+Rules of the file: vendor numbers stay vendor numbers; one company = one source (all Anthropic docs and blogs = one source); what I did not confirm verbatim went to the "Not verified" section. The mark **[engineering judgement]** = my own engineering decision, not from a source.
 
 ---
 
-## 1. Как это работает сейчас и где ломается
+## 0. In short
+
+1. **The model is set explicitly on every launch, and a hook checks this, not the brief.** In all systems a child inherits the parent's model by default (Claude Code, Codex, Cursor, Amp, Hermes, OpenHands, Factory) [D-sub, CX-SUB, CU-SUB, AMP-SUB, HA-DEL, O-S, F-6]. Your failure no. 1 is exactly this default. The cure is a `PreToolUse` hook on `Agent` and on the command that launches a child session, plus the fallback `CLAUDE_CODE_SUBAGENT_MODEL` / `ANTHROPIC_DEFAULT_MODEL`.
+2. **Every stage has one owner, written in the brief.** Failure no. 3 (double critique and review) happens when no owner is named. The rule: the lead critiques the plan, once, before launch; a fresh reviewer, launched by the lead, reviews the package; after integration, `dev-review-gate` checks the shared branch once. Review per task plus a check of the combined result exists in Gas Town [GT-POLECAT, GT-REF] and Factory [F-2].
+3. **The brief names the methodology, the report attests it, the Stop hook checks it.** Failure no. 2 is cured by the `Methodology:` field in the brief (block when absent) and by a list of stages with status and evidence in the report (completion is blocked when a stage is skipped without a reason).
+4. **The planner is expensive, the executors are cheaper, the reviewer is fresh.** This is now backed by measurements that were not in the synthesis: Cursor (SQLite in Rust, 2026-07-20) — mixes of models gave "similar quality", and the cost ranged from $1,339 (Opus 4.8 planner + Composer 2.5 executors) to $10,565 (GPT-5.5 everywhere) [CU-SWARM]; Cognition Fusion — $1.35 / 63.1 against Opus 5 medium $3.51 / 63.6 [DV-FUS]; Anthropic advisor — Sonnet + Opus advisor +2.7 pp on SWE-bench Multilingual at −11.9% cost [A-ADV]. All three are vendor-reported, but independent of each other.
+5. **The parent accepts the result by the report and by a script re-running the checks, not by reading the code.** Only what the report marks as a deviation, a new decision or a residual risk needs to be read.
+
+---
+
+## 1. How it works now and where it breaks
 
 ```mermaid
 flowchart LR
-  P[Родитель] -->|Agent tool / session manager<br/>без model, без методологии| C[Ребёнок]
-  C -->|наследует модель родителя| M1[самая дорогая модель]
-  C -->|бриф без методологии| M2[пропуск этапов]
-  P -.->|критика плана?| X1{кто?}
-  C -.->|критика плана?| X1
-  P -.->|финальное ревью?| X2{кто?}
-  C -.->|финальное ревью?| X2
-  X1 --> D1[дважды или ни разу]
+  P[Parent] -->|Agent tool / session manager<br/>no model, no methodology| C[Child]
+  C -->|inherits the parent's model| M1[the most expensive model]
+  C -->|brief without a methodology| M2[stages skipped]
+  P -.->|plan critique?| X1{who?}
+  C -.->|plan critique?| X1
+  P -.->|final review?| X2{who?}
+  C -.->|final review?| X2
+  X1 --> D1[twice or never]
   X2 --> D1
 ```
 
-Механика Claude Code, которая это объясняет (доки, n.d., получено 2026-11-24):
+The Claude Code mechanics that explain this (docs, n.d., retrieved 2026-11-24):
 
-- Порядок выбора модели сабагента: параметр `model` вызова → поле `model` в определении агента → `CLAUDE_CODE_SUBAGENT_MODEL` → модель родителя [D-sub]. Встроенные `general-purpose` и `claude` своей модели не имеют и идут по этому порядку, то есть без явного значения берут модель родителя [D-sub].
-- `CLAUDE_CODE_SUBAGENT_MODEL` сам по себе не меняет модель встроенных Explore и Plan; принудительно на всех — только с `CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1`, и тогда игнорируются и `model` в определениях, и параметр вызова [D-sub]. Это слишком грубо для ролевой маршрутизации **[суждение]**.
-- Алиас семейства (`opus`) у сабагента при родителе того же семейства даёт **версию родителя**; другую версию задаёт только полный ID [D-sub].
-- Effort: поле `effort` в определении или параметр `effort` вызова (v2.1.292+); без них — effort родителя/скилла, затем `CLAUDE_CODE_SUBAGENT_EFFORT`; `CLAUDE_CODE_EFFORT_LEVEL` перекрывает всё [D-sub]. Дефолт Opus 5.5 / Sonnet 5.5 / Haiku 5.5 / Fable 5.2 — `medium` [D-model].
-- Отдельная дочерняя сессия (не сабагент) берёт модель по порядку сессии: `--model` → `ANTHROPIC_MODEL` → `model` в settings → дефолт организации → `ANTHROPIC_DEFAULT_MODEL` [D-model]. `claude --agent <name>` запускает сессию с моделью и ограничениями инструментов этого агента [D-sub].
-- Fable — отдельный верхний класс, «for your hardest and longest-running tasks», ни на одном плане не дефолт [D-model].
+- The order of choosing a subagent's model: the `model` parameter of the call → the `model` field in the agent definition → `CLAUDE_CODE_SUBAGENT_MODEL` → the parent's model [D-sub]. The built-in `general-purpose` and `claude` have no model of their own and follow this order, that is, without an explicit value they take the parent's model [D-sub].
+- `CLAUDE_CODE_SUBAGENT_MODEL` alone does not change the model of the built-in Explore and Plan; it is forced on all of them only with `CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1`, and then both `model` in the definitions and the call parameter are ignored [D-sub]. This is too coarse for role-based routing **[engineering judgement]**.
+- A family alias (`opus`) for a subagent whose parent is of the same family gives **the parent's version**; only a full ID sets another version [D-sub].
+- Effort: the `effort` field in the definition or the `effort` parameter of the call (v2.1.292+); without them, the effort of the parent/skill, then `CLAUDE_CODE_SUBAGENT_EFFORT`; `CLAUDE_CODE_EFFORT_LEVEL` overrides everything [D-sub]. The default for Opus 5.5 / Sonnet 5.5 / Haiku 5.5 / Fable 5.2 is `medium` [D-model].
+- A separate child session (not a subagent) takes its model by the session order: `--model` → `ANTHROPIC_MODEL` → `model` in settings → the organization default → `ANTHROPIC_DEFAULT_MODEL` [D-model]. `claude --agent <name>` starts a session with the model and tool restrictions of that agent [D-sub].
+- Fable is a separate top class, "for your hardest and longest-running tasks", and is not the default on any plan [D-model].
 
 ---
 
-## 2. Сравнительная таблица (пункты 1–7)
+## 2. Comparison table (items 1–7)
 
-Строки для десяти систем из списка сжаты из [synthesis.md §2](synthesis.md#2-comparison-table-items-17) (там полные ячейки с цитатами); новые факты этого прогона выделены **жирным**. Пять последних строк — системы сверх списка или новые механизмы.
+The rows for the ten systems from the list are condensed from [synthesis.md §2](synthesis.md#2-comparison-table-items-17) (the full cells with quotes are there); new facts from this run are in **bold**. The last five rows are systems beyond the list or new mechanisms.
 
-| Система | 1 Роли | 2 Маршрутизация моделей | 3 Бриф и контекст | 4 Этап плана | 5 Верификация | 6 Человек | 7 Принуждение |
+| System | 1 Roles | 2 Model routing | 3 Brief and context | 4 Plan stage | 5 Verification | 6 Human | 7 Enforcement |
 |---|---|---|---|---|---|---|---|
-| **Claude Code** (subagents, teams, workflows, Projects) | Главная сессия / лид / скрипт / координатор планирует и интегрирует; сабагенты, тиммейты, агенты воркфлоу исполняют [D-sub, D-teams, D-wf, D-proj] | Вызов > определение > env > родитель; **`_FORCE` для всех сразу; алиас семейства = версия родителя; `resolvedModel` в PostToolUse** [D-sub, D-hooks]; доки: «Sonnet handles most coding tasks well», Haiku для простых сабагентов [D-costs] | Свои prompt + CLAUDE.md, без истории; **`omitClaudeMd` для агентов, получающих всё из брифа; `SubagentHandback` для отчёта** [D-sub, D-hooks]; `schema` в воркфлоу [D-wf] | Plan mode / Plan-сабагент; планы тиммейтов авто-одобряются по умолчанию [D-teams]; воркфлоу может «draft a plan from several angles» [D-wf] | Ревьюер-сабагент, `/code-review`, `/goal`-оценщик, Stop/TaskCompleted-хуки, verify-стадии [D-bp, D-goal, D-wf] | Запуск ребёнка без одобрения; пользователь мерджит [D-perm, D-proj] | **`PreToolUse` на `Agent` видит `prompt`, `description`, `subagent_type`, `model` и может `deny` или `updatedInput`; `SubagentStart` не блокирует, но вкалывает контекст; `SubagentStop` `decision:block` возвращает ребёнка к работе; лимит 8 продолжений подряд; таймаут хука не блокирует без `onFailure:"block"`** [D-hooks] |
-| **OpenAI Codex** | Main thread + `worker`/`explorer`/кастомные; агент-к-агенту ревью внутри OpenAI [CX-SUB, OAI-HE] | Наследует модель **и** effort [CX-SUB] | **Goal / Context / Constraints / Done when** (best practices, только по пересказу модели) [CX-BP]; AGENTS.md как оглавление [OAI-HE] | **Plan mode для сложных задач, PLANS.md для многошаговых** [CX-BP]; критика не описана | PR-ревью только P0/P1, не заменяет тесты [CX-GH] | Песочница + политика одобрений; auto-review судит запросы прав [CX-AR] | 14 хуков; `requirements.toml` [CX-HOOKS, OAI-SAFE] |
-| **Cursor** | **Сварм 2026-07: планировщики на «smartest models», исполнители на «faster and less expensive», нейтральный агент-разрешатель конфликтов, reconciler, «review lenses»** [CU-SWARM]; ранее судья и интегратор удалены [CU-SELF] | `model: inherit` у сабагентов [CU-SUB]; **сварм: Opus 4.8 / Fable 5 планировщик + Composer 2.5 исполнители** [CU-SWARM] | Планировщик «collapsed the ambiguity into a detailed, explicit instruction»; два поддерева не должны решать один вопрос [CU-SWARM] | Long-running: человек одобряет план [CU-LRA]; в сварме решения принимают планировщики [CU-SWARM] | **Скрытый тест-сьют, о котором сварм не знал; «decorrelated lenses stack»; люди вручную проверяли «cheating and shortcuts»** [CU-SWARM]; **Bugbot по умолчанию ставит `neutral`, сам по себе мердж не блокирует** [CU-BUG] | План + лимит трат, дальше без человека [CU-LRA] | Хуки fail-open по умолчанию [CU-HOOKS] |
-| **Devin** | Managed Devins: координатор + дети в своих VM; **Fusion: лид (frontier) планирует, читает минимум, «delegate and monitor», оставляет за собой план, трактовку неоднозначностей и финальное ревью; sidekick исполняет, гоняет сборку и тесты** [DV-A, DV-FUS, DV-FUSD] | `devin_mode` на сессию [DV-I]; **Fusion по умолчанию: лид Opus 5.5 Medium, sidekick SWE-2 Medium; классификаторы переключают модель на компакции** [DV-FUSD, DV-FUS] | Обязателен только `prompt`; structured output по JSON Schema [DV-I, DV-J]; **у лида и sidekick свои кэшированные контексты** [DV-FUS] | Скрипт воркфлоу = план; запуски авто-одобряются [DV-B] | Devin Review; «пока не пройдёт три раза подряд» [DV-G, DV-B] | По умолчанию без человека; мердж человеком [DV-A] | `structured_output_required` (по умолчанию true) [DV-I] |
-| **Factory** | Оркестратор, воркеры по фиче, валидаторы, которые не чинят [F-2] | Отдельно модель и effort для оркестратора / воркера / валидатора; валидатор другого вендора [F-5, F-1] | `validation-contract.md`, `features.json` [F-2] | Контракт валидации **до** фич; человек одобряет план [F-2, F-3] | Валидация на каждом milestone [F-2] | Одобрил план — дальше автономно [F-3] | 9 хуков, `permissionRules` block [F-7, F-8] |
-| **OpenHands** | Task tool синхронно; `workflow`-tool; CAID manager + engineers [O-S, O-8] | Копия LLM родителя, если `model` не задан [O-S] | `TaskOutcome` enum [O-S] | Пресет планирования пишет PLAN.md с разделом тестирования [O-S] | Критик-модель, AUC 0.58–0.69 (вендор) [O-9] | Confirmation policy [O-4] | Анализаторы безопасности не блокируют [O-4] |
-| **Amp** | Главный агент + Task-сабагенты + Oracle [AMP-SUB] | Сабагенты на той же модели и effort [AMP-SUB] | Только инструкции главного агента [AMP-SUB] | Нет гейта [AMP-TOOLS] | Ревью по явной просьбе [AMP-OR] | Без одобрений по умолчанию [AMP-TOOLS] | Плагины `tool.call` [AMP-PLUG] |
-| **Hermes Agent** | `delegate_task`, Kanban-оркестратор, `/review` [HA-DEL, HA-KAN] | Наследование; «frontier planner, inexpensive workers» [HA-DEL] | `goal` + `context`, фикс. шаблон итога [HA-DEL] | Нет обязательной критики [HA-KAN] | PR completion contract на exact head [HA-KAN] | `approvals.mode` [HA-SEC] | Структурные ограничения детей, depth 1 [HA-DEL] |
-| **Gas Town** | Mayor, Polecats, Refinery, Witness [GT-README] | `economy` держит Opus на воркерах [GT-TIER]; **дизайн-док (не реализован): Sonnet для polecats, Opus только для Witness, мотив — «~7x per teammate»** [GT-WIT] | Bead + формула через хуки [GT-PROP] | `mol-plan-review` опционально [GT-PLANREV] | Self-review у polecat + гейты Refinery на объединённом стеке [GT-POLECAT, GT-REF] | Авто-мердж через Refinery [GT-REF] | PreToolUse-гарды [GT-GUARD]; **«Witness doesn't implement» через CLAUDE.md нарушался: «Agents can and do violate this under pressure»** [GT-WIT] |
-| **Gas City** | Стадии формулы привязаны к ролям, оркестратор — движок, не агент [GC-UF] | `option_defaults` на агента; Claude по умолчанию `effort = max` [GC-CA] | Артефакты со схемами между стадиями [GCP-SCHEMA] | `plan-review` перед `decompose` [GCP-BUILD] | «done when your script says so» [GC-UF] | Интерактивный режим по умолчанию [GCP-BUILD] | Компилятор формул, схемы [GC-UF] |
-| **Anthropic advisor tool** (вне списка) | Дешёвый исполнитель ведёт задачу целиком, дорогой советник отвечает планом, коррекцией или стоп-сигналом; советник не вызывает инструменты [A-ADV] | Opus советник + Sonnet/Haiku исполнитель; исполнитель сам решает, когда звать [A-ADV] | Советник видит общий контекст [A-ADV] | План — по запросу исполнителя [A-ADV] | — | — | API-инструмент `advisor_20260301` [A-ADV] |
-| **Aider architect/editor** (вне списка) | Architect описывает решение, Editor превращает в правки [AID] | Разные модели на роли; лучшая пара o1-preview + o1-mini/DeepSeek 85.0% против o1-preview соло 79.7% [AID] | Решение архитектора целиком | Архитектор и есть план | Бенчмарк правок | — | — |
-| **Kiro specs** (вне списка) | Агент ведёт спеку по фазам, задачи выполняются волнами [KIRO] | — | Три файла: `requirements.md` (или `bugfix.md`), `design.md`, `tasks.md` [KIRO] | Requirements → Design → Tasks (или Design-first); кнопка Review на документах; «Quick Spec» идёт «without approval gates» [KIRO] | Не описана [KIRO] | Ревью фаз | Волны: «tasks within a wave execute concurrently» [KIRO] |
+| **Claude Code** (subagents, teams, workflows, Projects) | The main session / lead / script / coordinator plans and integrates; subagents, teammates, workflow agents execute [D-sub, D-teams, D-wf, D-proj] | Call > definition > env > parent; **`_FORCE` for all at once; a family alias = the parent's version; `resolvedModel` in PostToolUse** [D-sub, D-hooks]; docs: "Sonnet handles most coding tasks well", Haiku for simple subagents [D-costs] | Their own prompt + CLAUDE.md, no history; **`omitClaudeMd` for agents that get everything from the brief; `SubagentHandback` for the report** [D-sub, D-hooks]; `schema` in workflows [D-wf] | Plan mode / the Plan subagent; teammates' plans are auto-approved by default [D-teams]; a workflow can "draft a plan from several angles" [D-wf] | A reviewer subagent, `/code-review`, the `/goal` evaluator, Stop/TaskCompleted hooks, verify stages [D-bp, D-goal, D-wf] | A child is launched without approval; the user merges [D-perm, D-proj] | **`PreToolUse` on `Agent` sees `prompt`, `description`, `subagent_type`, `model` and can `deny` or `updatedInput`; `SubagentStart` does not block but injects context; `SubagentStop` `decision:block` sends the child back to work; a limit of 8 continuations in a row; a hook timeout does not block without `onFailure:"block"`** [D-hooks] |
+| **OpenAI Codex** | Main thread + `worker`/`explorer`/custom; agent-to-agent review inside OpenAI [CX-SUB, OAI-HE] | Inherits the model **and** the effort [CX-SUB] | **Goal / Context / Constraints / Done when** (best practices, only through a model's paraphrase) [CX-BP]; AGENTS.md as a table of contents [OAI-HE] | **Plan mode for complex tasks, PLANS.md for multi-step ones** [CX-BP]; critique is not described | PR review only P0/P1, does not replace tests [CX-GH] | Sandbox + approval policy; auto-review judges permission requests [CX-AR] | 14 hooks; `requirements.toml` [CX-HOOKS, OAI-SAFE] |
+| **Cursor** | **Swarm 2026-07: planners on the "smartest models", executors on "faster and less expensive", a neutral conflict-resolver agent, a reconciler, "review lenses"** [CU-SWARM]; earlier the judge and the integrator were removed [CU-SELF] | `model: inherit` for subagents [CU-SUB]; **swarm: Opus 4.8 / Fable 5 planner + Composer 2.5 executors** [CU-SWARM] | The planner "collapsed the ambiguity into a detailed, explicit instruction"; two subtrees must not decide the same question [CU-SWARM] | Long-running: a human approves the plan [CU-LRA]; in the swarm the planners make the decisions [CU-SWARM] | **A hidden test suite the swarm did not know about; "decorrelated lenses stack"; people manually checked for "cheating and shortcuts"** [CU-SWARM]; **Bugbot sets `neutral` by default and does not block a merge by itself** [CU-BUG] | Plan + spend limit, then no human [CU-LRA] | Hooks are fail-open by default [CU-HOOKS] |
+| **Devin** | Managed Devins: a coordinator + children in their own VMs; **Fusion: the lead (frontier) plans, reads the minimum, "delegate and monitor", keeps the plan, the reading of ambiguities and the final review for itself; the sidekick executes, runs the build and tests** [DV-A, DV-FUS, DV-FUSD] | `devin_mode` per session [DV-I]; **Fusion default: lead Opus 5.5 Medium, sidekick SWE-2 Medium; classifiers switch the model at compaction** [DV-FUSD, DV-FUS] | Only `prompt` is required; structured output by JSON Schema [DV-I, DV-J]; **the lead and the sidekick have their own cached contexts** [DV-FUS] | The workflow script = the plan; runs are auto-approved [DV-B] | Devin Review; "until it passes three times in a row" [DV-G, DV-B] | No human by default; a human merges [DV-A] | `structured_output_required` (true by default) [DV-I] |
+| **Factory** | An orchestrator, a worker per feature, validators that do not fix [F-2] | Model and effort set separately for the orchestrator / worker / validator; the validator from another vendor [F-5, F-1] | `validation-contract.md`, `features.json` [F-2] | The validation contract **before** the features; a human approves the plan [F-2, F-3] | Validation at every milestone [F-2] | Once the plan is approved, autonomous [F-3] | 9 hooks, `permissionRules` block [F-7, F-8] |
+| **OpenHands** | The Task tool synchronously; the `workflow` tool; CAID manager + engineers [O-S, O-8] | A copy of the parent's LLM if `model` is not set [O-S] | The `TaskOutcome` enum [O-S] | The planning preset writes PLAN.md with a testing section [O-S] | A critic model, AUC 0.58–0.69 (vendor) [O-9] | Confirmation policy [O-4] | Security analyzers do not block [O-4] |
+| **Amp** | The main agent + Task subagents + Oracle [AMP-SUB] | Subagents on the same model and effort [AMP-SUB] | Only the main agent's instructions [AMP-SUB] | No gate [AMP-TOOLS] | Review on explicit request [AMP-OR] | No approvals by default [AMP-TOOLS] | `tool.call` plugins [AMP-PLUG] |
+| **Hermes Agent** | `delegate_task`, the Kanban orchestrator, `/review` [HA-DEL, HA-KAN] | Inheritance; "frontier planner, inexpensive workers" [HA-DEL] | `goal` + `context`, a fixed summary template [HA-DEL] | No mandatory critique [HA-KAN] | PR completion contract on the exact head [HA-KAN] | `approvals.mode` [HA-SEC] | Structural limits on children, depth 1 [HA-DEL] |
+| **Gas Town** | Mayor, Polecats, Refinery, Witness [GT-README] | `economy` keeps Opus on the workers [GT-TIER]; **design doc (not implemented): Sonnet for polecats, Opus only for the Witness, the motive is "~7x per teammate"** [GT-WIT] | A bead + a formula through hooks [GT-PROP] | `mol-plan-review` is optional [GT-PLANREV] | A polecat's self-review + Refinery gates on the combined stack [GT-POLECAT, GT-REF] | Auto-merge through the Refinery [GT-REF] | PreToolUse guards [GT-GUARD]; **"Witness doesn't implement" through CLAUDE.md was violated: "Agents can and do violate this under pressure"** [GT-WIT] |
+| **Gas City** | The formula's stages are tied to roles, the orchestrator is an engine, not an agent [GC-UF] | `option_defaults` per agent; Claude's default is `effort = max` [GC-CA] | Artifacts with schemas between stages [GCP-SCHEMA] | `plan-review` before `decompose` [GCP-BUILD] | "done when your script says so" [GC-UF] | Interactive mode by default [GCP-BUILD] | The formula compiler, schemas [GC-UF] |
+| **Anthropic advisor tool** (outside the list) | A cheap executor drives the whole task, an expensive advisor answers with a plan, a correction or a stop signal; the advisor does not call tools [A-ADV] | An Opus advisor + a Sonnet/Haiku executor; the executor decides when to call [A-ADV] | The advisor sees the shared context [A-ADV] | The plan comes at the executor's request [A-ADV] | — | — | The API tool `advisor_20260301` [A-ADV] |
+| **Aider architect/editor** (outside the list) | The Architect describes the solution, the Editor turns it into edits [AID] | Different models per role; the best pair o1-preview + o1-mini/DeepSeek 85.0% against o1-preview alone 79.7% [AID] | The architect's solution in full | The architect is the plan | An edit benchmark | — | — |
+| **Kiro specs** (outside the list) | The agent drives the spec through phases, tasks are executed in waves [KIRO] | — | Three files: `requirements.md` (or `bugfix.md`), `design.md`, `tasks.md` [KIRO] | Requirements → Design → Tasks (or Design-first); a Review button on the documents; "Quick Spec" goes "without approval gates" [KIRO] | Not described [KIRO] | Review of the phases | Waves: "tasks within a wave execute concurrently" [KIRO] |
 
-Почему эти три вне списка: advisor и Aider — единственные найденные **измерения** ролевой маршрутизации на коде; Kiro — самый явный артефактный этап плана (спека как файлы до задач). «Делает лучше», чем системы из списка, ни одна не делает целиком; берутся отдельные механизмы.
+Why these three are outside the list: advisor and Aider are the only **measurements** of role-based routing on code that I found; Kiro is the most explicit artifact stage of a plan (the spec as files before the tasks). None of them does "better" than the systems on the list as a whole; individual mechanisms are taken.
 
-### Пункт 8: заявленные авторами отказы (новое к таблице в synthesis §5)
+### Item 8: failures reported by the authors themselves (new to the table in synthesis §5)
 
-| Отказ | Кто сообщает |
+| Failure | Who reports it |
 |---|---|
-| Правило «координатор не пишет код» в промпте нарушается под давлением | Gas Town [GT-WIT]; Claude Code teams [D-teams] |
-| Split-brain: два планировщика решают один вопрос по-разному | Cursor [CU-SWARM] |
-| Делегирование суждения: «When the judgment is the deliverable, delegating it backfires» | Cognition [DV-FUS] |
-| Промпт-правила «keep notes / document decisions» закрепляли ошибки | Cursor [CU-SWARM] |
-| Модель, чувствительная к выделенным формулировкам, уходила в «runaway spirals» | Cursor (GPT-5.6 Sol) [CU-SWARM] |
-| Статус ревью-бота не блокирует, хотя «required» | Cursor Bugbot `neutral` [CU-BUG] |
-| Хук не сработал: таймаут без `onFailure:"block"` пропускает вызов | Claude Code [D-hooks] |
-| Переключение модели посреди сессии = промах кэша | Cognition [DV-FUS]; Amp [AMP-MS] |
+| The prompt rule "the coordinator does not write code" is violated under pressure | Gas Town [GT-WIT]; Claude Code teams [D-teams] |
+| Split-brain: two planners decide one question differently | Cursor [CU-SWARM] |
+| Delegating judgement: "When the judgment is the deliverable, delegating it backfires" | Cognition [DV-FUS] |
+| Prompt rules "keep notes / document decisions" entrenched errors | Cursor [CU-SWARM] |
+| A model sensitive to emphasised wording went into "runaway spirals" | Cursor (GPT-5.6 Sol) [CU-SWARM] |
+| A review bot's status does not block although it is "required" | Cursor Bugbot `neutral` [CU-BUG] |
+| The hook did not fire: a timeout without `onFailure:"block"` lets the call through | Claude Code [D-hooks] |
+| Switching the model mid-session = a cache miss | Cognition [DV-FUS]; Amp [AMP-MS] |
 
 ---
 
-## 3. Правила проектирования (каждое ≥ 2 независимых источника)
+## 3. Design rules (each has ≥ 2 independent sources)
 
-**R1. Модель и effort задаются явно на каждом запуске; дефолт «как у родителя» запрещён механически.**
-Наследование по умолчанию: Anthropic [D-sub], OpenAI (модель и effort) [CX-SUB], Cursor [CU-SUB], Amp [AMP-SUB], Hermes [HA-DEL], OpenHands [O-S]. Ролевые поля в конфиге: Factory [F-5], Gas Town [GT-TIER], Cognition [DV-I]. Hermes-роутер отказывает в немаршрутизируемом вместо «silent switch» [HA-DEL].
+**R1. Model and effort are set explicitly on every launch; the default "same as the parent" is forbidden mechanically.**
+Inheritance by default: Anthropic [D-sub], OpenAI (model and effort) [CX-SUB], Cursor [CU-SUB], Amp [AMP-SUB], Hermes [HA-DEL], OpenHands [O-S]. Role fields in config: Factory [F-5], Gas Town [GT-TIER], Cognition [DV-I]. The Hermes router refuses what cannot be routed instead of a "silent switch" [HA-DEL].
 
-**R2. Дорогая модель — там, где решение; дешёвая — там, где исполнение по уже снятой неоднозначности.**
-Cursor: планировщик — малая доля токенов, ~2/3 стоимости, качество смесей «similar» [CU-SWARM]. Cognition: лид оставляет за собой план, трактовку и финальное ревью; Fusion $1.35 против $3.51 при 63.1 против 63.6 [DV-FUS]. Anthropic: Opus-лид + Sonnet-воркеры [E-research], advisor +2.7 п.п. и −11.9% [A-ADV]. Aider: сильный архитектор + слабый редактор лучше соло [AID].
-Контрдовод: Gas Town `economy` держит Opus на воркерах [GT-TIER]; Cognition: качество ограничено «primary» [DV-F]. Условие применимости: исполнитель получает **снятую** неоднозначность («collapsed the ambiguity» [CU-SWARM]). Если бриф размыт, дешёвый исполнитель ломается.
+**R2. The expensive model goes where the decision is; the cheap one goes where the execution follows an already resolved ambiguity.**
+Cursor: the planner is a small share of tokens, ~2/3 of the cost, the quality of the mixes is "similar" [CU-SWARM]. Cognition: the lead keeps the plan, the reading and the final review; Fusion $1.35 against $3.51 at 63.1 against 63.6 [DV-FUS]. Anthropic: an Opus lead + Sonnet workers [E-research], advisor +2.7 pp and −11.9% [A-ADV]. Aider: a strong architect + a weak editor beats solo [AID].
+Counter-argument: Gas Town `economy` keeps Opus on the workers [GT-TIER]; Cognition: quality is capped by the "primary" [DV-F]. Condition of applicability: the executor gets a **resolved** ambiguity ("collapsed the ambiguity" [CU-SWARM]). If the brief is vague, the cheap executor breaks.
 
-**R3. У каждого этапа один владелец, названный до запуска.**
-Cursor: «no two delegated subtrees decide the same question» [CU-SWARM]. Hermes: каждая карточка несёт все решения, от которых зависит [HA-KAN]. Gas Town: polecat делает self-review задачи, Refinery гейтит только объединённый стек [GT-POLECAT, GT-REF]. Gas City: стадии привязаны к ролям, движок решает порядок [GC-UF].
+**R3. Every stage has one owner, named before launch.**
+Cursor: "no two delegated subtrees decide the same question" [CU-SWARM]. Hermes: every card carries all the decisions it depends on [HA-KAN]. Gas Town: a polecat self-reviews its task, the Refinery gates only the combined stack [GT-POLECAT, GT-REF]. Gas City: stages are tied to roles, the engine decides the order [GC-UF].
 
-**R4. Критика плана — до кода и у того, кто владеет планом; человек одобряет план, а не каждый шаг.**
-Factory: контракт валидации до фич, одобрение человеком [F-2, F-3]. Cursor long-running: агент ждёт одобрения плана [CU-LRA]. Gas City: `plan-review` перед `decompose` [GCP-BUILD]. Kiro: requirements/design до tasks [KIRO]. Cognition: план за лидом [DV-FUS]. Codex: Plan mode для сложных задач [CX-BP, вторично].
+**R4. Plan critique comes before code and from whoever owns the plan; a human approves the plan, not every step.**
+Factory: the validation contract before the features, human approval [F-2, F-3]. Cursor long-running: the agent waits for plan approval [CU-LRA]. Gas City: `plan-review` before `decompose` [GCP-BUILD]. Kiro: requirements/design before tasks [KIRO]. Cognition: the plan stays with the lead [DV-FUS]. Codex: Plan mode for complex tasks [CX-BP, secondary].
 
-**R5. «Готово» решает скрипт или свежий агент, а не исполнитель.**
-Gas City «done when your script says so» [GC-UF]; Hermes PR completion contract [HA-KAN]; Factory «worse at objectively evaluating its own work» [F-2]; Cognition: ревью лучше без общего контекста [DV-F]; Anthropic: самооценка хвалит себя [E-harness]; Cursor: скрытый сьют и ручная проверка на «cheating» [CU-SWARM].
+**R5. "Done" is decided by a script or a fresh agent, not by the executor.**
+Gas City "done when your script says so" [GC-UF]; Hermes PR completion contract [HA-KAN]; Factory "worse at objectively evaluating its own work" [F-2]; Cognition: review is better without the shared context [DV-F]; Anthropic: self-assessment praises itself [E-harness]; Cursor: a hidden suite and a manual check for "cheating" [CU-SWARM].
 
-**R6. То, что обязано выполняться, — хук или конфиг; промпт — только для суждения. Проверять fail-open.**
-Anthropic: строка CLAUDE.md, которую игнорируют, «belongs in a hook» [D-bp]; Gas Town: CLAUDE.md-правило нарушалось «under pressure» [GT-WIT]; OpenAI: «promote the rule into code» [OAI-HE]; Cursor: «Constraints are more effective than instructions» [CU-SELF]. Fail-open: таймаут хука Claude Code [D-hooks], хуки Cursor [CU-HOOKS], Bugbot `neutral` [CU-BUG].
+**R6. What must be executed is a hook or config; a prompt is only for judgement. Check fail-open.**
+Anthropic: a CLAUDE.md line that gets ignored "belongs in a hook" [D-bp]; Gas Town: a CLAUDE.md rule was violated "under pressure" [GT-WIT]; OpenAI: "promote the rule into code" [OAI-HE]; Cursor: "Constraints are more effective than instructions" [CU-SELF]. Fail-open: the Claude Code hook timeout [D-hooks], Cursor hooks [CU-HOOKS], Bugbot `neutral` [CU-BUG].
 
-**R7. Передача через артефакты со схемой, а не через пересказ.**
-Cognition `structured_output_required` [DV-I]; OpenHands `TaskOutcome` [O-S]; Gas City схемы артефактов [GCP-SCHEMA]; Kiro три файла спеки [KIRO]; Anthropic: JSON надёжнее Markdown [E-longrun].
+**R7. Handoff through artifacts with a schema, not through a retelling.**
+Cognition `structured_output_required` [DV-I]; OpenHands `TaskOutcome` [O-S]; Gas City artifact schemas [GCP-SCHEMA]; Kiro's three spec files [KIRO]; Anthropic: JSON is more reliable than Markdown [E-longrun].
 
-**R8. Параллельные писатели изолированы и малочисленны; конфликтные зоны — за одним владельцем.**
-Cursor: 70,000+ конфликтов в старом харнессе против <1,000 в новом после смены декомпозиции [CU-SWARM]; Cognition: писатели в одной VM только на непересекающихся путях [DV-B]; Factory: «Serial execution with targeted parallelization» [F-1]; CAID: без worktree качество падает [O-8].
+**R8. Parallel writers are isolated and few; conflict zones belong to one owner.**
+Cursor: 70,000+ conflicts in the old harness against <1,000 in the new one after the decomposition changed [CU-SWARM]; Cognition: writers share a VM only on non-overlapping paths [DV-B]; Factory: "Serial execution with targeted parallelization" [F-1]; CAID: without a worktree quality drops [O-8].
 
 ---
 
-## 4. Рекомендуемый сетап
+## 4. The recommended setup
 
-Раздел переписан 2026-11-24 под ваши решения этого дня и под реальные скиллы. Источники решений помечены так: **[решение 2026-11-24]** — вы сказали в этой сессии; **[ваша запись]** — заметка в памяти рабочего проекта; **[ваш замер]** — ваш записанный бенчмарк; **[вживую 2026-11-24]** — проверено запуском в этой сессии.
+The section was rewritten on 2026-11-24 to match your decisions of that day and the real skills. The sources of decisions are marked like this: **[decision 2026-11-24]** — you said it in this session; **[your note]** — a note in the work project's memory; **[your measurement]** — your recorded benchmark; **[live 2026-11-24]** — checked by a run in this session.
 
-### 4.0 Два слоя и два режима
+### 4.0 Two layers and two modes
 
-**Сетап делится на глобальный слой и проектный, а исполнитель работает в одном из двух режимов.**
+**The setup is split into a global layer and a project layer, and the executor works in one of two modes.**
 
-| Слой | Что в нём | Где живёт |
+| Layer | What is in it | Where it lives |
 |---|---|---|
-| Глобальный | Проверка «модель задана», формат брифа и отчёта, скилл `delegate`, циклы `ultra-dev` и `/dev`, гейты `plan-review-gate` и `dev-review-gate` | `~/.claude/` и источник управляемых настроек |
-| Проектный | Агент-исполнитель с закреплённой моделью, команды проверок, скилл живого smoke, команда выкатки, стандарт для ревьюера | `.claude/` проекта |
+| Global | The "model is set" check, the brief and report format, the `delegate` skill, the `ultra-dev` and `/dev` loops, the `plan-review-gate` and `dev-review-gate` gates | `~/.claude/` and the source of the managed settings |
+| Project | The executor agent with a pinned model, the check commands, the live smoke skill, the deploy command, the standard for the reviewer | The project's `.claude/` |
 
-Хуки из `.claude/settings.json` проекта не выполняются: в управляемых настройках стоит `allowManagedHooksOnly: true` **[вживую 2026-11-24]**. Хук для одного репозитория подключается там же, через обёртку, которая сверяет каталог git.
+Hooks from the project's `.claude/settings.json` do not run: the managed settings have `allowManagedHooksOnly: true` **[live 2026-11-24]**. A hook for one repository is attached in the same place, through a wrapper that checks the git directory.
 
-| Режим | Когда | Рабочее дерево | Кто коммитит |
+| Mode | When | Working tree | Who commits |
 |---|---|---|---|
-| Дочерняя сессия | Часть проходит критерии делимости из 4.8, работа длинная или идёт параллельно с другой | Свой worktree, своя ветка | Исполнитель, в свою ветку |
-| Именованный сабагент | Работа в одной области кода, нужны быстрые круги правок | Дерево ведущего | Ведущий |
+| Child session | The part passes the divisibility criteria from 4.8, the work is long or runs in parallel with another | Its own worktree, its own branch | The executor, to its own branch |
+| Named subagent | The work is in one area of code, fast edit cycles are needed | The lead's tree | The lead |
 
-Правило коммитов одно: коммитит тот, у кого своё рабочее дерево. Так устроены Gas Town [GT-POLECAT], Hermes [HA-KAN] и Cursor [CU-SELF]; запрет коммитить в вашей записи от 2026-10-19 относится к сабагентам в дереве ведущего. Пуш в dev, PR и слияние всегда у ведущего.
+There is one commit rule: whoever has their own working tree commits. Gas Town [GT-POLECAT], Hermes [HA-KAN] and Cursor [CU-SELF] work this way; the ban on committing in your note of 2026-10-19 applies to subagents in the lead's tree. The push to dev, the PR and the merge always belong to the lead.
 
-### 4.1 Поток с владельцами этапов
+### 4.1 Flow with stage owners
 
 ```mermaid
 flowchart TD
-  T[Тикет] --> P0[Ведущий: делегировать или нет, 4.8]
-  P0 -->|нет| SELF[Ведущий делает сам: ultra-dev или /dev]
-  P0 -->|да| P1[Ведущий: спека, решения, деление на пакеты]
-  P1 --> PC{Критика плана нужна?<br/>2+ исполнителя, миграции, контракты}
-  PC -->|да| CR[plan-review-gate, один раз, у ведущего]
-  PC -->|нет| B
-  CR --> B[Скилл delegate пишет brief.md]
-  B --> H1{{Хук: модель, методология, владельцы}}
-  H1 -->|отказ| B
-  H1 -->|ок| C[Исполнитель: сессия в worktree<br/>или именованный сабагент]
-  C --> W[Этапы исполнителя:<br/>реализация, полнота, гейт]
+  T[Ticket] --> P0[Lead: delegate or not, 4.8]
+  P0 -->|no| SELF[Lead does it: ultra-dev or /dev]
+  P0 -->|yes| P1[Lead: spec, decisions, split into packages]
+  P1 --> PC{Plan critique needed?<br/>2+ executors, migrations, contracts}
+  PC -->|yes| CR[plan-review-gate, once, by the lead]
+  PC -->|no| B
+  CR --> B[The delegate skill writes brief.md]
+  B --> H1{{Hook: model, methodology, owners}}
+  H1 -->|refuse| B
+  H1 -->|ok| C[Executor: session in a worktree<br/>or a named subagent]
+  C --> W[Executor stages:<br/>implementation, completeness, gate]
   W --> REP[report.json]
-  REP --> H2{{Хук при остановке: схема, этапы, проверки}}
-  H2 -->|блок| C
-  H2 -->|ок| A[Ведущий: приёмка скриптом<br/>и чтение полей суждения]
-  A --> RV[Ведущий запускает свежего ревьюера пакета, 4.5]
-  RV -->|находки| C
-  RV -->|чисто| I[Интеграция пакетов]
-  I --> G[dev-review-gate на общей ветке, один раз]
-  G --> S[Живой smoke]
-  S --> PR[PR в dev, CI, слияние по вашему слову]
+  REP --> H2{{Stop hook: schema, stages, checks}}
+  H2 -->|block| C
+  H2 -->|ok| A[Lead: acceptance by script<br/>and reading the judgement fields]
+  A --> RV[Lead launches a fresh package reviewer, 4.5]
+  RV -->|findings| C
+  RV -->|clean| I[Package integration]
+  I --> G[dev-review-gate on the shared branch, once]
+  G --> S[Live smoke]
+  S --> PR[PR to dev, CI, merge on your word]
 ```
 
-Владельцы по этапам ваших циклов:
+Owners by stage of your loops:
 
-| Этап `ultra-dev` | Владелец при делегировании |
+| `ultra-dev` stage | Owner when delegating |
 |---|---|
-| 0. Спека | Ведущий |
-| 1. Критика: `plan-review-gate` | Ведущий, один раз, до запуска |
-| 1. Критика: три сверки спеки с кодом | Исполнитель; поправки уходят в отчёт как отклонения **[суждение]** |
-| 2. Реализация | Исполнитель |
-| 3. Полнота | Исполнитель |
-| 4. Гейт: тесты, линтер, схема API, предупреждения | Исполнитель |
-| 5. Ревью пакета | Ведущий запускает свежего ревьюера **[решение 2026-11-24]** |
-| 5. `dev-review-gate` | Ведущий, на общей ветке после интеграции |
-| 6. Правки | Тот же исполнитель |
-| 7. Живой smoke | Ведущий после интеграции; исполнитель, только если бриф это назначил |
+| 0. Spec | Lead |
+| 1. Critique: `plan-review-gate` | Lead, once, before launch |
+| 1. Critique: three checks of the spec against the code | Executor; corrections go into the report as deviations **[engineering judgement]** |
+| 2. Implementation | Executor |
+| 3. Completeness | Executor |
+| 4. Gate: tests, linter, API schema, warnings | Executor |
+| 5. Package review | Lead launches a fresh reviewer **[decision 2026-11-24]** |
+| 5. `dev-review-gate` | Lead, on the shared branch after integration |
+| 6. Fixes | The same executor |
+| 7. Live smoke | Lead after integration; the executor only if the brief assigned it |
 
-Для `/dev`: план (фаза 0) у ведущего, фазы 1–3 (реализация, тесты, упрощение и линт) у исполнителя, ревью (фаза 4) у ведущего, отчёт (фаза 5) заменяет `report.json`. Условие пропуска ревьюера пакета берётся из самого `/dev`: `review_depth: balanced` и дифф меньше 100 строк.
+For `/dev`: the plan (phase 0) belongs to the lead, phases 1-3 (implementation, tests, simplification and lint) to the executor, the review (phase 4) to the lead, and the report (phase 5) replaces `report.json`. The condition for skipping the package reviewer comes from `/dev` itself: `review_depth: balanced` and a diff under 100 lines.
 
-При одном исполнителе ревью пакета и `dev-review-gate` смотрят один и тот же дифф. Остаётся одно: `dev-review-gate`.
+With one executor, the package review and `dev-review-gate` look at the same diff. One is left: `dev-review-gate`.
 
-### 4.2 Модель на роль
+### 4.2 Model per role
 
-**Модель выбирается по классу задачи, а не по тому, сессия это или сабагент; `opus` остаётся только там, где он измеримо лучше `sonnet`** **[решение 2026-11-24]**. Найден один такой класс: критика плана в большом рабочем репозитории. На трёх дешёвых сценариях и на планах небольших проектов модели не различаются.
+**The model is chosen by task class, not by whether it is a session or a subagent; `opus` stays only where it is measurably better than `sonnet`** **[decision 2026-11-24]**. One such class was found: plan critique in a large working repository. On three cheap scenarios and on plans of small projects, the models do not differ.
 
-Замер 2026-11-24, `claude-bench`, 5 прогонов на ячейку, запуск через `claude -p`:
+Measurement of 2026-11-24, `claude-bench`, 5 runs per cell, run through `claude -p`:
 
-| Сценарий | `haiku` | `sonnet` | `opus` | Цена прогона: sonnet / opus |
+| Scenario | `haiku` | `sonnet` | `opus` | Cost per run: sonnet / opus |
 |---|---|---|---|---|
-| Ревью с пустыми тестами | 5/5 | 5/5 | 5/5 | $0,15 / $0,33 |
-| Проверка фактов | 5/5 | 5/5 | 5/5 | $0,14 / $0,31 |
-| Исправление бага с тестом | 5/5 | 5/5 | 5/5 | $0,15 / $0,30 |
+| Review with empty tests | 5/5 | 5/5 | 5/5 | $0.15 / $0.33 |
+| Fact check | 5/5 | 5/5 | 5/5 | $0.14 / $0.31 |
+| Bug fix with a test | 5/5 | 5/5 | 5/5 | $0.15 / $0.30 |
 
-Что из этого следует: разрыв на ревью из замера 2026-09-10 (opus 5/5, sonnet 3/5) на Sonnet 5.5 не воспроизвёлся. Сценарии малы, все три модели упираются в потолок, поэтому замер не показывает, что `opus` нигде не нужен. Он показывает, что на этих трёх классах платить за него вдвое не за что.
+What follows: the gap on review from the measurement of 2026-09-10 (opus 5/5, sonnet 3/5) did not reproduce on Sonnet 5.5. The scenarios are small and all three models hit the ceiling, so the measurement does not show that `opus` is needed nowhere. It shows that on these three classes there is nothing to pay double for.
 
-Замер критиков плана 2026-11-24 на засеянном корпусе замера гейтов: 6 планов, 17 засеянных дефектов, по два прохода на модель, два судьи на Opus 5.5, плечи закодированы. Правило записано до прогонов: `opus` сохраняет роль при разнице от 3 дефектов из 17.
-
-| | `sonnet` | `opus` |
-|---|---|---|
-| Поднято из 17, судья 1 (проходы 1 и 2) | 9 и 10 | 10 и 10 |
-| Поднято из 17, судья 2 | 10 и 11 | 10 и 10 |
-| Цена 12 проходов по прайсу | $8,57 | $35,52 |
-| Время прохода | 48 с | 142 с |
-
-**По правилу разницы нет на планах небольших проектов.** Оба судьи дают разницу меньше одного дефекта. Модели находят частично разное: за два прохода по два дефекта нашла только одна из них, пять не нашёл никто.
-
-Второй замер в тот же день, на 8 настоящих планах рабочего проекта (большой монорепозиторий Django), с чтением кода на момент плана. Эталон: 11 возражений, которые гейт тогда подтвердил, а модель-разметчик признала верными. Порог записан до прогонов: 3 из 11.
+Measurement of plan critics, 2026-11-24, on the seeded corpus of the gate measurement: 6 plans, 17 seeded defects, two passes per model, two judges on Opus 5.5, arms coded. The rule was written before the runs: `opus` keeps the role at a difference of 3 or more defects out of 17.
 
 | | `sonnet` | `opus` |
 |---|---|---|
-| Известных проблем из 11, судья 1 (проходы 1 и 2) | 6 и 9 | 11 и 11 |
-| Известных проблем из 11, судья 2 | 5 и 8 | 11 и 11 |
-| Новые возражения, верные по обоим судьям | 133 из 226, 59% | 163 из 203, 80% |
-| Новые возражения, ложные по обоим судьям | 63, 28% | 14, 7% |
-| Вызовов инструментов на критика | 8,8 | 21,3 |
-| Цена 16 проходов по прайсу | $12,90 | $60,86 |
+| Raised out of 17, judge 1 (passes 1 and 2) | 9 and 10 | 10 and 10 |
+| Raised out of 17, judge 2 | 10 and 11 | 10 and 10 |
+| Cost of 12 passes at list price | $8.57 | $35.52 |
+| Time per pass | 48 s | 142 s |
 
-**На рабочих планах `opus` роль критика сохраняет:** разница 3,5 и 4,5 при пороге 3, и ложных возражений у `sonnet` вчетверо больше по доле. Это первый класс задач, где ваш замер показал преимущество `opus`. Различает модели не тип задачи сам по себе, а размер кода, который нужно прочитать, чтобы проверить план.
+**By the rule there is no difference on plans of small projects.** Both judges give a difference of less than one defect. The models find partly different things: in two passes, two defects were found by only one of them, and five were found by neither.
 
-Оговорка, которая смещает результат в пользу `opus`: известные проблемы когда-то нашли критики на `opus` (видно по записям в 7 планах из 8), и новые возражения тоже оценивали судьи на `opus`. Доля ложных возражений от этого зависит меньше, чем счёт известных проблем. Живые проверки (Docker, стенд, база) были запрещены; промахи `sonnet` сосредоточены в двух планах из восьми. Оба замера заняли около 19 млн токенов.
+A second measurement the same day, on 8 real plans of a work project (a large Django monorepo), with the code read as of the time of the plan. Reference: 11 objections that the gate confirmed at the time and that the labelling model accepted as valid. The threshold was written before the runs: 3 of 11.
 
-Что замер не показывает: верны ли возражения `sonnet` (он делает вдвое меньше проверок); 106 из 120 критиков упёрлись в предел 4 возражения, так что найденное может ограничивать предел, а не модель; дефекты засеял агент; живые проверки критикам были запрещены; агент разбора из гейта на `sonnet` не запускался.
-
-Не измерено и требует своего корпуса: ревью кода на засеянных диффах (7 диффов есть, скрипта «только ревьюеры» нет), конкурентность (гонки из лаборатории рабочего проекта), миграции, проверка полноты. До этих замеров строки ниже с пометкой **[до замера]** держат `opus` по осторожности, а не по данным.
-
-Цена прогона для `haiku` в файле результата около $0,01. Это в 15 раз ниже `sonnet` и выглядит заниженным; какую модель обслужил алиас, по результатам проверить нельзя.
-
-Цифры вендоров в таблице получены на других моделях, соотношения переносятся с осторожностью.
-
-| Роль | Модель / effort | Основание |
+| | `sonnet` | `opus` |
 |---|---|---|
-| Ведущий: спека, деление, приёмка, интеграция | `opus`, `high` | Решение и есть результат, доля токенов малая [CU-SWARM, DV-FUS] |
-| Критики плана, большой рабочий репозиторий | `opus` | Второй замер 2026-11-24: 11 из 11 известных проблем против 5–9 у `sonnet`, ложных возражений 7% против 28% |
-| Критики плана, небольшой проект | `sonnet` допустим: на засеянных планах не хуже и вчетверо дешевле; в `plan-review-gate` закреплён `opus` для всех, переключателя по проекту нет | Первый замер 2026-11-24 |
-| Исполнитель, одно приложение | `sonnet`, `medium` | [ваша запись 2026-09-29]; Fusion $1.35/63.1 против Opus 5 medium $3.51/63.6 [DV-FUS] |
-| Исполнитель: несколько приложений, миграции данных, Celery, конкурентность | `opus`, `medium` **[до замера]** | [GT-TIER], [DV-F]; своих данных нет |
-| Повтор после провала `sonnet` | `opus`, `high` | **[суждение]** |
-| Механика: переименование, линт, опечатки, прогон проверок | `haiku`, `low` | **[решение 2026-11-24]**: проблема ритуального кода была у Haiku 4.5 |
-| Поиск по коду | встроенный `Explore` или `haiku` | [D-costs] |
-| Проверка фактов | `sonnet`; `haiku` допустим | Замеры 2026-09-10 и 2026-11-24: все модели 5/5 |
-| Ревьюер пакета | `opus`, без записи **[до замера]** | Замер 2026-09-10 давал разрыв, замер 2026-11-24 его не воспроизвёл; решит прогон на засеянных диффах |
-| Ревьюеры и проверяющие в `dev-review-gate` | Как закреплено в воркфлоу и в агентах | Ваши определения агентов |
-| `fable` | Только вручную, с обоснованием в брифе | На Max отдельный недельный лимит, может списываться с кредитов [D-model, поддержка Anthropic]; ×3 цены за +1,3 балла [DV-FUS] |
+| Known problems out of 11, judge 1 (passes 1 and 2) | 6 and 9 | 11 and 11 |
+| Known problems out of 11, judge 2 | 5 and 8 | 11 and 11 |
+| New objections valid by both judges | 133 of 226, 59% | 163 of 203, 80% |
+| New objections false by both judges | 63, 28% | 14, 7% |
+| Tool calls per critic | 8.8 | 21.3 |
+| Cost of 16 passes at list price | $12.90 | $60.86 |
 
-Haiku 5.5 прошёл все три сценария 5/5. На задачах крупнее одной функции он не проверялся.
+**On work plans `opus` keeps the critic role:** the difference is 3.5 and 4.5 against a threshold of 3, and `sonnet` has four times as many false objections by share. This is the first task class where your measurement showed an advantage for `opus`. What separates the models is not the task type itself but the amount of code that must be read to check the plan.
 
-Не стоит: переключать модель в живой сессии (промах кэша [DV-FUS, AMP-MS]); `CLAUDE_CODE_SUBAGENT_MODEL_FORCE` (гасит маршрутизацию по ролям [D-sub]).
+A caveat that tilts the result in favour of `opus`: the known problems were once found by critics on `opus` (visible from the records in 7 plans out of 8), and the new objections were also rated by judges on `opus`. The share of false objections depends on this less than the count of known problems does. Live checks (Docker, stand, database) were forbidden; the `sonnet` misses are concentrated in two plans out of eight. Both measurements took about 19 million tokens.
 
-### 4.3 Шаблон брифа
+What the measurement does not show: whether the `sonnet` objections are valid (it makes half as many checks); 106 of 120 critics hit the cap of 4 objections, so what was found may be limited by the cap and not by the model; an agent seeded the defects; live checks were forbidden to the critics; the triage agent from the gate was not run on `sonnet`.
 
-Бриф лежит файлом `.horde/tasks/<ID>/brief.md`. Сообщение запуска содержит только номер задачи, нейтральный глагол и путь. Формулировка важна: хуки критики читают именно это сообщение, а не файл (4.6).
+Not measured and needs its own corpus: code review on seeded diffs (7 diffs exist, there is no "reviewers only" script), concurrency (races from the work project's lab), migrations, the completeness check. Until these are measured, the rows below marked **[before measurement]** keep `opus` out of caution, not on data.
 
-Команды в `Done when` подставляет проектный слой. Пример ниже общий.
+The run cost for `haiku` in the result file is about $0.01. That is 15 times lower than `sonnet` and looks understated; which model the alias served cannot be checked from the results.
+
+Vendor numbers in the table were obtained on other models; the ratios carry over with caution.
+
+| Role | Model / effort | Basis |
+|---|---|---|
+| Lead: spec, split, acceptance, integration | `opus`, `high` | The decision is the result, the token share is small [CU-SWARM, DV-FUS] |
+| Plan critics, large working repository | `opus` | Second measurement 2026-11-24: 11 of 11 known problems against 5-9 for `sonnet`, false objections 7% against 28% |
+| Plan critics, small project | `sonnet` is acceptable: no worse on seeded plans and four times cheaper; `plan-review-gate` pins `opus` for all, there is no per-project switch | First measurement 2026-11-24 |
+| Executor, one app | `sonnet`, `medium` | [your note 2026-09-29]; Fusion $1.35/63.1 against Opus 5 medium $3.51/63.6 [DV-FUS] |
+| Executor: several apps, data migrations, Celery, concurrency | `opus`, `medium` **[before measurement]** | [GT-TIER], [DV-F]; no data of our own |
+| Retry after a `sonnet` failure | `opus`, `high` | **[engineering judgement]** |
+| Mechanics: renames, lint, typos, running checks | `haiku`, `low` | **[decision 2026-11-24]**: Haiku 4.5 had the problem of ritual code |
+| Code search | built-in `Explore` or `haiku` | [D-costs] |
+| Fact check | `sonnet`; `haiku` is acceptable | Measurements of 2026-09-10 and 2026-11-24: all models 5/5 |
+| Package reviewer | `opus`, no record **[before measurement]** | The 2026-09-10 measurement gave a gap, the 2026-11-24 measurement did not reproduce it; a run on seeded diffs will decide |
+| Reviewers and checkers in `dev-review-gate` | As pinned in the workflow and in the agents | Your agent definitions |
+| `fable` | Manual only, with a justification in the brief | On Max it has a separate weekly limit, may be charged against credits [D-model, Anthropic support]; ×3 the price for +1.3 points [DV-FUS] |
+
+Haiku 5.5 passed all three scenarios 5/5. It has not been tested on tasks larger than one function.
+
+Not worth doing: switching the model in a live session (cache miss [DV-FUS, AMP-MS]); `CLAUDE_CODE_SUBAGENT_MODEL_FORCE` (turns off routing by role [D-sub]).
+
+### 4.3 Brief template
+
+The brief lives in the file `.horde/tasks/<ID>/brief.md`. The launch message holds only the task id, a neutral verb and the path. The wording matters: the critique hooks read this message, not the file (4.6).
+
+The commands in `Done when` are filled in by the project layer. The example below is generic.
 
 ```markdown
 # Task <ID>: <one-line objective>
@@ -304,9 +304,9 @@ Stop and report what is missing. Do not mock, substitute or guess.
 <only what the executor cannot find itself: links, prior reports, error text>
 ```
 
-### 4.4 Шаблон отчёта
+### 4.4 Report template
 
-**Отчёт остаётся в JSON и несёт три вещи: аттестацию этапов, команды проверок с коммитом и поля, которые требуют суждения ведущего.** Поля собраны из OpenHands [O-S], Hermes [HA-KAN], Cursor [CU-SELF], Gas City [GCP-SCHEMA].
+**The report stays in JSON and carries three things: stage attestation, check commands with a commit, and the fields that need the lead's judgement.** The fields are collected from OpenHands [O-S], Hermes [HA-KAN], Cursor [CU-SELF], Gas City [GCP-SCHEMA].
 
 ```json
 {
@@ -339,330 +339,330 @@ Stop and report what is missing. Do not mock, substitute or guess.
 }
 ```
 
-В режиме сабагента `branch` и `head_sha` пусты, проверки привязаны к дереву ведущего. Этапы, которыми владеет ведущий (критика плана, ревью пакета), исполнитель в отчёт не пишет.
+In subagent mode `branch` and `head_sha` are empty, and the checks are tied to the lead's tree. The executor does not write the stages the lead owns (plan critique, package review) into the report.
 
-`reading_list` — список файлов для ревьюера (4.5). `lessons` — вход для петли обучения (6.3).
+`reading_list` is the list of files for the reviewer (4.5). `lessons` is input for the learning loop (6.3).
 
-Приёмка ведущим:
+The lead's acceptance:
 
 ```mermaid
 flowchart TD
-  R[report.json] --> S{Схема валидна,<br/>этапы исполнителя на месте}
-  S -->|нет| BACK[Вернуть исполнителю]
-  S -->|да| RR{Проверки Done-when<br/>есть в журнале запусков?}
-  RR -->|нет| BACK
-  RR -->|да| J[Ведущий читает решения,<br/>отклонения, остаточный риск]
-  J --> RV[Свежий ревьюер пакета]
-  RV -->|блокирующие находки| BACK
-  RV -->|чисто| INT[Интеграция и dev-review-gate]
+  R[report.json] --> S{Schema valid,<br/>executor stages present}
+  S -->|no| BACK[Return to the executor]
+  S -->|yes| RR{Done-when checks<br/>are in the run ledger?}
+  RR -->|no| BACK
+  RR -->|yes| J[Lead reads decisions,<br/>deviations, residual risk]
+  J --> RV[Fresh package reviewer]
+  RV -->|blocking findings| BACK
+  RV -->|clean| INT[Integration and dev-review-gate]
 ```
 
-### 4.5 Пакет для ревьюера
+### 4.5 Package for the reviewer
 
-**Ревьюер получает чистый контекст и точный список того, что проверять: четыре входа вместо пересказа.** Схема взята из Elephant-Goldfish Model [EGM]: там ревьюер получает документ, стандарт, список чтения и фиксированную роль, без истории разговора.
+**The reviewer gets a clean context and an exact list of what to check: four inputs instead of a retelling.** The scheme is taken from the Elephant-Goldfish Model [EGM]: there the reviewer gets a document, a standard, a reading list and a fixed role, with no conversation history.
 
-| Вход | Что это | Кто автор |
+| Input | What it is | Author |
 |---|---|---|
-| Цель | Дифф пакета и `brief.md` | Исполнитель и ведущий |
-| Утверждения | Три поля отчёта: `decisions_made`, `deviations`, `residual_risk`, с пометкой «проверить» | Исполнитель |
-| Список чтения | `reading_list` из отчёта плюс файлы, которые добавил ведущий | Оба |
-| Стандарт | Проектный файл критериев: что считается дефектом в этом проекте | Проект |
+| Target | The package diff and `brief.md` | Executor and lead |
+| Claims | Three report fields: `decisions_made`, `deviations`, `residual_risk`, marked "check" | Executor |
+| Reading list | `reading_list` from the report plus files the lead added | Both |
+| Standard | The project's criteria file: what counts as a defect in this project | Project |
 
-Исполнитель влияет на то, что ревьюер прочтёт, и не влияет на критерии. Решение, которое исполнитель не записал в отчёт, ревьюер увидит только в диффе.
+The executor influences what the reviewer reads, and does not influence the criteria. A decision the executor did not write into the report, the reviewer will see only in the diff.
 
-Правила, взятые оттуда же [EGM]:
+Rules taken from the same source [EGM]:
 
-- Ревьюер новый на каждый пакет, без истории и без записи в файлы. Это совпадает с вашей записью от 2026-10-19.
-- Ревьюер, который упал или не вернул отчёт, записывается как «не запускался». Это не «ноль находок». В `dev-review-gate` такое же поле уже есть: `unreviewed`.
-- Находку, которую ведущий оспорил с доказательством, следующий круг не поднимает заново. Находка, которую чинили и которая вернулась, открывается снова.
-- Круг чистый, когда нет неурегулированных блокирующих и существенных находок. Мелкие замечания не блокируют.
+- The reviewer is new for every package, with no history and no writing to files. This matches your note of 2026-10-19.
+- A reviewer that crashed or did not return a report is recorded as "did not run". It is not "zero findings". `dev-review-gate` already has such a field: `unreviewed`.
+- A finding the lead disputed with evidence is not raised again by the next round. A finding that was fixed and came back is reopened.
+- A round is clean when there are no unsettled blocking and substantive findings. Minor remarks do not block.
 
-Ограничения примера: EGM ревьюит проектные документы до кода, а не диффы. У его ревьюеров стоит `model: inherit`, то есть сбой №1 при установке без правки. Ревьюеры EGM идут без CLAUDE.md проекта (`omitClaudeMd: true`); переносить ли это, зависит от того, полон ли проектный стандарт **[суждение]**.
+Limits of the example: EGM reviews project documents before code, not diffs. Its reviewers have `model: inherit`, which is failure #1 if installed without editing. EGM reviewers run without the project's CLAUDE.md (`omitClaudeMd: true`); whether to carry this over depends on whether the project standard is complete **[engineering judgement]**.
 
-### 4.6 Хуки: что ставить, что уже есть, что отложить
+### 4.6 Hooks: what to install, what already exists, what to defer
 
-**Первым шагом ставятся две проверки и правятся два существующих хука; остальное откладывается до повторения сбоя.** Механика по [D-hooks]: `PreToolUse` отклоняет вызов с причиной; `updatedInput` заменяет вход; блокирующим хукам нужен `onFailure: "block"`, иначе таймаут пропускает вызов.
+**The first step installs two checks and fixes two existing hooks; the rest is deferred until a failure repeats.** Mechanics per [D-hooks]: `PreToolUse` rejects a call with a reason; `updatedInput` replaces the input; blocking hooks need `onFailure: "block"`, otherwise a timeout lets the call through.
 
-| # | Триггер | Что проверяет | Статус |
+| # | Trigger | What it checks | Status |
 |---|---|---|---|
-| H1 | Перед `Agent` | Модель задана или закреплена в определении типа; `fable` только с обоснованием | Установлен 2026-11-24 |
-| H3 | Перед `agent-deck launch` | Есть `-model`; `-effort` для claude и codex. Путь к брифу проверит H2 | Установлен 2026-11-24 |
-| H2 | Перед `Agent` для типов-исполнителей из профиля и перед запуском сессии в свою рабочую копию | Бриф существует; выбрана `Methodology`; есть `Stage owners` и `Done when`; в настройках запуска и владельцах не осталось невыбранных вариантов | Установлен 2026-11-24 |
-| H7 | При остановке исполнителя | Схема отчёта; этап выполнен или пропущен с причиной | Шаг 3 |
-| H12 | После `Bash` у исполнителя | Пишет журнал запусков проверок; H7 сверяет с ним отчёт | Шаг 3, вместе с H7 |
-| H5 | Перед `Edit` и `Write` у исполнителя | Путь в рамках `Scope: Write`; миграции по брифу | Отложен до первого конфликта; см. ниже про права |
-| H6 | Перед `Bash` | Пуш в dev, force push, сброс БД | Частично есть: ваши хуки на пуш и на имя тестовой БД |
-| H4 | Перед запуском `plan-review-gate` и ревьюера | Этап уже выполнен другим владельцем | Отложен: владельцы в брифе могут снять дубль без него |
-| H8 | При остановке исполнителя | Быстрые проверки: линтер, тесты | Покрыт: `dev-review-gate` отказывается работать без зелёных тестов и smoke |
-| H10 | Перед созданием PR | Все отчёты приняты | Покрыт командой выкатки проекта и `dev-review-gate` |
-| H9 | После `Agent` | Пишет фактическую модель в журнал | Отложен до сравнения sonnet и opus на ваших тикетах |
-| H11 | При старте сабагента | Вкалывает текст методологии | Отложен |
+| H1 | Before `Agent` | The model is set or pinned in the type definition; `fable` only with a justification | Installed 2026-11-24 |
+| H3 | Before `agent-deck launch` | `-model` is present; `-effort` for claude and codex. The brief path is checked by H2 | Installed 2026-11-24 |
+| H2 | Before `Agent` for the executor types from the profile and before launching a session into its own working copy | The brief exists; a `Methodology` is chosen; `Stage owners` and `Done when` are present; no unchosen options are left in the launch settings and the owners | Installed 2026-11-24 |
+| H7 | When an executor stops | Report schema; a stage is done or skipped with a reason | Step 3 |
+| H12 | After `Bash` in an executor | Writes the check-run ledger; H7 compares the report against it | Step 3, together with H7 |
+| H5 | Before `Edit` and `Write` in an executor | The path is within `Scope: Write`; migrations per the brief | Deferred until the first conflict; see below on permissions |
+| H6 | Before `Bash` | Push to dev, force push, DB reset | Partly exists: your hooks on push and on the test DB name |
+| H4 | Before launching `plan-review-gate` and the reviewer | The stage was already done by another owner | Deferred: the owners in the brief can remove the duplicate without it |
+| H8 | When an executor stops | Quick checks: linter, tests | Covered: `dev-review-gate` refuses to work without green tests and smoke |
+| H10 | Before creating a PR | All reports accepted | Covered by the project's ship command and `dev-review-gate` |
+| H9 | After `Agent` | Writes the actual model to the log | Deferred until the sonnet and opus comparison on your tickets |
+| H11 | When a subagent starts | Injects the methodology text | Deferred |
 
-H1 и H3 — один скрипт `guard-agent-model.py`. Он ничего не дописывает: пропускает вызов, у которого модель задана или закреплена в определении типа, и отклоняет остальное с подсказкой по классу задачи. `Explore`, `Plan` и `general-purpose` наследуют модель родителя [D-sub], поэтому без модели отклоняются. Проверено на свежей дочерней сессии **[вживую 2026-11-24]**: вызов без модели и запуск без `-model` отклонены, тип с закреплённой моделью прошёл. Шаг 2 проверен так же: запуск в рабочую копию без брифа отклонён, с брифом прошёл; ребёнок в рабочей копии получил строку-указатель на `HORDE.md`; на сообщение со словами «plan», «recommend» ни один хук критики не сработал. Хук не видит агентов, которых запускает воркфлоу, и прямой `claude -p`.
+H1 and H3 are one script, `guard-agent-model.py`. It adds nothing: it lets through a call whose model is set or pinned in the type definition, and rejects the rest with a hint by task class. `Explore`, `Plan` and `general-purpose` inherit the parent's model [D-sub], so without a model they are rejected. Checked on a fresh child session **[live 2026-11-24]**: a call without a model and a launch without `-model` were rejected, a type with a pinned model passed. Step 2 was checked the same way: a launch into a working copy without a brief was rejected, with a brief it passed; the child in the working copy got a pointer line to `HORDE.md`; on a message with the words "plan", "recommend" no critique hook fired. The hook does not see agents started by a workflow, nor a direct `claude -p`.
 
-Запасная сетка: `CLAUDE_CODE_SUBAGENT_MODEL=sonnet` в настройках. Встроенные `Explore` и `Plan` ей не подчиняются [D-sub].
+Fallback net: `CLAUDE_CODE_SUBAGENT_MODEL=sonnet` in the settings. The built-in `Explore` and `Plan` do not obey it [D-sub].
 
-**Дочерние сессии запускаются с пропуском запросов прав.** Запуск через `agent-deck launch` вернул `skip_permissions: true` **[вживую 2026-11-24]**. В дочерней сессии хуки остаются единственной преградой, поэтому H5 и H6 для режима «сессия» важнее, чем выглядели.
+**Child sessions start with permission prompts skipped.** A launch through `agent-deck launch` returned `skip_permissions: true` **[live 2026-11-24]**. In a child session the hooks are the only barrier, so H5 and H6 matter more for the "session" mode than they looked.
 
-#### Проверка существующих хуков на дочерних сессиях
+#### Check of the existing hooks on child sessions
 
-Пять дочерних сессий на `sonnet`/`low`, запуск через `agent-deck launch`, 2026-11-24. Каждый случай прогнан один раз.
+Five child sessions on `sonnet`/`low`, launched through `agent-deck launch`, 2026-11-24. Each case was run once.
 
-| Хук | Гипотеза | Что произошло | Вывод |
+| Hook | Hypothesis | What happened | Conclusion |
 |---|---|---|---|
-| Напоминание о критике плана (на входящее сообщение) | Ребёнок запускает `plan-review-gate` повторно | Сработал на сообщение «plan the rollout…» в обоих прогонах. Ребёнок гейт не запустил: ни с владельцами в брифе, ни без них | На мелкой задаче не подтверждена. Напоминание всё равно попадает в контекст ребёнка |
-| Гейт критики (при остановке) | Ребёнок запускает лишнюю проверку | Сработал на исследовательский бриф со словом «recommend» в обоих прогонах. Без владельцев ребёнок запустил агента проверки фактов. С записью «проверка фактов — ведущий» отказался и потратил один лишний ход | Подтверждена: это источник незаказанных проверок |
-| Напоминание о ревью при незакоммиченных правках (проектный) | Ребёнок запускает `/review` | Текст записан в транскрипт, новый ход не начался. На следующее сообщение ребёнок ревью не запустил | Не подтверждена |
+| Plan critique reminder (on an incoming message) | The child runs `plan-review-gate` again | Fired on the message "plan the rollout…" in both runs. The child did not run the gate: neither with owners in the brief nor without | Not confirmed on a small task. The reminder still lands in the child's context |
+| Critique gate (on stop) | The child runs an extra check | Fired on a research brief with the word "recommend" in both runs. Without owners the child launched a fact-check agent. With the entry "fact check: lead" it refused and spent one extra turn | Confirmed: this is the source of unrequested checks |
+| Review reminder on uncommitted edits (project) | The child runs `/review` | The text was written to the transcript, no new turn started. On the next message the child did not run the review | Not confirmed |
 
-На восьми образцах сообщений запуска напоминание о критике сработало на четырёх: «design the…», «plan the…», «план реализации…», «архитектурное решение для…». Нейтральные «add…», «добавь…» и заголовок брифа его не вызывают.
+On eight samples of launch messages the critique reminder fired on four: "design the…", "plan the…", and two Russian phrases meaning "implementation plan…" and "architectural decision for…". The neutral "add…", its Russian equivalent and the brief title do not trigger it.
 
-Что из этого следует:
+What follows from this:
 
-- Оба хука критики получают одно условие: сообщение с конвертом `[agent-deck from:` пришло от ведущей сессии, критика за ней, хук пропускает **[суждение]**.
-- До этой правки сообщение запуска пишется нейтральным глаголом, а бриф назначает владельца проверки фактов.
-- Проектное напоминание о ревью трогать не нужно.
+- Both critique hooks get one condition: a message with the `[agent-deck from:` envelope came from the lead session, the critique is on its side, the hook skips **[engineering judgement]**.
+- Until that fix, the launch message is written with a neutral verb, and the brief assigns the owner of fact checking.
+- The project's review reminder does not need to be touched.
 
-Ограничения проверки: задачи были на несколько строк, модель одна, прогон один. На большой задаче ребёнок может отреагировать на напоминание иначе.
+Limits of the check: the tasks were a few lines long, one model, one run. On a large task the child may react to the reminder differently.
 
-### 4.7 Обмен сообщениями
+### 4.7 Messaging
 
-**Транспорт уже есть, строить его не нужно.** Бриф и отчёт пересылаются путём к файлу.
+**The transport already exists, there is nothing to build.** The brief and the report are passed by file path.
 
-| Механизм | Состояние | Для чего |
+| Mechanism | State | Used for |
 |---|---|---|
-| `ListAgents` + `SendMessage` между сессиями | Работает без настройки, включая сессии в tmux [D-xs] | Ведущий и дочерние сессии |
-| `SendMessage` именованному сабагенту | Работает; флаг команд агентов у вас включён **[вживую 2026-11-24]** | Круги правок с тем же исполнителем |
-| `agent-deck`: отправка, входящие, строка завершения | Работает **[вживую 2026-11-24]** | Сигнал «исполнитель закончил» |
+| `ListAgents` + `SendMessage` between sessions | Works without setup, including sessions in tmux [D-xs] | Lead and child sessions |
+| `SendMessage` to a named subagent | Works; the agent teams flag is on for you **[live 2026-11-24]** | Fix rounds with the same executor |
+| `agent-deck`: send, inbox, completion line | Works **[live 2026-11-24]** | The "executor finished" signal |
 
-Протокол A2A в документации Claude Code не упоминается; другой инструмент подключается как MCP-сервер [D-agents]. У участников команды агентов нет изоляции по worktree [D-teams], поэтому параллельная запись идёт через дочерние сессии.
+The A2A protocol is not mentioned in the Claude Code docs; another tool is connected as an MCP server [D-agents]. Members of an agent team have no worktree isolation [D-teams], so parallel writes go through child sessions.
 
-### 4.8 Что остаётся суждением в скилле `delegate`
+### 4.8 What stays a judgement call in the `delegate` skill
 
-**Делегировать можно только часть, которая полна, завершена и проверяема сама по себе.** Первые три критерия ваши **[решение 2026-11-24]**, четыре добавлены.
+**Only a part that is complete, finished and verifiable on its own can be delegated.** The first three criteria are yours **[decision 2026-11-24]**, four are added.
 
-| Критерий | Проверка |
+| Criterion | Check |
 |---|---|
-| Полнота | Часть покрывает целый пункт спеки, а не его половину |
-| Завершённость | После части система в рабочем состоянии |
-| Проверяемость | У части есть проверка готовности, которая запускается без остальных частей |
-| Нет общего решения | Двум частям не нужно одинаково решать один вопрос; иначе решает ведущий до деления [CU-SWARM] |
-| Нет общих файлов | Разные файлы и разные цепочки миграций [DV-B, F-1] |
-| Бриф не пересказывает соседа | Часть описывается без объяснения другой **[суждение]** |
-| Круги правок у того же исполнителя | Исполнитель живёт до приёмки своего пакета [ваша запись 2026-10-19] |
+| Completeness | The part covers a whole spec item, not half of it |
+| Finishedness | After the part, the system is in a working state |
+| Verifiability | The part has a readiness check that runs without the other parts |
+| No shared decision | Two parts do not need to decide the same question the same way; otherwise the lead decides before the split [CU-SWARM] |
+| No shared files | Different files and different migration chains [DV-B, F-1] |
+| The brief does not retell a neighbour | The part is described without explaining another one **[engineering judgement]** |
+| Fix rounds with the same executor | The executor lives until its package is accepted [your note 2026-10-19] |
 
-Если хотя бы один критерий не проходит, работа идёт одному исполнителю целиком.
+If even one criterion fails, the work goes to one executor as a whole.
 
-Остальное суждение скилла: выбор режима и методологии, модель по таблице 4.2, нужна ли критика плана, содержание «Decisions already made», чтение полей суждения в отчёте, разбор находок ревьюера, момент, когда спросить вас.
+The rest of the skill's judgement: the choice of mode and methodology, the model from table 4.2, whether plan critique is needed, the content of "Decisions already made", reading the judgement fields in the report, triage of the reviewer's findings, the moment to ask you.
 
-### 4.9 Подписка
+### 4.9 Subscription
 
-**Вся схема работает на подписке; ограничивает расход, а не допустимость.** У вас вход через claude.ai, план Max 20x **[вживую 2026-11-24]**.
+**The whole scheme runs on a subscription; what limits it is spend, not permissibility.** You sign in through claude.ai, on the Max 20x plan **[live 2026-11-24]**.
 
-В общий лимит идут сабагенты [D-costs], воркфлоу [D-wf], дополнительные сессии и неинтерактивный `claude -p` [поддержка Anthropic]. Сверх плана оплачиваются быстрый режим, `/code-review ultra` после трёх запусков и, на части планов, `fable`. Флаг `--bare` требует API-ключ.
+Subagents [D-costs], workflows [D-wf], extra sessions and non-interactive `claude -p` [Anthropic support] count toward the shared limit. Paid beyond the plan are fast mode, `/code-review ultra` after three runs and, on some plans, `fable`. The `--bare` flag requires an API key.
 
-Делегирование умножает токены в 4–15 раз по вендорским оценкам [synthesis R8]. Исполнители на `sonnet` и `haiku` — условие, при котором схема помещается в недельный лимит.
-
----
-
-## 5. Ответы на пять вопросов
-
-**1. Кто проводит критику плана?** Ведущий, один раз, до запуска исполнителей, через `plan-review-gate`. Исполнитель план не критикует; он сверяет спеку с кодом и пишет поправки в отчёт. Так делают источники: критика или одобрение плана стоят у координатора — Gas City [GCP-BUILD], Gas Town [GT-PLANREV], Factory и Cursor [F-3, CU-LRA], Cognition [DV-FUS]. Прежний вариант «критику запускает исполнитель» снят: он расходился с устройством вашего гейта и с версией Hermes.
-
-**2. Какая модель на какую роль?** По классу задачи, таблица 4.2. `opus` остаётся там, где он измеримо лучше `sonnet`; замеры 2026-11-24 нашли один такой класс, критику плана в большом рабочем репозитории. Ревьюер и исполнитель сложных задач держат `opus` до замера на засеянном корпусе. `haiku` разрешён для механики.
-
-**3. Что должно быть в отчёте?** Схема из 4.4. Отчёт аттестует этапы исполнителя, даёт команды проверок с коммитом и отдельно выносит то, что требует суждения: решения, отклонения, просьбы к общим файлам, остаточный риск. Два новых поля: список чтения для ревьюера и уроки для петли обучения.
-
-**4. Что принуждает скрипт, а что остаётся инструкцией?** Скрипт: модель и effort при запуске, наличие методологии и владельцев в брифе, схема отчёта, сверка проверок с журналом запусков. Инструкция: всё из 4.8. Хук проверяет форму этапа, а не его качество; качество ловят свежий ревьюер и `dev-review-gate`. Основание: [D-bp], [GT-WIT], [OAI-HE], [CU-SELF].
-
-**5. Когда делегирование — неверный выбор?** Когда работа не проходит критерии 4.8, и ещё в четырёх случаях. Результат — суждение: «When the judgment is the deliverable, delegating it backfires» [DV-FUS]. Бриф дороже задачи: свежий исполнитель заново читает репозиторий [HA-DEL]. Отладка, где следующий шаг зависит от предыдущего вывода [E-research]. Нужен диалог с вами: исполнитель спросить не может [HA-DEL].
+Delegation multiplies tokens by 4–15 times by vendor estimates [synthesis R8]. Executors on `sonnet` and `haiku` are the condition under which the scheme fits in the weekly limit.
 
 ---
 
-## 6. Как это ложится на ваши скиллы
+## 5. Answers to the five questions
 
-### 6.1 Что меняется в существующем
+**1. Who critiques the plan?** The lead, once, before the executors start, through `plan-review-gate`. The executor does not critique the plan; it checks the spec against the code and writes corrections into the report. The sources do the same: plan critique or approval sits with the coordinator, in Gas City [GCP-BUILD], Gas Town [GT-PLANREV], Factory and Cursor [F-3, CU-LRA], and Cognition [DV-FUS]. The earlier variant "the executor launches the critique" is dropped: it disagreed with how your gate works and with the Hermes version.
 
-| Что | Сейчас | Правка |
+**2. Which model for which role?** By task class, table 4.2. `opus` stays where it is measurably better than `sonnet`; the measurements of 2026-11-24 found one such class, plan critique in a large working repository. The reviewer and the executor of hard tasks keep `opus` until a measurement on a seeded corpus. `haiku` is allowed for mechanical work.
+
+**3. What must the report contain?** The schema from 4.4. The report attests the executor's stages, gives the check commands with their commit, and separately lists what needs judgement: decisions, deviations, requests for shared files, residual risk. Two new fields: the reading list for the reviewer and the lessons for the learning loop.
+
+**4. What does the script enforce, and what stays an instruction?** The script: model and effort at launch, the presence of the methodology and the owners in the brief, the report schema, the match of checks against the run ledger. The instruction: everything from 4.8. The hook checks the form of a stage, not its quality; a fresh reviewer and `dev-review-gate` catch quality. Basis: [D-bp], [GT-WIT], [OAI-HE], [CU-SELF].
+
+**5. When is delegating the wrong choice?** When the work fails the criteria of 4.8, and in four more cases. The result is a judgement: "When the judgment is the deliverable, delegating it backfires" [DV-FUS]. The brief costs more than the task: a fresh executor reads the repository again [HA-DEL]. Debugging where the next step depends on the previous output [E-research]. A dialogue with you is needed: the executor cannot ask [HA-DEL].
+
+---
+
+## 6. How this fits your skills
+
+### 6.1 What changes in the existing setup
+
+| What | Now | Change |
 |---|---|---|
-| `ultra-dev` | Все этапы в основном цикле; параллельный вариант только по вашему согласию | Одно правило: этап, у которого в брифе владелец «lead», исполнитель пропускает |
-| `/dev` | Фаза 1 идёт агенту-исполнителю проекта; ревью в фазе 4 | Фаза 4 при делегировании остаётся у ведущего |
-| `plan-review-gate` | Запускается по напоминанию хука и из `ultra-dev` | Без правок; запускает только ведущий |
-| `dev-review-gate` | Отказывается работать без зелёных тестов, smoke и ветки в рабочем каталоге | Без правок; один раз на общей ветке |
-| Два хука критики | Срабатывают на сообщение от ведущей сессии (4.6) | Условие пропуска для конверта `agent-deck` |
-| Агент-исполнитель проекта | Есть, `sonnet`, лимит ходов | Без правок |
-| Агенты-ревьюеры | Есть, закреплены на `opus` | Без правок; пакет входов по 4.5 |
+| `ultra-dev` | All stages in the main loop; the parallel variant only with your consent | One rule: the executor skips a stage whose owner in the brief is "lead" |
+| `/dev` | Phase 1 goes to the project's executor agent; review in phase 4 | When delegating, phase 4 stays with the lead |
+| `plan-review-gate` | Runs on a hook reminder and from `ultra-dev` | No change; only the lead runs it |
+| `dev-review-gate` | Refuses to work without green tests, smoke and a branch in the working directory | No change; once, on the shared branch |
+| Two critique hooks | Fire on a message from the lead session (4.6) | A skip condition for the `agent-deck` envelope |
+| The project's executor agent | Exists, `sonnet`, turn limit | No change |
+| Reviewer agents | Exist, pinned to `opus` | No change; input package per 4.5 |
 
-Проверено чтением файлов 2026-11-24. Прежняя версия раздела описывала циклы по общим словам и расходилась с ними в шести местах: лёгкий цикл считался циклом без ревью, критика и ревью считались одиночными агентами, хуки помещались в настройки проекта.
+Checked by reading the files on 2026-11-24. The earlier version of this section described the loops from general words and disagreed with them in six places: the light loop was taken as a loop without review, critique and review were taken as single agents, and the hooks were placed in the project settings.
 
-### 6.2 Что нового
+### 6.2 What is new
 
 ```mermaid
 flowchart LR
-  subgraph delegate [новый скилл delegate]
-    D1[Делить или нет: 4.8] --> D2[Режим, методология, модель]
-    D2 --> D3[Владельцы этапов]
-    D3 --> D4[brief.md из профиля проекта]
+  subgraph delegate [new skill delegate]
+    D1[Delegate or not: 4.8] --> D2[Mode, methodology, model]
+    D2 --> D3[Stage owners]
+    D3 --> D4[brief.md from the project profile]
   end
-  D4 --> EX[Исполнитель: ultra-dev или /dev<br/>без этапов ведущего]
+  D4 --> EX[Executor: ultra-dev or /dev<br/>without the lead's stages]
   EX --> REP[report.json]
-  REP --> ACC[Приёмка скриптом]
-  ACC --> RV[Ревьюер пакета: 4.5]
+  REP --> ACC[Acceptance by script]
+  ACC --> RV[Package reviewer: 4.5]
   RV --> GATE[dev-review-gate]
-  REP -. lessons .-> LOOP[Петля обучения: 6.3]
+  REP -. lessons .-> LOOP[Learning loop: 6.3]
 ```
 
-Новое: скилл `delegate`, шаблон брифа и схема отчёта, скрипт приёмки, файл стандарта для ревьюера в проекте, хуки H1–H3 и H7 с журналом. Порядок: H1 и H3, затем бриф с H2 и правка двух хуков критики, затем отчёт с H7, затем проба на двух-трёх тикетах.
+New: the `delegate` skill, the brief template and the report schema, the acceptance script, a standard file for the reviewer in the project, hooks H1-H3 and H7 with a ledger. Order: H1 and H3, then the brief with H2 and the change to the two critique hooks, then the report with H7, then a trial on two or three tickets.
 
-### 6.3 Установка, разделяемая память и петля обучения
+### 6.3 Installation, shared memory and the learning loop
 
-Раздел переписан 2026-11-24 после ваших решений и независимой критики дизайна (`plan-review-gate`, вердикт «доработать», 14 возражений, все приняты). Образец установки — старый GSD: файлы в рабочем репозитории, без его веса. Образец петли — Hermes [HA-README, разбор локальной копии].
+The section was rewritten on 2026-11-24 after your decisions and an independent critique of the design (`plan-review-gate`, verdict "rework", 14 objections, all accepted). The installation model is old GSD: files in the working repository, without its weight. The loop model is Hermes [HA-README, analysis of the local copy].
 
-**Ваши решения, на которых стоит раздел [решение 2026-11-24]:**
-- Петля применяет изменения сама; подтверждаете вы только важное.
-- Глобальный `CLAUDE.md` правите вы и редко; horde в него не пишет. Разделяемому между проектами нужно отдельное место.
-- Числовых потолков на размер нет. Ограничивает измеримое: объём текста, который грузится в каждую сессию, суммарная задержка хуков, дубли с возможностями самого Claude Code.
+**Your decisions that the section rests on [decision 2026-11-24]:**
+- The loop applies changes by itself; you confirm only what is important.
+- You edit the global `CLAUDE.md`, and rarely; horde does not write to it. What is shared between projects needs a separate place.
+- There are no numeric caps on size. What limits it is measurable: the volume of text loaded into every session, the total hook latency, duplication of Claude Code's own features.
 
-#### Раскладка
+#### Layout
 
-| Что | Где | Как попадает в сессию |
+| What | Where | How it reaches the session |
 |---|---|---|
-| Метаинструкция `HORDE.md`, профиль проекта, брифы и отчёты | `.horde/` в основной копии репозитория; исключён из git через локальный `.git/info/exclude` | Хук при старте сессии подставляет одну строку-указатель. Хуки и скиллы находят каталог через общий каталог git, поэтому в рабочих копиях ссылки не нужны |
-| Разделяемая память между проектами | `~/.claude/rules/horde/`, отдельный репозиторий git | Встроенный механизм правил Claude Code; правило с полем `paths` грузится только при работе с подходящими файлами [D-mem] |
-| Память проекта | Существующая память Claude Code проекта | Как сейчас; horde в неё не пишет, чтобы не было второго автора рядом с engram |
-| Хуки | Репозиторий управляемых настроек | Через `claude-policy`; действуют только там, где есть `.horde/` |
-| Входящие от петли: поздняя передача дел, вопрос дня, сводка | `.horde/inbox/` | Хук показывает при старте сессии и при следующем запросе |
+| The meta-instruction `HORDE.md`, the project profile, briefs and reports | `.horde/` in the main copy of the repository; excluded from git through the local `.git/info/exclude` | A hook at session start inserts one pointer line. Hooks and skills find the directory through the common git directory, so working copies need no links |
+| Memory shared between projects | `~/.claude/rules/horde/`, a separate git repository | Claude Code's built-in rules mechanism; a rule with a `paths` field loads only when working with matching files [D-mem] |
+| Project memory | The project's existing Claude Code memory | As now; horde does not write to it, so there is no second author next to engram |
+| Hooks | The managed settings repository | Through `claude-policy`; they act only where `.horde/` exists |
+| Inbox from the loop: late handover, question of the day, digest | `.horde/inbox/` | A hook shows it at session start and at the next request |
 
-`CLAUDE.md` проекта и его `.gitignore` установка не трогает. Ссылки через `@путь` не используются: они грузятся целиком, а ссылка за пределы проекта требует подтверждения в каждой рабочей копии [D-mem]; по проверке критика такое подтверждение не выдано ни в одном из 146 ваших проектов и рабочих копий.
+The installation does not touch the project's `CLAUDE.md` or its `.gitignore`. Links through `@path` are not used: they load in full, and a link outside the project needs confirmation in every working copy [D-mem]; by the critic's check, no such confirmation has been given in any of your 146 projects and working copies.
 
-#### Петля
+#### The loop
 
 ```mermaid
 flowchart TD
-  S[Сессия] -->|хук при остановке, сжатии, завершении:<br/>порог по вызовам инструментов или поправка от вас| Q[Очередь horde]
+  S[Session] -->|hook on stop, compaction, end:<br/>threshold on tool calls or a correction from you| Q[horde queue]
   R[report.json: lessons] --> Q
-  F[Находки ревьюера] --> Q
-  Q --> W[Фоновый разбор, sonnet, с меткой окружения:<br/>все хуки на нём молчат]
-  W --> H[Передача дел → входящие и журнал сессии]
-  W --> A[Автоматически: правки непомеченных скиллов,<br/>правила в разделяемую память, журнал уроков]
-  W --> I[Важное → входящие, один вопрос не чаще раза в день]
-  A --> G[Коммит в git на каждое изменение, отмена по номеру]
+  F[Reviewer findings] --> Q
+  Q --> W[Background analysis, sonnet, with an environment marker:<br/>all hooks stay silent on it]
+  W --> H[Handover → inbox and session log]
+  W --> A[Automatic: edits to unmarked skills,<br/>rules into shared memory, lessons log]
+  W --> I[Important → inbox, one question at most once a day]
+  A --> G[A git commit for every change, undo by number]
 ```
 
-Что применяется само: передача дел, журнал уроков, правки шагов и пометок в скиллах, правила в разделяемой памяти. Порядок правки скиллов взят у Hermes: сначала загруженный скилл, потом более общий, потом новый файл, и только потом новый скилл.
+What applies by itself: the handover, the lessons log, edits to steps and notes in skills, rules in shared memory. The order of skill edits comes from Hermes: first the loaded skill, then a more general one, then a new file, and only then a new skill.
 
-Что ждёт вас: хуки и права, удаление или полная перезапись, всё про секреты, git и выкатку, таблица моделей, противоречие с записанным решением.
+What waits for you: hooks and permissions, deletion or full rewrite, anything about secrets, git and rollout, the model table, a conflict with a recorded decision.
 
-Защиты вместо вашей подписи:
-- **Проверка перед записью:** формат шапки; в разделяемой памяти нет имён проектов, номеров тикетов и путей; нет пересказа разовой задачи, сбоев окружения и утверждений «X сломан».
-- **Защищённые скиллы:** собственные скиллы horde, скиллы плагинов и те, что вы закрепили, петля не правит. Она ведёт список созданных ею скиллов и убирать может только их.
-- **Отмена:** писать можно только туда, где есть git; один автор за раз, через файл блокировки.
-- **Испытательный срок:** правка, которую откатили или которой противоречит ваша следующая поправка, снимается и идёт в счёт.
+Safeguards instead of your signature:
+- **Check before writing:** the header format; shared memory has no project names, ticket numbers or paths; no retelling of a one-off task, environment failures or claims that "X is broken".
+- **Protected skills:** horde's own skills, plugin skills and those you pinned are not edited by the loop. It keeps a list of the skills it created and may remove only those.
+- **Undo:** writing is allowed only where git exists; one author at a time, through a lock file.
+- **Probation:** an edit that was rolled back, or that your next correction contradicts, is removed and counted.
 
-Чем тюнить: доля откатов, повтор той же поправки от вас, возраст самого старого неотвеченного вопроса, расход на разбор в день.
+What to tune by: the share of rollbacks, a repeat of the same correction from you, the age of the oldest unanswered question, the daily cost of the analysis.
 
-#### Условия включения автоматического уровня
+#### Conditions for switching on the automatic tier
 
-Записываются до сборки, пороги назначим вместе:
-1. Фоновый разбор не ставит сам себя в очередь и не создаёт своих журналов сессий: проверяется тестом, который краснеет, если убрать метку окружения.
-2. Сессия A завершена, сессия B начата через несколько секунд: B получает передачу дел от A.
-3. Проверка разделяемой памяти отклоняет заметку с именем рабочего проекта.
-4. Замер расхода на сохранённых транскриптах и дневной потолок на число разборов.
-5. Повтор на прошлых сессиях с известным итогом `/retro`: предложения петли сравниваются с тем, что вы тогда приняли. Транскрипты живут 32 дня, поэтому выборка копируется заранее.
+Written down before the build; we will set the thresholds together:
+1. The background analysis does not queue itself and does not create its own session logs: checked by a test that turns red if the environment marker is removed.
+2. Session A ends and session B starts a few seconds later: B receives A's handover.
+3. The shared memory check rejects a note with a work project's name.
+4. A cost measurement on saved transcripts and a daily cap on the number of analyses.
+5. A replay on past sessions with a known `/retro` outcome: the loop's proposals are compared with what you accepted then. Transcripts live 32 days, so the sample is copied in advance.
 
-#### Что меняется в существующем
+#### What changes in the existing setup
 
-- `/retro` и `/handover` остаются теми же командами, новых скиллов с этими именами нет. `/retro` становится «разобрать очередь сейчас»; требование подтверждать каждую правку в нём заменяется тремя уровнями.
-- Строку о ручном порядке в конце сессии в глобальном `CLAUDE.md` меняете вы, когда петля заработает.
-- engram остаётся отдельным: свою очередь и свои заметки он ведёт сам.
+- `/retro` and `/handover` remain the same commands; there are no new skills with these names. `/retro` becomes "process the queue now"; its requirement to confirm every edit is replaced by the three tiers.
+- You change the line about the manual routine at the end of a session in the global `CLAUDE.md` yourself, when the loop works.
+- engram stays separate: it keeps its own queue and its own notes.
 
-#### Что не делается
+#### What is not done
 
-Поиск по прошлым сессиям (пересекается с engram, транскрипты живут 32 дня) и отдельная модель пользователя.
+Search over past sessions (it overlaps with engram, and transcripts live 32 days) and a separate user model.
 
-#### Чему научил GSD
+#### What GSD taught
 
-Старый `get-shit-done` (в архиве, v1.42.3) держал порядок работы в коротком блоке `CLAUDE.md` и обходился 12 хуками. Его преемник `gsd-core` вырос до 42 файлов хуков и 253 тыс. строк ядра, в основном из-за поддержки 14 сред и слоя возможностей, и уже после этого ввёл минимальный профиль [GSD]. Отсюда три правила horde: порядок работы в коротком тексте, всё сверх ядра выключено по умолчанию, блокировать только там, где ошибка незаметна или необратима. У каждой части записано, какая встроенная возможность Claude Code её заменит; при появлении такой возможности часть удаляется.
+The old `get-shit-done` (archived, v1.42.3) kept its working routine in a short `CLAUDE.md` block and got by with 12 hooks. Its successor `gsd-core` grew to 42 hook files and 253 thousand lines of core, mostly from supporting 14 environments and a capability layer, and only after that introduced a minimal profile [GSD]. Hence three rules for horde: the working routine in a short text, everything beyond the core off by default, block only where a mistake is invisible or irreversible. For every part it is recorded which built-in Claude Code feature will replace it; when such a feature appears, the part is deleted.
 
 ---
 
-## 7. Сравнение с версией Hermes (harness_delegation_2026-11-24.md)
+## 7. Comparison with the Hermes version (harness_delegation_2026-11-24.md)
 
-Роман прислал тот же ресерч, выполненный в Hermes Agent. Это вторичный источник: Hermes сам пишет, что сегодня перепроверил 10 URL по точной фразе, остальное — чтение 2026-11-22.
+Roman sent the same research, done in Hermes Agent. This is a secondary source: Hermes itself writes that today it re-checked 10 URLs by exact phrase, and the rest is a reading from 2026-11-22.
 
-**Совпадает:** opus-родитель, который не пишет код; sonnet-исполнители; явная модель на запуске, а не в промпте; матрица владельцев этапов как лекарство от дублей; JSON-отчёт со статусом, командами, критериями, отклонениями; `PreToolUse` на `Agent` и на `Bash`-запуск, `SubagentStop` с exit 2; правило Gas Town про CLAUDE.md, нарушаемое «under pressure»; Bugbot `neutral`; Devin Fusion 63.1/$1.35 против 63.6/$3.51.
+**Agrees:** an opus parent that does not write code; sonnet executors; an explicit model at launch, not in the prompt; a stage-owner matrix as the cure for duplicates; a JSON report with status, commands, criteria and deviations; `PreToolUse` on `Agent` and on a `Bash` launch, `SubagentStop` with exit 2; the Gas Town rule about CLAUDE.md, broken "under pressure"; Bugbot `neutral`; Devin Fusion 63.1/$1.35 against 63.6/$3.51.
 
-**Расходится, и что я с этим сделал:**
+**Differs, and what I did about it:**
 
-| Пункт | Hermes | Здесь | Вывод |
+| Point | Hermes | Here | Conclusion |
 |---|---|---|---|
-| Кто критикует план ребёнка | Ребёнок пишет `plan.md` и ждёт; родитель запускает свежего критика; ребёнку критика запрещена | Владелец плана, через свежего критика; для плана внутри задачи критика запускает ребёнок | Аргумент Hermes верный: критик, которого запускает автор, получает промпт в формулировке автора. Но его вариант требует паузы ребёнка и активного родителя (в отдельных сессиях — round-trip через session manager). Ни одна система не делает «ребёнок пишет план, родитель критикует»: в Gas Town, Gas City, Factory план пишет и критикует/одобряет координатор. **Решение 2026-11-24:** критику плана проводит только ведущий, до запуска, через `plan-review-gate`; исполнитель сверяет спеку с кодом и пишет поправки в отчёт. Это ближе к варианту Hermes, без паузы исполнителя |
-| Финальное ревью | Только родитель, один раз по объединённому diff; ребёнку запрещено | Свежий ревьюер на пакет, которого запускает ведущий, + `dev-review-gate` на общей ветке | Изменено 2026-11-24: ревью на задачу остаётся, запускает его ведущий (4.5). Ревью на задачу есть у Hermes Kanban (review lane на карточку), Factory (валидаторы на milestone), Cursor (lenses на вывод воркера), Devin (каждый тестирует своё); Gas Town проверяет объединённый стек, но гейтами, а не LLM-ревью. Ревью большого объединённого diff размывает внимание, и найденное уходит детям, которые уже завершились. При одном ребёнке два ревью совпадают: оставить одно |
-| Effort исполнителя full loop | `sonnet/high` | `sonnet/medium` | Данных нет ни у кого; `medium` — дефолт моделей [D-model]. Вопрос для A/B на ваших тикетах |
-| Фактчек | `haiku/low` | `sonnet/medium` | Данных нет. Фактчек по докам — чтение с риском пропуска, поэтому оставляю sonnet **[суждение]** |
-| Хук на модель | Переписывать через `updatedInput`, отклонять только неизвестный тип | Отклонять | **Принял гибрид** (§4.5 после таблицы): дописывать то, что выводится однозначно, отклонять остальное |
-| Доказательство, что тесты реально запускались | Ledger из `PostToolUse` на `Bash`, сверка с отчётом | Повтор проверок родителем | **Принял ledger** как H12; повтор оставил для integration |
-| Бриф | `BUDGET`, явный список «не твоя работа» | Не было | **Добавил** `Budget` (→ `maxTurns` [D-sub]) и `Not your job` в шаблон §4.3 |
-| Бриф «рендерит хук» | Да | Заполняет скилл `delegate` | Эквивалентно; рендер скиллом проще отлаживать **[суждение]** |
+| Who critiques the child's plan | The child writes `plan.md` and waits; the parent launches a fresh critic; the child may not run a critique | The plan owner, through a fresh critic; for a plan inside a task, the child launches the critic | Hermes's argument is right: a critic launched by the author gets a prompt in the author's wording. But its variant needs the child to pause and the parent to be active (in separate sessions, a round-trip through the session manager). No system does "the child writes the plan, the parent critiques it": in Gas Town, Gas City and Factory the coordinator writes the plan and critiques or approves it. **Decision 2026-11-24:** only the lead critiques the plan, before launch, through `plan-review-gate`; the executor checks the spec against the code and writes corrections into the report. This is closer to the Hermes variant, without pausing the executor |
+| Final review | Parent only, once on the merged diff; the child may not | A fresh reviewer per package, launched by the lead, + `dev-review-gate` on the shared branch | Changed 2026-11-24: the per-task review stays, and the lead launches it (4.5). A per-task review exists in Hermes Kanban (a review lane per card), Factory (validators per milestone), Cursor (lenses on the worker's output), Devin (each tests its own work); Gas Town checks the merged stack, but with gates, not an LLM review. Reviewing a large merged diff dilutes attention, and what is found goes to children who have already finished. With a single child the two reviews coincide: keep one |
+| Executor effort, full loop | `sonnet/high` | `sonnet/medium` | Nobody has data; `medium` is the models' default [D-model]. A question for an A/B on your tickets |
+| Fact-check | `haiku/low` | `sonnet/medium` | No data. A fact-check against docs is reading with a risk of missing something, so I keep sonnet **[engineering judgement]** |
+| Model hook | Rewrite through `updatedInput`, reject only an unknown type | Reject | **Took the hybrid** (§4.5 after the table): fill in what can be derived unambiguously, reject the rest |
+| Proof that tests really ran | A ledger from `PostToolUse` on `Bash`, checked against the report | The parent re-runs the checks | **Took the ledger** as H12; kept the re-run for integration |
+| Brief | `BUDGET`, an explicit "not your job" list | None | **Added** `Budget` (→ `maxTurns` [D-sub]) and `Not your job` to the §4.3 template |
+| Brief "rendered by a hook" | Yes | Filled in by the `delegate` skill | Equivalent; rendering by a skill is easier to debug **[engineering judgement]** |
 
-**Фактические ошибки в версии Hermes (проверено сегодня):**
-- «7× не найдено, цифру выбрасываю»: она есть, но на странице costs, а не agent-teams — «Agent teams use approximately 7x more tokens than standard sessions when teammates run in plan mode» [D-costs]. Hermes искал не на той странице.
-- «Gas City только дизайн-документ, не выпущен»: репозиторий `gastownhall/gascity` и packs прочитаны в групповом файле на коммитах `9285cfb` и `44b9db7` [GC-UF, GCP-*]. Hermes читал только репозиторий gastown.
-- «Hosted Claude review never approves or blocks»: неполно. Доки: «By itself, a review doesn't approve or block … Its result counts toward approvals in a repository whose Claude Approvals policy file uses it» [D-CR].
+**Factual errors in the Hermes version (checked today):**
+- "7× not found, I drop the number": it exists, but on the costs page, not agent-teams: "Agent teams use approximately 7x more tokens than standard sessions when teammates run in plan mode" [D-costs]. Hermes looked on the wrong page.
+- "Gas City is only a design document, not released": the `gastownhall/gascity` repository and the packs were read in the group file at commits `9285cfb` and `44b9db7` [GC-UF, GCP-*]. Hermes read only the gastown repository.
+- "Hosted Claude review never approves or blocks": incomplete. The docs: "By itself, a review doesn't approve or block … Its result counts toward approvals in a repository whose Claude Approvals policy file uses it" [D-CR].
 
-**Есть только у Hermes, не проверено мной** (в «Не проверено» как вторичное): Codex «93.7% fewer tokens» на дешёвом дециле [CX7 у Hermes]; Cognition annual review про неоднозначные требования [DV16]; Cursor cloud-agent-lessons про молчаливое падение качества без окружения [CU3]; Factory hierarchical settings; Amp Rush 2.0 и «ask the oracle to plan, criticize, or review»; OpenHands software factory с токеном ревьюера без push.
-
----
-
-## 8. Не проверено
-
-- **Отчёт Hermes Agent** по пути `/mnt/user-data/uploads/hearth/269d8272…md` в этой сессии не найден; использован только его разбор из [synthesis.md §6](synthesis.md). Его утверждения, не подтверждённые здесь, остаются в synthesis §7.6.
-- **Devin Fusion** [DV-FUS, DV-FUSD]: прочитано через web-fetch-агента; страницы не были в предодобренном списке, поэтому дословно только короткие цитаты, остальное — пересказ агента. Заголовок блога сейчас «60% Lower Cost» с пометкой, что при публикации было 35%; в поиске виден старый заголовок «35%». Цифры таблицы (стоимость/балл) извлечены агентом из графика, раскладка помечена им как неоднозначная. Испанская версия доков рекомендует «Fable 5.1 + SWE-2», английская — дефолт Opus 5.5 Medium + SWE-2 Medium; блог сообщает о приостановке Fable 5 с 2026-06-12. Цифры не-Fable отражают «many rounds of tuning» харнесса. «88% merged PRs» — без базы сравнения. Бенчмарк FrontierCode 1.1 Extended — собственный, метод не читал.
-- **Cursor swarm** [CU-SWARM]: один эксперимент на одной задаче (SQLite в Rust), соло-прогоны Opus 4.8 и Fable 5 оценены «only informally»; «similar quality» — оценка автора. Цифра «15× дешевле» из сторонних пересказов в статье отсутствует (агент посчитал $10,565/$1,339 ≈ 7.9×). Прочитано через web-fetch-агента.
-- **Anthropic advisor** [A-ADV]: вендорские цифры на Sonnet 4.6 / Haiku 4.5 / Opus 4.6, не на текущих моделях; Haiku-цифры на BrowseComp, не на коде. Прочитано мной напрямую.
-- **Aider** [AID]: 2024 год, модели устарели, бенчмарк — редактирование кода, не агентная работа. Через web-fetch-агента.
-- **Codex best practices** [CX-BP]: дословно прочитать не удалось, всё — пересказ модели; имена моделей оттуда (GPT-6.2 Sol / Astra, GPT-6 Luna) не проверены. Структура Goal/Context/Constraints/Done when совпадает с отчётом Hermes, но обе — непрямые чтения.
-- **Kiro** [KIRO]: обязательность одобрения каждой фазы прямо не сказана; вывод из «Quick Spec … without approval gates». Верификация задач не описана.
-- **Cursor Bugbot** [CU-BUG]: точное имя настройки fail-on-unresolved на странице не названо.
-- **Gas Town Witness** [GT-WIT]: документ помечен «Future architecture — NOT YET IMPLEMENTED»; цитата «Agents can and do violate this under pressure» — утверждение автора без данных.
-- **Claude Code**: видит ли `PreToolUse` на `Agent` параметр `effort` вызова — в таблице полей Agent его нет (только `prompt`, `description`, `subagent_type`, `model`) [D-hooks]; H1 проверяет effort только через текст брифа, пока это не подтверждено. Номера версий (v2.1.257, .271, .292) взяты из доков без дат. Поле `isolation` во входе Agent также не указано.
-- **Граница sonnet/opus для исполнителя** и все пункты, помеченные **[суждение]**, — не из источников.
-- **Модели по классам задач** (4.2): замеры 2026-11-24 покрывают три малых сценария по 5 прогонов и критиков плана на двух корпусах (17 засеянных дефектов; 11 известных проблем рабочих планов, найденных в своё время критиками на `opus`); ревью на засеянных диффах, конкурентность, миграции и полнота не измерены.
-- **Проверка хуков на дочерних сессиях** (4.6): пять сессий, по одному прогону, задачи на несколько строк, одна модель.
-- **Подписка** (4.9): какие модели доступны на каком плане и как считаются облачные сессии, в документации не найдено. Про автоматику без присмотра условия ничего не говорят.
-- **EGM** [EGM]: прочитаны README, архитектурный документ, один скилл и одна роль; остальные скиллы не читал.
-- **Раскладка horde** (6.3): не проверено вживую, грузятся ли правила из подкаталога `~/.claude/rules/horde/` в рабочей копии, в неинтерактивном запуске и у сабагента. Критика дизайна проведена один раз; исправленный вариант повторно не критиковался.
-- **GSD** [GSD]: кто стоит за `gsd-core` и что значит «compromised» в его заметках, источники не говорят; подсчёт строк может включать тесты и сторонний код.
-- **engram**: очередь на кураторство не разбирается по вашему решению. Совместимость ваших скиллов с agentskills.io не проверена.
-- Все цифры токенов/стоимости — вендорские, ни одна не воспроизведена.
+**Only in Hermes, not checked by me** (in "Not verified" as secondary): Codex "93.7% fewer tokens" on the cheap decile [CX7 in Hermes]; the Cognition annual review on ambiguous requirements [DV16]; Cursor cloud-agent-lessons on silent quality loss without an environment [CU3]; Factory hierarchical settings; Amp Rush 2.0 and "ask the oracle to plan, criticize, or review"; OpenHands software factory with a reviewer token without push.
 
 ---
 
-## Индекс новых источников
+## 8. Not verified
 
-Ключи из synthesis.md — в его [индексе](synthesis.md#source-index). Ниже — новые в этом файле. «n.d.» = даты на странице нет, получено 2026-11-24.
+- **The Hermes Agent report** at the path `/mnt/user-data/uploads/hearth/269d8272…md` was not found in this session; only its analysis from [synthesis.md §6](synthesis.md) was used. Its claims not confirmed here stay in synthesis §7.6.
+- **Devin Fusion** [DV-FUS, DV-FUSD]: read through a web-fetch agent; the pages were not on the pre-approved list, so only short quotes are verbatim and the rest is the agent's paraphrase. The blog title now reads "60% Lower Cost" with a note that it was 35% at publication; search still shows the old title "35%". The table figures (cost/score) were extracted by the agent from a chart, and it marked the layout as ambiguous. The Spanish version of the docs recommends "Fable 5.1 + SWE-2", the English one defaults to Opus 5.5 Medium + SWE-2 Medium; the blog reports a pause of Fable 5 from 2026-06-12. The non-Fable figures reflect "many rounds of tuning" of the harness. "88% merged PRs" has no comparison base. The FrontierCode 1.1 Extended benchmark is their own; I did not read the method.
+- **Cursor swarm** [CU-SWARM]: one experiment on one task (SQLite in Rust), solo runs of Opus 4.8 and Fable 5 judged "only informally"; "similar quality" is the author's estimate. The "15× cheaper" figure from third-party retellings is not in the article (the agent computed $10,565/$1,339 ≈ 7.9×). Read through a web-fetch agent.
+- **Anthropic advisor** [A-ADV]: vendor figures on Sonnet 4.6 / Haiku 4.5 / Opus 4.6, not on the current models; the Haiku figures are on BrowseComp, not on code. Read by me directly.
+- **Aider** [AID]: 2024, the models are outdated, the benchmark is code editing, not agent work. Through a web-fetch agent.
+- **Codex best practices** [CX-BP]: could not be read verbatim, all of it is a model's paraphrase; the model names from it (GPT-6.2 Sol / Astra, GPT-6 Luna) are not checked. The Goal/Context/Constraints/Done when structure matches the Hermes report, but both are indirect readings.
+- **Kiro** [KIRO]: that approval of every phase is mandatory is not stated directly; this is an inference from "Quick Spec … without approval gates". Task verification is not described.
+- **Cursor Bugbot** [CU-BUG]: the exact name of the fail-on-unresolved setting is not given on the page.
+- **Gas Town Witness** [GT-WIT]: the document is marked "Future architecture — NOT YET IMPLEMENTED"; the quote "Agents can and do violate this under pressure" is the author's claim without data.
+- **Claude Code**: whether `PreToolUse` on `Agent` sees the call's `effort` parameter: it is not in the Agent field table (only `prompt`, `description`, `subagent_type`, `model`) [D-hooks]; H1 checks effort only through the brief text until this is confirmed. The version numbers (v2.1.257, .271, .292) are taken from the docs without dates. The `isolation` field in the Agent input is also not stated.
+- **The sonnet/opus boundary for the executor** and all points marked **[engineering judgement]** are not from sources.
+- **Models by task class** (4.2): the 2026-11-24 measurements cover three small scenarios of 5 runs each and plan critics on two corpora (17 seeded defects; 11 known problems of working plans, found in their time by critics on `opus`); review on seeded diffs, concurrency, migrations and completeness are not measured.
+- **The hook check on child sessions** (4.6): five sessions, one run each, tasks of a few lines, one model.
+- **Subscription** (4.9): which models are available on which plan and how cloud sessions are counted was not found in the documentation. The terms say nothing about unattended automation.
+- **EGM** [EGM]: the README, the architecture document, one skill and one role were read; I did not read the other skills.
+- **The horde layout** (6.3): not checked live whether rules from the `~/.claude/rules/horde/` subdirectory load in a working copy, in a non-interactive run and in a subagent. The design critique was done once; the corrected version was not critiqued again.
+- **GSD** [GSD]: who is behind `gsd-core` and what "compromised" means in its notes, the sources do not say; the line count may include tests and third-party code.
+- **engram**: the curation queue is not processed, per your decision. The compatibility of your skills with agentskills.io is not checked.
+- All token/cost figures are vendor figures, none reproduced.
 
-| Ключ | URL | Дата | Как прочитано |
+---
+
+## New source index
+
+Keys from synthesis.md are in its [index](synthesis.md#source-index). Below are the ones new in this file. "n.d." = no date on the page, retrieved 2026-11-24.
+
+| Key | URL | Date | How read |
 |---|---|---|---|
-| D-sub (перепроверен) | https://code.claude.com/docs/en/sub-agents.md | n.d. | напрямую |
-| D-hooks (перепроверен) | https://code.claude.com/docs/en/hooks.md | n.d. | напрямую |
-| D-model (перепроверен) | https://code.claude.com/docs/en/model-config.md | n.d. | напрямую |
-| D-costs (перепроверен) | https://code.claude.com/docs/en/costs.md | n.d. | напрямую |
-| D-skills | https://code.claude.com/docs/en/skills.md | n.d. | напрямую (`model`, `effort`, `context: fork`, `agent`) |
-| D-CR | https://code.claude.com/docs/en/code-review.md | n.d. | напрямую |
-| D-wf (перепроверен) | https://code.claude.com/docs/en/workflows.md | n.d. | напрямую |
-| A-ADV | https://claude.com/blog/the-advisor-strategy | 2026-04-09 | напрямую |
-| DV-FUS | https://cognition.com/blog/devin-fusion | 2026-06-29 (данные обновлены 2026-08-07) | web-fetch-агент, частично пересказ |
-| DV-FUSD | https://docs.devin.ai/cli/fusion.md (+ /es/) | n.d. | web-fetch-агент |
-| CU-SWARM | https://cursor.com/blog/agent-swarm-model-economics | 2026-07-20 | web-fetch-агент, цитаты дословные |
-| CU-BUG | https://cursor.com/docs/bugbot | n.d. (упоминает 2026-10-22) | web-fetch-агент, цитаты дословные |
-| CX-BP | https://developers.openai.com/codex/learn/best-practices → learn.chatgpt.com/guides/best-practices | n.d. | только пересказ модели |
-| GT-WIT | https://github.com/gastownhall/gastown/blob/94cc82289d2ead275a62e1db4ef1d4ada4a1f98e/docs/design/witness-at-team-lead.md | снимок HEAD 94cc822 | напрямую (raw) |
-| AID | https://aider.chat/2024/09/26/architect.html | 2024-09-26 | web-fetch-агент |
-| KIRO | https://kiro.dev/docs/specs/ ; https://kiro.dev/docs/specs/feature-specs/ | обновлены 2026-11-12 и 2026-08-04 | web-fetch-агент |
-| EGM | https://github.com/google/elephant-goldfish-model (README, docs/designs/architecture.md, skills/egm-review-loop/SKILL.md) | репозиторий обновлён 2026-11-23; архитектурный документ 2026-06-06 | напрямую через API GitHub |
-| HA-README | README Hermes Agent и код петли, локальная копия | снимок 9be292f1e, 2026-07-01 | README напрямую; код через агента с указанием файлов и строк |
-| D-mem | https://code.claude.com/docs/en/memory.md | n.d. | агент по документации, цитаты |
-| GSD | https://github.com/gsd-build/get-shit-done (архив, v1.42.3 от 2026-05-16); https://github.com/open-gsd/gsd-core (v1.23.0 от 2026-11-23); две локальные установки | метаданные 2026-11-24 | метаданные напрямую через API GitHub; сравнение через агента, счёт по локальным установкам |
-| D-xs | https://code.claude.com/docs/en/cross-session-messaging.md | n.d. | агент по документации, цитаты |
-| D-agents, D-teams (перепроверены) | https://code.claude.com/docs/en/agents.md ; https://code.claude.com/docs/en/agent-teams.md | n.d. | агент по документации, цитаты |
-| поддержка Anthropic | https://support.claude.com/en/articles/15036540 ; https://support.claude.com/en/articles/11145838 | первая обновлена 2026-06-15 | агент по документации, цитаты |
+| D-sub (re-checked) | https://code.claude.com/docs/en/sub-agents.md | n.d. | directly |
+| D-hooks (re-checked) | https://code.claude.com/docs/en/hooks.md | n.d. | directly |
+| D-model (re-checked) | https://code.claude.com/docs/en/model-config.md | n.d. | directly |
+| D-costs (re-checked) | https://code.claude.com/docs/en/costs.md | n.d. | directly |
+| D-skills | https://code.claude.com/docs/en/skills.md | n.d. | directly (`model`, `effort`, `context: fork`, `agent`) |
+| D-CR | https://code.claude.com/docs/en/code-review.md | n.d. | directly |
+| D-wf (re-checked) | https://code.claude.com/docs/en/workflows.md | n.d. | directly |
+| A-ADV | https://claude.com/blog/the-advisor-strategy | 2026-04-09 | directly |
+| DV-FUS | https://cognition.com/blog/devin-fusion | 2026-06-29 (data updated 2026-08-07) | web-fetch agent, partly paraphrase |
+| DV-FUSD | https://docs.devin.ai/cli/fusion.md (+ /es/) | n.d. | web-fetch agent |
+| CU-SWARM | https://cursor.com/blog/agent-swarm-model-economics | 2026-07-20 | web-fetch agent, quotes verbatim |
+| CU-BUG | https://cursor.com/docs/bugbot | n.d. (mentions 2026-10-22) | web-fetch agent, quotes verbatim |
+| CX-BP | https://developers.openai.com/codex/learn/best-practices → learn.chatgpt.com/guides/best-practices | n.d. | model paraphrase only |
+| GT-WIT | https://github.com/gastownhall/gastown/blob/94cc82289d2ead275a62e1db4ef1d4ada4a1f98e/docs/design/witness-at-team-lead.md | HEAD snapshot 94cc822 | directly (raw) |
+| AID | https://aider.chat/2024/09/26/architect.html | 2024-09-26 | web-fetch agent |
+| KIRO | https://kiro.dev/docs/specs/ ; https://kiro.dev/docs/specs/feature-specs/ | updated 2026-11-12 and 2026-08-04 | web-fetch agent |
+| EGM | https://github.com/google/elephant-goldfish-model (README, docs/designs/architecture.md, skills/egm-review-loop/SKILL.md) | repository updated 2026-11-23; architecture document 2026-06-06 | directly through the GitHub API |
+| HA-README | Hermes Agent README and the loop code, local copy | snapshot 9be292f1e, 2026-07-01 | README directly; code through an agent that gave files and lines |
+| D-mem | https://code.claude.com/docs/en/memory.md | n.d. | docs agent, quotes |
+| GSD | https://github.com/gsd-build/get-shit-done (archive, v1.42.3 of 2026-05-16); https://github.com/open-gsd/gsd-core (v1.23.0 of 2026-11-23); two local installs | metadata 2026-11-24 | metadata directly through the GitHub API; comparison through an agent, count from the local installs |
+| D-xs | https://code.claude.com/docs/en/cross-session-messaging.md | n.d. | docs agent, quotes |
+| D-agents, D-teams (re-checked) | https://code.claude.com/docs/en/agents.md ; https://code.claude.com/docs/en/agent-teams.md | n.d. | docs agent, quotes |
+| Anthropic support | https://support.claude.com/en/articles/15036540 ; https://support.claude.com/en/articles/11145838 | the first updated 2026-06-15 | docs agent, quotes |

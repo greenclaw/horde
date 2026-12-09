@@ -96,42 +96,8 @@ func triageRepo(dir string) string {
 	return dir
 }
 
-type claudeResult struct {
-	Result   string `json:"result"`
-	Subtype  string `json:"subtype"`
-	IsError  bool   `json:"is_error"`
-	RawUsage struct {
-		In          int `json:"input_tokens"`
-		Out         int `json:"output_tokens"`
-		CacheCreate int `json:"cache_creation_input_tokens"`
-		CacheRead   int `json:"cache_read_input_tokens"`
-	} `json:"usage"`
-}
-
-// stdoutReason is the cause a failed claude -p left on stdout: from exactly one error JSON its subtype and result
-// (a non-error result is the model's answer, not a cause); from anything else the last non-empty line.
-func stdoutReason(b []byte) string {
-	var out claudeResult
-	dec := json.NewDecoder(bytes.NewReader(b))
-	if dec.Decode(&out) == nil && !dec.More() {
-		reason := out.Result
-		if out.Subtype != "" {
-			reason = out.Subtype + ": " + reason
-		}
-		if !out.IsError {
-			if out.Result == "" {
-				return ""
-			}
-			reason = "result (is_error=false): " + out.Result
-		}
-		return oneLine(reason, 200)
-	}
-	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
-	return oneLine(lines[len(lines)-1], 200)
-}
-
-func runClaude(dir, prompt string) (claudeResult, error) {
-	var res claudeResult
+func runClaude(dir, prompt string) (repo.ClaudeResult, error) {
+	var res repo.ClaudeResult
 	run := filepath.Join(dir, "digest-run")
 	if err := os.MkdirAll(run, 0o700); err != nil {
 		return res, err
@@ -149,14 +115,14 @@ func runClaude(dir, prompt string) (claudeResult, error) {
 			return res, fmt.Errorf("claude -p timed out after %s", triageTimeout)
 		}
 		// stdout first: claude -p always prints a policy warning on stderr, the real reason is in the JSON result
-		detail := stdoutReason(stdout.Bytes())
+		detail := repo.StdoutReason(stdout.Bytes())
 		var keep []string // the policy warning would fill the 200-char cut before the real error
 		for _, l := range strings.Split(stderr.String(), "\n") {
 			if !strings.HasPrefix(strings.TrimSpace(l), "Warning: claude.ai MCP servers blocked by enterprise policy") {
 				keep = append(keep, l)
 			}
 		}
-		if se := oneLine(strings.TrimSpace(strings.Join(keep, "\n")), 200); se != "" {
+		if se := repo.OneLine(strings.TrimSpace(strings.Join(keep, "\n")), 200); se != "" {
 			if detail != "" {
 				detail += "\nstderr: " // own line: failed() hides work paths per line, so one part cannot hide the other
 			}
@@ -171,7 +137,7 @@ func runClaude(dir, prompt string) (claudeResult, error) {
 		return res, fmt.Errorf("claude -p output is not JSON: %w", err)
 	}
 	if res.IsError {
-		return res, fmt.Errorf("claude -p reported an error: %s", oneLine(res.Result, 200))
+		return res, fmt.Errorf("claude -p reported an error: %s", repo.OneLine(res.Result, 200))
 	}
 	return res, nil
 }
@@ -234,7 +200,7 @@ func runTriage(stdout, stderr io.Writer) int {
 	var dg, dgErr bytes.Buffer
 	args := []string{"--side", "personal", "--prompt", "--since", since.Format(time.RFC3339Nano), "--until", until.Format(time.RFC3339Nano)}
 	if code := runDigest(args, &dg, &dgErr); code != 0 {
-		return failed(fmt.Sprintf("digest exit %d: %s", code, oneLine(dgErr.String(), 200)))
+		return failed(fmt.Sprintf("digest exit %d: %s", code, repo.OneLine(dgErr.String(), 200)))
 	}
 	prompt := dg.String()
 	if strings.Contains(prompt, "no new signals for") && !strings.Contains(prompt, "## ") {
@@ -259,7 +225,7 @@ func runTriage(stdout, stderr io.Writer) int {
 	}
 	written := 0
 	for _, c := range cands {
-		text := oneLine(c.Label, 80) + ": " + oneLine(c.Evidence, 1500) + " | fix: " + oneLine(c.FixClass, 300) + " | " + oneLine(c.Confidence, 20)
+		text := repo.OneLine(c.Label, 80) + ": " + repo.OneLine(c.Evidence, 1500) + " | fix: " + repo.OneLine(c.FixClass, 300) + " | " + repo.OneLine(c.Confidence, 20)
 		if hide.MatchString(text) {
 			continue // C3: never a work path in a shared row
 		}

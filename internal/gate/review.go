@@ -1,4 +1,4 @@
-package horde
+package gate
 
 // Review: `horde review` records the lead's package review of a task (a copy of the report plus one row in
 // <task dir>/reviews.jsonl); `horde ship` refuses accepted work whose brief names a review that was never recorded,
@@ -45,7 +45,7 @@ type reviewRow struct {
 	SHA256 string `json:"sha256"`
 }
 
-func runReview(args []string, stdout, stderr io.Writer) int {
+func RunReview(args []string, stdout, stderr io.Writer) int {
 	if len(args) != 3 || strings.HasPrefix(args[0], "-") {
 		fmt.Fprintln(stderr, reviewUsage)
 		return 64
@@ -56,7 +56,7 @@ func runReview(args []string, stdout, stderr io.Writer) int {
 		head, err = reviewHead(dir)
 	}
 	if err == nil {
-		_, err = recordReview(dir, args[1], args[2], head, stdout)
+		_, err = RecordReview(dir, args[1], args[2], head, stdout)
 	}
 	if err != nil {
 		fmt.Fprintln(stderr, "horde: review refused:", executor.FoldLines(err.Error()))
@@ -78,8 +78,8 @@ func reviewHead(dir string) (string, error) {
 	return sc.Head, nil
 }
 
-// recordReview copies src into <dir>/reviews/ and adds its row; it returns the copy's file name.
-func recordReview(dir, kind, src, head string, stdout io.Writer) (string, error) {
+// RecordReview copies src into <dir>/reviews/ and adds its row; it returns the copy's file name.
+func RecordReview(dir, kind, src, head string, stdout io.Writer) (string, error) {
 	if !slices.Contains(reviewKinds, kind) {
 		return "", fmt.Errorf("unknown kind %q; use one of %s", kind, strings.Join(reviewKinds, ", "))
 	}
@@ -94,14 +94,14 @@ func recordReview(dir, kind, src, head string, stdout io.Writer) (string, error)
 	if err := os.MkdirAll(filepath.Join(dir, "reviews"), 0o700); err != nil {
 		return "", err
 	}
-	name, err := createUnique(filepath.Join(dir, "reviews"), now.Format("20060102T150405Z")+"-"+kind, content)
+	name, err := repo.CreateUnique(filepath.Join(dir, "reviews"), now.Format("20060102T150405Z")+"-"+kind, content)
 	if err != nil {
 		return "", fmt.Errorf("cannot write the copy: %w", err)
 	}
 	sum := sha256.Sum256(content)
 	row, err := json.Marshal(reviewRow{TS: now.Format(time.RFC3339), Kind: kind, Head: head, File: name, SHA256: hex.EncodeToString(sum[:])})
 	if err == nil {
-		err = appendLine(filepath.Join(dir, "reviews.jsonl"), append(row, '\n'))
+		err = repo.AppendLine(filepath.Join(dir, "reviews.jsonl"), append(row, '\n'))
 	}
 	if err != nil {
 		_ = os.Remove(filepath.Join(dir, "reviews", name))
@@ -109,52 +109,6 @@ func recordReview(dir, kind, src, head string, stdout io.Writer) (string, error)
 	}
 	fmt.Fprintf(stdout, "review: recorded %s on head %q (%s)\n", kind, head, name)
 	return name, nil
-}
-
-// createUnique writes content to <dir>/<base>.md, or <base>-2.md and so on when that name is taken.
-func createUnique(dir, base string, content []byte) (string, error) {
-	for n := 1; ; n++ {
-		name := base + ".md"
-		if n > 1 {
-			name = base + "-" + strconv.Itoa(n) + ".md"
-		}
-		f, err := os.OpenFile(filepath.Join(dir, name), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-		if errors.Is(err, os.ErrExist) {
-			continue
-		}
-		if err != nil {
-			return "", err
-		}
-		_, err = f.Write(content)
-		if cerr := f.Close(); err == nil {
-			err = cerr
-		}
-		if err != nil {
-			_ = os.Remove(filepath.Join(dir, name))
-			return "", err
-		}
-		return name, nil
-	}
-}
-
-// appendLine adds one line with a single O_APPEND write.
-// A file that does not end in a newline gets one first, in the same write, so the rows stay apart.
-func appendLine(path string, line []byte) error {
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		return err
-	}
-	if fi, serr := f.Stat(); serr == nil && fi.Size() > 0 {
-		last := make([]byte, 1)
-		if _, rerr := f.ReadAt(last, fi.Size()-1); rerr == nil && last[0] != '\n' {
-			line = append([]byte{'\n'}, line...)
-		}
-	}
-	_, err = f.Write(line)
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	return err
 }
 
 // requiredReviewKinds reads the brief's Package review line.
@@ -205,7 +159,7 @@ func requiredReviewKinds(taskDir string) ([]string, error) {
 	return nil, errors.New("brief.md has no Package review line; add it (none, lead (dev-review-gate) or lead (fresh reviewer + the matching specialist: ...))")
 }
 
-func readReviewRows(taskDir string) ([]reviewRow, error) {
+func ReadReviewRows(taskDir string) ([]reviewRow, error) {
 	path := filepath.Join(taskDir, "reviews.jsonl")
 	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -239,9 +193,9 @@ func readReviewRows(taskDir string) ([]reviewRow, error) {
 	return rows, nil
 }
 
-// reviewGate returns why the task may not ship for want of a recorded review, or "". skipHead is the head rule's skip
+// ReviewGate returns why the task may not ship for want of a recorded review, or "". skipHead is the head rule's skip
 // case (no head, or a dirty tree at the stop check): then any record suffices for the accepted head.
-func reviewGate(taskDir string, head string, skipHead bool) string {
+func ReviewGate(taskDir string, head string, skipHead bool) string {
 	required, err := requiredReviewKinds(taskDir)
 	if err != nil {
 		return err.Error()
@@ -249,7 +203,7 @@ func reviewGate(taskDir string, head string, skipHead bool) string {
 	if len(required) == 0 {
 		return ""
 	}
-	rows, err := readReviewRows(taskDir)
+	rows, err := ReadReviewRows(taskDir)
 	if err != nil {
 		return err.Error()
 	}
