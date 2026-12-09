@@ -1,4 +1,4 @@
-package horde
+package digest
 
 // The digest's other sources: premise-check state, run ledgers, feedback rows and task reports.
 

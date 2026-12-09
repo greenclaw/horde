@@ -1,4 +1,4 @@
-package horde
+package digest
 
 import (
 	"fmt"
@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"horde/internal/repo"
+	"horde/internal/testkit"
 )
 
 // both fills every source on both sides; each text of a side carries that side's marker.
@@ -96,7 +97,7 @@ func TestDigestDefaultSideFollowsDirectory(t *testing.T) {
 func (e digestEnv) raw(t *testing.T, folder, rel string, rows ...map[string]any) {
 	t.Helper()
 	for _, r := range rows {
-		appendFile(t, filepath.Join(e.home, ".claude", "projects", folder, rel), jsonLine(t, r))
+		appendFile(t, filepath.Join(e.home, ".claude", "projects", folder, rel), testkit.JsonLine(t, r))
 	}
 }
 
@@ -287,7 +288,7 @@ func TestDigestPersonalOutputHidesWorkPaths(t *testing.T) {
 		refusal(ts, "C", "PreToolUse:Bash hook error: ["+work+"/two.sh]: blocked"),
 		stopRow(ts, "s", "Stop hook feedback:\n[~/work/acme/stop.py]: no"))
 	appendFile(t, filepath.Join(e.home, ".local", "share", "claude-managed-settings", "premise-check.json"),
-		jsonLine(t, obj{"claude_version": "1", "at": ts, "results": []any{obj{"rule": "glob", "holds": false, "output": "no such file " + work}}}))
+		testkit.JsonLine(t, obj{"claude_version": "1", "at": ts, "results": []any{obj{"rule": "glob", "holds": false, "output": "no such file " + work}}}))
 	for _, id := range []string{"1", "2"} {
 		e.ledger(t, "personal", "S1", ts, false, id, "make -C "+work)
 	}

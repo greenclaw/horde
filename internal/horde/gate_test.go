@@ -67,7 +67,7 @@ func (r *gateRig) answerAs(kind, text string) {
 }
 
 func (r *gateRig) answerJSON(kind string, v map[string]any) {
-	testkit.Write(r.t, filepath.Join(r.fake, "answer-"+kind), jsonLine(r.t, v))
+	testkit.Write(r.t, filepath.Join(r.fake, "answer-"+kind), testkit.JsonLine(r.t, v))
 }
 
 func (r *gateRig) setBrief(mode, review string) {
@@ -91,7 +91,7 @@ func (r *gateRig) claim(in time.Duration) {
 
 func (r *gateRig) stopCheck(in time.Duration, dirty bool) {
 	r.t.Helper()
-	testkit.Write(r.t, filepath.Join(r.taskDir, "stop-check.json"), jsonLine(r.t, report.StopCheck{
+	testkit.Write(r.t, filepath.Join(r.taskDir, "stop-check.json"), testkit.JsonLine(r.t, report.StopCheck{
 		OK: true, CheckedAt: time.Now().Add(in).UTC().Format(time.RFC3339Nano), ReportSHA256: report.FileSum(filepath.Join(r.taskDir, "report.json")),
 		Tree: r.worktree, Head: r.headSHA, Dirty: dirty,
 	}))

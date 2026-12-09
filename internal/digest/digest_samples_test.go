@@ -1,4 +1,4 @@
-package horde
+package digest
 
 import (
 	"encoding/json"

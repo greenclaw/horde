@@ -1,4 +1,4 @@
-package horde
+package digest
 
 import (
 	"io/fs"
@@ -30,7 +30,7 @@ func (e digestEnv) register(t *testing.T, sides ...string) {
 
 func (e digestEnv) feedback(t *testing.T, ts, kind, repo, text string) {
 	t.Helper()
-	appendFile(t, filepath.Join(e.data, "feedback.jsonl"), jsonLine(t, feedback.FeedbackRow{TS: ts, Kind: kind, Repo: repo, Text: text}))
+	appendFile(t, filepath.Join(e.data, "feedback.jsonl"), testkit.JsonLine(t, feedback.FeedbackRow{TS: ts, Kind: kind, Repo: repo, Text: text}))
 }
 
 // report writes a task report and the stop check that dates it. The files themselves are written now: their
@@ -38,8 +38,8 @@ func (e digestEnv) feedback(t *testing.T, ts, kind, repo, text string) {
 func (e digestEnv) report(t *testing.T, side, task, checkedAt string, body any) string {
 	t.Helper()
 	dir := filepath.Join(e.repo(side), ".horde", "tasks", task)
-	appendFile(t, filepath.Join(dir, "report.json"), jsonLine(t, body))
-	appendFile(t, filepath.Join(dir, "stop-check.json"), jsonLine(t, report.StopCheck{OK: true, CheckedAt: checkedAt}))
+	appendFile(t, filepath.Join(dir, "report.json"), testkit.JsonLine(t, body))
+	appendFile(t, filepath.Join(dir, "stop-check.json"), testkit.JsonLine(t, report.StopCheck{OK: true, CheckedAt: checkedAt}))
 	return filepath.Join(dir, "report.json")
 }
 
@@ -50,7 +50,7 @@ func (e digestEnv) ledger(t *testing.T, side, session, ts string, ok bool, id, c
 		t.Fatal(err)
 	}
 	// written raw, not through report.AppendLedger, so a twin row of one call can exist as in old ledgers
-	appendFile(t, filepath.Join(e.repo(side), ".horde", "ledger", session+".jsonl"), jsonLine(t, report.Entry{TS: at, OK: ok, ID: id, Cmd: cmd}))
+	appendFile(t, filepath.Join(e.repo(side), ".horde", "ledger", session+".jsonl"), testkit.JsonLine(t, report.Entry{TS: at, OK: ok, ID: id, Cmd: cmd}))
 }
 
 func TestDigestLedgerRepeats(t *testing.T) {

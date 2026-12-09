@@ -1,4 +1,4 @@
-package horde
+package digest
 
 // Samples: the commands behind a refusal group, chosen so that a triage reader can tell a false positive.
 
