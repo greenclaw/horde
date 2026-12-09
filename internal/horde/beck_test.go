@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -161,6 +162,28 @@ func TestBeckSettingsContent(t *testing.T) {
 	}
 	if role := testkit.Read(t, p.role); !strings.Contains(role, "horde launch") || !strings.Contains(role, "backend, *.go") {
 		t.Errorf("role text: %s", role)
+	}
+}
+
+func TestBeckExcludesReviewCommands(t *testing.T) {
+	newBeckFake(t)
+	main := beckRepo(t, beckOn)
+	var out, errb bytes.Buffer
+	if code := run([]string{"beck", "--settings-only", main}, &out, &errb); code != 0 {
+		t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
+	}
+	var s struct{ Sandbox struct{ ExcludedCommands []string } }
+	if err := json.Unmarshal([]byte(testkit.Read(t, strings.TrimSpace(out.String()))), &s); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"horde gate *", "horde critique *", "horde review *", "horde model *"} {
+		if !slices.Contains(s.Sandbox.ExcludedCommands, want) {
+			t.Errorf("excludedCommands lacks %q", want)
+		}
+	}
+	role := testkit.Read(t, strings.TrimSuffix(strings.TrimSpace(out.String()), ".json")+".md")
+	if !strings.Contains(role, "run horde gate, critique, review and model bare") {
+		t.Errorf("role text lacks the bare-command sentence: %s", role)
 	}
 }
 
