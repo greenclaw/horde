@@ -1,6 +1,8 @@
 package executor
 
 import (
+	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -95,5 +97,54 @@ func TestSendRowBytes(t *testing.T) {
 `
 	if err != nil || string(got) != want {
 		t.Fatalf("%v:\n%s", err, got)
+	}
+}
+
+// sentFile runs RunSend (it refuses: no executor session) and returns the file the sends.jsonl row names.
+func sentFile(t *testing.T, dir, name string) string {
+	t.Helper()
+	var out, errb bytes.Buffer
+	RunSend([]string{dir, name}, &out, &errb)
+	b, err := os.ReadFile(filepath.Join(dir, "sends.jsonl"))
+	if err != nil {
+		t.Fatalf("no sends.jsonl: %v (stderr %s)", err, errb.String())
+	}
+	var row SendRow
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &row); err != nil {
+		t.Fatal(err)
+	}
+	return row.File
+}
+
+func TestSendBareNameFromTaskDir(t *testing.T) {
+	real := func(p string) string { r, _ := filepath.EvalSymlinks(p); return r }
+	task, other := t.TempDir(), t.TempDir()
+	t.Chdir(other)
+	os.WriteFile(filepath.Join(task, "fix-round-1.md"), []byte("- [review] x\n"), 0o644)
+	// the task dir wins over a same-named file in the cwd
+	os.WriteFile(filepath.Join(other, "fix-round-1.md"), []byte("cwd\n"), 0o644)
+	if got := sentFile(t, task, "fix-round-1.md"); real(got) != real(filepath.Join(task, "fix-round-1.md")) {
+		t.Errorf("bare name sent %s, want the task-dir file", got)
+	}
+}
+
+func TestSendBareNameFallsBackToCwd(t *testing.T) {
+	task, other := t.TempDir(), t.TempDir()
+	t.Chdir(other)
+	os.WriteFile(filepath.Join(other, "note.md"), []byte("hi\n"), 0o644)
+	if got := sentFile(t, task, "note.md"); filepath.Base(filepath.Dir(got)) != filepath.Base(other) {
+		t.Errorf("sent %s, want the cwd file", got)
+	}
+}
+
+func TestSendPathWithDirUnchanged(t *testing.T) {
+	task, other := t.TempDir(), t.TempDir()
+	t.Chdir(other)
+	os.WriteFile(filepath.Join(task, "fix-round-1.md"), []byte("task\n"), 0o644)
+	os.MkdirAll(filepath.Join(other, "sub"), 0o755)
+	os.WriteFile(filepath.Join(other, "sub", "fix-round-1.md"), []byte("sub\n"), 0o644)
+	if got := sentFile(t, task, "sub/fix-round-1.md"); filepath.Base(filepath.Dir(got)) != "sub" {
+		t.Errorf("sent %s, want sub/fix-round-1.md from the cwd", got)
 	}
 }
