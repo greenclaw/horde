@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // GitOut runs git and returns trimmed stdout; a failure carries git's own stderr, or the exec error when git did not start.
@@ -265,4 +266,25 @@ func AppendLine(path string, line []byte) error {
 		err = cerr
 	}
 	return err
+}
+
+// CollapseSpace replaces every run of whitespace with one space; it does not trim.
+func CollapseSpace(s string) string {
+	var b strings.Builder
+	space := false
+	for _, r := range s {
+		if unicode.IsSpace(r) {
+			space = true
+			continue
+		}
+		if space {
+			b.WriteByte(' ')
+			space = false
+		}
+		b.WriteRune(r)
+	}
+	if space {
+		b.WriteByte(' ')
+	}
+	return b.String()
 }

@@ -1,4 +1,4 @@
-package horde
+package ship
 
 import (
 	"encoding/json"
@@ -20,18 +20,18 @@ import (
 	"horde/internal/report"
 )
 
-const shipUsage = "usage: horde ship [--keep] <task> [<pr>]\n       horde ship [--keep] --tasks <task> <task>...\n" +
+const ShipUsage = "usage: horde ship [--keep] <task> [<pr>]\n       horde ship [--keep] --tasks <task> <task>...\n" +
 	"       horde ship [--keep] --tasks <task>... <pr> --review <file> --head <sha>\n       horde ship --no-task <pr>"
 
-func versionString() string {
+func VersionString() string {
 	if buildinfo.Version != "" && buildinfo.Version != buildinfo.Commit {
 		return buildinfo.Version + " (" + buildinfo.Commit + ")"
 	}
 	return buildinfo.Commit
 }
 
-// prInfo is what GitHub shows of a pull request's head branch.
-type prInfo struct {
+// PrInfo is what GitHub shows of a pull request's head branch.
+type PrInfo struct {
 	Oid   string `json:"headRefOid"`
 	Ref   string `json:"headRefName"`
 	Cross bool   `json:"isCrossRepository"`
@@ -43,17 +43,17 @@ const (
 	shipWaitLimit   = 30 * time.Second
 )
 
-// shipSleep and shipNow are replaced by tests (the shape of sleep and now in scripts/ship/main.go).
+// ShipSleep and ShipNow are replaced by tests (the shape of sleep and now in scripts/ship/main.go).
 var (
-	shipSleep = time.Sleep
-	shipNow   = time.Now
+	ShipSleep = time.Sleep
+	ShipNow   = time.Now
 )
 
 var sha40Re = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
-// prHead reads the head of a pull request from GitHub in the main checkout.
-var prHead = func(main string, pr int, timeout time.Duration) (prInfo, error) {
-	var info prInfo
+// PrHead reads the head of a pull request from GitHub in the main checkout.
+var PrHead = func(main string, pr int, timeout time.Duration) (PrInfo, error) {
+	var info PrInfo
 	out, err := repo.DoneRunFor(timeout, nil, main, "gh", "pr", "view", strconv.Itoa(pr), "--json", "headRefOid,headRefName,isCrossRepository")
 	if err == nil {
 		if err = json.Unmarshal([]byte(out), &info); err != nil {
@@ -63,9 +63,9 @@ var prHead = func(main string, pr int, timeout time.Duration) (prInfo, error) {
 	return info, err
 }
 
-// pushedHead is the sha origin holds for exactly refs/heads/<ref>; "" when it cannot be told (a note says why
+// PushedHead is the sha origin holds for exactly refs/heads/<ref>; "" when it cannot be told (a note says why
 // when origin could not be read) or the branch is absent.
-func pushedHead(main, ref string, stderr io.Writer) string {
+func PushedHead(main, ref string, stderr io.Writer) string {
 	out, err := repo.DoneRunFor(shipCallTimeout, nil, main, "git", "ls-remote", "origin", "refs/heads/"+ref)
 	if err != nil {
 		line, _, _ := strings.Cut(err.Error(), "\n")
@@ -91,8 +91,8 @@ type waitedRecord struct {
 // re-reads it every shipPollEvery until it equals the pushed sha or moves off the first read (a newer push),
 // for at most shipWaitLimit from the first read. refuse is a message when GitHub never caught up.
 func readPRHead(main string, pr int, stderr io.Writer) (head string, w *waitedRecord, refuse string, err error) {
-	start := shipNow()
-	info, err := prHead(main, pr, shipCallTimeout)
+	start := ShipNow()
+	info, err := PrHead(main, pr, shipCallTimeout)
 	if err != nil || !sha40Re.MatchString(info.Oid) {
 		if err == nil {
 			err = fmt.Errorf("GitHub answered %q", info.Oid)
@@ -103,7 +103,7 @@ func readPRHead(main string, pr int, stderr io.Writer) (head string, w *waitedRe
 	if info.Cross || info.Ref == "" {
 		return head, nil, "", nil
 	}
-	pushed := pushedHead(main, info.Ref, stderr)
+	pushed := PushedHead(main, info.Ref, stderr)
 	if pushed == "" || pushed == head {
 		return head, nil, "", nil
 	}
@@ -111,24 +111,24 @@ func readPRHead(main string, pr int, stderr io.Writer) (head string, w *waitedRe
 	w = &waitedRecord{Old: head, Pushed: pushed}
 	var lastErr error
 	for {
-		left := shipWaitLimit - shipNow().Sub(start)
+		left := shipWaitLimit - ShipNow().Sub(start)
 		if left > 0 {
-			shipSleep(min(shipPollEvery, left))
-			left = shipWaitLimit - shipNow().Sub(start)
+			ShipSleep(min(shipPollEvery, left))
+			left = shipWaitLimit - ShipNow().Sub(start)
 		}
 		if left <= 0 {
-			msg := fmt.Sprintf("not accepted, nothing was run: GitHub still shows %s on PR %d after %d s but the pushed branch is at %s", head, pr, int(shipNow().Sub(start)/time.Second), pushed)
+			msg := fmt.Sprintf("not accepted, nothing was run: GitHub still shows %s on PR %d after %d s but the pushed branch is at %s", head, pr, int(ShipNow().Sub(start)/time.Second), pushed)
 			if lastErr != nil {
 				msg += fmt.Sprintf(" (last re-read failed: %v)", lastErr)
 			}
 			return head, w, msg + "; run horde ship again", nil
 		}
-		again, e := prHead(main, pr, min(shipCallTimeout, left))
+		again, e := PrHead(main, pr, min(shipCallTimeout, left))
 		if e == nil && !sha40Re.MatchString(again.Oid) {
 			e = fmt.Errorf("GitHub answered %q", again.Oid)
 		}
 		lastErr = e
-		w.Seconds = int(shipNow().Sub(start) / time.Second)
+		w.Seconds = int(ShipNow().Sub(start) / time.Second)
 		if e == nil && (again.Oid == pushed || again.Oid != head) { // caught up, or a newer push moved it
 			w.CaughtUp = true
 			return again.Oid, w, "", nil
@@ -136,15 +136,15 @@ func readPRHead(main string, pr int, stderr io.Writer) (head string, w *waitedRe
 	}
 }
 
-// shell runs the ship command as `<shell> -c <command>`.
-var shell = "sh"
+// Shell runs the ship command as `<shell> -c <command>`.
+var Shell = "sh"
 
 var (
 	digitsRe = regexp.MustCompile(`^[0-9]+$`)
 )
 
-// shipCommand reads the ship command from the profile; "" means the project has none.
-func shipCommand(profile string) string {
+// ShipCommand reads the ship command from the profile; "" means the project has none.
+func ShipCommand(profile string) string {
 	data, _ := os.ReadFile(profile)
 	for _, line := range strings.Split(string(data), "\n") {
 		if !strings.HasPrefix(line, "Ship command") {
@@ -243,7 +243,7 @@ func checkBaseMerge(main, base, acceptedHead, prHead string, pr int, merges, glo
 			"write it as Base: <branch> @ <sha> and run horde ship again", true
 	}
 	// an explicit refspec: a single-branch clone or a custom fetch refspec would leave origin/<base> stale
-	if _, err := repo.DoneRunFor(netTimeout, nil, main, "git", "fetch", "origin", "+refs/heads/"+base+":refs/remotes/origin/"+base); err != nil {
+	if _, err := repo.DoneRunFor(NetTimeout, nil, main, "git", "fetch", "origin", "+refs/heads/"+base+":refs/remotes/origin/"+base); err != nil {
 		line, _, _ := strings.Cut(err.Error(), "\n")
 		return nil, baseMergeStep + "git fetch origin " + base + " failed (" + line + "); check the brief's Base branch and the fetch, then run horde ship again", true
 	}
@@ -332,8 +332,8 @@ func postAcceptFiles(main, from, to string, globs []string) (files []string, rea
 	return files, "", false
 }
 
-// shipPRTarget is prTarget (ship_integration.go); tests replace it.
-var shipPRTarget = prTarget
+// ShipPRTarget is prTarget (ship_integration.go); tests replace it.
+var ShipPRTarget = prTarget
 
 // briefBase is the branch of the brief's Base line, "" when it names none.
 func briefBase(taskDir string) string {
@@ -425,7 +425,7 @@ type postAcceptRecord struct {
 	Merges []string `json:"merges,omitempty"`
 }
 
-type shipRecord struct {
+type ShipRecord struct {
 	PR         int               `json:"pr"`
 	Command    string            `json:"command"`
 	StartedAt  string            `json:"started_at"`
@@ -440,7 +440,7 @@ type shipRecord struct {
 	Proof      string            `json:"proof,omitempty"` // set by horde done only: how a merge without a pull request was proven
 }
 
-func runShip(args []string, stdout, stderr io.Writer) int {
+func RunShip(args []string, stdout, stderr io.Writer) int {
 	keep := len(args) > 0 && args[0] == "--keep"
 	if keep {
 		args = args[1:]
@@ -457,12 +457,12 @@ func runShip(args []string, stdout, stderr io.Writer) int {
 		return shipOpen(args[0], keep, stdout, stderr)
 	}
 	if keep && noTask || slices.ContainsFunc(args, isFlag) || len(args) != 2-btoi(noTask) || !digitsRe.MatchString(args[len(args)-1]) {
-		fmt.Fprintln(stderr, shipUsage)
+		fmt.Fprintln(stderr, ShipUsage)
 		return 64
 	}
 	pr, err := strconv.Atoi(args[len(args)-1])
 	if err != nil {
-		fmt.Fprintln(stderr, shipUsage)
+		fmt.Fprintln(stderr, ShipUsage)
 		return 64
 	}
 	fail := func(code int, format string, a ...any) int {
@@ -509,7 +509,7 @@ func runShip(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	profilePath := filepath.Join(main, ".horde", "profile.md")
-	command := shipCommand(profilePath)
+	command := ShipCommand(profilePath)
 	if command == "" {
 		return fail(1, "this project has no ship command: set the Ship command line in %s", profilePath)
 	}
@@ -542,7 +542,7 @@ func runShip(args []string, stdout, stderr io.Writer) int {
 			postAccept, reason, lead = checkPostAccept(main, base, sc.Head, head, pr, globs)
 			if reason == "" && postAccept != nil && len(postAccept.Merges) > 0 {
 				// commits that base brought in ship only into base itself
-				if why, unknown := shipPRTarget(main, pr, base); unknown {
+				if why, unknown := ShipPRTarget(main, pr, base); unknown {
 					reason, lead = baseMergeStep+why+"; run horde ship again", true
 				} else if why != "" {
 					reason, lead = baseMergeStep+why+"; ship it into "+base+" or have the executor claim completion again", true
@@ -587,10 +587,10 @@ func runShip(args []string, stdout, stderr io.Writer) int {
 
 // runShipCommand runs the profile's ship command for pr in the main checkout and returns its record; out holds a DONE
 // line that the caller releases after its cleanup.
-func runShipCommand(main, command string, pr int, head string, stdout, stderr io.Writer) (rec shipRecord, out *holdDone) {
+func runShipCommand(main, command string, pr int, head string, stdout, stderr io.Writer) (rec ShipRecord, out *holdDone) {
 	command = strings.ReplaceAll(command, "{pr}", strconv.Itoa(pr))
 	last := &lastLine{}
-	cmd := exec.Command(shell, "-c", command)
+	cmd := exec.Command(Shell, "-c", command)
 	cmd.Dir = main
 	cmd.Env = append(os.Environ(), "HORDE_PR="+strconv.Itoa(pr), "HORDE_PR_HEAD="+head)
 	out = &holdDone{w: stdout}
@@ -608,7 +608,7 @@ func runShipCommand(main, command string, pr int, head string, stdout, stderr io
 			fmt.Fprintf(stderr, "horde: ship command: %v\n", runErr)
 		}
 	}
-	rec = shipRecord{PR: pr, Command: command, StartedAt: started.Format(time.RFC3339), FinishedAt: time.Now().Format(time.RFC3339),
+	rec = ShipRecord{PR: pr, Command: command, StartedAt: started.Format(time.RFC3339), FinishedAt: time.Now().Format(time.RFC3339),
 		Exit: code, LastLine: last.result(), PRHead: head}
 	rec.OK = code == 0 && rec.LastLine == "DONE"
 	rec.Head, _ = repo.GitOut("-C", main, "rev-parse", "HEAD")

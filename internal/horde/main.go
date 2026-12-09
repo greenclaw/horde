@@ -46,6 +46,7 @@ import (
 	"horde/internal/hooks"
 	"horde/internal/repo"
 	"horde/internal/report"
+	"horde/internal/ship"
 )
 
 //go:embed templates/HORDE.md
@@ -89,13 +90,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return report.RunReport(args[1:], stdin, stdout, stderr)
 	}
 	if len(args) > 0 && args[0] == "tasks" {
-		return runTasks(args[1:], stdout, stderr)
+		return ship.RunTasks(args[1:], stdout, stderr)
 	}
 	if len(args) > 0 && args[0] == "close" {
-		return runClose(args[1:], stdout, stderr)
+		return ship.RunClose(args[1:], stdout, stderr)
 	}
 	if len(args) > 0 && args[0] == "done" {
-		return runDone(args[1:], stdout, stderr)
+		return ship.RunDone(args[1:], stdout, stderr)
 	}
 	if len(args) > 0 && args[0] == "adopt" {
 		return runAdopt(args[1:], stdout, stderr)
@@ -134,7 +135,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return gate.RunReview(args[1:], stdout, stderr)
 	}
 	if len(args) > 0 && args[0] == "ship" {
-		return runShip(args[1:], stdout, stderr)
+		return ship.RunShip(args[1:], stdout, stderr)
 	}
 	if len(args) > 0 && args[0] == "critique" {
 		return gate.RunCritique(args[1:], stdout, stderr)
@@ -146,7 +147,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runInstall(args[1:], stdout, stderr)
 	}
 	if len(args) == 1 && args[0] == "version" {
-		fmt.Fprintln(stdout, versionString())
+		fmt.Fprintln(stdout, ship.VersionString())
 		return 0
 	}
 	if len(args) > 0 && args[0] == "hook" {

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"horde/internal/ship"
 	"horde/internal/testkit"
 )
 
@@ -258,7 +259,7 @@ func TestDoneBadStopCheckHeadKeepsBranchAndNeverReachesGit(t *testing.T) {
 	}
 }
 
-func (r *doneRig) record() (rec shipRecord, ok bool) {
+func (r *doneRig) record() (rec ship.ShipRecord, ok bool) {
 	data, err := os.ReadFile(filepath.Join(r.task, "ship.json"))
 	if err != nil {
 		return rec, false

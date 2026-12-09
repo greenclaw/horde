@@ -17,6 +17,7 @@ import (
 	"horde/internal/hooks"
 	"horde/internal/repo"
 	"horde/internal/report"
+	"horde/internal/ship"
 )
 
 // launchTimeout bounds agent-deck launch, which waits for the session to be ready before it sends the message.
@@ -32,7 +33,7 @@ var (
 // endedTask is the refusal text for a task dir whose task already ended (closed, or shipped with ok true), else "".
 // A failed ship is not ended. Shared by launch and adopt.
 func endedTask(dir string) string {
-	state, detail, file, finished := taskState(dir)
+	state, detail, file, finished := ship.TaskState(dir)
 	if !finished {
 		return ""
 	}
@@ -256,7 +257,7 @@ func launchBranch(main, base, branch string, stderr io.Writer) (tip string, crea
 	if base == "" {
 		return "", false, "brief has no Base commit"
 	}
-	if _, err := repo.DoneRunFor(netTimeout, nil, main, "git", "fetch", "origin"); err != nil {
+	if _, err := repo.DoneRunFor(ship.NetTimeout, nil, main, "git", "fetch", "origin"); err != nil {
 		fmt.Fprintf(stderr, "launch: warning: %v\n", err)
 	}
 	full, err := repo.GitOut("-C", main, "rev-parse", "--verify", base+"^{commit}")

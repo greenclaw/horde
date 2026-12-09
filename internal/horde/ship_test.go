@@ -12,11 +12,12 @@ import (
 	"time"
 
 	"horde/internal/report"
+	"horde/internal/ship"
 	"horde/internal/testkit"
 )
 
 // shipFixture is an accepted task T1 in a main checkout whose profile has the given ship command line.
-// The stop check recorded a committed (not dirty) tree at head; prHead fakes what `gh pr view` answers.
+// The stop check recorded a committed (not dirty) tree at head; ship.PrHead fakes what `gh pr view` answers.
 func shipFixture(t *testing.T, profileLine string) (mainDir, taskDir, head string) {
 	t.Helper()
 	mainDir, taskDir = testkit.TaskFixture(t)
@@ -40,9 +41,9 @@ func stopCheckWith(t *testing.T, taskDir, fields string) {
 
 func setPRHead(t *testing.T, head string, err error) {
 	t.Helper()
-	old := prHead
-	prHead = func(string, int, time.Duration) (prInfo, error) { return prInfo{Oid: head}, err }
-	t.Cleanup(func() { prHead = old })
+	old := ship.PrHead
+	ship.PrHead = func(string, int, time.Duration) (ship.PrInfo, error) { return ship.PrInfo{Oid: head}, err }
+	t.Cleanup(func() { ship.PrHead = old })
 }
 
 func readShip(t *testing.T, path string) map[string]any {
@@ -303,7 +304,7 @@ func TestVersionPrintsCommit(t *testing.T) {
 	}
 }
 
-var realPRHead = prHead
+var realPRHead = ship.PrHead
 
 func TestShipOkIsFalseWhenExitIsNonZeroEvenAfterDone(t *testing.T) {
 	_, taskDir, _ := shipFixture(t, shipLabel+"echo DONE; exit 3")
@@ -317,10 +318,10 @@ func TestShipOkIsFalseWhenExitIsNonZeroEvenAfterDone(t *testing.T) {
 
 func TestShipCommandThatCannotStartOrIsKilledRecordsExitOne(t *testing.T) {
 	_, taskDir, _ := shipFixture(t, shipLabel+"echo DONE")
-	old := shell
-	shell = "/nonexistent/sh"
+	old := ship.Shell
+	ship.Shell = "/nonexistent/sh"
 	code, _ := horde(t, "ship", taskDir, "7")
-	shell = old
+	ship.Shell = old
 	if code != 1 {
 		t.Errorf("cannot start: exit %d", code)
 	}
@@ -356,7 +357,7 @@ func TestShipCommandAndGhRunInTheMainCheckout(t *testing.T) {
 	testkit.Write(t, filepath.Join(bin, "gh"), "#!/bin/sh\npwd > "+ghCwd+"\necho '{\"headRefOid\":\""+head+"\"}'\n")
 	os.Chmod(filepath.Join(bin, "gh"), 0o755)
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
-	prHead = realPRHead
+	ship.PrHead = realPRHead
 	if code, out := horde(t, "ship", taskDir, "7"); code != 0 {
 		t.Fatalf("%d %s", code, out)
 	}
@@ -421,12 +422,12 @@ func shipLagSeq(t *testing.T, mainDir string, cross bool, ref string, seq ...str
 	testkit.Write(t, filepath.Join(bin, "gh"), script+"esac\n")
 	os.Chmod(filepath.Join(bin, "gh"), 0o755)
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
-	prHead = realPRHead
+	ship.PrHead = realPRHead
 	lagClock = time.Unix(1_000_000, 0)
-	oldSleep, oldNow, oldHead := shipSleep, shipNow, prHead
-	shipSleep = func(d time.Duration) { lagClock = lagClock.Add(d) }
-	shipNow = func() time.Time { return lagClock }
-	t.Cleanup(func() { shipSleep, shipNow, prHead = oldSleep, oldNow, oldHead })
+	oldSleep, oldNow, oldHead := ship.ShipSleep, ship.ShipNow, ship.PrHead
+	ship.ShipSleep = func(d time.Duration) { lagClock = lagClock.Add(d) }
+	ship.ShipNow = func() time.Time { return lagClock }
+	t.Cleanup(func() { ship.ShipSleep, ship.ShipNow, ship.PrHead = oldSleep, oldNow, oldHead })
 	return filepath.Join(scratch, "seen")
 }
 
@@ -556,12 +557,12 @@ func TestShipWaitDeadlineCountsFromTheFirstReadAndBoundsEachCall(t *testing.T) {
 	shipLagSeq(t, mainDir, false, "pr-branch", head)
 	start := lagClock
 	var timeouts []time.Duration
-	prHead = func(_ string, _ int, to time.Duration) (prInfo, error) {
+	ship.PrHead = func(_ string, _ int, to time.Duration) (ship.PrInfo, error) {
 		if len(timeouts) > 0 {
 			lagClock = lagClock.Add(to) // the call runs into its timeout
 		}
 		timeouts = append(timeouts, to)
-		return prInfo{Oid: strings.Repeat("a", 40), Ref: "pr-branch"}, nil
+		return ship.PrInfo{Oid: strings.Repeat("a", 40), Ref: "pr-branch"}, nil
 	}
 	code, out := horde(t, "ship", taskDir, "7")
 	if code != 1 || !strings.Contains(out, "GitHub still shows") {
@@ -585,10 +586,10 @@ func TestShipPushedHeadTakesTheExactRef(t *testing.T) {
 	shipLagSeq(t, mainDir, false, "pr-branch", head)
 	other := commitFiles(t, mainDir, map[string]string{"o.txt": "o\n"}, "other")
 	testkit.Git(t, mainDir, "push", "-q", "origin", other+":refs/heads/x/refs/heads/pr-branch")
-	if got := pushedHead(mainDir, "pr-branch", io.Discard); got != head {
+	if got := ship.PushedHead(mainDir, "pr-branch", io.Discard); got != head {
 		t.Errorf("got %s want %s (other %s)", got, head, other)
 	}
-	if got := pushedHead(mainDir, "absent", io.Discard); got != "" {
+	if got := ship.PushedHead(mainDir, "absent", io.Discard); got != "" {
 		t.Errorf("absent: %s", got)
 	}
 }
@@ -607,9 +608,9 @@ func TestShipRefusalStatesTheElapsedSeconds(t *testing.T) {
 	mainDir, taskDir, head := shipFixture(t, shipLabel+"echo DONE")
 	shipLagSeq(t, mainDir, false, "pr-branch", head)
 	reads := 0
-	prHead = func(string, int, time.Duration) (prInfo, error) {
+	ship.PrHead = func(string, int, time.Duration) (ship.PrInfo, error) {
 		reads++
-		return prInfo{Oid: strings.Repeat("a", 40), Ref: "pr-branch"}, nil
+		return ship.PrInfo{Oid: strings.Repeat("a", 40), Ref: "pr-branch"}, nil
 	}
 	code, out := horde(t, "ship", taskDir, "7")
 	if code != 1 || !strings.Contains(out, "after 30 s but the pushed branch is at "+head) || reads != 10 {
