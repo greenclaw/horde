@@ -334,7 +334,7 @@ func (g *gateRun) decide(kinds, files []string, delivered []sentRow, bad int) in
 		return 0
 	}
 	if slices.Contains(kinds, "dev-review-gate") {
-		return g.lead("the brief names dev-review-gate: its findings go back through you")
+		return g.lead("the brief names dev-review-gate: its findings go back through you; " + g.devReviewCall())
 	}
 	var body strings.Builder
 	k := 0
@@ -362,6 +362,17 @@ func (g *gateRun) decide(kinds, files []string, delivered []sentRow, bad int) in
 		return g.lead("Mode: subagent: send the findings to the executor with SendMessage yourself")
 	}
 	return g.fixRound(body.String(), k, delivered, bad)
+}
+
+// devReviewCall is the exact call that reviews the executor's accepted head where it lives, so the lead never checks
+// the branch out; scriptPath is the form for a session that started before a workflow edit.
+func (g *gateRun) devReviewCall() string {
+	if g.tree == "" {
+		return "stop-check.json names no tree: claim completion again from the task's tree, then run dev-review-gate on it"
+	}
+	branch, _ := repo.GitOut("-C", g.tree, "branch", "--show-current")
+	args := fmt.Sprintf("args: {tree: %q, branch: %q, head: %q}", g.tree, branch, g.head)
+	return fmt.Sprintf("run Workflow({name: \"dev-review-gate\", %s}) (Workflow({scriptPath: \"~/.claude/workflows/dev-review-gate.js\", args: ...}) for a session started before a workflow edit), then horde review %s dev-review-gate <file>", args, g.dir)
 }
 
 func (g *gateRun) lead(why string) int {
