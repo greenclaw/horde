@@ -133,6 +133,7 @@ func TestShipMergeRefusals(t *testing.T) {
 		"other branch":   {func(r *doneRig) { testkit.Git(t, r.main, "switch", "-q", "-c", "other") }, "has other checked out, not the brief's Base main"},
 		"dirty executor": {func(r *doneRig) { testkit.Write(t, filepath.Join(r.tree, "late.txt"), "x\n") }, "uncommitted"},
 		"moved tip":      {func(r *doneRig) { commitFiles(t, r.tree, map[string]string{"late.txt": "x\n"}, "late") }, "claim completion again"},
+		"origin remote":  {func(r *doneRig) { testkit.Git(t, r.main, "remote", "add", "origin", t.TempDir()) }, "without an origin remote"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newDoneRig(t)
@@ -190,6 +191,18 @@ func TestShipOneArgumentWithoutShipCommandIsUnchanged(t *testing.T) {
 		t.Errorf("%d %s", code, out)
 	}
 	r.unchanged("none", before, out)
+}
+
+// The executor's worktree is already gone (removed by hand after acceptance): nothing to check there, the merge goes on.
+func TestShipMergeWithTheExecutorTreeGone(t *testing.T) {
+	r := newDoneRig(t)
+	testkit.Git(t, r.main, "worktree", "remove", r.tree)
+	r.sessions()
+	code, out := r.shipLocal("merge")
+	if code != 0 || testkit.Git(t, r.main, "rev-parse", "HEAD") != r.head {
+		t.Fatalf("%d %s", code, out)
+	}
+	r.shippedByMerge(out)
 }
 
 func TestShipMergeKeepSkipsTheCleanup(t *testing.T) {

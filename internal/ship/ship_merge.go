@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -45,6 +46,14 @@ func mergeMode(arg string) bool {
 func shipMerge(t shipTask, keep bool, stdout, stderr io.Writer) int {
 	refuse := func(format string, a ...any) int {
 		return notAccepted(stdout, fmt.Sprintf("task %s: "+format, append([]any{t.id}, a...)...))
+	}
+	// with an origin, horde done proves the merge against origin/<base>, which a local merge never reaches
+	remotes, err := repo.GitOut("-C", t.main, "remote")
+	if err != nil {
+		return refuse("%v", err)
+	}
+	if slices.Contains(strings.Fields(remotes), "origin") {
+		return refuse("Ship command merge is for a repository without an origin remote, and %s has one; ship through a pull request", t.main)
 	}
 	branch, err := repo.GitOut("-C", t.main, "symbolic-ref", "--quiet", "--short", "HEAD")
 	switch {
@@ -94,7 +103,15 @@ func shipMerge(t shipTask, keep bool, stdout, stderr io.Writer) int {
 // mergeFailure aborts a merge git left in progress and says why it failed; the base branch is where it was unless the
 // abort itself failed, which the message then says.
 func mergeFailure(t shipTask, mergeErr error) string {
-	if _, err := os.Stat(filepath.Join(t.main, ".git", "MERGE_HEAD")); errors.Is(err, os.ErrNotExist) {
+	// --git-path: .git may be a file (a separate git dir)
+	mergeHead, err := repo.GitOut("-C", t.main, "rev-parse", "--git-path", "MERGE_HEAD")
+	if err != nil {
+		return fmt.Sprintf("the merge of %s into %s failed (%v) and whether git left it in progress is unknown (%v): check %s by hand", t.tip, t.base, mergeErr, err, t.main)
+	}
+	if !filepath.IsAbs(mergeHead) {
+		mergeHead = filepath.Join(t.main, mergeHead)
+	}
+	if _, err := os.Stat(mergeHead); errors.Is(err, os.ErrNotExist) {
 		return fmt.Sprintf("the merge of %s into %s failed: %v", t.tip, t.base, mergeErr)
 	}
 	unmerged, _ := repo.GitOut("-C", t.main, "diff", "--name-only", "--diff-filter=U")
