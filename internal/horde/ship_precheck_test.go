@@ -56,7 +56,7 @@ func TestShipListsEveryMissingPrecondition(t *testing.T) {
 			}
 			at := 0
 			for _, w := range want {
-				i := strings.Index(out, w)
+				i := strings.Index(out, "\n"+w) // one reason per line, below the header
 				if i < at || strings.Count(out, w) != 1 {
 					t.Errorf("%q missing, repeated or out of order:\n%s", w, out)
 				}

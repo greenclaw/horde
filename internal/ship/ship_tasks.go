@@ -115,7 +115,7 @@ func gateChecks(arg string, command bool, stderr io.Writer) (t shipTask, sc repo
 	}
 	var reasons []string
 	if sc, t.summary, reasons, t.checks = preShip(t.dir, profile, stderr); len(reasons) > 0 {
-		return t, sc, fmt.Errorf("task %s: %s", t.id, strings.Join(reasons, "\n"))
+		return t, sc, fmt.Errorf("task %s:%s", t.id, reasonList(reasons))
 	}
 	t.tree = sc.Tree
 	return t, sc, nil
