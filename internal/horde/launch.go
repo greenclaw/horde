@@ -243,7 +243,7 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 	}
 	queued := out.Status == "queued" || out.Pending
 	head := "unknown"
-	if out.Status == "queued" && out.Path == "" {
+	if _, err := os.Stat(out.Path); queued && (out.Path == "" || err != nil) {
 		head, out.Branch = tip, branch // ponytail: a queued session may have no worktree yet, nothing to check
 	} else if out.Path != "" {
 		if h, err := repo.GitOut("-C", out.Path, "rev-parse", "HEAD"); err == nil {
@@ -255,9 +255,13 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 		if out.Path == "" {
 			remove = fmt.Sprintf("git -C %s worktree list; git -C %s worktree remove <that worktree>", main, main)
 		}
-		fmt.Fprintf(stderr, "launch: MISMATCH: worktree %q of session %s is on branch %q at %s, not on %s at %s; the session is live with its message. "+
+		state := "live with its message"
+		if queued {
+			state = "queued without its message"
+		}
+		fmt.Fprintf(stderr, "launch: MISMATCH: worktree %q of session %s is on branch %q at %s, not on %s at %s; the session is %s. "+
 			"Clean up: agent-deck session stop %s; agent-deck remove %s; %s%s\n",
-			out.Path, out.ID, out.Branch, head, branch, tip, out.ID, out.ID, remove, cleanup)
+			out.Path, out.ID, out.Branch, head, branch, tip, state, out.ID, out.ID, remove, cleanup)
 		return 1
 	}
 	if queued { // the executor has no task yet: say so, never wait
@@ -361,8 +365,10 @@ func existingSession(id string) string {
 // existingWorktree is the refusal for the path agent-deck would create the task's worktree at, already present.
 func existingWorktree(main, path string) string {
 	wts, _ := repo.GitOut("-C", main, "worktree", "list", "--porcelain")
-	if strings.Contains(wts+"\n", "worktree "+path+"\n") {
-		return fmt.Sprintf("worktree %s exists: git -C %s worktree remove %s", path, main, path)
+	for _, line := range strings.Split(wts, "\n") {
+		if wt, ok := strings.CutPrefix(line, "worktree "); ok && repo.SamePath(wt, path) { // git lists resolved paths
+			return fmt.Sprintf("worktree %s exists: git -C %s worktree remove %s", wt, main, wt)
+		}
 	}
 	return fmt.Sprintf("worktree path %s exists and is not a git worktree: move it away (trash %s)", path, path)
 }

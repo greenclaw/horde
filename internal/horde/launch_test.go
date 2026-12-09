@@ -47,7 +47,7 @@ func launchRepo(t *testing.T, replace ...string) (f *beckFake, main, task string
 	testkit.Write(t, filepath.Join(task, "brief.md"), brief)
 	testkit.Write(t, filepath.Join(f.dir, "current.json"), `{"id":"beck-1","group":"g"}`)
 	// in front of the beck fake: a launch adds the worktree on the branch, as agent-deck does, and prints its JSON;
-	// FAKE_LISTFAIL=1 fails agent-deck list; FAKE_QUEUED=1 adds status queued, FAKE_PENDING=1 message_pending true;
+	// FAKE_NOWT=1 creates no worktree; FAKE_LISTFAIL=1 fails agent-deck list; FAKE_QUEUED=1 adds status queued, FAKE_PENDING=1 message_pending true;
 	// FAKE_NOPATH=1 prints JSON with no worktree path; FAKE_ODD=1 prints a line before JSON with no id and a relative path; FAKE_MOVE=1 commits on the branch once the worktree is there
 	bin := filepath.Join(f.dir, "front")
 	if err := os.MkdirAll(bin, 0o755); err != nil {
@@ -62,7 +62,7 @@ func launchRepo(t *testing.T, replace ...string) (f *beckFake, main, task string
 		"[ \"$1\" = launch ] && [ -z \"$FAKE_HANG\" ] || exec "+beck+" \"$@\"\n"+
 		beck+" \"$@\" >/dev/null || exit 1\n"+
 		"for a; do m=$a; done; wt=$m/.worktrees/feature-task-T1\n"+
-		"git -C \"$m\" worktree add -q \"$wt\" feature/task/T1 || exit 1\n"+
+		"[ -n \"$FAKE_NOWT\" ] || git -C \"$m\" worktree add -q \"$wt\" feature/task/T1 || exit 1\n"+
 		"[ -z \"$FAKE_MOVE\" ] || git -C \"$wt\" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m moved || exit 1\n"+
 		"[ -z \"$FAKE_NOPATH\" ] || { echo '{\"id\":\"new-1\"}'; exit 0; }\n"+
 		"[ -z \"$FAKE_QUEUED$FAKE_PENDING\" ] || { printf '{\"id\":\"new-1\",\"status\":\"%s\",\"message_pending\":%s,\"worktree_branch\":\"feature/task/T1\",\"worktree_path\":\"%s\"}\\n' \"${FAKE_QUEUED:+queued}${FAKE_PENDING:+started}\" \"${FAKE_PENDING:+true}${FAKE_QUEUED:+false}\" \"$wt\"; exit 0; }\n"+
@@ -527,5 +527,50 @@ func TestLaunchSaysQueuedOrPending(t *testing.T) {
 				t.Errorf("calls = %q", f.changes())
 			}
 		})
+	}
+}
+
+func TestLaunchQueuedWithoutItsWorktree(t *testing.T) {
+	for _, env := range []string{"FAKE_QUEUED", "FAKE_PENDING"} {
+		t.Run(env, func(t *testing.T) {
+			_, _, task := launchRepo(t)
+			t.Setenv(env, "1")
+			t.Setenv("FAKE_NOWT", "1") // the JSON names a worktree agent-deck has not created yet
+			var out, errb bytes.Buffer
+			if code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb); code != 0 || !strings.Contains(out.String(), "launch: queued;") {
+				t.Errorf("exit %d: %s%s", code, out.String(), errb.String())
+			}
+		})
+	}
+}
+
+func TestLaunchQueuedMismatchSaysQueued(t *testing.T) {
+	_, _, task := launchRepo(t)
+	t.Setenv("FAKE_QUEUED", "1")
+	t.Setenv("FAKE_MOVE", "1")
+	var out, errb bytes.Buffer
+	code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb)
+	if code != 1 || !strings.Contains(errb.String(), "MISMATCH") || !strings.Contains(errb.String(), "the session is queued without its message") ||
+		strings.Contains(errb.String(), "live with its message") {
+		t.Errorf("exit %d: %s%s", code, out.String(), errb.String())
+	}
+}
+
+func TestLaunchExistingWorktreeThroughASymlink(t *testing.T) {
+	f, main, _ := launchRepo(t)
+	main, _ = filepath.EvalSymlinks(main)
+	wt := filepath.Join(main, ".worktrees", "feature-task-T1")
+	testkit.Git(t, main, "worktree", "add", "-q", wt, "-b", "other", "HEAD~1")
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(main, link); err != nil {
+		t.Fatal(err)
+	}
+	var out, errb bytes.Buffer
+	code := run([]string{"launch", filepath.Join(link, ".horde", "tasks", "T1"), "--harness", "claude"}, &out, &errb)
+	if code != 1 || !strings.Contains(errb.String(), "worktree remove "+wt) || strings.Contains(errb.String(), "not a git worktree") {
+		t.Errorf("exit %d: %s%s", code, out.String(), errb.String())
+	}
+	if ch := f.changes(); len(ch) != 0 {
+		t.Errorf("agent-deck launched: %q", ch)
 	}
 }
