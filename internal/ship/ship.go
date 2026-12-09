@@ -20,7 +20,7 @@ import (
 	"horde/internal/report"
 )
 
-const ShipUsage = "usage: horde ship [--keep] <task> [<pr>]\n       horde ship [--keep] --tasks <task> <task>...\n" +
+const ShipUsage = "usage: horde ship [--keep] <task> [<pr>]\n       horde ship --check <task>\n       horde ship [--keep] --tasks <task> <task>...\n" +
 	"       horde ship [--keep] --tasks <task>... <pr> --review <file> --head <sha>\n       horde ship --no-task <pr>"
 
 func VersionString() string {
@@ -462,6 +462,56 @@ type ShipRecord struct {
 	Proof      string            `json:"proof,omitempty"` // no pull request: how horde done proved the merge, or the base Ship command merge merged into
 }
 
+// preShip runs every pre-ship check that needs no pull request and returns all their refusal reasons, in order, with
+// the number of checks run; profile, when given, adds the check that it names a ship command. The checks that need the
+// pull request head run after it, in RunShip.
+func preShip(taskDir, profile string, stderr io.Writer) (sc report.StopCheck, summary string, reasons []string, checks int) {
+	one := func(why string) []string {
+		if why == "" {
+			return nil
+		}
+		return []string{why}
+	}
+	accepted := false // a stop check that does not accept the work names no accepted head for the review check
+	all := []func() []string{
+		func() []string {
+			var problems []string
+			sc, problems = report.AcceptCheck(taskDir, stderr, false)
+			accepted = len(problems) == 0
+			return append(report.ReportProblems(taskDir, nil, true, ""), problems...)
+		},
+		func() []string {
+			var status string
+			if status, summary = report.ReportStatus(taskDir); status == "" || report.AcceptedStatus(status) {
+				return nil // no status: the report is unreadable or unfilled, which the check above names
+			}
+			return []string{"the executor reports status " + status + "\n" + summary}
+		},
+		func() []string { return one(gate.ReviewGate(taskDir, sc.Head, !accepted || sc.Head == "" || sc.Dirty)) },
+		func() []string { return one(gate.CritiqueRefusal(taskDir)) },
+	}
+	if profile != "" {
+		all = append(all, func() []string {
+			if ShipCommand(profile) == "" {
+				return []string{"this project has no ship command: set the Ship command line in " + profile}
+			}
+			return nil
+		})
+	}
+	for _, check := range all {
+		reasons = append(reasons, check()...)
+	}
+	return sc, summary, reasons, len(all)
+}
+
+// reasonList follows the "not accepted, nothing was run:" header: one reason on its line, several one per line below.
+func reasonList(reasons []string) string {
+	if len(reasons) == 1 {
+		return " " + reasons[0]
+	}
+	return "\n" + strings.Join(reasons, "\n")
+}
+
 func RunShip(args []string, stdout, stderr io.Writer) int {
 	keep := len(args) > 0 && args[0] == "--keep"
 	if keep {
@@ -472,6 +522,9 @@ func RunShip(args []string, stdout, stderr io.Writer) int {
 		args = args[1:]
 	}
 	isFlag := func(a string) bool { return strings.HasPrefix(a, "-") }
+	if !keep && !noTask && len(args) == 2 && args[0] == "--check" && args[1] != "" && !isFlag(args[1]) && !bareNumber(args[1]) {
+		return shipCheck(args[1], stdout, stderr) // ship_tasks.go
+	}
 	if !noTask && len(args) > 0 && args[0] == "--tasks" { // ship_tasks.go
 		return shipTasks(args[1:], keep, stdout, stderr)
 	}
@@ -506,33 +559,17 @@ func RunShip(args []string, stdout, stderr io.Writer) int {
 	}
 	main := filepath.Dir(common)
 
+	profilePath := filepath.Join(main, ".horde", "profile.md")
 	var sc report.StopCheck
 	if !noTask {
-		var problems []string
-		sc, problems = report.AcceptCheck(taskDir, stderr, false)
-		problems = append(report.ReportProblems(taskDir, nil, true, ""), problems...)
-		if len(problems) > 0 {
-			fmt.Fprintln(stdout, "not accepted, nothing was run:\n"+strings.Join(problems, "\n"))
-			return 1
-		}
-		if status, summary := report.ReportStatus(taskDir); !report.AcceptedStatus(status) {
-			fmt.Fprintf(stdout, "not accepted, nothing was run: the executor reports status %s\n%s\n", status, summary)
+		var reasons []string
+		if sc, _, reasons, _ = preShip(taskDir, profilePath, stderr); len(reasons) > 0 {
+			fmt.Fprintln(stdout, "not accepted, nothing was run:"+reasonList(reasons))
 			return 1
 		}
 	}
-	if !noTask {
-		if why := gate.ReviewGate(taskDir, sc.Head, sc.Head == "" || sc.Dirty); why != "" {
-			fmt.Fprintln(stdout, "not accepted, nothing was run: "+why)
-			return 1
-		}
-		if why := gate.CritiqueRefusal(taskDir); why != "" {
-			fmt.Fprintf(stdout, "not accepted, nothing was run: %s\n", why)
-			return 1
-		}
-	}
-	profilePath := filepath.Join(main, ".horde", "profile.md")
 	command := ShipCommand(profilePath)
-	if command == "" {
+	if command == "" { // --no-task: a task's ship refused above
 		return fail(1, "this project has no ship command: set the Ship command line in %s", profilePath)
 	}
 	if command == mergeCommand {
