@@ -5,6 +5,7 @@ package ship
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -59,6 +60,9 @@ func shipIntegration(args []string, pr int, review, reviewed string, keep bool, 
 	if refuse != "" {
 		fmt.Fprintln(stdout, refuse)
 		return 1
+	}
+	if why, err := prTextRefusal(main, pr); why != "" || err != nil {
+		return notAccepted(stdout, cmp.Or(why, fmt.Sprint(err)))
 	}
 	if why, _ := prTarget(main, pr, tasks[0].base); why != "" {
 		return notAccepted(stdout, why)

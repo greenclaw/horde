@@ -5,6 +5,7 @@ package ship
 // review of the integrated result required).
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -133,6 +134,11 @@ func shipCheck(arg string, stdout, stderr io.Writer) int {
 		if why := mergeReady(t, stderr); why != "" {
 			return notAccepted(stdout, "task "+t.id+": "+why)
 		}
+	} else {
+		if why, err := checkText(t); why != "" || err != nil {
+			return notAccepted(stdout, "task "+t.id+": "+cmp.Or(why, fmt.Sprint(err)))
+		}
+		t.checks++ // the PR text
 	}
 	fmt.Fprintf(stdout, "ready: %d check(s) passed\n", t.checks)
 	return 0
@@ -247,6 +253,11 @@ func pushAndOpen(main, branch, base, title, body string, stop func() bool) (int,
 	if err != nil {
 		return 0, err
 	}
+	if pr == 0 { // the text horde would open it with, before anything goes public
+		if why, err := textRefusal(main, title, body); why != "" || err != nil {
+			return 0, cmp.Or(err, fmt.Errorf("%s; nothing was pushed: open the pull request yourself with a clean text and run horde ship with its number", why))
+		}
+	}
 	ref := "refs/heads/" + branch
 	_, err = repo.DoneRunFor(NetTimeout, nil, main, "git", "push", "-u", "origin", ref+":"+ref)
 	if stop != nil && stop() { // first: Ctrl-C also kills the push, and its error is not the cause
@@ -285,7 +296,7 @@ func shipOpen(arg string, keep bool, stdout, stderr io.Writer) int {
 	if merge { // ship_merge.go
 		return shipMerge(t, keep, stdout, stderr)
 	}
-	pr, err := pushAndOpen(t.main, t.branch, t.base, t.title, t.summary+"\n\nTask: "+t.id, nil)
+	pr, err := pushAndOpen(t.main, t.branch, t.base, t.title, prBody(t), nil)
 	var merged mergedPR
 	if errors.As(err, &merged) {
 		return notAccepted(stdout, fmt.Sprintf("%v; run horde ship %s %d", err, t.dir, int(merged)))

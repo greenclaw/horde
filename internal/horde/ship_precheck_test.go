@@ -70,7 +70,7 @@ func TestShipListsEveryMissingPrecondition(t *testing.T) {
 func TestShipCheckOnAReadyTask(t *testing.T) {
 	r := newDoneRig(t)
 	code, out := r.shipLocal("echo DONE", "--check", r.task)
-	if code != 0 || out != "ready: 5 check(s) passed\n" {
+	if code != 0 || out != "ready: 6 check(s) passed\n" { // the five of preShip and the PR text
 		t.Errorf("%d %q", code, out)
 	}
 	r.nothingShipped("ready", out)
