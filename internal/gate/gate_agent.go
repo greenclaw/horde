@@ -110,26 +110,28 @@ func parseReview(answer string) parsedReview {
 }
 
 var (
-	preambleBadRe = regexp.MustCompile(`(?i)F[0-9]|finding`)
+	preambleBadRe = regexp.MustCompile(`(?i)F[0-9]|finding|:[0-9]`) // ":<digit>" is a file:line reference
 	preambleLead  = "-*#|[(0123456789>"
 )
 
-// skipPreamble drops the text before the "No findings." line only when it is a Status paragraph: the first non-blank
-// line starts with "Status:" and no line starts with a list, heading, table, quote or number mark or mentions F<digit> or
-// "Finding". Anything else stays and parses as off the format (a whitelist: a finding in the preamble must never be
-// dropped). Text before findings or the verdict is never skipped.
+// skipPreamble drops the text before the "No findings." line only when it is one Status paragraph: the first non-blank
+// line starts with "Status:", no blank line splits it, and no line starts with a list, heading, table, quote or number
+// mark or names a file:line (":<digit>"), F<digit> or "Finding". Anything else stays and parses as off the format (a
+// whitelist: a finding in the preamble must never be dropped). Text before findings or the verdict is never skipped.
+// ponytail: a prose defect inside a one-paragraph Status line without file:line still reads clean; the shape cannot tell.
 func skipPreamble(lines []string) []string {
 	for i, l := range lines {
 		if strings.TrimRight(l, " \t\r") != "No findings." {
 			continue
 		}
-		first := true
+		first, gap := true, false
 		for _, p := range lines[:i] {
 			t := strings.TrimSpace(p)
 			if t == "" {
+				gap = !first
 				continue
 			}
-			if first && !strings.HasPrefix(t, "Status:") || strings.ContainsRune(preambleLead, rune(t[0])) || preambleBadRe.MatchString(t) || verdictRe.MatchString(p) {
+			if gap || first && !strings.HasPrefix(t, "Status:") || strings.ContainsRune(preambleLead, rune(t[0])) || preambleBadRe.MatchString(t) || verdictRe.MatchString(p) {
 				return lines
 			}
 			first = false
