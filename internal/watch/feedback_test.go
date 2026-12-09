@@ -210,7 +210,7 @@ func TestFeedbackFullTextWriteFailureIsLoud(t *testing.T) {
 	testkit.Write(t, filepath.Join(dir, "feedback"), "a file where the full-text dir goes") // the full text cannot be written
 	full := strings.Repeat("x", 5000)
 	var out, errb strings.Builder
-	code := run([]string{"feedback", full}, nil, &out, &errb)
+	code := run([]string{"feedback", full}, strings.NewReader(""), &out, &errb)
 	rows := testkit.FbRows[feedback.FeedbackRow](t, dir)
 	if len(rows) != 1 || rows[0].Cut != 5000 || len(rows[0].Text) != 4000 {
 		t.Fatalf("row: %+v", rows)
@@ -237,7 +237,7 @@ func TestFeedbackFullTextNeverReplacesAnotherText(t *testing.T) {
 		testkit.Write(t, feedback.FullTextPath(dir, feedback.FeedbackID(r)), kept+"other")
 	}
 	var out, errb strings.Builder
-	code := run([]string{"feedback", kept + "mine"}, nil, &out, &errb)
+	code := run([]string{"feedback", kept + "mine"}, strings.NewReader(""), &out, &errb)
 	r := testkit.FbRows[feedback.FeedbackRow](t, dir)[0]
 	id := feedback.FeedbackID(r)
 	if code != 1 || r.Cut != 4004 || out.String() != "" ||
@@ -258,7 +258,7 @@ func TestFeedbackFullTextNeverReplacesAnotherText(t *testing.T) {
 		}
 	}
 	errb.Reset()
-	if code := run([]string{"feedback", kept + "next"}, nil, &out, &errb); code != 1 || !strings.Contains(errb.String(), "already holds a different text") {
+	if code := run([]string{"feedback", kept + "next"}, strings.NewReader(""), &out, &errb); code != 1 || !strings.Contains(errb.String(), "already holds a different text") {
 		t.Errorf("unreadable: %d %q", code, errb.String())
 	}
 	rows := testkit.FbRows[feedback.FeedbackRow](t, dir)

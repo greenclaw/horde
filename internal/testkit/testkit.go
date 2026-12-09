@@ -353,9 +353,12 @@ var (
 	binErr  string
 )
 
-// Binary builds horde once per test run, under TestRoot, from a package directory two levels below the module root.
+// Binary builds horde once per test run, under TestRoot.
 func Binary(t *testing.T) string {
 	t.Helper()
+	if TestRoot == "" {
+		t.Fatal("testkit.Binary: TestMain did not call testkit.Setup")
+	}
 	binOnce.Do(func() {
 		dir := filepath.Join(TestRoot, "bin")
 		if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -363,7 +366,7 @@ func Binary(t *testing.T) string {
 			return
 		}
 		binPath = filepath.Join(dir, "horde")
-		if out, err := exec.Command("go", "build", "-o", binPath, "../../cmd/horde").CombinedOutput(); err != nil {
+		if out, err := exec.Command("go", "build", "-o", binPath, "horde/cmd/horde").CombinedOutput(); err != nil {
 			binErr = "go build: " + err.Error() + "\n" + string(out)
 		}
 	})
