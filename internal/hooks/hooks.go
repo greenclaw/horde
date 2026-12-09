@@ -271,6 +271,9 @@ func postTool(ev map[string]any) {
 				n := 1
 				e.Exit = &n
 			}
+			if backgroundMarked(resp) { // moved to the background after its timeout: no exit code yet, never a pass
+				e.BG = true
+			}
 		} else {
 			text, _ = ev["tool_response"].(string)
 		}
@@ -281,6 +284,32 @@ func postTool(ev map[string]any) {
 		e.Exit = &n
 	}
 	_ = report.AppendLedger(filepath.Join(main, ".horde", "ledger", session+".jsonl"), e)
+}
+
+// backgroundMarked fails safe: any tool_response key naming "background" whose value is true, a non-empty string or
+// a non-zero number marks the call as backgrounded (Claude Code 2.1.340 sends backgroundTaskId; testdata). OK stays
+// as for run_in_background: a bg row never proves a check.
+func backgroundMarked(resp map[string]any) bool {
+	for k, v := range resp {
+		if !strings.Contains(strings.ToLower(k), "background") {
+			continue
+		}
+		switch v := v.(type) {
+		case bool:
+			if v {
+				return true
+			}
+		case string:
+			if v != "" {
+				return true
+			}
+		case float64:
+			if v != 0 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func truncate(s string, n int) string {
