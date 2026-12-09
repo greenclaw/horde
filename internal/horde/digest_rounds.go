@@ -15,6 +15,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"horde/internal/executor"
 )
 
 var (
@@ -187,7 +189,7 @@ func (d *digest) addRoundsTask(cells map[[3]string]*roundsAcc, dir string) {
 		d.note("skipped fix rounds of %s: %v", dir, err)
 	}
 	for _, e := range entries {
-		if !fixRoundRe.MatchString(e.Name()) {
+		if !executor.FixRoundRe.MatchString(e.Name()) {
 			continue
 		}
 		rounds++

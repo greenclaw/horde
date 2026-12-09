@@ -1,4 +1,4 @@
-package horde
+package executor
 
 // Send: `horde send` collects and prints the executor's status itself, then sends unless the branch head is one the
 // lead has not seen: neither that of the previous status.json nor that of the last accepted report (stop-check.json).
@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -30,13 +31,13 @@ const (
 
 // How long a queued send is asked about. agent-deck watches a typed message for two minutes before it settles it.
 var (
-	sendPollEvery = time.Second
-	sendPollLimit = 5 * time.Minute
+	SendPollEvery = time.Second
+	SendPollLimit = 5 * time.Minute
 )
 
-// sendRow is one line of sends.jsonl. head is the branch head at the attempt, status_at the time of the status.json
+// SendRow is one line of sends.jsonl. head is the branch head at the attempt, status_at the time of the status.json
 // it was made on (for a pause: the last one there was); either is empty when unknown.
-type sendRow struct {
+type SendRow struct {
 	At       string `json:"at"`
 	Kind     string `json:"kind"` // message, pause, model or fix-round
 	File     string `json:"file"`
@@ -49,7 +50,7 @@ type sendRow struct {
 	By       string `json:"by,omitempty"`     // kind fix-round: who wrote the round (gate)
 }
 
-func runSend(args []string, stdout, stderr io.Writer) int {
+func RunSend(args []string, stdout, stderr io.Writer) int {
 	keep := slices.Contains(args, keepModelFlag)
 	args = slices.DeleteFunc(slices.Clone(args), func(a string) bool { return a == keepModelFlag })
 	pause := len(args) == 2 && args[0] == "--pause"
@@ -57,12 +58,12 @@ func runSend(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, sendUsage)
 		return 64
 	}
-	if keep && (pause || !fixRoundFile.MatchString(filepath.Base(args[1]))) {
+	if keep && (pause || !FixRoundFile.MatchString(filepath.Base(args[1]))) {
 		fmt.Fprintln(stderr, "horde: "+keepModelFlag+" goes with a fix-round-<N>.md file")
 		return 64
 	}
 	task, file := args[0], args[1]
-	row := sendRow{Kind: "message"}
+	row := SendRow{Kind: "message"}
 	if pause {
 		task, file = args[1], ""
 		row.Kind = "pause"
@@ -82,18 +83,18 @@ func runSend(args []string, stdout, stderr io.Writer) int {
 	code := 1
 	msg := pauseText
 	var sess deck.DeckSession
-	var meta statusProfileRow
+	var meta StatusProfileRow
 	if !pause {
-		msg, err = sendFileText(row.File)
+		msg, err = SendFileText(row.File)
 	}
 	if err == nil && !pause {
-		err = decisionNote(dir, row.File)
+		err = DecisionNote(dir, row.File)
 	}
 	if err == nil {
 		sess, meta, err = prepareSend(dir, &row, stdout)
 	}
 	if err != nil {
-		row.Result = "refused: " + foldLines(err.Error())
+		row.Result = "refused: " + FoldLines(err.Error())
 		fmt.Fprintf(stderr, "horde: send %s\n", row.Result)
 	} else if !pause && !keep && escalates(row.File, msg, meta) && !alreadySwitched(dir) {
 		if why := switchToOpus(dir, sess, row, stderr); why != "" {
@@ -110,10 +111,10 @@ func runSend(args []string, stdout, stderr io.Writer) int {
 			} else if err := recordStatus(dir, v, &row); err != nil {
 				why, next = err.Error(), ""
 			}
-			row.Result = "refused: " + foldLines(why)
+			row.Result = "refused: " + FoldLines(why)
 			fmt.Fprintf(stderr, "horde: send %s%s\n", row.Result, next)
 			row.At = time.Now().UTC().Format(time.RFC3339)
-			if err := appendSendRow(dir, row); err != nil {
+			if err := AppendSendRow(dir, row); err != nil {
 				fmt.Fprintln(stderr, "horde: sends.jsonl not written:", err)
 			}
 			return 1
@@ -138,13 +139,13 @@ func runSend(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	row.At = time.Now().UTC().Format(time.RFC3339)
-	if err := appendSendRow(dir, row); err != nil {
+	if err := AppendSendRow(dir, row); err != nil {
 		fmt.Fprintln(stderr, "horde: sends.jsonl not written:", err)
 	}
 	return code
 }
 
-func sendFileText(file string) (string, error) {
+func SendFileText(file string) (string, error) {
 	text, err := os.ReadFile(file)
 	if err == nil && len(bytes.TrimSpace(text)) == 0 {
 		err = fmt.Errorf("%s is empty", file)
@@ -185,7 +186,7 @@ func freshStatus(dir string) (statusView, error) {
 }
 
 // showStatus prints a fresh status and puts its head in the row.
-func showStatus(dir string, v statusView, row *sendRow, stdout io.Writer) {
+func showStatus(dir string, v statusView, row *SendRow, stdout io.Writer) {
 	fmt.Fprintf(stdout, "send: status of %s:\n", filepath.Base(dir))
 	writeStatusOutput(stdout, v)
 	row.Head = ""
@@ -196,7 +197,7 @@ func showStatus(dir string, v statusView, row *sendRow, stdout io.Writer) {
 
 // recordStatus makes v the lead's last look. Only a send that goes on to delivery, or is refused for a moved head, may
 // call it: any other refusal must leave the baseline where it was.
-func recordStatus(dir string, v statusView, row *sendRow) error {
+func recordStatus(dir string, v statusView, row *SendRow) error {
 	at, err := writeStatusRecord(dir, v)
 	if err != nil {
 		return fmt.Errorf("status.json not written: %w", err)
@@ -207,7 +208,7 @@ func recordStatus(dir string, v statusView, row *sendRow) error {
 
 // prepareSend returns the executor's session and its tool, or why nothing may be sent. A message needs a fresh status,
 // a branch head the lead has seen (or no seen head at all) and a live session; a pause needs only the session.
-func prepareSend(dir string, row *sendRow, stdout io.Writer) (sess deck.DeckSession, meta statusProfileRow, err error) {
+func prepareSend(dir string, row *SendRow, stdout io.Writer) (sess deck.DeckSession, meta StatusProfileRow, err error) {
 	if row.Kind == "pause" {
 		return preparePause(dir, row)
 	}
@@ -239,15 +240,15 @@ func prepareSend(dir string, row *sendRow, stdout io.Writer) (sess deck.DeckSess
 	return sess, r, nil
 }
 
-func preparePause(dir string, row *sendRow) (sess deck.DeckSession, meta statusProfileRow, err error) {
-	var seen taskStatusRecord
+func preparePause(dir string, row *SendRow) (sess deck.DeckSession, meta StatusProfileRow, err error) {
+	var seen TaskStatusRecord
 	if data, err := os.ReadFile(filepath.Join(dir, "status.json")); err == nil {
 		_ = json.Unmarshal(data, &seen)
 	}
 	row.StatusAt = seen.At
 	ex, exErr := findSendExecutor(dir)
 	row.Head = ex.head
-	notFound := func(err error) (deck.DeckSession, statusProfileRow, error) {
+	notFound := func(err error) (deck.DeckSession, StatusProfileRow, error) {
 		return deck.DeckSession{}, meta, fmt.Errorf("the executor's session cannot be found: %w", err)
 	}
 	if exErr != nil {
@@ -326,24 +327,23 @@ func findSendExecutor(dir string) (sendExecutor, error) {
 func sendAndProve(s deck.DeckSession, msg string) (result, sendID string, proven bool) {
 	sendID, err := deck.SendQueued(s, msg)
 	if err != nil {
-		return "failed: " + foldLines(err.Error()), "", false
+		return "failed: " + FoldLines(err.Error()), "", false
 	}
-	q := queuedSend{Profile: s.Profile, SendID: sendID}
-	for deadline := time.Now().Add(sendPollLimit); ; time.Sleep(sendPollEvery) {
-		st, err := sendStatus(q)
+	for deadline := time.Now().Add(SendPollLimit); ; time.Sleep(SendPollEvery) {
+		st, err := deck.SendStatus(s.Profile, sendID)
 		var exit *exec.ExitError
 		switch {
 		case err == nil && st.State == "landed":
 			return st.State, sendID, true
 		case err == nil && (st.State == "failed" || st.State == "uncertain" || st.Settled):
-			return strings.TrimSuffix(st.State+": "+foldLines(st.Reason), ": "), sendID, false
+			return strings.TrimSuffix(st.State+": "+FoldLines(st.Reason), ": "), sendID, false
 		case sendID == "" || errors.As(err, &exit) && exit.ExitCode() == 2: // no answer will come
-			return "uncertain: " + foldLines(err.Error()), sendID, false
+			return "uncertain: " + FoldLines(err.Error()), sendID, false
 		case time.Now().Before(deadline):
 		case err != nil:
-			return "uncertain: " + foldLines(err.Error()), sendID, false
+			return "uncertain: " + FoldLines(err.Error()), sendID, false
 		default:
-			return fmt.Sprintf("uncertain: still %s after %s, it may yet arrive", st.State, sendPollLimit), sendID, false
+			return fmt.Sprintf("uncertain: still %s after %s, it may yet arrive", st.State, SendPollLimit), sendID, false
 		}
 	}
 }
@@ -365,7 +365,7 @@ func sendDirect(s deck.DeckSession, msg string) (result string, proven bool) {
 		Error    string `json:"error"`
 	}
 	_ = json.Unmarshal(out.Bytes(), &r) // no readable verdict is a failure below
-	verdict := foldLines(strings.TrimSuffix(r.Delivery+": "+r.Error, ": "))
+	verdict := FoldLines(strings.TrimSuffix(r.Delivery+": "+r.Error, ": "))
 	switch {
 	case err == nil && strings.HasPrefix(r.Delivery, "delivered"):
 		return verdict, true
@@ -379,14 +379,14 @@ func sendDirect(s deck.DeckSession, msg string) (result string, proven bool) {
 	if err != nil {
 		why = err.Error() + ": " + why
 	}
-	return "failed: no delivery verdict: " + foldLines(why), false
+	return "failed: no delivery verdict: " + FoldLines(why), false
 }
 
-// foldLines folds any text, such as another program's stderr, into one line.
-func foldLines(s string) string { return strings.Join(strings.Fields(s), " ") }
+// FoldLines folds any text, such as another program's stderr, into one line.
+func FoldLines(s string) string { return strings.Join(strings.Fields(s), " ") }
 
-// appendSendRow adds one line with a single O_APPEND write, so concurrent sends do not interleave.
-func appendSendRow(dir string, row sendRow) error {
+// AppendSendRow adds one line with a single O_APPEND write, so concurrent sends do not interleave.
+func AppendSendRow(dir string, row SendRow) error {
 	data, err := json.Marshal(row)
 	if err != nil {
 		return err
@@ -400,4 +400,29 @@ func appendSendRow(dir string, row sendRow) error {
 		err = cerr
 	}
 	return err
+}
+
+// DecisionNote refuses a fix-round-N.md with N >= 3 unless the lead's decision-round-N.md exists and has text.
+func DecisionNote(dir, file string) error {
+	m := FixRoundFile.FindStringSubmatch(filepath.Base(file))
+	if m == nil {
+		return nil
+	}
+	n, err := strconv.Atoi(m[1])
+	if err != nil {
+		return fmt.Errorf("%s: the round number is not readable; name the file fix-round-<N>.md with a small N", filepath.Base(file))
+	}
+	if n < 3 {
+		return nil
+	}
+	round := strconv.Itoa(n) // fix-round-03.md is round 3
+	note := filepath.Join(dir, "decision-round-"+round+".md")
+	data, err := os.ReadFile(note)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("cannot read %s: %w", note, err)
+	}
+	if len(bytes.TrimSpace(data)) == 0 {
+		return fmt.Errorf("round %s needs the lead's decision on the labels first: write %s (delegate skill step 6.4)", round, note)
+	}
+	return nil
 }

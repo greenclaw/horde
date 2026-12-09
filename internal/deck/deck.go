@@ -320,3 +320,24 @@ func NoTmux(err error) bool {
 	return errors.Is(err, exec.ErrNotFound) || strings.Contains(msg, "no server running") ||
 		strings.Contains(msg, "error connecting to") && strings.Contains(msg, "No such file or directory")
 }
+
+type SendState struct {
+	State   string `json:"state"` // queued, typing, typed, uncertain, submitted, landed or failed
+	Reason  string `json:"reason"`
+	Settled bool   `json:"settled"` // typed or submitted will not change any more
+}
+
+func SendStatus(profile, sendID string) (SendState, error) {
+	var st SendState
+	if sendID == "" {
+		return st, errors.New("agent-deck gave no send_id")
+	}
+	out, err := repo.DoneRun(".", "agent-deck", DeckArgs(profile, "session", "send-status", sendID, "--json")...)
+	if err != nil {
+		return st, err
+	}
+	if err := json.Unmarshal([]byte(out), &st); err != nil || st.State == "" {
+		return st, fmt.Errorf("agent-deck session send-status: no state in %q", out)
+	}
+	return st, nil
+}

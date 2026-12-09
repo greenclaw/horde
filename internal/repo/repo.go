@@ -1,6 +1,7 @@
 package repo
 
 import (
+	"bufio"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -187,4 +188,20 @@ func Nested(m map[string]any, path ...string) any {
 		v = mm[k]
 	}
 	return v
+}
+
+const maxLine = 256 << 20 // a longer transcript line is reported as unreadable
+
+// EachLine calls fn for every line of a file until it returns false; the slice is valid only during the call.
+func EachLine(path string, buf []byte, fn func([]byte) bool) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	sc.Buffer(buf, maxLine)
+	for sc.Scan() && fn(sc.Bytes()) {
+	}
+	return sc.Err()
 }

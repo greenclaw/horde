@@ -11,6 +11,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"horde/internal/repo"
 )
 
 var (
@@ -138,7 +140,7 @@ func (r workRule) folder(name string) bool {
 
 // firstCwd is the first string cwd among a transcript's rows; the file is read no further than that row.
 func firstCwd(path string, buf []byte) (cwd string, found bool, err error) {
-	err = eachLine(path, buf, func(line []byte) bool {
+	err = repo.EachLine(path, buf, func(line []byte) bool {
 		if !bytes.Contains(line, []byte(`"cwd"`)) {
 			return true
 		}

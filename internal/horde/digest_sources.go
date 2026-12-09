@@ -175,7 +175,7 @@ func (d *digest) readLedgerRepeats(repos []string) {
 func (d *digest) ledgerRows(path string, buf []byte) []report.Entry {
 	var rows []report.Entry
 	byID := map[string]int{}
-	err := eachLine(path, buf, func(line []byte) bool {
+	err := repo.EachLine(path, buf, func(line []byte) bool {
 		row := d.decodeRow("ledgers", line)
 		if repo.Str(row, "cmd") == "" {
 			return true
@@ -214,7 +214,7 @@ func (d *digest) readFeedback(home string) {
 	}
 	kinds := map[string][]row{}
 	neither := 0
-	err = eachLine(path, make([]byte, 64<<10), func(line []byte) bool {
+	err = repo.EachLine(path, make([]byte, 64<<10), func(line []byte) bool {
 		r := d.decodeRow("feedback", line)
 		if r == nil {
 			return true

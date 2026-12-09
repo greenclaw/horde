@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"horde/internal/executor"
 	"horde/internal/report"
 	"horde/internal/testkit"
 )
@@ -63,7 +64,7 @@ func (r *deckRig) transcript(wt, status, path string) {
 
 func sendRowAt(t *testing.T, dir, kind, result string, at time.Time) {
 	t.Helper()
-	if err := appendSendRow(dir, sendRow{At: at.UTC().Format(time.RFC3339), Kind: kind, Result: result}); err != nil {
+	if err := executor.AppendSendRow(dir, executor.SendRow{At: at.UTC().Format(time.RFC3339), Kind: kind, Result: result}); err != nil {
 		t.Fatal(err)
 	}
 }

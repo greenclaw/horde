@@ -31,7 +31,7 @@ func TestWatchStalledAntigravityFoundByWorkspace(t *testing.T) {
 		t.Skip("no sqlite3")
 	}
 	r, convDir, brief, wt := watchAgyRig(t, "WSW1")
-	agySummariesDB(t, filepath.Dir(convDir), [][4]string{{"conv-wsw-uuid", "0", "file://" + wt, "WSW1 Fix Round 2"}})
+	testkit.AgySummariesDB(t, filepath.Dir(convDir), [][4]string{{"conv-wsw-uuid", "0", "file://" + wt, "WSW1 Fix Round 2"}})
 	oldTime := time.Now().Add(-20 * time.Minute).Truncate(time.Second)
 	p := filepath.Join(convDir, "conv-wsw-uuid.db")
 	testkit.Write(t, p, "db")

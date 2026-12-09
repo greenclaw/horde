@@ -1,4 +1,4 @@
-package horde
+package executor
 
 // Escalation: round 2 or later of a fix-round file that holds an [execution] or [review] finding, sent to a sonnet Claude Code
 // executor, first switches that session to opus in place (agent-deck's own /model runner, whose verdict is the proof).
@@ -24,7 +24,7 @@ import (
 const keepModelFlag = "--keep-model"
 
 var (
-	fixRoundFile   = regexp.MustCompile(`^fix-round-([0-9]+)\.md$`)
+	FixRoundFile   = regexp.MustCompile(`^fix-round-([0-9]+)\.md$`)
 	executionLine  = regexp.MustCompile(`^\s*(?:(?:[-*]|[0-9]+\.)\s+)?\[(?:execution|review)\]`) // [review]: a round horde gate wrote
 	switchWaitIdle = "2m"
 	switchTimeout  = 5 * time.Minute
@@ -32,8 +32,8 @@ var (
 
 // escalates reports whether sending text, read from file, to row's session must first switch it to opus. It does not
 // look at the pause, the --keep-model flag or an earlier switch.
-func escalates(file, text string, r statusProfileRow) bool {
-	m := fixRoundFile.FindStringSubmatch(filepath.Base(file))
+func escalates(file, text string, r StatusProfileRow) bool {
+	m := FixRoundFile.FindStringSubmatch(filepath.Base(file))
 	if m == nil || r.Tool != "claude" || modelFamily(r.Model) != "sonnet" {
 		return false
 	}
@@ -63,14 +63,14 @@ func lastSwitchedModel(dir string) string {
 
 // lastSwitched is the last successful model row of sends.jsonl; a missing file is no row, any other read error is
 // returned.
-func lastSwitched(dir string) (sendRow, error) {
+func lastSwitched(dir string) (SendRow, error) {
 	data, err := os.ReadFile(filepath.Join(dir, "sends.jsonl"))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return sendRow{}, err
+		return SendRow{}, err
 	}
-	var last sendRow
+	var last SendRow
 	for _, line := range strings.Split(string(data), "\n") {
-		var r sendRow
+		var r SendRow
 		if json.Unmarshal([]byte(line), &r) == nil && r.Kind == "model" && strings.HasPrefix(r.Result, "switched") {
 			last = r
 		}
@@ -79,24 +79,24 @@ func lastSwitched(dir string) (sendRow, error) {
 }
 
 // switchToOpus is the escalation's switch: switchRow with the send's own row, so the row keeps its file and head.
-func switchToOpus(dir string, sess deck.DeckSession, row sendRow, stderr interface{ Write([]byte) (int, error) }) string {
+func switchToOpus(dir string, sess deck.DeckSession, row SendRow, stderr interface{ Write([]byte) (int, error) }) string {
 	return switchRow(dir, sess, row, "opus", stderr)
 }
 
 // switchModel switches sess to model and records the attempt, with the reason, in sends.jsonl. It returns "" when the
 // switch is proven, else why not.
 func switchModel(dir string, sess deck.DeckSession, model, reason string, stderr interface{ Write([]byte) (int, error) }) string {
-	return switchRow(dir, sess, sendRow{Reason: reason}, model, stderr)
+	return switchRow(dir, sess, SendRow{Reason: reason}, model, stderr)
 }
 
 // switchRow runs the switch and records its attempt. A failed persist step is only a warning.
-func switchRow(dir string, sess deck.DeckSession, row sendRow, model string, stderr interface{ Write([]byte) (int, error) }) string {
+func switchRow(dir string, sess deck.DeckSession, row SendRow, model string, stderr interface{ Write([]byte) (int, error) }) string {
 	why := runModelCommand(sess, model)
 	row.Kind, row.Model, row.SendID = "model", model, ""
 	if why == "" {
 		row.Result = "switched"
 		if out, errOut, err := deckRun(sess, "session", "set", sess.ID, "model", model); err != nil {
-			f := foldLines(err.Error() + ": " + out + errOut)
+			f := FoldLines(err.Error() + ": " + out + errOut)
 			row.Result += "; set failed: " + f
 			fmt.Fprintln(stderr, "horde: warning: session set model "+model+" failed:", f)
 		}
@@ -104,7 +104,7 @@ func switchRow(dir string, sess deck.DeckSession, row sendRow, model string, std
 		row.Result = "refused: " + why
 	}
 	row.At = time.Now().UTC().Format(time.RFC3339)
-	if err := appendSendRow(dir, row); err != nil {
+	if err := AppendSendRow(dir, row); err != nil {
 		fmt.Fprintln(stderr, "horde: sends.jsonl not written:", err)
 	}
 	return why
@@ -122,13 +122,13 @@ func runModelCommand(sess deck.DeckSession, model string) string {
 	case jsonErr == nil && v.OK != nil && *v.OK && err == nil:
 		return ""
 	case v.Error != "":
-		return foldLines(v.Error)
+		return FoldLines(v.Error)
 	case err != nil:
-		return foldLines(err.Error() + ": " + out + errOut)
+		return FoldLines(err.Error() + ": " + out + errOut)
 	case jsonErr != nil:
-		return "no readable verdict: " + foldLines(out+errOut)
+		return "no readable verdict: " + FoldLines(out+errOut)
 	}
-	return "verdict is not ok: " + foldLines(out+errOut)
+	return "verdict is not ok: " + FoldLines(out+errOut)
 }
 
 // deckRun runs agent-deck in sess's profile and returns stdout and stderr apart.

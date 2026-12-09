@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"horde/internal/repo"
 )
 
 const (
@@ -174,7 +176,7 @@ func rawString(data json.RawMessage) (s string) {
 // levels it needs are decoded, so an odd field elsewhere does not drop a row and the input keeps its key order.
 // It stops at the last wanted id, so it counts no skipped rows.
 func collectCommands(path string, buf []byte, wanted map[string]occurrence, cands map[string][]sampleCand) error {
-	return eachLine(path, buf, func(line []byte) bool {
+	return repo.EachLine(path, buf, func(line []byte) bool {
 		if !bytes.Contains(line, []byte(`"tool_use"`)) {
 			return true
 		}

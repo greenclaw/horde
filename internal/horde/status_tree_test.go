@@ -1,6 +1,7 @@
 package horde
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -8,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"horde/internal/executor"
 	"horde/internal/report"
 	"horde/internal/testkit"
 )
@@ -45,13 +47,29 @@ func (r *statusRig) stopCheck(sc report.StopCheck) {
 	testkit.Write(r.t, filepath.Join(r.taskDir, "stop-check.json"), string(b))
 }
 
+// reportLine is the report field of the status output (a multi-line value joined back with newlines).
 func (r *statusRig) reportLine() string {
 	r.t.Helper()
-	brief, err := report.ParseBrief(filepath.Join(r.taskDir, "brief.md"))
-	if err != nil {
-		r.t.Fatal(err)
+	var out, errBuf bytes.Buffer
+	if code := executor.RunStatus([]string{r.taskDir}, &out, &errBuf); code != 0 {
+		r.t.Fatalf("status exit %d: %s", code, errBuf.String())
 	}
-	return collectTaskStatus(r.taskDir, brief).report
+	var lines []string
+	in := false
+	for _, line := range strings.Split(out.String(), "\n") {
+		switch {
+		case strings.HasPrefix(line, "report: "):
+			return strings.TrimPrefix(line, "report: ")
+		case line == "report:":
+			in = true
+		case in && strings.HasPrefix(line, "  "):
+			lines = append(lines, strings.TrimPrefix(line, "  "))
+		case in:
+			return strings.Join(lines, "\n")
+		}
+	}
+	r.t.Fatalf("no report field in the status output: %q", out.String())
+	return ""
 }
 
 func TestStatusReportChecksExecutorTree(t *testing.T) {

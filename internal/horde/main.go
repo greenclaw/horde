@@ -41,6 +41,7 @@ import (
 	"strconv"
 	"strings"
 
+	"horde/internal/executor"
 	"horde/internal/hooks"
 	"horde/internal/repo"
 	"horde/internal/report"
@@ -105,13 +106,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runLaunch(args[1:], stdout, stderr)
 	}
 	if len(args) > 0 && args[0] == "status" {
-		return runStatus(args[1:], stdout, stderr)
+		return executor.RunStatus(args[1:], stdout, stderr)
 	}
 	if len(args) > 0 && args[0] == "model" {
-		return runModel(args[1:], stdout, stderr)
+		return executor.RunModel(args[1:], stdout, stderr)
 	}
 	if len(args) > 0 && args[0] == "send" {
-		return runSend(args[1:], stdout, stderr)
+		return executor.RunSend(args[1:], stdout, stderr)
 	}
 	if len(args) > 0 && args[0] == "feedback" {
 		return runFeedback(args[1:], stdout, stderr)

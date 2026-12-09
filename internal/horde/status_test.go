@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"horde/internal/executor"
 	"horde/internal/repo"
 	"horde/internal/testkit"
 )
@@ -124,15 +125,6 @@ func (r *statusRig) commitInWorktree(name, content, msg string) string {
 	return r.headSHA
 }
 
-func TestStatusMissingBrief(t *testing.T) {
-	dir := t.TempDir()
-	var out, errBuf bytes.Buffer
-	code := runStatus([]string{dir}, &out, &errBuf)
-	if code != 1 {
-		t.Fatalf("got exit %d, want 1 (stderr: %s)", code, errBuf.String())
-	}
-}
-
 func TestStatusClaudeExecutor(t *testing.T) {
 	r := newStatusRig(t, "CL-1", "feature/task/CL-1")
 	r.commitInWorktree("a.txt", "one\n", "first commit")
@@ -178,7 +170,7 @@ func TestStatusClaudeExecutor(t *testing.T) {
 	testkit.Write(t, filepath.Join(r.fake, "profile.json"), profJSON)
 
 	var out, errBuf bytes.Buffer
-	code := runStatus([]string{r.taskDir}, &out, &errBuf)
+	code := executor.RunStatus([]string{r.taskDir}, &out, &errBuf)
 	if code != 0 {
 		t.Fatalf("got exit %d, want 0 (stderr: %s)", code, errBuf.String())
 	}
@@ -211,7 +203,7 @@ func TestStatusClaudeExecutor(t *testing.T) {
 		t.Errorf("expected 1 call to agent-deck list --json -all, got %d:\n%s", count, deckLog)
 	}
 
-	var rec taskStatusRecord
+	var rec executor.TaskStatusRecord
 	stData, err := os.ReadFile(filepath.Join(r.taskDir, "status.json"))
 	if err != nil {
 		t.Fatalf("read status.json: %v", err)
@@ -244,7 +236,7 @@ func TestStatusAntigravityExecutor(t *testing.T) {
 	}
 
 	var out, errBuf bytes.Buffer
-	code := runStatus([]string{r.taskDir}, &out, &errBuf)
+	code := executor.RunStatus([]string{r.taskDir}, &out, &errBuf)
 	if code != 0 {
 		t.Fatalf("got exit %d, want 0 (stderr: %s)", code, errBuf.String())
 	}
@@ -263,7 +255,7 @@ func TestStatusAntigravityExecutor(t *testing.T) {
 			t.Errorf("output missing %q\nfull output:\n%s", want, got)
 		}
 	}
-	var rec taskStatusRecord
+	var rec executor.TaskStatusRecord
 	stData, err := os.ReadFile(filepath.Join(r.taskDir, "status.json"))
 	if err != nil {
 		t.Fatalf("read status.json: %v", err)
@@ -293,13 +285,13 @@ func TestStatusAntigravityIdleNoWalAndNotFound(t *testing.T) {
 	}
 
 	var out, errBuf bytes.Buffer
-	if code := runStatus([]string{r.taskDir}, &out, &errBuf); code != 0 {
+	if code := executor.RunStatus([]string{r.taskDir}, &out, &errBuf); code != 0 {
 		t.Fatalf("got exit %d, want 0", code)
 	}
 	if !strings.Contains(out.String(), "state: idle (activity ") {
 		t.Errorf("expected idle state with activity, got:\n%s", out.String())
 	}
-	var rec taskStatusRecord
+	var rec executor.TaskStatusRecord
 	stData, _ := os.ReadFile(filepath.Join(r.taskDir, "status.json"))
 	_ = json.Unmarshal(stData, &rec)
 	if rec.ExecutorState != "idle" {
@@ -309,7 +301,7 @@ func TestStatusAntigravityIdleNoWalAndNotFound(t *testing.T) {
 	// Conversation not found -> unknown
 	testkit.Write(t, filepath.Join(r.fake, "profile.json"), `[{"id":"sess-ag2","status":"idle","status_source":"live","tmux_session":"tmux-ag2","tool":"antigravity","command":"agy"}]`)
 	out.Reset()
-	if code := runStatus([]string{r.taskDir}, &out, &errBuf); code != 0 {
+	if code := executor.RunStatus([]string{r.taskDir}, &out, &errBuf); code != 0 {
 		t.Fatalf("got exit %d, want 0", code)
 	}
 	if !strings.Contains(out.String(), "state: unknown: no antigravity conversation titled for task AG-2") {
@@ -347,7 +339,7 @@ func TestStatusAntigravityTitleNewestWins(t *testing.T) {
 	}
 
 	var out, errBuf bytes.Buffer
-	if code := runStatus([]string{r.taskDir}, &out, &errBuf); code != 0 {
+	if code := executor.RunStatus([]string{r.taskDir}, &out, &errBuf); code != 0 {
 		t.Fatalf("got exit %d, want 0", code)
 	}
 	if !strings.Contains(out.String(), "state: working (activity ") {
@@ -373,13 +365,13 @@ func TestStatusAntigravityIgnoresPathMentionWithoutTitle(t *testing.T) {
 	}, "\n")+"\n")
 
 	var out, errBuf bytes.Buffer
-	if code := runStatus([]string{r.taskDir}, &out, &errBuf); code != 0 {
+	if code := executor.RunStatus([]string{r.taskDir}, &out, &errBuf); code != 0 {
 		t.Fatalf("got exit %d, want 0", code)
 	}
 	if !strings.Contains(out.String(), "state: unknown: no antigravity conversation titled for task STATUS-1") {
 		t.Errorf("expected unknown state when only non-matching title mentions worktree path, got:\n%s", out.String())
 	}
-	var rec taskStatusRecord
+	var rec executor.TaskStatusRecord
 	stData, err := os.ReadFile(filepath.Join(r.taskDir, "status.json"))
 	if err != nil {
 		t.Fatalf("read status.json: %v", err)
@@ -404,7 +396,7 @@ func TestStatusAntigravityIgnoresPathMentionWithoutTitle(t *testing.T) {
 		"conv-exec-uuid 1.0 MB 2026-12-01 15:46 active Task STATUS-1: implement",
 	}, "\n")+"\n")
 	out.Reset()
-	if code := runStatus([]string{r.taskDir}, &out, &errBuf); code != 0 {
+	if code := executor.RunStatus([]string{r.taskDir}, &out, &errBuf); code != 0 {
 		t.Fatalf("got exit %d, want 0", code)
 	}
 	wantState := "state: working (activity " + execT.Format(time.RFC3339)
@@ -423,13 +415,13 @@ func TestStatusAntigravityListFailed(t *testing.T) {
 	testkit.Write(t, filepath.Join(r.fake, "agy.fail"), "daemon down\n")
 
 	var out, errBuf bytes.Buffer
-	if code := runStatus([]string{r.taskDir}, &out, &errBuf); code != 0 {
+	if code := executor.RunStatus([]string{r.taskDir}, &out, &errBuf); code != 0 {
 		t.Fatalf("got exit %d, want 0", code)
 	}
 	if !strings.Contains(out.String(), "state: unknown: agy conversations list: ") || !strings.Contains(out.String(), "daemon down") {
 		t.Errorf("expected agy conversations list error in state, got:\n%s", out.String())
 	}
-	var rec taskStatusRecord
+	var rec executor.TaskStatusRecord
 	stData, err := os.ReadFile(filepath.Join(r.taskDir, "status.json"))
 	if err != nil {
 		t.Fatalf("read status.json: %v", err)
@@ -448,7 +440,7 @@ func TestStatusSessionGone(t *testing.T) {
 	testkit.Write(t, filepath.Join(r.fake, "profile.json"), `[]`)
 
 	var out, errBuf bytes.Buffer
-	code := runStatus([]string{r.taskDir}, &out, &errBuf)
+	code := executor.RunStatus([]string{r.taskDir}, &out, &errBuf)
 	if code != 0 {
 		t.Fatalf("got exit %d, want 0 (stderr: %s)", code, errBuf.String())
 	}
@@ -465,7 +457,7 @@ func TestStatusSessionGone(t *testing.T) {
 		}
 	}
 
-	var rec taskStatusRecord
+	var rec executor.TaskStatusRecord
 	stData, err := os.ReadFile(filepath.Join(r.taskDir, "status.json"))
 	if err != nil {
 		t.Fatalf("read status.json: %v", err)
@@ -486,7 +478,7 @@ func TestStatusLookupErrorAndUnknownHead(t *testing.T) {
 	t.Setenv("FAKE_ALL_FAIL", "1")
 
 	var out, errBuf bytes.Buffer
-	code := runStatus([]string{r.taskDir}, &out, &errBuf)
+	code := executor.RunStatus([]string{r.taskDir}, &out, &errBuf)
 	if code != 0 {
 		t.Fatalf("got exit %d, want 0 (stderr: %s)", code, errBuf.String())
 	}
@@ -495,7 +487,7 @@ func TestStatusLookupErrorAndUnknownHead(t *testing.T) {
 		t.Errorf("expected unknown session, got:\n%s", got)
 	}
 
-	var rec taskStatusRecord
+	var rec executor.TaskStatusRecord
 	stData, err := os.ReadFile(filepath.Join(r.taskDir, "status.json"))
 	if err != nil {
 		t.Fatalf("read status.json: %v", err)

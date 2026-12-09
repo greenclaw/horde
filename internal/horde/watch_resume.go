@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"horde/internal/deck"
+	"horde/internal/executor"
 	"horde/internal/repo"
 	"horde/internal/report"
 )
@@ -184,13 +185,13 @@ func resumeExecutor(taskID, taskDir, repoCanon string, sc report.StopCheck, hasS
 	sendID, err := deck.SendQueued(execSess.DeckSession, resumeText)
 	result := "queued"
 	if err != nil {
-		result = "failed: " + foldLines(err.Error())
+		result = "failed: " + executor.FoldLines(err.Error())
 	}
-	if rerr := appendSendRow(taskDir, sendRow{At: now.UTC().Format(time.RFC3339), Kind: "resume", Result: result, SendID: sendID}); rerr != nil {
+	if rerr := executor.AppendSendRow(taskDir, executor.SendRow{At: now.UTC().Format(time.RFC3339), Kind: "resume", Result: result, SendID: sendID}); rerr != nil {
 		warn("%s: sends.jsonl not written: %v", taskID, rerr)
 	}
 	if err != nil {
-		return raise("the resume message could not be queued: " + foldLines(err.Error()))
+		return raise("the resume message could not be queued: " + executor.FoldLines(err.Error()))
 	}
 	state.Sends = append(state.Sends, queuedSend{Session: execSess.ID, Profile: execSess.Profile, SendID: sendID, At: now, Events: []string{id}})
 	state.track(id, execSess.ID).Offered = now
@@ -209,7 +210,7 @@ func openWork(taskDir string, sc report.StopCheck, hasSC bool, scPath string, wa
 	}
 	var lastMsg, lastPause time.Time
 	for _, line := range strings.Split(string(data), "\n") {
-		var r sendRow
+		var r executor.SendRow
 		if json.Unmarshal([]byte(line), &r) != nil {
 			continue
 		}
@@ -250,7 +251,7 @@ func lastOverload(path string) (at string, overloaded bool, err error) {
 		return "", false, errors.New("transcript path is unknown")
 	}
 	found := false
-	err = eachLine(path, make([]byte, 1<<20), func(line []byte) bool {
+	err = repo.EachLine(path, make([]byte, 1<<20), func(line []byte) bool {
 		if !bytes.Contains(line, []byte(`"assistant"`)) && !bytes.Contains(line, []byte(`"user"`)) {
 			return true
 		}
