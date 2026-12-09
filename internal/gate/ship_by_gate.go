@@ -4,7 +4,6 @@ package gate
 // itself, which runs every acceptance check, pushes the branch, opens or finds the pull request and ships.
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -22,22 +21,26 @@ import (
 // HordePath is the horde binary a clean gate runs; tests point it at a fake, since the test binary is not horde.
 var HordePath = os.Executable
 
+// shipWaitDelay is how long horde ship's pipes may stay open after it exits, or after the SIGTERM of an interrupt,
+// before they are closed and the process killed; a variable so that a test can shorten it.
+var shipWaitDelay = 10 * time.Second
+
 var shipPRRe = regexp.MustCompile(`(?m)^pull request #([0-9]+)\r?$`) // shipOpen's line, printed before the ship command runs
 
 const cleanLine = "gate: clean, ready for the lead's ship"
 
+// shipByGate is the clean verdict. With the key off, or when the profile cannot be read, it prints today's line: the key
+// is read only here, and a failure to read it changes nothing.
 func (g *gateRun) shipByGate() int {
 	// The main checkout through git, not by counting "..": a task dir given through a symlink names another place.
 	common, err := repo.CommonDir(g.dir)
 	if err != nil {
-		return g.lead("profile: the main checkout of " + g.dir + " is unknown: " + repo.OneLine(err.Error(), 200))
+		fmt.Fprintln(g.stdout, cleanLine)
+		return 0
 	}
 	main := filepath.Dir(common)
-	profile, err := os.ReadFile(filepath.Join(main, ".horde", "profile.md"))
-	if err != nil && !errors.Is(err, os.ErrNotExist) { // a missing profile has the key off
-		return g.lead("profile: " + repo.OneLine(err.Error(), 200))
-	}
-	if profileKey(profile, "Ship by gate") != "on" {
+	profile, _ := os.ReadFile(filepath.Join(main, ".horde", "profile.md")) // unreadable: the key is off
+	if !strings.EqualFold(profileKey(profile, "Ship by gate"), "on") {
 		fmt.Fprintln(g.stdout, cleanLine)
 		return 0
 	}
@@ -54,34 +57,63 @@ func (g *gateRun) shipByGate() int {
 		return g.lead("ship: " + repo.OneLine(err.Error(), 200))
 	}
 	fmt.Fprintf(g.stdout, "gate: clean, running horde ship %s\n", g.dir)
-	var out, errOut bytes.Buffer
+	out, errOut := &headTail{}, &headTail{} // the output streams to the lead; only its ends are kept
 	cmd := exec.CommandContext(g.ctx, exe, "ship", g.dir)
-	cmd.Dir, cmd.Stdout, cmd.Stderr = main, io.MultiWriter(g.stdout, &out), io.MultiWriter(g.stderr, &errOut)
+	cmd.Dir, cmd.Stdout, cmd.Stderr = main, io.MultiWriter(g.stdout, out), io.MultiWriter(g.stderr, errOut)
 	// A group of its own, so that a signal to the gate also stops the ship command horde ship runs; a terminal's
-	// Ctrl-C reaches the gate, which forwards it as SIGTERM to the whole group.
+	// Ctrl-C reaches the gate, which forwards it as SIGTERM to the whole group, and SIGKILL once the wait is over.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) }
-	cmd.WaitDelay = 10 * time.Second
+	cmd.WaitDelay = shipWaitDelay
 	err = cmd.Run()
-	last, lastErr := lastLine(out.String()), lastLine(errOut.String())
-	m := shipPRRe.FindStringSubmatch(out.String())
+	if errors.Is(err, exec.ErrWaitDelay) { // it exited 0; a child of the ship command held a pipe open
+		err = nil
+	}
+	last, lastErr := lastLine(out.tail), lastLine(errOut.tail)
+	m := shipPRRe.FindSubmatch(out.head)
 	switch {
-	case g.ctx.Err() != nil:
-		return g.lead("ship: interrupted; it may have pushed, opened or merged the pull request: check it")
 	case err == nil && last == "DONE" && m != nil: // DONE is horde ship's last stdout line; stderr may say more
 		fmt.Fprintf(g.stdout, "gate: shipped (PR %s)\n", m[1])
 		return 0
+	case g.ctx.Err() != nil:
+		if cmd.Process != nil {
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) // a ship command that ignored SIGTERM; ESRCH when none is left
+		}
+		return g.lead("ship: interrupted; it may have pushed, opened or merged the pull request: check it")
 	case err == nil && last == "DONE":
 		return g.lead("ship: DONE, but no \"pull request #N\" line before it; check what shipped")
-	case err != nil && lastErr != "", last == "":
-		last = lastErr
 	}
-	if last == "" && err != nil {
-		last = err.Error() + ", no output"
-	} else if last == "" {
-		last = "no output"
+	// The cause may be on either stream (not accepted: stdout; horde: ...: stderr), so both last lines are named.
+	var why []string
+	if last != "" {
+		why = append(why, repo.OneLine(last, 200))
 	}
-	return g.lead("ship: " + repo.OneLine(last, 200))
+	if lastErr != "" {
+		why = append(why, "stderr: "+repo.OneLine(lastErr, 200))
+	}
+	switch {
+	case len(why) == 0 && err != nil:
+		why = append(why, err.Error()+", no output")
+	case len(why) == 0:
+		why = append(why, "no output")
+	}
+	return g.lead("ship: " + strings.Join(why, "; "))
+}
+
+// headTail keeps the first and the last bytes written to it.
+type headTail struct{ head, tail []byte }
+
+const headTailMax = 8 << 10
+
+func (w *headTail) Write(p []byte) (int, error) {
+	if n := min(len(p), headTailMax-len(w.head)); n > 0 {
+		w.head = append(w.head, p[:n]...)
+	}
+	w.tail = append(w.tail, p...)
+	if len(w.tail) > headTailMax {
+		w.tail = append(w.tail[:0:0], w.tail[len(w.tail)-headTailMax:]...)
+	}
+	return len(p), nil
 }
 
 // profileKey is the value of the profile's key line (a parenthesised label after the key allowed); none and TODO
@@ -98,7 +130,7 @@ func profileKey(profile []byte, key string) string {
 	return repo.ProfileValue(v)
 }
 
-func lastLine(s string) string {
-	lines := strings.Split(strings.TrimSpace(s), "\n")
+func lastLine(b []byte) string {
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
 	return strings.TrimSpace(lines[len(lines)-1])
 }

@@ -49,7 +49,7 @@ func (r *gateRig) shipLog() string {
 	return string(b)
 }
 
-const shipOn = "Ship command: make ship\nShip by gate: on <!-- on: a clean horde gate ships -->\n"
+const shipOn = "Ship command: make ship\nShip by gate: On <!-- on: a clean horde gate ships -->\n" // any case
 
 func TestGateShipByGateOff(t *testing.T) {
 	synced, _ := syncProfile("# p\n## Ship\nShip command: make ship\n", profileMD) // a profile made before the key
@@ -139,7 +139,8 @@ func TestGateShipByGateShipFails(t *testing.T) {
 		code                 int
 	}{
 		{"exit 1", "pull request #7\nnot accepted, nothing was run: x\n", "", "gate: lead decides (ship: not accepted, nothing was run: x)", 1},
-		{"exit 1, stderr", "pull request #7\n", "horde: boom\n", "gate: lead decides (ship: horde: boom)", 1},
+		{"exit 1, stderr", "", "horde: boom\n", "gate: lead decides (ship: stderr: horde: boom)", 1},
+		{"cause on stdout, a warning on stderr", "pull request #7\nnot accepted, nothing was run: x\n", "warning: y\n", "gate: lead decides (ship: not accepted, nothing was run: x; stderr: warning: y)", 1},
 		{"no DONE", "pull request #7\nwaiting for checks\n\n", "", "gate: lead decides (ship: waiting for checks)", 0},
 		{"DONE without the PR line", "merged\nDONE\n", "", "gate: lead decides (ship: DONE, but no \"pull request #N\" line before it; check what shipped)", 0},
 		{"no output", "", "", "gate: lead decides (ship: exit status 1, no output)", 1},
