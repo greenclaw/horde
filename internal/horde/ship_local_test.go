@@ -107,7 +107,7 @@ func TestShipMergeFailuresLeaveMainUnchanged(t *testing.T) {
 		"commit-msg hook": {func(r *doneRig) {
 			r.mainCommit(map[string]string{"c.txt": "c\n"})
 			hooks := t.TempDir()
-			executable(t, filepath.Join(hooks, "commit-msg"), "#!/bin/sh\necho 'hook says no' >&2\nexit 1\n")
+			testkit.Executable(t, filepath.Join(hooks, "commit-msg"), "#!/bin/sh\necho 'hook says no' >&2\nexit 1\n")
 			testkit.Git(t, r.main, "config", "core.hooksPath", hooks)
 		}, "hook says no"},
 		"untracked file in the way": {func(r *doneRig) { testkit.Write(t, filepath.Join(r.main, "b.txt"), "mine\n") }, "untracked"},
