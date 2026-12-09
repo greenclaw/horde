@@ -12,6 +12,10 @@ import (
 // shipLocal accepts the rig's task, sets the profile's Ship command to command and runs the one-argument ship.
 func (r *doneRig) shipLocal(command string, args ...string) (int, string) {
 	r.t.Helper()
+	// horde's own git merge commits: an identity of the test's, never the machine's (CI has none)
+	for k, v := range map[string]string{"GIT_AUTHOR_NAME": "t", "GIT_COMMITTER_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid", "GIT_COMMITTER_EMAIL": "t@example.invalid"} {
+		r.t.Setenv(k, v)
+	}
 	writeReport(r.t, r.task, goodReport())
 	testkit.Write(r.t, filepath.Join(r.task, "stop-check.json"), `{"ok":true,"report_sha256":"`+report.FileSum(filepath.Join(r.task, "report.json"))+
 		`","session":"claude-1","tree":"`+r.tree+`","head":"`+r.head+`","dirty":false}`)
