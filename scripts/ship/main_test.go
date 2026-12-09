@@ -36,7 +36,7 @@ fetch) exit ${FAKE_FETCH_RC:-0};;
 merge-base) case "$*" in *"is-ancestor main "*) exit ${FAKE_FF_RC:-0};; *" main") exit ${FAKE_BEHIND_RC:-0};; *) exit ${FAKE_INMAIN_RC:-0};; esac;;
 symbolic-ref) echo "${FAKE_BRANCH:-main}";;
 status) printf '%s' "$FAKE_DIRTY";;
-merge) [ -n "$FAKE_FF_ERR" ] && { echo "$FAKE_FF_ERR" >&2; exit 1; }; exit 0;;
+merge) [ -n "$FAKE_FF_HANG" ] && exec sleep 30; [ -n "$FAKE_FF_ERR" ] && { echo "$FAKE_FF_ERR" >&2; exit 1; }; exit 0;;
 worktree) case "$2" in add) [ -n "$FAKE_WT_FAIL" ] && exit 1; exit 0;; remove) [ -n "$FAKE_WT_FAIL" ] && exit 1; rm -rf "$4"; exit 0;; esac;;
 tag) [ "$2" = "$FAKE_TAG_FAIL" ] && { echo "fatal: tag lookup broke" >&2; exit 128; }; case "$2" in --points-at*) printf '%s\n' "$FAKE_POINTS_AT"; if [ -f "$FAKE_DIR/released" ]; then awk -v c="$3" '$2==c{print $1}' "$FAKE_DIR/released"; fi;; -l*) printf '%s\n' "$FAKE_TAGS";; esac;;
 diff) printf '%s' "$FAKE_DIFF";;
@@ -386,6 +386,19 @@ func TestOtherBranchOrDirtyOrDivergedIsANote(t *testing.T) {
 				t.Errorf("%s:\n%s", name, out)
 			}
 		})
+	}
+}
+
+func TestTimedOutFastForwardSaysSoThenDone(t *testing.T) {
+	r := newRig(t)
+	t.Setenv("FAKE_BEHIND_RC", "1")
+	t.Setenv("FAKE_FF_HANG", "1")
+	old := mergeTimeout
+	mergeTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { mergeTimeout = old })
+	out := r.do(0, "DONE")
+	if !strings.Contains(out, "NOTE: local main is behind origin/main") || !strings.Contains(out, "fast-forward killed after 200ms") || !strings.Contains(out, "index.lock") {
+		t.Error(out)
 	}
 }
 

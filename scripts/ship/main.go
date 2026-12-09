@@ -32,6 +32,9 @@ const (
 	maxFailures   = 5
 )
 
+// mergeTimeout bounds the fast-forward of the main checkout; a variable so a test can shorten it.
+var mergeTimeout = 30 * time.Second
+
 // Everything outside the process goes through these three variables; tests replace the last two.
 var (
 	run   = func(name string, args ...string) (string, string, int) { return execRun(ctx, name, args...) }
@@ -238,9 +241,12 @@ func pullMain(root, head, short string, out io.Writer) {
 	}
 	// not run(): the script's own cancel must not kill git mid-update (index.lock); the ship is done, so the merge finishes,
 	// bounded by a timeout so a stuck hook cannot hold DONE back. A terminal Ctrl-C still reaches git through the process group.
-	mctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	mctx, cancel := context.WithTimeout(context.Background(), mergeTimeout)
 	defer cancel()
 	if o, e, c := execRun(mctx, "git", "-C", root, "merge", "--ff-only", "-q", head); c != 0 {
+		if mctx.Err() != nil {
+			e += fmt.Sprintf("\nfast-forward killed after %s; check %s for a stale .git/index.lock", mergeTimeout, root)
+		}
 		note(o + e)
 		return
 	}
