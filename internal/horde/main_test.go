@@ -505,7 +505,7 @@ func TestSubcommandHelp(t *testing.T) {
 		{"adopt", usagePrefix},
 		{"feedback", "usage: horde feedback"},
 		{"ship", usagePrefix},
-		{"digest", "usage: horde digest"},
+		{"digest", "usage: horde digest [--side work|personal] [--since T] [--until T] [--all] [--json] [--prompt] [--premise-state FILE]\n       horde digest --triage [--side personal] | --plist"},
 		{"hook", usagePrefix},
 		{"install", usagePrefix},
 		{"version", usagePrefix},
