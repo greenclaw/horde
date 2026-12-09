@@ -5,6 +5,7 @@ package gate
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -12,6 +13,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
+	"time"
 
 	"horde/internal/repo"
 )
@@ -19,12 +22,21 @@ import (
 // HordePath is the horde binary a clean gate runs; tests point it at a fake, since the test binary is not horde.
 var HordePath = os.Executable
 
-var shipPRRe = regexp.MustCompile(`(?m)^pull request #([0-9]+)$`) // shipOpen's line
+var shipPRRe = regexp.MustCompile(`(?m)^pull request #([0-9]+)\r?$`) // shipOpen's line, printed before the ship command runs
 
 const cleanLine = "gate: clean, ready for the lead's ship"
 
 func (g *gateRun) shipByGate() int {
-	profile, _ := os.ReadFile(filepath.Join(g.dir, "..", "..", "profile.md")) // missing or unreadable: the key is off
+	// The main checkout through git, not by counting "..": a task dir given through a symlink names another place.
+	common, err := repo.CommonDir(g.dir)
+	if err != nil {
+		return g.lead("profile: the main checkout of " + g.dir + " is unknown: " + repo.OneLine(err.Error(), 200))
+	}
+	main := filepath.Dir(common)
+	profile, err := os.ReadFile(filepath.Join(main, ".horde", "profile.md"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) { // a missing profile has the key off
+		return g.lead("profile: " + repo.OneLine(err.Error(), 200))
+	}
 	if profileKey(profile, "Ship by gate") != "on" {
 		fmt.Fprintln(g.stdout, cleanLine)
 		return 0
@@ -42,23 +54,31 @@ func (g *gateRun) shipByGate() int {
 		return g.lead("ship: " + repo.OneLine(err.Error(), 200))
 	}
 	fmt.Fprintf(g.stdout, "gate: clean, running horde ship %s\n", g.dir)
-	var out bytes.Buffer
-	w := io.MultiWriter(g.stdout, &out) // one writer for both streams: exec writes it from one goroutine at a time
-	cmd := exec.Command(exe, "ship", g.dir)
-	cmd.Dir, cmd.Stdout, cmd.Stderr = filepath.Join(g.dir, "..", "..", ".."), w, w
+	var out, errOut bytes.Buffer
+	cmd := exec.CommandContext(g.ctx, exe, "ship", g.dir)
+	cmd.Dir, cmd.Stdout, cmd.Stderr = main, io.MultiWriter(g.stdout, &out), io.MultiWriter(g.stderr, &errOut)
+	// A group of its own, so that a signal to the gate also stops the ship command horde ship runs; a terminal's
+	// Ctrl-C reaches the gate, which forwards it as SIGTERM to the whole group.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) }
+	cmd.WaitDelay = 10 * time.Second
 	err = cmd.Run()
-	last := lastLine(out.String())
+	last, lastErr := lastLine(out.String()), lastLine(errOut.String())
+	m := shipPRRe.FindStringSubmatch(out.String())
 	switch {
-	case err == nil && last == "DONE":
-		pr := "unknown"
-		if m := shipPRRe.FindStringSubmatch(out.String()); m != nil {
-			pr = m[1]
-		}
-		fmt.Fprintf(g.stdout, "gate: shipped (PR %s)\n", pr)
+	case g.ctx.Err() != nil:
+		return g.lead("ship: interrupted; it may have pushed, opened or merged the pull request: check it")
+	case err == nil && last == "DONE" && m != nil: // DONE is horde ship's last stdout line; stderr may say more
+		fmt.Fprintf(g.stdout, "gate: shipped (PR %s)\n", m[1])
 		return 0
-	case last == "" && err != nil:
+	case err == nil && last == "DONE":
+		return g.lead("ship: DONE, but no \"pull request #N\" line before it; check what shipped")
+	case err != nil && lastErr != "", last == "":
+		last = lastErr
+	}
+	if last == "" && err != nil {
 		last = err.Error() + ", no output"
-	case last == "":
+	} else if last == "" {
 		last = "no output"
 	}
 	return g.lead("ship: " + repo.OneLine(last, 200))

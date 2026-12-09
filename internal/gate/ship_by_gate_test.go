@@ -23,7 +23,7 @@ func TestShipByGateTreeChanged(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			main, wt := testkit.Repo(t)
-			if err := os.MkdirAll(filepath.Join(main, ".horde"), 0o755); err != nil {
+			if err := os.MkdirAll(filepath.Join(main, ".horde", "tasks", "T-1"), 0o755); err != nil {
 				t.Fatal(err)
 			}
 			testkit.Write(t, filepath.Join(main, ".horde", "profile.md"), "Ship command: make ship\nShip by gate: on\n")
@@ -43,6 +43,15 @@ func TestProfileKey(t *testing.T) {
 	for key, want := range map[string]string{"Ship command": "make ship", "Ship by gate": "", "Beck": "on", "Missing": ""} {
 		if got := profileKey(profile, key); got != want {
 			t.Errorf("%s: %q, want %q", key, got, want)
+		}
+	}
+	for _, line := range []string{ // a Ship command that is none, as written or as the template leaves it
+		"Ship command (the lead runs it through `horde ship`; `{pr}` is the pull request number): none <!-- the lead pushes -->",
+		"Ship command (the lead runs it through `horde ship`; `{pr}` is the pull request number): TODO, or \"none\" <!-- none: x -->",
+		"Ship command: \"none\"",
+	} {
+		if got := profileKey([]byte(line+"\n"), "Ship command"); got != "" {
+			t.Errorf("%s: %q, want none", line, got)
 		}
 	}
 }
