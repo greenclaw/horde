@@ -3,7 +3,7 @@
 //
 // Waits for the checks of a pull request, merges it, installs origin/main from a clean scratch worktree and proves that the
 // installed binary is that commit. The last line is DONE on success. Exit codes: 0 done, 2 a real failure, 3 unknown
-// (GitHub unreachable, no checks, timeout). It never touches the main checkout's working tree or its branch.
+// (GitHub unreachable, no checks, timeout). It changes the main checkout only by a clean --ff-only fast-forward of main to the shipped commit.
 package main
 
 import (
@@ -206,11 +206,41 @@ func shipRun(args []string, out io.Writer) (code int) {
 			return fail("INIT FAILED", 2)
 		}
 	}
-	if _, _, c := run("git", "-C", root, "merge-base", "--is-ancestor", "origin/main", "main"); c != 0 {
-		fmt.Fprintln(out, "NOTE: local main is behind origin/main; pull when the working tree is free")
-	}
+	pullMain(root, head, want, out)
 	fmt.Fprintln(out, "DONE")
 	return 0
+}
+
+// pullMain fast-forwards the main checkout to the shipped commit when that is safe; otherwise it prints the NOTE.
+// It never fails the ship: the release and the install are done. Nothing is stashed, reset, checked out or forced.
+func pullMain(root, head, short string, out io.Writer) {
+	if _, _, c := run("git", "-C", root, "merge-base", "--is-ancestor", head, "main"); c == 0 {
+		return
+	}
+	note := func(detail string) {
+		fmt.Fprintln(out, "NOTE: local main is behind origin/main; pull when the working tree is free")
+		if d := strings.TrimSpace(detail); d != "" {
+			fmt.Fprintln(out, d)
+		}
+	}
+	branch, _, c := run("git", "-C", root, "symbolic-ref", "--short", "HEAD")
+	if c != 0 || strings.TrimSpace(branch) != "main" {
+		note("")
+		return
+	}
+	if st, _, c := run("git", "-C", root, "status", "--porcelain", "--untracked-files=no"); c != 0 || strings.TrimSpace(st) != "" {
+		note("")
+		return
+	}
+	if _, _, c := run("git", "-C", root, "merge-base", "--is-ancestor", "main", head); c != 0 {
+		note("")
+		return
+	}
+	if o, e, c := run("git", "-C", root, "merge", "--ff-only", "-q", head); c != 0 {
+		note(o + e)
+		return
+	}
+	fmt.Fprintf(out, "ship: main checkout fast-forwarded to %s\n", short)
 }
 
 func atHead() string {
