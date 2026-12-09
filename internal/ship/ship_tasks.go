@@ -30,6 +30,7 @@ const NetTimeout = 10 * time.Minute
 type shipTask struct {
 	dir, id, main, base, title, summary, branch, tip, note string
 	tree                                                   string // the executor's tree the stop check recorded
+	checks                                                 int    // how many of preShip's checks ran
 	postAccept                                             *postAcceptRecord
 }
 
@@ -45,7 +46,7 @@ type integrationShip struct {
 // to the committed accepted head: no dirty or headless stop check, no post-accept commits, so never a fetch.
 // command adds the check that the profile names a ship command.
 func gateTask(arg string, pr int, exact, command bool, stderr io.Writer) (t shipTask, err error) {
-	t, sc, _, err := gateChecks(arg, command, stderr)
+	t, sc, err := gateChecks(arg, command, stderr)
 	if err != nil {
 		return t, err
 	}
@@ -98,14 +99,14 @@ func gateTask(arg string, pr int, exact, command bool, stderr io.Writer) (t ship
 }
 
 // gateChecks resolves the task and its main checkout and runs preShip; its error lists every reason the checks found.
-func gateChecks(arg string, command bool, stderr io.Writer) (t shipTask, sc report.StopCheck, checks int, err error) {
+func gateChecks(arg string, command bool, stderr io.Writer) (t shipTask, sc report.StopCheck, err error) {
 	if t.dir, err = report.ResolveTask(arg); err != nil {
-		return t, sc, 0, fmt.Errorf("task %s: %w", arg, err)
+		return t, sc, fmt.Errorf("task %s: %w", arg, err)
 	}
 	t.id = filepath.Base(t.dir)
 	common, err := repo.CommonDir(t.dir)
 	if err != nil {
-		return t, sc, 0, fmt.Errorf("task %s: %w", t.id, err)
+		return t, sc, fmt.Errorf("task %s: %w", t.id, err)
 	}
 	t.main = filepath.Dir(common)
 	profile := ""
@@ -113,21 +114,27 @@ func gateChecks(arg string, command bool, stderr io.Writer) (t shipTask, sc repo
 		profile = filepath.Join(t.main, ".horde", "profile.md")
 	}
 	var reasons []string
-	if sc, t.summary, reasons, checks = preShip(t.dir, profile, stderr); len(reasons) > 0 {
-		return t, sc, checks, fmt.Errorf("task %s: %s", t.id, strings.Join(reasons, "\n"))
+	if sc, t.summary, reasons, t.checks = preShip(t.dir, profile, stderr); len(reasons) > 0 {
+		return t, sc, fmt.Errorf("task %s: %s", t.id, strings.Join(reasons, "\n"))
 	}
 	t.tree = sc.Tree
-	return t, sc, checks, nil
+	return t, sc, nil
 }
 
-// shipCheck is `horde ship --check <task>`: the checks of the one-argument form that need no pull request, and nothing
-// else: no push, no pull request, no ship command, no ship.json.
+// shipCheck is `horde ship --check <task>`: every check the one-argument form runs before its push or merge, and
+// nothing else: no push, no pull request, no ship command, no merge, no ship.json. The count is preShip's list.
 func shipCheck(arg string, stdout, stderr io.Writer) int {
-	_, _, checks, err := gateChecks(arg, true, stderr)
+	merge := mergeMode(arg)
+	t, err := gateTask(arg, 0, merge, true, stderr)
 	if err != nil {
 		return notAccepted(stdout, err)
 	}
-	fmt.Fprintf(stdout, "ready: %d check(s) passed\n", checks)
+	if merge {
+		if why := mergeReady(t, stderr); why != "" {
+			return notAccepted(stdout, "task "+t.id+": "+why)
+		}
+	}
+	fmt.Fprintf(stdout, "ready: %d check(s) passed\n", t.checks)
 	return 0
 }
 

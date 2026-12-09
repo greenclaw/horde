@@ -472,10 +472,12 @@ func preShip(taskDir, profile string, stderr io.Writer) (sc report.StopCheck, su
 		}
 		return []string{why}
 	}
+	accepted := false // a stop check that does not accept the work names no accepted head for the review check
 	all := []func() []string{
 		func() []string {
 			var problems []string
 			sc, problems = report.AcceptCheck(taskDir, stderr, false)
+			accepted = len(problems) == 0
 			return append(report.ReportProblems(taskDir, nil, true, ""), problems...)
 		},
 		func() []string {
@@ -485,7 +487,7 @@ func preShip(taskDir, profile string, stderr io.Writer) (sc report.StopCheck, su
 			}
 			return []string{"the executor reports status " + status + "\n" + summary}
 		},
-		func() []string { return one(gate.ReviewGate(taskDir, sc.Head, sc.Head == "" || sc.Dirty)) },
+		func() []string { return one(gate.ReviewGate(taskDir, sc.Head, !accepted || sc.Head == "" || sc.Dirty)) },
 		func() []string { return one(gate.CritiqueRefusal(taskDir)) },
 	}
 	if profile != "" {

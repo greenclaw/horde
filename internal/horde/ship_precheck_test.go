@@ -85,3 +85,48 @@ func TestShipCheckUsage(t *testing.T) {
 	}
 	r.nothingShipped("usage", "")
 }
+
+// --check also runs the rules the one-argument form applies before its push or merge, one at a time as it does.
+func TestShipCheckRunsTheLaterRules(t *testing.T) {
+	for name, c := range map[string]struct {
+		command string
+		setup   func(r *doneRig)
+		want    string
+	}{
+		"tip moved":            {"echo DONE", func(r *doneRig) { commitFiles(t, r.tree, map[string]string{"c.txt": "c\n"}, "late") }, "claim completion again"},
+		"merge with origin":    {"merge", func(r *doneRig) { testkit.Git(t, r.main, "remote", "add", "origin", t.TempDir()) }, "without an origin remote"},
+		"merge, main off Base": {"merge", func(r *doneRig) { testkit.Git(t, r.main, "switch", "-q", "-c", "other") }, "not the brief's Base main"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newDoneRig(t)
+			c.setup(r)
+			before := testkit.Git(t, r.main, "rev-parse", "HEAD")
+			code, out := r.shipLocal(c.command, "--check", r.task)
+			if code != 1 || !strings.Contains(out, "not accepted, nothing was run: task T1: ") || !strings.Contains(out, c.want) || strings.Contains(out, "ready") {
+				t.Errorf("%d %s", code, out)
+			}
+			r.unchanged(name, before, out)
+			r.nothingShipped(name, out)
+		})
+	}
+	r := newDoneRig(t)
+	before := testkit.Git(t, r.main, "rev-parse", "HEAD")
+	if code, out := r.shipLocal("merge", "--check", r.task); code != 0 || !strings.HasSuffix(out, "ready: 5 check(s) passed\n") {
+		t.Errorf("merge ready: %d %s", code, out)
+	}
+	r.unchanged("merge ready", before, "")
+	r.nothingShipped("merge ready", "")
+}
+
+// A stop check that no longer accepts the work names no accepted head, so the review check lists only missing kinds.
+func TestShipFailedStopCheckSkipsTheHeadRule(t *testing.T) {
+	r := newDoneRig(t)
+	testkit.SetPackageReview(t, r.task, "lead (fresh reviewer)")
+	writeReport(t, r.task, goodReport())
+	testkit.Write(t, filepath.Join(r.task, "stop-check.json"), `{"ok":true,"report_sha256":"0","session":"claude-1","tree":"`+r.tree+`","head":"`+r.head+`","dirty":false}`)
+	testkit.Write(t, filepath.Join(r.main, ".horde", "profile.md"), shipLabel+"echo DONE\n")
+	code, out := horde(t, "ship", "--check", r.task)
+	if code != 1 || !strings.Contains(out, "report.json changed after the stop check") || !strings.Contains(out, "no reviewer review recorded") || strings.Contains(out, "accepted head") {
+		t.Errorf("%d %s", code, out)
+	}
+}

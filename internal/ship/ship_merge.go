@@ -42,43 +42,49 @@ func mergeMode(arg string) bool {
 	return ShipCommand(filepath.Join(filepath.Dir(common), ".horde", "profile.md")) == mergeCommand
 }
 
-// shipMerge merges t's tip, which gateTask held to the accepted head, into the main checkout's Base branch.
-func shipMerge(t shipTask, keep bool, stdout, stderr io.Writer) int {
-	refuse := func(format string, a ...any) int {
-		return notAccepted(stdout, fmt.Sprintf("task %s: "+format, append([]any{t.id}, a...)...))
-	}
+// mergeReady is what Ship command merge needs before it merges t's tip: no origin remote, the brief's Base checked out
+// and clean in the main checkout with no merge in progress, and a clean executor tree; "" when all hold.
+func mergeReady(t shipTask, stderr io.Writer) string {
 	// with an origin, horde done proves the merge against origin/<base>, which a local merge never reaches
 	remotes, err := repo.GitOut("-C", t.main, "remote")
 	if err != nil {
-		return refuse("%v", err)
+		return fmt.Sprintf("%v", err)
 	}
 	if slices.Contains(strings.Fields(remotes), "origin") {
-		return refuse("Ship command merge is for a repository without an origin remote, and %s has one; ship through a pull request", t.main)
+		return fmt.Sprintf("Ship command merge is for a repository without an origin remote, and %s has one; ship through a pull request", t.main)
 	}
 	branch, err := repo.GitOut("-C", t.main, "symbolic-ref", "--quiet", "--short", "HEAD")
 	switch {
 	case err != nil && branch == "":
-		return refuse("the main checkout %s has no branch checked out (%v), not the brief's Base %s", t.main, err, t.base)
+		return fmt.Sprintf("the main checkout %s has no branch checked out (%v), not the brief's Base %s", t.main, err, t.base)
 	case branch != t.base:
-		return refuse("the main checkout %s has %s checked out, not the brief's Base %s", t.main, branch, t.base)
+		return fmt.Sprintf("the main checkout %s has %s checked out, not the brief's Base %s", t.main, branch, t.base)
 	}
 	st, err := repo.GitOut("-C", t.main, "status", "--porcelain", "--untracked-files=no")
 	if err != nil {
-		return refuse("%v", err)
+		return fmt.Sprintf("%v", err)
 	}
 	if st != "" {
-		return refuse("the main checkout %s has uncommitted changes to tracked files:\n%s", t.main, st)
+		return fmt.Sprintf("the main checkout %s has uncommitted changes to tracked files:\n%s", t.main, st)
 	}
 	// a merge staged before horde ship (e.g. -s ours --no-commit leaves a clean tree): --abort below must undo only ours
 	switch inMerge, err := mergeInProgress(t.main); {
 	case err != nil:
-		return refuse("%v", err)
+		return fmt.Sprintf("%v", err)
 	case inMerge:
-		return refuse("a merge is in progress in %s; conclude or abort it first", t.main)
+		return fmt.Sprintf("a merge is in progress in %s; conclude or abort it first", t.main)
 	}
 	say := func(format string, a ...any) { fmt.Fprintf(stderr, format+"\n", a...) }
 	if err := (leftover{tree: t.tree}).checkClean(say); err != nil {
-		return refuse("%v", err)
+		return fmt.Sprintf("%v", err)
+	}
+	return ""
+}
+
+// shipMerge merges t's tip, which gateTask held to the accepted head, into the main checkout's Base branch.
+func shipMerge(t shipTask, keep bool, stdout, stderr io.Writer) int {
+	if why := mergeReady(t, stderr); why != "" {
+		return notAccepted(stdout, "task "+t.id+": "+why)
 	}
 	started := time.Now()
 	// --ff: a fast-forward when possible whatever merge.ff says; a hook may run checks, hence the long timeout
