@@ -1,0 +1,170 @@
+package horde
+
+import (
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"horde/internal/testkit"
+)
+
+// Before a clean verdict the gate merges the head with origin/<base> in memory: a conflict goes to the executor as a
+// merge-only round, never to the lead or to horde ship.
+
+// origin gives the rig's repository an origin remote, a bare copy of main; with file set, origin's main gains a commit
+// that writes it.
+func (r *gateRig) origin(file, content string) {
+	r.t.Helper()
+	bare := filepath.Join(r.t.TempDir(), "origin.git")
+	testkit.Git(r.t, r.mainDir, "clone", "-q", "--bare", r.mainDir, bare)
+	testkit.Git(r.t, r.mainDir, "remote", "add", "origin", bare)
+	if file == "" {
+		return
+	}
+	clone := filepath.Join(r.t.TempDir(), "c")
+	testkit.Git(r.t, r.mainDir, "clone", "-q", "-b", "main", bare, clone)
+	testkit.Write(r.t, filepath.Join(clone, file), content)
+	testkit.Git(r.t, clone, "add", file)
+	testkit.Git(r.t, clone, "commit", "-q", "-m", "base moved")
+	testkit.Git(r.t, clone, "push", "-q", "origin", "HEAD:main")
+}
+
+var mergeLineRe = regexp.MustCompile(`(?m)^- \[merge\] origin/main moved and conflicts with your head ([0-9a-f]+) in: (.*)\. Merge origin/main, `)
+
+// mergeRound checks fix-round-<n>.md: one labelled line, the [merge] one, naming the head and b.txt; and it was sent.
+func (r *gateRig) mergeRound(n string) {
+	r.t.Helper()
+	text := testkit.Read(r.t, filepath.Join(r.taskDir, "fix-round-"+n+".md"))
+	m := mergeLineRe.FindStringSubmatch(text)
+	if m == nil || !strings.HasPrefix(r.headSHA, m[1]) || m[2] != "b.txt" || strings.Count(text, "\n- [") != 1 {
+		r.t.Fatalf("fix-round-%s.md: %q", n, text)
+	}
+	if !strings.HasSuffix(testkit.Read(r.t, filepath.Join(r.fake, "sent.txt")), text) {
+		r.t.Errorf("fix-round-%s.md was not sent", n)
+	}
+}
+
+func TestGateMergeRoundOnConflict(t *testing.T) {
+	r := newShipGateRig(t, shipOn)
+	r.origin("b.txt", "theirs\n") // the head adds b.txt too
+	r.answered()
+	code, out, last := r.gate()
+	if code != 0 || last != "gate: merge round 1 sent (conflict with origin/main)" || r.shipLog() != "" {
+		t.Fatalf("%d %s\nhorde.log: %s", code, out, r.shipLog())
+	}
+	r.mergeRound("1")
+}
+
+func TestGateShipsOverMovedBase(t *testing.T) {
+	r := newShipGateRig(t, shipOn)
+	r.origin("c.txt", "c\n")
+	r.answered()
+	if code, out, last := r.gate(); code != 0 || last != "gate: shipped (PR 7)" {
+		t.Fatalf("%d %s", code, out)
+	}
+	if _, err := os.Stat(filepath.Join(r.taskDir, "fix-round-1.md")); err == nil {
+		t.Error("a round was written for a base that merges cleanly")
+	}
+}
+
+func TestGateBaseFetchFailsCallsLead(t *testing.T) {
+	r := newShipGateRig(t, shipOn)
+	r.origin("", "")
+	testkit.Git(t, r.mainDir, "remote", "set-url", "origin", filepath.Join(t.TempDir(), "gone.git"))
+	r.answered()
+	code, out, last := r.gate()
+	if code != 3 || !strings.HasPrefix(last, "gate: lead decides (base check: git fetch origin main failed") || r.shipLog() != "" {
+		t.Fatalf("%d %s", code, out)
+	}
+}
+
+// Package review none with Ship by gate on ships as a clean review does, after the same base check.
+func TestGateNoReviewShipsByGate(t *testing.T) {
+	r := newShipGateRig(t, shipOn)
+	r.setBrief("session", "none")
+	r.origin("c.txt", "c\n")
+	r.answered()
+	if code, out, last := r.gate(); code != 0 || last != "gate: shipped (PR 7)" || len(r.runs()) != 0 {
+		t.Fatalf("%d %s", code, out)
+	}
+
+	r = newShipGateRig(t, shipOn)
+	r.setBrief("session", "none")
+	r.origin("b.txt", "theirs\n")
+	r.answered()
+	if code, out, last := r.gate(); code != 0 || last != "gate: merge round 1 sent (conflict with origin/main)" || r.shipLog() != "" {
+		t.Fatalf("conflict: %d %s", code, out)
+	}
+	r.mergeRound("1")
+}
+
+// A merge-only round needs no decision file, whatever its number.
+func TestGateMergeRoundThreeNeedsNoDecision(t *testing.T) {
+	r := newGateRig(t, gateReviewAnswer)
+	r.origin("b.txt", "theirs\n")
+	r.answered()
+	if code, out, last := r.gate(); code != 0 || last != "gate: fix round 1 sent (4 findings)" {
+		t.Fatalf("round 1: %d %s", code, out)
+	}
+	r.shiftSends(time.Minute)
+	r.commitInWorktree("c.txt", "c\n", "fix: c")
+	r.claim(2 * time.Minute)
+	if code, out, last := r.gate(); code != 0 || last != "gate: fix round 2 sent (4 findings)" {
+		t.Fatalf("round 2: %d %s", code, out)
+	}
+	r.shiftSends(time.Minute)
+	r.commitInWorktree("d.txt", "d\n", "fix: d")
+	r.claim(3 * time.Minute)
+	r.answerAs("reviewer", testkit.GateClean)
+	r.answerAs("silent-failure", testkit.GateClean)
+	if code, out, last := r.gate(); code != 0 || last != "gate: merge round 3 sent (conflict with origin/main)" {
+		t.Fatalf("round 3: %d %s", code, out)
+	}
+	r.mergeRound("3")
+	if _, err := os.Stat(filepath.Join(r.taskDir, "decision-round-3.md")); err == nil {
+		t.Error("a decision file appeared")
+	}
+}
+
+// Without an origin remote (Ship command: merge) the base is the local branch the merge goes into.
+func TestGateMergeRoundWithoutOrigin(t *testing.T) {
+	r := newGateRig(t, testkit.GateClean)
+	testkit.Write(t, filepath.Join(r.mainDir, "b.txt"), "theirs\n")
+	testkit.Git(t, r.mainDir, "add", "b.txt")
+	testkit.Git(t, r.mainDir, "commit", "-q", "-m", "base moved")
+	r.answered()
+	if code, out, last := r.gate(); code != 0 || last != "gate: merge round 1 sent (conflict with main)" {
+		t.Fatalf("%d %s", code, out)
+	}
+	if text := testkit.Read(t, filepath.Join(r.taskDir, "fix-round-1.md")); !strings.Contains(text, "\n- [merge] main moved and conflicts with your head "+r.headSHA+" in: b.txt. Merge main, ") {
+		t.Fatalf("%q", text)
+	}
+}
+
+// Mode subagent: the lead sends the merge round; a Base line without a branch: the lead fixes the brief.
+func TestGateBaseCheckLeadCalls(t *testing.T) {
+	r := newGateRig(t, testkit.GateClean)
+	r.setBrief("subagent", testkit.PkgSpecS)
+	r.origin("b.txt", "theirs\n")
+	if code, out, _ := r.gate(); code != 2 {
+		t.Fatalf("risk: %d %s", code, out)
+	}
+	if code, out, _ := r.gate("--risk-delivered"); code != 0 {
+		t.Fatalf("risk delivered: %d %s", code, out)
+	}
+	r.claim(2 * time.Second)
+	if code, out, last := r.gate(); code != 3 || !strings.HasPrefix(last, "gate: lead decides (Mode: subagent: origin/main conflicts with the head in b.txt;") {
+		t.Fatalf("subagent: %d %s", code, out)
+	}
+
+	r = newGateRig(t, testkit.GateClean)
+	r.answered()
+	brief := filepath.Join(r.taskDir, "brief.md")
+	testkit.Write(t, brief, strings.Replace(testkit.Read(t, brief), "Base: main @", "Base: @", 1))
+	if code, out, last := r.gate(); code != 3 || last != "gate: lead decides (base check: the brief's Base line names no branch; write it as Base: <branch> @ <sha>)" {
+		t.Fatalf("no branch: %d %s", code, out)
+	}
+}

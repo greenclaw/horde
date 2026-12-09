@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -408,7 +409,31 @@ func AppendSendRow(dir string, row SendRow) error {
 	return err
 }
 
-// DecisionNote refuses a fix-round-N.md with N >= 3 unless the lead's decision-round-N.md exists and has text.
+var (
+	findingLine = regexp.MustCompile(`^\s*(?:(?:[-*]|[0-9]+\.)\s+\S|\[[a-z]+\])`) // a list item, or a bare label
+	mergeLine   = regexp.MustCompile(`^\s*(?:(?:[-*]|[0-9]+\.)\s+)?\[merge\]`)
+)
+
+// mergeOnly: the file has a [merge] line and no other finding, labelled or not; an unreadable file is not.
+func mergeOnly(file string) bool {
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return false
+	}
+	n := 0
+	for _, line := range strings.Split(string(data), "\n") {
+		switch {
+		case mergeLine.MatchString(line):
+			n++
+		case findingLine.MatchString(line):
+			return false
+		}
+	}
+	return n > 0
+}
+
+// DecisionNote refuses a fix-round-N.md with N >= 3 unless the lead's decision-round-N.md exists and has text, or every
+// finding of the file is a [merge] one (horde gate's merge-only round: the base moved, no label to decide on).
 func DecisionNote(dir, file string) error {
 	m := FixRoundFile.FindStringSubmatch(filepath.Base(file))
 	if m == nil {
@@ -418,7 +443,7 @@ func DecisionNote(dir, file string) error {
 	if err != nil {
 		return fmt.Errorf("%s: the round number is not readable; name the file fix-round-<N>.md with a small N", filepath.Base(file))
 	}
-	if n < 3 {
+	if n < 3 || mergeOnly(file) {
 		return nil
 	}
 	round := strconv.Itoa(n) // fix-round-03.md is round 3

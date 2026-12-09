@@ -330,6 +330,9 @@ const FixRoundHeader = "# Fix round %d: every finding of the reviews of %.7s, wr
 // is clean, or write and send the next fix round with every finding.
 func (g *gateRun) decide(kinds, files []string, delivered []sentRow, bad int) int {
 	if len(kinds) == 0 { // Package review: none
+		if _, _, on := g.shipKey(); on {
+			return g.clean(delivered, bad)
+		}
 		fmt.Fprintln(g.stdout, "gate: no review required by the brief")
 		return 0
 	}
@@ -357,11 +360,11 @@ func (g *gateRun) decide(kinds, files []string, delivered []sentRow, bad int) in
 	}
 	switch {
 	case k == 0:
-		return g.shipByGate()
+		return g.clean(delivered, bad)
 	case g.mode == "subagent":
 		return g.lead("Mode: subagent: send the findings to the executor with SendMessage yourself")
 	}
-	return g.fixRound(body.String(), k, delivered, bad)
+	return g.fixRound(body.String(), k, delivered, bad, "")
 }
 
 // devReviewCall is the exact call that reviews the executor's accepted head where it lives, so the lead never checks
@@ -389,7 +392,8 @@ func (g *gateRun) lead(why string) int {
 // fixRound writes fix-round-<N>.md and sends it as `horde send` does. N is the next free number; the gate's own round
 // that did not reach the executor is sent again as the file is now, never rewritten (the lead may have edited it): the
 // send row, not the file, says a round was sent. A round the lead wrote and delivered counts as the gate's own.
-func (g *gateRun) fixRound(findings string, k int, delivered []sentRow, bad int) int {
+// merge, when not empty, is the base ref of a merge-only round: findings is its one [merge] line.
+func (g *gateRun) fixRound(findings string, k int, delivered []sentRow, bad int, merge string) int {
 	failed := func(why string) int {
 		why = executor.FoldLines(why)
 		fmt.Fprintf(g.stdout, "fix round: failed (%s)\ngate: incomplete (fix round: %s)\n", why, why)
@@ -429,15 +433,25 @@ func (g *gateRun) fixRound(findings string, k int, delivered []sentRow, bad int)
 		n, resend = top, true
 	}
 	path := filepath.Join(g.dir, fmt.Sprintf("fix-round-%d.md", n))
-	if err := executor.DecisionNote(g.dir, path); err != nil {
-		return g.lead(executor.FoldLines(err.Error()))
+	// a new merge round is merge-only by construction; the file it reads does not exist yet (send checks it again)
+	if merge == "" || resend {
+		if err := executor.DecisionNote(g.dir, path); err != nil {
+			return g.lead(executor.FoldLines(err.Error()))
+		}
+	}
+	header, sent := FixRoundHeader, fmt.Sprintf("fix round %d sent (%d findings)", n, k)
+	if merge != "" {
+		header, sent = MergeRoundHeader, fmt.Sprintf("merge round %d sent (conflict with %s)", n, merge)
 	}
 	if resend {
 		text, err := os.ReadFile(path)
 		if err != nil {
 			return failed(err.Error())
 		}
-		return g.sendRound(path, n, roundFindings(string(text)), failed)
+		if merge == "" {
+			sent = fmt.Sprintf("fix round %d sent (%d findings)", n, roundFindings(string(text)))
+		}
+		return g.sendRound(path, n, sent, failed)
 	}
 	// The row comes before the file: a run that dies between them leaves a row without a file, which the next run
 	// fills, never a file of the gate's that reads as the lead's. One row per round and head, for the owner's measure.
@@ -449,15 +463,15 @@ func (g *gateRun) fixRound(findings string, k int, delivered []sentRow, bad int)
 			return failed(err.Error())
 		}
 	}
-	if err := repo.WriteAtomic(path, []byte(fmt.Sprintf(FixRoundHeader, n, g.head)+findings)); err != nil {
+	if err := repo.WriteAtomic(path, []byte(fmt.Sprintf(header, n, g.head)+findings)); err != nil {
 		return failed(err.Error())
 	}
-	return g.sendRound(path, n, k, failed)
+	return g.sendRound(path, n, sent, failed)
 }
 
 // roundLabelRe marks one finding of a fix round: the labels horde digest counts. A forwarded lead-in may hold other
 // "- [" lines ("- [x] a.go", a checklist); they are no findings.
-var roundLabelRe = regexp.MustCompile(`^- \[(?:brief|fix|execution|review)\] `)
+var roundLabelRe = regexp.MustCompile(`^- \[(?:brief|fix|execution|review|merge)\] `)
 
 // roundFindings is the number of findings in a fix round's text, as the gate wrote it or the lead edited it.
 func roundFindings(text string) int {
@@ -470,12 +484,13 @@ func roundFindings(text string) int {
 	return k
 }
 
-func (g *gateRun) sendRound(path string, n, k int, failed func(string) int) int {
+// sendRound sends the round as horde send does and prints sent, its summary, as the last line.
+func (g *gateRun) sendRound(path string, n int, sent string, failed func(string) int) int {
 	var sendErr bytes.Buffer
 	if executor.RunSend([]string{g.dir, path}, g.stdout, io.MultiWriter(g.stderr, &sendErr)) != 0 {
 		return failed(fmt.Sprintf("fix-round-%d.md not delivered: %s", n, sendErr.String()))
 	}
-	fmt.Fprintf(g.stdout, "gate: fix round %d sent (%d findings)\n", n, k)
+	fmt.Fprintln(g.stdout, "gate: "+sent)
 	return 0
 }
 
