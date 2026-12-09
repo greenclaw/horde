@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"horde/internal/report"
+	"horde/internal/ship"
 	"horde/internal/testkit"
 )
 
@@ -80,9 +81,9 @@ func newQueueRig(t *testing.T, shipCmd string, extraProfile ...string) *queueRig
 	for _, k := range []string{"GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"} {
 		t.Setenv(k, "t@example.invalid")
 	}
-	old := prHead
-	prHead = realPRHead
-	t.Cleanup(func() { prHead = old })
+	old := ship.PrHead
+	ship.PrHead = realPRHead
+	t.Cleanup(func() { ship.PrHead = old })
 	return r
 }
 

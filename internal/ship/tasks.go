@@ -1,4 +1,4 @@
-package horde
+package ship
 
 import (
 	"encoding/json"
@@ -14,9 +14,9 @@ import (
 	"horde/internal/report"
 )
 
-// taskState derives a task's state from the files in its directory, first match wins.
+// TaskState derives a task's state from the files in its directory, first match wins.
 // file is the one that decided the state; finished means closed or shipped.
-func taskState(dir string) (state, detail, file string, finished bool) {
+func TaskState(dir string) (state, detail, file string, finished bool) {
 	read := func(name string, v any) bool {
 		data, err := os.ReadFile(filepath.Join(dir, name))
 		return err == nil && json.Unmarshal(data, v) == nil
@@ -28,7 +28,7 @@ func taskState(dir string) (state, detail, file string, finished bool) {
 		read("closed.json", &c)
 		return "closed", c.Reason, "closed.json", true
 	case exists("ship.json"):
-		var s shipRecord
+		var s ShipRecord
 		if !read("ship.json", &s) {
 			return "ship-failed", "ship.json unreadable", "ship.json", false
 		}
@@ -55,8 +55,8 @@ func taskState(dir string) (state, detail, file string, finished bool) {
 	return "open", "", "brief.md", false
 }
 
-// runTasks prints one line per unfinished task: ID, state, date of the deciding file, detail.
-func runTasks(args []string, stdout, stderr io.Writer) int {
+// RunTasks prints one line per unfinished task: ID, state, date of the deciding file, detail.
+func RunTasks(args []string, stdout, stderr io.Writer) int {
 	all := false
 	if len(args) > 0 && args[0] == "--all" {
 		all, args = true, args[1:]
@@ -85,7 +85,7 @@ func runTasks(args []string, stdout, stderr io.Writer) int {
 		if fi, err := os.Stat(filepath.Join(td, "brief.md")); err != nil || fi.IsDir() {
 			continue
 		}
-		state, detail, file, finished := taskState(td)
+		state, detail, file, finished := TaskState(td)
 		if finished && !all {
 			continue
 		}
@@ -98,8 +98,8 @@ func runTasks(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// runClose ends a task that will not ship by writing closed.json, then cleans up after it.
-func runClose(args []string, stdout, stderr io.Writer) int {
+// RunClose ends a task that will not ship by writing closed.json, then cleans up after it.
+func RunClose(args []string, stdout, stderr io.Writer) int {
 	if len(args) < 2 {
 		fmt.Fprintln(stderr, "usage: horde close <task dir> <reason...>")
 		return 64

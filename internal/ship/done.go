@@ -1,4 +1,4 @@
-package horde
+package ship
 
 import (
 	"encoding/json"
@@ -21,7 +21,7 @@ var (
 	headerBaseRe = regexp.MustCompile(`Base:[ \t]*([^ \t\r\n@]*)`)
 )
 
-func runDone(args []string, stdout, stderr io.Writer) int {
+func RunDone(args []string, stdout, stderr io.Writer) int {
 	into, args, given, ok := parseInto(args)
 	given0 := into
 	into = strings.TrimPrefix(into, "origin/") // an origin/ name means the same branch, as in the brief's Base
@@ -281,7 +281,7 @@ func (l leftover) deleteBranch(base string, say func(string, ...any)) error {
 	if l.branch == base {
 		return errors.New("it is the base branch")
 	}
-	var ship shipRecord
+	var ship ShipRecord
 	var proof string // how the merge was proven when the base's ancestry did not (done_cherry.go)
 	if data, err := os.ReadFile(filepath.Join(l.task, "ship.json")); err == nil {
 		_ = json.Unmarshal(data, &ship) // unreadable: no pull request, the base has to prove the merge
@@ -310,7 +310,7 @@ func (l leftover) deleteBranch(base string, say func(string, ...any)) error {
 	return nil
 }
 
-func (l leftover) mergedPR(ship shipRecord, tip string) error {
+func (l leftover) mergedPR(ship ShipRecord, tip string) error {
 	out, err := repo.DoneRun(l.main, "gh", "pr", "view", strconv.Itoa(ship.PR), "--json", "state")
 	if err != nil {
 		return err
