@@ -197,12 +197,17 @@ func TestStopRefusesNothingCommitted(t *testing.T) {
 		refused bool
 	}{
 		{"session, head at Base, changed files listed", "session", []any{"new.go"}, true},
+		{"session, fast-forwarded onto a newer Base branch, changed files listed", "session", []any{"new.go"}, true},
 		{"session, head at Base, no changed files", "session", nil, false},
 		{"subagent, head at Base, changed files listed", "subagent", []any{"new.go"}, false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			mainDir, wt, taskDir, base := stopRig(t, c.mode, c.changed...)
+			if strings.HasPrefix(c.name, "session, fast-forwarded") { // main moved on; the executor merged it, committing nothing
+				testkit.Git(t, mainDir, "commit", "-q", "--allow-empty", "-m", "main moved")
+				testkit.Git(t, wt, "merge", "-q", "--ff-only", "main")
+			}
 			if len(c.changed) > 0 {
 				testkit.Write(t, filepath.Join(wt, "new.go"), "package x\n") // left untracked
 			}
@@ -214,7 +219,7 @@ func TestStopRefusesNothingCommitted(t *testing.T) {
 				}
 				return
 			}
-			if !strings.Contains(out, "nothing committed: head is still Base "+base) || !strings.Contains(out, "move scratch files to "+taskDir) {
+			if !strings.Contains(out, "nothing committed: head "+testkit.Git(t, wt, "rev-parse", "--short=7", "HEAD")+" has no commit beyond Base "+base[:7]) || !strings.Contains(out, "move scratch files to "+taskDir) {
 				t.Fatalf("want the nothing-committed refusal: %s", out)
 			}
 			if strings.Contains(out, "missing or invalid") || strings.Contains(out, "horde report new") {

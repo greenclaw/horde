@@ -28,8 +28,9 @@ const (
 )
 
 var (
-	exitRe   = regexp.MustCompile(`Exit code (\d+)`)
-	LaunchRe = regexp.MustCompile(`^\s*(?:(?:\[agent-deck from:[^\]]*\]|<teammate-message\b(?:"[^"]*"|'[^']*'|[^>"'])*>)\s*)*Task ([A-Za-z0-9][A-Za-z0-9._-]*):`)
+	baseBranchRe = regexp.MustCompile(`Base:[ \t]*([^ \t\r\n@]*)`) // the branch of "Base: <branch> @ <sha>", as ship/done.go reads it
+	exitRe       = regexp.MustCompile(`Exit code (\d+)`)
+	LaunchRe     = regexp.MustCompile(`^\s*(?:(?:\[agent-deck from:[^\]]*\]|<teammate-message\b(?:"[^"]*"|'[^']*'|[^>"'])*>)\s*)*Task ([A-Za-z0-9][A-Za-z0-9._-]*):`)
 )
 
 // exit1Meaning is the Bash tool's returnCodeInterpretation vocabulary for the grep family's exit 1, which
@@ -468,8 +469,20 @@ func nothingCommitted(taskDir, cwd, head string) []string {
 	if m == nil {
 		return nil
 	}
-	base, err := repo.GitOut("-C", cwd, "rev-parse", "--verify", "--quiet", string(m[1])+"^{commit}")
-	if err != nil || base != head {
+	base := string(m[1])
+	// Nothing of its own: head is Base (a prefix match needs no lookup, so an abbreviation that became ambiguous still
+	// matches; a Base object that is missing cannot be head), or head is already in the Base branch, as after a
+	// fast-forward merge of it.
+	own := !strings.HasPrefix(head, base)
+	if b := baseBranchRe.FindSubmatch(brief); own && b != nil && len(b[1]) > 0 {
+		for _, ref := range []string{"refs/remotes/origin/" + string(b[1]), "refs/heads/" + string(b[1])} {
+			if _, err := repo.GitOut("-C", cwd, "merge-base", "--is-ancestor", head, ref); err == nil {
+				own = false
+				break
+			}
+		}
+	}
+	if own {
 		return nil
 	}
 	var r struct {
@@ -478,7 +491,7 @@ func nothingCommitted(taskDir, cwd, head string) []string {
 	if data, err := os.ReadFile(filepath.Join(taskDir, "report.json")); err != nil || json.Unmarshal(data, &r) != nil || len(r.ChangedFiles) == 0 {
 		return nil
 	}
-	return []string{fmt.Sprintf("nothing committed: head is still Base %s but the report lists changed files; commit your work on the task branch and claim again (move scratch files to %s or delete them)", base, taskDir)}
+	return []string{fmt.Sprintf("nothing committed: head %.7s has no commit beyond Base %s but the report lists changed files; commit your work on the task branch and claim again (move scratch files to %s or delete them)", head, base, taskDir)}
 }
 
 // cachedTask answers "which task is this key an executor of" from the cache, or from the transcript the first time.
