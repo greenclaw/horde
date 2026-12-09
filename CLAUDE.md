@@ -91,7 +91,7 @@ Work on this repo follows its own contract: the lead writes the brief and accept
 | File | Language | Role |
 |---|---|---|
 | `synthesis.md` | English | Comparison of ten agent harnesses (Claude Code, Codex, Cursor, Devin, Factory, OpenHands, Amp, Hermes Agent, Gas Town, Gas City): table, per-system flow diagrams, design rules R1–R8, a first recommended setup, the full source index. |
-| `delegation-recommendation.md` | Russian | Later and more specific; built on the synthesis plus sources re-checked on 2026-11-24. **This is the spec to implement from.** |
+| `delegation-recommendation.md` | English | Later and more specific; built on the synthesis plus sources re-checked on 2026-11-24. **This is the spec to implement from.** |
 
 Where they disagree, `delegation-recommendation.md` wins. Known differences:
 
@@ -122,10 +122,9 @@ Hooks cannot be added in a project's `.claude/settings.json` on this machine: ma
 
 ## Conventions when editing these documents
 
-- Every claim carries a source key in brackets (`[D-sub]`, `[CU-SWARM]`); keys resolve to URL + date in the synthesis "Source index" or the recommendation's "Индекс новых источников". A new source gets a key and an index row that says how it was read (directly, or through a fetch agent's paraphrase).
+- Every claim carries a source key in brackets (`[D-sub]`, `[CU-SWARM]`); keys resolve to URL + date in the synthesis "Source index" or the recommendation's "New source index". A new source gets a key and an index row that says how it was read (directly, or through a fetch agent's paraphrase).
 - One vendor is one source, however many pages it has (all Anthropic docs and posts count once; Gas Town and Gas City count once). A design rule needs at least two independent sources.
-- Vendor numbers stay labelled vendor-reported. Anything not confirmed verbatim goes to "Not verified" / «Не проверено» and is not used in the body.
-- The author's own decisions are marked `[engineering judgement]` / `[суждение]`.
+- Vendor numbers stay labelled vendor-reported. Anything not confirmed verbatim goes to "Not verified" and is not used in the body.
+- The author's own decisions are marked `[engineering judgement]`.
 - Devin keys are `DV-*`; `D-*` is Claude Code docs.
 - Diagrams are Mermaid and redraw only what the text states.
-- Keep each file in its own language.
