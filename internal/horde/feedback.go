@@ -159,7 +159,7 @@ func showFeedback(out io.Writer, id string) error {
 				path := feedback.FullTextPath(dir, id)
 				b, err := os.ReadFile(path)
 				switch {
-				case err == nil && len(b) == r.Cut && strings.ToValidUTF8(string(b[:feedback.MaxText]), "") == r.Text: // the row's text as Record derives it
+				case err == nil && r.Cut > feedback.MaxText && len(b) == r.Cut && strings.ToValidUTF8(string(b[:feedback.MaxText]), "") == r.Text: // the row's text as Record derives it
 					text = string(b)
 				case err == nil:
 					text += fmt.Sprintf("\n(cut at %d of %d bytes; full text file %s holds another text)", feedback.MaxText, r.Cut, path)

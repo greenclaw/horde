@@ -3,6 +3,7 @@ package horde
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -169,6 +170,21 @@ func TestFeedbackShowFullTextWithInvalidUTF8InThePrefix(t *testing.T) {
 	id := feedback.FeedbackID(testkit.FbRows[feedback.FeedbackRow](t, dir)[0])
 	if code, out := horde(t, "feedback", "show", id); code != 0 || !strings.HasSuffix(out, "text: "+full+"\n") {
 		t.Errorf("show: %d %q", code, out[len(out)-200:])
+	}
+}
+
+func TestFeedbackShowOddCutRowDoesNotPanic(t *testing.T) {
+	dir := testkit.FbHome(t)
+	r := feedback.FeedbackRow{TS: "2026-12-09T00:00:00Z", Kind: "note", Text: "short", Cut: 100} // hand-edited: Record never writes cut <= 4000
+	b, _ := json.Marshal(r)
+	testkit.Write(t, filepath.Join(dir, "feedback.jsonl"), string(b)+"\n")
+	id := feedback.FeedbackID(r)
+	if err := os.Mkdir(filepath.Join(dir, "feedback"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, feedback.FullTextPath(dir, id), strings.Repeat("z", 100))
+	if code, out := horde(t, "feedback", "show", id); code != 0 || !strings.HasSuffix(out, "text: short\n(cut at 4000 of 100 bytes; full text file "+feedback.FullTextPath(dir, id)+" holds another text)\n") {
+		t.Errorf("%d %q", code, out)
 	}
 }
 
