@@ -347,6 +347,9 @@ func runPassed(e Entry, expected int) bool {
 
 // hookUnwrap returns the command inside the block-cd hook's wrapper "(\n" + cmd + "\n)", one level, or cmd as
 // it is. Only that exact form is trusted: a one-line "(cd x && cmd)" written by an agent is judged as before.
+// The outer "(" can only close early through a ")" in the inner text, as in "(\nexit 0) || (\ngo test\n)", whose
+// unwrapped lines would credit a command that never ran; so no ")" is allowed inside, nor "#", "<<", "$'" or "`",
+// which can hide one from the line splitter. Such a row stays hidden, as on Base.
 // Known limit: the post-tool hook cuts a recorded command at 4000 bytes, so a wrapped command longer than about
 // 3996 bytes loses its "\n)" and stays a hidden, unproven run.
 func hookUnwrap(cmd string) string {
@@ -354,49 +357,12 @@ func hookUnwrap(cmd string) string {
 		return cmd
 	}
 	inner := strings.TrimSuffix(strings.TrimPrefix(cmd, "(\n"), "\n)")
-	// Comments, heredocs and ANSI-C quotes can hide or fake parentheses balanced does not see: refused outright.
-	for _, s := range []string{"#", "<<", "$'"} {
+	for _, s := range []string{")", "#", "<<", "$'", "`"} {
 		if strings.Contains(inner, s) {
 			return cmd
 		}
 	}
-	if !balanced(inner) {
-		return cmd
-	}
 	return inner
-}
-
-// balanced says whether the parentheses of s, outside quotes and backslash escapes, close in order and all close.
-// Otherwise the hook's outer pair may not match, as in "(\nexit 0) || (\ngo test\n)", whose unwrapped text would
-// credit a command that never ran. "$(" and "$((" count as openers through their "(". Refused: a close before its
-// opener, an opener never closed, an unclosed quote. ponytail: no shell parser, it knows plain single and double
-// quotes and backslash escapes only; comments, heredocs and ANSI-C quotes are not understood, so hookUnwrap refuses
-// any text holding "#", "<<" or "$'" before calling it, and a ")" in a case arm keeps the row hidden as on Base.
-func balanced(s string) bool {
-	depth := 0
-	var quote rune
-	escaped := false
-	for _, r := range s {
-		switch {
-		case escaped:
-			escaped = false
-		case r == '\\' && quote != '\'':
-			escaped = true
-		case quote != 0:
-			if r == quote {
-				quote = 0
-			}
-		case r == '\'' || r == '"':
-			quote = r
-		case r == '(':
-			depth++
-		case r == ')':
-			if depth--; depth < 0 {
-				return false
-			}
-		}
-	}
-	return depth == 0 && quote == 0
 }
 
 // proofOf looks for the check among the ledger's commands. Rows from another tree are evaluated against tree and

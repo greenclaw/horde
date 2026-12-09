@@ -54,7 +54,15 @@ func TestHookWrappedCommandIsJudgedAsInner(t *testing.T) {
 		// fix round 3: comments, heredocs and ANSI-C quotes are refused outright
 		"(\n# (\ntrue\n) || (\n# )\ngo test ./...\n)",
 		"(\ncat <<EOF\n(\nEOF\ntrue\n) || (\ncat <<EOF\n)\nEOF\ngo test ./...\n)",
-		"(\nexit 0 $'\\'' ) || ( : # ' && go test ./...\n)"} {
+		"(\nexit 0 $'\\'' ) || ( : # ' && go test ./...\n)",
+		// fix round 4: quoting and parameter expansion tricks; any ")" inside is refused
+		"(\n: \"$(echo '\"')\" ) || ( \\' ; go test ./...\n)",
+		"(\nexit 0 ${x/(/}) || (\ngo test ./... ${y/)/}\n)",
+		// fix round 4: a balanced $( ), a quoted or escaped ")" and a backtick are refused too
+		"(\ncd sub && go test ./... $(echo x)\n)",
+		"(\ncd sub && echo ')' && go test ./...\n)",
+		"(\ncd sub && echo \\) && go test ./...\n)",
+		"(\ncd sub && go test ./... `echo x`\n)"} {
 		if got := hookUnwrap(cmd); got != cmd {
 			t.Errorf("hookUnwrap(%q) = %q, want it unchanged", cmd, got)
 		}
@@ -62,10 +70,16 @@ func TestHookWrappedCommandIsJudgedAsInner(t *testing.T) {
 			t.Errorf("%q must not prove the check: %+v", cmd, p)
 		}
 	}
-	// Balanced $( ), $(( )) and parentheses inside quotes do not block the unwrap.
-	for _, inner := range []string{"cd sub && go test ./... $(echo x)", "cd sub && echo $((1+2)) ')' \")\" && go test ./...", "cd sub && echo \\) && go test ./..."} {
-		if got := hookUnwrap(hookWrap(inner)); got != inner {
-			t.Errorf("hookUnwrap of wrapped %q = %q", inner, got)
+	// A quoted directory with a space unwraps and passes as its plain form does.
+	if err := os.MkdirAll(filepath.Join(tree, "sub dir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, in := range []string{"cd sub && go test ./...", "cd 'sub dir' && go test ./..."} {
+		if got := hookUnwrap(hookWrap(in)); got != in {
+			t.Errorf("hookUnwrap of wrapped %q = %q", in, got)
+		}
+		if p := proofFor(hookWrap(in), 0); p.passedAt.IsZero() {
+			t.Errorf("wrapped %q must pass: %+v", in, p)
 		}
 	}
 	// A one-line subshell an agent wrote is not the hook's form: left as it is, judged by the directory-wrapper rule.
