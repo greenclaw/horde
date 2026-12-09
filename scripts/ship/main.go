@@ -236,7 +236,8 @@ func pullMain(root, head, short string, out io.Writer) {
 		note("")
 		return
 	}
-	if o, e, c := run("git", "-C", root, "merge", "--ff-only", "-q", head); c != 0 {
+	// not run(): a signal now would kill git mid-update and leave index.lock; the ship is done, so let the merge finish
+	if o, e, c := execRun(context.Background(), "git", "-C", root, "merge", "--ff-only", "-q", head); c != 0 {
 		note(o + e)
 		return
 	}

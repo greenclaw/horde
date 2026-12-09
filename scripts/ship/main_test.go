@@ -353,8 +353,17 @@ func TestLocalMainBehindIsFastForwarded(t *testing.T) {
 	if !strings.Contains(out, "ship: main checkout fast-forwarded to 9f8e7d6") || strings.Contains(out, "NOTE") {
 		t.Error(out)
 	}
-	if r.count("git -C "+filepath.Join(r.dir, "root")+" merge --ff-only -q 9f8e7d6000") != 1 {
-		t.Errorf("%v", r.calls())
+	// the guards run, in order, before the merge
+	root := "git -C " + filepath.Join(r.dir, "root") + " "
+	want := []string{"symbolic-ref --short HEAD", "status --porcelain --untracked-files=no", "merge-base --is-ancestor main 9f8e7d6000", "merge --ff-only -q 9f8e7d6000"}
+	i := 0
+	for _, l := range r.calls() {
+		if i < len(want) && l == root+want[i] {
+			i++
+		}
+	}
+	if i != len(want) {
+		t.Errorf("guards then merge, in order, not seen:\n%s", strings.Join(r.calls(), "\n"))
 	}
 }
 
@@ -368,13 +377,15 @@ func TestMainAlreadyAtShippedCommitPrintsNothing(t *testing.T) {
 
 func TestOtherBranchOrDirtyOrDivergedIsANote(t *testing.T) {
 	for name, env := range map[string][2]string{"branch": {"FAKE_BRANCH", "feature/x"}, "dirty": {"FAKE_DIRTY", " M a.go\n"}, "diverged": {"FAKE_FF_RC", "1"}} {
-		r := newRig(t)
-		t.Setenv("FAKE_BEHIND_RC", "1")
-		t.Setenv(env[0], env[1])
-		out := r.do(0, "DONE")
-		if !strings.Contains(out, "NOTE: local main is behind origin/main") || strings.Contains(out, "fast-forwarded") || r.count("git -C "+filepath.Join(r.dir, "root")+" merge ") != 0 {
-			t.Errorf("%s:\n%s", name, out)
-		}
+		t.Run(name, func(t *testing.T) { // a subtest each: t.Setenv of one case must not leak into the next
+			r := newRig(t)
+			t.Setenv("FAKE_BEHIND_RC", "1")
+			t.Setenv(env[0], env[1])
+			out := r.do(0, "DONE")
+			if !strings.Contains(out, "NOTE: local main is behind origin/main") || strings.Contains(out, "fast-forwarded") || r.count("git -C "+filepath.Join(r.dir, "root")+" merge ") != 0 {
+				t.Errorf("%s:\n%s", name, out)
+			}
+		})
 	}
 }
 
