@@ -148,3 +148,31 @@ func TestParseReviewProse(t *testing.T) {
 		}
 	}
 }
+
+// Fix round 1: a lead-in checklist ("- [x] a.go") forwarded with F1 is no finding of its own.
+func TestRoundFindingsCountsLabelsOnly(t *testing.T) {
+	p := parseReview("Checked:\n- [x] a.go\n- [x] b.go\n- F1 | minor | a.go:1 | x\nVerdict: ship")
+	if p.bad != "" || len(p.findings) != 1 {
+		t.Fatalf("%+v", p)
+	}
+	body := "\n## reviewer\n- [review] " + strings.TrimPrefix(p.findings[0], "- ") + "\n" // as decide writes it
+	for text, want := range map[string]int{
+		body: 1,
+		"- [review] F1 kept\n- [fix] the lead's own finding\n- [brief] b\n- [execution] e\n": 4,
+		"- [ ] todo\n- [x] done\n  - [review] quoted\n": 0,
+	} {
+		if got := roundFindings(text); got != want {
+			t.Errorf("%q: %d findings, want %d", text, got, want)
+		}
+	}
+}
+
+// Fix round 1: free text between the last finding and the Verdict is no continuation line, so the answer stays
+// unparsed and goes to the lead, never dropped.
+func TestParseReviewTextAfterFindings(t *testing.T) {
+	answer := "- F1 | minor | internal/gate/gate.go:424 | the re-send count counts every \"- [\" line\n  Input: a lead-in checklist\n\n" +
+		"Risk-list answers I checked against the code:\n- 1: fixed in f958df9\n- 2: fixed in f958df9\n\nVerdict: ship\nVerified: x"
+	if p := parseReview(answer); p.bad != "Risk-list answers I checked against the code:" || p.prose != "" {
+		t.Errorf("%+v", p)
+	}
+}

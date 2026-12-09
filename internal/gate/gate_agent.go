@@ -420,13 +420,7 @@ func (g *gateRun) fixRound(findings string, k int, delivered []sentRow, bad int)
 		if err != nil {
 			return failed(err.Error())
 		}
-		k = 0
-		for _, line := range strings.Split(string(text), "\n") {
-			if strings.HasPrefix(line, "- [") {
-				k++
-			}
-		}
-		return g.sendRound(path, n, k, failed)
+		return g.sendRound(path, n, roundFindings(string(text)), failed)
 	}
 	// The row comes before the file: a run that dies between them leaves a row without a file, which the next run
 	// fills, never a file of the gate's that reads as the lead's. One row per round and head, for the owner's measure.
@@ -442,6 +436,21 @@ func (g *gateRun) fixRound(findings string, k int, delivered []sentRow, bad int)
 		return failed(err.Error())
 	}
 	return g.sendRound(path, n, k, failed)
+}
+
+// roundLabelRe marks one finding of a fix round: the labels horde digest counts. A forwarded lead-in may hold other
+// "- [" lines ("- [x] a.go", a checklist); they are no findings.
+var roundLabelRe = regexp.MustCompile(`^- \[(?:brief|fix|execution|review)\] `)
+
+// roundFindings is the number of findings in a fix round's text, as the gate wrote it or the lead edited it.
+func roundFindings(text string) int {
+	k := 0
+	for _, line := range strings.Split(text, "\n") {
+		if roundLabelRe.MatchString(line) {
+			k++
+		}
+	}
+	return k
 }
 
 func (g *gateRun) sendRound(path string, n, k int, failed func(string) int) int {
