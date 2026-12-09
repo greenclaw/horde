@@ -424,7 +424,7 @@ func proofOf(entries []Entry, check, tree string, expected int, waiveTree bool, 
 			if !ev.inTree {
 				continue
 			}
-			if alias != "" && expected == 0 && len(segs) == 1 && !s.piped && ev.cmd == alias {
+			if alias != "" && expected == 0 && len(segs) == 1 && !s.piped && (ev.cmd == alias || ev.cmd == strings.Replace(alias, " -u ", " --set-upstream ", 1)) {
 				ev.cmd = want
 			}
 			switch {
@@ -509,7 +509,7 @@ func proofProblem(pr proof, i int, check string, expected int) string {
 		why = "ran, but a later command in the same call hides its exit code; run it as its own command"
 	case pr.piped:
 		why = "ran only inside a pipe, which hides the exit code; run the check as its own command without a pipe"
-	case pr.otherTree != "" && pr.closest != "":
+	case pr.otherTree != "" && pr.closest != "" && sameCommand(check, pr.closest):
 		why = "ran in this tree with different arguments (as written only in another tree, " + pr.otherTree + "); run it as written in the tree you are checking"
 		noExactRun = true
 	case pr.otherTree != "":
@@ -527,8 +527,16 @@ func proofProblem(pr proof, i int, check string, expected int) string {
 	return fmt.Sprintf("done_when[%d] %q: %s", i, check, why)
 }
 
-// pushAlias: a check that is exactly "git push -u origin" (or --set-upstream) is also satisfied by the same push
-// naming the checked tree's current branch, run alone; "" for every other check. The HEAD form is not accepted.
+// sameCommand: got shares the check's program and, when the check has one, its first argument (go test, git push):
+// only then does got differ by arguments rather than be another command.
+func sameCommand(check, got string) bool {
+	want := shellWords(normalise(check))
+	return commonPrefixLen(want, shellWords(got)) >= min(2, len(want))
+}
+
+// pushAlias: a check that is exactly "git push -u origin" (or --set-upstream) is also satisfied by
+// "git push -u origin <branch>" (or --set-upstream) naming the checked tree's current branch, run alone; "" for every
+// other check. The HEAD form is not accepted. The alias is returned in the -u form; proofOf accepts both.
 func pushAlias(check, tree string) string {
 	want := normalise(check)
 	if (want != "git push -u origin" && want != "git push --set-upstream origin") || tree == "" {
@@ -538,7 +546,7 @@ func pushAlias(check, tree string) string {
 	if branch = strings.TrimSpace(branch); err != nil || branch == "" {
 		return ""
 	}
-	return normalise(want + " " + branch)
+	return normalise("git push -u origin " + branch)
 }
 
 func anyPiped(segs []segment) bool {

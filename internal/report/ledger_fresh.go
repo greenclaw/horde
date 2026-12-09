@@ -266,8 +266,9 @@ func newestOutside(dir string, changed []string, base string, docs []string) (ne
 		docs = nil
 	}
 	type seen struct {
-		rel string
-		mod time.Time
+		rel  string
+		mod  time.Time
+		link bool // listed as a symlink: its own state is not its target's, so it keeps the target's mtime
 	}
 	var cands []seen
 	see := func(f string) {
@@ -305,7 +306,8 @@ func newestOutside(dir string, changed []string, base string, docs []string) (ne
 		if listedDocs && isDocs(docs, rel) {
 			return
 		}
-		cands = append(cands, seen{rel, fi.ModTime()})
+		li, err := os.Lstat(expanded)
+		cands = append(cands, seen{rel, fi.ModTime(), err != nil || li.Mode()&os.ModeSymlink != 0})
 	}
 	for _, f := range strings.Split(out, "\n") {
 		see(f)
@@ -318,14 +320,14 @@ func newestOutside(dir string, changed []string, base string, docs []string) (ne
 	}
 	var clean []string
 	for _, c := range cands {
-		if !dirty[c.rel] {
+		if !dirty[c.rel] && !c.link {
 			clean = append(clean, c.rel)
 		}
 	}
 	head := headTimes(top, clean, base)
 	for _, c := range cands {
 		mod := c.mod
-		if h, ok := head[c.rel]; ok && h.Before(mod) {
+		if h, ok := head[c.rel]; ok && !c.link && h.Before(mod) {
 			mod = h
 		}
 		if mod.After(newest) {
@@ -342,7 +344,9 @@ const reflogLimit = 200
 // that changed its blob, rounded up to the end of that second; a file the walk never sees change gets the oldest
 // entry walked. The caller takes min(mtime, that time): a rewrite with identical content keeps the early time, while
 // a merge, fast-forward, checkout or reset after the check is dated by the move itself, not by the commit's own time.
-// A missing or unreadable reflog, or a failed git call, yields nil: mtime alone, as before.
+// A missing or unreadable reflog, or a failed git call, yields nil: mtime alone, as before. An unparsable line or an
+// entry whose commit is gone ends the walk there, like the bound: older moves can only date a file later than the
+// oldest entry walked, never earlier.
 // ponytail: a file that differs from HEAD and is rewritten identically still voids the check (it keeps its mtime).
 // ponytail: an edit made, checked and then reverted to HEAD's content reads fresh.
 // ponytail: cost is two git calls and one read of the reflog; the walk stops at Base or after reflogLimit entries.
@@ -386,14 +390,37 @@ func headTimes(top string, files []string, base string) map[string]time.Time {
 		head, _, _ := strings.Cut(lines[i], "\t")
 		f := strings.Fields(head)
 		if len(f) < 4 {
-			return nil
+			break
 		}
 		sec, err := strconv.ParseInt(f[len(f)-2], 10, 64)
 		if err != nil {
-			return nil
+			break
 		}
 		walked = append(walked, entry{f[0], f[1], time.Unix(sec+1, 0).Add(-time.Nanosecond)})
 		if baseSha != "" && f[1] == baseSha {
+			break
+		}
+	}
+	// An entry whose commit is gone (pruned) ends the walk, so one diff-tree cannot fail on it.
+	var shas strings.Builder
+	for _, e := range walked {
+		shas.WriteString(e.old + "\n" + e.new + "\n")
+	}
+	check := exec.Command("git", "-C", top, "cat-file", "--batch-check=%(objectname)")
+	check.Stdin = strings.NewReader(shas.String())
+	found, err := check.Output()
+	if err != nil {
+		return nil
+	}
+	missing := map[string]bool{}
+	for _, l := range strings.Split(string(found), "\n") {
+		if s, ok := strings.CutSuffix(strings.TrimSpace(l), " missing"); ok && strings.Trim(s, "0") != "" {
+			missing[s] = true
+		}
+	}
+	for i, e := range walked {
+		if missing[e.old] || missing[e.new] {
+			walked = walked[:i]
 			break
 		}
 	}

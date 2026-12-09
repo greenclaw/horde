@@ -130,6 +130,53 @@ func TestFreshnessStillVoidedByEdits(t *testing.T) {
 	})
 }
 
+// A broken or pruned reflog entry older than the moves that matter ends the walk there; it does not lose the dating.
+func TestFreshnessSurvivesABadReflogEntry(t *testing.T) {
+	for name, line := range map[string]string{
+		"unparsable line": "garbage\n",
+		"pruned commit":   strings.Repeat("de", 20) + " %s t <t@example.invalid> %d +0000\treset: gone\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			wt, base, _ := committedTree(t)
+			logs := testkit.Git(t, wt, "rev-parse", "--path-format=absolute", "--git-path", "logs/HEAD")
+			lines := strings.SplitAfter(testkit.Read(t, logs), "\n")
+			if strings.Contains(line, "%s") {
+				line = fmt.Sprintf(line, base, t1.Add(-time.Minute).Unix())
+			}
+			// right before the commit of f.txt (the last entry), after the entries at Base where the walk would stop
+			n := len(lines) - 2 // SplitAfter leaves "" after the final newline
+			testkit.Write(t, logs, strings.Join(lines[:n], "")+line+strings.Join(lines[n:], ""))
+			a := filepath.Join(wt, "a.txt")
+			testkit.Write(t, a, "a\n")
+			touch(t, a, t3)
+			if !freshAt(t, wt, []string{"a.txt"}, base) {
+				t.Error("an identical rewrite must stay fresh past a bad older reflog entry")
+			}
+		})
+	}
+}
+
+// A listed symlink is judged by its own state: retargeted after the check (uncommitted) onto a clean file that was
+// rewritten identically, it voids the check by the target's mtime, as before.
+func TestFreshnessListedSymlinkKeepsMtime(t *testing.T) {
+	wt, base, f := committedTree(t)
+	l := filepath.Join(wt, "l")
+	if err := os.Symlink("a.txt", l); err != nil {
+		t.Fatal(err)
+	}
+	gitAt(t, wt, t1, "add", "l")
+	gitAt(t, wt, t1, "commit", "-q", "-m", "l")
+	os.Remove(l)
+	if err := os.Symlink("f.txt", l); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, f, "f\n")
+	touch(t, f, t3)
+	if freshAt(t, wt, []string{"l"}, base) {
+		t.Error("a symlink retargeted after the check must not be dated by its clean target's reflog")
+	}
+}
+
 // HEAD moves after the check bring g.txt, committed upstream at t1: its commit time is early, the move is late.
 func TestFreshnessVoidedByHeadMovesAfterTheCheck(t *testing.T) {
 	for _, c := range []struct {

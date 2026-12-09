@@ -51,6 +51,9 @@ func TestPushNamingTheBranchSatisfiesPushCheck(t *testing.T) {
 		{"own branch", "git push -u origin", []Entry{row("", "git push -u origin wt")}, true},
 		{"own branch, hook wrapper", "git push -u origin", []Entry{row("", hookWrap("git push -u origin wt"))}, true},
 		{"--set-upstream", "git push --set-upstream origin", []Entry{row("", "git push --set-upstream origin wt")}, true},
+		{"--set-upstream check, -u run", "git push --set-upstream origin", []Entry{row("", "git push -u origin wt")}, true},
+		{"-u check, --set-upstream run", "git push -u origin", []Entry{row("", "git push --set-upstream origin wt")}, true},
+		{"cd chain", "git push -u origin", []Entry{row("", "cd sub && git push -u origin wt")}, false},
 		{"the plain form still counts", "git push -u origin", []Entry{row("", "git push -u origin")}, true},
 		{"another branch", "git push -u origin", []Entry{row("", "git push -u origin other")}, false},
 		{"HEAD form", "git push -u origin", []Entry{row("", "git push -u origin HEAD")}, false},
@@ -80,6 +83,13 @@ func TestThisTreeRunWithOtherArgumentsIsNamed(t *testing.T) {
 	t.Run("extra flags", func(t *testing.T) {
 		p := strings.Join(pushProblems(t, "go test ./...", row("main", "go test ./..."), row("", "go test -run X ./...")), "\n")
 		if !strings.Contains(p, "ran in this tree with different arguments") || !strings.Contains(p, "(extra: -run X)") {
+			t.Errorf("got %s", p)
+		}
+	})
+	t.Run("another command in this tree: another tree", func(t *testing.T) {
+		p := strings.Join(pushProblems(t, "go test ./...", row("main", "go test ./..."), row("", "go vet ./...")), "\n")
+		if !strings.Contains(p, "ran only in another tree") || strings.Contains(p, "different arguments") ||
+			!strings.Contains(p, `closest recorded: "go vet ./..."`) {
 			t.Errorf("got %s", p)
 		}
 	})
