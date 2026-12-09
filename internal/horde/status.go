@@ -17,6 +17,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"horde/internal/deck"
 	"horde/internal/repo"
 	"horde/internal/report"
 )
@@ -92,7 +93,7 @@ type statusView struct {
 
 	// Not printed: what `horde send` acts on.
 	tree    string
-	sess    deckSession
+	sess    deck.DeckSession
 	row     statusProfileRow
 	sessErr error // why the session was not found; nil when sess and row are set
 }
@@ -122,13 +123,13 @@ func collectTaskStatus(dir string, brief report.BriefInfo) statusView {
 		treeErr = scErr
 	}
 
-	common, mainErr := repo.CommonDirBy(func(args ...string) (string, error) { return doneRun(".", "git", args...) }, dir)
+	common, mainErr := repo.CommonDirBy(func(args ...string) (string, error) { return repo.DoneRun(".", "git", args...) }, dir)
 	mainDir := ""
-	var wts []worktreeEntry
+	var wts []deck.WorktreeEntry
 	var wtErr error
 	if mainErr == nil {
 		mainDir = filepath.Dir(common)
-		wts, wtErr = listWorktrees(mainDir)
+		wts, wtErr = deck.ListWorktrees(mainDir)
 	}
 
 	if tree == "" && treeErr == nil {
@@ -138,40 +139,40 @@ func collectTaskStatus(dir string, brief report.BriefInfo) statusView {
 		case wtErr != nil:
 			treeErr = wtErr
 		default:
-			wt, err := worktreeByTask(wts, id)
+			wt, err := deck.WorktreeByTask(wts, id)
 			if err != nil {
 				treeErr = err
 			} else {
-				tree = wt.path
-				v.branch = wt.branch
+				tree = wt.Path
+				v.branch = wt.Branch
 			}
 		}
 	} else if tree != "" && wtErr == nil {
 		for _, wt := range wts {
-			if samePath(wt.path, tree) {
-				v.branch = wt.branch
+			if repo.SamePath(wt.Path, tree) {
+				v.branch = wt.Branch
 				break
 			}
 		}
 	}
 	if v.branch == "" && tree != "" {
-		if b, err := doneRun(tree, "git", "rev-parse", "--abbrev-ref", "HEAD"); err == nil && b != "" && b != "HEAD" {
+		if b, err := repo.DoneRun(tree, "git", "rev-parse", "--abbrev-ref", "HEAD"); err == nil && b != "" && b != "HEAD" {
 			v.branch = b
 		}
 	}
 
 	v.head = "unknown"
 	if mainDir != "" && v.branch != "" {
-		if h, err := doneRun(mainDir, "git", "rev-parse", "refs/heads/"+v.branch); err == nil {
+		if h, err := repo.DoneRun(mainDir, "git", "rev-parse", "refs/heads/"+v.branch); err == nil {
 			v.head = h
 		}
 	} else if tree != "" {
-		if h, err := doneRun(tree, "git", "rev-parse", "HEAD"); err == nil {
+		if h, err := repo.DoneRun(tree, "git", "rev-parse", "HEAD"); err == nil {
 			v.head = h
 		}
 	}
 
-	var sess deckSession
+	var sess deck.DeckSession
 	var sessErr error
 	sessGone := false
 	if tree == "" {
@@ -218,9 +219,9 @@ func collectTaskStatus(dir string, brief report.BriefInfo) statusView {
 		repErr = scBad
 	} else if repTree == "" && scErr == nil {
 		if repErr = errors.Join(mainErr, wtErr); repErr == nil {
-			var wt worktreeEntry
-			wt, repErr = worktreeByTask(wts, id)
-			repTree = wt.path
+			var wt deck.WorktreeEntry
+			wt, repErr = deck.WorktreeByTask(wts, id)
+			repTree = wt.Path
 		}
 	}
 	v.report = taskReportStatus(dir, repTree, repErr, sc)
@@ -229,7 +230,7 @@ func collectTaskStatus(dir string, brief report.BriefInfo) statusView {
 }
 
 type statusProfileRow struct {
-	deckRow
+	deck.DeckRow
 	Tool           string `json:"tool"`
 	Model          string `json:"model"`
 	Command        string `json:"command"`
@@ -239,8 +240,8 @@ type statusProfileRow struct {
 	Path           string `json:"path"`
 }
 
-func readStatusProfileRow(sess deckSession) (statusProfileRow, error) {
-	out, err := doneRun(".", "agent-deck", deckArgs(sess.Profile, "list", "--json")...)
+func readStatusProfileRow(sess deck.DeckSession) (statusProfileRow, error) {
+	out, err := repo.DoneRun(".", "agent-deck", deck.DeckArgs(sess.Profile, "list", "--json")...)
 	if err != nil {
 		return statusProfileRow{}, err
 	}
@@ -266,7 +267,7 @@ func sessionState(taskID string, r statusProfileRow, rowErr error) (display, rec
 		}
 		return r.Status, r.Status
 	}
-	alive, err := tmuxHasSession(r.TmuxSession)
+	alive, err := deck.TmuxHasSession(r.TmuxSession)
 	if err != nil {
 		return fmt.Sprintf("%s (%s, tmux check failed: %v)", r.Status, r.StatusSource, err), "unknown"
 	}
@@ -279,40 +280,40 @@ func sessionState(taskID string, r statusProfileRow, rowErr error) (display, rec
 	return fmt.Sprintf("alive (%s: %s, tmux alive)", r.StatusSource, r.Status), "alive"
 }
 
-func executorSessionForTree(tree, branch, claude, id string, byBranch bool) (deckSession, error) {
+func executorSessionForTree(tree, branch, claude, id string, byBranch bool) (deck.DeckSession, error) {
 	treeDesc := fmt.Sprintf("the recorded tree %s", tree)
 	if byBranch && branch != "" {
 		treeDesc = fmt.Sprintf("the tree on branch %s", branch)
 	}
-	return executorSession(tree, claude, id, byBranch, treeDesc)
+	return deck.ExecutorSession(tree, claude, id, byBranch, treeDesc)
 }
 
 // taskExecutorLookup finds a task's executor session the same way horde status does.
 // Returns (sess, found, err): found=false with err=nil means no worktree or no session uses it.
-func taskExecutorLookup(id string, sc report.StopCheck, hasSC bool, wts []worktreeEntry) (deckSession, bool, error) {
+func taskExecutorLookup(id string, sc report.StopCheck, hasSC bool, wts []deck.WorktreeEntry) (deck.DeckSession, bool, error) {
 	var tree, branch string
 	byBranch := !hasSC
 	if hasSC {
 		if !filepath.IsAbs(sc.Tree) {
-			return deckSession{}, false, errors.New("stop-check.json names no executor tree")
+			return deck.DeckSession{}, false, errors.New("stop-check.json names no executor tree")
 		}
 		tree = sc.Tree
 	} else {
-		wt, err := worktreeByTask(wts, id)
+		wt, err := deck.WorktreeByTask(wts, id)
 		if err != nil {
 			if strings.Contains(err.Error(), "multiple worktrees") {
-				return deckSession{}, false, err
+				return deck.DeckSession{}, false, err
 			}
-			return deckSession{}, false, nil
+			return deck.DeckSession{}, false, nil
 		}
-		tree, branch, byBranch = wt.path, wt.branch, true
+		tree, branch, byBranch = wt.Path, wt.Branch, true
 	}
 	sess, err := executorSessionForTree(tree, branch, sc.Session, id, byBranch)
 	if err != nil {
-		return deckSession{}, false, err
+		return deck.DeckSession{}, false, err
 	}
 	if sess.ID == "" {
-		return deckSession{}, false, nil
+		return deck.DeckSession{}, false, nil
 	}
 	return sess, true, nil
 }
@@ -408,7 +409,7 @@ func agyWorkspaceConvs(convDir, tree string) ([]agyConv, error) {
 			return nil, err
 		}
 	}
-	out, err := doneRun(".", "sqlite3", "-json", filepath.Join(tmp, "s.db"),
+	out, err := repo.DoneRun(".", "sqlite3", "-json", filepath.Join(tmp, "s.db"),
 		"select conversation_id, title, workspace_uris from conversation_summaries where nesting_depth = 0")
 	if err != nil {
 		return nil, fmt.Errorf("conversation_summaries.db: %w", err)
@@ -437,7 +438,7 @@ func agyWorkspaceConvs(convDir, tree string) ([]agyConv, error) {
 			if err != nil || u.Scheme != "file" || (u.Host != "" && u.Host != "localhost") {
 				continue
 			}
-			if samePath(u.Path, tree) {
+			if repo.SamePath(u.Path, tree) {
 				found = append(found, agyConv{row.ID, row.Title})
 				break
 			}
@@ -514,7 +515,7 @@ func findAgyConversation(taskID, convDir string, r statusProfileRow) (agyLookup,
 		}
 	}
 
-	out, listErr := doneRun(".", "agy", "conversations", "list", "--limit", "0", "--sort", "age")
+	out, listErr := repo.DoneRun(".", "agy", "conversations", "list", "--limit", "0", "--sort", "age")
 	if listErr != nil {
 		if wsErr != nil {
 			return agyLookup{}, fmt.Errorf("agy conversations list: %w; workspace lookup also failed: %v", listErr, wsErr)
@@ -583,8 +584,8 @@ func agyActivityTime(convDir, convID string) (time.Time, error) {
 	return newest, nil
 }
 
-func sessionOutputTail(sess deckSession, maxLines int) string {
-	out, err := doneRun(".", "agent-deck", deckArgs(sess.Profile, "session", "output", sess.ID)...)
+func sessionOutputTail(sess deck.DeckSession, maxLines int) string {
+	out, err := repo.DoneRun(".", "agent-deck", deck.DeckArgs(sess.Profile, "session", "output", sess.ID)...)
 	if err != nil {
 		return fmt.Sprintf("unknown: %v", err)
 	}
@@ -607,7 +608,7 @@ func branchCommits(mainDir string, mainErr error, base, branch string) string {
 	case mainErr != nil:
 		return fmt.Sprintf("unknown: %v", mainErr)
 	}
-	out, err := doneRun(mainDir, "git", "log", "--oneline", base+".."+branch)
+	out, err := repo.DoneRun(mainDir, "git", "log", "--oneline", base+".."+branch)
 	if err != nil {
 		return fmt.Sprintf("unknown: %v", err)
 	}
@@ -627,7 +628,7 @@ func treeDirty(tree string, treeErr error) string {
 	if _, err := os.Stat(tree); err != nil {
 		return fmt.Sprintf("unknown: %v", err)
 	}
-	out, err := doneRun(tree, "git", "--no-optional-locks", "status", "--porcelain", "--untracked-files=normal")
+	out, err := repo.DoneRun(tree, "git", "--no-optional-locks", "status", "--porcelain", "--untracked-files=normal")
 	if err != nil {
 		return fmt.Sprintf("unknown: %v", err)
 	}
@@ -665,7 +666,7 @@ func taskReportStatus(dir, tree string, treeErr error, sc report.StopCheck) stri
 	}
 	if tree != "" {
 		// A plain directory left at the path would be checked as the checkout around it.
-		if _, treeErr = os.Stat(tree); treeErr == nil && !samePath(report.TreeRoot(tree), tree) {
+		if _, treeErr = os.Stat(tree); treeErr == nil && !repo.SamePath(report.TreeRoot(tree), tree) {
 			treeErr = fmt.Errorf("%s is not a git checkout", tree)
 		}
 	} else if treeErr == nil {
@@ -734,7 +735,7 @@ func listFixRounds(dir string) string {
 	return strings.Join(names, ", ")
 }
 
-func sessionContext(sess deckSession, meta statusProfileRow, rowErr error) string {
+func sessionContext(sess deck.DeckSession, meta statusProfileRow, rowErr error) string {
 	if rowErr != nil {
 		return fmt.Sprintf("unknown: %v", rowErr)
 	}

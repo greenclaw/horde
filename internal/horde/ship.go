@@ -53,7 +53,7 @@ var sha40Re = regexp.MustCompile(`^[0-9a-f]{40}$`)
 // prHead reads the head of a pull request from GitHub in the main checkout.
 var prHead = func(main string, pr int, timeout time.Duration) (prInfo, error) {
 	var info prInfo
-	out, err := doneRunFor(timeout, nil, main, "gh", "pr", "view", strconv.Itoa(pr), "--json", "headRefOid,headRefName,isCrossRepository")
+	out, err := repo.DoneRunFor(timeout, nil, main, "gh", "pr", "view", strconv.Itoa(pr), "--json", "headRefOid,headRefName,isCrossRepository")
 	if err == nil {
 		if err = json.Unmarshal([]byte(out), &info); err != nil {
 			err = fmt.Errorf("gh pr view %d: %w", pr, err)
@@ -65,7 +65,7 @@ var prHead = func(main string, pr int, timeout time.Duration) (prInfo, error) {
 // pushedHead is the sha origin holds for exactly refs/heads/<ref>; "" when it cannot be told (a note says why
 // when origin could not be read) or the branch is absent.
 func pushedHead(main, ref string, stderr io.Writer) string {
-	out, err := doneRunFor(shipCallTimeout, nil, main, "git", "ls-remote", "origin", "refs/heads/"+ref)
+	out, err := repo.DoneRunFor(shipCallTimeout, nil, main, "git", "ls-remote", "origin", "refs/heads/"+ref)
 	if err != nil {
 		line, _, _ := strings.Cut(err.Error(), "\n")
 		fmt.Fprintf(stderr, "note: could not read origin's branch %s (%s); not checking for GitHub lag\n", ref, line)
@@ -242,7 +242,7 @@ func checkBaseMerge(main, base, acceptedHead, prHead string, pr int, merges, glo
 			"write it as Base: <branch> @ <sha> and run horde ship again", true
 	}
 	// an explicit refspec: a single-branch clone or a custom fetch refspec would leave origin/<base> stale
-	if _, err := doneRunFor(netTimeout, nil, main, "git", "fetch", "origin", "+refs/heads/"+base+":refs/remotes/origin/"+base); err != nil {
+	if _, err := repo.DoneRunFor(netTimeout, nil, main, "git", "fetch", "origin", "+refs/heads/"+base+":refs/remotes/origin/"+base); err != nil {
 		line, _, _ := strings.Cut(err.Error(), "\n")
 		return nil, baseMergeStep + "git fetch origin " + base + " failed (" + line + "); check the brief's Base branch and the fetch, then run horde ship again", true
 	}

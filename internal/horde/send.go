@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"horde/internal/deck"
 	"horde/internal/repo"
 	"horde/internal/report"
 )
@@ -80,7 +81,7 @@ func runSend(args []string, stdout, stderr io.Writer) int {
 
 	code := 1
 	msg := pauseText
-	var sess deckSession
+	var sess deck.DeckSession
 	var meta statusProfileRow
 	if !pause {
 		msg, err = sendFileText(row.File)
@@ -206,7 +207,7 @@ func recordStatus(dir string, v statusView, row *sendRow) error {
 
 // prepareSend returns the executor's session and its tool, or why nothing may be sent. A message needs a fresh status,
 // a branch head the lead has seen (or no seen head at all) and a live session; a pause needs only the session.
-func prepareSend(dir string, row *sendRow, stdout io.Writer) (sess deckSession, meta statusProfileRow, err error) {
+func prepareSend(dir string, row *sendRow, stdout io.Writer) (sess deck.DeckSession, meta statusProfileRow, err error) {
 	if row.Kind == "pause" {
 		return preparePause(dir, row)
 	}
@@ -224,8 +225,8 @@ func prepareSend(dir string, row *sendRow, stdout io.Writer) (sess deckSession, 
 		return sess, meta, fmt.Errorf("the executor committed since its last report and your last look (%.7s -> %.7s); the status above is fresh, read it and send again", seen[0], v.head)
 	}
 	sess, r := v.sess, v.row
-	d := &deck{profiles: map[string]deckProfile{sess.Profile: {rows: map[string]deckRow{sess.ID: r.deckRow}}}}
-	live, err := d.live(sess)
+	d := &deck.Deck{Profiles: map[string]deck.DeckProfile{sess.Profile: {Rows: map[string]deck.DeckRow{sess.ID: r.DeckRow}}}}
+	live, err := d.Live(sess)
 	switch {
 	case err != nil:
 		return sess, meta, fmt.Errorf("the executor's session %s cannot be shown to be live: %w", sess.ID, err)
@@ -238,7 +239,7 @@ func prepareSend(dir string, row *sendRow, stdout io.Writer) (sess deckSession, 
 	return sess, r, nil
 }
 
-func preparePause(dir string, row *sendRow) (sess deckSession, meta statusProfileRow, err error) {
+func preparePause(dir string, row *sendRow) (sess deck.DeckSession, meta statusProfileRow, err error) {
 	var seen taskStatusRecord
 	if data, err := os.ReadFile(filepath.Join(dir, "status.json")); err == nil {
 		_ = json.Unmarshal(data, &seen)
@@ -246,13 +247,13 @@ func preparePause(dir string, row *sendRow) (sess deckSession, meta statusProfil
 	row.StatusAt = seen.At
 	ex, exErr := findSendExecutor(dir)
 	row.Head = ex.head
-	notFound := func(err error) (deckSession, statusProfileRow, error) {
-		return deckSession{}, meta, fmt.Errorf("the executor's session cannot be found: %w", err)
+	notFound := func(err error) (deck.DeckSession, statusProfileRow, error) {
+		return deck.DeckSession{}, meta, fmt.Errorf("the executor's session cannot be found: %w", err)
 	}
 	if exErr != nil {
 		return notFound(exErr)
 	}
-	sess, err = executorSession(ex.tree, ex.claude, filepath.Base(dir), ex.byBranch, "the executor's tree "+ex.tree)
+	sess, err = deck.ExecutorSession(ex.tree, ex.claude, filepath.Base(dir), ex.byBranch, "the executor's tree "+ex.tree)
 	if err != nil {
 		return notFound(err)
 	}
@@ -287,26 +288,26 @@ func findSendExecutor(dir string) (sendExecutor, error) {
 	case !ex.byBranch:
 		return ex, err
 	}
-	common, err := repo.CommonDirBy(func(args ...string) (string, error) { return doneRun(".", "git", args...) }, dir)
+	common, err := repo.CommonDirBy(func(args ...string) (string, error) { return repo.DoneRun(".", "git", args...) }, dir)
 	if err != nil {
 		return ex, err
 	}
 	main := filepath.Dir(common)
-	wts, err := listWorktrees(main)
+	wts, err := deck.ListWorktrees(main)
 	if err != nil {
 		return ex, err
 	}
 	branch := ""
 	if ex.byBranch {
-		wt, err := worktreeByTask(wts, filepath.Base(dir))
+		wt, err := deck.WorktreeByTask(wts, filepath.Base(dir))
 		if err != nil {
 			return ex, err
 		}
-		ex.tree, branch = wt.path, wt.branch
+		ex.tree, branch = wt.Path, wt.Branch
 	} else {
 		for _, wt := range wts {
-			if samePath(wt.path, ex.tree) {
-				branch = wt.branch
+			if repo.SamePath(wt.Path, ex.tree) {
+				branch = wt.Branch
 			}
 		}
 	}
@@ -314,7 +315,7 @@ func findSendExecutor(dir string) (sendExecutor, error) {
 	if branch != "" {
 		at, ref = main, "refs/heads/"+branch
 	}
-	if head, err := doneRun(at, "git", "rev-parse", ref); err == nil { // a failed rev-parse echoes its argument
+	if head, err := repo.DoneRun(at, "git", "rev-parse", ref); err == nil { // a failed rev-parse echoes its argument
 		ex.head = head
 	}
 	return ex, nil
@@ -322,8 +323,8 @@ func findSendExecutor(dir string) (sendExecutor, error) {
 
 // sendAndProve queues msg and asks agent-deck about it until the answer is final. Only a message seen in the target's
 // transcript ("landed") is proven, as in `horde watch`.
-func sendAndProve(s deckSession, msg string) (result, sendID string, proven bool) {
-	sendID, err := sendQueued(s, msg)
+func sendAndProve(s deck.DeckSession, msg string) (result, sendID string, proven bool) {
+	sendID, err := deck.SendQueued(s, msg)
 	if err != nil {
 		return "failed: " + foldLines(err.Error()), "", false
 	}
@@ -349,10 +350,10 @@ func sendAndProve(s deckSession, msg string) (result, sendID string, proven bool
 
 // sendDirect is the send to an Antigravity session, whose composer agent-deck does not detect: --no-wait, no send_id,
 // and the delivery verdict of the reply is the proof. Only a verdict starting with "delivered" counts.
-func sendDirect(s deckSession, msg string) (result string, proven bool) {
-	ctx, cancel := context.WithTimeout(context.Background(), doneTimeout)
+func sendDirect(s deck.DeckSession, msg string) (result string, proven bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), repo.DoneTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "agent-deck", deckArgs(s.Profile, "session", "send", "--no-wait", "--json", "--message-file", "-", s.ID)...)
+	cmd := exec.CommandContext(ctx, "agent-deck", deck.DeckArgs(s.Profile, "session", "send", "--no-wait", "--json", "--message-file", "-", s.ID)...)
 	var out, errOut bytes.Buffer
 	cmd.Stdin, cmd.Stdout, cmd.Stderr, cmd.WaitDelay = strings.NewReader(msg), &out, &errOut, 5*time.Second
 	err := cmd.Run()

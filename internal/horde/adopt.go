@@ -57,7 +57,7 @@ func runAdopt(args []string, stdout, stderr io.Writer) int {
 	}
 	id := filepath.Base(task)
 	main, ok := repo.MainCheckout(task)
-	if !ok || !samePath(task, filepath.Join(main, ".horde", "tasks", id)) {
+	if !ok || !repo.SamePath(task, filepath.Join(main, ".horde", "tasks", id)) {
 		return refuse("task dir is not under .horde/tasks")
 	}
 	if msg := endedTask(task); msg != "" {
@@ -99,7 +99,7 @@ func runAdopt(args []string, stdout, stderr io.Writer) int {
 		return refuse("%v", err)
 	}
 
-	current, err := doneRun(".", "agent-deck", "session", "current", "--json")
+	current, err := repo.DoneRun(".", "agent-deck", "session", "current", "--json")
 	if err != nil {
 		return refuse("not inside an agent-deck session: %v", err)
 	}
@@ -107,7 +107,7 @@ func runAdopt(args []string, stdout, stderr io.Writer) int {
 	if err := json.Unmarshal([]byte(current), &lead); err != nil || lead.ID == "" {
 		return refuse("agent-deck session current returned no calling session")
 	}
-	list, err := doneRun(".", "agent-deck", "list", "--json", "-all")
+	list, err := repo.DoneRun(".", "agent-deck", "list", "--json", "-all")
 	if err != nil {
 		return refuse("%v", err)
 	}
@@ -140,7 +140,7 @@ func runAdopt(args []string, stdout, stderr io.Writer) int {
 	if target.Tool != "claude" {
 		return refuse("session %s is not claude (tool %q)", target.ID, target.Tool)
 	}
-	shown, err := doneRun(".", "agent-deck", "session", "show", target.ID, "--json")
+	shown, err := repo.DoneRun(".", "agent-deck", "session", "show", target.ID, "--json")
 	if err != nil {
 		return refuse("%v", err)
 	}
@@ -184,7 +184,7 @@ func runAdopt(args []string, stdout, stderr io.Writer) int {
 	if lead.Parent != "" {
 		parent = lead.Parent
 	}
-	if _, err := doneRun(".", "agent-deck", "session", "set-parent", target.ID, parent); err != nil {
+	if _, err := repo.DoneRun(".", "agent-deck", "session", "set-parent", target.ID, parent); err != nil {
 		return refuse("%v", err)
 	}
 	fmt.Fprintf(stdout, "adopt: parent set to %s\n", parent)

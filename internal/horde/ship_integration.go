@@ -64,11 +64,11 @@ func shipIntegration(args []string, pr int, review, reviewed string, keep bool, 
 		return notAccepted(stdout, fmt.Sprintf("--head %s does not match the head of pull request #%d, %s; review that head", reviewed, pr, head))
 	}
 	// the pull ref outlives a merged and deleted branch
-	if _, err := doneRunFor(netTimeout, nil, main, "git", "fetch", "origin", "refs/pull/"+strconv.Itoa(pr)+"/head"); err != nil {
+	if _, err := repo.DoneRunFor(netTimeout, nil, main, "git", "fetch", "origin", "refs/pull/"+strconv.Itoa(pr)+"/head"); err != nil {
 		return fail(3, "%v", err)
 	}
 	// GitHub moves the pull ref after the head it reports; a lagging one would read as every tip missing
-	if fetched, err := doneRun(main, "git", "rev-parse", "--verify", "FETCH_HEAD^{commit}"); err != nil {
+	if fetched, err := repo.DoneRun(main, "git", "rev-parse", "--verify", "FETCH_HEAD^{commit}"); err != nil {
 		return fail(3, "%v", err)
 	} else if fetched != head {
 		return notAccepted(stdout, fmt.Sprintf("refs/pull/%d/head is at %s but GitHub shows %s; the pull ref lags, run the command again in a minute", pr, fetched, head))
@@ -120,7 +120,7 @@ func shipIntegration(args []string, pr int, review, reviewed string, keep bool, 
 // prTarget refuses a pull request into another branch than the tasks' base, or one from a fork; unknown: GitHub
 // could not be read (worth a re-run).
 func prTarget(main string, pr int, base string) (why string, unknown bool) {
-	out, err := doneRunFor(shipCallTimeout, nil, main, "gh", "pr", "view", strconv.Itoa(pr), "--json", "baseRefName,isCrossRepository")
+	out, err := repo.DoneRunFor(shipCallTimeout, nil, main, "gh", "pr", "view", strconv.Itoa(pr), "--json", "baseRefName,isCrossRepository")
 	var info struct {
 		BaseRefName       string
 		IsCrossRepository bool

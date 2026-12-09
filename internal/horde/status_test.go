@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"horde/internal/repo"
 	"horde/internal/testkit"
 )
 
@@ -104,7 +105,7 @@ exit 2
 	return &statusRig{
 		t:          t,
 		mainDir:    mainDir,
-		worktree:   realPath(wt),
+		worktree:   repo.RealPath(wt),
 		taskDir:    taskDir,
 		fake:       fake,
 		bin:        bin,

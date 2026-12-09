@@ -50,7 +50,7 @@ func ownerEventID(slug, main, day string) string {
 
 // githubSlug is owner/repo of the repository's origin; "" when there is none or it is not on github.com.
 func githubSlug(repoMain string) string {
-	url, err := doneRun(repoMain, "git", "remote", "get-url", "origin")
+	url, err := repo.DoneRun(repoMain, "git", "remote", "get-url", "origin")
 	if err != nil {
 		return ""
 	}

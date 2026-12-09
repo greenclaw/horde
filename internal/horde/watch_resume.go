@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"horde/internal/deck"
 	"horde/internal/repo"
 	"horde/internal/report"
 )
@@ -180,7 +181,7 @@ func resumeExecutor(taskID, taskDir, repoCanon string, sc report.StopCheck, hasS
 		return raise(fmt.Sprintf("%d resumes within %s did not help", resumeMax, resumeWindow))
 	}
 	id := "rs-" + repo.Sum(fmt.Sprintf("%s\n%s", taskDir, now.Format(time.RFC3339Nano)))[:10]
-	sendID, err := sendQueued(execSess.deckSession, resumeText)
+	sendID, err := deck.SendQueued(execSess.DeckSession, resumeText)
 	result := "queued"
 	if err != nil {
 		result = "failed: " + foldLines(err.Error())

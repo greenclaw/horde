@@ -1,20 +1,18 @@
 package horde
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
+	"horde/internal/deck"
 	"horde/internal/repo"
 	"horde/internal/report"
 )
@@ -23,38 +21,6 @@ var (
 	modeRe       = regexp.MustCompile(`(?m)^Mode:[ \t]*(.*?)[ \t\r]*$`)
 	headerBaseRe = regexp.MustCompile(`Base:[ \t]*([^ \t\r\n@]*)`)
 )
-
-// doneTimeout bounds one subprocess: ship waits for the cleanup before it prints DONE.
-const doneTimeout = 2 * time.Minute
-
-// doneRun starts every program of the cleanup, found on PATH. It returns stdout; the error carries stderr.
-func doneRun(dir, name string, args ...string) (string, error) {
-	return doneRunEnv(nil, dir, name, args...)
-}
-
-// doneRunEnv is doneRun with the program's environment replaced; nil inherits this process's.
-func doneRunEnv(env []string, dir, name string, args ...string) (string, error) {
-	return doneRunFor(doneTimeout, env, dir, name, args...)
-}
-
-// doneRunFor is doneRunEnv under its own timeout; an expired one reads "timed out after <timeout>", not "signal: killed".
-func doneRunFor(timeout time.Duration, env []string, dir, name string, args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, name, args...) // nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command -- every caller passes a literal program name; no shell
-	cmd.Dir, cmd.Env, cmd.WaitDelay = dir, env, 5*time.Second
-	out, err := cmd.Output()
-	if err != nil {
-		var ee *exec.ExitError
-		if ctx.Err() != nil {
-			err = fmt.Errorf("timed out after %s", timeout)
-		} else if errors.As(err, &ee) && len(ee.Stderr) > 0 {
-			err = fmt.Errorf("%w: %s", err, strings.TrimSpace(string(ee.Stderr)))
-		}
-		err = fmt.Errorf("%s %s: %w", name, strings.Join(args, " "), err)
-	}
-	return strings.TrimRight(string(out), "\n"), err
-}
 
 func runDone(args []string, stdout, stderr io.Writer) int {
 	into, args, given, ok := parseInto(args)
@@ -84,26 +50,8 @@ type leftover struct {
 	task, main, tree string
 	branch           string // "" when the worktree was already gone and git no longer lists it
 	head             string // the commit the stop check recorded
-	session          deckSession
+	session          deck.DeckSession
 	into             string // horde done --into: a branch the work reached, tried after the brief's base
-}
-
-// deckSession is one row of `agent-deck list --json -all`, which names the profile and gives no status.
-type deckSession struct {
-	ID      string `json:"id"`
-	Title   string `json:"title"`
-	Path    string `json:"path"`
-	Claude  string `json:"claude_session_id"`
-	Profile string `json:"profile"`
-}
-
-// run calls agent-deck in the session's own profile.
-func (s deckSession) run(dir string, args ...string) error {
-	if s.Profile != "" {
-		args = append([]string{"-p", s.Profile}, args...)
-	}
-	_, err := doneRun(dir, "agent-deck", args...)
-	return err
 }
 
 // cleanup removes a finished session-mode task's agent-deck session and worktree, and its branch when the merge is
@@ -157,50 +105,6 @@ func cleanupInto(task, into string, w io.Writer) bool {
 	return true
 }
 
-type worktreeEntry struct {
-	path, branch string
-}
-
-func listWorktrees(mainDir string) ([]worktreeEntry, error) {
-	list, err := doneRun(mainDir, "git", "worktree", "list", "--porcelain")
-	if err != nil {
-		return nil, err
-	}
-	var out []worktreeEntry
-	for _, block := range strings.Split(list, "\n\n") {
-		lines := strings.Split(block, "\n")
-		path, ok := strings.CutPrefix(lines[0], "worktree ")
-		if !ok {
-			continue
-		}
-		var branch string
-		for _, line := range lines[1:] {
-			if b, ok := strings.CutPrefix(line, "branch refs/heads/"); ok {
-				branch = b
-			}
-		}
-		out = append(out, worktreeEntry{path: path, branch: branch})
-	}
-	return out, nil
-}
-
-func worktreeByTask(wts []worktreeEntry, id string) (worktreeEntry, error) {
-	var matches []worktreeEntry
-	for _, wt := range wts {
-		if wt.branch == "feature/task/"+id || wt.branch == "task/"+id {
-			matches = append(matches, wt)
-		}
-	}
-	switch len(matches) {
-	case 0:
-		return worktreeEntry{}, fmt.Errorf("the executor's tree is unknown: no worktree for branch feature/task/%s or task/%s", id, id)
-	case 1:
-		return matches[0], nil
-	default:
-		return worktreeEntry{}, fmt.Errorf("multiple worktrees match task %s: %s and %s", id, matches[0].path, matches[1].path)
-	}
-}
-
 // findLeftover identifies the executor's tree and session and refuses whatever it cannot prove safe to remove.
 func findLeftover(task string, say func(string, ...any)) (leftover, error) {
 	l := leftover{task: task}
@@ -217,37 +121,37 @@ func findLeftover(task string, say func(string, ...any)) (leftover, error) {
 	default:
 		l.tree, l.head = sc.Tree, sc.Head
 	}
-	common, err := repo.CommonDirBy(func(args ...string) (string, error) { return doneRun(".", "git", args...) }, task)
+	common, err := repo.CommonDirBy(func(args ...string) (string, error) { return repo.DoneRun(".", "git", args...) }, task)
 	if err != nil {
 		return l, err
 	}
 	l.main = filepath.Dir(common)
-	wts, err := listWorktrees(l.main)
+	wts, err := deck.ListWorktrees(l.main)
 	if err != nil {
 		return l, err
 	}
 	if l.tree == "" {
-		wt, err := worktreeByTask(wts, id)
+		wt, err := deck.WorktreeByTask(wts, id)
 		if err != nil {
 			return l, err
 		}
-		l.tree, l.branch = wt.path, wt.branch
+		l.tree, l.branch = wt.Path, wt.Branch
 	}
 	treeDesc := fmt.Sprintf("the recorded tree %s", l.tree)
 	if byBranch {
 		treeDesc = fmt.Sprintf("the tree on branch %s", l.branch)
 	}
-	if samePath(l.tree, l.main) {
+	if repo.SamePath(l.tree, l.main) {
 		return l, fmt.Errorf("%s is the main checkout", treeDesc)
 	}
-	if own, err := doneRun(".", "git", "rev-parse", "--show-toplevel"); err == nil && samePath(own, l.tree) {
+	if own, err := repo.DoneRun(".", "git", "rev-parse", "--show-toplevel"); err == nil && repo.SamePath(own, l.tree) {
 		return l, fmt.Errorf("%s is the caller's working tree", treeDesc)
 	}
 	listed := false
 	for _, wt := range wts {
-		if samePath(wt.path, l.tree) {
+		if repo.SamePath(wt.Path, l.tree) {
 			listed = true
-			l.branch = wt.branch
+			l.branch = wt.Branch
 			break
 		}
 	}
@@ -268,7 +172,7 @@ func findLeftover(task string, say func(string, ...any)) (leftover, error) {
 	if err := l.checkClean(say); err != nil {
 		return l, err
 	}
-	l.session, err = executorSession(l.tree, sc.Session, id, byBranch, treeDesc)
+	l.session, err = deck.ExecutorSession(l.tree, sc.Session, id, byBranch, treeDesc)
 	return l, err
 }
 
@@ -277,7 +181,7 @@ func (l leftover) checkClean(say func(string, ...any)) error {
 	if _, err := os.Stat(l.tree); errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
-	out, err := doneRun(l.tree, "git", "status", "--porcelain", "--untracked-files=normal")
+	out, err := repo.DoneRun(l.tree, "git", "status", "--porcelain", "--untracked-files=normal")
 	if err != nil {
 		return err
 	}
@@ -288,51 +192,6 @@ func (l leftover) checkClean(say func(string, ...any)) error {
 		say("uncommitted: %s", line)
 	}
 	return fmt.Errorf("%s has uncommitted changes", l.tree)
-}
-
-// executorSession finds the agent-deck session of the executor, in any profile: by its Claude session id, else the one
-// session in the tree titled with the task id. On the branch fallback, the path alone identifies the session.
-// The zero value means no session uses the tree.
-func executorSession(tree, claude, id string, byBranch bool, treeDesc string) (deckSession, error) {
-	var none deckSession
-	out, err := doneRun(".", "agent-deck", "list", "--json", "-all")
-	if err != nil {
-		return none, err
-	}
-	var all, found []deckSession
-	if err := json.Unmarshal([]byte(out), &all); err != nil {
-		return none, fmt.Errorf("agent-deck list --json: %w", err)
-	}
-	for _, s := range all {
-		if claude != "" && s.Claude == claude {
-			found = append(found, s)
-		}
-	}
-	if len(found) == 0 {
-		for _, s := range all {
-			if samePath(s.Path, tree) && (byBranch || s.Title == id) {
-				found = append(found, s)
-			}
-		}
-	}
-	if len(found) > 1 {
-		return none, fmt.Errorf("agent-deck sessions %s and %s both match the executor", found[0].ID, found[1].ID)
-	}
-	if len(found) == 1 {
-		none = found[0]
-		if none.ID == os.Getenv("AGENTDECK_INSTANCE_ID") {
-			return none, fmt.Errorf("agent-deck session %s is this session", none.ID)
-		}
-		if !samePath(none.Path, tree) { // remove would delete that session's tree, which nobody checked
-			return none, fmt.Errorf("agent-deck session %s is in %s, not in %s", none.ID, none.Path, treeDesc)
-		}
-	}
-	for _, s := range all {
-		if s.ID != none.ID && samePath(s.Path, tree) {
-			return none, fmt.Errorf("agent-deck session %s (%s) also uses %s", s.ID, s.Title, tree)
-		}
-	}
-	return none, nil
 }
 
 // remove deletes the session, the worktree and the proven branch, in that order, and returns what is left.
@@ -351,9 +210,9 @@ func (l leftover) remove(base string, say func(string, ...any)) []string {
 	}
 	if id := l.session.ID; id == "" {
 		say("no agent-deck session uses %s", l.tree)
-		session, err := tmuxPaneInTree(l.tree)
+		session, err := deck.TmuxPaneInTree(l.tree)
 		switch {
-		case noTmux(err):
+		case deck.NoTmux(err):
 			say("tmux check unavailable: %v; treating it as no panes", err)
 		case err != nil:
 			return all(fmt.Errorf("tmux check failed: %w; cannot prove no session uses %s", err, l.tree))
@@ -364,24 +223,24 @@ func (l leftover) remove(base string, say func(string, ...any)) []string {
 	} else {
 		// A failed stop is not final: a stopped or never-started session is "not running". Without --force, remove
 		// below refuses a session whose process is alive, and only then does the failed stop matter.
-		stopErr := l.session.run(l.main, "session", "stop", id)
+		stopErr := l.session.Run(l.main, "session", "stop", id)
 		if stopErr == nil {
 			say("stopped agent-deck session %s", id)
 		}
 		if err := l.checkClean(say); err != nil { // it may have written until it stopped
 			return all(err)
 		}
-		if err := l.session.run(l.main, "remove", id); err != nil {
+		if err := l.session.Run(l.main, "remove", id); err != nil {
 			if stopErr != nil {
 				say("%v", stopErr)
 			}
 			return all(err)
 		}
 		say("removed agent-deck session %s", id)
-		l.session = deckSession{}
+		l.session = deck.DeckSession{}
 	}
 	if _, err := os.Stat(l.tree); err == nil {
-		if _, err := doneRun(l.main, "git", "worktree", "remove", l.tree); err != nil {
+		if _, err := repo.DoneRun(l.main, "git", "worktree", "remove", l.tree); err != nil {
 			return all(err)
 		}
 		say("removed worktree %s", l.tree)
@@ -389,7 +248,7 @@ func (l leftover) remove(base string, say func(string, ...any)) []string {
 		say("worktree %s is gone", l.tree)
 	}
 	var left []string
-	if _, err := doneRun(l.main, "git", "worktree", "prune"); err != nil {
+	if _, err := repo.DoneRun(l.main, "git", "worktree", "prune"); err != nil {
 		say("%v", err)
 		left = append(left, "worktree prune")
 	}
@@ -442,7 +301,7 @@ func (l leftover) deleteBranch(base string, say func(string, ...any)) error {
 	if l.branch == l.into {
 		return errors.New("it is the --into branch")
 	}
-	if _, err = doneRun(l.main, "git", "branch", "-D", l.branch); err != nil {
+	if _, err = repo.DoneRun(l.main, "git", "branch", "-D", l.branch); err != nil {
 		return err
 	}
 	if proof != "" {
@@ -453,7 +312,7 @@ func (l leftover) deleteBranch(base string, say func(string, ...any)) error {
 }
 
 func (l leftover) mergedPR(ship shipRecord, tip string) error {
-	out, err := doneRun(l.main, "gh", "pr", "view", strconv.Itoa(ship.PR), "--json", "state")
+	out, err := repo.DoneRun(l.main, "gh", "pr", "view", strconv.Itoa(ship.PR), "--json", "state")
 	if err != nil {
 		return err
 	}
@@ -470,7 +329,7 @@ func (l leftover) mergedPR(ship shipRecord, tip string) error {
 // defaultBranch is origin's default branch as the server says it now (the local origin/HEAD goes stale and a fetch of
 // one branch never refreshes it), else the local origin/HEAD, else origin/main when that ref exists, or "".
 func (l leftover) defaultBranch() string {
-	if out, err := doneRun(l.main, "git", "ls-remote", "--symref", "origin", "HEAD"); err == nil {
+	if out, err := repo.DoneRun(l.main, "git", "ls-remote", "--symref", "origin", "HEAD"); err == nil {
 		for _, line := range strings.Split(out, "\n") {
 			if ref, ok := strings.CutPrefix(line, "ref: refs/heads/"); ok {
 				if name, _, _ := strings.Cut(ref, "\t"); name != "" {
@@ -480,79 +339,20 @@ func (l leftover) defaultBranch() string {
 		}
 	}
 	// Not --short: with a local branch named origin/dev it prints remotes/origin/dev.
-	if ref, err := doneRun(l.main, "git", "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"); err == nil {
+	if ref, err := repo.DoneRun(l.main, "git", "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"); err == nil {
 		if name, ok := strings.CutPrefix(ref, "refs/remotes/origin/"); ok && name != "" {
 			return name
 		}
 	}
-	if _, err := doneRun(l.main, "git", "rev-parse", "--verify", "--quiet", "refs/remotes/origin/main"); err == nil {
+	if _, err := repo.DoneRun(l.main, "git", "rev-parse", "--verify", "--quiet", "refs/remotes/origin/main"); err == nil {
 		return "main"
 	}
 	return ""
 }
 
 func (l leftover) ancestor(commit, of string) error {
-	if _, err := doneRun(l.main, "git", "merge-base", "--is-ancestor", commit, of); err != nil {
+	if _, err := repo.DoneRun(l.main, "git", "merge-base", "--is-ancestor", commit, of); err != nil {
 		return fmt.Errorf("%s is not proven to be in %s: %w", commit, of, err)
 	}
 	return nil
-}
-
-// tmuxPaneInTree returns a session with a pane at or below tree, including panes agent-deck no longer lists.
-func tmuxPaneInTree(tree string) (string, error) {
-	// Without TMUX, tmux asks the server agent-deck uses ($TMUX_TMPDIR or the default socket), not the one done runs inside.
-	env := slices.DeleteFunc(os.Environ(), func(v string) bool { return strings.HasPrefix(v, "TMUX=") })
-	out, err := doneRunEnv(env, ".", "tmux", "-u", "list-panes", "-a", "-F", "#{pane_dead}\t#{session_name}\t#{pane_current_path}")
-	if err != nil {
-		return "", err
-	}
-	if out == "" {
-		return "", nil
-	}
-	root := realPath(tree)
-	for _, line := range strings.Split(out, "\n") {
-		dead, rest, _ := strings.Cut(line, "\t")
-		if dead == "1" { // remain-on-exit keeps an exited pane, with an empty path
-			continue
-		}
-		session, pane, ok := strings.Cut(rest, "\t")
-		if dead != "0" || !ok || session == "" || pane == "" {
-			return "", fmt.Errorf("cannot parse tmux pane line %q", line)
-		}
-		pane = realPath(pane)
-		if pane == root || strings.HasPrefix(pane, root+string(filepath.Separator)) {
-			return session, nil
-		}
-	}
-	return "", nil
-}
-
-// noTmux reports whether the error proves there is no tmux server to hold a pane; any other failure proves nothing.
-func noTmux(err error) bool {
-	if err == nil {
-		return false
-	}
-	msg := err.Error()
-	return errors.Is(err, exec.ErrNotFound) || strings.Contains(msg, "no server running") ||
-		strings.Contains(msg, "error connecting to") && strings.Contains(msg, "No such file or directory")
-}
-
-// samePath reports whether two paths name the same place; a path that no longer exists is resolved through its parent.
-func samePath(a, b string) bool {
-	x, errA := os.Stat(a)
-	y, errB := os.Stat(b)
-	if errA == nil && errB == nil {
-		return os.SameFile(x, y)
-	}
-	return realPath(a) == realPath(b)
-}
-
-func realPath(p string) string {
-	if r, err := filepath.EvalSymlinks(p); err == nil {
-		return r
-	}
-	if parent := filepath.Dir(p); parent != p {
-		return filepath.Join(realPath(parent), filepath.Base(p))
-	}
-	return p
 }

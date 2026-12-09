@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"horde/internal/deck"
 	"horde/internal/repo"
 	"horde/internal/report"
 )
@@ -140,13 +141,13 @@ func gateTasks(args []string, pr int, stderr io.Writer) ([]shipTask, error) {
 			return nil, err
 		}
 		for _, o := range tasks {
-			if samePath(o.dir, t.dir) {
+			if repo.SamePath(o.dir, t.dir) {
 				return nil, fmt.Errorf("task %s is given twice", t.id)
 			}
 		}
 		if len(tasks) > 0 {
 			switch first := tasks[0]; {
-			case !samePath(first.main, t.main):
+			case !repo.SamePath(first.main, t.main):
 				return nil, fmt.Errorf("task %s is in another repository than task %s", t.id, first.id)
 			case first.base != t.base:
 				return nil, fmt.Errorf("task %s: its base is %s but the base of task %s is %s", t.id, t.base, first.id, first.base)
@@ -173,7 +174,7 @@ func (m mergedPR) Error() string { return fmt.Sprintf("already merged as #%d", i
 // openPR is the number of the open pull request of branch in this repository, 0 when there is none; a merged one and
 // no open one is a mergedPR error.
 func openPR(main, branch, base string) (int, error) {
-	out, err := doneRunFor(shipCallTimeout, nil, main, "gh", "pr", "list", "--head", branch, "--state", "all", "--json", "number,state,baseRefName,isCrossRepository")
+	out, err := repo.DoneRunFor(shipCallTimeout, nil, main, "gh", "pr", "list", "--head", branch, "--state", "all", "--json", "number,state,baseRefName,isCrossRepository")
 	if err != nil {
 		return 0, err
 	}
@@ -216,7 +217,7 @@ func pushAndOpen(main, branch, base, title, body string, stop func() bool) (int,
 		return 0, err
 	}
 	ref := "refs/heads/" + branch
-	_, err = doneRunFor(netTimeout, nil, main, "git", "push", "-u", "origin", ref+":"+ref)
+	_, err = repo.DoneRunFor(netTimeout, nil, main, "git", "push", "-u", "origin", ref+":"+ref)
 	if stop != nil && stop() { // first: Ctrl-C also kills the push, and its error is not the cause
 		return 0, errStopped
 	}
@@ -226,7 +227,7 @@ func pushAndOpen(main, branch, base, title, body string, stop func() bool) (int,
 	if pr > 0 {
 		return pr, nil
 	}
-	if _, err := doneRun(main, "gh", "pr", "create", "--base", base, "--head", branch, "--title", title, "--body", body); err != nil {
+	if _, err := repo.DoneRun(main, "gh", "pr", "create", "--base", base, "--head", branch, "--title", title, "--body", body); err != nil {
 		return 0, fmt.Errorf("%s is pushed but the pull request was not opened: %w", branch, err)
 	}
 	if pr, err = openPR(main, branch, base); err == nil && pr == 0 {
@@ -338,11 +339,11 @@ func shipBuild(args []string, stdout, stderr io.Writer) int {
 		dirs, ids, list = append(dirs, t.dir), append(ids, t.id), append(list, "- "+t.id+": "+t.title)
 	}
 	// the fetch moves only remote-tracking refs; the refusal below needs origin/<base> as it is now
-	if _, err := doneRunFor(netTimeout, nil, main, "git", "fetch", "origin"); err != nil {
+	if _, err := repo.DoneRunFor(netTimeout, nil, main, "git", "fetch", "origin"); err != nil {
 		return fail(err)
 	}
 	onto := "refs/remotes/origin/" + base
-	if _, err := doneRun(main, "git", "rev-parse", "--verify", onto); err != nil {
+	if _, err := repo.DoneRun(main, "git", "rev-parse", "--verify", onto); err != nil {
 		return fail(err)
 	}
 	for _, t := range tasks {
@@ -384,12 +385,12 @@ func shipBuild(args []string, stdout, stderr io.Writer) int {
 	// the pushed branch lives on origin; the local one has served. Only what exists is removed, so every failure counts.
 	defer func() {
 		left := func(err error) { fmt.Fprintf(stderr, "horde: left behind: %v\n", err) }
-		switch wts, err := listWorktrees(main); {
+		switch wts, err := deck.ListWorktrees(main); {
 		case err != nil:
 			left(err)
-		case slices.ContainsFunc(wts, func(w worktreeEntry) bool { return samePath(w.path, tree) }):
+		case slices.ContainsFunc(wts, func(w deck.WorktreeEntry) bool { return repo.SamePath(w.Path, tree) }):
 			// --force unregisters it even when its directory is gone; never prune, which drops every stale entry
-			if _, err := doneRun(main, "git", "worktree", "remove", "--force", tree); err != nil {
+			if _, err := repo.DoneRun(main, "git", "worktree", "remove", "--force", tree); err != nil {
 				left(err)
 			}
 		}
@@ -399,13 +400,13 @@ func shipBuild(args []string, stdout, stderr io.Writer) int {
 		if tip, err := l.branchTip(branch); err != nil {
 			left(err)
 		} else if tip != "" {
-			if _, err := doneRun(main, "git", "branch", "-D", branch); err != nil {
+			if _, err := repo.DoneRun(main, "git", "branch", "-D", branch); err != nil {
 				left(err)
 			}
 		}
 	}()
 	// stopped first: Ctrl-C also kills the git child, and its error is not the cause
-	_, err = doneRun(main, "git", "worktree", "add", "-q", "--no-track", "-b", branch, tree, onto)
+	_, err = repo.DoneRun(main, "git", "worktree", "add", "-q", "--no-track", "-b", branch, tree, onto)
 	if stopped() {
 		return interrupted("nothing was pushed")
 	}
@@ -414,14 +415,14 @@ func shipBuild(args []string, stdout, stderr io.Writer) int {
 	}
 	for _, t := range tasks {
 		// rerere off: a remembered resolution would resolve a conflict
-		_, err := doneRun(tree, "git", "-c", "rerere.enabled=false", "merge", "--no-ff", "-m", "Merge task "+t.id+": "+t.title, t.tip)
+		_, err := repo.DoneRun(tree, "git", "-c", "rerere.enabled=false", "merge", "--no-ff", "-m", "Merge task "+t.id+": "+t.title, t.tip)
 		if stopped() {
 			return interrupted("nothing was pushed")
 		}
 		if err == nil {
 			continue
 		}
-		files, ferr := doneRun(tree, "git", "diff", "--name-only", "--diff-filter=U")
+		files, ferr := repo.DoneRun(tree, "git", "diff", "--name-only", "--diff-filter=U")
 		if ferr != nil || files == "" {
 			return fail(fmt.Errorf("task %s: %w", t.id, err))
 		}
@@ -429,7 +430,7 @@ func shipBuild(args []string, stdout, stderr io.Writer) int {
 			t.id, strings.ReplaceAll(files, "\n", ", "), strings.Join(dirs, " "))
 		return 1
 	}
-	head, err := doneRun(tree, "git", "rev-parse", "HEAD")
+	head, err := repo.DoneRun(tree, "git", "rev-parse", "HEAD")
 	if err != nil {
 		return fail(err)
 	}
@@ -439,13 +440,13 @@ func shipBuild(args []string, stdout, stderr io.Writer) int {
 	pr, err := pushAndOpen(main, branch, base, "Integration: "+strings.Join(ids, ", "), strings.Join(list, "\n"), stopped)
 	if errors.Is(err, errStopped) { // the push may have reached origin, whatever its exit code
 		ref := "refs/heads/" + branch
-		switch on, err := doneRunFor(shipCallTimeout, nil, main, "git", "ls-remote", "origin", ref); {
+		switch on, err := repo.DoneRunFor(shipCallTimeout, nil, main, "git", "ls-remote", "origin", ref); {
 		case err != nil:
 			return interrupted(fmt.Sprintf("%s may be left on origin: %v", branch, err))
 		case on == "":
 			return interrupted("nothing was pushed")
 		}
-		if _, err := doneRunFor(netTimeout, nil, main, "git", "push", "origin", "--delete", ref); err != nil {
+		if _, err := repo.DoneRunFor(netTimeout, nil, main, "git", "push", "origin", "--delete", ref); err != nil {
 			return interrupted(fmt.Sprintf("%s is left on origin: %v", branch, err))
 		}
 		return interrupted(branch + " was pushed and deleted again; no pull request was opened")
