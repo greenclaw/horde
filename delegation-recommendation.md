@@ -303,6 +303,7 @@ Stop and report what is missing. Do not mock, substitute or guess.
 ## Context
 <only what the executor cannot find itself: links, prior reports, error text>
 ```
+
 ### 4.4 Report template
 
 **The report stays in JSON and carries three things: stage attestation, check commands with a commit, and the fields that need the lead's judgement.** The fields are collected from OpenHands [O-S], Hermes [HA-KAN], Cursor [CU-SELF], Gas City [GCP-SCHEMA].
@@ -413,7 +414,7 @@ Five child sessions on `sonnet`/`low`, launched through `agent-deck launch`, 202
 | Critique gate (on stop) | The child runs an extra check | Fired on a research brief with the word "recommend" in both runs. Without owners the child launched a fact-check agent. With the entry "fact check: lead" it refused and spent one extra turn | Confirmed: this is the source of unrequested checks |
 | Review reminder on uncommitted edits (project) | The child runs `/review` | The text was written to the transcript, no new turn started. On the next message the child did not run the review | Not confirmed |
 
-On eight samples of launch messages the critique reminder fired on four: "design the…", "plan the…", "implementation plan…", "architectural decision for…". The neutral "add…", "add…" (in Russian) and the brief title do not trigger it.
+On eight samples of launch messages the critique reminder fired on four: "design the…", "plan the…", and two Russian phrases meaning "implementation plan…" and "architectural decision for…". The neutral "add…", its Russian equivalent and the brief title do not trigger it.
 
 What follows from this:
 

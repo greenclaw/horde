@@ -839,6 +839,7 @@ sequenceDiagram
 ---
 
 ## 6. Comparison with the Hermes research
+
 Input: `agent_distributed_work_2026-11-22.md`, the same research ask run in Hermes Agent, read dates 2026-11-22, uploaded by Roman on 2026-11-24 (not committed to the repo). Its own method note says it spot-checked 9 URLs by exact phrase and that "the remaining ~100 claims rest on the subagent's report of pages it opened". For this synthesis it is therefore a **secondary source**: where it agrees with a group file, the group file's primary citation stands; where only Hermes makes a claim, the claim goes to "Not verified" (7.6), not into the body. Nothing below raises any source's certainty.
 
 ### 6.1 Where both agree
