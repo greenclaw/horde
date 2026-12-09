@@ -349,7 +349,7 @@ func (g *gateRun) reviewPhase(kinds []string, model string, delivered []sentRow,
 			files[i] = recorded
 			lines[i] = g.summary(kind, files[i])
 		case kind == "dev-review-gate":
-			lines[i] = "review dev-review-gate: failed (run dev-review-gate yourself and record it with horde review)"
+			lines[i] = "review dev-review-gate: failed (" + g.devReviewCall() + ")"
 			missing[i] = "review " + kind
 		default:
 			wg.Add(1)
