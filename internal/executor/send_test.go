@@ -133,7 +133,8 @@ func TestSendBareNameFallsBackToCwd(t *testing.T) {
 	task, other := t.TempDir(), t.TempDir()
 	t.Chdir(other)
 	os.WriteFile(filepath.Join(other, "note.md"), []byte("hi\n"), 0o644)
-	if got := sentFile(t, task, "note.md"); filepath.Base(filepath.Dir(got)) != filepath.Base(other) {
+	real := func(p string) string { r, _ := filepath.EvalSymlinks(p); return r }
+	if got := sentFile(t, task, "note.md"); real(got) != real(filepath.Join(other, "note.md")) {
 		t.Errorf("sent %s, want the cwd file", got)
 	}
 }
@@ -144,7 +145,8 @@ func TestSendPathWithDirUnchanged(t *testing.T) {
 	os.WriteFile(filepath.Join(task, "fix-round-1.md"), []byte("task\n"), 0o644)
 	os.MkdirAll(filepath.Join(other, "sub"), 0o755)
 	os.WriteFile(filepath.Join(other, "sub", "fix-round-1.md"), []byte("sub\n"), 0o644)
-	if got := sentFile(t, task, "sub/fix-round-1.md"); filepath.Base(filepath.Dir(got)) != "sub" {
+	real := func(p string) string { r, _ := filepath.EvalSymlinks(p); return r }
+	if got := sentFile(t, task, "sub/fix-round-1.md"); real(got) != real(filepath.Join(other, "sub", "fix-round-1.md")) {
 		t.Errorf("sent %s, want sub/fix-round-1.md from the cwd", got)
 	}
 }
