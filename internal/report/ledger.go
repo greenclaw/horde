@@ -345,6 +345,17 @@ func runPassed(e Entry, expected int) bool {
 	return expected == 0 && e.OK
 }
 
+// hookUnwrap returns the command inside the block-cd hook's wrapper "(\n" + cmd + "\n)", one level, or cmd as
+// it is. Only that exact form is trusted: a one-line "(cd x && cmd)" written by an agent is judged as before.
+// Known limit: the post-tool hook cuts a recorded command at 4000 bytes, so a wrapped command longer than about
+// 3996 bytes loses its "\n)" and stays a hidden, unproven run.
+func hookUnwrap(cmd string) string {
+	if len(cmd) >= 4 && strings.HasPrefix(cmd, "(\n") && strings.HasSuffix(cmd, "\n)") {
+		return strings.TrimSuffix(strings.TrimPrefix(cmd, "(\n"), "\n)")
+	}
+	return cmd
+}
+
 // proofOf looks for the check among the ledger's commands. Rows from another tree are evaluated against tree and
 // count only when a directory wrapper names an absolute directory resolving into tree; otherwise a row from another
 // tree is neither proof nor failure. A passing entry with expected exit 0 proves only the && segments of its
@@ -390,7 +401,7 @@ func proofOf(entries []Entry, check, tree string, expected int, waiveTree bool) 
 	for _, e := range entries {
 		failedCall := e.ID != "" && failedIDs[e.ID]
 		passed := runPassed(e, expected) && !failedCall
-		segs := splitSegments(e.Cmd)
+		segs := splitSegments(hookUnwrap(e.Cmd))
 		evals := evalSegments(segs, e.Tree, tree, waiveTree)
 		last := -1
 		if len(segs) > 0 {
