@@ -574,3 +574,27 @@ func TestLaunchExistingWorktreeThroughASymlink(t *testing.T) {
 		t.Errorf("agent-deck launched: %q", ch)
 	}
 }
+
+func TestLaunchRefusesWhenWorktreesCannotBeListed(t *testing.T) {
+	f, main, task := launchRepo(t)
+	if err := os.MkdirAll(filepath.Join(main, ".worktrees", "feature-task-T1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir() // git that fails only on worktree list
+	testkit.Executable(t, filepath.Join(bin, "git"), "#!/bin/sh\n"+
+		"case \" $* \" in *\" worktree list \"*) echo 'worktree list broke' >&2; exit 1 ;; esac\n"+
+		"exec "+git+" \"$@\"\n")
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	var out, errb bytes.Buffer
+	code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb)
+	if code != 1 || !strings.Contains(errb.String(), "cannot list git worktrees: ") || strings.Contains(errb.String(), "trash") {
+		t.Errorf("exit %d: %s%s", code, out.String(), errb.String())
+	}
+	if ch := f.changes(); len(ch) != 0 {
+		t.Errorf("agent-deck launched: %q", ch)
+	}
+}

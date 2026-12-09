@@ -364,7 +364,10 @@ func existingSession(id string) string {
 
 // existingWorktree is the refusal for the path agent-deck would create the task's worktree at, already present.
 func existingWorktree(main, path string) string {
-	wts, _ := repo.GitOut("-C", main, "worktree", "list", "--porcelain")
+	wts, err := repo.GitOut("-C", main, "worktree", "list", "--porcelain")
+	if err != nil { // never call a path "not a git worktree" unproven: it may hold uncommitted work
+		return fmt.Sprintf("cannot list git worktrees: %v", err)
+	}
 	for _, line := range strings.Split(wts, "\n") {
 		if wt, ok := strings.CutPrefix(line, "worktree "); ok && repo.SamePath(wt, path) { // git lists resolved paths
 			return fmt.Sprintf("worktree %s exists: git -C %s worktree remove %s", wt, main, wt)
