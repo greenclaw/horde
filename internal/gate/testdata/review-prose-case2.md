@@ -1,0 +1,5 @@
+The change is a mechanical move, and I found nothing in it that opens a security problem.
+
+No findings.
+Verdict: ship
+Verified: I read the diff of all six moved files against their Base versions. The only edits are the package clause, `RunWatch`, `RunTake`, `RunRemind` and `RunFeedback`, and calls to `canon`, `readRepos` and `fileExists` becoming `repo.Canon`, `repo.ReadRepos` and `repo.FileExists`. `ReposFile`, `ReadRepos`, `Canon` and `FileExists` are copied into `internal/repo/repo.go` unchanged, so the paths, registry parsing and symlink resolution are the same as at Base. `feedback.go` now takes stdin as a parameter and `main.go` passes the same package `stdin`, so no input source changed. The `main.go` dispatch calls match the old ones. The testkit helpers (`Executable`, `Binary`) are test-only. `Binary` builds into `TestRoot/bin` by import path and refuses to run when `TestRoot` is empty. `Executable` links files from a read-only shared copy under `TestRoot`. No secret is written or printed, and no new permission check is needed. I did not run the tests or the build, as instructed.

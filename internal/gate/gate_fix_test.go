@@ -59,7 +59,7 @@ func TestParseReview(t *testing.T) {
 		"No findings.\nVerdict: fix first":                                                      "bad: Verdict: fix first",
 		"- F1 | important | a.go:1 | x":                                                         "bad: no Verdict line",
 		"Verdict: ship":                                                                         "bad: no findings part before Verdict: ship",
-		"Findings\n- F1 | important | a.go:1 | x\nVerdict: fix first":                           "bad: Findings",
+		"Findings\n- F1 | important | a.go:1 | x\nVerdict: fix first":                           "1",
 		"- F1 | a.go:1 | x\nVerdict: fix first":                                                 "bad: - F1 | a.go:1 | x",
 		"- F1 | high | a.go:1 | x\nVerdict: fix first":                                          "bad: - F1 | high | a.go:1 | x",
 		"- F1 | important | <file>:<line> | x\nVerdict: fix first":                              "bad: - F1 | important | <file>:<line> | x",
@@ -88,5 +88,91 @@ func TestParseReview(t *testing.T) {
 	p := parseReview("- F1 | important | a.go:1 | x\n  y\n- F2 | minor | b | z\nVerdict: fix first")
 	if !slices.Equal(p.findings, []string{"- F1 | important | a.go:1 | x\n  y", "- F2 | minor | b | z"}) || p.counts() != "(1 important, 1 minor)" {
 		t.Errorf("%q %s", p.findings, p.counts())
+	}
+}
+
+// Issue 96: text before the first F line is forwarded with it; prose before "No findings." is never clean.
+func TestParseReviewProse(t *testing.T) {
+	case1 := testkit.Read(t, "testdata/review-prose-case1.md")
+	p := parseReview(case1)
+	pre := "Reviewed the diff against the brief and the merge code. I found one minor issue and nothing blocking.\nNo findings beyond:\n- F1 | minor | internal/ship/ship_merge.go:117 | "
+	if p.bad != "" || len(p.findings) != 1 || p.counts() != "(0 important, 1 minor)" || !strings.HasPrefix(p.findings[0], pre) ||
+		!strings.Contains(p.findings[0], "\n  - Result: the owner's pending merge is discarded") || p.prose != "" {
+		t.Fatalf("case1: %+v", p)
+	}
+	if p := parseReview("Findings\n- F1 | important | a.go:1 | x\nVerdict: fix first"); len(p.findings) != 1 || p.findings[0] != "Findings\n- F1 | important | a.go:1 | x" {
+		t.Errorf("Findings heading: %q", p.findings)
+	}
+	if p := parseReview(testkit.Read(t, "testdata/review-prose-case2.md")); p.bad == "" || p.prose != "The change is a mechanical move, and I found nothing in it that opens a security problem." {
+		t.Errorf("case2: %+v", p)
+	}
+	for _, pre := range []string{ // the plan critique's adversarial inputs (wf_0f4b2df3-a5b)
+		"The new lock in store.go is never released when the write fails, so the next ship hangs.",
+		"I read the diff.\n\nOne important issue: shipMerge drops the owner's merge.",
+		"Status: ok\n\nThe loop in b.go leaks the handle",
+		"Verdict: fix first",
+	} {
+		if p := parseReview(pre + "\nNo findings.\nVerdict: ship"); p.bad == "" || len(p.findings) != 0 {
+			t.Errorf("%q read as clean: %+v", pre, p)
+		}
+	}
+	for answer, rerun := range map[string]bool{ // a re-run only when the prose is the one line off the format
+		"Verdict: fix first\nNo findings.\nVerdict: ship":               false,
+		"prose\nNo findings.\n- F1 | minor | a.go | x\nVerdict: ship":   false,
+		"prose\nNo findings.\nVerdict: fix first":                       false,
+		"prose\nNo findings.\nVerdict: ship\nVerdict: fix first":        false,
+		"Status: ok\nNo findings.\nVerdict: fix first":                  false,
+		"No findings.\nVerdict: ship":                                   false,
+		"prose\n\nmore prose\nNo findings.\nVerdict: ship\nVerified: x": true,
+	} {
+		if p := parseReview(answer); (p.prose != "") != rerun {
+			t.Errorf("%q: prose %q, want a re-run %v", answer, p.prose, rerun)
+		}
+	}
+	for _, answer := range []string{ // risk list: a none line or an off-format F line before a valid one stays unparsed
+		"No findings\n- F1 | minor | a.go | x\nVerdict: fix first",
+		" No findings.\n- F1 | minor | a.go | x\nVerdict: fix first",
+		"no findings.\n- F1 | minor | a.go | x\nVerdict: fix first",
+		"- F1 | high | a.go | x\n- F2 | minor | b.go | y\nVerdict: fix first",
+		"  - F1 | important | a.go:1 | x\n- F2 | minor | b.go | y\nVerdict: fix first",
+		"### F1 | important | a.go:1 | x\n- F2 | minor | b.go | y\nVerdict: fix first",
+		"**F1** a.go:1 x\n- F2 | minor | b.go | y\nVerdict: fix first",
+	} {
+		if p := parseReview(answer); p.bad == "" {
+			t.Errorf("%q parsed: %+v", answer, p)
+		}
+	}
+	for _, answer := range []string{"No findings.\nprose\n- F1 | minor | a.go | x\nVerdict: ship", "Verdict: fix first\n- F1 | minor | a.go | x\nVerdict: fix first", "**Verdict:** ship\n- F1 | minor | a.go | x\nVerdict: fix first"} {
+		if p := parseReview(answer); p.bad == "" {
+			t.Errorf("%q parsed: %+v", answer, p)
+		}
+	}
+}
+
+// Fix round 1: a lead-in checklist ("- [x] a.go") forwarded with F1 is no finding of its own.
+func TestRoundFindingsCountsLabelsOnly(t *testing.T) {
+	p := parseReview("Checked:\n- [x] a.go\n- [x] b.go\n- F1 | minor | a.go:1 | x\nVerdict: ship")
+	if p.bad != "" || len(p.findings) != 1 {
+		t.Fatalf("%+v", p)
+	}
+	body := "\n## reviewer\n- [review] " + strings.TrimPrefix(p.findings[0], "- ") + "\n" // as decide writes it
+	for text, want := range map[string]int{
+		body: 1,
+		"- [review] F1 kept\n- [fix] the lead's own finding\n- [brief] b\n- [execution] e\n": 4,
+		"- [ ] todo\n- [x] done\n  - [review] quoted\n": 0,
+	} {
+		if got := roundFindings(text); got != want {
+			t.Errorf("%q: %d findings, want %d", text, got, want)
+		}
+	}
+}
+
+// Fix round 1: free text between the last finding and the Verdict is no continuation line, so the answer stays
+// unparsed and goes to the lead, never dropped.
+func TestParseReviewTextAfterFindings(t *testing.T) {
+	answer := "- F1 | minor | internal/gate/gate.go:424 | the re-send count counts every \"- [\" line\n  Input: a lead-in checklist\n\n" +
+		"Risk-list answers I checked against the code:\n- 1: fixed in f958df9\n- 2: fixed in f958df9\n\nVerdict: ship\nVerified: x"
+	if p := parseReview(answer); p.bad != "Risk-list answers I checked against the code:" || p.prose != "" {
+		t.Errorf("%+v", p)
 	}
 }

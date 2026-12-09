@@ -57,17 +57,26 @@ type parsedReview struct {
 	findings         []string // each one its F line and its continuation lines, verbatim
 	important, minor int
 	bad              string // the first line off the format; "" when the answer parsed
+	prose            string // bad only because of this text before "No findings.": the gate asks the reviewer once more
 }
 
 // parseReview reads the findings part (F lines with indented continuation lines, or the single line "No findings."),
 // then the line "Verdict: ship" or "Verdict: fix first"; after it, only another F or Verdict line is refused. Anything
 // else is unparsed: free text cannot be read reliably (2026-12-07: a "fix first" report read as zero findings), so it
-// is never taken for clean.
+// is never taken for clean. Text before the first F line is forwarded with that finding (leadIn); prose before
+// "No findings." stays unparsed (proseBeforeNone). Accepted gap: prose after the Verdict line, the Verified text
+// included, is not read; only another F or Verdict line there is refused.
 func parseReview(answer string) parsedReview {
 	var p parsedReview
 	none, verdict := false, ""
 	lines := strings.Split(answer, "\n")
-	lines = skipPreamble(lines)
+	pre, at := leadIn(lines)
+	if pre != "" {
+		lines = lines[at:]
+	} else {
+		lines = skipPreamble(lines)
+		p.prose = proseBeforeNone(lines)
+	}
 	i := 0
 	for ; i < len(lines) && verdict == ""; i++ {
 		line := strings.TrimRight(lines[i], " \t\r")
@@ -77,6 +86,9 @@ func parseReview(answer string) parsedReview {
 		case strings.HasPrefix(line, "Verdict:"):
 			verdict = line
 		case m != nil && !none:
+			if len(p.findings) == 0 && pre != "" {
+				line = pre + "\n" + line
+			}
 			p.findings = append(p.findings, line)
 			if strings.EqualFold(m[1], "important") {
 				p.important++
@@ -107,6 +119,52 @@ func parseReview(answer string) parsedReview {
 		p.bad = "no findings part before " + verdict
 	}
 	return p
+}
+
+// leadIn is the non-blank lines before the first F line, verbatim, and that line's index, when none of them is a
+// "No findings" line (any case, spacing or final period), a Verdict line or an F line off the format ("" otherwise:
+// unparsed as before). They go to the executor with the first finding, never dropped: a finding written as a sentence
+// before it is still a finding (issue 96). Counts come from the F lines alone.
+func leadIn(lines []string) (string, int) {
+	var kept []string
+	for i, l := range lines {
+		l = strings.TrimRight(l, " \t\r")
+		switch t := strings.TrimSpace(l); {
+		case fLineRe.MatchString(l):
+			return strings.Join(kept, "\n"), i
+		case strings.EqualFold(strings.TrimSuffix(t, "."), "No findings") || strings.HasPrefix(t, "Verdict:") || verdictRe.MatchString(l) || fLikeRe.MatchString(t):
+			return "", 0
+		case t != "":
+			kept = append(kept, l)
+		}
+	}
+	return "", 0
+}
+
+// fLikeRe is a line shaped like a finding but off the format ("### F1", "**F1**", "  - F1 | high | ...").
+var fLikeRe = regexp.MustCompile(`^[>*_#(\[|-]*\s*\**F[0-9]+\b`)
+
+// proseBeforeNone is the non-blank text before the first "No findings." line, verbatim, when it holds no F or Verdict
+// line and is the only thing off the format ("" otherwise). Such an answer stays unparsed: a sentence there may be a
+// defect (plan critique wf_0f4b2df3-a5b), so it is never read as clean; the gate asks that reviewer once more, quoting
+// the text back, instead of the lead at once.
+func proseBeforeNone(lines []string) string {
+	var prose []string
+	for i, l := range lines {
+		l = strings.TrimRight(l, " \t\r")
+		switch t := strings.TrimSpace(l); {
+		case l == "No findings.":
+			if len(prose) == 0 || parseReview(strings.Join(lines[i:], "\n")).bad != "" {
+				return ""
+			}
+			return strings.Join(prose, "\n")
+		case fLineRe.MatchString(t) || strings.HasPrefix(t, "Verdict:") || verdictRe.MatchString(l):
+			return ""
+		case t != "":
+			prose = append(prose, l)
+		}
+	}
+	return ""
 }
 
 var (
@@ -362,13 +420,7 @@ func (g *gateRun) fixRound(findings string, k int, delivered []sentRow, bad int)
 		if err != nil {
 			return failed(err.Error())
 		}
-		k = 0
-		for _, line := range strings.Split(string(text), "\n") {
-			if strings.HasPrefix(line, "- [") {
-				k++
-			}
-		}
-		return g.sendRound(path, n, k, failed)
+		return g.sendRound(path, n, roundFindings(string(text)), failed)
 	}
 	// The row comes before the file: a run that dies between them leaves a row without a file, which the next run
 	// fills, never a file of the gate's that reads as the lead's. One row per round and head, for the owner's measure.
@@ -384,6 +436,21 @@ func (g *gateRun) fixRound(findings string, k int, delivered []sentRow, bad int)
 		return failed(err.Error())
 	}
 	return g.sendRound(path, n, k, failed)
+}
+
+// roundLabelRe marks one finding of a fix round: the labels horde digest counts. A forwarded lead-in may hold other
+// "- [" lines ("- [x] a.go", a checklist); they are no findings.
+var roundLabelRe = regexp.MustCompile(`^- \[(?:brief|fix|execution|review)\] `)
+
+// roundFindings is the number of findings in a fix round's text, as the gate wrote it or the lead edited it.
+func roundFindings(text string) int {
+	k := 0
+	for _, line := range strings.Split(text, "\n") {
+		if roundLabelRe.MatchString(line) {
+			k++
+		}
+	}
+	return k
 }
 
 func (g *gateRun) sendRound(path string, n, k int, failed func(string) int) int {
