@@ -71,11 +71,6 @@ func syncProfile(existing, tmpl string) (string, []string) {
 	return sb.String(), addedKeys
 }
 
-func fileExists(path string) bool {
-	fi, err := os.Stat(path)
-	return err == nil && !fi.IsDir()
-}
-
 func hasRuffConfig(repoRoot string) bool {
 	if data, err := os.ReadFile(filepath.Join(repoRoot, "pyproject.toml")); err == nil {
 		if strings.Contains(strings.ToLower(string(data)), "ruff") {
@@ -103,11 +98,11 @@ func hasRuffConfig(repoRoot string) bool {
 // deriveProfile fills in Checks and Ship command lines of tmpl from project files in repoRoot.
 // When none of the recognised project files exist, tmpl is returned verbatim.
 func deriveProfile(repoRoot, tmpl string) string {
-	hasGo := fileExists(filepath.Join(repoRoot, "go.mod"))
-	hasPy := fileExists(filepath.Join(repoRoot, "pyproject.toml"))
-	hasNode := fileExists(filepath.Join(repoRoot, "package.json"))
-	hasShipWatch := fileExists(filepath.Join(repoRoot, ".claude", "scripts", "ship-watch.sh"))
-	hasShipGo := fileExists(filepath.Join(repoRoot, "scripts", "ship", "main.go"))
+	hasGo := repo.FileExists(filepath.Join(repoRoot, "go.mod"))
+	hasPy := repo.FileExists(filepath.Join(repoRoot, "pyproject.toml"))
+	hasNode := repo.FileExists(filepath.Join(repoRoot, "package.json"))
+	hasShipWatch := repo.FileExists(filepath.Join(repoRoot, ".claude", "scripts", "ship-watch.sh"))
+	hasShipGo := repo.FileExists(filepath.Join(repoRoot, "scripts", "ship", "main.go"))
 	if !hasGo && !hasPy && !hasNode && !hasShipWatch && !hasShipGo {
 		return tmpl
 	}
@@ -164,7 +159,7 @@ func findDelegateSkill(cwd string) (string, bool) {
 	for d := filepath.Clean(cwd); ; d = filepath.Dir(d) {
 		if main, found := repo.CheckoutAt(d); found {
 			skillDir := filepath.Join(main, "skills", "delegate")
-			if fileExists(filepath.Join(skillDir, "SKILL.md")) {
+			if repo.FileExists(filepath.Join(skillDir, "SKILL.md")) {
 				return skillDir, true
 			}
 			return "", false

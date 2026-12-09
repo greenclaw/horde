@@ -19,7 +19,7 @@ type modelRig struct {
 func newModelRig(t *testing.T, tool, wrapper, model string) *modelRig {
 	t.Helper()
 	r := &modelRig{newStatusRig(t, "MC-1", "feature/task/MC-1")}
-	executable(t, filepath.Join(r.bin, "agent-deck"), `#!/bin/sh
+	testkit.Executable(t, filepath.Join(r.bin, "agent-deck"), `#!/bin/sh
 printf '%s\n' "$*" >> "$FAKE/deck.log"
 if [ "$1" = "-p" ]; then shift 2; fi
 case "$1 $2" in

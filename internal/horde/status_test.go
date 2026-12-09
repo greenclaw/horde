@@ -46,7 +46,7 @@ func newStatusRig(t *testing.T, id, branch string) *statusRig {
 	testkit.Write(t, filepath.Join(taskDir, "brief.md"), brief)
 
 	deckBin := filepath.Join(bin, "agent-deck")
-	executable(t, deckBin, `#!/bin/sh
+	testkit.Executable(t, deckBin, `#!/bin/sh
 printf '%s\n' "$*" >> "$FAKE/deck.log"
 if [ "$1" = "-p" ]; then
   shift 2
@@ -69,7 +69,7 @@ case "$1 $2" in
 esac
 `)
 	tmuxBin := filepath.Join(bin, "tmux")
-	executable(t, tmuxBin, `#!/bin/sh
+	testkit.Executable(t, tmuxBin, `#!/bin/sh
 if [ "$1" = "-u" ]; then
   shift
 fi
@@ -81,7 +81,7 @@ fi
 exit 2
 `)
 	agyBin := filepath.Join(bin, "agy")
-	executable(t, agyBin, `#!/bin/sh
+	testkit.Executable(t, agyBin, `#!/bin/sh
 if [ "$1" = "conversations" ] && [ "$2" = "list" ]; then
   if [ -f "$FAKE/agy.fail" ]; then
     cat "$FAKE/agy.fail" >&2

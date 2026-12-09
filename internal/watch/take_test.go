@@ -1,4 +1,4 @@
-package horde
+package watch
 
 import (
 	"encoding/json"
@@ -228,7 +228,7 @@ func TestTakeRefusals(t *testing.T) {
 func TestTakeConcurrentExactlyOneWinner(t *testing.T) {
 	const n = 8
 	r := newDeckRig(t)
-	bin := binary(t)
+	bin := testkit.Binary(t)
 	var s []fakeSession
 	for i := range n {
 		s = append(s, fakeSession{fmt.Sprintf("racer-%d", i), "default", r.main, "running"})

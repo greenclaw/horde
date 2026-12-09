@@ -288,3 +288,48 @@ func CollapseSpace(s string) string {
 	}
 	return b.String()
 }
+
+// ReposFile is the registry of repositories that use horde: `<data dir>/repos`, one main-checkout path per line.
+func ReposFile() (string, error) {
+	dir, err := DataDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "repos"), nil
+}
+
+// ReadRepos lists the registered main checkouts; no registry is an empty list.
+func ReadRepos() ([]string, error) {
+	path, err := ReposFile()
+	if err != nil {
+		return nil, err
+	}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var repos []string
+	for _, l := range strings.Split(string(data), "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			repos = append(repos, l)
+		}
+	}
+	return repos, nil
+}
+
+// Canon is the cleaned path with symlinks resolved; a path that cannot be resolved (gone) stays cleaned.
+func Canon(p string) string {
+	if r, err := filepath.EvalSymlinks(p); err == nil {
+		p = r
+	}
+	return filepath.Clean(p)
+}
+
+// FileExists reports whether path is a regular file (or a symlink to one).
+func FileExists(path string) bool {
+	fi, err := os.Stat(path)
+	return err == nil && !fi.IsDir()
+}

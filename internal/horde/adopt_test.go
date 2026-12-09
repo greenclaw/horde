@@ -47,7 +47,7 @@ func newAdoptRig(t *testing.T) *adoptRig {
 	testkit.Write(t, filepath.Join(r.fake, "show.json"), fmt.Sprintf(`{"id":"ad-1","transcript_path":%q}`, r.transcript))
 	r.session("ad-1", "claude", "default")
 	fake := filepath.Join(base, "bin", "agent-deck")
-	executable(t, fake, `#!/bin/sh
+	testkit.Executable(t, fake, `#!/bin/sh
 printf '%s\n' "$*" >> "$FAKE/log"
 case "$1 $2" in
 "session current")

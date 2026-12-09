@@ -1,4 +1,4 @@
-package horde
+package watch
 
 // Claims: `horde take <id>` gives one agent-deck session an exclusive hold on an event for two hours, kept in
 // <data dir>/claims/<id>.json.
@@ -38,7 +38,7 @@ type takeClaim struct {
 	DoneAt     *time.Time `json:"done_at,omitempty"`
 }
 
-func runTake(args []string, stdout, stderr io.Writer) int {
+func RunTake(args []string, stdout, stderr io.Writer) int {
 	op := "take"
 	if len(args) == 2 && (args[0] == "--done" || args[0] == "--release" || args[0] == "--hold") {
 		op, args = args[0], args[1:]
