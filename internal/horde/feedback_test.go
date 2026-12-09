@@ -129,6 +129,11 @@ func TestFeedbackLongTextKeepsItsFullCopy(t *testing.T) {
 	if code, out := horde(t, "feedback", "show", id); code != 0 || !strings.HasSuffix(out, "text: "+full+"\n") {
 		t.Errorf("show: %d, %d bytes", code, len(out))
 	}
+	testkit.Write(t, path, full[:4000]+"another sender's tail")
+	if _, out := horde(t, "feedback", "show", id); !strings.HasSuffix(out, "text: "+full[:4000]+"\n(cut at 4000 of 10000 bytes; full text file "+path+" holds another text)\n") {
+		t.Errorf("show of another text: %d bytes", len(out))
+	}
+	testkit.Write(t, path, full)
 	if _, out := horde(t, "feedback", "list"); !strings.HasSuffix(out, " [cut: horde feedback show "+id+"]\n") {
 		t.Errorf("list: %q", out)
 	}
@@ -155,13 +160,35 @@ func TestFeedbackShortTextRowUnchanged(t *testing.T) {
 	}
 }
 
-func TestFeedbackFullTextWriteFailureIsLoud(t *testing.T) {
+func TestFeedbackFullTextDirTightenedTo0700(t *testing.T) {
 	dir := testkit.FbHome(t)
-	ro := filepath.Join(dir, "feedback")
-	if err := os.Mkdir(ro, 0o500); err != nil {
+	if err := os.Mkdir(filepath.Join(dir, "feedback"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	defer os.Chmod(ro, 0o700)
+	if code, _ := horde(t, "feedback", strings.Repeat("x", 5000)); code != 0 {
+		t.Fatal(code)
+	}
+	if fi, err := os.Stat(filepath.Join(dir, "feedback")); err != nil || fi.Mode().Perm() != 0o700 {
+		t.Errorf("dir mode: %v %v", fi, err)
+	}
+}
+
+func TestFeedbackFullTextRemovedWhenRowFails(t *testing.T) {
+	dir := testkit.FbHome(t)
+	if err := os.Mkdir(filepath.Join(dir, "feedback.jsonl"), 0o700); err != nil { // the row cannot be appended
+		t.Fatal(err)
+	}
+	if code, _ := horde(t, "feedback", strings.Repeat("x", 5000)); code != 1 {
+		t.Errorf("code %d", code)
+	}
+	if es, _ := os.ReadDir(filepath.Join(dir, "feedback")); len(es) != 0 {
+		t.Errorf("full text left without a row: %v", es)
+	}
+}
+
+func TestFeedbackFullTextWriteFailureIsLoud(t *testing.T) {
+	dir := testkit.FbHome(t)
+	testkit.Write(t, filepath.Join(dir, "feedback"), "a file where the full-text dir goes") // the full text cannot be written
 	full := strings.Repeat("x", 5000)
 	var out, errb strings.Builder
 	code := run([]string{"feedback", full}, &out, &errb)
@@ -201,6 +228,25 @@ func TestFeedbackFullTextNeverReplacesAnotherText(t *testing.T) {
 	}
 	if b, err := os.ReadFile(feedback.FullTextPath(dir, id)); err != nil || string(b) != kept+"other" {
 		t.Errorf("the other text was replaced: %d bytes %v", len(b), err)
+	}
+	// an unreadable file there is not replaced either
+	for _, at := range []time.Time{time.Now(), time.Now().Add(time.Second)} {
+		r := feedback.FeedbackRow{TS: at.Format(time.RFC3339), Text: kept}
+		p := feedback.FullTextPath(dir, feedback.FeedbackID(r))
+		testkit.Write(t, p, "locked")
+		if err := os.Chmod(p, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	errb.Reset()
+	if code := run([]string{"feedback", kept + "next"}, &out, &errb); code != 1 || !strings.Contains(errb.String(), "already holds a different text") {
+		t.Errorf("unreadable: %d %q", code, errb.String())
+	}
+	rows := testkit.FbRows[feedback.FeedbackRow](t, dir)
+	p := feedback.FullTextPath(dir, feedback.FeedbackID(rows[len(rows)-1]))
+	os.Chmod(p, 0o600)
+	if b, err := os.ReadFile(p); err != nil || string(b) != "locked" {
+		t.Errorf("the unreadable text was replaced: %q %v", b, err)
 	}
 }
 

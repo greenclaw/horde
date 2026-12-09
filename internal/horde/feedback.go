@@ -159,8 +159,10 @@ func showFeedback(out io.Writer, id string) error {
 				path := feedback.FullTextPath(dir, id)
 				b, err := os.ReadFile(path)
 				switch {
-				case err == nil:
+				case err == nil && len(b) == r.Cut && strings.HasPrefix(string(b), r.Text):
 					text = string(b)
+				case err == nil:
+					text += fmt.Sprintf("\n(cut at %d of %d bytes; full text file %s holds another text)", feedback.MaxText, r.Cut, path)
 				case errors.Is(err, os.ErrNotExist):
 					text += fmt.Sprintf("\n(cut at %d of %d bytes; full text file %s missing)", feedback.MaxText, r.Cut, path)
 				default:

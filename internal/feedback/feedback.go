@@ -55,35 +55,66 @@ func Record(r FeedbackRow) (id, fullPath string, cut int, err error) {
 	}
 	r.TS, r.Version = time.Now().Format(time.RFC3339), buildinfo.Commit
 	var fileErr error
+	wrote := false
 	if len(r.Text) > MaxText {
 		full := r.Text
 		r.Text, r.Cut = strings.ToValidUTF8(r.Text[:MaxText], ""), len(full)
 		id, cut = FeedbackID(r), r.Cut
 		fullPath = FullTextPath(dir, id)
-		// Never replace another text: two long texts with the same first MaxText bytes in the same second share the id.
-		// ponytail: check then write, two such writers racing can still overwrite; os.Link of the temp file if it matters.
-		if old, rerr := os.ReadFile(fullPath); rerr == nil && string(old) != full {
-			fileErr = fmt.Errorf("%s already holds a different text", fullPath)
-		} else if fileErr = os.MkdirAll(filepath.Dir(fullPath), 0o700); fileErr == nil {
-			fileErr = repo.WriteAtomicMode(fullPath, []byte(full), 0o600)
-		}
+		wrote, fileErr = writeFullText(fullPath, full)
 	}
+	if err := appendRow(dir, r); err != nil {
+		if wrote { // no row: nothing is recorded, so the full text this call wrote goes too
+			os.Remove(fullPath)
+		}
+		return id, fullPath, cut, err
+	}
+	if fileErr != nil {
+		err = &FullTextError{fileErr}
+	}
+	return FeedbackID(r), fullPath, cut, err
+}
+
+func appendRow(dir string, r FeedbackRow) error {
 	line, err := json.Marshal(r)
 	if err != nil {
-		return id, fullPath, cut, err
+		return err
 	}
 	f, err := os.OpenFile(filepath.Join(dir, "feedback.jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
-		return id, fullPath, cut, err
+		return err
 	}
 	_, err = f.Write(append(line, '\n'))
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
-	if err == nil && fileErr != nil {
-		err = &FullTextError{fileErr}
+	return err
+}
+
+// writeFullText puts full at path, never over another text: two long texts with the same first MaxText bytes in the
+// same second share the id. The text goes to a temp file and is hard-linked to path, which fails when path exists, so
+// no race replaces a file. wrote is true when this call created path; an identical text already there is not an error.
+func writeFullText(path, full string) (wrote bool, err error) {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return false, err
 	}
-	return FeedbackID(r), fullPath, cut, err
+	if err := os.Chmod(dir, 0o700); err != nil { // an existing dir keeps its mode under MkdirAll
+		return false, err
+	}
+	tmp := fmt.Sprintf("%s.tmp-%d-%d", path, os.Getpid(), time.Now().UnixNano())
+	if err := repo.WriteAtomicMode(tmp, []byte(full), 0o600); err != nil {
+		return false, err
+	}
+	defer os.Remove(tmp)
+	err = os.Link(tmp, path)
+	if errors.Is(err, os.ErrExist) {
+		if old, rerr := os.ReadFile(path); rerr == nil && string(old) == full {
+			return false, nil
+		}
+		return false, fmt.Errorf("%s already holds a different text", path)
+	}
+	return err == nil, err
 }
 
 // RecordFeedback is Record for callers that need only whether the row was appended (a lost full-text file is not a failure).
