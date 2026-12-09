@@ -69,8 +69,9 @@ type ownerIssue struct {
 func listOwnerIssues(parent context.Context, slug string) ([]ownerIssue, error) {
 	ctx, cancel := context.WithTimeout(parent, ghTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "gh", "issue", "list", "-R", slug, "--label", "owner", "--state", "open",
-		"--limit", fmt.Sprint(ownerLimit), "--json", "number,title,updatedAt")
+	args := []string{"issue", "list", "-R", slug, "--label", "owner", "--state", "open",
+		"--limit", fmt.Sprint(ownerLimit), "--json", "number,title,updatedAt"}
+	cmd := exec.CommandContext(ctx, "gh", args...)
 	cmd.WaitDelay = 2 * time.Second
 	out, err := cmd.Output()
 	if err != nil {
@@ -80,8 +81,8 @@ func listOwnerIssues(parent context.Context, slug string) ([]ownerIssue, error) 
 		return nil, err
 	}
 	var issues []ownerIssue
-	if err := json.Unmarshal(out, &issues); err != nil {
-		return nil, fmt.Errorf("gh output: %w", err)
+	if err := ghJSON(string(out), &issues, args...); err != nil {
+		return nil, err
 	}
 	slices.SortFunc(issues, func(a, b ownerIssue) int { return a.Number - b.Number })
 	return issues, nil
@@ -194,4 +195,24 @@ func (s *watchState) forgetOwnerDays() {
 			delete(s.OwnerChecked, main)
 		}
 	}
+}
+
+// ghJSON decodes the JSON document gh printed into v, for the error the call is named by args. gh 2.106 prints a
+// multi-line "hint: ..." block on stderr beside its answer when it runs under an agent; only stdout is read, and even
+// there only the document counts: decoding starts at the first line that begins with { or [, and json.Decoder stops
+// at the document's end, so text printed before or after it is never data.
+func ghJSON(out string, v any, args ...string) error {
+	why, start := "no JSON document", 0
+	for _, line := range strings.SplitAfter(out, "\n") {
+		if strings.HasPrefix(line, "{") || strings.HasPrefix(line, "[") {
+			err := json.NewDecoder(strings.NewReader(out[start:])).Decode(v)
+			if err == nil {
+				return nil
+			}
+			why = err.Error()
+			break
+		}
+		start += len(line)
+	}
+	return fmt.Errorf("gh %s: unreadable answer (%s): %q", strings.Join(args, " "), why, out[:min(len(out), 200)])
 }

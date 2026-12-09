@@ -123,13 +123,14 @@ func shipIntegration(args []string, pr int, review, reviewed string, keep bool, 
 // prTarget refuses a pull request into another branch than the tasks' base, or one from a fork; unknown: GitHub
 // could not be read (worth a re-run).
 func prTarget(main string, pr int, base string) (why string, unknown bool) {
-	out, err := repo.DoneRunFor(shipCallTimeout, nil, main, "gh", "pr", "view", strconv.Itoa(pr), "--json", "baseRefName,isCrossRepository")
+	args := []string{"pr", "view", strconv.Itoa(pr), "--json", "baseRefName,isCrossRepository"}
+	out, err := repo.DoneRunFor(shipCallTimeout, nil, main, "gh", args...)
 	var info struct {
 		BaseRefName       string
 		IsCrossRepository bool
 	}
 	if err == nil {
-		err = json.Unmarshal([]byte(out), &info)
+		err = ghJSON(out, &info, args...)
 	}
 	switch {
 	case err != nil:

@@ -95,7 +95,7 @@ func shipRun(args []string, out io.Writer) (code int) {
 	gh := func(a ...string) (string, bool) {
 		for n := 1; ctx.Err() == nil; n++ {
 			if o, _, c := run("gh", a...); c == 0 {
-				return strings.TrimSpace(o), true
+				return o, true
 			}
 			if n >= maxFailures {
 				return "", false
@@ -111,13 +111,25 @@ func shipRun(args []string, out io.Writer) (code int) {
 		return fail("NOT A REPOSITORY", 2)
 	}
 	root := filepath.Dir(strings.TrimSpace(common))
-	repo, _, c := run("gh", "repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner")
+	// gh's answers are read by the line they must hold; an answer without it is named, never read as an empty value
+	repoArgs := []string{"repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"}
+	o, _, c := run("gh", repoArgs...)
 	if c != 0 {
 		return unreachable()
 	}
-	repo = strings.TrimSpace(repo)
-	state, ok := gh("pr", "view", pr, "-R", repo, "--json", "state", "-q", ".state")
+	repo := ghLine(o, slugRe)
+	if repo == "" {
+		fmt.Fprintln(out, unusable(repoArgs, o))
+		return unreachable()
+	}
+	stateArgs := []string{"pr", "view", pr, "-R", repo, "--json", "state", "-q", ".state"}
+	o, ok := gh(stateArgs...)
 	if !ok {
+		return unreachable()
+	}
+	state := ghLine(o, stateRe)
+	if state == "" {
+		fmt.Fprintln(out, unusable(stateArgs, o))
 		return unreachable()
 	}
 	if state != "MERGED" {
@@ -138,9 +150,15 @@ func shipRun(args []string, out io.Writer) (code int) {
 	if _, _, c := run("git", "-C", root, "fetch", "-q", "--tags", "origin"); c != 0 {
 		return fail("FETCH FAILED", 3)
 	}
-	sha, ok := gh("pr", "view", pr, "-R", repo, "--json", "mergeCommit", "-q", ".mergeCommit.oid")
+	shaArgs := []string{"pr", "view", pr, "-R", repo, "--json", "mergeCommit", "-q", ".mergeCommit.oid"}
+	o, ok = gh(shaArgs...)
 	if !ok {
 		return unreachable()
+	}
+	sha := ghLine(o, shaRe)
+	if sha == "" {
+		fmt.Fprintln(out, unusable(shaArgs, o))
+		return fail("MERGE NOT IN MAIN", 2)
 	}
 	// Resolved once: the release, the build and the version check are about this commit, wherever origin/main goes next.
 	head, gitErr, c := run("git", "-C", root, "rev-parse", "--verify", "origin/main^{commit}")
@@ -148,7 +166,7 @@ func shipRun(args []string, out io.Writer) (code int) {
 		fmt.Fprint(out, gitErr)
 		return fail("CANNOT RESOLVE ORIGIN/MAIN", 2)
 	}
-	if _, _, c := run("git", "-C", root, "merge-base", "--is-ancestor", sha, head); sha == "" || c != 0 {
+	if _, _, c := run("git", "-C", root, "merge-base", "--is-ancestor", sha, head); c != 0 {
 		return fail("MERGE NOT IN MAIN", 2)
 	}
 	// A failed tag lookup reads as "no tag": it would release the same commit twice.
@@ -330,7 +348,7 @@ type check struct{ Name, State, Bucket string }
 // green, failed, cancelled, pending, none (no check reported yet), nopass (every check skipped) or unknown (unparsable, an unknown bucket).
 func verdict(stdout, stderr string) (string, int) {
 	var cs []check
-	if err := json.Unmarshal([]byte(stdout), &cs); err != nil {
+	if !ghJSON(stdout, &cs) {
 		if strings.Contains(stderr, "no checks reported") {
 			return "none", 0
 		}
@@ -359,13 +377,58 @@ func verdict(stdout, stderr string) (string, int) {
 }
 
 // mergeable reads the PR's mergeable and mergeStateStatus; ok is false when gh fails or the answer is unreadable.
-func mergeable(pr, repo string) (m, status string, ok bool) {
-	o, _, c := run("gh", "pr", "view", pr, "-R", repo, "--json", "mergeable,mergeStateStatus")
+// raw is gh's stdout.
+func mergeable(pr, repo string) (m, status, raw string, ok bool) {
+	o, _, c := run("gh", viewArgs(pr, repo)...)
 	var a struct{ Mergeable, MergeStateStatus string }
-	if c != 0 || json.Unmarshal([]byte(o), &a) != nil || a.Mergeable == "" {
-		return "", "", false
+	if c != 0 || !ghJSON(o, &a) || a.Mergeable == "" {
+		return "", "", o, false
 	}
-	return a.Mergeable, a.MergeStateStatus, true
+	return a.Mergeable, a.MergeStateStatus, o, true
+}
+
+func viewArgs(pr, repo string) []string {
+	return []string{"pr", "view", pr, "-R", repo, "--json", "mergeable,mergeStateStatus"}
+}
+
+func checksArgs(pr, repo string) []string {
+	return []string{"pr", "checks", pr, "-R", repo, "--json", "name,state,bucket"}
+}
+
+var (
+	slugRe  = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
+	stateRe = regexp.MustCompile(`^(OPEN|CLOSED|MERGED)$`)
+	shaRe   = regexp.MustCompile(`^[0-9a-f]{40}$`)
+)
+
+// ghJSON decodes the JSON document of gh's stdout into v; false when there is none. gh 2.106 prints a multi-line
+// "hint: ..." block on stderr beside its answer when it runs under an agent; only stdout is read, and even there only
+// the document counts: decoding starts at the first line that begins with { or [, and json.Decoder stops at the
+// document's end, so text printed before or after it is never data.
+func ghJSON(stdout string, v any) bool {
+	start := 0
+	for _, line := range strings.SplitAfter(stdout, "\n") {
+		if strings.HasPrefix(line, "{") || strings.HasPrefix(line, "[") {
+			return json.NewDecoder(strings.NewReader(stdout[start:])).Decode(v) == nil
+		}
+		start += len(line)
+	}
+	return false
+}
+
+// ghLine is the first line of gh's stdout that re matches, "" when none does.
+func ghLine(stdout string, re *regexp.Regexp) string {
+	for _, line := range strings.Split(stdout, "\n") {
+		if line = strings.TrimSpace(line); re.MatchString(line) {
+			return line
+		}
+	}
+	return ""
+}
+
+// unusable names a gh call whose answer held nothing usable, with the first 200 bytes of that answer.
+func unusable(args []string, stdout string) string {
+	return fmt.Sprintf("ship: gh %s gave no usable answer: %q", strings.Join(args, " "), stdout[:min(len(stdout), 200)])
 }
 
 // waitForChecks polls until the checks are green (0) or returns the exit code of the failure; the whole wait has one deadline.
@@ -380,14 +443,15 @@ func waitForChecks(pr, repo string, out io.Writer) int {
 	for ctx.Err() == nil {
 		// UNKNOWN (still computing) is no conflict; an unreadable mergeable answer counts like unreadable checks,
 		// except that a real failure of the checks still shows
-		m, status, viewOK := mergeable(pr, repo)
+		m, status, viewOut, viewOK := mergeable(pr, repo)
 		if viewOK && m == "CONFLICTING" {
 			fmt.Fprintf(out, "ship: #%s is %s (merge state %s)\n", pr, m, status)
 			fmt.Fprintln(out, "PR CONFLICTS WITH BASE")
 			return 3
 		}
-		o, e, _ := run("gh", "pr", "checks", pr, "-R", repo, "--json", "name,state,bucket")
-		v, pending := verdict(o, e)
+		o, e, _ := run("gh", checksArgs(pr, repo)...)
+		checked, pending := verdict(o, e)
+		v := checked
 		if !viewOK && v != "failed" && v != "cancelled" && v != "nopass" {
 			v = "unknown"
 		}
@@ -416,6 +480,12 @@ func waitForChecks(pr, repo string, out io.Writer) int {
 			waiting = fmt.Sprintf("%d check(s) to finish", pending)
 		default:
 			if unknown++; unknown >= maxFailures {
+				if !viewOK {
+					fmt.Fprintln(out, unusable(viewArgs(pr, repo), viewOut))
+				}
+				if checked == "unknown" {
+					fmt.Fprintln(out, unusable(checksArgs(pr, repo), o))
+				}
 				fmt.Fprintln(out, "GH UNREACHABLE")
 				return 3
 			}

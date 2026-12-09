@@ -11,8 +11,16 @@ import (
 	"time"
 )
 
-const fakeGh = `#!/bin/sh
-echo "gh $*" >> "$FAKE_LOG"
+// ghHint is the block gh 2.106 prints on stderr beside its answer when it runs under an agent (CLAUDECODE or
+// AI_AGENT set), as seen 2026-12-09. The fake gh prints $GH_HINT before and after its answer on stdout and stderr both,
+// so a parser that read either stream raw, or stdout past its JSON document, would take it as data.
+const ghHint = "hint: if you need to wait for this pull request to be reviewed, merged, or closed before continuing, use this instead of polling:\n    gh event listen --resource https://github.com/o/r/pull/7 --event com.github.pull_request.review.submitted.v1,com.github.pull_request.state.changed.v1\n  - It prints the first event as a JSON line on stdout and exits; run it again to wait for the next one.\n  - Add `--timeout` to stop waiting after a while, for example `--timeout 30m`; it then exits with status 8.\n  - Events carry no details; read the pull request to see what changed.\n  - It misses changes made before it starts, so read the pull request once it is running.\n  - See `gh event listen --help` for other event types.\n  - Event subscriptions are in preview and may not be enabled for your account."
+
+// ghHintSh is the fake gh's first line: the hint block around everything the fake prints, also on a non-zero exit.
+const ghHintSh = `[ -z "$GH_HINT" ] || { printf '%s\n' "$GH_HINT"; printf '%s\n' "$GH_HINT" >&2; trap 'printf "%s\n" "$GH_HINT"; printf "%s\n" "$GH_HINT" >&2' EXIT; }
+`
+
+const fakeGh = "#!/bin/sh\n" + ghHintSh + `echo "gh $*" >> "$FAKE_LOG"
 case "$*" in
 *"--json mergeable,mergeStateStatus"*)
   [ -n "$FAKE_VIEW_RC" ] && exit $FAKE_VIEW_RC
@@ -20,7 +28,7 @@ case "$*" in
   set -- $FAKE_MERGEABLE; [ $n -gt $# ] && n=$#; eval m=\${$n}
   s=CLEAN; [ "$m" = CONFLICTING ] && s=DIRTY
   case "$m" in FAIL) exit 1;; GARBAGE) echo "not json";; *) echo "{\"mergeable\":\"$m\",\"mergeStateStatus\":\"$s\"}";; esac;;
-"repo view"*) [ -n "$FAKE_REPO_FAIL" ] && exit 1; echo o/r;;
+"repo view"*) [ -n "$FAKE_REPO_FAIL" ] && exit 1; echo "${FAKE_REPO:-o/r}";;
 *"--json state"*) [ -n "$FAKE_NET_FAIL" ] && exit 1; echo "$FAKE_STATE";;
 *mergeCommit*) echo "$FAKE_SHA";;
 "pr merge"*) exit ${FAKE_MERGE_RC:-0};;
@@ -87,7 +95,9 @@ func newRig(t *testing.T) *rig {
 	t.Setenv("FAKE_ROOT", filepath.Join(dir, "root"))
 	t.Setenv("FAKE_STATE", "OPEN")
 	t.Setenv("FAKE_MERGEABLE", "MERGEABLE") // successive answers of the mergeable view, space-separated; the last repeats
-	t.Setenv("FAKE_SHA", "abc1234def")
+	t.Setenv("FAKE_SHA", "abc1234def0000000000000000000000000000ab")
+	t.Setenv("FAKE_REPO", "")
+	t.Setenv("GH_HINT", ghHint) // every test runs with the hint block; TestGhHintBlockChangesNothing compares without it
 	t.Setenv("FAKE_MAIN", "9f8e7d6000")
 	t.Setenv("FAKE_SHORT", "9f8e7d6")
 	t.Setenv("FAKE_VERSION", "9f8e7d6")
@@ -655,5 +665,73 @@ func TestUnreadableViewStillShowsFailedChecks(t *testing.T) {
 	r.do(2, "CHECKS FAILED")
 	if r.count("gh pr merge") != 0 {
 		t.Error("merged")
+	}
+}
+
+// The hint block beside gh's answers changes nothing: each path gives the same exit, output and gh calls without it.
+func TestGhHintBlockChangesNothing(t *testing.T) {
+	fail := `[{"name":"a","state":"FAILURE","bucket":"fail"}]`
+	for _, c := range []struct {
+		name string
+		set  func(t *testing.T, r *rig)
+		code int
+		last string
+	}{
+		{"open, checks pass", func(*testing.T, *rig) {}, 0, "DONE"},
+		{"already merged", func(t *testing.T, _ *rig) { t.Setenv("FAKE_STATE", "MERGED") }, 0, "DONE"},
+		{"conflict", func(t *testing.T, _ *rig) { t.Setenv("FAKE_MERGEABLE", "CONFLICTING") }, 3, "PR CONFLICTS WITH BASE"},
+		{"failed checks", func(_ *testing.T, r *rig) { r.checks(fail) }, 2, "CHECKS FAILED"},
+		{"no checks on stderr, then pass", func(_ *testing.T, r *rig) {
+			os.WriteFile(filepath.Join(r.dir, "checks.1.err"), []byte("no checks reported on the 'x' branch"), 0o644)
+			os.WriteFile(filepath.Join(r.dir, "checks.1.rc"), []byte("1"), 0o644)
+			r.checks("", `[{"name":"a","state":"SUCCESS","bucket":"pass"}]`)
+		}, 0, "DONE"},
+	} {
+		var outs [2]string
+		var gh [2]int
+		for i, variant := range []string{"plain", "hint"} {
+			t.Run(c.name+"/"+variant, func(t *testing.T) {
+				r := newRig(t)
+				if variant == "plain" {
+					t.Setenv("GH_HINT", "")
+				}
+				c.set(t, r)
+				outs[i], gh[i] = r.do(c.code, c.last), r.count("gh ")
+			})
+		}
+		if outs[0] != outs[1] || gh[0] != gh[1] {
+			t.Errorf("%s: plain and hint differ: %d vs %d gh calls\n%s\n---\n%s", c.name, gh[0], gh[1], outs[0], outs[1])
+		}
+	}
+}
+
+// An answer without the expected line is an error that names the gh command and its output, never a zero value.
+func TestUnreadableGhAnswerIsNamed(t *testing.T) {
+	for _, c := range []struct{ name, env, val, cmd, last string }{
+		{"repo", "FAKE_REPO", "not a slug", "gh repo view --json nameWithOwner -q .nameWithOwner", "GH UNREACHABLE"},
+		{"state", "FAKE_STATE", "", "gh pr view 7 -R o/r --json state -q .state", "GH UNREACHABLE"},
+		{"merge commit", "FAKE_SHA", "abc1234def", "gh pr view 7 -R o/r --json mergeCommit -q .mergeCommit.oid", "MERGE NOT IN MAIN"},
+		{"checks", "", "", "gh pr checks 7 -R o/r --json name,state,bucket", "GH UNREACHABLE"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newRig(t)
+			if c.env != "" {
+				t.Setenv(c.env, c.val)
+			} else {
+				r.checks("not json")
+			}
+			code := 3
+			if c.last == "MERGE NOT IN MAIN" {
+				code = 2
+				t.Setenv("FAKE_STATE", "MERGED")
+			}
+			out := r.do(code, c.last)
+			if !strings.Contains(out, c.cmd) || !strings.Contains(out, "hint: if you need to wait") {
+				t.Errorf("the command or its output is not named:\n%s", out)
+			}
+			if r.count("gh pr merge") != 0 || r.count("make") != 0 {
+				t.Errorf("went on:\n%s", strings.Join(r.calls(), "\n"))
+			}
+		})
 	}
 }
