@@ -58,7 +58,7 @@ func (g *gateRun) shipByGate() int {
 	}
 	fmt.Fprintf(g.stdout, "gate: clean, running horde ship %s\n", g.dir)
 	out, errOut := &headTail{}, &headTail{} // the output streams to the lead; only its ends are kept
-	cmd := exec.CommandContext(g.ctx, exe, "ship", g.dir)
+	cmd := exec.CommandContext(g.ctx, exe, "ship", g.dir) // nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command -- exe is this binary's own path (os.Executable, or a test's fake); fixed arguments; no shell
 	cmd.Dir, cmd.Stdout, cmd.Stderr = main, io.MultiWriter(g.stdout, out), io.MultiWriter(g.stderr, errOut)
 	// A group of its own, so that a signal to the gate also stops the ship command horde ship runs; a terminal's
 	// Ctrl-C reaches the gate, which forwards it as SIGTERM to the whole group, and SIGKILL once the wait is over.
