@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -18,9 +19,13 @@ const profileUsage = "usage: horde profile set <key> <value...> [--dir <dir>]"
 // ship runs unsandboxed through sh -c. A key is refused when its normalised form starts with one of them.
 var profileRefused = []string{"beck", "code dirs", "open dirs", "ship command"}
 
-// profileNorm is the key a profile line is matched by: trimmed, cut at its " (" label, lower case.
+// profileMarkRe is the indent and list marker repo.ProfileLine skips before a key.
+var profileMarkRe = regexp.MustCompile(`^\s*(?:[-*+] +)?`)
+
+// profileNorm is the key a profile line is matched by: indent and list marker cut as repo.ProfileLine does, trimmed, cut
+// at its " (" label, lower case.
 func profileNorm(key string) string {
-	key, _, _ = strings.Cut(strings.TrimSpace(key), " (")
+	key, _, _ = strings.Cut(strings.TrimSpace(profileMarkRe.ReplaceAllString(key, "")), " (")
 	return strings.ToLower(strings.TrimSpace(key))
 }
 
@@ -47,40 +52,45 @@ func profileSetRefusal(key, value string) string {
 	return ""
 }
 
-// profileSetText rewrites the value of the first column-0 line whose normalised key equals key's, keeping its label and
-// its comment, or appends "key: value". It returns the new text and the old value.
+// profileSetText rewrites the value of the first line whose normalised key equals key's (after the indent and list marker
+// repo.ProfileLine skips), keeping that prefix, its label and its comment, or appends "key: value". It returns the new
+// text and the old value.
 func profileSetText(text, key, value string) (string, string) {
 	lines := strings.Split(text, "\n")
 	for i, line := range lines {
-		if !profileKeyRe.MatchString(line) {
+		pre := profileMarkRe.FindString(line)
+		body := line[len(pre):]
+		if !profileKeyRe.MatchString(body) {
 			continue
 		}
-		k, _, _ := strings.Cut(line, ":")
+		k, _, _ := strings.Cut(body, ":")
 		if profileNorm(k) == profileNorm(key) {
-			old := profileField(line, k)
-			lines[i] = k + ": " + value + anyCommentRe.FindString(line)
+			old := profileField(body, k)
+			lines[i] = pre + k + ": " + value + anyCommentRe.FindString(body)
 			return strings.Join(lines, "\n"), old
 		}
 	}
 	if text != "" && !strings.HasSuffix(text, "\n") {
 		text += "\n"
 	}
-	return text + strings.TrimSpace(key) + ": " + value + "\n", ""
+	return text + profileKey(key) + ": " + value + "\n", ""
+}
+
+// profileKey is key as written: indent and list marker cut, trimmed.
+func profileKey(key string) string {
+	return strings.TrimSpace(profileMarkRe.ReplaceAllString(key, ""))
 }
 
 func runProfile(args []string, stdout, stderr io.Writer) int {
-	dir := "."
-	var rest []string
-	for i := 0; i < len(args); i++ {
-		switch a := args[i]; {
-		case a == "--dir" && i+1 < len(args):
-			i++
-			dir = args[i]
-		case strings.HasPrefix(a, "--dir="):
-			dir = strings.TrimPrefix(a, "--dir=")
-		default:
-			rest = append(rest, a)
-		}
+	// --dir is read only at the end, where the usage puts it, so a value may hold the word
+	dir, rest := ".", args
+	switch n := len(args); {
+	case n >= 2 && args[n-2] == "--dir":
+		dir, rest = args[n-1], args[:n-2]
+	case n >= 1 && strings.HasPrefix(args[n-1], "--dir="):
+		dir, rest = strings.TrimPrefix(args[n-1], "--dir="), args[:n-1]
+	case n >= 1 && args[n-1] == "--dir":
+		rest = nil
 	}
 	if len(rest) < 3 || rest[0] != "set" {
 		fmt.Fprintln(stderr, profileUsage)
@@ -112,8 +122,8 @@ func runProfile(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, "profile: refused", err)
 		return 1
 	}
-	fmt.Fprintf(stdout, "profile: %s: %s -> %s\n", strings.TrimSpace(key), old, value)
-	if err := profileLog(main, strings.TrimSpace(key), old, value); err != nil {
+	fmt.Fprintf(stdout, "profile: %s: %s -> %s\n", profileKey(key), old, value)
+	if err := profileLog(main, profileKey(key), old, value); err != nil {
 		fmt.Fprintln(stderr, "horde profile: log:", err)
 	}
 	return 0

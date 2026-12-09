@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"horde/internal/ship"
 	"horde/internal/testkit"
 )
 
@@ -54,6 +55,9 @@ func TestProfileSetLabelledShipCommand(t *testing.T) {
 	if got := testkit.Read(t, p); !strings.Contains(got, want) || strings.Count(got, "Ship command") != 1 {
 		t.Errorf("profile:\n%s", got)
 	}
+	if got := ship.ShipCommand(p); got != "merge" { // the reader horde ship uses sees the whole value
+		t.Errorf("ShipCommand = %q", got)
+	}
 	if code, out := profileSet(main, "Ship command", "none"); code != 0 {
 		t.Fatalf("none: exit %d: %s", code, out)
 	}
@@ -79,6 +83,7 @@ func TestProfileSetRefusals(t *testing.T) {
 		{"Beck", "off"}, {"Code dirs", "none"}, {"Open dirs", "docs"}, {"beck", "on"}, {" Code dirs", "none"},
 		{"Code dirs (x)", "none"}, {"Ship command", "make ship"}, {"Ship commandX", "merge"},
 		{"Ship command (the lead runs it through `horde ship`; `{pr}` is the pull request number)", "make ship"},
+		{"- Ship command", "make ship"}, {"* Code dirs", "none"}, {"  + Beck", "on"},
 		{"Lint\nBeck", "on"}, {"", "x"}, {"a:b", "x"}, {"a <!-- c", "x"}, {"Lint", ""}, {"Lint", "a\nBeck: on"},
 	} {
 		if code, out := profileSet(main, args...); code != 1 || !strings.Contains(out, "refused") {
@@ -103,6 +108,20 @@ func TestProfileSetLogsWhenBeck(t *testing.T) {
 	log := testkit.Read(t, filepath.Join(data, "beck", "log.jsonl"))
 	if !strings.Contains(log, `"event":"profile-set"`) || !strings.Contains(log, `"key":"Ship by gate"`) || !strings.Contains(log, `"new":"on"`) {
 		t.Errorf("log: %s", log)
+	}
+}
+
+func TestProfileSetListLineAndDirWord(t *testing.T) {
+	main, p := profileSetRepo(t, "# p\n  - Lint: old <!-- c -->\n")
+	if code, out := profileSet(main, "Lint", "a", "--dir", "b"); code != 0 || !strings.Contains(out, "Lint: old -> a --dir b") {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+	if got := testkit.Read(t, p); got != "# p\n  - Lint: a --dir b <!-- c -->\n" {
+		t.Errorf("profile:\n%s", got)
+	}
+	var out, errb bytes.Buffer
+	if code := run([]string{"profile", "set", "Lint", "x", "--dir"}, &out, &errb); code != 64 {
+		t.Errorf("bare --dir: exit %d", code)
 	}
 }
 
