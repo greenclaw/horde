@@ -20,7 +20,8 @@ type queueRig struct {
 	start              string
 }
 
-const queueGH = `echo "gh $*" >> "$FAKE/log"
+const queueGH = ghHintSh + `echo "gh $*" >> "$FAKE/log"
+[ -z "$FAKE_GH_NOJSON" ] || case "$*" in $FAKE_GH_NOJSON) echo "not json"; exit 0 ;; esac
 arg() { want="$1"; shift; while [ $# -gt 1 ]; do [ "$1" = "$want" ] && { printf '%s' "$2"; return; }; shift; done; }
 og() { git --git-dir="$ORIGIN" "$@"; }
 case "$1 $2" in
@@ -75,6 +76,8 @@ func newQueueRig(t *testing.T, shipCmd string, extraProfile ...string) *queueRig
 	t.Setenv("FAKE_CROSS", "false")
 	t.Setenv("FAKE_PULL_LAG", "")
 	t.Setenv("FAKE_KILL", "")
+	t.Setenv("FAKE_GH_NOJSON", "") // a glob: a gh call whose arguments match it answers "not json"
+	t.Setenv("GH_HINT", ghHint)
 	for _, k := range []string{"GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"} {
 		t.Setenv(k, "t")
 	}

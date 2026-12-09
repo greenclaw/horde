@@ -74,7 +74,8 @@ if [ -n "$FAKE_FETCH_ONCE" ] && [ "$*" = "fetch origin main" ]; then
 fi
 exec "$REAL_GIT" "$@"
 `,
-		"gh": `echo "gh $*" >> "$FAKE/log"
+		"gh": ghHintSh + `echo "gh $*" >> "$FAKE/log"
+[ -z "$FAKE_GH_NOJSON" ] || exit 0
 echo "{\"state\":\"$FAKE_STATE\"}"
 `,
 		"agent-deck": `echo "agent-deck $*" >> "$FAKE/log"
@@ -105,8 +106,9 @@ fi
 	t.Setenv("FAKE_MAIN", r.main)
 	t.Setenv("FAKE_TREE", r.tree)
 	t.Setenv("FAKE_STATE", "MERGED")
+	t.Setenv("GH_HINT", ghHint)
 	t.Setenv("AGENTDECK_INSTANCE_ID", "lead-1")
-	for _, k := range []string{"FAKE_LIST_FAIL", "FAKE_REMOVE_FAIL", "FAKE_KEEP_TREE", "FAKE_DIRTY_ON_STOP", "FAKE_STOP_FAIL", "FAKE_TMUX_FAIL", "FAKE_TMUX_PANES", "FAKE_TMUX_C_PANES", "FAKE_TMUX_REQUIRE_UNSET", "FAKE_FETCH_ONCE"} {
+	for _, k := range []string{"FAKE_LIST_FAIL", "FAKE_REMOVE_FAIL", "FAKE_KEEP_TREE", "FAKE_DIRTY_ON_STOP", "FAKE_STOP_FAIL", "FAKE_TMUX_FAIL", "FAKE_TMUX_PANES", "FAKE_TMUX_C_PANES", "FAKE_TMUX_REQUIRE_UNSET", "FAKE_FETCH_ONCE", "FAKE_GH_NOJSON"} {
 		t.Setenv(k, "")
 	}
 	return r

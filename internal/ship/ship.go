@@ -54,13 +54,35 @@ var sha40Re = regexp.MustCompile(`^[0-9a-f]{40}$`)
 // PrHead reads the head of a pull request from GitHub in the main checkout.
 var PrHead = func(main string, pr int, timeout time.Duration) (PrInfo, error) {
 	var info PrInfo
-	out, err := repo.DoneRunFor(timeout, nil, main, "gh", "pr", "view", strconv.Itoa(pr), "--json", "headRefOid,headRefName,isCrossRepository")
+	args := []string{"pr", "view", strconv.Itoa(pr), "--json", "headRefOid,headRefName,isCrossRepository"}
+	out, err := repo.DoneRunFor(timeout, nil, main, "gh", args...)
 	if err == nil {
-		if err = json.Unmarshal([]byte(out), &info); err != nil {
-			err = fmt.Errorf("gh pr view %d: %w", pr, err)
-		}
+		err = ghJSON(out, &info, args...)
 	}
 	return info, err
+}
+
+// ghJSON decodes the JSON document gh printed into v, for the error the call is named by args. gh 2.106 prints a
+// multi-line "hint: ..." block on stderr beside its answer when it runs under an agent; only stdout is read, and even
+// there only the document counts: it is the first line that begins with { or [ from which json.Decoder reads a whole
+// JSON value (it may span lines and stops at its end), so text printed before or after it is never data.
+func ghJSON(out string, v any, args ...string) error {
+	why, start := "no JSON document", 0
+	for _, line := range strings.SplitAfter(out, "\n") {
+		if strings.HasPrefix(line, "{") || strings.HasPrefix(line, "[") {
+			var doc json.RawMessage
+			if err := json.NewDecoder(strings.NewReader(out[start:])).Decode(&doc); err != nil {
+				why = err.Error() // not a document, such as a "[notice]" line: try the next candidate
+			} else if err := json.Unmarshal(doc, v); err != nil {
+				why = err.Error()
+				break
+			} else {
+				return nil
+			}
+		}
+		start += len(line)
+	}
+	return fmt.Errorf("gh %s: unreadable answer (%s): %q", strings.Join(args, " "), why, out[:min(len(out), 200)])
 }
 
 // PushedHead is the sha origin holds for exactly refs/heads/<ref>; "" when it cannot be told (a note says why

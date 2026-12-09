@@ -311,13 +311,14 @@ func (l leftover) deleteBranch(base string, say func(string, ...any)) error {
 }
 
 func (l leftover) mergedPR(ship ShipRecord, tip string) error {
-	out, err := repo.DoneRun(l.main, "gh", "pr", "view", strconv.Itoa(ship.PR), "--json", "state")
+	args := []string{"pr", "view", strconv.Itoa(ship.PR), "--json", "state"}
+	out, err := repo.DoneRun(l.main, "gh", args...)
 	if err != nil {
 		return err
 	}
 	var pr struct{ State string }
-	if err := json.Unmarshal([]byte(out), &pr); err != nil {
-		return fmt.Errorf("gh pr view %d: %w", ship.PR, err)
+	if err := ghJSON(out, &pr, args...); err != nil {
+		return err
 	}
 	if pr.State != "MERGED" {
 		return fmt.Errorf("pull request %d is %q, not MERGED", ship.PR, pr.State)

@@ -183,7 +183,8 @@ func (m mergedPR) Error() string { return fmt.Sprintf("already merged as #%d", i
 // openPR is the number of the open pull request of branch in this repository, 0 when there is none; a merged one and
 // no open one is a mergedPR error.
 func openPR(main, branch, base string) (int, error) {
-	out, err := repo.DoneRunFor(shipCallTimeout, nil, main, "gh", "pr", "list", "--head", branch, "--state", "all", "--json", "number,state,baseRefName,isCrossRepository")
+	args := []string{"pr", "list", "--head", branch, "--state", "all", "--json", "number,state,baseRefName,isCrossRepository"}
+	out, err := repo.DoneRunFor(shipCallTimeout, nil, main, "gh", args...)
 	if err != nil {
 		return 0, err
 	}
@@ -193,8 +194,8 @@ func openPR(main, branch, base string) (int, error) {
 		BaseRefName       string
 		IsCrossRepository bool
 	}
-	if err := json.Unmarshal([]byte(out), &prs); err != nil {
-		return 0, fmt.Errorf("gh pr list --head %s: %w", branch, err)
+	if err := ghJSON(out, &prs, args...); err != nil {
+		return 0, err
 	}
 	merged := 0
 	for _, p := range prs {

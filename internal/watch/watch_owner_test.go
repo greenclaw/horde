@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -20,8 +21,8 @@ func ownerRig(t *testing.T, issues string) *deckRig {
 	r.registerRepos(r.main)
 	r.sessions(fakeSession{"lead", "personal", r.main, "waiting"})
 	path := filepath.Join(r.bin, "gh")
-	testkit.Executable(t, path, `#!/bin/sh
-echo "$*" >> "$FAKE/gh.log"
+	t.Setenv("GH_HINT", ghHint)
+	testkit.Executable(t, path, "#!/bin/sh\n"+ghHintSh+`echo "$*" >> "$FAKE/gh.log"
 [ ! -e "$FAKE/gh.hang" ] || exec sleep 5
 [ ! -e "$FAKE/gh.fail" ] || { echo "gh auth login required" >&2; exit 4; }
 cat "$FAKE/gh.$(echo "$4" | tr / _)"
@@ -125,6 +126,7 @@ func TestWatchOwnerGhFailureWarnsAndTickContinues(t *testing.T) {
 		t.Fatalf("the note must still go out alone:\n%s", r.sent("lead"))
 	}
 	r.ghIssues("acme/widget", "not json")
+	t.Setenv("GH_HINT", "") // the named output starts with the answer itself
 	if err := os.Remove(filepath.Join(r.fake, "gh.fail")); err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +134,7 @@ func TestWatchOwnerGhFailureWarnsAndTickContinues(t *testing.T) {
 		t.Fatalf("a failed check is not repeated within 30 minutes: %d gh calls", r.ghCalls())
 	}
 	r.age(31 * time.Minute)
-	if out := r.tick(); !strings.Contains(out, "owner issues of acme/widget: gh output") || r.sends() != 1 {
+	if out := r.tick(); !strings.Contains(out, "owner issues of acme/widget: gh issue list -R acme/widget") || !strings.Contains(out, `"not json`) || r.sends() != 1 {
 		t.Fatalf("bad JSON: %d sends:\n%s", r.sends(), out)
 	}
 }
@@ -311,5 +313,62 @@ func TestWatchOwnerDoneClaimStopsTheOffer(t *testing.T) {
 	r.tick()
 	if r.sends() != 0 {
 		t.Fatalf("a done ow- event was offered: %d sends", r.sends())
+	}
+}
+
+// ghHint is the block gh 2.106 prints on stderr beside its answer when it runs under an agent (CLAUDECODE or
+// AI_AGENT set), as seen 2026-12-09. The fake gh prints $GH_HINT before and after its answer on stdout and stderr both,
+// so a parser that read either stream raw, or stdout past its JSON document, would take it as data.
+const ghHint = "hint: if you need to wait for this pull request to be reviewed, merged, or closed before continuing, use this instead of polling:\n    gh event listen --resource https://github.com/o/r/pull/7 --event com.github.pull_request.review.submitted.v1,com.github.pull_request.state.changed.v1\n  - It prints the first event as a JSON line on stdout and exits; run it again to wait for the next one.\n  - Add `--timeout` to stop waiting after a while, for example `--timeout 30m`; it then exits with status 8.\n  - Events carry no details; read the pull request to see what changed.\n  - It misses changes made before it starts, so read the pull request once it is running.\n  - See `gh event listen --help` for other event types.\n  - Event subscriptions are in preview and may not be enabled for your account."
+
+// ghHintSh is the fake gh's first line: the hint block around everything the fake prints, also on a non-zero exit.
+const ghHintSh = `[ -z "$GH_HINT" ] || { printf '%s\n' "$GH_HINT"; printf '%s\n' "$GH_HINT" >&2; trap 'printf "%s\n" "$GH_HINT"; printf "%s\n" "$GH_HINT" >&2' EXIT; }
+`
+
+// The rig prints the hint block around every gh answer; the event is the same without it.
+func TestWatchOwnerGhHintBlockChangesNothing(t *testing.T) {
+	var sent [2]string
+	for i, variant := range []string{"plain", "hint"} {
+		t.Run(variant, func(t *testing.T) {
+			r := ownerRig(t, twoIssues)
+			if variant == "plain" {
+				t.Setenv("GH_HINT", "")
+			}
+			y, m, d := time.Now().Date()
+			clock(t, noon(y, m, d))
+			r.tick()
+			if r.sends() != 1 {
+				t.Fatalf("%d sends", r.sends())
+			}
+			_, sent[i], _ = strings.Cut(r.sent("lead"), "acme/widget")
+		})
+	}
+	if sent[0] == "" || sent[0] != sent[1] {
+		t.Errorf("plain and hint differ:\n%s\n---\n%s", sent[0], sent[1])
+	}
+}
+
+// ghJSON takes the first whole JSON value that starts a line, whatever surrounds it, and names the call otherwise.
+func TestGhJSONTakesTheDocument(t *testing.T) {
+	hint := "hint: if you need to wait for this pull request to be reviewed, merged, or closed before continuing, use this instead of polling:\n" +
+		"    gh event listen --resource https://github.com/o/r/pull/7 --event x\n  - It prints the first event as a JSON line on stdout and exits."
+	for name, in := range map[string]string{
+		"plain":            `{"a":1}`,
+		"hint around":      hint + "\n" + `{"a":1}` + "\n" + hint + "\n",
+		"notice line":      "[notice] gh is updating\n" + `{"a":1}` + "\n",
+		"several lines":    "{\n  \"a\": 1\n}\n",
+		"trailing garbage": `{"a":1}` + "\n[not json\n",
+	} {
+		var v struct{ A int }
+		if err := ghJSON(in, &v, "pr", "view", "7"); err != nil || v.A != 1 {
+			t.Errorf("%s: %v %+v", name, err, v)
+		}
+	}
+	for name, in := range map[string]string{"empty": "", "hint only": hint, "cut": `{"a":`, "notice only": "[notice] x\n", "wrong type": `{"a":"x"}`} {
+		var v struct{ A int }
+		err := ghJSON(in, &v, "pr", "view", "7")
+		if err == nil || !strings.Contains(err.Error(), "gh pr view 7: unreadable answer") || !strings.Contains(err.Error(), strconv.Quote(in[:min(len(in), 200)])) {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }

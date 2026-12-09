@@ -354,7 +354,8 @@ func TestShipCommandAndGhRunInTheMainCheckout(t *testing.T) {
 	t.Setenv("HORDE_CWD_FILE", cmdCwd)
 	bin := filepath.Join(scratch, "bin")
 	os.Mkdir(bin, 0o755)
-	testkit.Write(t, filepath.Join(bin, "gh"), "#!/bin/sh\npwd > "+ghCwd+"\necho '{\"headRefOid\":\""+head+"\"}'\n")
+	testkit.Write(t, filepath.Join(bin, "gh"), "#!/bin/sh\n"+ghHintSh+"pwd > "+ghCwd+"\necho '{\"headRefOid\":\""+head+"\"}'\n")
+	t.Setenv("GH_HINT", ghHint)
 	os.Chmod(filepath.Join(bin, "gh"), 0o755)
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 	ship.PrHead = realPRHead
@@ -396,7 +397,7 @@ func shipLag(t *testing.T, mainDir, head string, oldCalls int, cross bool, ref s
 }
 
 // shipLagSeq: a real bare origin holding branch "pr-branch" at HEAD, a fake gh whose n-th answer is seq[n-1]
-// (the last repeats; "FAIL" exits 1 with "gh: auth failed" on stderr), and a fake clock.
+// (the last repeats; "FAIL" exits 1 with "gh: auth failed" on stderr, "NOJSON" prints "not json"), and a fake clock.
 // It returns the file the ship command's HORDE_PR_HEAD goes to when lagLine is the ship command.
 func shipLagSeq(t *testing.T, mainDir string, cross bool, ref string, seq ...string) (seen string) {
 	t.Helper()
@@ -407,21 +408,25 @@ func shipLagSeq(t *testing.T, mainDir string, cross bool, ref string, seq ...str
 	scratch := t.TempDir()
 	bin := filepath.Join(scratch, "bin")
 	os.Mkdir(bin, 0o755)
-	script := "#!/bin/sh\nn=$(cat " + scratch + "/n 2>/dev/null || echo 0); n=$((n+1)); echo $n > " + scratch + "/n\ncase $n in\n"
+	script := "#!/bin/sh\n" + ghHintSh + "n=$(cat " + scratch + "/n 2>/dev/null || echo 0); n=$((n+1)); echo $n > " + scratch + "/n\ncase $n in\n"
 	for i, oid := range seq {
 		pat := strconv.Itoa(i + 1)
 		if i == len(seq)-1 {
 			pat = "*"
 		}
-		if oid == "FAIL" {
+		switch oid {
+		case "FAIL":
 			script += pat + ") echo 'gh: auth failed' >&2; echo 'more' >&2; exit 1;;\n"
-		} else {
+		case "NOJSON":
+			script += pat + ") echo 'not json';;\n"
+		default:
 			script += pat + ") echo '{\"headRefOid\":\"" + oid + "\",\"headRefName\":\"" + ref + "\",\"isCrossRepository\":" + strconv.FormatBool(cross) + "}';;\n"
 		}
 	}
 	testkit.Write(t, filepath.Join(bin, "gh"), script+"esac\n")
 	os.Chmod(filepath.Join(bin, "gh"), 0o755)
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	t.Setenv("GH_HINT", ghHint)
 	ship.PrHead = realPRHead
 	lagClock = time.Unix(1_000_000, 0)
 	oldSleep, oldNow, oldHead := ship.ShipSleep, ship.ShipNow, ship.PrHead
