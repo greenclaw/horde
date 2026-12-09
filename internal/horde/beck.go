@@ -24,6 +24,7 @@ const beckUsage = "usage: horde beck [--on|--off [--session <id> [--force]]|--se
 var beckExcluded = []string{
 	"horde report *", "horde ship *", "horde close *", "horde done *", "horde adopt *", "horde tasks *", "horde status *",
 	"horde send *", "horde take *", "horde feedback *", "horde remind *", "horde launch *", "horde digest *", "horde version",
+	"horde gate *", "horde critique *", "horde review *", "horde model *",
 	"agent-deck list *", "agent-deck session send *", "agent-deck session output *", "agent-deck session show *",
 	"agent-deck session children *", "agent-deck session current *", "agent-deck inbox drain *",
 	"gh pr create *", "gh pr view *", "gh pr list *", "gh pr checks *", "gh issue *", "gh run view *", "gh run list *",
@@ -169,6 +170,7 @@ func beckPrepare(main string, forceOn bool) (beckPlan, error) {
 	role := fmt.Sprintf("You are the beck of %s (%s), launched by horde beck.\n"+
 		"Product code is closed to you in every tree of this repository (%s): the session's sandbox and permission rules refuse any write there, so do not try.\n"+
 		"Hand code changes to executors: write the brief with the delegate skill, then run horde launch <task dir> --harness claude|kimi. No other way of launching an executor is open to you.\n"+
+		"Commands run outside the sandbox only when the command line starts with them: run horde gate, critique, review and model bare, with an absolute task path, never inside a cd subshell, after a variable assignment or with &.\n"+
 		"The owner switches this experiment off with horde beck --off.\n", filepath.Base(main), main, strings.Join(p.code, ", "))
 	return p, repo.WriteAtomic(p.role, []byte(role))
 }
