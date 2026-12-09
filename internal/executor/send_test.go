@@ -31,6 +31,29 @@ func TestDecisionNote(t *testing.T) {
 	}
 }
 
+// A round whose every finding is a [merge] one needs no decision; one other finding, labelled or not, and it does.
+func TestDecisionNoteMergeOnly(t *testing.T) {
+	dir := t.TempDir()
+	merge := "- [merge] origin/main moved and conflicts with your head abc in: a.go. Merge origin/main, claim again.\n"
+	for text, wantErr := range map[string]bool{
+		"# Merge round\n\n" + merge:                  false,
+		merge + "- [review] F1 | minor | a.go | x\n": true,
+		merge + "- [fix] the lead's own\n":           true,
+		merge + "- an unlabelled finding\n":          true,
+		merge + "F1 | a.go | not a list item\n":      true,
+		"# no findings at all\n":                     true,
+	} {
+		file := filepath.Join(dir, "fix-round-4.md")
+		testkit.Write(t, file, text)
+		if err := DecisionNote(dir, file); (err != nil) != wantErr {
+			t.Errorf("%q: %v", text, err)
+		}
+	}
+	if err := DecisionNote(dir, filepath.Join(dir, "fix-round-5.md")); err == nil { // no file: the rule as before
+		t.Error("a missing round is exempt")
+	}
+}
+
 func TestDecisionNoteEdges(t *testing.T) {
 	dir := t.TempDir()
 	if DecisionNote(dir, "fix-round-99999999999999999999.md") == nil {

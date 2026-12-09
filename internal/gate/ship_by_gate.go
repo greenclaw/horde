@@ -34,15 +34,8 @@ const cleanLine = "gate: clean, ready for the lead's ship"
 // shipByGate is the clean verdict. With the key off, or when the profile cannot be read, it prints today's line: the key
 // is read only here, and a failure to read it changes nothing.
 func (g *gateRun) shipByGate() int {
-	// The main checkout through git, not by counting "..": a task dir given through a symlink names another place.
-	common, err := repo.CommonDir(g.dir)
-	if err != nil {
-		fmt.Fprintln(g.stdout, cleanLine)
-		return 0
-	}
-	main := filepath.Dir(common)
-	profile, _ := os.ReadFile(filepath.Join(main, ".horde", "profile.md")) // unreadable: the key is off
-	if !strings.EqualFold(profileKey(profile, "Ship by gate"), "on") {
+	main, profile, on := g.shipKey()
+	if !on {
 		fmt.Fprintln(g.stdout, cleanLine)
 		return 0
 	}
@@ -103,6 +96,19 @@ func (g *gateRun) shipByGate() int {
 		why = append(why, "no output")
 	}
 	return g.lead("ship: " + strings.Join(why, "; "))
+}
+
+// shipKey is the main checkout, its profile and whether the profile's Ship by gate is on; a main checkout or profile
+// that cannot be read leaves the key off.
+func (g *gateRun) shipKey() (main string, profile []byte, on bool) {
+	// The main checkout through git, not by counting "..": a task dir given through a symlink names another place.
+	common, err := repo.CommonDir(g.dir)
+	if err != nil {
+		return "", nil, false
+	}
+	main = filepath.Dir(common)
+	profile, _ = os.ReadFile(filepath.Join(main, ".horde", "profile.md")) // unreadable: the key is off
+	return main, profile, strings.EqualFold(profileKey(profile, "Ship by gate"), "on")
 }
 
 // headTail keeps the first and the last bytes written to it.

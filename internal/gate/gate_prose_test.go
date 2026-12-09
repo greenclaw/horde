@@ -45,7 +45,7 @@ cat "$FAKE/answer-$n"
 	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	out = &strings.Builder{}
-	g = &gateRun{dir: dir, tree: wt, base: base, head: head, mode: mode, stdout: out, stderr: out, ctx: context.Background()}
+	g = &gateRun{dir: dir, tree: wt, base: base, branch: "main", head: head, mode: mode, stdout: out, stderr: out, ctx: context.Background()}
 	g.allow, g.deny = toolRules(wt)
 	return g, out, fake
 }
