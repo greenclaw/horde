@@ -336,9 +336,17 @@ func (g *gateRun) reviewPhase(kinds []string, model string, delivered []sentRow,
 				prev = r // the nearest earlier review, whatever the file order
 			}
 		}
+		var recorded string
+		again := false // the one record on the head asks for the re-run a failed or interrupted run did not finish
+		if onHead != nil {
+			recorded = filepath.Join(g.dir, "reviews", filepath.Base(onHead.File))
+			data, err := os.ReadFile(recorded)
+			again = kind != "dev-review-gate" && err == nil && parseReview(string(data)).prose != "" &&
+				len(slices.DeleteFunc(slices.Clone(rows), func(r reviewRow) bool { return r.Kind != kind || r.Head != g.head })) == 1
+		}
 		switch {
-		case onHead != nil:
-			files[i] = filepath.Join(g.dir, "reviews", filepath.Base(onHead.File))
+		case onHead != nil && !again:
+			files[i] = recorded
 			lines[i] = g.summary(kind, files[i])
 		case kind == "dev-review-gate":
 			lines[i] = "review dev-review-gate: failed (run dev-review-gate yourself and record it with horde review)"
@@ -347,10 +355,15 @@ func (g *gateRun) reviewPhase(kinds []string, model string, delivered []sentRow,
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				file, note, err := g.review(kind, model, prev, delivered, false)
-				if data, rerr := os.ReadFile(file); err == nil && rerr == nil && parseReview(string(data)).rerun { // once per kind and run
-					g.say(fmt.Sprintf("review %s: text before \"No findings.\" in %s, asking once more", kind, file))
-					file, note, err = g.review(kind, model, prev, delivered, true)
+				file, note, err := recorded, "", error(nil)
+				if onHead == nil {
+					file, note, err = g.review(kind, model, prev, delivered, "")
+				}
+				if data, rerr := os.ReadFile(file); err == nil && rerr == nil { // once per kind and run
+					if prose := parseReview(string(data)).prose; prose != "" {
+						g.say(fmt.Sprintf("review %s: text before \"No findings.\" in %s, asking once more", kind, file))
+						file, note, err = g.review(kind, model, prev, delivered, prose)
+					}
 				}
 				if err != nil {
 					lines[i], missing[i] = fmt.Sprintf("review %s: failed (%s)", kind, executor.FoldLines(err.Error())), "review "+kind
@@ -384,16 +397,17 @@ func (g *gateRun) say(line string) {
 }
 
 // review runs one reviewer and records its report on the head. prev, an earlier record on an ancestor, makes it a
-// review of the change since then. rerun adds the request to answer again without text before "No findings.".
+// review of the change since then. prose, the text an earlier answer had before "No findings.", is quoted back with
+// the request to write it as an F line when it describes a defect (a re-run must not drop it).
 // note, when not empty, says the record exists but review-<kind>.md could not be written; file is then the recorded copy.
-func (g *gateRun) review(kind, model string, prev *reviewRow, delivered []sentRow, rerun bool) (file, note string, err error) {
+func (g *gateRun) review(kind, model string, prev *reviewRow, delivered []sentRow, prose string) (file, note string, err error) {
 	// An earlier round's file must not read as this round's answer; its recorded copy stays in reviews/.
 	file = filepath.Join(g.dir, "review-"+kind+".md")
 	if err := os.Remove(file); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return "", "", err
 	}
 	data := map[string]any{"Kind": kind, "Brief": filepath.Join(g.dir, "brief.md"), "From": g.base, "Head": g.head, "Prev": "", "Risk": "",
-		"UserMD": userInstructions(), "Standard": g.standard, "Allowed": g.allowedText(), "Rerun": rerun}
+		"UserMD": userInstructions(), "Standard": g.standard, "Allowed": g.allowedText(), "Prose": prose}
 	if prev != nil {
 		sent, err := g.sentSince(prev.TS, delivered)
 		if err != nil {

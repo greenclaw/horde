@@ -41,6 +41,6 @@ No findings.
 Then one line, exactly `Verdict: ship` or `Verdict: fix first`; with no findings it is `Verdict: ship`.
 Then one line starting `Verified:` that says what you verified.
 If anything sends you back to answer again, give the whole answer again in this format, the Verdict line included.
-{{- if .Rerun}}
-Your previous answer had text before 'No findings.'. Answer again in the exact format: the first line is an F line or 'No findings.'.
+{{- if .Prose}}
+Your previous answer had this text before 'No findings.': {{.Prose}}. If it describes a defect, write it as an F line; otherwise answer 'No findings.'. Answer again in the exact format: the first line is an F line or 'No findings.'.
 {{- end}}

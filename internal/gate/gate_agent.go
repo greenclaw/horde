@@ -57,7 +57,7 @@ type parsedReview struct {
 	findings         []string // each one its F line and its continuation lines, verbatim
 	important, minor int
 	bad              string // the first line off the format; "" when the answer parsed
-	rerun            bool   // bad only because of prose before "No findings.": the gate asks the reviewer once more
+	prose            string // bad only because of this text before "No findings.": the gate asks the reviewer once more
 }
 
 // parseReview reads the findings part (F lines with indented continuation lines, or the single line "No findings."),
@@ -75,7 +75,7 @@ func parseReview(answer string) parsedReview {
 		lines = lines[at:]
 	} else {
 		lines = skipPreamble(lines)
-		p.rerun = proseBeforeNone(lines)
+		p.prose = proseBeforeNone(lines)
 	}
 	i := 0
 	for ; i < len(lines) && verdict == ""; i++ {
@@ -121,9 +121,10 @@ func parseReview(answer string) parsedReview {
 	return p
 }
 
-// leadIn is the non-blank lines before the first F line, verbatim, and that line's index, when none of them is
-// "No findings." or a Verdict line ("" otherwise). They go to the executor with the first finding, never dropped: a
-// finding written as a sentence before it is still a finding (issue 96). Counts come from the F lines alone.
+// leadIn is the non-blank lines before the first F line, verbatim, and that line's index, when none of them is a
+// "No findings" line (any case, spacing or final period), a Verdict line or an F line off the format ("" otherwise:
+// unparsed as before). They go to the executor with the first finding, never dropped: a finding written as a sentence
+// before it is still a finding (issue 96). Counts come from the F lines alone.
 func leadIn(lines []string) (string, int) {
 	var kept []string
 	for i, l := range lines {
@@ -131,7 +132,7 @@ func leadIn(lines []string) (string, int) {
 		switch t := strings.TrimSpace(l); {
 		case fLineRe.MatchString(l):
 			return strings.Join(kept, "\n"), i
-		case l == "No findings." || strings.HasPrefix(t, "Verdict:") || verdictRe.MatchString(l):
+		case strings.EqualFold(strings.TrimSuffix(t, "."), "No findings") || strings.HasPrefix(t, "Verdict:") || verdictRe.MatchString(l) || fLikeRe.MatchString(t):
 			return "", 0
 		case t != "":
 			kept = append(kept, l)
@@ -140,23 +141,30 @@ func leadIn(lines []string) (string, int) {
 	return "", 0
 }
 
-// proseBeforeNone: non-blank text before the first "No findings." line, with no F or Verdict line in it, is the only
-// thing off the format. Such an answer stays unparsed: a sentence there may be a defect (plan critique
-// wf_0f4b2df3-a5b), so it is never read as clean; the gate asks that reviewer once more instead of the lead at once.
-func proseBeforeNone(lines []string) bool {
-	prose := false
+// fLikeRe is a line shaped like a finding but off the format ("### F1", "**F1**", "  - F1 | high | ...").
+var fLikeRe = regexp.MustCompile(`^[>*_#(\[|-]*\s*\**F[0-9]+\b`)
+
+// proseBeforeNone is the non-blank text before the first "No findings." line, verbatim, when it holds no F or Verdict
+// line and is the only thing off the format ("" otherwise). Such an answer stays unparsed: a sentence there may be a
+// defect (plan critique wf_0f4b2df3-a5b), so it is never read as clean; the gate asks that reviewer once more, quoting
+// the text back, instead of the lead at once.
+func proseBeforeNone(lines []string) string {
+	var prose []string
 	for i, l := range lines {
 		l = strings.TrimRight(l, " \t\r")
 		switch t := strings.TrimSpace(l); {
 		case l == "No findings.":
-			return prose && parseReview(strings.Join(lines[i:], "\n")).bad == ""
+			if len(prose) == 0 || parseReview(strings.Join(lines[i:], "\n")).bad != "" {
+				return ""
+			}
+			return strings.Join(prose, "\n")
 		case fLineRe.MatchString(t) || strings.HasPrefix(t, "Verdict:") || verdictRe.MatchString(l):
-			return false
+			return ""
 		case t != "":
-			prose = true
+			prose = append(prose, l)
 		}
 	}
-	return false
+	return ""
 }
 
 var (

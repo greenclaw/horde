@@ -97,13 +97,13 @@ func TestParseReviewProse(t *testing.T) {
 	p := parseReview(case1)
 	pre := "Reviewed the diff against the brief and the merge code. I found one minor issue and nothing blocking.\nNo findings beyond:\n- F1 | minor | internal/ship/ship_merge.go:117 | "
 	if p.bad != "" || len(p.findings) != 1 || p.counts() != "(0 important, 1 minor)" || !strings.HasPrefix(p.findings[0], pre) ||
-		!strings.Contains(p.findings[0], "\n  - Result: the owner's pending merge is discarded") || p.rerun {
+		!strings.Contains(p.findings[0], "\n  - Result: the owner's pending merge is discarded") || p.prose != "" {
 		t.Fatalf("case1: %+v", p)
 	}
 	if p := parseReview("Findings\n- F1 | important | a.go:1 | x\nVerdict: fix first"); len(p.findings) != 1 || p.findings[0] != "Findings\n- F1 | important | a.go:1 | x" {
 		t.Errorf("Findings heading: %q", p.findings)
 	}
-	if p := parseReview(testkit.Read(t, "testdata/review-prose-case2.md")); p.bad == "" || !p.rerun {
+	if p := parseReview(testkit.Read(t, "testdata/review-prose-case2.md")); p.bad == "" || p.prose != "The change is a mechanical move, and I found nothing in it that opens a security problem." {
 		t.Errorf("case2: %+v", p)
 	}
 	for _, pre := range []string{ // the plan critique's adversarial inputs (wf_0f4b2df3-a5b)
@@ -125,8 +125,21 @@ func TestParseReviewProse(t *testing.T) {
 		"No findings.\nVerdict: ship":                                   false,
 		"prose\n\nmore prose\nNo findings.\nVerdict: ship\nVerified: x": true,
 	} {
-		if p := parseReview(answer); p.rerun != rerun {
-			t.Errorf("%q: rerun %v, want %v", answer, p.rerun, rerun)
+		if p := parseReview(answer); (p.prose != "") != rerun {
+			t.Errorf("%q: prose %q, want a re-run %v", answer, p.prose, rerun)
+		}
+	}
+	for _, answer := range []string{ // risk list: a none line or an off-format F line before a valid one stays unparsed
+		"No findings\n- F1 | minor | a.go | x\nVerdict: fix first",
+		" No findings.\n- F1 | minor | a.go | x\nVerdict: fix first",
+		"no findings.\n- F1 | minor | a.go | x\nVerdict: fix first",
+		"- F1 | high | a.go | x\n- F2 | minor | b.go | y\nVerdict: fix first",
+		"  - F1 | important | a.go:1 | x\n- F2 | minor | b.go | y\nVerdict: fix first",
+		"### F1 | important | a.go:1 | x\n- F2 | minor | b.go | y\nVerdict: fix first",
+		"**F1** a.go:1 x\n- F2 | minor | b.go | y\nVerdict: fix first",
+	} {
+		if p := parseReview(answer); p.bad == "" {
+			t.Errorf("%q parsed: %+v", answer, p)
 		}
 	}
 	for _, answer := range []string{"No findings.\nprose\n- F1 | minor | a.go | x\nVerdict: ship", "Verdict: fix first\n- F1 | minor | a.go | x\nVerdict: fix first", "**Verdict:** ship\n- F1 | minor | a.go | x\nVerdict: fix first"} {

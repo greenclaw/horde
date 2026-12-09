@@ -59,7 +59,7 @@ func runs(t *testing.T, fake string) int {
 	return n
 }
 
-const rerunAsk = "Your previous answer had text before 'No findings.'."
+const rerunAsk = "Your previous answer had this text before 'No findings.': "
 
 // Issue 96, case 2: prose before "No findings." gets one re-run of that kind, recorded like any run.
 func TestGateRerunsProseBeforeNoFindings(t *testing.T) {
@@ -81,12 +81,16 @@ func TestGateRerunsProseBeforeNoFindings(t *testing.T) {
 			if n := runs(t, fake); n != 2 {
 				t.Fatalf("%d reviewer runs, want 2:\n%s", n, out)
 			}
-			if strings.Contains(testkit.Read(t, filepath.Join(fake, "prompt-1")), rerunAsk) || !strings.Contains(testkit.Read(t, filepath.Join(fake, "prompt-2")), rerunAsk) {
-				t.Error("the re-run instruction is not in the second prompt alone")
+			if strings.Contains(testkit.Read(t, filepath.Join(fake, "prompt-1")), rerunAsk) || !strings.Contains(testkit.Read(t, filepath.Join(fake, "prompt-2")), rerunAsk+"The change is a mechanical move, and I found nothing in it that opens a security problem.. If it describes a defect, write it as an F line") {
+				t.Error("the re-run instruction with the quoted text is not in the second prompt alone")
 			}
 			rows, err := ReadReviewRows(g.dir)
 			if err != nil || len(rows) != 2 || rows[0].Head != g.head || rows[1].Head != g.head || rows[0].File == rows[1].File {
 				t.Errorf("rows %+v %v", rows, err)
+			}
+			out.Reset() // the next gate run on the same head: the re-run is recorded, so no third run
+			if code := g.reviewPhase([]string{"security"}, "sonnet", nil, 0); code != c.code || runs(t, fake) != 2 {
+				t.Errorf("next run: %d, %d runs %s", code, runs(t, fake), out)
 			}
 		})
 	}
@@ -99,5 +103,39 @@ func TestGateForwardsPreambleBeforeFindings(t *testing.T) {
 	if code != 3 || !strings.HasSuffix(strings.TrimSpace(out.String()), "gate: lead decides (Mode: subagent: send the findings to the executor with SendMessage yourself)") ||
 		!strings.Contains(out.String(), "(0 important, 1 minor)") || runs(t, fake) != 1 {
 		t.Fatalf("%d %d runs %s", code, runs(t, fake), out)
+	}
+}
+
+// Lead addendum: the first answer's prose before "No findings." is quoted back; a defect written there becomes an F
+// line in the second answer, so the gate does not read clean.
+func TestGateRerunTurnsProseDefectIntoFinding(t *testing.T) {
+	prose := "The new lock in store.go is never released when the write fails, so the next ship hangs."
+	g, out, fake := proseRig(t, "subagent", prose+"\nNo findings.\nVerdict: ship\nVerified: x",
+		"- F1 | important | store.go:1 | "+prose+"\nVerdict: fix first\nVerified: x")
+	code := g.reviewPhase([]string{"reviewer"}, "sonnet", nil, 0)
+	if code != 3 || !strings.HasSuffix(strings.TrimSpace(out.String()), "gate: lead decides (Mode: subagent: send the findings to the executor with SendMessage yourself)") ||
+		!strings.Contains(out.String(), "(1 important, 0 minor)") || runs(t, fake) != 2 {
+		t.Fatalf("%d %d runs %s", code, runs(t, fake), out)
+	}
+	if !strings.Contains(testkit.Read(t, filepath.Join(fake, "prompt-2")), rerunAsk+prose+". If it describes a defect, write it as an F line; otherwise answer 'No findings.'.") {
+		t.Error("the second prompt does not quote the first answer's text")
+	}
+}
+
+// Risk list: a re-run that failed leaves the first answer as the one record on the head; the next gate run re-runs it.
+func TestGateRerunAfterAFailedRerun(t *testing.T) {
+	case2 := testkit.Read(t, "testdata/review-prose-case2.md")
+	g, out, fake := proseRig(t, "session", case2, "", testkit.GateClean)
+	testkit.Write(t, filepath.Join(fake, "answer-2"), testkit.JsonLine(t, map[string]any{"result": "boom", "is_error": true, "session_id": "run-2"}))
+	if code := g.reviewPhase([]string{"security"}, "sonnet", nil, 0); code != 2 || runs(t, fake) != 2 {
+		t.Fatalf("failed re-run: %d %s", code, out)
+	}
+	out.Reset()
+	code := g.reviewPhase([]string{"security"}, "sonnet", nil, 0)
+	if lines := strings.Split(strings.TrimSpace(out.String()), "\n"); code != 0 || lines[len(lines)-1] != "gate: clean, ready for the lead's ship" || runs(t, fake) != 3 {
+		t.Fatalf("next run: %d, %d runs %s", code, runs(t, fake), out)
+	}
+	if !strings.Contains(testkit.Read(t, filepath.Join(fake, "prompt-3")), rerunAsk) {
+		t.Error("the third run is not the re-run")
 	}
 }
