@@ -109,7 +109,7 @@ func parseReview(answer string) parsedReview {
 	return p
 }
 
-var fStartRe = regexp.MustCompile(`^(?:- )?F[0-9]`)
+var fStartRe = regexp.MustCompile(`(?i)^[\s>*_\-]*(?:[0-9]+[.)]\s+)?(?:finding\s+[0-9]|f[0-9])`) // "F1", "- F1", "**F1**", "1. F1", "Finding 1:"
 
 // skipPreamble drops the text before the "No findings." line (a reviewer's "Status: ..." paragraph), unless a line in it
 // starts like a finding: that review stays unparsed. Before findings no preamble is allowed (the first line off the format).
@@ -118,7 +118,7 @@ func skipPreamble(lines []string) []string {
 		t := strings.TrimRight(l, " \t\r")
 		if t == "No findings." {
 			for _, p := range lines[:i] {
-				if fStartRe.MatchString(strings.TrimSpace(p)) || strings.HasPrefix(strings.TrimSpace(p), "Verdict:") {
+				if fStartRe.MatchString(p) || verdictRe.MatchString(p) {
 					return lines
 				}
 			}

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 
 	"horde/internal/testkit"
@@ -34,9 +35,12 @@ func TestParseReviewLiveShapes(t *testing.T) {
 			t.Errorf("%s: %d F lines, %d parsed", f, n, len(p.findings))
 		}
 	}
-	for _, a := range []string{"Status: ok\nF1 | x\nNo findings.\nVerdict: ship", "Note\n- F1 | bad\nNo findings.\nVerdict: ship"} {
-		if parseReview(a).bad == "" {
-			t.Errorf("%q parsed", a)
+	if p := parseReview(testkit.Read(t, "testdata/live-nodash-indented.md")); len(p.findings) != 1 || !strings.Contains(p.findings[0], "\n  Input:") || !strings.Contains(p.findings[0], "\n  A command the hook wraps") || !strings.Contains(p.findings[0], "proofOf.") {
+		t.Errorf("continuation lines lost: %q", p.findings)
+	}
+	for _, pre := range []string{"Status: ok\nF1 | x", "Note\n- F1 | bad", "**F1** | x", "* F1 | x", "1. F1 | x", "Finding 1: x", "**Verdict: fix first**", "> Verdict: fix first", "Verdict: fix first"} {
+		if parseReview(pre+"\nNo findings.\nVerdict: ship").bad == "" {
+			t.Errorf("preamble %q parsed", pre)
 		}
 	}
 }
