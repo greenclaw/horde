@@ -2,8 +2,8 @@
 // (not `go run`: it turns every non-zero exit of the program into 1, and the exit code carries failure 2 versus unknown 3)
 //
 // Waits for the checks of a pull request, merges it, installs origin/main from a clean scratch worktree and proves that the
-// installed binary is that commit. The last line is DONE on success. Exit codes: 0 done, 2 a real failure, 3 unknown
-// (GitHub unreachable, no checks, timeout). It changes the main checkout only by a clean --ff-only fast-forward of main to the shipped commit.
+// installed binary is that commit. The last line is DONE on success. Exit codes: 0 done, 2 a real failure, 3 nothing
+// merged (GitHub unreachable, no checks, timeout, a PR that conflicts with its base). It changes the main checkout only by a clean --ff-only fast-forward of main to the shipped commit.
 package main
 
 import (
@@ -358,6 +358,16 @@ func verdict(stdout, stderr string) (string, int) {
 	return "unknown", 0
 }
 
+// mergeable reads the PR's mergeable and mergeStateStatus; ok is false when gh fails or the answer is unreadable.
+func mergeable(pr, repo string) (m, status string, ok bool) {
+	o, _, c := run("gh", "pr", "view", pr, "-R", repo, "--json", "mergeable,mergeStateStatus")
+	var a struct{ Mergeable, MergeStateStatus string }
+	if c != 0 || json.Unmarshal([]byte(o), &a) != nil || a.Mergeable == "" {
+		return "", "", false
+	}
+	return a.Mergeable, a.MergeStateStatus, true
+}
+
 // waitForChecks polls until the checks are green (0) or returns the exit code of the failure; the whole wait has one deadline.
 func waitForChecks(pr, repo string, out io.Writer) int {
 	limit := 30 * time.Minute
@@ -368,8 +378,19 @@ func waitForChecks(pr, repo string, out io.Writer) int {
 	lastSay := start.Add(-sayEvery)
 	unknown := 0
 	for ctx.Err() == nil {
+		// UNKNOWN (still computing) is no conflict; an unreadable mergeable answer counts like unreadable checks,
+		// except that a real failure of the checks still shows
+		m, status, viewOK := mergeable(pr, repo)
+		if viewOK && m == "CONFLICTING" {
+			fmt.Fprintf(out, "ship: #%s is %s (merge state %s)\n", pr, m, status)
+			fmt.Fprintln(out, "PR CONFLICTS WITH BASE")
+			return 3
+		}
 		o, e, _ := run("gh", "pr", "checks", pr, "-R", repo, "--json", "name,state,bucket")
 		v, pending := verdict(o, e)
+		if !viewOK && v != "failed" && v != "cancelled" && v != "nopass" {
+			v = "unknown"
+		}
 		waiting := ""
 		switch v {
 		case "green":
