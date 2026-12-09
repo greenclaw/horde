@@ -27,7 +27,7 @@ import (
 
 var (
 	verdictRe = regexp.MustCompile(`(?mi)^[ \t>*_-]*Verdict:[ \t*_]*(ship|fix first)\b`)
-	fLineRe   = regexp.MustCompile(`^- F[0-9]+ \| ((?i:important|minor)) \| [^|<]*[^|\s<][^|<]* \| \S`) // templates/review.md; "<file>" is the echoed format
+	fLineRe   = regexp.MustCompile(`^(?:- )?F[0-9]+ \| ((?i:important|minor)) \| [^|<]*[^|\s<][^|<]* \| \S`) // templates/review.md; "<file>" is the echoed format
 )
 
 // userInstructions is the owner's own CLAUDE.md, which a run without user settings does not load; "" when there is none.
@@ -67,6 +67,7 @@ func parseReview(answer string) parsedReview {
 	var p parsedReview
 	none, verdict := false, ""
 	lines := strings.Split(answer, "\n")
+	lines = skipPreamble(lines)
 	i := 0
 	for ; i < len(lines) && verdict == ""; i++ {
 		line := strings.TrimRight(lines[i], " \t\r")
@@ -106,6 +107,28 @@ func parseReview(answer string) parsedReview {
 		p.bad = "no findings part before " + verdict
 	}
 	return p
+}
+
+var fStartRe = regexp.MustCompile(`^(?:- )?F[0-9]`)
+
+// skipPreamble drops the text before the "No findings." line (a reviewer's "Status: ..." paragraph), unless a line in it
+// starts like a finding: that review stays unparsed. Before findings no preamble is allowed (the first line off the format).
+func skipPreamble(lines []string) []string {
+	for i, l := range lines {
+		t := strings.TrimRight(l, " \t\r")
+		if t == "No findings." {
+			for _, p := range lines[:i] {
+				if fStartRe.MatchString(strings.TrimSpace(p)) || strings.HasPrefix(strings.TrimSpace(p), "Verdict:") {
+					return lines
+				}
+			}
+			return lines[i:]
+		}
+		if fLineRe.MatchString(t) || strings.HasPrefix(t, "Verdict:") {
+			break
+		}
+	}
+	return lines
 }
 
 // counts is the summary's count of findings by the reviewer's own severity.

@@ -2,6 +2,7 @@ package gate
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"testing"
 
@@ -18,6 +19,24 @@ func TestGateVerdict(t *testing.T) {
 	} {
 		if got := gateVerdict(answer); got != want {
 			t.Errorf("%q: got %q, want %q", answer, got, want)
+		}
+	}
+}
+
+func TestParseReviewLiveShapes(t *testing.T) {
+	for f, want := range map[string]int{"preamble": 0, "nodash": 4, "nodash-indented": 1} {
+		text := testkit.Read(t, "testdata/live-"+f+".md")
+		p := parseReview(text)
+		if p.bad != "" || len(p.findings) != want || gateVerdict(text) != "Verdict: ship" {
+			t.Errorf("%s: bad %q, %d findings, want %d", f, p.bad, len(p.findings), want)
+		}
+		if n := len(regexp.MustCompile(`(?m)^(- )?F[0-9]+ \|`).FindAllString(text, -1)); n != len(p.findings) {
+			t.Errorf("%s: %d F lines, %d parsed", f, n, len(p.findings))
+		}
+	}
+	for _, a := range []string{"Status: ok\nF1 | x\nNo findings.\nVerdict: ship", "Note\n- F1 | bad\nNo findings.\nVerdict: ship"} {
+		if parseReview(a).bad == "" {
+			t.Errorf("%q parsed", a)
 		}
 	}
 }
