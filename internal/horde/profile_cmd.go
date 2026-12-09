@@ -34,7 +34,7 @@ func profileNorm(key string) string {
 // profileSetRefusal says why key may not be set to value, "" when it may.
 func profileSetRefusal(key, value string) string {
 	switch {
-	case strings.TrimSpace(key) == "" || strings.ContainsAny(key, ":\n\r") || strings.Contains(key, "<!--"):
+	case profileKey(key) == "" || strings.ContainsAny(key, ":\n\r") || strings.Contains(key, "<!--"):
 		return "a key must be non-empty without a newline, \":\" or \"<!--\""
 	case strings.TrimSpace(value) == "" || strings.ContainsAny(value, "\n\r"):
 		return "a value must be non-empty without a newline"
@@ -169,8 +169,10 @@ func profileLog(main, key, old, value string) error {
 		return err
 	}
 	dir := filepath.Join(data, "beck")
-	if _, err := os.Stat(filepath.Join(dir, beckID(main)+".json")); err != nil {
-		return nil // ponytail: no beck settings, no beck to audit
+	if _, err := os.Stat(filepath.Join(dir, beckID(main)+".json")); os.IsNotExist(err) {
+		return nil // no beck settings, no beck to audit
+	} else if err != nil {
+		return err
 	}
 	row, _ := json.Marshal(map[string]string{"time": time.Now().Format(time.RFC3339), "repo": main, "event": "profile-set",
 		"key": key, "old": old, "new": value})

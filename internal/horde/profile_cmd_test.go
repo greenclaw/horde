@@ -173,6 +173,40 @@ func TestProfileSetNoBeckNoLogDirEqMissingProfile(t *testing.T) {
 	}
 }
 
+func TestProfileSetRefusesMarkerOnlyKey(t *testing.T) {
+	for _, text := range []string{"", profileMD} {
+		main, p := profileSetRepo(t, text)
+		for _, key := range []string{"- ", "* ", "  + "} {
+			if code, out := profileSet(main, key, "x"); code != 1 || !strings.Contains(out, "refused") {
+				t.Errorf("%q: exit %d: %s", key, code, out)
+			}
+		}
+		if got := testkit.Read(t, p); got != text {
+			t.Errorf("profile changed: %q", got)
+		}
+	}
+}
+
+func TestProfileSetBeckStatErrorFails(t *testing.T) { // an unreadable beck dir is not "no beck"
+	main, p := profileSetRepo(t, profileMD)
+	dir := filepath.Join(os.Getenv("HORDE_HOME"), "beck")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, filepath.Join(dir, beckID(main)+".json"), "{}\n")
+	if err := os.Chmod(dir, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(dir, 0o700) })
+	code, out := profileSet(main, "Lint", "x")
+	if code != 1 || !strings.Contains(out, "profile: written, but the beck log row failed") {
+		t.Errorf("exit %d: %s", code, out)
+	}
+	if profileField(testkit.Read(t, p), "Lint") != "x" {
+		t.Errorf("profile not written")
+	}
+}
+
 func TestBeckExcludesProfile(t *testing.T) {
 	if !slices.Contains(beckExcluded, "horde profile *") || slices.Contains(beckExcluded, "horde beck *") {
 		t.Errorf("beckExcluded = %q", beckExcluded)
