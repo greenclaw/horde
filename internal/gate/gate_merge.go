@@ -38,7 +38,7 @@ func (g *gateRun) clean(delivered []sentRow, bad int) int {
 	}
 	main := filepath.Dir(common)
 	ref, err := baseRef(g.ctx, main, g.branch)
-	paths := ""
+	var paths []string
 	if err == nil {
 		paths, err = baseConflict(g.ctx, main, ref, g.head)
 	}
@@ -48,14 +48,14 @@ func (g *gateRun) clean(delivered []sentRow, bad int) int {
 		return 130
 	case err != nil:
 		return g.lead("base check: " + repo.OneLine(err.Error(), 200))
-	case paths == "":
+	case len(paths) == 0:
 		return g.shipByGate()
 	case g.mode == "subagent":
-		return g.lead(fmt.Sprintf("Mode: subagent: %s conflicts with the head in %s; send the executor a merge round with SendMessage yourself", ref, paths))
+		return g.lead(fmt.Sprintf("Mode: subagent: %s conflicts with the head in %s; send the executor a merge round with SendMessage yourself", ref, pathList(paths)))
 	}
 	line := fmt.Sprintf("- [merge] %s moved and conflicts with your head %s in: %s. Merge %s, keep both sides, diff each resolved "+
 		"file against both, rerun every Done-when command, check git merge-tree --write-tree %s HEAD is clean, claim again.\n",
-		ref, g.head, paths, ref, ref)
+		ref, g.head, pathList(paths), ref, ref)
 	return g.fixRound(line, 1, delivered, bad, ref)
 }
 
@@ -76,9 +76,9 @@ func baseRef(ctx context.Context, main, base string) (string, error) {
 	return "origin/" + base, nil
 }
 
-// baseConflict merges head into ref in memory: the conflicted paths, comma-separated, or "" when it merges cleanly.
-// --name-only lists a path once, whatever its conflicting stages.
-func baseConflict(ctx context.Context, main, ref, head string) (string, error) {
+// baseConflict merges head into ref in memory: the conflicted paths, none when it merges cleanly. --name-only lists a
+// path once, whatever its conflicting stages.
+func baseConflict(ctx context.Context, main, ref, head string) ([]string, error) {
 	full := "refs/heads/" + ref
 	if b, ok := strings.CutPrefix(ref, "origin/"); ok {
 		full = "refs/remotes/origin/" + b
@@ -88,13 +88,24 @@ func baseConflict(ctx context.Context, main, ref, head string) (string, error) {
 	case code == 1: // the tree, then one conflicted path per line
 		lines := strings.Split(strings.TrimSpace(out), "\n")
 		if len(lines) < 2 {
-			return "", fmt.Errorf("git merge-tree %s %.7s reports a conflict but names no path", ref, head)
+			return nil, fmt.Errorf("git merge-tree %s %.7s reports a conflict but names no path", ref, head)
 		}
-		return strings.Join(lines[1:], ", "), nil
+		return lines[1:], nil
 	case err != nil:
-		return "", fmt.Errorf("git merge-tree %s %.7s failed (%v)", ref, head, err)
+		return nil, fmt.Errorf("git merge-tree %s %.7s failed (%v)", ref, head, err)
 	}
-	return "", nil
+	return nil, nil
+}
+
+// maxPaths bounds the paths a merge round or a lead call names; the executor's own merge-tree lists them all.
+const maxPaths = 20
+
+// pathList is the conflicted paths, comma-separated, the first maxPaths of them and how many more.
+func pathList(paths []string) string {
+	if len(paths) <= maxPaths {
+		return strings.Join(paths, ", ")
+	}
+	return fmt.Sprintf("%s and %d more", strings.Join(paths[:maxPaths], ", "), len(paths)-maxPaths)
 }
 
 // baseTimeout bounds one git call of the base check; a variable so that a test can shorten it.
