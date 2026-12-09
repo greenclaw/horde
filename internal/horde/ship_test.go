@@ -270,6 +270,7 @@ func TestShipIgnoresClockButNotReportChange(t *testing.T) {
 
 func TestStopCheckRecordsHeadAndDirty(t *testing.T) {
 	mainDir, taskDir := testkit.TaskFixture(t)
+	testkit.Write(t, filepath.Join(mainDir, ".git", "info", "exclude"), ".horde/\n") // as horde init does: untracked files count as dirty
 	old := time.Now().Add(-time.Hour)
 	os.Chtimes(filepath.Join(mainDir, "a.txt"), old, old)
 	validWork(t, mainDir, taskDir, time.Now())

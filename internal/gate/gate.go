@@ -195,7 +195,7 @@ func RunGate(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	return g.reviewPhase(kinds, model, rows, bad)
 }
 
-// treeAt says why tree is not exactly head (committed, no tracked change), or nil. Every agent of a run reads the tree,
+// treeAt says why tree is not exactly head (committed, no tracked change, no untracked file), or nil. Every agent of a run reads the tree,
 // so it is checked before the first agent and again before each answer is kept.
 func treeAt(tree, head string) error {
 	at, err := repo.GitOut("-C", tree, "rev-parse", "HEAD")
@@ -205,12 +205,12 @@ func treeAt(tree, head string) error {
 	if at != head {
 		return fmt.Errorf("the tree %s moved from the accepted head %.7s to %.7s", tree, head, at)
 	}
-	st, err := repo.GitOut("-C", tree, "status", "--porcelain", "--untracked-files=no")
+	st, err := repo.GitOut("-C", tree, "status", "--porcelain", "--untracked-files=normal")
 	if err != nil {
 		return err
 	}
 	if st != "" {
-		return fmt.Errorf("the tree %s has uncommitted changes to tracked files", tree)
+		return fmt.Errorf("the tree %s has uncommitted changes to tracked files or untracked files", tree)
 	}
 	return nil
 }

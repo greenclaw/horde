@@ -1,11 +1,15 @@
 package hooks
 
 import (
+	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"horde/internal/feedback"
+	"horde/internal/report"
 	"horde/internal/testkit"
 )
 
@@ -104,5 +108,118 @@ func TestStopGaveUpIsRecordedOnce(t *testing.T) {
 	hookRun(t, "stop", testkit.StopEvent(mainDir, tr, testkit.Claim, nil))
 	if n := len(testkit.FbRows[feedback.FeedbackRow](t, dir)); n != maxBlocks+1 || gave() != 1 {
 		t.Fatalf("later stops: %d rows, %d give-up rows", n, gave())
+	}
+}
+
+// stopRig is an executor worktree of TaskFixture: a brief with Base (the worktree's HEAD) and mode, a report listing
+// changed, and a ledger row of a passing go test run in that tree after every change.
+func stopRig(t *testing.T, mode string, changed ...any) (mainDir, wt, taskDir, base string) {
+	t.Helper()
+	mainDir, taskDir = testkit.TaskFixture(t)
+	wt = filepath.Join(filepath.Dir(mainDir), "wt")
+	base = testkit.Git(t, wt, "rev-parse", "HEAD")
+	brief := filepath.Join(taskDir, "brief.md")
+	testkit.Write(t, brief, strings.Replace(testkit.Read(t, brief), "\n", "\nBase: main @ "+base[:7]+"\nMode: "+mode+"\n", 1))
+	r := map[string]any{
+		"task_id": "T1", "status": "success", "summary": "done",
+		"stages": []any{
+			map[string]any{"name": "spec_vs_code_check", "status": "done", "evidence": "read"},
+			map[string]any{"name": "implement", "status": "done"},
+			map[string]any{"name": "checks", "status": "done"},
+		},
+		"done_when": []any{
+			map[string]any{"check": "go test ./...", "kind": "command", "result": "pass", "evidence": ""},
+			map[string]any{"check": "the thing works", "kind": "behaviour", "result": "pass", "evidence": "saw it"},
+			map[string]any{"check": "none", "kind": "behaviour", "result": "pass", "evidence": "no smoke"},
+		},
+		"changed_files": append([]any{}, changed...), "decisions_made": []any{}, "deviations": []any{}, "shared_file_requests": []any{},
+		"residual_risk": []any{}, "reading_list": []any{}, "lessons": []any{},
+	}
+	testkit.Write(t, filepath.Join(taskDir, "report.json"), testkit.JsonLine(t, r))
+	return mainDir, wt, taskDir, base
+}
+
+// stopIn writes the passing ledger row (dated after every file of the tree) and claims from wt.
+func stopIn(t *testing.T, mainDir, wt string) string {
+	t.Helper()
+	ledger := filepath.Join(mainDir, ".horde", "ledger")
+	if err := os.MkdirAll(ledger, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	row := map[string]any{"ts": time.Now().Add(time.Second).Format(time.RFC3339Nano), "agent": "", "ok": true, "cmd": "go test ./...", "tree": wt}
+	testkit.Write(t, filepath.Join(ledger, "S1.jsonl"), testkit.JsonLine(t, row))
+	_, out := hookRun(t, "stop", testkit.StopEvent(mainDir, testkit.ExecTranscript(t, mainDir), testkit.Claim, map[string]any{"cwd": wt}))
+	return out
+}
+
+func readStopCheck(t *testing.T, taskDir string) (sc report.StopCheck, ok bool) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(taskDir, "stop-check.json"))
+	if err != nil {
+		return sc, false
+	}
+	if err := json.Unmarshal(data, &sc); err != nil {
+		t.Fatal(err)
+	}
+	return sc, true
+}
+
+func TestStopDirtyCountsUntrackedNotIgnored(t *testing.T) {
+	for name, c := range map[string]struct {
+		file  string
+		dirty bool
+	}{
+		"untracked new file": {"scratch.txt", true},
+		"ignored file":       {"build.log", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			mainDir, wt, taskDir, _ := stopRig(t, "session", "new.go")
+			testkit.Write(t, filepath.Join(mainDir, ".git", "info", "exclude"), "*.log\n")
+			testkit.Write(t, filepath.Join(wt, "new.go"), "package x\n")
+			testkit.Git(t, wt, "add", "new.go")
+			testkit.Git(t, wt, "commit", "-q", "-m", "work")
+			testkit.Write(t, filepath.Join(wt, c.file), "x\n")
+			if out := stopIn(t, mainDir, wt); out != "" {
+				t.Fatalf("refused: %s", out)
+			}
+			if sc, ok := readStopCheck(t, taskDir); !ok || !sc.OK || sc.Dirty != c.dirty {
+				t.Fatalf("stop-check %+v, want ok and dirty=%v", sc, c.dirty)
+			}
+		})
+	}
+}
+
+func TestStopRefusesNothingCommitted(t *testing.T) {
+	cases := []struct {
+		name    string
+		mode    string
+		changed []any
+		refused bool
+	}{
+		{"session, head at Base, changed files listed", "session", []any{"new.go"}, true},
+		{"session, head at Base, no changed files", "session", nil, false},
+		{"subagent, head at Base, changed files listed", "subagent", []any{"new.go"}, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			mainDir, wt, taskDir, base := stopRig(t, c.mode, c.changed...)
+			if len(c.changed) > 0 {
+				testkit.Write(t, filepath.Join(wt, "new.go"), "package x\n") // left untracked
+			}
+			out := stopIn(t, mainDir, wt)
+			sc, written := readStopCheck(t, taskDir)
+			if !c.refused {
+				if out != "" || !written || !sc.OK {
+					t.Fatalf("want accepted: %q %+v", out, sc)
+				}
+				return
+			}
+			if !strings.Contains(out, "nothing committed: head is still Base "+base) || !strings.Contains(out, "move scratch files to "+taskDir) {
+				t.Fatalf("want the nothing-committed refusal: %s", out)
+			}
+			if written && sc.OK {
+				t.Fatalf("stop-check.json written as accepted: %+v", sc)
+			}
+		})
 	}
 }

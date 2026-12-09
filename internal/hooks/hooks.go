@@ -408,12 +408,16 @@ func stopHook(ev map[string]any) string {
 	ledger := filepath.Join(main, ".horde", "ledger", report.Sanitize(sessionID)+".jsonl")
 	problems := report.ReportProblems(taskDir, []string{ledger}, false, cwd)
 	sc := report.StopCheck{CheckedAt: time.Now().Format(time.RFC3339Nano), Key: key, Session: sessionID}
+	sc.Head, _ = repo.GitOut("-C", cwd, "rev-parse", "HEAD")
+	if len(problems) == 0 {
+		problems = nothingCommitted(taskDir, cwd, sc.Head)
+	}
 	guardPath := filepath.Join(sessions, key+".guard.json")
 	if len(problems) == 0 {
 		sc.OK, sc.ReportSHA256 = true, report.FileSum(filepath.Join(taskDir, "report.json"))
 		sc.Tree, _ = repo.GitOut("-C", cwd, "rev-parse", "--show-toplevel")
-		sc.Head, _ = repo.GitOut("-C", cwd, "rev-parse", "HEAD")
-		st, err := repo.GitOut("-C", cwd, "status", "--porcelain", "--untracked-files=no")
+		// Untracked files count (ignored ones do not): a new file never added is work the head does not hold.
+		st, err := repo.GitOut("-C", cwd, "status", "--porcelain", "--untracked-files=normal")
 		sc.Dirty = err != nil || st != ""
 		_ = repo.WriteJSONMode(filepath.Join(taskDir, "stop-check.json"), sc, 0o600)
 		_ = os.Remove(guardPath)
@@ -443,6 +447,33 @@ func stopHook(ev map[string]any) string {
 	feedback.RecordRefusal(main, sessionID, repo.Str(ev, "agent_id"), taskDir, problems, false)
 	out, _ := json.Marshal(map[string]string{"decision": "block", "reason": reason})
 	return string(out)
+}
+
+// nothingCommitted refuses a session-mode claim whose head is still the brief's Base while the report lists changed
+// files: the work is only in the tree (often untracked), and the gate and ship act on the recorded head.
+func nothingCommitted(taskDir, cwd, head string) []string {
+	brief, err := os.ReadFile(filepath.Join(taskDir, "brief.md"))
+	if err != nil || head == "" {
+		return nil
+	}
+	if m := report.ModeRe.FindSubmatch(brief); m == nil || string(m[1]) != "session" {
+		return nil
+	}
+	m := report.BaseRe.FindSubmatch(brief)
+	if m == nil {
+		return nil
+	}
+	base, err := repo.GitOut("-C", cwd, "rev-parse", "--verify", "--quiet", string(m[1])+"^{commit}")
+	if err != nil || base != head {
+		return nil
+	}
+	var r struct {
+		ChangedFiles []any `json:"changed_files"`
+	}
+	if data, err := os.ReadFile(filepath.Join(taskDir, "report.json")); err != nil || json.Unmarshal(data, &r) != nil || len(r.ChangedFiles) == 0 {
+		return nil
+	}
+	return []string{fmt.Sprintf("nothing committed: head is still Base %s but the report lists changed files; commit your work on the task branch and claim again (move scratch files to %s or delete them)", base, taskDir)}
 }
 
 // cachedTask answers "which task is this key an executor of" from the cache, or from the transcript the first time.
