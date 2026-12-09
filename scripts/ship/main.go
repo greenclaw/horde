@@ -91,18 +91,21 @@ func shipRun(args []string, out io.Writer) (code int) {
 		return fail("usage: horde-ship <pr>", 64)
 	}
 	pr := args[0]
-	// gh retries a call that gave no answer; ok is false after the fifth failure in a row.
-	gh := func(a ...string) (string, bool) {
+	// gh asks until an answer holds a line re matches, retrying a failed call and an answer without that line alike.
+	// After the fifth try in a row line is ""; answered says whether the last try exited 0, and o is its stdout.
+	gh := func(re *regexp.Regexp, a ...string) (line, o string, answered bool) {
 		for n := 1; ctx.Err() == nil; n++ {
-			if o, _, c := run("gh", a...); c == 0 {
-				return o, true
+			var c int
+			o, _, c = run("gh", a...)
+			if line, answered = ghLine(o, re), c == 0; answered && line != "" {
+				return line, o, true
 			}
 			if n >= maxFailures {
-				return "", false
+				return "", o, answered
 			}
 			sleep(retryEvery)
 		}
-		return "", false
+		return "", o, answered
 	}
 	unreachable := func() int { return fail("GH UNREACHABLE", 3) }
 
@@ -123,13 +126,11 @@ func shipRun(args []string, out io.Writer) (code int) {
 		return unreachable()
 	}
 	stateArgs := []string{"pr", "view", pr, "-R", repo, "--json", "state", "-q", ".state"}
-	o, ok := gh(stateArgs...)
-	if !ok {
-		return unreachable()
-	}
-	state := ghLine(o, stateRe)
+	state, o, answered := gh(stateRe, stateArgs...)
 	if state == "" {
-		fmt.Fprintln(out, unusable(stateArgs, o))
+		if answered {
+			fmt.Fprintln(out, unusable(stateArgs, o))
+		}
 		return unreachable()
 	}
 	if state != "MERGED" {
@@ -151,12 +152,11 @@ func shipRun(args []string, out io.Writer) (code int) {
 		return fail("FETCH FAILED", 3)
 	}
 	shaArgs := []string{"pr", "view", pr, "-R", repo, "--json", "mergeCommit", "-q", ".mergeCommit.oid"}
-	o, ok = gh(shaArgs...)
-	if !ok {
-		return unreachable()
-	}
-	sha := ghLine(o, shaRe)
+	sha, o, answered := gh(shaRe, shaArgs...) // re-asked: a merge commit not shown yet is retried like a failed call
 	if sha == "" {
+		if !answered {
+			return unreachable()
+		}
 		fmt.Fprintln(out, unusable(shaArgs, o))
 		return fail("MERGE NOT IN MAIN", 2)
 	}
@@ -403,13 +403,16 @@ var (
 
 // ghJSON decodes the JSON document of gh's stdout into v; false when there is none. gh 2.106 prints a multi-line
 // "hint: ..." block on stderr beside its answer when it runs under an agent; only stdout is read, and even there only
-// the document counts: decoding starts at the first line that begins with { or [, and json.Decoder stops at the
-// document's end, so text printed before or after it is never data.
+// the document counts: it is the first line that begins with { or [ from which json.Decoder reads a whole JSON value
+// (it may span lines and stops at its end), so text printed before or after it is never data.
 func ghJSON(stdout string, v any) bool {
 	start := 0
 	for _, line := range strings.SplitAfter(stdout, "\n") {
 		if strings.HasPrefix(line, "{") || strings.HasPrefix(line, "[") {
-			return json.NewDecoder(strings.NewReader(stdout[start:])).Decode(v) == nil
+			var doc json.RawMessage
+			if json.NewDecoder(strings.NewReader(stdout[start:])).Decode(&doc) == nil {
+				return json.Unmarshal(doc, v) == nil
+			} // not a document, such as a "[notice]" line: try the next candidate
 		}
 		start += len(line)
 	}

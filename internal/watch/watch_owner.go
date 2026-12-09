@@ -199,18 +199,21 @@ func (s *watchState) forgetOwnerDays() {
 
 // ghJSON decodes the JSON document gh printed into v, for the error the call is named by args. gh 2.106 prints a
 // multi-line "hint: ..." block on stderr beside its answer when it runs under an agent; only stdout is read, and even
-// there only the document counts: decoding starts at the first line that begins with { or [, and json.Decoder stops
-// at the document's end, so text printed before or after it is never data.
+// there only the document counts: it is the first line that begins with { or [ from which json.Decoder reads a whole
+// JSON value (it may span lines and stops at its end), so text printed before or after it is never data.
 func ghJSON(out string, v any, args ...string) error {
 	why, start := "no JSON document", 0
 	for _, line := range strings.SplitAfter(out, "\n") {
 		if strings.HasPrefix(line, "{") || strings.HasPrefix(line, "[") {
-			err := json.NewDecoder(strings.NewReader(out[start:])).Decode(v)
-			if err == nil {
+			var doc json.RawMessage
+			if err := json.NewDecoder(strings.NewReader(out[start:])).Decode(&doc); err != nil {
+				why = err.Error() // not a document, such as a "[notice]" line: try the next candidate
+			} else if err := json.Unmarshal(doc, v); err != nil {
+				why = err.Error()
+				break
+			} else {
 				return nil
 			}
-			why = err.Error()
-			break
 		}
 		start += len(line)
 	}

@@ -30,7 +30,8 @@ case "$*" in
   case "$m" in FAIL) exit 1;; GARBAGE) echo "not json";; *) echo "{\"mergeable\":\"$m\",\"mergeStateStatus\":\"$s\"}";; esac;;
 "repo view"*) [ -n "$FAKE_REPO_FAIL" ] && exit 1; echo "${FAKE_REPO:-o/r}";;
 *"--json state"*) [ -n "$FAKE_NET_FAIL" ] && exit 1; echo "$FAKE_STATE";;
-*mergeCommit*) echo "$FAKE_SHA";;
+*mergeCommit*) n=$(cat "$FAKE_DIR/shan" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$FAKE_DIR/shan"
+  [ "$n" -le "${FAKE_SHA_LATE:-0}" ] && { echo; exit 0; }; echo "$FAKE_SHA";;
 "pr merge"*) exit ${FAKE_MERGE_RC:-0};;
 "release create"*) echo "$3 $7" >> "$FAKE_DIR/released"; exit ${FAKE_RELEASE_RC:-0};;
 "pr checks"*)
@@ -97,6 +98,7 @@ func newRig(t *testing.T) *rig {
 	t.Setenv("FAKE_MERGEABLE", "MERGEABLE") // successive answers of the mergeable view, space-separated; the last repeats
 	t.Setenv("FAKE_SHA", "abc1234def0000000000000000000000000000ab")
 	t.Setenv("FAKE_REPO", "")
+	t.Setenv("FAKE_SHA_LATE", "") // the number of first mergeCommit answers that are empty
 	t.Setenv("GH_HINT", ghHint) // every test runs with the hint block; TestGhHintBlockChangesNothing compares without it
 	t.Setenv("FAKE_MAIN", "9f8e7d6000")
 	t.Setenv("FAKE_SHORT", "9f8e7d6")
@@ -732,6 +734,44 @@ func TestUnreadableGhAnswerIsNamed(t *testing.T) {
 			if r.count("gh pr merge") != 0 || r.count("make") != 0 {
 				t.Errorf("went on:\n%s", strings.Join(r.calls(), "\n"))
 			}
+			if c.name == "state" || c.name == "merge commit" { // an unusable answer is asked again, like a failed call
+				if n := r.count(c.cmd); n != 5 {
+					t.Errorf("%d tries, want 5", n)
+				}
+			}
 		})
+	}
+}
+
+// A merge commit GitHub does not show yet is asked again; the ship goes on once it shows.
+func TestLateMergeCommitIsRetried(t *testing.T) {
+	r := newRig(t)
+	t.Setenv("FAKE_STATE", "MERGED")
+	t.Setenv("FAKE_SHA_LATE", "2")
+	r.do(0, "DONE")
+	if n := r.count("gh pr view 7 -R o/r --json mergeCommit"); n != 3 {
+		t.Errorf("%d tries, want 3", n)
+	}
+}
+
+// ghJSON takes the first whole JSON value that starts a line, whatever surrounds it.
+func TestGhJSONTakesTheDocument(t *testing.T) {
+	for name, in := range map[string]string{
+		"plain":            `{"a":1}`,
+		"hint around":      ghHint + "\n" + `{"a":1}` + "\n" + ghHint + "\n",
+		"notice line":      "[notice] gh is updating\n" + `{"a":1}` + "\n",
+		"several lines":    "{\n  \"a\": 1\n}\n",
+		"trailing garbage": `{"a":1}` + "\n[not json\n",
+	} {
+		var v struct{ A int }
+		if !ghJSON(in, &v) || v.A != 1 {
+			t.Errorf("%s: %v %+v", name, ghJSON(in, &v), v)
+		}
+	}
+	for name, in := range map[string]string{"empty": "", "hint only": ghHint, "cut": `{"a":`, "notice only": "[notice] x\n"} {
+		var v struct{ A int }
+		if ghJSON(in, &v) {
+			t.Errorf("%s: read %+v", name, v)
+		}
 	}
 }
