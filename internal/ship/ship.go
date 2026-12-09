@@ -1,6 +1,7 @@
 package ship
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -545,6 +546,9 @@ func RunShip(args []string, stdout, stderr io.Writer) int {
 	if refuse != "" {
 		fmt.Fprintln(stdout, refuse)
 		return 1
+	}
+	if why, err := prTextRefusal(main, pr); why != "" || err != nil {
+		return notAccepted(stdout, cmp.Or(why, fmt.Sprint(err)))
 	}
 	var postAccept *postAcceptRecord
 	if !noTask {

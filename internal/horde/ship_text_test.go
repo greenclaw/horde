@@ -1,0 +1,180 @@
+package horde
+
+import (
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"horde/internal/ship"
+	"horde/internal/testkit"
+)
+
+// The breaking-change marker, built from parts so commit hooks and scanners do not trip on this file.
+var (
+	bcSpace = "BREAKING" + " CHANGE:"
+	bcDash  = "BREAKING" + "-CHANGE:"
+)
+
+// shipText is an accepted task whose ship command touches a side file, and a fake gh that answers
+// `gh pr view <n> --json title,body` with title and body, or fails when fail is set.
+func shipText(t *testing.T, title, body string, fail bool) (taskDir, side string) {
+	t.Helper()
+	side = filepath.Join(t.TempDir(), "side")
+	_, taskDir, _ = shipFixture(t, shipLabel+"touch "+side+"; echo DONE")
+	scratch := t.TempDir()
+	answer, _ := json.Marshal(map[string]string{"title": title, "body": body})
+	testkit.Write(t, filepath.Join(scratch, "answer"), string(answer)+"\n")
+	script := "#!/bin/sh\n" + ghHintSh + "echo \"gh $*\" >> " + filepath.Join(scratch, "log") + "\n"
+	if fail {
+		script += "echo 'gh: auth failed' >&2; exit 1\n"
+	} else {
+		script += "cat " + filepath.Join(scratch, "answer") + "\n"
+	}
+	bin := filepath.Join(scratch, "bin")
+	os.Mkdir(bin, 0o755)
+	testkit.Write(t, filepath.Join(bin, "gh"), script)
+	os.Chmod(filepath.Join(bin, "gh"), 0o755)
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	t.Setenv("GH_HINT", ghHint)
+	usePRText(t)
+	return taskDir, side
+}
+
+func wantTextRefused(t *testing.T, name, title, body, want string) {
+	t.Helper()
+	taskDir, side := shipText(t, title, body, false)
+	code, out := horde(t, "ship", taskDir, "7")
+	if code != 1 || !strings.Contains(out, "not accepted, nothing was run: PR text: ") || !strings.Contains(out, want) {
+		t.Errorf("%s: want exit 1 naming %q; got %d:\n%s", name, want, code, out)
+	}
+	if _, err := os.Stat(side); err == nil {
+		t.Errorf("%s: the ship command ran", name)
+	}
+	if _, err := os.Stat(filepath.Join(taskDir, "ship.json")); err == nil {
+		t.Errorf("%s: a record was written", name)
+	}
+}
+
+func TestShipPRTextRefusesAIAttribution(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	for name, line := range map[string]string{
+		"co-author":      "Co-Authored-By: Claude <noreply@anthropic.com>",
+		"indented lower": "  co-authored-by: someone <noreply@anthropic.com>",
+		"generated with": "Generated with [Claude Code](https://claude.com/claude-code)",
+		"robot":          "🤖 Generated with something",
+	} {
+		wantTextRefused(t, name, "fix: a thing", "Summary.\n\n"+line+"\n", line)
+	}
+	wantTextRefused(t, "in the title", "Generated with Claude", "body", "Generated with Claude")
+}
+
+func TestShipPRTextRefusesTheBreakingChangeMarker(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	for _, title := range []string{"feat!: drop x", "fix(ship)!: drop y"} {
+		wantTextRefused(t, title, title, "body", title)
+	}
+	for _, line := range []string{bcSpace + " the flag is gone", bcDash + " the flag is gone"} {
+		wantTextRefused(t, line, "feat: x", "Summary.\n\n"+line, line)
+	}
+}
+
+func TestShipPRTextRefusesAWorkPathOnThePersonalSide(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	long := home + "/work/" + strings.Repeat("x", 100)
+	wantTextRefused(t, "expanded", "fix: x", "See "+long+" for it", "See "+long[:76])
+	taskDir, _ := shipText(t, "fix: x", "See "+long, false)
+	if _, out := horde(t, "ship", taskDir, "7"); strings.Contains(out, long[:90]) {
+		t.Errorf("more than 80 characters of the line printed:\n%s", out)
+	}
+	wantTextRefused(t, "tilde", "fix: in ~/work/client", "body", "fix: in ~/work/client")
+}
+
+func TestShipPRTextWorkPathPassesOnTheWorkSide(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	taskDir, side := shipText(t, "fix: x", "See ~/work/a and "+home+"/work/b", false)
+	main := filepath.Dir(filepath.Dir(filepath.Dir(taskDir))) // <main>/.horde/tasks/<id>
+	if err := os.Symlink(filepath.Dir(main), filepath.Join(home, "work")); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := horde(t, "ship", taskDir, "7"); code != 0 {
+		t.Fatalf("%d %s", code, out)
+	}
+	if _, err := os.Stat(side); err != nil {
+		t.Error("the ship command did not run")
+	}
+}
+
+func TestShipPRTextCleanPasses(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	taskDir, side := shipText(t, "feat(ship): refuse a thing", "Summary of the change.\n\nMentions claude and a breaking change in prose.\nTask: T1", false)
+	if code, out := horde(t, "ship", taskDir, "7"); code != 0 {
+		t.Fatalf("%d %s", code, out)
+	}
+	if _, err := os.Stat(side); err != nil {
+		t.Error("the ship command did not run")
+	}
+}
+
+func TestShipPRTextGhFailureRefuses(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	taskDir, side := shipText(t, "", "", true)
+	code, out := horde(t, "ship", taskDir, "7")
+	if code != 1 || !strings.Contains(out, "not accepted, nothing was run: cannot read PR text: ") || !strings.Contains(out, "gh: auth failed") {
+		t.Errorf("%d %s", code, out)
+	}
+	if _, err := os.Stat(side); err == nil {
+		t.Error("the ship command ran")
+	}
+}
+
+// An answer without the title and body fields is unreadable, never a clean text.
+func TestShipPRTextAnswerWithoutTheFieldsRefuses(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	taskDir, side := shipText(t, "", "", false)
+	gh, err := exec.LookPath("gh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, gh, "#!/bin/sh\necho '{\"headRefOid\":\"abc\"}'\n")
+	code, out := horde(t, "ship", taskDir, "7")
+	if code != 1 || !strings.Contains(out, "cannot read PR text: ") {
+		t.Errorf("%d %s", code, out)
+	}
+	if _, err := os.Stat(side); err == nil {
+		t.Error("the ship command ran")
+	}
+}
+
+// realPRText is the gh reader. Every other test of this package gets a clean text without a gh call, as setPRHead
+// fakes the head; usePRText gives a test the reader back.
+var realPRText = ship.PrText
+
+func init() { ship.PrText = func(string, int) (string, string, error) { return "", "", nil } }
+
+func usePRText(t *testing.T) {
+	t.Helper()
+	old := ship.PrText
+	ship.PrText = realPRText
+	t.Cleanup(func() { ship.PrText = old })
+}
+
+// The integration form reads the PR text too, before anything is recorded or run.
+func TestShipTasksPRTextRefusesAndRunsNothing(t *testing.T) {
+	r := newQueueRig(t, queueShip)
+	a, b, head, review := built(t, r)
+	old := ship.PrText
+	ship.PrText = func(string, int) (string, string, error) { return "A and B", "Co-Authored-By: Claude <noreply@anthropic.com>", nil }
+	t.Cleanup(func() { ship.PrText = old })
+	code, out := shipBoth(t, a, b, head, review)
+	if code != 1 || !strings.Contains(out, "not accepted, nothing was run: PR text: the body line") {
+		t.Errorf("%d %s", code, out)
+	}
+	if r.ran() != 0 || exists(filepath.Join(a.dir, "ship.json")) || exists(filepath.Join(r.main, ".horde", "integrations")) {
+		t.Errorf("something ran or was recorded\n%s", out)
+	}
+}
