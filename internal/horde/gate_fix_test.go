@@ -21,13 +21,13 @@ func TestGateDevReviewGateIsIncompleteUntilRecorded(t *testing.T) {
 	r.setBrief("session", pkgDev)
 	r.answered()
 	code, out, last := r.gate()
-	if code != 2 || last != "gate: incomplete (review dev-review-gate)" || !strings.Contains(out, "run dev-review-gate yourself and record it with horde review") || len(r.runs()) != 0 {
+	if code != 2 || last != "gate: incomplete (review dev-review-gate)" || !strings.Contains(out, "args: {tree: \""+r.worktree+"\"") || !strings.Contains(out, "head: \""+r.headSHA+"\"") || !strings.Contains(out, "branch: \""+testkit.Git(r.t, r.worktree, "branch", "--show-current")+"\"") || !strings.Contains(out, "scriptPath:") || !strings.Contains(out, "horde review "+r.taskDir+" dev-review-gate") || len(r.runs()) != 0 {
 		t.Fatalf("%d %s", code, out)
 	}
 	if code, out := horde(t, "review", r.taskDir, "dev-review-gate", testkit.ReviewFile(t, "Verdict: ship\nno findings")); code != 0 {
 		t.Fatal(out)
 	}
-	if code, out, last = r.gate(); code != 3 || last != "gate: lead decides (the brief names dev-review-gate: its findings go back through you)" || len(r.sends()) != 1 {
+	if code, out, last = r.gate(); code != 3 || !strings.HasPrefix(last, "gate: lead decides (the brief names dev-review-gate: its findings go back through you") || !strings.Contains(last, r.worktree) || len(r.sends()) != 1 {
 		t.Fatalf("%d %s", code, out)
 	}
 }
