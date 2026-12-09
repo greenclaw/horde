@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"horde/internal/gate"
 	"horde/internal/testkit"
 )
 
@@ -70,14 +71,52 @@ func TestGateShipsOverMovedBase(t *testing.T) {
 	}
 }
 
+// A fetch that fails is never a pass, whether or not the gate would ship.
 func TestGateBaseFetchFailsCallsLead(t *testing.T) {
-	r := newShipGateRig(t, shipOn)
-	r.origin("", "")
-	testkit.Git(t, r.mainDir, "remote", "set-url", "origin", filepath.Join(t.TempDir(), "gone.git"))
-	r.answered()
-	code, out, last := r.gate()
-	if code != 3 || !strings.HasPrefix(last, "gate: lead decides (base check: git fetch origin main failed") || r.shipLog() != "" {
-		t.Fatalf("%d %s", code, out)
+	for name, lines := range map[string]string{"ship by gate on": shipOn, "off": "Ship command: make ship\nShip by gate: off\n"} {
+		t.Run(name, func(t *testing.T) {
+			r := newShipGateRig(t, lines)
+			r.origin("", "")
+			testkit.Git(t, r.mainDir, "remote", "set-url", "origin", filepath.Join(t.TempDir(), "gone.git"))
+			r.answered()
+			code, out, last := r.gate()
+			if code != 3 || !strings.HasPrefix(last, "gate: lead decides (base check: git fetch origin main failed") || r.shipLog() != "" {
+				t.Fatalf("%d %s", code, out)
+			}
+		})
+	}
+}
+
+// An unsent round of the other kind on the same head is neither sent as this run's round nor rewritten.
+func TestGateUnsentRoundOfTheOtherKind(t *testing.T) {
+	for name, c := range map[string]struct{ first, then, want string }{
+		"review round, then clean and a conflict": {gateReviewAnswer, testkit.GateClean, "the reviews are now clean and the base conflicts"},
+		"merge round, then findings":              {testkit.GateClean, gateReviewAnswer, "the reviews now have findings"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newGateRig(t, c.first)
+			r.origin("b.txt", "theirs\n")
+			r.answered()
+			r.delivery(`{"state":"failed","reason":"composer gone"}`)
+			if code, out, _ := r.gate(); code != 2 {
+				t.Fatalf("%d %s", code, out)
+			}
+			fix := testkit.Read(t, filepath.Join(r.taskDir, "fix-round-1.md"))
+			r.delivery(`{"state":"landed"}`)
+			for _, kind := range []string{"reviewer", "silent-failure"} { // the lead records a later review of the head
+				if _, err := gate.RecordReview(r.taskDir, kind, testkit.ReviewFile(t, c.then), r.headSHA, &strings.Builder{}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			sent := len(r.sends())
+			code, out, last := r.gate()
+			if code != 3 || last != "gate: lead decides (fix-round-1.md was never delivered and "+c.want+": remove it, then run horde gate again)" || len(r.sends()) != sent {
+				t.Fatalf("%d %s", code, out)
+			}
+			if testkit.Read(t, filepath.Join(r.taskDir, "fix-round-1.md")) != fix {
+				t.Error("the round was rewritten")
+			}
+		})
 	}
 }
 

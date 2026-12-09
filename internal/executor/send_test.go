@@ -40,6 +40,7 @@ func TestDecisionNoteMergeOnly(t *testing.T) {
 		merge + "- [review] F1 | minor | a.go | x\n": true,
 		merge + "- [fix] the lead's own\n":           true,
 		merge + "- an unlabelled finding\n":          true,
+		merge + "F1 | a.go | not a list item\n":      true,
 		"# no findings at all\n":                     true,
 	} {
 		file := filepath.Join(dir, "fix-round-4.md")

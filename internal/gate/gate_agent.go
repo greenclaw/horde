@@ -448,6 +448,14 @@ func (g *gateRun) fixRound(findings string, k int, delivered []sentRow, bad int,
 		if err != nil {
 			return failed(err.Error())
 		}
+		// the unsent round is of the other kind: its findings are not this run's, and this run's would go nowhere
+		if executor.MergeOnly(path) != (merge != "") {
+			now := "the reviews now have findings"
+			if merge != "" {
+				now = "the reviews are now clean and the base conflicts"
+			}
+			return g.lead(fmt.Sprintf("fix-round-%d.md was never delivered and %s: remove it, then run horde gate again", n, now))
+		}
 		if merge == "" {
 			sent = fmt.Sprintf("fix round %d sent (%d findings)", n, roundFindings(string(text)))
 		}

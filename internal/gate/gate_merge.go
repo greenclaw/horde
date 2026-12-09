@@ -5,6 +5,7 @@ package gate
 // to horde ship; the ship script's own stop on a conflicting pull request stays the last line of defence.
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os/exec"
@@ -12,6 +13,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"horde/internal/repo"
 )
@@ -35,12 +37,15 @@ func (g *gateRun) clean(delivered []sentRow, bad int) int {
 		return g.lead("base check: " + repo.OneLine(err.Error(), 200))
 	}
 	main := filepath.Dir(common)
-	ref, err := baseRef(main, g.branch)
-	if err != nil {
-		return g.lead("base check: " + repo.OneLine(err.Error(), 200))
+	ref, err := baseRef(g.ctx, main, g.branch)
+	paths := ""
+	if err == nil {
+		paths, err = baseConflict(g.ctx, main, ref, g.head)
 	}
-	paths, err := baseConflict(main, ref, g.head)
 	switch {
+	case g.ctx.Err() != nil:
+		fmt.Fprintln(g.stdout, "interrupted")
+		return 130
 	case err != nil:
 		return g.lead("base check: " + repo.OneLine(err.Error(), 200))
 	case paths == "":
@@ -57,7 +62,7 @@ func (g *gateRun) clean(delivered []sentRow, bad int) int {
 // baseRef fetches origin's base branch with an explicit refspec (a single-branch clone or a custom fetch refspec would
 // leave origin/<base> stale) and names it. A repository without an origin remote (Ship command: merge) merges into its
 // local branch, so that is the base.
-func baseRef(main, base string) (string, error) {
+func baseRef(ctx context.Context, main, base string) (string, error) {
 	remotes, err := repo.GitOut("-C", main, "remote")
 	if err != nil {
 		return "", fmt.Errorf("git remote failed (%v)", err)
@@ -65,36 +70,59 @@ func baseRef(main, base string) (string, error) {
 	if !slices.Contains(strings.Fields(remotes), "origin") {
 		return base, nil
 	}
-	if _, err := repo.DoneRun(main, "git", "fetch", "origin", "+refs/heads/"+base+":refs/remotes/origin/"+base); err != nil {
-		line, _, _ := strings.Cut(err.Error(), "\n")
-		return "", fmt.Errorf("git fetch origin %s failed (%s)", base, line)
+	if _, _, err := gitIn(ctx, main, "fetch", "origin", "+refs/heads/"+base+":refs/remotes/origin/"+base); err != nil {
+		return "", fmt.Errorf("git fetch origin %s failed (%v)", base, err)
 	}
 	return "origin/" + base, nil
 }
 
 // baseConflict merges head into ref in memory: the conflicted paths, comma-separated, or "" when it merges cleanly.
-func baseConflict(main, ref, head string) (string, error) {
+// --name-only lists a path once, whatever its conflicting stages.
+func baseConflict(ctx context.Context, main, ref, head string) (string, error) {
 	full := "refs/heads/" + ref
 	if b, ok := strings.CutPrefix(ref, "origin/"); ok {
 		full = "refs/remotes/origin/" + b
 	}
-	out, err := exec.Command("git", "-C", main, "merge-tree", "--write-tree", "--name-only", "--no-messages", full, head).Output()
-	if ee := (*exec.ExitError)(nil); errors.As(err, &ee) && ee.ExitCode() == 1 {
-		// the tree, then one conflicted path per line
-		lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	out, code, err := gitIn(ctx, main, "merge-tree", "--write-tree", "--name-only", "--no-messages", full, head)
+	switch {
+	case code == 1: // the tree, then one conflicted path per line
+		lines := strings.Split(strings.TrimSpace(out), "\n")
 		if len(lines) < 2 {
 			return "", fmt.Errorf("git merge-tree %s %.7s reports a conflict but names no path", ref, head)
 		}
 		return strings.Join(lines[1:], ", "), nil
-	}
-	if err != nil {
-		why := err.Error()
-		if ee := (*exec.ExitError)(nil); errors.As(err, &ee) && len(ee.Stderr) > 0 {
-			why += ": " + strings.TrimSpace(string(ee.Stderr))
-		}
-		return "", fmt.Errorf("git merge-tree %s %.7s failed (%s)", ref, head, why)
+	case err != nil:
+		return "", fmt.Errorf("git merge-tree %s %.7s failed (%v)", ref, head, err)
 	}
 	return "", nil
+}
+
+// baseTimeout bounds one git call of the base check; a variable so that a test can shorten it.
+var baseTimeout = repo.DoneTimeout
+
+// gitIn runs git in main under ctx (the gate's signals) and baseTimeout: its stdout and exit code (-1 when it did not
+// exit by itself), and an error that carries the first line of git's stderr or says why it was stopped.
+func gitIn(ctx context.Context, main string, args ...string) (string, int, error) {
+	ctx, cancel := context.WithTimeout(ctx, baseTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", main}, args...)...)
+	cmd.WaitDelay = 5 * time.Second
+	out, err := cmd.Output()
+	ee := (*exec.ExitError)(nil)
+	switch {
+	case err == nil:
+		return string(out), 0, nil
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		return "", -1, fmt.Errorf("timed out after %s", baseTimeout)
+	case ctx.Err() != nil:
+		return "", -1, errors.New("interrupted")
+	case errors.As(err, &ee) && len(ee.Stderr) > 0:
+		line, _, _ := strings.Cut(strings.TrimSpace(string(ee.Stderr)), "\n")
+		return string(out), ee.ExitCode(), fmt.Errorf("%w: %s", err, line)
+	case errors.As(err, &ee):
+		return string(out), ee.ExitCode(), err
+	}
+	return "", -1, err
 }
 
 // usableRef: a name goes to git as an argument and must not read as an option or a refspec.

@@ -414,8 +414,9 @@ var (
 	mergeLine   = regexp.MustCompile(`^\s*(?:(?:[-*]|[0-9]+\.)\s+)?\[merge\]`)
 )
 
-// mergeOnly: the file has a [merge] line and no other finding, labelled or not; an unreadable file is not.
-func mergeOnly(file string) bool {
+// MergeOnly: the file has a [merge] line and no other finding, labelled or not: no other list item or label, and from
+// the first [merge] line on nothing but [merge] lines (a header may come before it). An unreadable file is not.
+func MergeOnly(file string) bool {
 	data, err := os.ReadFile(file)
 	if err != nil {
 		return false
@@ -425,7 +426,7 @@ func mergeOnly(file string) bool {
 		switch {
 		case mergeLine.MatchString(line):
 			n++
-		case findingLine.MatchString(line):
+		case findingLine.MatchString(line), n > 0 && strings.TrimSpace(line) != "":
 			return false
 		}
 	}
@@ -443,7 +444,7 @@ func DecisionNote(dir, file string) error {
 	if err != nil {
 		return fmt.Errorf("%s: the round number is not readable; name the file fix-round-<N>.md with a small N", filepath.Base(file))
 	}
-	if n < 3 || mergeOnly(file) {
+	if n < 3 || MergeOnly(file) {
 		return nil
 	}
 	round := strconv.Itoa(n) // fix-round-03.md is round 3
