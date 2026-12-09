@@ -150,3 +150,19 @@ func TestSendPathWithDirUnchanged(t *testing.T) {
 		t.Errorf("sent %s, want sub/fix-round-1.md from the cwd", got)
 	}
 }
+
+func TestSendBareNameLookupErrorDoesNotFallBack(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores permissions")
+	}
+	task, other := t.TempDir(), t.TempDir()
+	t.Chdir(other)
+	os.WriteFile(filepath.Join(task, "fix-round-2.md"), []byte("task\n"), 0o644)
+	os.WriteFile(filepath.Join(other, "fix-round-2.md"), []byte("stale\n"), 0o644)
+	os.Chmod(task, 0)
+	defer os.Chmod(task, 0o755)
+	var out, errb bytes.Buffer
+	if RunSend([]string{task, "fix-round-2.md"}, &out, &errb) == 0 || !strings.Contains(errb.String(), "permission denied") {
+		t.Errorf("want a refusal naming the task-dir file, got stderr %q", errb.String())
+	}
+}

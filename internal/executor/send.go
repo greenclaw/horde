@@ -76,7 +76,8 @@ func RunSend(args []string, stdout, stderr io.Writer) int {
 	if !pause {
 		row.File = file
 		// A bare name is the delegate skill's fix-round-N.md: look in the task dir first.
-		if fi, statErr := os.Stat(filepath.Join(dir, file)); filepath.Base(file) == file && statErr == nil && fi.Mode().IsRegular() {
+		// Any lookup failure but "absent" keeps the task path, so the read refuses instead of sending a stale cwd file.
+		if fi, statErr := os.Stat(filepath.Join(dir, file)); filepath.Base(file) == file && (statErr == nil && fi.Mode().IsRegular() || statErr != nil && !errors.Is(statErr, os.ErrNotExist)) {
 			file = filepath.Join(dir, file)
 			row.File = file
 		}
