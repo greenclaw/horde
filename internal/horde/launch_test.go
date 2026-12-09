@@ -56,7 +56,7 @@ func launchRepo(t *testing.T, replace ...string) (f *beckFake, main, task string
 	if err != nil {
 		t.Fatal(err)
 	}
-	executable(t, filepath.Join(bin, "agent-deck"), "#!/bin/sh\n"+
+	testkit.Executable(t, filepath.Join(bin, "agent-deck"), "#!/bin/sh\n"+
 		"[ \"$1\" = launch ] && [ -z \"$FAKE_HANG\" ] || exec "+beck+" \"$@\"\n"+
 		beck+" \"$@\" >/dev/null || exit 1\n"+
 		"for a; do m=$a; done; wt=$m/.worktrees/feature-task-T1\n"+

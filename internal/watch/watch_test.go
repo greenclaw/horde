@@ -1,8 +1,9 @@
-package horde
+package watch
 
 import (
 	"encoding/json"
 	"fmt"
+	"horde/internal/repo"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -56,7 +57,7 @@ name=${4#=}
 `
 	for name, text := range map[string]string{"agent-deck": script, "tmux": tmux} {
 		path := filepath.Join(r.bin, name)
-		executable(t, path, text)
+		testkit.Executable(t, path, text)
 	}
 	t.Setenv("TMUX", "/elsewhere,1,0")
 	t.Setenv("PATH", r.bin+":"+os.Getenv("PATH"))
@@ -325,7 +326,7 @@ func TestWatchSendWithALingeringChildSucceeds(t *testing.T) {
 	if !strings.Contains(script, last) {
 		t.Fatal("the fake changed")
 	}
-	executable(t, path, strings.Replace(script, last, `log")"; sleep 7 & ;;`, 1))
+	testkit.Executable(t, path, strings.Replace(script, last, `log")"; sleep 7 & ;;`, 1))
 	r.tick()
 	if r.to(id, "lead").Offered.IsZero() || len(r.state().Sends) != 1 || r.state().Sends[0].SendID == "" {
 		t.Fatalf("the send was counted as failed: %+v", r.state())
@@ -996,7 +997,7 @@ func (r *deckRig) setupAgy() string {
 	}
 	r.t.Setenv("HOME", home)
 	agyBin := filepath.Join(r.bin, "agy")
-	executable(r.t, agyBin, `#!/bin/sh
+	testkit.Executable(r.t, agyBin, `#!/bin/sh
 if [ "$1" = "conversations" ] && [ "$2" = "list" ]; then
   if [ -f "$FAKE/agy.fail" ]; then
     echo "agy failed" >&2
@@ -1026,7 +1027,7 @@ func TestWatchExecClaimedOfferedOnceAndPrunedOnShip(t *testing.T) {
 	taskDir := r.writeBrief(r.main, "T1", "my-lead")
 	sc := report.StopCheck{OK: true, ReportSHA256: "abc123", Head: "deadbeef", CheckedAt: time.Now().Format(time.RFC3339Nano)}
 	r.writeStopCheck(taskDir, sc)
-	wantID := claimedEventID(canon(taskDir), sc)
+	wantID := claimedEventID(repo.Canon(taskDir), sc)
 
 	// Offer tick: only lead-1 (the brief's lead) gets it, not lead-2.
 	out := r.tick()
@@ -1035,7 +1036,7 @@ func TestWatchExecClaimedOfferedOnceAndPrunedOnShip(t *testing.T) {
 	}
 	msg := r.sent("lead-1")
 	if !strings.Contains(msg, "1 executor update(s)") ||
-		!strings.Contains(msg, "T1: executor claimed completion, stop check ok; read: horde report check "+canon(taskDir)) ||
+		!strings.Contains(msg, "T1: executor claimed completion, stop check ok; read: horde report check "+repo.Canon(taskDir)) ||
 		strings.Contains(msg, "take one:") {
 		t.Fatalf("unexpected message:\n%s", msg)
 	}
@@ -1073,13 +1074,13 @@ func TestWatchExecClaimedGaveUpRewriteSameID(t *testing.T) {
 		CheckedAt: time.Now().Add(-5 * time.Minute).Format(time.RFC3339Nano),
 	}
 	r.writeStopCheck(taskDir, sc)
-	wantID := claimedEventID(canon(taskDir), sc)
+	wantID := claimedEventID(repo.Canon(taskDir), sc)
 
 	r.tick()
 	if r.sends() != 1 || r.received("lead-1", wantID) != 1 {
 		t.Fatalf("sends=%d, received=%d", r.sends(), r.received("lead-1", wantID))
 	}
-	if msg := r.sent("lead-1"); !strings.Contains(msg, "T2: executor claimed completion, stop check refused (report.json is missing); read: horde report check "+canon(taskDir)) {
+	if msg := r.sent("lead-1"); !strings.Contains(msg, "T2: executor claimed completion, stop check refused (report.json is missing); read: horde report check "+repo.Canon(taskDir)) {
 		t.Fatalf("unexpected message:\n%s", msg)
 	}
 
@@ -1087,7 +1088,7 @@ func TestWatchExecClaimedGaveUpRewriteSameID(t *testing.T) {
 	r.tick()
 	sc.CheckedAt = time.Now().Format(time.RFC3339Nano)
 	r.writeStopCheck(taskDir, sc)
-	if gotID := claimedEventID(canon(taskDir), sc); gotID != wantID {
+	if gotID := claimedEventID(repo.Canon(taskDir), sc); gotID != wantID {
 		t.Fatalf("id changed after checked_at rewrite: %s != %s", gotID, wantID)
 	}
 	r.tick()
@@ -1146,7 +1147,7 @@ func TestWatchExecClaimedNestedLeadGetsNotice(t *testing.T) {
 	r.writeStopCheck(taskDir, sc)
 
 	r.tick()
-	if r.sends() != 1 || r.received("nested-lead", claimedEventID(canon(taskDir), sc)) != 1 || r.sent("top-lead") != "" {
+	if r.sends() != 1 || r.received("nested-lead", claimedEventID(repo.Canon(taskDir), sc)) != 1 || r.sent("top-lead") != "" {
 		t.Fatalf("sends=%d, nested=%q, top=%q", r.sends(), r.sent("nested-lead"), r.sent("top-lead"))
 	}
 }
@@ -1170,7 +1171,7 @@ func TestWatchExecLeadFallbackAndProfilePreference(t *testing.T) {
 	scPref := report.StopCheck{OK: true, ReportSHA256: "p1", Head: "h1"}
 	r.writeStopCheck(tPref, scPref)
 	r.tick()
-	if r.received("lead-repo", claimedEventID(canon(tPref), scPref)) != 1 || r.sent("lead-other-prof") != "" {
+	if r.received("lead-repo", claimedEventID(repo.Canon(tPref), scPref)) != 1 || r.sent("lead-other-prof") != "" {
 		t.Fatalf("profile preference failed: repo=%q other=%q", r.sent("lead-repo"), r.sent("lead-other-prof"))
 	}
 	r.tick() // settle
@@ -1180,7 +1181,7 @@ func TestWatchExecLeadFallbackAndProfilePreference(t *testing.T) {
 	scMiss := report.StopCheck{OK: true, ReportSHA256: "m1", Head: "h1"}
 	r.writeStopCheck(tMiss, scMiss)
 	r.tick()
-	missID := claimedEventID(canon(tMiss), scMiss)
+	missID := claimedEventID(repo.Canon(tMiss), scMiss)
 	for _, id := range []string{"lead-repo", "lead-dup-1", "lead-dup-2"} {
 		if r.received(id, missID) != 1 || !strings.Contains(r.sent(id), "lead session ghost not found") {
 			t.Errorf("fallback missing for %s:\n%s", id, r.sent(id))
@@ -1196,7 +1197,7 @@ func TestWatchExecLeadFallbackAndProfilePreference(t *testing.T) {
 	scAmb := report.StopCheck{OK: true, ReportSHA256: "a1", Head: "h1"}
 	r.writeStopCheck(tAmb, scAmb)
 	r.tick()
-	ambID := claimedEventID(canon(tAmb), scAmb)
+	ambID := claimedEventID(repo.Canon(tAmb), scAmb)
 	if !strings.Contains(r.sent("lead-repo"), "lead session dup-lead ambiguous") || r.received("lead-repo", ambID) != 1 {
 		t.Fatalf("ambiguous fallback failed:\n%s", r.sent("lead-repo"))
 	}
@@ -1213,7 +1214,7 @@ func TestWatchExecLeadFallbackAndProfilePreference(t *testing.T) {
 	if err := os.Remove(filepath.Join(r.fake, "profile.work.json")); err != nil {
 		t.Fatal(err)
 	}
-	errID := claimedEventID(canon(tErr), scErr)
+	errID := claimedEventID(repo.Canon(tErr), scErr)
 	out := r.tick()
 	if strings.Contains(r.sent("lead-repo"), errID) || strings.Contains(r.sent("work-lead"), errID) {
 		t.Fatalf("profile list error should not fall back or send:\n%s", out)
@@ -1268,10 +1269,10 @@ func TestWatchExecStalledAntigravity(t *testing.T) {
 	r.writeBrief(r.main, "UNK1", "my-lead")
 
 	out := r.tick()
-	stallID := stalledEventID(canon(dIdle), oldTime)
+	stallID := stalledEventID(repo.Canon(dIdle), oldTime)
 	msg := r.sent("lead-1")
 	if r.received("lead-1", stallID) != 1 ||
-		!strings.Contains(msg, "STALL1: Antigravity executor idle since "+oldTime.Format(time.RFC3339)+" without a completion claim; look: horde status "+canon(dIdle)) {
+		!strings.Contains(msg, "STALL1: Antigravity executor idle since "+oldTime.Format(time.RFC3339)+" without a completion claim; look: horde status "+repo.Canon(dIdle)) {
 		t.Fatalf("expected STALL1 notice:\n%s\nout:\n%s", msg, out)
 	}
 	if strings.Contains(msg, "FRESH1:") {
@@ -1344,7 +1345,7 @@ func TestWatchExecPerRepoSeed(t *testing.T) {
 	r.registerRepos(r.main)
 
 	r.tick()
-	if r.sends() != 0 || !slices.Contains(r.state().SeededRepos, canon(r.main)) {
+	if r.sends() != 0 || !slices.Contains(r.state().SeededRepos, repo.Canon(r.main)) {
 		t.Fatalf("first tick should seed repo A without sending: sends=%d state=%+v", r.sends(), r.state())
 	}
 
@@ -1357,13 +1358,13 @@ func TestWatchExecPerRepoSeed(t *testing.T) {
 	r.registerRepos(r.main, repoB)
 
 	r.tick()
-	if r.sends() != 1 || r.received("lead-1", claimedEventID(canon(newA), scNewA)) != 1 {
+	if r.sends() != 1 || r.received("lead-1", claimedEventID(repo.Canon(newA), scNewA)) != 1 {
 		t.Fatalf("expected only NEWA to be offered: sends=%d msg=%q", r.sends(), r.sent("lead-1"))
 	}
 	if strings.Contains(r.sent("lead-1"), "OLDA:") || strings.Contains(r.sent("lead-1"), "OLDB:") {
 		t.Fatalf("seeded tasks were offered:\n%s", r.sent("lead-1"))
 	}
-	if !slices.Contains(r.state().SeededRepos, canon(repoB)) {
+	if !slices.Contains(r.state().SeededRepos, repo.Canon(repoB)) {
 		t.Fatalf("repoB not recorded in SeededRepos: %v", r.state().SeededRepos)
 	}
 }
@@ -1391,7 +1392,7 @@ func TestWatchExecLookupErrorsSkipWithoutStoppingTick(t *testing.T) {
 	r.writeStopCheck(good, scGood)
 
 	out := r.tick()
-	if r.sends() != 1 || r.received("lead-1", claimedEventID(canon(good), scGood)) != 1 {
+	if r.sends() != 1 || r.received("lead-1", claimedEventID(repo.Canon(good), scGood)) != 1 {
 		t.Fatalf("healthy task should still be delivered: sends=%d msg=%q\nout:\n%s", r.sends(), r.sent("lead-1"), out)
 	}
 	if !strings.Contains(out, "BADSC: invalid stop-check.json") || !strings.Contains(out, "NOBRIEF: unreadable brief") {
@@ -1411,7 +1412,7 @@ func TestWatchExecSeedDeferredOnSkippedTask(t *testing.T) {
 
 	// First tick: repo IS seeded, OLDBAD goes into PendingSeedTasks, nothing sent.
 	out := r.tick()
-	if r.sends() != 0 || !slices.Contains(r.state().SeededRepos, canon(r.main)) || !slices.Contains(r.state().PendingSeedTasks, canon(badOld)) {
+	if r.sends() != 0 || !slices.Contains(r.state().SeededRepos, repo.Canon(r.main)) || !slices.Contains(r.state().PendingSeedTasks, repo.Canon(badOld)) {
 		t.Fatalf("first tick should seed repo and defer OLDBAD: sends=%d seededRepos=%v pending=%v out:\n%s",
 			r.sends(), r.state().SeededRepos, r.state().PendingSeedTasks, out)
 	}
@@ -1419,7 +1420,7 @@ func TestWatchExecSeedDeferredOnSkippedTask(t *testing.T) {
 	// Fix OLDBAD's stop-check.json: second tick seeds OLDBAD's claim without offering and clears PendingSeedTasks.
 	r.writeStopCheck(badOld, report.StopCheck{OK: true, Tree: r.wt, ReportSHA256: "b0", Head: "h0"})
 	out = r.tick()
-	if r.sends() != 0 || slices.Contains(r.state().PendingSeedTasks, canon(badOld)) {
+	if r.sends() != 0 || slices.Contains(r.state().PendingSeedTasks, repo.Canon(badOld)) {
 		t.Fatalf("second tick should seed OLDBAD without sending: sends=%d pending=%v out:\n%s",
 			r.sends(), r.state().PendingSeedTasks, out)
 	}
@@ -1429,7 +1430,7 @@ func TestWatchExecSeedDeferredOnSkippedTask(t *testing.T) {
 	scFresh := report.StopCheck{OK: true, ReportSHA256: "n1", Head: "h1"}
 	r.writeStopCheck(fresh, scFresh)
 	r.tick()
-	if r.sends() != 1 || r.received("lead-1", claimedEventID(canon(fresh), scFresh)) != 1 {
+	if r.sends() != 1 || r.received("lead-1", claimedEventID(repo.Canon(fresh), scFresh)) != 1 {
 		t.Fatalf("expected NEW1 to be offered: sends=%d msg=%q", r.sends(), r.sent("lead-1"))
 	}
 }
@@ -1450,7 +1451,7 @@ func TestWatchExecPerTaskRetentionPrunesShippedAndKeepsErrored(t *testing.T) {
 	shipDir := r.writeBrief(r.main, "SHIP1", "my-lead")
 	scShip := report.StopCheck{OK: true, ReportSHA256: "s1", Head: "h1"}
 	r.writeStopCheck(shipDir, scShip)
-	shipID := claimedEventID(canon(shipDir), scShip)
+	shipID := claimedEventID(repo.Canon(shipDir), scShip)
 
 	oldTime := time.Now().Add(-20 * time.Minute).Truncate(time.Second)
 	convPath := filepath.Join(convDir, "conv-keep.db")
@@ -1459,7 +1460,7 @@ func TestWatchExecPerTaskRetentionPrunesShippedAndKeepsErrored(t *testing.T) {
 		t.Fatal(err)
 	}
 	keepDir := r.writeBrief(r.main, "KEEP1", "my-lead")
-	keepID := stalledEventID(canon(keepDir), oldTime)
+	keepID := stalledEventID(repo.Canon(keepDir), oldTime)
 
 	// Deliver both and settle.
 	r.tick()
@@ -1511,7 +1512,7 @@ func TestWatchExecLookupErrorStillOffersClaim(t *testing.T) {
 	taskDir := r.writeBrief(r.main, "TWO1", "my-lead")
 	sc := report.StopCheck{OK: true, Tree: wt, Session: "cc-two", ReportSHA256: "t1", Head: "h1"}
 	r.writeStopCheck(taskDir, sc)
-	wantID := claimedEventID(canon(taskDir), sc)
+	wantID := claimedEventID(repo.Canon(taskDir), sc)
 
 	out := r.tick()
 	if r.sends() != 1 || r.received("lead-1", wantID) != 1 || !strings.Contains(out, "also uses") {
@@ -1550,7 +1551,7 @@ func TestWatchExecOfferContinuesOnMainLeadError(t *testing.T) {
 	taskDir := r.writeBrief(otherRepo, "EX1", "other-lead")
 	sc := report.StopCheck{OK: true, ReportSHA256: "x1", Head: "h1"}
 	r.writeStopCheck(taskDir, sc)
-	wantID := claimedEventID(canon(taskDir), sc)
+	wantID := claimedEventID(repo.Canon(taskDir), sc)
 
 	// Add a feedback note so offerAll calls leadSessions(main), with a bogus non-git main path.
 	fbID := r.note("fb")
@@ -1565,10 +1566,10 @@ func TestWatchExecOfferContinuesOnMainLeadError(t *testing.T) {
 		[]watchEvent{{id: fbID, repo: "main", text: "fb"}},
 		map[string]takeClaim{},
 		[]execEvent{{
-			event:    watchEvent{id: wantID, repo: filepath.Base(otherRepo), repoPath: canon(otherRepo), text: claimedEventText("EX1", canon(taskDir), sc), oneShot: true},
+			event:    watchEvent{id: wantID, repo: filepath.Base(otherRepo), repoPath: repo.Canon(otherRepo), text: claimedEventText("EX1", repo.Canon(taskDir), sc), oneShot: true},
 			kind:     "claimed",
-			taskDir:  canon(taskDir),
-			repoMain: canon(otherRepo),
+			taskDir:  repo.Canon(taskDir),
+			repoMain: repo.Canon(otherRepo),
 		}},
 		nil,
 		wd, &state,
@@ -1611,12 +1612,12 @@ func TestWatchExecOneShotLimitLogsWarn(t *testing.T) {
 	taskDir := r.writeBrief(r.main, "FAIL1", "my-lead")
 	sc := report.StopCheck{OK: true, ReportSHA256: "f1", Head: "h1"}
 	r.writeStopCheck(taskDir, sc)
-	wantID := claimedEventID(canon(taskDir), sc)
+	wantID := claimedEventID(repo.Canon(taskDir), sc)
 	testkit.Write(t, filepath.Join(r.fake, "fail.lead-1"), "")
 
 	var outBuf, errBuf strings.Builder
 	for range 4 {
-		code := runWatch([]string{"--repo", r.main}, &outBuf, &errBuf)
+		code := RunWatch([]string{"--repo", r.main}, &outBuf, &errBuf)
 		if code != 0 {
 			t.Fatalf("watch exit %d", code)
 		}
@@ -1652,7 +1653,7 @@ func TestWatchExecDeckListFailureRetriesNextTick(t *testing.T) {
 	taskDir := r.writeBrief(r.main, "RETRY1", "my-lead")
 	sc := report.StopCheck{OK: true, ReportSHA256: "r1", Head: "h1"}
 	r.writeStopCheck(taskDir, sc)
-	wantID := claimedEventID(canon(taskDir), sc)
+	wantID := claimedEventID(repo.Canon(taskDir), sc)
 
 	// Break agent-deck list --json -all
 	if err := os.Remove(filepath.Join(r.fake, "all.json")); err != nil {
@@ -1681,7 +1682,7 @@ func TestWatchExecPermanentBrokenTaskDoesNotBlockNewClaims(t *testing.T) {
 
 	// Tick 1: repo is seeded immediately; PERMBAD stays in PendingSeedTasks.
 	r.tick()
-	if r.sends() != 0 || !slices.Contains(r.state().SeededRepos, canon(r.main)) || !slices.Contains(r.state().PendingSeedTasks, canon(broken)) {
+	if r.sends() != 0 || !slices.Contains(r.state().SeededRepos, repo.Canon(r.main)) || !slices.Contains(r.state().PendingSeedTasks, repo.Canon(broken)) {
 		t.Fatalf("tick 1 state wrong: sends=%d seededRepos=%v pending=%v", r.sends(), r.state().SeededRepos, r.state().PendingSeedTasks)
 	}
 
@@ -1689,14 +1690,14 @@ func TestWatchExecPermanentBrokenTaskDoesNotBlockNewClaims(t *testing.T) {
 	fresh := r.writeBrief(r.main, "FRESHCLAIM", "my-lead")
 	scFresh := report.StopCheck{OK: true, Tree: r.wt, ReportSHA256: "fc1", Head: "h1"}
 	r.writeStopCheck(fresh, scFresh)
-	wantID := claimedEventID(canon(fresh), scFresh)
+	wantID := claimedEventID(repo.Canon(fresh), scFresh)
 
 	// Tick 2: FRESHCLAIM is offered even though PERMBAD is still broken.
 	r.tick()
 	if r.sends() != 1 || r.received("lead-1", wantID) != 1 {
 		t.Fatalf("new claim blocked by permanently broken sibling: sends=%d msg=%q", r.sends(), r.sent("lead-1"))
 	}
-	if !slices.Contains(r.state().PendingSeedTasks, canon(broken)) {
+	if !slices.Contains(r.state().PendingSeedTasks, repo.Canon(broken)) {
 		t.Fatalf("PERMBAD should remain in PendingSeedTasks: %v", r.state().PendingSeedTasks)
 	}
 }
@@ -1723,7 +1724,7 @@ func TestWatchExecNonAbsStopCheckTreeMatchesStatus(t *testing.T) {
 	// stop-check.json with non-absolute tree and older checked_at: must NOT fall back to worktree-by-branch.
 	sc := report.StopCheck{OK: true, Tree: "relative/path", CheckedAt: oldTime.Add(-5 * time.Minute).Format(time.RFC3339Nano), ReportSHA256: "r1", Head: "h1"}
 	r.writeStopCheck(taskDir, sc)
-	claimID := claimedEventID(canon(taskDir), sc)
+	claimID := claimedEventID(repo.Canon(taskDir), sc)
 
 	out := r.tick()
 	msg := r.sent("lead-1")
@@ -1767,7 +1768,7 @@ func TestWatchExecDoneClaimStopsTheOffer(t *testing.T) {
 	taskDir := r.writeBrief(r.main, "T1", "my-lead")
 	sc := report.StopCheck{OK: true, ReportSHA256: "abc123", Head: "deadbeef", CheckedAt: time.Now().Format(time.RFC3339Nano)}
 	r.writeStopCheck(taskDir, sc)
-	id := claimedEventID(canon(taskDir), sc)
+	id := claimedEventID(repo.Canon(taskDir), sc)
 	r.claimed(id, "lead-1", time.Hour, true)
 	r.tick()
 	if r.sends() != 0 {
@@ -1789,7 +1790,7 @@ func execRig(t *testing.T) (*deckRig, string) {
 	taskDir := r.writeBrief(r.main, "T1", "my-lead")
 	sc := report.StopCheck{OK: true, ReportSHA256: "abc123", Head: "deadbeef", CheckedAt: time.Now().Format(time.RFC3339Nano)}
 	r.writeStopCheck(taskDir, sc)
-	return r, claimedEventID(canon(taskDir), sc)
+	return r, claimedEventID(repo.Canon(taskDir), sc)
 }
 
 func TestWatchExecLiveClaimHoldsTheOfferLikeFeedback(t *testing.T) {
@@ -1851,7 +1852,7 @@ func TestWatchClaimReadFailureLeavesNoticesUnclaimedAndOffersGoOn(t *testing.T) 
 	claims := filepath.Join(r.home, "claims")
 	t.Setenv("CLAIMS", claims)
 	path := filepath.Join(r.bin, "agent-deck")
-	executable(t, path, strings.Replace(testkit.Read(t, path), "echo \"$p $*\"", "[ -f \"$CLAIMS\" ] || { rm -rf \"$CLAIMS\"; : > \"$CLAIMS\"; }\necho \"$p $*\"", 1))
+	testkit.Executable(t, path, strings.Replace(testkit.Read(t, path), "echo \"$p $*\"", "[ -f \"$CLAIMS\" ] || { rm -rf \"$CLAIMS\"; : > \"$CLAIMS\"; }\necho \"$p $*\"", 1))
 	code, out := horde(t, "watch", "--repo", r.main)
 	if code != 0 || strings.Count(out, "reading claims for executor and owner notices") != 1 {
 		t.Fatalf("want one warning and exit 0, got %d: %s", code, out)
@@ -1861,5 +1862,21 @@ func TestWatchClaimReadFailureLeavesNoticesUnclaimedAndOffersGoOn(t *testing.T) 
 	}
 	if _, ok := r.offered()["fb-0000000000"]; ok {
 		t.Fatalf("the prune was lost: %v", r.offered())
+	}
+}
+
+// The lead's hint names the executor's tree, so a plain check run from the main checkout dates the right files.
+func TestClaimedEventTextNamesTheExecutorTree(t *testing.T) {
+	sc := report.StopCheck{OK: true, Tree: "/x/wt", Session: "S1"}
+	if got := claimedEventText("T1", "/m/.horde/tasks/T1", sc); !strings.HasSuffix(got, "read: horde report check /m/.horde/tasks/T1 --fresh /x/wt --session S1") {
+		t.Error(got)
+	}
+	sc.Tree = "/x/my wt"
+	if got := claimedEventText("T1", "/m/.horde/tasks/T1", sc); !strings.HasSuffix(got, "--fresh '/x/my wt' --session S1") {
+		t.Error(got)
+	}
+	sc.Tree = ""
+	if got := claimedEventText("T1", "/m/.horde/tasks/T1", sc); !strings.HasSuffix(got, "read: horde report check /m/.horde/tasks/T1") {
+		t.Error(got)
 	}
 }

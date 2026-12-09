@@ -30,7 +30,7 @@ const (
 func newGateRig(t *testing.T, review string) *gateRig {
 	t.Helper()
 	r := &gateRig{newSendRig(t, "claude")}
-	executable(t, filepath.Join(r.bin, "claude"), `#!/bin/sh
+	testkit.Executable(t, filepath.Join(r.bin, "claude"), `#!/bin/sh
 f=$(mktemp "$FAKE/prompt.XXXXXX")
 cat > "$f"
 if grep -q 'most likely wrong' "$f"; then k=risk; else k=$(sed -n 's/.*as the \([a-z-]*\) reviewer.*/\1/p' "$f" | head -1); fi

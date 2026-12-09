@@ -47,6 +47,7 @@ import (
 	"horde/internal/repo"
 	"horde/internal/report"
 	"horde/internal/ship"
+	"horde/internal/watch"
 )
 
 //go:embed templates/HORDE.md
@@ -117,16 +118,16 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return executor.RunSend(args[1:], stdout, stderr)
 	}
 	if len(args) > 0 && args[0] == "feedback" {
-		return runFeedback(args[1:], stdout, stderr)
+		return watch.RunFeedback(args[1:], stdin, stdout, stderr)
 	}
 	if len(args) > 0 && args[0] == "remind" {
-		return runRemind(args[1:], stdout, stderr)
+		return watch.RunRemind(args[1:], stdout, stderr)
 	}
 	if len(args) > 0 && args[0] == "take" {
-		return runTake(args[1:], stdout, stderr)
+		return watch.RunTake(args[1:], stdout, stderr)
 	}
 	if len(args) > 0 && args[0] == "watch" {
-		return runWatch(args[1:], stdout, stderr)
+		return watch.RunWatch(args[1:], stdout, stderr)
 	}
 	if len(args) > 0 && args[0] == "gate" {
 		return gate.RunGate(args[1:], stdin, stdout, stderr)

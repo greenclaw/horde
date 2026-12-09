@@ -87,7 +87,7 @@ func capPrompt(p string, max int) (string, string) {
 
 // triageRepo is the repo of the rows: the registered checkout named horde, else the data dir.
 func triageRepo(dir string) string {
-	repos, _ := readRepos()
+	repos, _ := repo.ReadRepos()
 	for _, r := range repos {
 		if filepath.Base(r) == "horde" && filepath.IsAbs(r) {
 			return r

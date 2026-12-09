@@ -97,7 +97,7 @@ fi
 `,
 	} {
 		path := filepath.Join(bin, name)
-		executable(t, path, "#!/bin/sh\n"+script)
+		testkit.Executable(t, path, "#!/bin/sh\n"+script)
 	}
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 	t.Setenv("REAL_GIT", testkit.RealGit)

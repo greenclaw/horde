@@ -41,7 +41,7 @@ func isWork(home, path string) bool {
 		return false
 	}
 	work := filepath.Join(home, "work")
-	return atOrBelow(filepath.Clean(path), work) || atOrBelow(canon(path), canon(work))
+	return atOrBelow(filepath.Clean(path), work) || atOrBelow(repo.Canon(path), repo.Canon(work))
 }
 
 // hiddenText stands for a line of the personal output that names a path under $HOME/work.

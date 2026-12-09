@@ -1,4 +1,4 @@
-package horde
+package watch
 
 // The owner-issues source of horde watch: GitHub issues labelled `owner` are questions waiting for the owner. Once a
 // local calendar day each registered repository with a GitHub origin gets one event listing them, offered to that
@@ -113,7 +113,7 @@ func ownerCandidates(repos []string, state *watchState) []ownerRepo {
 	var out []ownerRepo
 	seen := map[string]bool{}
 	for _, r := range repos {
-		main := canon(r)
+		main := repo.Canon(r)
 		if seen[main] {
 			continue
 		}
