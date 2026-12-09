@@ -437,7 +437,7 @@ type ShipRecord struct {
 	Head       string            `json:"head"`
 	PostAccept *postAcceptRecord `json:"post_accept,omitempty"`
 	Waited     *waitedRecord     `json:"waited,omitempty"`
-	Proof      string            `json:"proof,omitempty"` // set by horde done only: how a merge without a pull request was proven
+	Proof      string            `json:"proof,omitempty"` // no pull request: how horde done proved the merge, or the base Ship command merge merged into
 }
 
 func RunShip(args []string, stdout, stderr io.Writer) int {
@@ -512,6 +512,9 @@ func RunShip(args []string, stdout, stderr io.Writer) int {
 	command := ShipCommand(profilePath)
 	if command == "" {
 		return fail(1, "this project has no ship command: set the Ship command line in %s", profilePath)
+	}
+	if command == mergeCommand {
+		return fail(1, "%s", mergeRefusal(taskDir))
 	}
 	head, waited, refuse, err := readPRHead(main, pr, stderr)
 	if err != nil {

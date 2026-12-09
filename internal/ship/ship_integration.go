@@ -49,6 +49,9 @@ func shipIntegration(args []string, pr int, review, reviewed string, keep bool, 
 	if command == "" {
 		return fail(1, "this project has no ship command: set the Ship command line in %s", profile)
 	}
+	if command == mergeCommand {
+		return fail(1, "%s", mergeRefusal(""))
+	}
 	head, waited, refuse, err := readPRHead(main, pr, stderr)
 	if err != nil {
 		return fail(3, "the head of pull request %d is unknown (%v); refusing to ship on a guess", pr, err)

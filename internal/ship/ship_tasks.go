@@ -30,6 +30,7 @@ const NetTimeout = 10 * time.Minute
 // shipTask is a task that passed every per-task gate; tip is the commit that ships.
 type shipTask struct {
 	dir, id, main, base, title, summary, branch, tip, note string
+	tree                                                   string // the executor's tree the stop check recorded
 	postAccept                                             *postAcceptRecord
 }
 
@@ -41,8 +42,9 @@ type integrationShip struct {
 }
 
 // gateTask applies what `horde ship <task> <pr>` applies, with the branch tip in the place of the pull request head.
-// pr is the integration pull request being shipped, 0 when there is none yet.
-func gateTask(arg string, pr int, stderr io.Writer) (t shipTask, err error) {
+// pr is the integration pull request being shipped, 0 when there is none yet. exact (Ship command: merge) holds the tip
+// to the committed accepted head: no dirty or headless stop check, no post-accept commits, so never a fetch.
+func gateTask(arg string, pr int, exact bool, stderr io.Writer) (t shipTask, err error) {
 	if t.dir, err = report.ResolveTask(arg); err != nil {
 		return t, fmt.Errorf("task %s: %w", arg, err)
 	}
@@ -58,7 +60,7 @@ func gateTask(arg string, pr int, stderr io.Writer) (t shipTask, err error) {
 	if !report.AcceptedStatus(status) {
 		return fail("the executor reports status %s\n%s", status, summary)
 	}
-	t.summary = summary
+	t.summary, t.tree = summary, sc.Tree
 	if why := gate.ReviewGate(t.dir, sc.Head, sc.Head == "" || sc.Dirty); why != "" {
 		return fail("%s", why)
 	}
@@ -86,14 +88,20 @@ func gateTask(arg string, pr int, stderr io.Writer) (t shipTask, err error) {
 	if t.branch, t.tip, err = taskTip(t, pr); err != nil {
 		return fail("%w", err)
 	}
+	const again = "; the executor must claim completion again on the new head"
 	switch {
+	case exact && sc.Head == "":
+		return fail("stop-check.json has no head, so what Ship command merge would merge is unknown; the executor must claim completion again")
+	case exact && sc.Dirty:
+		return fail("the executor's tree had uncommitted changes at the stop check, so what Ship command merge would merge is unknown; the executor must claim completion again")
+	case exact && t.tip != sc.Head:
+		return fail("its tip is %s but the accepted work is at %s%s", t.tip, sc.Head, again)
 	case sc.Head == "":
 		t.note = "stop-check.json has no head (written by an older binary); the head rule is skipped"
 	case sc.Dirty:
 		t.note = "the executor's tree had uncommitted changes at the stop check; the head rule is skipped"
 	case t.tip != sc.Head:
 		refused := "its tip is " + t.tip + " but the accepted work is at " + sc.Head
-		const again = "; the executor must claim completion again on the new head"
 		globs := postAcceptPaths(filepath.Join(t.main, ".horde", "profile.md"))
 		if len(globs) == 0 {
 			return fail("%s", refused+again)
@@ -137,7 +145,7 @@ func taskTip(t shipTask, pr int) (branch, tip string, err error) {
 func gateTasks(args []string, pr int, stderr io.Writer) ([]shipTask, error) {
 	var tasks []shipTask
 	for _, arg := range args {
-		t, err := gateTask(arg, pr, stderr)
+		t, err := gateTask(arg, pr, false, stderr)
 		if err != nil {
 			return nil, err
 		}
@@ -247,9 +255,13 @@ func shipOpen(arg string, keep bool, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, ShipUsage)
 		return 64
 	}
-	t, err := gateTask(arg, 0, stderr)
+	merge := mergeMode(arg)
+	t, err := gateTask(arg, 0, merge, stderr)
 	if err != nil {
 		return notAccepted(stdout, err)
+	}
+	if merge { // ship_merge.go
+		return shipMerge(t, keep, stdout, stderr)
 	}
 	profile := filepath.Join(t.main, ".horde", "profile.md")
 	if ShipCommand(profile) == "" {

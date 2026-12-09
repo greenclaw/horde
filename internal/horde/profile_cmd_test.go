@@ -51,7 +51,7 @@ func TestProfileSetLabelledShipCommand(t *testing.T) {
 	if code, out := profileSet(main, "ship command", "merge"); code != 0 {
 		t.Fatalf("exit %d: %s", code, out)
 	}
-	want := "Ship command (the lead runs it through `horde ship`; `{pr}` is the pull request number): merge <!-- none:"
+	want := "Ship command (the lead runs it through `horde ship`; `{pr}` is the pull request number): merge <!-- " // label and comment kept, whatever the comment says
 	if got := testkit.Read(t, p); !strings.Contains(got, want) || strings.Count(got, "Ship command") != 1 {
 		t.Errorf("profile:\n%s", got)
 	}
