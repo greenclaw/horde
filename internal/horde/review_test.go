@@ -6,62 +6,40 @@ import (
 	"strings"
 	"testing"
 
+	"horde/internal/gate"
 	"horde/internal/testkit"
 )
 
-// setPackageReview rewrites the fixture brief's Package review line.
-func setPackageReview(t *testing.T, taskDir, value string) {
-	t.Helper()
-	p := filepath.Join(taskDir, "brief.md")
-	var out []string
-	for _, l := range strings.Split(testkit.Read(t, p), "\n") {
-		if strings.HasPrefix(l, "Package review:") {
-			l = "Package review:     " + value
-		}
-		out = append(out, l)
-	}
-	testkit.Write(t, p, strings.Join(out, "\n"))
-}
-
-const (
-	pkgDev   = "lead (dev-review-gate)"
-	pkgSpecS = "lead (fresh reviewer + the matching specialist: silent-failure) <!-- note -->"
-)
-
-func reviewFile(t *testing.T, text string) string {
-	p := filepath.Join(t.TempDir(), "r.md")
-	testkit.Write(t, p, text)
-	return p
-}
+const pkgDev = "lead (dev-review-gate)"
 
 func TestReviewRecordsCopyAndRow(t *testing.T) {
 	_, taskDir, head := shipFixture(t, shipLabel+"echo DONE")
-	code, out := horde(t, "review", taskDir, "reviewer", reviewFile(t, "no findings\n"))
+	code, out := horde(t, "review", taskDir, "reviewer", testkit.ReviewFile(t, "no findings\n"))
 	if code != 0 {
 		t.Fatalf("%d %s", code, out)
 	}
-	rows, err := readReviewRows(taskDir)
+	rows, err := gate.ReadReviewRows(taskDir)
 	if err != nil || len(rows) != 1 || rows[0].Kind != "reviewer" || rows[0].Head != head || rows[0].SHA256 == "" {
 		t.Fatalf("%v %+v", err, rows)
 	}
 	if got := testkit.Read(t, filepath.Join(taskDir, "reviews", rows[0].File)); got != "no findings\n" || !strings.HasSuffix(rows[0].File, "-reviewer.md") {
 		t.Errorf("%q %s", got, rows[0].File)
 	}
-	if code, _ := horde(t, "review", taskDir, "reviewer", reviewFile(t, "again")); code != 0 { // same second: no clobber
+	if code, _ := horde(t, "review", taskDir, "reviewer", testkit.ReviewFile(t, "again")); code != 0 { // same second: no clobber
 		t.Error("second record refused")
 	}
-	if rows, _ := readReviewRows(taskDir); len(rows) != 2 || rows[0].File == rows[1].File {
+	if rows, _ := gate.ReadReviewRows(taskDir); len(rows) != 2 || rows[0].File == rows[1].File {
 		t.Errorf("%+v", rows)
 	}
 }
 
 func TestReviewRefusals(t *testing.T) {
 	_, taskDir, _ := shipFixture(t, shipLabel+"echo DONE")
-	good := reviewFile(t, "x")
+	good := testkit.ReviewFile(t, "x")
 	for name, args := range map[string][]string{
 		"unknown kind": {"review", taskDir, "bogus", good},
 		"missing file": {"review", taskDir, "reviewer", filepath.Join(taskDir, "nope.md")},
-		"empty file":   {"review", taskDir, "reviewer", reviewFile(t, " \n")},
+		"empty file":   {"review", taskDir, "reviewer", testkit.ReviewFile(t, " \n")},
 	} {
 		if code, out := horde(t, args...); code != 1 || !strings.Contains(out, "review refused") {
 			t.Errorf("%s: %d %s", name, code, out)
@@ -81,16 +59,16 @@ func TestReviewRefusals(t *testing.T) {
 
 func TestShipNeedsRecordedReviews(t *testing.T) {
 	_, taskDir, _ := shipFixture(t, shipLabel+"echo DONE")
-	setPackageReview(t, taskDir, pkgSpecS)
+	testkit.SetPackageReview(t, taskDir, testkit.PkgSpecS)
 	code, out := horde(t, "ship", taskDir, "7")
 	if code != 1 || !strings.Contains(out, "nothing was run") || !strings.Contains(out, "no reviewer review") || !strings.Contains(out, "no silent-failure review") {
 		t.Fatalf("%d %s", code, out)
 	}
-	horde(t, "review", taskDir, "reviewer", reviewFile(t, "a"))
+	horde(t, "review", taskDir, "reviewer", testkit.ReviewFile(t, "a"))
 	if code, out = horde(t, "ship", taskDir, "7"); code != 1 || strings.Contains(out, "no reviewer") || !strings.Contains(out, "no silent-failure") {
 		t.Fatalf("%d %s", code, out)
 	}
-	horde(t, "review", taskDir, "silent-failure", reviewFile(t, "b"))
+	horde(t, "review", taskDir, "silent-failure", testkit.ReviewFile(t, "b"))
 	if code, out = horde(t, "ship", taskDir, "7"); code != 0 {
 		t.Fatalf("%d %s", code, out)
 	}
@@ -98,9 +76,9 @@ func TestShipNeedsRecordedReviews(t *testing.T) {
 
 func TestShipNeedsReviewOnAcceptedHead(t *testing.T) {
 	_, taskDir, head := shipFixture(t, shipLabel+"echo DONE")
-	setPackageReview(t, taskDir, pkgDev)
+	testkit.SetPackageReview(t, taskDir, pkgDev)
 	stopCheckWith(t, taskDir, `"head": "0000000000000000000000000000000000000000", "dirty": false`)
-	horde(t, "review", taskDir, "dev-review-gate", reviewFile(t, "old"))
+	horde(t, "review", taskDir, "dev-review-gate", testkit.ReviewFile(t, "old"))
 	stopCheckWith(t, taskDir, `"head": "`+head+`", "dirty": false`)
 	if code, out := horde(t, "ship", taskDir, "7"); code != 1 || !strings.Contains(out, "accepted head "+head) {
 		t.Fatalf("%d %s", code, out)
@@ -114,12 +92,12 @@ func TestShipNeedsReviewOnAcceptedHead(t *testing.T) {
 func TestShipRefusesBadPackageReviewLineAndMalformedRows(t *testing.T) {
 	_, taskDir, _ := shipFixture(t, shipLabel+"echo DONE")
 	for _, v := range []string{"lead (something else)"} {
-		setPackageReview(t, taskDir, v)
+		testkit.SetPackageReview(t, taskDir, v)
 		if code, out := horde(t, "ship", taskDir, "7"); code != 1 || !strings.Contains(out, "Package review:") || !strings.Contains(out, v) {
 			t.Errorf("%q: %d %s", v, code, out)
 		}
 	}
-	setPackageReview(t, taskDir, "lead (dev-review-gate) | lead (fresh reviewer + ...) | none   <!-- by class -->")
+	testkit.SetPackageReview(t, taskDir, "lead (dev-review-gate) | lead (fresh reviewer + ...) | none   <!-- by class -->")
 	if code, out := horde(t, "ship", taskDir, "7"); code != 1 || !strings.Contains(out, "pick one") {
 		t.Errorf("template: %d %s", code, out)
 	}
@@ -128,42 +106,18 @@ func TestShipRefusesBadPackageReviewLineAndMalformedRows(t *testing.T) {
 		t.Errorf("absent: %d %s", code, out)
 	}
 	_, taskDir, _ = shipFixture(t, shipLabel+"echo DONE")
-	setPackageReview(t, taskDir, pkgDev)
+	testkit.SetPackageReview(t, taskDir, pkgDev)
 	testkit.Write(t, filepath.Join(taskDir, "reviews.jsonl"), "not json\n")
 	if code, out := horde(t, "ship", taskDir, "7"); code != 1 || !strings.Contains(out, "reviews.jsonl line 1 is malformed") {
 		t.Errorf("malformed: %d %s", code, out)
 	}
 }
 
-func TestRequiredReviewKindsRealForms(t *testing.T) {
-	cases := map[string]string{
-		"lead (fresh reviewer)":        "reviewer",
-		"none (docs only; no code)":    "",
-		"none":                         "",
-		"lead (acceptance by reading)": "",
-		"lead (dev-review-gate)":       "dev-review-gate",
-		"lead (fresh reviewer + the matching specialist: security)": "reviewer,security",
-		pkgSpecS: "reviewer,silent-failure",
-		"lead (acceptance by reading the corpus, seeds and a dry run)":           "",
-		"lead (acceptance by reading; text only)":                                "",
-		"lead (fresh reviewer + the matching specialist: security, performance)": "reviewer,security,performance",
-		"lead (dev-review-gate + fresh reviewer)":                                "dev-review-gate,reviewer",
-	}
-	_, taskDir := testkit.TaskFixture(t)
-	for v, want := range cases {
-		setPackageReview(t, taskDir, v)
-		got, err := requiredReviewKinds(taskDir)
-		if err != nil || strings.Join(got, ",") != want {
-			t.Errorf("%q: %v %v", v, got, err)
-		}
-	}
-}
-
 func TestShipRefusesTamperedReviewRecords(t *testing.T) {
 	_, taskDir, _ := shipFixture(t, shipLabel+"echo DONE")
-	setPackageReview(t, taskDir, pkgDev)
-	horde(t, "review", taskDir, "dev-review-gate", reviewFile(t, "ok"))
-	rows, _ := readReviewRows(taskDir)
+	testkit.SetPackageReview(t, taskDir, pkgDev)
+	horde(t, "review", taskDir, "dev-review-gate", testkit.ReviewFile(t, "ok"))
+	rows, _ := gate.ReadReviewRows(taskDir)
 	cp := filepath.Join(taskDir, "reviews", rows[0].File)
 	testkit.Write(t, cp, "edited")
 	if code, out := horde(t, "ship", taskDir, "7"); code != 1 || !strings.Contains(out, "changed after") {
@@ -179,46 +133,28 @@ func TestShipRefusesTamperedReviewRecords(t *testing.T) {
 	}
 }
 
-func TestRequiredReviewKindsRefusals(t *testing.T) {
-	_, taskDir := testkit.TaskFixture(t)
-	for _, v := range []string{"lead", "lead (fresh reviewer) | none", "lead (fresh reviewer + the matching specialist: ui)", "lead (something else)"} {
-		setPackageReview(t, taskDir, v)
-		if got, err := requiredReviewKinds(taskDir); err == nil || !strings.Contains(err.Error(), v) {
-			t.Errorf("%q: %v %v", v, got, err)
-		}
-	}
-}
-
 func TestReviewWithHeadlessStopCheck(t *testing.T) {
 	_, taskDir, _ := shipFixture(t, shipLabel+"echo DONE")
-	setPackageReview(t, taskDir, pkgDev)
+	testkit.SetPackageReview(t, taskDir, pkgDev)
 	stopCheckWith(t, taskDir, "")
-	if code, out := horde(t, "review", taskDir, "dev-review-gate", reviewFile(t, "x")); code != 0 {
+	if code, out := horde(t, "review", taskDir, "dev-review-gate", testkit.ReviewFile(t, "x")); code != 0 {
 		t.Fatalf("%d %s", code, out)
 	}
 	if code, out := horde(t, "ship", taskDir, "7"); code != 0 {
 		t.Errorf("ship %d %s", code, out)
 	}
 	os.Remove(filepath.Join(taskDir, "stop-check.json"))
-	if code, out := horde(t, "review", taskDir, "reviewer", reviewFile(t, "x")); code != 1 || strings.Contains(out, "<nil>") {
+	if code, out := horde(t, "review", taskDir, "reviewer", testkit.ReviewFile(t, "x")); code != 1 || strings.Contains(out, "<nil>") {
 		t.Errorf("%d %s", code, out)
-	}
-}
-
-func TestAppendLineAddsMissingNewline(t *testing.T) {
-	p := filepath.Join(t.TempDir(), "r.jsonl")
-	testkit.Write(t, p, "a")
-	if err := appendLine(p, []byte("b\n")); err != nil || testkit.Read(t, p) != "a\nb\n" {
-		t.Errorf("%v %q", err, testkit.Read(t, p))
 	}
 }
 
 func TestReviewRecordsAreOwnerOnly(t *testing.T) {
 	_, taskDir, _ := shipFixture(t, shipLabel+"echo DONE")
-	if code, out := horde(t, "review", taskDir, "reviewer", reviewFile(t, "x")); code != 0 {
+	if code, out := horde(t, "review", taskDir, "reviewer", testkit.ReviewFile(t, "x")); code != 0 {
 		t.Fatalf("%d %s", code, out)
 	}
-	rows, err := readReviewRows(taskDir)
+	rows, err := gate.ReadReviewRows(taskDir)
 	if err != nil || len(rows) != 1 {
 		t.Fatalf("%v %+v", err, rows)
 	}

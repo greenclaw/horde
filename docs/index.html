@@ -131,15 +131,15 @@
       <li>
         <h3>Only accepted, reviewed work ships, at the commit that was accepted.</h3>
         <p><code>horde ship</code> refuses a task without acceptance, without a review its brief names, or with a pull request head past the accepted commit, unless the later commits touch only the profile's post-accept paths, or merge the brief's base branch cleanly and otherwise touch only those paths.</p>
-        <pre class="code"><span class="f">internal/horde/ship.go</span>   runShip, checkPostAccept
-<span class="f">internal/horde/review.go</span> reviewGate
+        <pre class="code"><span class="f">internal/horde/ship.go</span>  runShip, checkPostAccept
+<span class="f">internal/gate/review.go</span> ReviewGate
 <span class="w">not accepted, nothing was run: no review recorded on the accepted head ...</span></pre>
       </li>
       <li>
         <h3>Every reviewer finding reaches the executor.</h3>
         <p><code>horde gate</code> sends each one as a fix round; a third round needs the lead's written decision.</p>
-        <pre class="code"><span class="f">internal/horde/gate_agent.go</span> decide, fixRound
-<span class="f">internal/executor/send.go</span>    DecisionNote  <span class="c">// decision-round-N.md</span>
+        <pre class="code"><span class="f">internal/gate/gate_agent.go</span> decide, fixRound
+<span class="f">internal/executor/send.go</span>   DecisionNote  <span class="c">// decision-round-N.md</span>
 <span class="o">- [review] ...</span>
 <span class="o">gate: fix round 1 sent (1 findings)</span></pre>
       </li>

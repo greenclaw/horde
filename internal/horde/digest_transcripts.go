@@ -90,7 +90,7 @@ func collapseSpace(s string) string {
 func refusalKey(tool, reason string) string {
 	reason = collapseSpace(backtickRe.ReplaceAllLiteralString(reason, "`…`"))
 	reason, _, _ = strings.Cut(reason, ". ")
-	return tool + ": " + firstRunes(reason, 160)
+	return tool + ": " + repo.FirstRunes(reason, 160)
 }
 
 // partsText is a message or tool_result content as text: a string, or its text parts.
@@ -150,7 +150,7 @@ func rowEvents(row map[string]any, add func(rowEvent)) {
 	}
 	second, _, _ := strings.Cut(rest, "\n")
 	second, _, _ = strings.Cut(second, ":")
-	add(rowEvent{id: eventID{eventStop, repo.Str(row, "uuid")}, key: "Stop: " + firstRunes(collapseSpace(second), 80)})
+	add(rowEvent{id: eventID{eventStop, repo.Str(row, "uuid")}, key: "Stop: " + repo.FirstRunes(collapseSpace(second), 80)})
 }
 
 type sessionLog struct{ path, folder string } // folder: the first path component, the encoded cwd

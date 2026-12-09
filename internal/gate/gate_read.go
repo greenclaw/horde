@@ -1,4 +1,4 @@
-package horde
+package gate
 
 // What a headless gate agent did, read from its own transcript: whether it read the change under review. The result
 // JSON names the refused calls only; a run whose every call was refused could still answer from guesswork.
@@ -210,7 +210,7 @@ func withRefused(answer string, refused []string, err error) (string, error) {
 	}
 	answer += "\n\n" + refusedHead
 	for _, r := range refused {
-		answer += "\n- " + oneLine(r, 120)
+		answer += "\n- " + repo.OneLine(r, 120)
 	}
 	if len(refused) == 0 {
 		answer += "\n(none)"
@@ -240,5 +240,5 @@ func refusedCount(calls []string) string {
 	if len(calls) == 0 {
 		return ""
 	}
-	return fmt.Sprintf(" (%d refused: %s)", len(calls), oneLine(calls[0], 80))
+	return fmt.Sprintf(" (%d refused: %s)", len(calls), repo.OneLine(calls[0], 80))
 }

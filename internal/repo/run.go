@@ -1,7 +1,9 @@
 package repo
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -61,4 +63,39 @@ func RealPath(p string) string {
 		return filepath.Join(RealPath(parent), filepath.Base(p))
 	}
 	return p
+}
+
+// ClaudeResult is the JSON a claude -p run prints.
+type ClaudeResult struct {
+	Result   string `json:"result"`
+	Subtype  string `json:"subtype"`
+	IsError  bool   `json:"is_error"`
+	RawUsage struct {
+		In          int `json:"input_tokens"`
+		Out         int `json:"output_tokens"`
+		CacheCreate int `json:"cache_creation_input_tokens"`
+		CacheRead   int `json:"cache_read_input_tokens"`
+	} `json:"usage"`
+}
+
+// StdoutReason is the cause a failed claude -p left on stdout: from exactly one error JSON its subtype and result
+// (a non-error result is the model's answer, not a cause); from anything else the last non-empty line.
+func StdoutReason(b []byte) string {
+	var out ClaudeResult
+	dec := json.NewDecoder(bytes.NewReader(b))
+	if dec.Decode(&out) == nil && !dec.More() {
+		reason := out.Result
+		if out.Subtype != "" {
+			reason = out.Subtype + ": " + reason
+		}
+		if !out.IsError {
+			if out.Result == "" {
+				return ""
+			}
+			reason = "result (is_error=false): " + out.Result
+		}
+		return OneLine(reason, 200)
+	}
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	return OneLine(lines[len(lines)-1], 200)
 }
