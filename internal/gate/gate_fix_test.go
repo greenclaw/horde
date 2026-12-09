@@ -2,7 +2,9 @@ package gate
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
+	"strings"
 	"testing"
 
 	"horde/internal/testkit"
@@ -18,6 +20,27 @@ func TestGateVerdict(t *testing.T) {
 	} {
 		if got := gateVerdict(answer); got != want {
 			t.Errorf("%q: got %q, want %q", answer, got, want)
+		}
+	}
+}
+
+func TestParseReviewLiveShapes(t *testing.T) {
+	for f, want := range map[string]int{"preamble": 0, "nodash": 4, "nodash-indented": 1} {
+		text := testkit.Read(t, "testdata/live-"+f+".md")
+		p := parseReview(text)
+		if p.bad != "" || len(p.findings) != want || gateVerdict(text) != "Verdict: ship" {
+			t.Errorf("%s: bad %q, %d findings, want %d", f, p.bad, len(p.findings), want)
+		}
+		if n := len(regexp.MustCompile(`(?m)^(- )?F[0-9]+ \|`).FindAllString(text, -1)); n != len(p.findings) {
+			t.Errorf("%s: %d F lines, %d parsed", f, n, len(p.findings))
+		}
+	}
+	if p := parseReview(testkit.Read(t, "testdata/live-nodash-indented.md")); len(p.findings) != 1 || !strings.Contains(p.findings[0], "\n  Input:") || !strings.Contains(p.findings[0], "\n  A command the hook wraps") || !strings.Contains(p.findings[0], "proofOf.") {
+		t.Errorf("continuation lines lost: %q", p.findings)
+	}
+	for _, pre := range []string{"Status: ok\nF1 | x", "Note\n- F1 | bad", "**F1** | x", "* F1 | x", "1. F1 | x", "Finding 1: x", "Findings:\n- Found a race in x.go:12", "### F1 | important | a.go:3 | x", "[F1] x", "(F1) x", "| F1 | x |", "Status: ok\n- a list", "Not a status", "Status: partial.\n\nThe handler leaks a goroutine at x.go:12.", "Status: ok\n\nThe loop in b.go leaks the handle", "Status: found a race in a.go:12, the lock is not held", "**Verdict: fix first**", "> Verdict: fix first", "Verdict: fix first"} {
+		if parseReview(pre+"\nNo findings.\nVerdict: ship").bad == "" {
+			t.Errorf("preamble %q parsed", pre)
 		}
 	}
 }
