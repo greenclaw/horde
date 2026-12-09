@@ -47,6 +47,7 @@ func launchRepo(t *testing.T, replace ...string) (f *beckFake, main, task string
 	testkit.Write(t, filepath.Join(task, "brief.md"), brief)
 	testkit.Write(t, filepath.Join(f.dir, "current.json"), `{"id":"beck-1","group":"g"}`)
 	// in front of the beck fake: a launch adds the worktree on the branch, as agent-deck does, and prints its JSON;
+	// FAKE_NOWT=1 creates no worktree; FAKE_LISTFAIL=1 fails agent-deck list; FAKE_QUEUED=1 adds status queued, FAKE_PENDING=1 message_pending true;
 	// FAKE_NOPATH=1 prints JSON with no worktree path; FAKE_ODD=1 prints a line before JSON with no id and a relative path; FAKE_MOVE=1 commits on the branch once the worktree is there
 	bin := filepath.Join(f.dir, "front")
 	if err := os.MkdirAll(bin, 0o755); err != nil {
@@ -57,12 +58,14 @@ func launchRepo(t *testing.T, replace ...string) (f *beckFake, main, task string
 		t.Fatal(err)
 	}
 	testkit.Executable(t, filepath.Join(bin, "agent-deck"), "#!/bin/sh\n"+
+		"[ \"$1\" = list ] && [ -n \"$FAKE_LISTFAIL\" ] && { echo 'list broke' >&2; exit 1; }\n"+
 		"[ \"$1\" = launch ] && [ -z \"$FAKE_HANG\" ] || exec "+beck+" \"$@\"\n"+
 		beck+" \"$@\" >/dev/null || exit 1\n"+
 		"for a; do m=$a; done; wt=$m/.worktrees/feature-task-T1\n"+
-		"git -C \"$m\" worktree add -q \"$wt\" feature/task/T1 || exit 1\n"+
+		"[ -n \"$FAKE_NOWT\" ] || git -C \"$m\" worktree add -q \"$wt\" feature/task/T1 || exit 1\n"+
 		"[ -z \"$FAKE_MOVE\" ] || git -C \"$wt\" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m moved || exit 1\n"+
 		"[ -z \"$FAKE_NOPATH\" ] || { echo '{\"id\":\"new-1\"}'; exit 0; }\n"+
+		"[ -z \"$FAKE_QUEUED$FAKE_PENDING\" ] || { printf '{\"id\":\"new-1\",\"status\":\"%s\",\"message_pending\":%s,\"worktree_branch\":\"feature/task/T1\",\"worktree_path\":\"%s\"}\\n' \"${FAKE_QUEUED:+queued}${FAKE_PENDING:+started}\" \"${FAKE_PENDING:+true}${FAKE_QUEUED:+false}\" \"$wt\"; exit 0; }\n"+
 		"[ -z \"$FAKE_ODD\" ] || { echo 'a note first'; echo '{\"worktree_branch\":\"feature/task/T1\",\"worktree_path\":\".worktrees/feature-task-T1\"}'; exit 0; }\n"+
 		"printf '{\"id\":\"new-1\",\"worktree_branch\":\"feature/task/T1\",\"worktree_path\":\"%s\"}\\n' \"$wt\"\n")
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
@@ -424,5 +427,174 @@ func TestLaunchWithoutWorktreePathNamesTheList(t *testing.T) {
 	}
 	if code != 1 || strings.Contains(errb.String(), "worktree remove ;") {
 		t.Errorf("exit %d: %s", code, errb.String())
+	}
+}
+
+func TestLaunchRefusesAnExistingSessionTitle(t *testing.T) {
+	for _, state := range []string{"running", "waiting", "idle", "stopped", "error", "archived"} {
+		t.Run(state, func(t *testing.T) {
+			f, main, task := launchRepo(t)
+			testkit.Write(t, filepath.Join(f.dir, "rows.json"), `[{"id":"x-1","title":"T10","status":"idle"},{"id":"x-2","title":"T1","status":"`+state+`"}]`)
+			var out, errb bytes.Buffer
+			want := "launch: refused session T1 exists (state " + state + "): agent-deck session stop T1; agent-deck remove T1"
+			if code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb); code != 1 || !strings.Contains(errb.String(), want) {
+				t.Errorf("exit %d: %s%s", code, out.String(), errb.String())
+			}
+			if ch := f.changes(); len(ch) != 0 {
+				t.Errorf("agent-deck launched: %q", ch)
+			}
+			if b := testkit.Git(t, main, "branch", "--list", "*task/T1"); b != "" {
+				t.Errorf("branch created: %q", b)
+			}
+		})
+	}
+	// a title that only contains the id is another session
+	f, _, task := launchRepo(t)
+	testkit.Write(t, filepath.Join(f.dir, "rows.json"), `[{"id":"x-1","title":"T10","status":"idle"},{"id":"x-3","title":"T1 old","status":"error"}]`)
+	var out, errb bytes.Buffer
+	if code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb); code != 0 || len(f.changes()) != 1 {
+		t.Errorf("exit %d: %s%s", code, out.String(), errb.String())
+	}
+}
+
+func TestLaunchRefusesWhenSessionsCannotBeListed(t *testing.T) {
+	for name, env := range map[string][2]string{"failed list": {"FAKE_LISTFAIL", "1"}, "unreadable list": {"", ""}} {
+		t.Run(name, func(t *testing.T) {
+			f, _, task := launchRepo(t)
+			if env[0] != "" {
+				t.Setenv(env[0], env[1])
+			} else {
+				testkit.Write(t, filepath.Join(f.dir, "rows.json"), "not json")
+			}
+			var out, errb bytes.Buffer
+			if code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb); code != 1 || !strings.Contains(errb.String(), "cannot list agent-deck sessions: ") {
+				t.Errorf("exit %d: %s%s", code, out.String(), errb.String())
+			}
+			if ch := f.changes(); len(ch) != 0 {
+				t.Errorf("agent-deck launched: %q", ch)
+			}
+		})
+	}
+}
+
+func TestLaunchRefusesAnExistingWorktree(t *testing.T) {
+	cases := map[string]func(t *testing.T, main, wt string) string{
+		"worktree on another branch": func(t *testing.T, main, wt string) string {
+			testkit.Git(t, main, "worktree", "add", "-q", wt, "-b", "other", "HEAD~1")
+			return "worktree " + wt + " exists: git -C " + main + " worktree remove " + wt
+		},
+		"plain directory": func(t *testing.T, main, wt string) string {
+			if err := os.MkdirAll(wt, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			return "worktree path " + wt + " exists"
+		},
+		"task branch checked out elsewhere": func(t *testing.T, main, _ string) string {
+			other := filepath.Join(t.TempDir(), "other")
+			testkit.Git(t, main, "worktree", "add", "-q", other, "-b", "feature/task/T1", "HEAD~1")
+			other, _ = filepath.EvalSymlinks(other) // git lists the resolved path
+			return "branch feature/task/T1 is checked out in worktree " + other + ": git -C " + main + " worktree remove " + other
+		},
+	}
+	for name, setup := range cases {
+		t.Run(name, func(t *testing.T) {
+			f, main, task := launchRepo(t)
+			main, _ = filepath.EvalSymlinks(main)
+			want := setup(t, main, filepath.Join(main, ".worktrees", "feature-task-T1"))
+			var out, errb bytes.Buffer
+			if code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb); code != 1 || !strings.Contains(errb.String(), want) {
+				t.Errorf("exit %d, want %q: %s%s", code, want, out.String(), errb.String())
+			}
+			if ch := f.changes(); len(ch) != 0 {
+				t.Errorf("agent-deck launched: %q", ch)
+			}
+		})
+	}
+}
+
+func TestLaunchSaysQueuedOrPending(t *testing.T) {
+	for _, env := range []string{"FAKE_QUEUED", "FAKE_PENDING"} {
+		t.Run(env, func(t *testing.T) {
+			f, _, task := launchRepo(t)
+			t.Setenv(env, "1")
+			var out, errb bytes.Buffer
+			code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb)
+			want := "launch: queued; agent-deck starts it without its message: when it starts, run horde send " + task + " launch.txt\n"
+			if code != 0 || !strings.HasSuffix(out.String(), want) || strings.Contains(out.String(), "launch: ok") {
+				t.Errorf("exit %d: %s%s", code, out.String(), errb.String())
+			}
+			if len(f.changes()) != 1 {
+				t.Errorf("calls = %q", f.changes())
+			}
+		})
+	}
+}
+
+func TestLaunchQueuedWithoutItsWorktree(t *testing.T) {
+	for _, env := range []string{"FAKE_QUEUED", "FAKE_PENDING"} {
+		t.Run(env, func(t *testing.T) {
+			_, _, task := launchRepo(t)
+			t.Setenv(env, "1")
+			t.Setenv("FAKE_NOWT", "1") // the JSON names a worktree agent-deck has not created yet
+			var out, errb bytes.Buffer
+			if code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb); code != 0 || !strings.Contains(out.String(), "launch: queued;") {
+				t.Errorf("exit %d: %s%s", code, out.String(), errb.String())
+			}
+		})
+	}
+}
+
+func TestLaunchQueuedMismatchSaysQueued(t *testing.T) {
+	_, _, task := launchRepo(t)
+	t.Setenv("FAKE_QUEUED", "1")
+	t.Setenv("FAKE_MOVE", "1")
+	var out, errb bytes.Buffer
+	code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb)
+	if code != 1 || !strings.Contains(errb.String(), "MISMATCH") || !strings.Contains(errb.String(), "the session is queued without its message") ||
+		strings.Contains(errb.String(), "live with its message") {
+		t.Errorf("exit %d: %s%s", code, out.String(), errb.String())
+	}
+}
+
+func TestLaunchExistingWorktreeThroughASymlink(t *testing.T) {
+	f, main, _ := launchRepo(t)
+	main, _ = filepath.EvalSymlinks(main)
+	wt := filepath.Join(main, ".worktrees", "feature-task-T1")
+	testkit.Git(t, main, "worktree", "add", "-q", wt, "-b", "other", "HEAD~1")
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(main, link); err != nil {
+		t.Fatal(err)
+	}
+	var out, errb bytes.Buffer
+	code := run([]string{"launch", filepath.Join(link, ".horde", "tasks", "T1"), "--harness", "claude"}, &out, &errb)
+	if code != 1 || !strings.Contains(errb.String(), "worktree remove "+wt) || strings.Contains(errb.String(), "not a git worktree") {
+		t.Errorf("exit %d: %s%s", code, out.String(), errb.String())
+	}
+	if ch := f.changes(); len(ch) != 0 {
+		t.Errorf("agent-deck launched: %q", ch)
+	}
+}
+
+func TestLaunchRefusesWhenWorktreesCannotBeListed(t *testing.T) {
+	f, main, task := launchRepo(t)
+	if err := os.MkdirAll(filepath.Join(main, ".worktrees", "feature-task-T1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir() // git that fails only on worktree list
+	testkit.Executable(t, filepath.Join(bin, "git"), "#!/bin/sh\n"+
+		"case \" $* \" in *\" worktree list \"*) echo 'worktree list broke' >&2; exit 1 ;; esac\n"+
+		"exec "+git+" \"$@\"\n")
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	var out, errb bytes.Buffer
+	code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb)
+	if code != 1 || !strings.Contains(errb.String(), "cannot list git worktrees: ") || strings.Contains(errb.String(), "trash") {
+		t.Errorf("exit %d: %s%s", code, out.String(), errb.String())
+	}
+	if ch := f.changes(); len(ch) != 0 {
+		t.Errorf("agent-deck launched: %q", ch)
 	}
 }
