@@ -191,7 +191,7 @@ func TestLedger12ClosestRecorded(t *testing.T) {
 
 	t.Run("extra flags hint on one line", func(t *testing.T) {
 		code, out := checkIn(t, a, treeRowAt(t, now, true, a, "go test -run X ./..."))
-		want := `never ran in the recorded session; run it as its own command after your last change; closest recorded: "go test -run X ./..." (extra: -run X)`
+		want := `ran in this tree with different arguments; run it as written after your last change; closest recorded: "go test -run X ./..." (extra: -run X)`
 		if code != 1 || len(strings.Split(strings.TrimSpace(out), "\n")) != 1 || !strings.Contains(out, want) {
 			t.Errorf("want single line containing %q, got %d:\n%s", want, code, out)
 		}

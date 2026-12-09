@@ -61,7 +61,7 @@ func TestRanAndPassedRule(t *testing.T) {
 		{"other command", []string{ok("go vet ./...")}, "never ran"},
 		{"echo is not proof", []string{ok("echo go test ./...")}, "never ran"},
 		{"quoted && is not a split", []string{ok(`echo "x && go test ./..."`)}, "never ran"},
-		{"substring is not proof", []string{ok("go test ./... -v")}, "never ran"},
+		{"substring is not proof", []string{ok("go test ./... -v")}, "ran in this tree with different arguments"},
 		{"only failed", []string{ledgerLine(t, now, false, "go test ./...")}, "ran only and failed"},
 		{"failed then passed", []string{ledgerLine(t, now, false, "go test ./..."), ok("go test ./...")}, ""},
 		{"pipe hides the exit code", []string{ok("go test ./... | tail -3")}, "inside a pipe"},

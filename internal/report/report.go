@@ -523,7 +523,7 @@ func ledgerProblems(taskDir string, dw []any, ledgers []string, noLedger bool, f
 		checkTree = ""
 	}
 	for _, it := range items {
-		pr := proofOf(entries, it.check, checkTree, it.expected, waiveTree)
+		pr := proofOf(entries, it.check, checkTree, it.expected, waiveTree, pushAlias(it.check, checkTree))
 		switch {
 		case !pr.passedAt.IsZero():
 			if newest, newestName, why := newestFor(it.check); !newest.IsZero() && !pr.passedAt.After(newest) {
