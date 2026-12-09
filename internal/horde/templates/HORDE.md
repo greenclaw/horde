@@ -1,4 +1,4 @@
-<!-- horde-version: 18 -->
+<!-- horde-version: 19 -->
 # Horde in this repository
 
 Horde is the delegation contract for this repo. Read this file before you hand work to another agent or session. Project specifics are in `profile.md` next to it. This file is managed by `horde init`: local edits survive, but then updates stop until you remove the edit.
@@ -38,6 +38,7 @@ The executor writes `.horde/tasks/<ID>/report.json` (skeleton: `horde report new
 
 ## Shipping
 The lead ships, never the executor. Only accepted work ships: `horde ship <task dir>` pushes the branch, opens the pull request and ships; `horde ship <task dir> <pr>` ships an existing one; `horde ship --tasks <task dir>...` builds one integration pull request from several accepted tasks, and `horde ship --tasks <task dir>... <pr> --review <file> --head <sha>` ships it after the lead's review of the integrated result; every form refuses work that is not accepted (`--no-task <pr>` for a pull request without a task).
+With `Ship by gate: on` in the profile, a clean `horde gate` on a session-mode task runs `horde ship <task dir>` itself (`gate: shipped (PR <n>)`), and the lead acts only on `gate: lead decides`.
 With `Ship command: none`, merge yourself, then run `horde done <task dir>`: it records the proven merge in `ship.json` (with an origin remote, push first).
 `horde ship --keep <task dir> <pr>` leaves the executor's session, worktree and branch; remove them later with `horde done <task dir>`.
 It runs the one ship command named in `profile.md` and records the run in `ship.json` in the task directory.

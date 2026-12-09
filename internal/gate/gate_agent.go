@@ -266,8 +266,7 @@ func (g *gateRun) decide(kinds, files []string, delivered []sentRow, bad int) in
 	}
 	switch {
 	case k == 0:
-		fmt.Fprintln(g.stdout, "gate: clean, ready for the lead's ship")
-		return 0
+		return g.shipByGate()
 	case g.mode == "subagent":
 		return g.lead("Mode: subagent: send the findings to the executor with SendMessage yourself")
 	}
