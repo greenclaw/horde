@@ -152,9 +152,12 @@ func TestShipPRTextAnswerWithoutTheFieldsRefuses(t *testing.T) {
 
 // realPRText is the gh reader. Every other test of this package gets a clean text without a gh call, as setPRHead
 // fakes the head; usePRText gives a test the reader back.
-var realPRText = ship.PrText
+var realPRText, realOpenPR = ship.PrText, ship.OpenPR
 
-func init() { ship.PrText = func(string, int) (string, string, error) { return "", "", nil } }
+func init() {
+	ship.PrText = func(string, int) (string, string, error) { return "", "", nil }
+	ship.OpenPR = func(string, string, string) (int, error) { return 0, nil } // --check: no PR, the generated text is checked
+}
 
 func usePRText(t *testing.T) {
 	t.Helper()
@@ -168,7 +171,9 @@ func TestShipTasksPRTextRefusesAndRunsNothing(t *testing.T) {
 	r := newQueueRig(t, queueShip)
 	a, b, head, review := built(t, r)
 	old := ship.PrText
-	ship.PrText = func(string, int) (string, string, error) { return "A and B", "Co-Authored-By: Claude <noreply@anthropic.com>", nil }
+	ship.PrText = func(string, int) (string, string, error) {
+		return "A and B", "Co-Authored-By: Claude <noreply@anthropic.com>", nil
+	}
 	t.Cleanup(func() { ship.PrText = old })
 	code, out := shipBoth(t, a, b, head, review)
 	if code != 1 || !strings.Contains(out, "not accepted, nothing was run: PR text: the body line") {
@@ -207,4 +212,56 @@ func TestShipWithoutNumberChecksItsOwnTextBeforeThePush(t *testing.T) {
 	if strings.Contains(string(log), "pr create") || r.originRef("refs/heads/task/A") != "" || r.ran() != 0 {
 		t.Errorf("pushed, opened or ran\n%s\n%s", log, out)
 	}
+}
+
+// checkRig is a done rig whose gh lists open pull request #7 of the task branch with the given title and body.
+func checkRig(t *testing.T, title, body string) *doneRig {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	r := newDoneRig(t)
+	answer, _ := json.Marshal(map[string]string{"title": title, "body": body})
+	testkit.Write(t, filepath.Join(r.fake, "text"), string(answer)+"\n")
+	bin := t.TempDir()
+	testkit.Executable(t, filepath.Join(bin, "gh"), "#!/bin/sh\n"+ghHintSh+`echo "gh $*" >> "$FAKE/log"
+case "$1 $2" in
+"pr list") echo '[{"number":7,"state":"OPEN","baseRefName":"main","isCrossRepository":false}]' ;;
+"pr view") cat "$FAKE/text" ;;
+*) exit 1 ;;
+esac
+`)
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	old, oldOpen := ship.PrText, ship.OpenPR
+	ship.PrText, ship.OpenPR = realPRText, realOpenPR
+	t.Cleanup(func() { ship.PrText, ship.OpenPR = old, oldOpen })
+	return r
+}
+
+// --check reads the open pull request's text and counts it as one more check.
+func TestShipCheckReadsTheOpenPRText(t *testing.T) {
+	r := checkRig(t, "fix: x", "Summary.\nCo-Authored-By: Claude <noreply@anthropic.com>\n")
+	code, out := r.shipLocal("echo DONE", "--check", r.task)
+	if code != 1 || !strings.Contains(out, "not accepted, nothing was run: task T1: PR text: the body line \"Co-Authored-By: Claude") || strings.Contains(out, "ready") {
+		t.Errorf("%d %s", code, out)
+	}
+	if log := r.log(); !strings.Contains(log, "gh pr view 7 --json title,body") || strings.Contains(log, "pr create") || strings.Contains(log, "git push") {
+		t.Errorf("%s", log)
+	}
+	r = checkRig(t, "fix: x", "Summary.\n\nTask: T1")
+	if code, out := r.shipLocal("echo DONE", "--check", r.task); code != 0 || out != "ready: 6 check(s) passed\n" {
+		t.Errorf("clean: %d %q", code, out)
+	}
+}
+
+// Without a pull request, --check checks the text the one-argument form would open it with, as that form does before
+// its push.
+func TestShipCheckWithoutAPRChecksTheTextItWouldOpen(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	r := newDoneRig(t)
+	brief := filepath.Join(r.task, "brief.md")
+	testkit.Write(t, brief, strings.Replace(testkit.Read(t, brief), "# Task T1: x", "# Task T1: feat!: x", 1))
+	code, out := r.shipLocal("echo DONE", "--check", r.task)
+	if code != 1 || !strings.Contains(out, "not accepted, nothing was run: task T1: PR text: the title \"feat!: x\" carries the breaking-change marker") {
+		t.Errorf("%d %s", code, out)
+	}
+	r.nothingShipped("generated text", out)
 }

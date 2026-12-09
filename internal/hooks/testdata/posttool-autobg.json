@@ -1,0 +1,28 @@
+{
+ "session_id": "REDACTED-SESSION",
+ "transcript_path": "/REDACTED/transcript.jsonl",
+ "cwd": "/REDACTED/cwd",
+ "prompt_id": "REDACTED-PROMPT",
+ "permission_mode": "auto",
+ "effort": {
+  "level": "high"
+ },
+ "hook_event_name": "PostToolUse",
+ "tool_name": "Bash",
+ "tool_input": {
+  "command": "python3 -c 'import time; time.sleep(40)'",
+  "timeout": 2000
+ },
+ "tool_response": {
+  "stdout": "",
+  "stderr": "",
+  "interrupted": false,
+  "isImage": false,
+  "noOutputExpected": false,
+  "backgroundTaskId": "bp7p6xd2v",
+  "backgroundOutputPath": "/REDACTED/tasks/bp7p6xd2v.output",
+  "timedOutAfterMs": 2000
+ },
+ "tool_use_id": "toolu_01GZFbHjHDVpsyych4rJsfrM",
+ "duration_ms": 2969
+}

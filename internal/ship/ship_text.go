@@ -89,3 +89,22 @@ func textRefusal(main, title, body string) (string, error) {
 	}
 	return "PR text: " + strings.Join(found, "; "), nil
 }
+
+// OpenPR finds the open pull request of a branch for horde ship --check; tests replace it.
+var OpenPR = openPR
+
+// checkText is the PR-text check of horde ship --check: the open pull request's text when there is one, else the text
+// the one-argument form would open it with.
+func checkText(t shipTask) (string, error) {
+	pr, err := OpenPR(t.main, t.branch, t.base)
+	switch {
+	case err != nil:
+		return "", err
+	case pr > 0:
+		return prTextRefusal(t.main, pr)
+	}
+	return textRefusal(t.main, t.title, prBody(t))
+}
+
+// prBody is the body the one-argument form opens the pull request with.
+func prBody(t shipTask) string { return t.summary + "\n\nTask: " + t.id }
