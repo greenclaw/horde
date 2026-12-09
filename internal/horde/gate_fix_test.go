@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"horde/internal/executor"
 	"horde/internal/testkit"
 )
 
@@ -97,7 +98,7 @@ func (r *gateRig) shiftSends(d time.Duration) {
 		if err != nil {
 			r.t.Fatal(err)
 		}
-		if fixRoundFile.MatchString(filepath.Base(row.File)) {
+		if executor.FixRoundFile.MatchString(filepath.Base(row.File)) {
 			row.At = at.Add(d).UTC().Format(time.RFC3339)
 		}
 		line, _ := json.Marshal(row)
@@ -198,7 +199,7 @@ func TestGateFixRoundNotDelivered(t *testing.T) {
 func TestGateFixRoundRowWithoutFile(t *testing.T) {
 	r := newGateRig(t, gateReviewAnswer)
 	r.answered()
-	if err := appendSendRow(r.taskDir, sendRow{At: time.Now().UTC().Format(time.RFC3339), Kind: "fix-round", File: filepath.Join(r.taskDir, "fix-round-1.md"), Head: r.headSHA, Result: "written", By: "gate"}); err != nil {
+	if err := executor.AppendSendRow(r.taskDir, executor.SendRow{At: time.Now().UTC().Format(time.RFC3339), Kind: "fix-round", File: filepath.Join(r.taskDir, "fix-round-1.md"), Head: r.headSHA, Result: "written", By: "gate"}); err != nil {
 		t.Fatal(err)
 	}
 	if code, out, last := r.gate(); code != 0 || last != "gate: fix round 1 sent (4 findings)" || r.gateRounds() != 1 {
@@ -225,7 +226,7 @@ func TestGateLeadDecides(t *testing.T) {
 		"round delivered on an unknown head": {func(r *gateRig) {
 			fix := filepath.Join(r.taskDir, "fix-round-1.md")
 			testkit.Write(r.t, fix, "- [fix] mine\n")
-			if err := appendSendRow(r.taskDir, sendRow{At: time.Now().UTC().Format(time.RFC3339), Kind: "message", File: fix, Result: "landed"}); err != nil {
+			if err := executor.AppendSendRow(r.taskDir, executor.SendRow{At: time.Now().UTC().Format(time.RFC3339), Kind: "message", File: fix, Result: "landed"}); err != nil {
 				r.t.Fatal(err)
 			}
 		}, "the head at the delivery of fix-round-1.md is unknown, so a commit since then is not proven; read the executor's answers"},
@@ -396,7 +397,7 @@ func TestGateRowWithoutFileThenNewHead(t *testing.T) {
 	r := newGateRig(t, gateReviewAnswer)
 	r.answered()
 	h1 := r.headSHA
-	if err := appendSendRow(r.taskDir, sendRow{At: time.Now().UTC().Format(time.RFC3339), Kind: "fix-round", File: filepath.Join(r.taskDir, "fix-round-1.md"), Head: h1, Result: "written", By: "gate"}); err != nil {
+	if err := executor.AppendSendRow(r.taskDir, executor.SendRow{At: time.Now().UTC().Format(time.RFC3339), Kind: "fix-round", File: filepath.Join(r.taskDir, "fix-round-1.md"), Head: h1, Result: "written", By: "gate"}); err != nil {
 		t.Fatal(err)
 	}
 	h2 := r.commitInWorktree("c.txt", "c\n", "fix: c")

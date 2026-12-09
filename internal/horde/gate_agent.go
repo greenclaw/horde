@@ -21,6 +21,7 @@ import (
 	"text/template" // nosemgrep: go.lang.security.audit.xss.import-text-template.import-text-template -- renders prompts for headless agents, never HTML
 	"time"
 
+	"horde/internal/executor"
 	"horde/internal/repo"
 )
 
@@ -283,7 +284,7 @@ func (g *gateRun) lead(why string) int {
 // send row, not the file, says a round was sent. A round the lead wrote and delivered counts as the gate's own.
 func (g *gateRun) fixRound(findings string, k int, delivered []sentRow, bad int) int {
 	failed := func(why string) int {
-		why = foldLines(why)
+		why = executor.FoldLines(why)
 		fmt.Fprintf(g.stdout, "fix round: failed (%s)\ngate: incomplete (fix round: %s)\n", why, why)
 		return 2
 	}
@@ -301,7 +302,7 @@ func (g *gateRun) fixRound(findings string, k int, delivered []sentRow, bad int)
 	}
 	top, last := 0, ""
 	for _, name := range names {
-		if m := fixRoundFile.FindStringSubmatch(filepath.Base(name)); m != nil {
+		if m := executor.FixRoundFile.FindStringSubmatch(filepath.Base(name)); m != nil {
 			if i, _ := strconv.Atoi(m[1]); i > top {
 				top, last = i, filepath.Base(name)
 			}
@@ -321,8 +322,8 @@ func (g *gateRun) fixRound(findings string, k int, delivered []sentRow, bad int)
 		n, resend = top, true
 	}
 	path := filepath.Join(g.dir, fmt.Sprintf("fix-round-%d.md", n))
-	if err := decisionNote(g.dir, path); err != nil {
-		return g.lead(foldLines(err.Error()))
+	if err := executor.DecisionNote(g.dir, path); err != nil {
+		return g.lead(executor.FoldLines(err.Error()))
 	}
 	if resend {
 		text, err := os.ReadFile(path)
@@ -342,8 +343,8 @@ func (g *gateRun) fixRound(findings string, k int, delivered []sentRow, bad int)
 	if row, mine, err := gateRow(g.dir, filepath.Base(path)); err != nil {
 		return failed(err.Error())
 	} else if !mine || row.Head != g.head { // a removed stale round, or a row left by a run that died: this head's row
-		row := sendRow{At: time.Now().UTC().Format(time.RFC3339), Kind: "fix-round", File: path, Head: g.head, Result: "written", By: "gate"}
-		if err := appendSendRow(g.dir, row); err != nil {
+		row := executor.SendRow{At: time.Now().UTC().Format(time.RFC3339), Kind: "fix-round", File: path, Head: g.head, Result: "written", By: "gate"}
+		if err := executor.AppendSendRow(g.dir, row); err != nil {
 			return failed(err.Error())
 		}
 	}
@@ -355,7 +356,7 @@ func (g *gateRun) fixRound(findings string, k int, delivered []sentRow, bad int)
 
 func (g *gateRun) sendRound(path string, n, k int, failed func(string) int) int {
 	var sendErr bytes.Buffer
-	if runSend([]string{g.dir, path}, g.stdout, io.MultiWriter(g.stderr, &sendErr)) != 0 {
+	if executor.RunSend([]string{g.dir, path}, g.stdout, io.MultiWriter(g.stderr, &sendErr)) != 0 {
 		return failed(fmt.Sprintf("fix-round-%d.md not delivered: %s", n, sendErr.String()))
 	}
 	fmt.Fprintf(g.stdout, "gate: fix round %d sent (%d findings)\n", n, k)
@@ -364,14 +365,14 @@ func (g *gateRun) sendRound(path string, n, k int, failed func(string) int) int 
 
 // maySent: a fix round whose send was neither refused nor failed (uncertain, say) may have reached the executor, so it
 // counts as sent: its number is taken, it counts toward the round limit and its file is never rewritten.
-func maySent(r sendRow) bool {
-	return fixRoundFile.MatchString(filepath.Base(r.File)) && !strings.HasPrefix(r.Result, "refused") && !strings.HasPrefix(r.Result, "failed")
+func maySent(r executor.SendRow) bool {
+	return executor.FixRoundFile.MatchString(filepath.Base(r.File)) && !strings.HasPrefix(r.Result, "refused") && !strings.HasPrefix(r.Result, "failed")
 }
 
 // lastRound is the last fix-round file that reached the executor, whoever wrote it.
 func lastRound(delivered []sentRow) (sentRow, bool) {
 	for i := len(delivered) - 1; i >= 0; i-- {
-		if fixRoundFile.MatchString(filepath.Base(delivered[i].File)) {
+		if executor.FixRoundFile.MatchString(filepath.Base(delivered[i].File)) {
 			return delivered[i], true
 		}
 	}
@@ -380,13 +381,13 @@ func lastRound(delivered []sentRow) (sentRow, bool) {
 
 // gateRow is the last row of sends.jsonl that records horde gate writing the fix-round file name; ok false when none
 // does. The last one names the head the file was built for.
-func gateRow(dir, name string) (row sendRow, ok bool, err error) {
+func gateRow(dir, name string) (row executor.SendRow, ok bool, err error) {
 	data, err := os.ReadFile(filepath.Join(dir, "sends.jsonl"))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return row, false, err
 	}
 	for _, line := range strings.Split(string(data), "\n") {
-		var r sendRow
+		var r executor.SendRow
 		if json.Unmarshal([]byte(line), &r) == nil && r.Kind == "fix-round" && r.By == "gate" && filepath.Base(r.File) == name {
 			row, ok = r, true
 		}

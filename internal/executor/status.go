@@ -1,4 +1,4 @@
-package horde
+package executor
 
 import (
 	"bytes"
@@ -24,9 +24,9 @@ import (
 
 const statusUsage = "usage: horde status <task dir>"
 
-var fixRoundRe = regexp.MustCompile(`^fix-round-([0-9]+)\.md$`)
+var FixRoundRe = regexp.MustCompile(`^fix-round-([0-9]+)\.md$`)
 
-type taskStatusRecord struct {
+type TaskStatusRecord struct {
 	At            string `json:"at"`
 	Head          string `json:"head"`
 	ExecutorState string `json:"executor_state"`
@@ -39,7 +39,7 @@ type assistantUsage struct {
 	CacheRead  int `json:"cache_read_input_tokens"`
 }
 
-func runStatus(args []string, stdout, stderr io.Writer) int {
+func RunStatus(args []string, stdout, stderr io.Writer) int {
 	if len(args) != 1 || strings.HasPrefix(args[0], "-") {
 		fmt.Fprintln(stderr, statusUsage)
 		return 64
@@ -65,7 +65,7 @@ func runStatus(args []string, stdout, stderr io.Writer) int {
 
 // writeStatusRecord saves what the view saw as status.json and returns the time it is stamped with.
 func writeStatusRecord(dir string, view statusView) (string, error) {
-	rec := taskStatusRecord{
+	rec := TaskStatusRecord{
 		At:            time.Now().UTC().Format(time.RFC3339),
 		Head:          view.head,
 		ExecutorState: view.executorState,
@@ -94,7 +94,7 @@ type statusView struct {
 	// Not printed: what `horde send` acts on.
 	tree    string
 	sess    deck.DeckSession
-	row     statusProfileRow
+	row     StatusProfileRow
 	sessErr error // why the session was not found; nil when sess and row are set
 }
 
@@ -229,7 +229,7 @@ func collectTaskStatus(dir string, brief report.BriefInfo) statusView {
 	return v
 }
 
-type statusProfileRow struct {
+type StatusProfileRow struct {
 	deck.DeckRow
 	Tool           string `json:"tool"`
 	Model          string `json:"model"`
@@ -240,24 +240,24 @@ type statusProfileRow struct {
 	Path           string `json:"path"`
 }
 
-func readStatusProfileRow(sess deck.DeckSession) (statusProfileRow, error) {
+func readStatusProfileRow(sess deck.DeckSession) (StatusProfileRow, error) {
 	out, err := repo.DoneRun(".", "agent-deck", deck.DeckArgs(sess.Profile, "list", "--json")...)
 	if err != nil {
-		return statusProfileRow{}, err
+		return StatusProfileRow{}, err
 	}
-	var rows []statusProfileRow
+	var rows []StatusProfileRow
 	if err := json.Unmarshal([]byte(out), &rows); err != nil {
-		return statusProfileRow{}, err
+		return StatusProfileRow{}, err
 	}
 	for _, r := range rows {
 		if r.ID == sess.ID {
 			return r, nil
 		}
 	}
-	return statusProfileRow{}, errors.New("session not listed in profile")
+	return StatusProfileRow{}, errors.New("session not listed in profile")
 }
 
-func sessionState(taskID string, r statusProfileRow, rowErr error) (display, record string) {
+func sessionState(taskID string, r StatusProfileRow, rowErr error) (display, record string) {
 	if rowErr != nil {
 		return fmt.Sprintf("unknown: %v", rowErr), "unknown"
 	}
@@ -288,9 +288,9 @@ func executorSessionForTree(tree, branch, claude, id string, byBranch bool) (dec
 	return deck.ExecutorSession(tree, claude, id, byBranch, treeDesc)
 }
 
-// taskExecutorLookup finds a task's executor session the same way horde status does.
+// TaskExecutorLookup finds a task's executor session the same way horde status does.
 // Returns (sess, found, err): found=false with err=nil means no worktree or no session uses it.
-func taskExecutorLookup(id string, sc report.StopCheck, hasSC bool, wts []deck.WorktreeEntry) (deck.DeckSession, bool, error) {
+func TaskExecutorLookup(id string, sc report.StopCheck, hasSC bool, wts []deck.WorktreeEntry) (deck.DeckSession, bool, error) {
 	var tree, branch string
 	byBranch := !hasSC
 	if hasSC {
@@ -318,20 +318,20 @@ func taskExecutorLookup(id string, sc report.StopCheck, hasSC bool, wts []deck.W
 	return sess, true, nil
 }
 
-func antigravityActivity(taskID string, r statusProfileRow) (time.Time, error) {
-	t, _, err := antigravityActivityNote(taskID, r)
+func antigravityActivity(taskID string, r StatusProfileRow) (time.Time, error) {
+	t, _, err := AntigravityActivityNote(taskID, r)
 	return t, err
 }
 
 // agyLookup is the conversation found for a task and what the caller should say about how: note is
-// shown in the state, wsErr is set when the workspace route failed (the title route answered).
+// shown in the state, WsErr is set when the workspace route failed (the title route answered).
 type agyLookup struct {
 	id    string
 	note  string
-	wsErr error
+	WsErr error
 }
 
-func antigravityActivityNote(taskID string, r statusProfileRow) (time.Time, agyLookup, error) {
+func AntigravityActivityNote(taskID string, r StatusProfileRow) (time.Time, agyLookup, error) {
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" {
 		return time.Time{}, agyLookup{}, errors.New("home directory is unknown")
@@ -345,8 +345,8 @@ func antigravityActivityNote(taskID string, r statusProfileRow) (time.Time, agyL
 	return t, lk, err
 }
 
-func antigravityState(taskID string, r statusProfileRow) (display, record string) {
-	mtime, lk, err := antigravityActivityNote(taskID, r)
+func antigravityState(taskID string, r StatusProfileRow) (display, record string) {
+	mtime, lk, err := AntigravityActivityNote(taskID, r)
 	if err != nil {
 		return fmt.Sprintf("unknown: %v", err), "unknown"
 	}
@@ -472,7 +472,7 @@ func newestAgyConv(convDir string, ids []string) (string, error) {
 	return bestID, nil
 }
 
-func findAgyConversation(taskID, convDir string, r statusProfileRow) (agyLookup, error) {
+func findAgyConversation(taskID, convDir string, r StatusProfileRow) (agyLookup, error) {
 	if r.Conversation != "" {
 		return agyLookup{id: r.Conversation}, nil
 	}
@@ -533,7 +533,7 @@ func findAgyConversation(taskID, convDir string, r statusProfileRow) (agyLookup,
 	if err != nil {
 		wsErr = errors.Join(wsErr, err)
 	} else if best != "" {
-		lk := agyLookup{id: best, wsErr: wsErr}
+		lk := agyLookup{id: best, WsErr: wsErr}
 		if wsErr != nil {
 			lk.note = fmt.Sprintf("; workspace lookup failed (%v), matched by title", wsErr)
 		}
@@ -680,7 +680,7 @@ func taskReportStatus(dir, tree string, treeErr error, sc report.StopCheck) stri
 		}
 	}
 	var outBuf, errBuf bytes.Buffer
-	code := report.RunReport(args, stdin, &outBuf, &errBuf)
+	code := report.RunReport(args, nil, &outBuf, &errBuf)
 	if code == 0 {
 		if treeErr != nil {
 			return fmt.Sprintf("status=%s, check=unknown (ledger rules skipped: %v)", status, treeErr)
@@ -712,7 +712,7 @@ func listFixRounds(dir string) string {
 		if e.IsDir() {
 			continue
 		}
-		if m := fixRoundRe.FindStringSubmatch(e.Name()); m != nil {
+		if m := FixRoundRe.FindStringSubmatch(e.Name()); m != nil {
 			n, err := strconv.Atoi(m[1])
 			if err == nil {
 				rounds = append(rounds, roundFile{n: n, name: e.Name()})
@@ -735,7 +735,7 @@ func listFixRounds(dir string) string {
 	return strings.Join(names, ", ")
 }
 
-func sessionContext(sess deck.DeckSession, meta statusProfileRow, rowErr error) string {
+func sessionContext(sess deck.DeckSession, meta StatusProfileRow, rowErr error) string {
 	if rowErr != nil {
 		return fmt.Sprintf("unknown: %v", rowErr)
 	}
@@ -776,7 +776,7 @@ func lastAssistantUsage(path string) (assistantUsage, bool, error) {
 	var last assistantUsage
 	found := false
 	buf := make([]byte, 1<<20)
-	err := eachLine(path, buf, func(line []byte) bool {
+	err := repo.EachLine(path, buf, func(line []byte) bool {
 		if !bytes.Contains(line, []byte(`"assistant"`)) || !bytes.Contains(line, []byte(`"usage"`)) {
 			return true
 		}

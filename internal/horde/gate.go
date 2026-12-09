@@ -23,6 +23,7 @@ import (
 	"syscall"
 	"time"
 
+	"horde/internal/executor"
 	"horde/internal/repo"
 	"horde/internal/report"
 
@@ -184,7 +185,7 @@ func runGate(args []string, stdout, stderr io.Writer) int {
 	}
 	if r, ok := lastRound(rows); ok && !claimed.Truncate(time.Second).After(r.at) {
 		if r.Result != "landed" && !strings.HasPrefix(r.Result, "delivered") { // it may never arrive: waiting would never end
-			fmt.Fprintf(stdout, "gate: lead decides (fix round %s delivery unproven: look, then send it again with horde send)\n", fixRoundFile.FindStringSubmatch(filepath.Base(r.File))[1])
+			fmt.Fprintf(stdout, "gate: lead decides (fix round %s delivery unproven: look, then send it again with horde send)\n", executor.FixRoundFile.FindStringSubmatch(filepath.Base(r.File))[1])
 			return 3
 		}
 		fmt.Fprintf(stdout, "waiting for the executor's answers to %s\ngate: waiting for the fix round\n", filepath.Base(r.File))
@@ -221,7 +222,7 @@ func isAncestor(tree, a, b string) bool {
 
 // sentRow is a message of sends.jsonl that reached the executor, with its time read.
 type sentRow struct {
-	sendRow
+	executor.SendRow
 	at time.Time
 }
 
@@ -233,7 +234,7 @@ func deliveredRows(dir string) (rows []sentRow, bad int, err error) {
 		return nil, 0, err
 	}
 	for _, line := range strings.Split(string(data), "\n") {
-		var r sendRow
+		var r executor.SendRow
 		switch {
 		case strings.TrimSpace(line) == "":
 		case json.Unmarshal([]byte(line), &r) != nil:
@@ -253,10 +254,10 @@ func deliveredRows(dir string) (rows []sentRow, bad int, err error) {
 // riskDeliveredByLead records the delivery horde cannot see: SendMessage to a subagent.
 func riskDeliveredByLead(dir string, stdout, stderr io.Writer) int {
 	path := filepath.Join(dir, riskName)
-	_, err := sendFileText(path)
+	_, err := executor.SendFileText(path)
 	if err == nil {
 		sc, _ := report.ReadStopCheck(dir) // the head is for the reader of the row only
-		err = appendSendRow(dir, sendRow{At: time.Now().UTC().Format(time.RFC3339), Kind: "message", File: path, Head: sc.Head, Result: "delivered: by the lead (--risk-delivered)"})
+		err = executor.AppendSendRow(dir, executor.SendRow{At: time.Now().UTC().Format(time.RFC3339), Kind: "message", File: path, Head: sc.Head, Result: "delivered: by the lead (--risk-delivered)"})
 	}
 	if err != nil {
 		fmt.Fprintln(stderr, "horde: gate:", err)
@@ -268,7 +269,7 @@ func riskDeliveredByLead(dir string, stdout, stderr io.Writer) int {
 
 func (g *gateRun) riskPhase() int {
 	failed := func(why string) int {
-		why = foldLines(why)
+		why = executor.FoldLines(why)
 		fmt.Fprintf(g.stdout, "risk list: failed (%s)\ngate: incomplete (risk list: %s)\n", why, why)
 		return 2
 	}
@@ -306,7 +307,7 @@ func (g *gateRun) riskPhase() int {
 		return 2
 	}
 	var sendErr bytes.Buffer
-	if runSend([]string{g.dir, path}, g.stdout, io.MultiWriter(g.stderr, &sendErr)) != 0 {
+	if executor.RunSend([]string{g.dir, path}, g.stdout, io.MultiWriter(g.stderr, &sendErr)) != 0 {
 		return failed("not delivered: " + sendErr.String())
 	}
 	fmt.Fprintln(g.stdout, "risk list: sent\ngate: risk list sent")
@@ -348,7 +349,7 @@ func (g *gateRun) reviewPhase(kinds []string, model string, delivered []sentRow,
 				defer wg.Done()
 				file, note, err := g.review(kind, model, prev, delivered)
 				if err != nil {
-					lines[i], missing[i] = fmt.Sprintf("review %s: failed (%s)", kind, foldLines(err.Error())), "review "+kind
+					lines[i], missing[i] = fmt.Sprintf("review %s: failed (%s)", kind, executor.FoldLines(err.Error())), "review "+kind
 					g.say(lines[i])
 					return
 				}
@@ -441,7 +442,7 @@ func (g *gateRun) review(kind, model string, prev *reviewRow, delivered []sentRo
 	}
 	if err := renameFile(tmp, file); err != nil {
 		copy := filepath.Join(g.dir, "reviews", name)
-		return copy, fmt.Sprintf("review %s: recorded, but %s could not be written (%v); the report is in %s", kind, file, foldLines(err.Error()), copy), nil
+		return copy, fmt.Sprintf("review %s: recorded, but %s could not be written (%v); the report is in %s", kind, file, executor.FoldLines(err.Error()), copy), nil
 	}
 	return file, "", nil
 }
@@ -464,7 +465,7 @@ func (g *gateRun) sentSince(ts string, delivered []sentRow) ([]string, error) {
 	}
 	var files []string
 	for _, r := range delivered {
-		if name := filepath.Base(r.File); !r.at.Before(since) && (name == riskName || fixRoundFile.MatchString(name)) {
+		if name := filepath.Base(r.File); !r.at.Before(since) && (name == riskName || executor.FixRoundFile.MatchString(name)) {
 			files = append(files, r.File)
 		}
 	}

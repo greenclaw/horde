@@ -1,4 +1,4 @@
-package horde
+package executor
 
 // horde model <task dir> <model> [reason...]: switches a running Claude Code executor to another model in place and,
 // only when agent-deck proves it, records a model row (with the reason) in sends.jsonl. The brief is not edited: its
@@ -19,7 +19,7 @@ import (
 
 const modelUsage = "usage: horde model <task dir> opus|sonnet|haiku [reason...]"
 
-func runModel(args []string, stdout, stderr io.Writer) int {
+func RunModel(args []string, stdout, stderr io.Writer) int {
 	if len(args) < 2 || !slices.Contains([]string{"opus", "sonnet", "haiku"}, args[1]) {
 		fmt.Fprintln(stderr, modelUsage)
 		return 64

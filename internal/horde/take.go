@@ -258,24 +258,3 @@ func writeClaim(path string, c takeClaim) error {
 	}
 	return repo.WriteAtomicMode(path, append(data, '\n'), 0o600)
 }
-
-type sendState struct {
-	State   string `json:"state"` // queued, typing, typed, uncertain, submitted, landed or failed
-	Reason  string `json:"reason"`
-	Settled bool   `json:"settled"` // typed or submitted will not change any more
-}
-
-func sendStatus(q queuedSend) (sendState, error) {
-	var st sendState
-	if q.SendID == "" {
-		return st, errors.New("agent-deck gave no send_id")
-	}
-	out, err := repo.DoneRun(".", "agent-deck", deck.DeckArgs(q.Profile, "session", "send-status", q.SendID, "--json")...)
-	if err != nil {
-		return st, err
-	}
-	if err := json.Unmarshal([]byte(out), &st); err != nil || st.State == "" {
-		return st, fmt.Errorf("agent-deck session send-status: no state in %q", out)
-	}
-	return st, nil
-}

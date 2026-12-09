@@ -21,6 +21,7 @@ import (
 	"unicode"
 
 	"horde/internal/deck"
+	"horde/internal/executor"
 	"horde/internal/feedback"
 	"horde/internal/repo"
 	"horde/internal/report"
@@ -334,7 +335,7 @@ func (s *watchState) checkSends(say, warn func(string, ...any)) {
 	var open []queuedSend
 	var delivered, failed, uncertain, unproven int
 	for _, q := range s.Sends {
-		st, err := sendStatus(q)
+		st, err := deck.SendStatus(q.Profile, q.SendID)
 		age := time.Since(q.At)
 		old := age > reofferAfter // long past the window: no answer will come
 		var exit *exec.ExitError
@@ -622,7 +623,7 @@ type watchSession struct {
 }
 
 type watchStatusProfile struct {
-	rows map[string]statusProfileRow
+	rows map[string]executor.StatusProfileRow
 	err  error
 }
 
@@ -686,14 +687,14 @@ func (wd *watchDeck) loadProfile(profile string) watchStatusProfile {
 		wd.Deck.Profiles[profile] = deck.DeckProfile{Err: err}
 		return p
 	}
-	var rows []statusProfileRow
+	var rows []executor.StatusProfileRow
 	if err := json.Unmarshal([]byte(out), &rows); err != nil {
 		p := watchStatusProfile{err: err}
 		wd.statusProfs[profile] = p
 		wd.Deck.Profiles[profile] = deck.DeckProfile{Err: err}
 		return p
 	}
-	sByID := make(map[string]statusProfileRow, len(rows))
+	sByID := make(map[string]executor.StatusProfileRow, len(rows))
 	dByID := make(map[string]deck.DeckRow, len(rows))
 	for _, r := range rows {
 		sByID[r.ID] = r
@@ -710,14 +711,14 @@ func (wd *watchDeck) live(s deck.DeckSession) (bool, error) {
 	return wd.Deck.Live(s)
 }
 
-func (wd *watchDeck) statusRow(s watchSession) (statusProfileRow, error) {
+func (wd *watchDeck) statusRow(s watchSession) (executor.StatusProfileRow, error) {
 	p := wd.loadProfile(s.Profile)
 	if p.err != nil {
-		return statusProfileRow{}, fmt.Errorf("statuses of profile %s: %w", s.Profile, p.err)
+		return executor.StatusProfileRow{}, fmt.Errorf("statuses of profile %s: %w", s.Profile, p.err)
 	}
 	r, ok := p.rows[s.ID]
 	if !ok {
-		return statusProfileRow{}, errors.New("session not listed in profile")
+		return executor.StatusProfileRow{}, errors.New("session not listed in profile")
 	}
 	if r.Tool == "" {
 		r.Tool = s.Tool
@@ -923,10 +924,10 @@ func collectExecutorEvents(repoTasks map[string][]string, wd *watchDeck, state *
 					continue
 				}
 			}
-			// ponytail: taskExecutorLookup calls deck.ExecutorSession, which runs one
+			// ponytail: executor.TaskExecutorLookup calls deck.ExecutorSession, which runs one
 			// `agent-deck list --json -all` per open task per tick (N+1); upgrade by passing
 			// the tick's session list into deck.ExecutorSession when internal/deck may change.
-			deckSess, hasExec, execErr := taskExecutorLookup(taskID, sc, hasSC, wts)
+			deckSess, hasExec, execErr := executor.TaskExecutorLookup(taskID, sc, hasSC, wts)
 			var execSess watchSession
 			if execErr != nil {
 				warn("%s: executor session lookup: %v", taskID, execErr)
@@ -967,9 +968,9 @@ func collectExecutorEvents(repoTasks map[string][]string, wd *watchDeck, state *
 					warn("%s: executor status lookup failed: %v", taskID, rowErr)
 					markErr()
 				} else if row.Tool == "antigravity" {
-					mtime, lk, actErr := antigravityActivityNote(taskID, row)
-					if lk.wsErr != nil {
-						warn("%s: antigravity workspace lookup failed, matched by title: %v", taskID, lk.wsErr)
+					mtime, lk, actErr := executor.AntigravityActivityNote(taskID, row)
+					if lk.WsErr != nil {
+						warn("%s: antigravity workspace lookup failed, matched by title: %v", taskID, lk.WsErr)
 					}
 					if actErr != nil {
 						warn("%s: antigravity status unknown: %v", taskID, actErr)

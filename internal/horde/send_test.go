@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"horde/internal/executor"
 	"horde/internal/testkit"
 )
 
@@ -48,9 +49,9 @@ esac
 	testkit.Write(t, filepath.Join(r.fake, "set.exit"), "0")
 	r.msg = filepath.Join(t.TempDir(), "fix-round-1.md")
 	testkit.Write(t, r.msg, "drop round 3; $(touch nope) \"quoted\"\n")
-	every, limit := sendPollEvery, sendPollLimit
-	sendPollEvery, sendPollLimit = time.Millisecond, 200*time.Millisecond
-	t.Cleanup(func() { sendPollEvery, sendPollLimit = every, limit })
+	every, limit := executor.SendPollEvery, executor.SendPollLimit
+	executor.SendPollEvery, executor.SendPollLimit = time.Millisecond, 200*time.Millisecond
+	t.Cleanup(func() { executor.SendPollEvery, executor.SendPollLimit = every, limit })
 	return r
 }
 
@@ -80,7 +81,7 @@ func (r *sendRig) delivery(reply string) {
 func (r *sendRig) looked(age time.Duration) string {
 	r.t.Helper()
 	at := time.Now().Add(-age).UTC().Format(time.RFC3339)
-	b, err := json.Marshal(taskStatusRecord{At: at, Head: r.headSHA, ExecutorState: "waiting", Branch: "feature/task/SD-1"})
+	b, err := json.Marshal(executor.TaskStatusRecord{At: at, Head: r.headSHA, ExecutorState: "waiting", Branch: "feature/task/SD-1"})
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -106,11 +107,11 @@ func (r *sendRig) sends() []string {
 	return calls
 }
 
-func (r *sendRig) rows() []sendRow {
+func (r *sendRig) rows() []executor.SendRow {
 	r.t.Helper()
-	var rows []sendRow
+	var rows []executor.SendRow
 	for _, line := range strings.Split(strings.TrimSpace(testkit.Read(r.t, filepath.Join(r.taskDir, "sends.jsonl"))), "\n") {
-		var row sendRow
+		var row executor.SendRow
 		if err := json.Unmarshal([]byte(line), &row); err != nil {
 			r.t.Fatalf("row %q: %v", line, err)
 		}
@@ -119,7 +120,7 @@ func (r *sendRig) rows() []sendRow {
 	return rows
 }
 
-func (r *sendRig) onlyRow() sendRow {
+func (r *sendRig) onlyRow() executor.SendRow {
 	r.t.Helper()
 	rows := r.rows()
 	if len(rows) != 1 {
@@ -270,7 +271,7 @@ func afterSummary(t *testing.T, out string) string {
 
 func (r *sendRig) statusHead() string {
 	r.t.Helper()
-	var rec taskStatusRecord
+	var rec executor.TaskStatusRecord
 	if err := json.Unmarshal([]byte(testkit.Read(r.t, filepath.Join(r.taskDir, "status.json"))), &rec); err != nil {
 		r.t.Fatal(err)
 	}
@@ -450,7 +451,7 @@ func TestSendWaitsForTheFinalState(t *testing.T) {
 	executable(t, filepath.Join(r.bin, "agent-deck"), strings.Replace(testkit.Read(t, filepath.Join(r.bin, "agent-deck")),
 		`"session send-status") cat "$FAKE/delivery.json" ;;`,
 		`"session send-status") echo x >> "$FAKE/asked"; if [ "$(wc -l < "$FAKE/asked")" -lt 3 ]; then echo '{"state":"typed"}'; else cat "$FAKE/delivery.json"; fi ;;`, 1))
-	sendPollLimit = time.Minute
+	executor.SendPollLimit = time.Minute
 	if code, out, errOut := r.send(r.taskDir, r.msg); code != 0 || !strings.Contains(out, "send: landed") {
 		t.Fatalf("exit %d: %q %q", code, out, errOut)
 	}
@@ -740,42 +741,6 @@ func TestSendKeepModelNeedsFixRound(t *testing.T) {
 	}
 }
 
-func TestEscalationTrigger(t *testing.T) {
-	sonnet := statusProfileRow{Tool: "claude", Model: "claude-sonnet-5-5"}
-	for text, want := range map[string]bool{
-		"- [execution] x":       true,
-		"* [execution] x":       true,
-		"3. [execution] x":      true,
-		"  [execution] x":       true,
-		"[execution] x":         true,
-		"-[execution] x":        false,
-		"- [fix] [execution] x": false,
-		"see [execution] x":     false,
-		"- [review] F1 | x":     true, // a round horde gate wrote
-		"- [fix] [review] x":    false,
-	} {
-		if got := escalates("fix-round-2.md", "a\n"+text+"\nb", sonnet); got != want {
-			t.Errorf("%q: got %v", text, got)
-		}
-	}
-	for file, want := range map[string]bool{"fix-round-2.md": true, "fix-round-10.md": true, "fix-round-1.md": false, "fix-round-x.md": false, "my-fix-round-2.md": false, "fix-round-2.md.bak": false} {
-		if got := escalates(file, "- [execution] x", sonnet); got != want {
-			t.Errorf("%s: got %v", file, got)
-		}
-	}
-}
-
-// The delegate skill tells the lead to label findings "- [execution] text"; the trigger must read exactly that.
-func TestSkillLabelMatchesTrigger(t *testing.T) {
-	skill := testkit.Read(t, "../../skills/delegate/SKILL.md")
-	if !strings.Contains(skill, "- [execution]") {
-		t.Fatal("skills/delegate/SKILL.md no longer states the label format `- [execution]`")
-	}
-	if !escalates("fix-round-2.md", "- [execution] text\n", statusProfileRow{Tool: "claude", Model: "sonnet"}) {
-		t.Error("the label format the skill states does not trigger the escalation")
-	}
-}
-
 // Live: HORDE_LIVE_SESSION=<id of a sonnet claude session> runs the whole path against the real agent-deck.
 func TestLiveEscalation(t *testing.T) {
 	id := os.Getenv("HORDE_LIVE_SESSION")
@@ -803,7 +768,7 @@ HOME=` + home + ` PATH=` + origPath + ` exec ` + real + ` "$@"
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	b, _ := json.Marshal([]map[string]string{{"id": id, "title": "SD-1", "path": r.worktree, "profile": "personal"}})
 	testkit.Write(t, filepath.Join(r.fake, "all.json"), string(b))
-	sendPollEvery, sendPollLimit = time.Second, 3*time.Minute
+	executor.SendPollEvery, executor.SendPollLimit = time.Second, 3*time.Minute
 	code, out, errOut := r.send(r.taskDir, r.fixRound(2, executionRound))
 	t.Logf("exit %d, stdout: %q, stderr: %q", code, out, errOut)
 	for _, row := range r.rows() {
@@ -909,24 +874,4 @@ func TestSendKeepModelStillNeedsDecisionNote(t *testing.T) {
 func (r *sendRig) deckLogOrEmpty() string {
 	b, _ := os.ReadFile(filepath.Join(r.fake, "deck.log"))
 	return string(b)
-}
-
-// sends.jsonl is read back by later runs: field order and omitempty are pinned.
-func TestSendRowBytes(t *testing.T) {
-	dir := t.TempDir()
-	for _, row := range []sendRow{
-		{At: "a", Kind: "model", Head: "h", Result: "switched", Model: "opus", Reason: "r"},
-		{At: "a", Kind: "message", File: "f", Head: "h", StatusAt: "s", Result: "landed", SendID: "i"},
-	} {
-		if err := appendSendRow(dir, row); err != nil {
-			t.Fatal(err)
-		}
-	}
-	got, err := os.ReadFile(filepath.Join(dir, "sends.jsonl"))
-	want := `{"at":"a","kind":"model","file":"","head":"h","status_at":"","result":"switched","send_id":"","model":"opus","reason":"r"}
-{"at":"a","kind":"message","file":"f","head":"h","status_at":"s","result":"landed","send_id":"i"}
-`
-	if err != nil || string(got) != want {
-		t.Fatalf("%v:\n%s", err, got)
-	}
 }

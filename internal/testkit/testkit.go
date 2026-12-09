@@ -272,3 +272,18 @@ func FbRows[R any](t *testing.T, dir string) []R {
 	}
 	return rows
 }
+
+// AgySummariesDB builds a WAL-mode conversation_summaries.db like agy's (full columns, no -shm left
+// behind), with one row per [id, nesting_depth, workspace uri, title].
+func AgySummariesDB(t *testing.T, cli string, rows [][4]string) {
+	t.Helper()
+	sql := "pragma journal_mode=wal; create table conversation_summaries (conversation_id text, title text, workspace_uris text, nesting_depth integer not null default 0);"
+	for _, r := range rows {
+		sql += fmt.Sprintf("insert into conversation_summaries values ('%s','%s','[\"%s\"]',%s);", r[0], r[3], r[2], r[1])
+	}
+	db := filepath.Join(cli, "conversation_summaries.db")
+	if out, err := exec.Command("sqlite3", db, sql).CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	_ = os.Remove(db + "-shm")
+}

@@ -5,7 +5,6 @@ package horde
 // so every file of the side is read, line by line.
 
 import (
-	"bufio"
 	"bytes"
 	"errors"
 	"io/fs"
@@ -23,8 +22,6 @@ import (
 const (
 	eventRefusal = "refusal"
 	eventStop    = "stop"
-
-	maxLine = 256 << 20 // a longer transcript line is reported as unreadable
 )
 
 type group struct {
@@ -94,20 +91,6 @@ func refusalKey(tool, reason string) string {
 	reason = collapseSpace(backtickRe.ReplaceAllLiteralString(reason, "`…`"))
 	reason, _, _ = strings.Cut(reason, ". ")
 	return tool + ": " + firstRunes(reason, 160)
-}
-
-// eachLine calls fn for every line of a file until it returns false; the slice is valid only during the call.
-func eachLine(path string, buf []byte, fn func([]byte) bool) error {
-	f, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	sc := bufio.NewScanner(f)
-	sc.Buffer(buf, maxLine)
-	for sc.Scan() && fn(sc.Bytes()) {
-	}
-	return sc.Err()
 }
 
 // partsText is a message or tool_result content as text: a string, or its text parts.
@@ -251,7 +234,7 @@ func (d *digest) readTranscripts(home string) error {
 
 // readEvents merges the events of one transcript into events, keeping the earliest occurrence of each id.
 func (d *digest) readEvents(path string, kind int, buf []byte, events map[eventID]occurrence) error {
-	return eachLine(path, buf, func(line []byte) bool {
+	return repo.EachLine(path, buf, func(line []byte) bool {
 		if !mayHoldEvent(line) {
 			return true
 		}

@@ -22,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	"horde/internal/executor"
 	"horde/internal/repo"
 	"horde/internal/report"
 )
@@ -58,7 +59,7 @@ func runReview(args []string, stdout, stderr io.Writer) int {
 		_, err = recordReview(dir, args[1], args[2], head, stdout)
 	}
 	if err != nil {
-		fmt.Fprintln(stderr, "horde: review refused:", foldLines(err.Error()))
+		fmt.Fprintln(stderr, "horde: review refused:", executor.FoldLines(err.Error()))
 		return 1
 	}
 	return 0
@@ -265,29 +266,4 @@ func reviewGate(taskDir string, head string, skipHead bool) string {
 		return ""
 	}
 	return strings.Join(missing, "; ") + "; record it with horde review " + taskDir + " <kind> <file>"
-}
-
-// decisionNote refuses a fix-round-N.md with N >= 3 unless the lead's decision-round-N.md exists and has text.
-func decisionNote(dir, file string) error {
-	m := fixRoundFile.FindStringSubmatch(filepath.Base(file))
-	if m == nil {
-		return nil
-	}
-	n, err := strconv.Atoi(m[1])
-	if err != nil {
-		return fmt.Errorf("%s: the round number is not readable; name the file fix-round-<N>.md with a small N", filepath.Base(file))
-	}
-	if n < 3 {
-		return nil
-	}
-	round := strconv.Itoa(n) // fix-round-03.md is round 3
-	note := filepath.Join(dir, "decision-round-"+round+".md")
-	data, err := os.ReadFile(note)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("cannot read %s: %w", note, err)
-	}
-	if len(bytes.TrimSpace(data)) == 0 {
-		return fmt.Errorf("round %s needs the lead's decision on the labels first: write %s (delegate skill step 6.4)", round, note)
-	}
-	return nil
 }

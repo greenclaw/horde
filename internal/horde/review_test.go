@@ -179,26 +179,6 @@ func TestShipRefusesTamperedReviewRecords(t *testing.T) {
 	}
 }
 
-func TestDecisionNote(t *testing.T) {
-	dir := t.TempDir()
-	for file, wantErr := range map[string]bool{"fix-round-1.md": false, "fix-round-2.md": false, "notes.md": false, "fix-round-3.md": true, "fix-round-03.md": true, "/x/fix-round-12.md": true} {
-		if err := decisionNote(dir, file); (err != nil) != wantErr {
-			t.Errorf("%s: %v", file, err)
-		}
-	}
-	if err := decisionNote(dir, "fix-round-3.md"); err == nil || !strings.Contains(err.Error(), "decision-round-3.md") {
-		t.Errorf("%v", err)
-	}
-	testkit.Write(t, filepath.Join(dir, "decision-round-3.md"), " \n")
-	if decisionNote(dir, "fix-round-3.md") == nil {
-		t.Error("empty note accepted")
-	}
-	testkit.Write(t, filepath.Join(dir, "decision-round-3.md"), "mostly [brief]: rewrite\n")
-	if err := decisionNote(dir, "fix-round-03.md"); err != nil {
-		t.Error(err)
-	}
-}
-
 func TestRequiredReviewKindsRefusals(t *testing.T) {
 	_, taskDir := testkit.TaskFixture(t)
 	for _, v := range []string{"lead", "lead (fresh reviewer) | none", "lead (fresh reviewer + the matching specialist: ui)", "lead (something else)"} {
@@ -230,19 +210,6 @@ func TestAppendLineAddsMissingNewline(t *testing.T) {
 	testkit.Write(t, p, "a")
 	if err := appendLine(p, []byte("b\n")); err != nil || testkit.Read(t, p) != "a\nb\n" {
 		t.Errorf("%v %q", err, testkit.Read(t, p))
-	}
-}
-
-func TestDecisionNoteEdges(t *testing.T) {
-	dir := t.TempDir()
-	if decisionNote(dir, "fix-round-99999999999999999999.md") == nil {
-		t.Error("overflow fails open")
-	}
-	if err := os.Mkdir(filepath.Join(dir, "decision-round-3.md"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := decisionNote(dir, "fix-round-3.md"); err == nil || !strings.Contains(err.Error(), "cannot read") {
-		t.Errorf("%v", err)
 	}
 }
 
