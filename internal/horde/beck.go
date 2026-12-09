@@ -43,13 +43,18 @@ func profileField(text, key string) string {
 		if !ok || k != key {
 			continue
 		}
-		v = strings.TrimSpace(anyCommentRe.ReplaceAllString(v, ""))
-		if rest, ok := strings.CutPrefix(v, "TODO (default:"); ok {
-			v = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(rest), ")"))
-		}
-		return v
+		return profileFieldValue(v)
 	}
 	return ""
+}
+
+// profileFieldValue is a profile value as profileField reads it: comments cut, "TODO (default: X)" read as X.
+func profileFieldValue(v string) string {
+	v = strings.TrimSpace(anyCommentRe.ReplaceAllString(v, ""))
+	if rest, ok := strings.CutPrefix(v, "TODO (default:"); ok {
+		v = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(rest), ")"))
+	}
+	return v
 }
 
 // profileList splits a comma-separated profile value; TODO, none and empty give no entries.

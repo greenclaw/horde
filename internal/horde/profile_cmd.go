@@ -19,8 +19,9 @@ const profileUsage = "usage: horde profile set <key> <value...> [--dir <dir>]"
 // ship runs unsandboxed through sh -c. A key is refused when its normalised form starts with one of them.
 var profileRefused = []string{"beck", "code dirs", "open dirs", "ship command"}
 
-// profileMarkRe is the indent and list marker repo.ProfileLine skips before a key.
-var profileMarkRe = regexp.MustCompile(`^\s*(?:[-*+] +)?`)
+// profileMarkRe is the indent and the list markers before a key (repo.ProfileLine skips one marker; every one is cut here,
+// so "- - Ship command" is still refused).
+var profileMarkRe = regexp.MustCompile(`^\s*(?:[-*+]\s+)*`)
 
 // profileNorm is the key a profile line is matched by: indent and list marker cut as repo.ProfileLine does, trimmed, cut
 // at its " (" label, lower case.
@@ -52,28 +53,44 @@ func profileSetRefusal(key, value string) string {
 	return ""
 }
 
-// profileSetText rewrites the value of the first line whose normalised key equals key's (after the indent and list marker
-// repo.ProfileLine skips), keeping that prefix, its label and its comment, or appends "key: value". It returns the new
-// text and the old value.
-func profileSetText(text, key, value string) (string, string) {
+// profileLineKey is a line's key: the text before its first ":" outside parentheses, so a label may hold ":".
+func profileLineKey(body string) (string, bool) {
+	depth := 0
+	for i, c := range body {
+		switch {
+		case c == '(':
+			depth++
+		case c == ')' && depth > 0:
+			depth--
+		case c == ':' && depth == 0:
+			return body[:i], true
+		}
+	}
+	return "", false
+}
+
+// profileSetText rewrites the value of the first line whose normalised key equals key's (after the indent and list
+// markers), keeping that prefix, its label and its comments, or appends "key: value". It returns the new text, the old
+// value, the written line and the key a reader finds it by (the line's key without its label).
+func profileSetText(text, key, value string) (out, old, line, readKey string) {
 	lines := strings.Split(text, "\n")
-	for i, line := range lines {
-		pre := profileMarkRe.FindString(line)
-		body := line[len(pre):]
-		if !profileKeyRe.MatchString(body) {
+	for i, l := range lines {
+		pre := profileMarkRe.FindString(l)
+		body := l[len(pre):]
+		k, ok := profileLineKey(body)
+		if !ok || profileNorm(k) != profileNorm(key) {
 			continue
 		}
-		k, _, _ := strings.Cut(body, ":")
-		if profileNorm(k) == profileNorm(key) {
-			old := profileField(body, k)
-			lines[i] = pre + k + ": " + value + anyCommentRe.FindString(body)
-			return strings.Join(lines, "\n"), old
-		}
+		lines[i] = pre + k + ": " + value + strings.Join(anyCommentRe.FindAllString(body, -1), "")
+		readKey, _, _ = strings.Cut(strings.TrimSpace(k), " (")
+		return strings.Join(lines, "\n"), profileFieldValue(body[len(k)+1:]), lines[i], readKey
 	}
 	if text != "" && !strings.HasSuffix(text, "\n") {
 		text += "\n"
 	}
-	return text + profileKey(key) + ": " + value + "\n", ""
+	line = profileKey(key) + ": " + value
+	readKey, _, _ = strings.Cut(profileKey(key), " (")
+	return text + line + "\n", "", line, readKey
 }
 
 // profileKey is key as written: indent and list marker cut, trimmed.
@@ -117,16 +134,28 @@ func runProfile(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "profile: refused no %s: run horde init first\n", path)
 		return 1
 	}
-	text, old := profileSetText(string(data), key, value)
+	text, old, line, readKey := profileSetText(string(data), key, value)
+	// the readers take the first line starting with the key (repo.ProfileLine): a set they would not see is refused
+	if got, ok := repo.ProfileLine([]byte(text), readKey); !ok || got != profileReadForm(line) {
+		fmt.Fprintf(stdout, "profile: refused the readers would read %q for %s, not the written %q: edit %s by hand\n", got, readKey, line, path)
+		return 1
+	}
 	if err := repo.WriteAtomic(path, []byte(text)); err != nil {
 		fmt.Fprintln(stdout, "profile: refused", err)
 		return 1
 	}
 	fmt.Fprintf(stdout, "profile: %s: %s -> %s\n", profileKey(key), old, value)
 	if err := profileLog(main, profileKey(key), old, value); err != nil {
-		fmt.Fprintln(stderr, "horde profile: log:", err)
+		fmt.Fprintln(stdout, "profile: written, but the beck log row failed:", err)
+		return 1
 	}
 	return 0
+}
+
+// profileReadForm is line as repo.ProfileLine returns it.
+func profileReadForm(line string) string {
+	got, _ := repo.ProfileLine([]byte(line), "")
+	return got
 }
 
 // profileLog appends a profile-set row to <data dir>/beck/log.jsonl when the repository has a beck (its settings file).

@@ -83,7 +83,7 @@ func TestProfileSetRefusals(t *testing.T) {
 		{"Beck", "off"}, {"Code dirs", "none"}, {"Open dirs", "docs"}, {"beck", "on"}, {" Code dirs", "none"},
 		{"Code dirs (x)", "none"}, {"Ship command", "make ship"}, {"Ship commandX", "merge"},
 		{"Ship command (the lead runs it through `horde ship`; `{pr}` is the pull request number)", "make ship"},
-		{"- Ship command", "make ship"}, {"* Code dirs", "none"}, {"  + Beck", "on"},
+		{"- Ship command", "make ship"}, {"- - Ship command", "x"}, {"* Code dirs", "none"}, {"  + Beck", "on"},
 		{"Lint\nBeck", "on"}, {"", "x"}, {"a:b", "x"}, {"a <!-- c", "x"}, {"Lint", ""}, {"Lint", "a\nBeck: on"},
 	} {
 		if code, out := profileSet(main, args...); code != 1 || !strings.Contains(out, "refused") {
@@ -122,6 +122,53 @@ func TestProfileSetListLineAndDirWord(t *testing.T) {
 	var out, errb bytes.Buffer
 	if code := run([]string{"profile", "set", "Lint", "x", "--dir"}, &out, &errb); code != 64 {
 		t.Errorf("bare --dir: exit %d", code)
+	}
+}
+
+func TestProfileSetLineForms(t *testing.T) {
+	for _, c := range []struct{ before, key, value, after string }{
+		{"Tests (unit, fast): make t\n", "Tests", "make all", "Tests (unit, fast): make all\n"},
+		{"Foo (note: x): v\n", "Foo", "new", "Foo (note: x): new\n"},
+		{"Lint: a <!-- one --> <!-- two -->\n", "Lint", "b", "Lint: b <!-- one --> <!-- two -->\n"},
+		{"Post_accept: a\n", "Post_accept", "b", "Post_accept: b\n"},
+	} {
+		main, p := profileSetRepo(t, c.before)
+		if code, out := profileSet(main, c.key, c.value); code != 0 {
+			t.Errorf("%q: exit %d: %s", c.before, code, out)
+		}
+		if got := testkit.Read(t, p); got != c.after {
+			t.Errorf("%q: profile %q, want %q", c.before, got, c.after)
+		}
+	}
+}
+
+func TestProfileSetRefusesShadowedLine(t *testing.T) { // an earlier "Lint extra" line is what the readers would take
+	main, p := profileSetRepo(t, "Lint extra: a\n")
+	if code, out := profileSet(main, "Lint", "b"); code != 1 || !strings.Contains(out, "refused") {
+		t.Errorf("exit %d: %s", code, out)
+	}
+	if got := testkit.Read(t, p); got != "Lint extra: a\n" {
+		t.Errorf("profile changed: %q", got)
+	}
+}
+
+func TestProfileSetNoBeckNoLogDirEqMissingProfile(t *testing.T) {
+	main, p := profileSetRepo(t, profileMD)
+	var out, errb bytes.Buffer
+	if code := run([]string{"profile", "set", "Lint", "x", "--dir=" + main}, &out, &errb); code != 0 {
+		t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
+	}
+	if profileField(testkit.Read(t, p), "Lint") != "x" {
+		t.Errorf("--dir= not used")
+	}
+	if _, err := os.Stat(filepath.Join(os.Getenv("HORDE_HOME"), "beck", "log.jsonl")); !os.IsNotExist(err) {
+		t.Errorf("log row without a beck: %v", err)
+	}
+	if err := os.Remove(p); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := profileSet(main, "Lint", "x"); code != 1 || !strings.Contains(out, "horde init") {
+		t.Errorf("missing profile: exit %d: %s", code, out)
 	}
 }
 
