@@ -370,9 +370,15 @@ func (g *gateRun) devReviewCall() string {
 	if g.tree == "" {
 		return "stop-check.json names no tree: claim completion again from the task's tree, then run dev-review-gate on it"
 	}
-	branch, _ := repo.GitOut("-C", g.tree, "branch", "--show-current")
-	args := fmt.Sprintf("args: {tree: %q, branch: %q, head: %q}", g.tree, branch, g.head)
-	return fmt.Sprintf("run Workflow({name: \"dev-review-gate\", %s}) (Workflow({scriptPath: \"~/.claude/workflows/dev-review-gate.js\", args: ...}) for a session started before a workflow edit), then horde review %s dev-review-gate <file>", args, g.dir)
+	args := fmt.Sprintf("args: {tree: %q, head: %q}", g.tree, g.head)
+	if branch, _ := repo.GitOut("-C", g.tree, "branch", "--show-current"); branch != "" {
+		args = fmt.Sprintf("args: {tree: %q, branch: %q, head: %q}", g.tree, branch, g.head)
+	} // else the tree is on a detached HEAD: no branch to name, the lead adds it
+	dir, err := filepath.Abs(g.dir)
+	if err != nil {
+		dir = g.dir
+	}
+	return fmt.Sprintf("run Workflow({name: \"dev-review-gate\", %s}), or Workflow({scriptPath: \"~/.claude/workflows/dev-review-gate.js\", %s}) for a session started before a workflow edit, then horde review %s dev-review-gate <file>", args, args, dir)
 }
 
 func (g *gateRun) lead(why string) int {
