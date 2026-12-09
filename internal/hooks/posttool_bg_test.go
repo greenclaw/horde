@@ -56,21 +56,30 @@ func TestBackgroundMarkerInResponse(t *testing.T) {
 	cases := []struct {
 		name   string
 		resp   map[string]any
-		inBG   bool // tool_input.run_in_background
+		inBG   any // tool_input.run_in_background; nil leaves it unset, as in the captured event
 		bg, ok bool
 	}{
-		{"normal finished call", finished, false, false, true},
+		{"normal finished call", finished, nil, false, true},
+		{"normal finished call, run_in_background false", finished, false, false, true},
+		{"marker, run_in_background unset", map[string]any{"interrupted": false, "backgroundTaskId": "b3"}, nil, true, true},
+		{"marker, run_in_background false", map[string]any{"interrupted": false, "backgroundTaskId": "b4"}, false, true, true},
+		{"nested marker", map[string]any{"interrupted": false, "meta": map[string]any{"task": []any{map[string]any{"backgroundTaskId": "b5"}}}}, nil, true, true},
+		{"nested falsy marker", map[string]any{"interrupted": false, "meta": []any{map[string]any{"backgrounded": false}}}, nil, false, true},
 		{"run_in_background true", map[string]any{"interrupted": false, "backgroundTaskId": "b1"}, true, true, true},
 		{"run_in_background true, bare response", finished, true, true, true},
-		{"backgroundedByUser true", map[string]any{"interrupted": false, "backgroundedByUser": true}, false, true, true},
-		{"assistantAutoBackgrounded true", map[string]any{"interrupted": false, "assistantAutoBackgrounded": true}, false, true, true},
-		{"non-zero number", map[string]any{"interrupted": false, "BackgroundPid": float64(7)}, false, true, true},
-		{"interrupted and marked", map[string]any{"interrupted": true, "backgroundTaskId": "b2"}, false, true, false},
-		{"false, empty string and zero are no marker", map[string]any{"interrupted": false, "backgroundedByUser": false, "backgroundTaskId": "", "backgroundCount": float64(0)}, false, false, true},
+		{"backgroundedByUser true", map[string]any{"interrupted": false, "backgroundedByUser": true}, nil, true, true},
+		{"assistantAutoBackgrounded true", map[string]any{"interrupted": false, "assistantAutoBackgrounded": true}, nil, true, true},
+		{"non-zero number", map[string]any{"interrupted": false, "BackgroundPid": float64(7)}, nil, true, true},
+		{"interrupted and marked", map[string]any{"interrupted": true, "backgroundTaskId": "b2"}, nil, true, false},
+		{"false, empty string and zero are no marker", map[string]any{"interrupted": false, "backgroundedByUser": false, "backgroundTaskId": "", "backgroundCount": float64(0)}, nil, false, true},
 	}
 	for _, c := range cases {
+		in := map[string]any{"command": "go test ./..."}
+		if c.inBG != nil {
+			in["run_in_background"] = c.inBG
+		}
 		ev := map[string]any{"session_id": "REDACTED-SESSION", "cwd": mainDir, "hook_event_name": "PostToolUse", "tool_name": "Bash",
-			"tool_input": map[string]any{"command": "go test ./...", "run_in_background": c.inBG}, "tool_use_id": "toolu_A", "tool_response": c.resp}
+			"tool_input": in, "tool_use_id": "toolu_A", "tool_response": c.resp}
 		row := postToolRow(t, mainDir, ev)
 		if (row["bg"] == true) != c.bg || row["ok"] != c.ok {
 			t.Errorf("%s: want bg=%v ok=%v, got %v", c.name, c.bg, c.ok, row)

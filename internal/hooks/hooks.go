@@ -286,28 +286,39 @@ func postTool(ev map[string]any) {
 	_ = report.AppendLedger(filepath.Join(main, ".horde", "ledger", session+".jsonl"), e)
 }
 
-// backgroundMarked fails safe: any tool_response key naming "background" whose value is true, a non-empty string or
-// a non-zero number marks the call as backgrounded (Claude Code 2.1.340 sends backgroundTaskId; testdata). OK stays
-// as for run_in_background: a bg row never proves a check.
-func backgroundMarked(resp map[string]any) bool {
-	for k, v := range resp {
-		if !strings.Contains(strings.ToLower(k), "background") {
-			continue
-		}
-		switch v := v.(type) {
-		case bool:
-			if v {
+// backgroundMarked fails safe: any key naming "background", at any depth of tool_response, whose value is true, a
+// non-empty string or a non-zero number marks the call as backgrounded (Claude Code 2.1.340 sends a top-level
+// backgroundTaskId; testdata). OK stays as for run_in_background: a bg row never proves a check.
+func backgroundMarked(v any) bool {
+	switch v := v.(type) {
+	case map[string]any:
+		for k, x := range v {
+			if strings.Contains(strings.ToLower(k), "background") && truthy(x) {
 				return true
 			}
-		case string:
-			if v != "" {
-				return true
-			}
-		case float64:
-			if v != 0 {
+			if backgroundMarked(x) {
 				return true
 			}
 		}
+	case []any:
+		for _, x := range v {
+			if backgroundMarked(x) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// truthy: a decoded JSON true, non-empty string or non-zero number.
+func truthy(x any) bool {
+	switch x := x.(type) {
+	case bool:
+		return x
+	case string:
+		return x != ""
+	case float64:
+		return x != 0
 	}
 	return false
 }
