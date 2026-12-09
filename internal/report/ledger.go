@@ -515,6 +515,9 @@ func proofProblem(pr proof, i int, check string, expected int) string {
 	case pr.otherTree != "":
 		why = "ran only in another tree, " + pr.otherTree + "; run it in the tree you are checking"
 		noExactRun = true
+	case pr.closest != "" && sameCommand(check, pr.closest):
+		why = "ran in this tree with different arguments; run it as written after your last change"
+		noExactRun = true
 	default:
 		why = "never ran in the recorded session; run it as its own command after your last change"
 		noExactRun = true
@@ -536,9 +539,13 @@ func sameCommand(check, got string) bool {
 
 // pushAlias: a check that is exactly "git push -u origin" (or --set-upstream) is also satisfied by
 // "git push -u origin <branch>" (or --set-upstream) naming the checked tree's current branch, run alone; "" for every
-// other check. The HEAD form is not accepted. The alias is returned in the -u form; proofOf accepts both.
+// other check. The HEAD form is not accepted. The alias is returned in the -u form; proofOf accepts both. One
+// trailing <...> placeholder left from a brief template ("git push -u origin <your task branch>") is the same check;
+// no other placeholder is a wildcard.
+var pushPlaceholderRe = regexp.MustCompile(` <[^<>]+>$`)
+
 func pushAlias(check, tree string) string {
-	want := normalise(check)
+	want := pushPlaceholderRe.ReplaceAllString(normalise(check), "")
 	if (want != "git push -u origin" && want != "git push --set-upstream origin") || tree == "" {
 		return ""
 	}

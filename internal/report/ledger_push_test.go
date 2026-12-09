@@ -62,6 +62,14 @@ func TestPushNamingTheBranchSatisfiesPushCheck(t *testing.T) {
 		{"another tree", "git push -u origin", []Entry{row("main", "git push -u origin wt")}, false},
 		{"failed", "git push -u origin", []Entry{func() Entry { e := row("", "git push -u origin wt"); one := 1; e.Exit, e.OK = &one, false; return e }()}, false},
 		{"no tolerance for other commands", "git push origin", []Entry{row("", "git push origin wt")}, false},
+		{"placeholder <your task branch>", "git push -u origin <your task branch>", []Entry{row("", "git push -u origin wt")}, true},
+		{"placeholder <branch>", "git push -u origin <branch>", []Entry{row("", "git push -u origin wt")}, true},
+		{"placeholder, --set-upstream", "git push --set-upstream origin <branch>", []Entry{row("", "git push -u origin wt")}, true},
+		{"placeholder, another branch", "git push -u origin <branch>", []Entry{row("", "git push -u origin other")}, false},
+		{"placeholder, HEAD form", "git push -u origin <branch>", []Entry{row("", "git push -u origin HEAD")}, false},
+		{"placeholder, chained", "git push -u origin <branch>", []Entry{row("", "git add -A && git push -u origin wt")}, false},
+		{"two placeholders", "git push -u origin <remote> <branch>", []Entry{row("", "git push -u origin wt")}, false},
+		{"placeholder on another command", "git push origin <branch>", []Entry{row("", "git push origin wt")}, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			p := pushProblems(t, c.check, c.rows...)
@@ -83,6 +91,19 @@ func TestThisTreeRunWithOtherArgumentsIsNamed(t *testing.T) {
 	t.Run("extra flags", func(t *testing.T) {
 		p := strings.Join(pushProblems(t, "go test ./...", row("main", "go test ./..."), row("", "go test -run X ./...")), "\n")
 		if !strings.Contains(p, "ran in this tree with different arguments") || !strings.Contains(p, "(extra: -run X)") {
+			t.Errorf("got %s", p)
+		}
+	})
+	t.Run("only in this tree, extra flags", func(t *testing.T) {
+		p := strings.Join(pushProblems(t, "go test ./...", row("", "go test -run X ./...")), "\n")
+		if !strings.Contains(p, "ran in this tree with different arguments") || strings.Contains(p, "never ran") ||
+			!strings.Contains(p, `closest recorded: "go test -run X ./..." (extra: -run X)`) {
+			t.Errorf("got %s", p)
+		}
+	})
+	t.Run("only another command in this tree: never ran", func(t *testing.T) {
+		p := strings.Join(pushProblems(t, "go test ./...", row("", "go vet ./...")), "\n")
+		if !strings.Contains(p, "never ran") || strings.Contains(p, "different arguments") {
 			t.Errorf("got %s", p)
 		}
 	})
