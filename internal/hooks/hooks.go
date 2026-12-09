@@ -408,13 +408,15 @@ func stopHook(ev map[string]any) string {
 	ledger := filepath.Join(main, ".horde", "ledger", report.Sanitize(sessionID)+".jsonl")
 	problems := report.ReportProblems(taskDir, []string{ledger}, false, cwd)
 	sc := report.StopCheck{CheckedAt: time.Now().Format(time.RFC3339Nano), Key: key, Session: sessionID}
-	sc.Head, _ = repo.GitOut("-C", cwd, "rev-parse", "HEAD")
+	head, _ := repo.GitOut("-C", cwd, "rev-parse", "HEAD")
+	uncommitted := false // the report is valid; the work is not committed
 	if len(problems) == 0 {
-		problems = nothingCommitted(taskDir, cwd, sc.Head)
+		problems = nothingCommitted(taskDir, cwd, head)
+		uncommitted = len(problems) > 0
 	}
 	guardPath := filepath.Join(sessions, key+".guard.json")
 	if len(problems) == 0 {
-		sc.OK, sc.ReportSHA256 = true, report.FileSum(filepath.Join(taskDir, "report.json"))
+		sc.OK, sc.ReportSHA256, sc.Head = true, report.FileSum(filepath.Join(taskDir, "report.json")), head
 		sc.Tree, _ = repo.GitOut("-C", cwd, "rev-parse", "--show-toplevel")
 		// Untracked files count (ignored ones do not): a new file never added is work the head does not hold.
 		st, err := repo.GitOut("-C", cwd, "status", "--porcelain", "--untracked-files=normal")
@@ -444,6 +446,9 @@ func stopHook(ev map[string]any) string {
 	_ = repo.WriteJSONMode(guardPath, g, 0o600)
 	reason := fmt.Sprintf("Stop refused: %s is missing or invalid.\n- %s\n`horde report new %s` creates the skeleton; fill it, run each Done-when command as its own command without a pipe after your last change, then re-check with `horde report check %s --session %s --fresh %s` before you finish.",
 		filepath.Join(taskDir, "report.json"), strings.Join(problems, "\n- "), taskDir, taskDir, sessionID, cwd)
+	if uncommitted { // the report and the checks passed: the report advice above would send the executor in a circle
+		reason = "Stop refused: " + problems[0]
+	}
 	feedback.RecordRefusal(main, sessionID, repo.Str(ev, "agent_id"), taskDir, problems, false)
 	out, _ := json.Marshal(map[string]string{"decision": "block", "reason": reason})
 	return string(out)

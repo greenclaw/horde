@@ -217,6 +217,9 @@ func TestStopRefusesNothingCommitted(t *testing.T) {
 			if !strings.Contains(out, "nothing committed: head is still Base "+base) || !strings.Contains(out, "move scratch files to "+taskDir) {
 				t.Fatalf("want the nothing-committed refusal: %s", out)
 			}
+			if strings.Contains(out, "missing or invalid") || strings.Contains(out, "horde report new") {
+				t.Errorf("the refusal must not send the executor back to the report: %s", out)
+			}
 			if written && sc.OK {
 				t.Fatalf("stop-check.json written as accepted: %+v", sc)
 			}
