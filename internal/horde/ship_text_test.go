@@ -178,3 +178,33 @@ func TestShipTasksPRTextRefusesAndRunsNothing(t *testing.T) {
 		t.Errorf("something ran or was recorded\n%s", out)
 	}
 }
+
+// Every offending line is named with every reason, so one edit clears them all.
+func TestShipPRTextNamesEveryLineAndReason(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	both := bcSpace + " moved to ~/work/x"
+	taskDir, _ := shipText(t, "feat!: x", "Summary.\n"+both+"\n", false)
+	code, out := horde(t, "ship", taskDir, "7")
+	want := "PR text: the title \"feat!: x\" carries the breaking-change marker; the body line \"" + both + "\" carries the breaking-change marker and a path under the work tree"
+	if code != 1 || !strings.Contains(out, want) {
+		t.Errorf("want %q; got %d %s", want, code, out)
+	}
+}
+
+// horde ship <task> checks the text it would open the pull request with before the push, so nothing goes public.
+func TestShipWithoutNumberChecksItsOwnTextBeforeThePush(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	r := newQueueRig(t, queueShip)
+	a := r.task("A", "a1.txt", "a\n")
+	brief := filepath.Join(a.dir, "brief.md")
+	testkit.Write(t, brief, strings.Replace(testkit.Read(t, brief), "# Task A: title of A", "# Task A: feat!: title of A", 1))
+	code, out := horde(t, "ship", a.dir)
+	if code != 1 || !strings.Contains(out, "PR text: the title \"feat!: title of A\" carries the breaking-change marker") || !strings.Contains(out, "nothing was pushed") {
+		t.Errorf("%d %s", code, out)
+	}
+	log, _ := os.ReadFile(filepath.Join(r.fake, "log"))
+	if strings.Contains(string(log), "pr create") || r.originRef("refs/heads/task/A") != "" || r.ran() != 0 {
+		t.Errorf("pushed, opened or ran\n%s\n%s", log, out)
+	}
+}

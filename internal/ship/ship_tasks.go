@@ -5,6 +5,7 @@ package ship
 // review of the integrated result required).
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -225,6 +226,11 @@ func pushAndOpen(main, branch, base, title, body string, stop func() bool) (int,
 	pr, err := openPR(main, branch, base) // before the push: a pull request into another branch refuses it
 	if err != nil {
 		return 0, err
+	}
+	if pr == 0 { // the text horde would open it with, before anything goes public
+		if why, err := textRefusal(main, title, body); why != "" || err != nil {
+			return 0, cmp.Or(err, fmt.Errorf("%s; nothing was pushed: open the pull request yourself with a clean text and run horde ship with its number", why))
+		}
 	}
 	ref := "refs/heads/" + branch
 	_, err = repo.DoneRunFor(NetTimeout, nil, main, "git", "push", "-u", "origin", ref+":"+ref)

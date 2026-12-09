@@ -44,6 +44,16 @@ func prTextRefusal(main string, pr int) (reason string, err error) {
 	if err != nil {
 		return "", fmt.Errorf("cannot read PR text: %w", err)
 	}
+	why, err := textRefusal(main, title, body)
+	if why != "" {
+		why += fmt.Sprintf("; edit the pull request (gh pr edit %d) and run horde ship again", pr)
+	}
+	return why, err
+}
+
+// textRefusal names every line of title and body that prTextRefusal refuses, with every reason, "PR text: ..."; ""
+// when there is none. err: the side of main cannot be told.
+func textRefusal(main, title, body string) (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", fmt.Errorf("cannot read PR text: no home directory to tell the work side: %w", err)
@@ -52,25 +62,30 @@ func prTextRefusal(main string, pr int) (reason string, err error) {
 	if work := repo.RealPath(filepath.Join(home, "work")); !strings.HasPrefix(repo.RealPath(main)+"/", work+"/") {
 		workPaths = []string{filepath.Join(home, "work") + "/", "~/work/"}
 	}
+	var found []string
 	for i, line := range append([]string{title}, strings.Split(body, "\n")...) {
 		line = strings.TrimRight(line, "\r")
-		what := ""
-		switch {
-		case aiLineRe.MatchString(line):
-			what = "an AI attribution"
-		case i == 0 && bangTitleRe.MatchString(line),
-			i > 0 && slices.ContainsFunc(bodyMarkers, func(m string) bool { return strings.HasPrefix(strings.TrimLeft(line, " \t"), m) }):
-			what = "the breaking-change marker"
-		case slices.ContainsFunc(workPaths, func(p string) bool { return strings.Contains(line, p) }):
-			what = "a path under the work tree"
+		var what []string
+		if aiLineRe.MatchString(line) {
+			what = append(what, "an AI attribution")
 		}
-		if what != "" {
+		if i == 0 && bangTitleRe.MatchString(line) ||
+			i > 0 && slices.ContainsFunc(bodyMarkers, func(m string) bool { return strings.HasPrefix(strings.TrimLeft(line, " \t"), m) }) {
+			what = append(what, "the breaking-change marker")
+		}
+		if slices.ContainsFunc(workPaths, func(p string) bool { return strings.Contains(line, p) }) {
+			what = append(what, "a path under the work tree")
+		}
+		if len(what) > 0 {
 			where := "body line"
 			if i == 0 {
 				where = "title"
 			}
-			return fmt.Sprintf("PR text: the %s %q carries %s; edit the pull request (gh pr edit %d) and run horde ship again", where, repo.FirstRunes(line, 80), what, pr), nil
+			found = append(found, fmt.Sprintf("the %s %q carries %s", where, repo.FirstRunes(line, 80), strings.Join(what, " and ")))
 		}
 	}
-	return "", nil
+	if len(found) == 0 {
+		return "", nil
+	}
+	return "PR text: " + strings.Join(found, "; "), nil
 }
