@@ -378,17 +378,20 @@ func waitForChecks(pr, repo string, out io.Writer) int {
 	lastSay := start.Add(-sayEvery)
 	unknown := 0
 	for ctx.Err() == nil {
-		// an unreadable mergeable answer counts like unreadable checks; UNKNOWN (still computing) is no conflict
-		v, pending, waiting := "unknown", 0, ""
-		if m, status, ok := mergeable(pr, repo); ok {
-			if m == "CONFLICTING" {
-				fmt.Fprintf(out, "ship: #%s is %s (merge state %s)\n", pr, m, status)
-				fmt.Fprintln(out, "PR CONFLICTS WITH BASE")
-				return 3
-			}
-			o, e, _ := run("gh", "pr", "checks", pr, "-R", repo, "--json", "name,state,bucket")
-			v, pending = verdict(o, e)
+		// UNKNOWN (still computing) is no conflict; an unreadable mergeable answer counts like unreadable checks,
+		// except that a real failure of the checks still shows
+		m, status, viewOK := mergeable(pr, repo)
+		if viewOK && m == "CONFLICTING" {
+			fmt.Fprintf(out, "ship: #%s is %s (merge state %s)\n", pr, m, status)
+			fmt.Fprintln(out, "PR CONFLICTS WITH BASE")
+			return 3
 		}
+		o, e, _ := run("gh", "pr", "checks", pr, "-R", repo, "--json", "name,state,bucket")
+		v, pending := verdict(o, e)
+		if !viewOK && v != "failed" && v != "cancelled" && v != "nopass" {
+			v = "unknown"
+		}
+		waiting := ""
 		switch v {
 		case "green":
 			return 0

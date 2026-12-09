@@ -14,7 +14,7 @@ import (
 const fakeGh = `#!/bin/sh
 echo "gh $*" >> "$FAKE_LOG"
 case "$*" in
-*mergeable*)
+*"--json mergeable,mergeStateStatus"*)
   [ -n "$FAKE_VIEW_RC" ] && exit $FAKE_VIEW_RC
   n=$(cat "$FAKE_DIR/mn" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$FAKE_DIR/mn"
   set -- $FAKE_MERGEABLE; [ $n -gt $# ] && n=$#; eval m=\${$n}
@@ -636,7 +636,24 @@ func TestUnreadableMergeableView(t *testing.T) {
 			}
 		})
 	}
+	// a readable answer between two runs of four failures resets the count: ten polls, then green
 	r := newRig(t)
-	t.Setenv("FAKE_MERGEABLE", "FAIL FAIL FAIL FAIL MERGEABLE")
+	t.Setenv("FAKE_MERGEABLE", "FAIL FAIL FAIL FAIL MERGEABLE FAIL FAIL FAIL FAIL MERGEABLE")
+	p := `[{"name":"a","state":"PENDING","bucket":"pending"}]`
+	r.checks(p, p, p, p, p, p, p, p, p, `[{"name":"a","state":"SUCCESS","bucket":"pass"}]`)
 	r.do(0, "DONE")
+	if r.count("gh pr view 7 -R o/r --json mergeable") != 10 || r.count("gh pr merge") != 1 {
+		t.Errorf("calls:\n%s", strings.Join(r.calls(), "\n"))
+	}
+}
+
+// A view outage must not hide a real failure of the checks behind GH UNREACHABLE.
+func TestUnreadableViewStillShowsFailedChecks(t *testing.T) {
+	r := newRig(t)
+	t.Setenv("FAKE_MERGEABLE", "FAIL")
+	r.checks(`[{"name":"a","state":"FAILURE","bucket":"fail"}]`)
+	r.do(2, "CHECKS FAILED")
+	if r.count("gh pr merge") != 0 {
+		t.Error("merged")
+	}
 }
