@@ -47,6 +47,20 @@ func TestHookWrappedCommandIsJudgedAsInner(t *testing.T) {
 	if p := proofFor(hookWrap("cd /x && go test ./..."), 0); !p.passedAt.IsZero() {
 		t.Errorf("the inner text goes through the tree rule: %+v", p)
 	}
+	// A one-line subshell an agent wrote is not the hook's form: left as it is, judged by the directory-wrapper rule.
+	for _, cmd := range []string{"(cd sub && go test ./...)", "(cd sub && go test ./...\n)", "(\ncd sub && go test ./...)"} {
+		if got := hookUnwrap(cmd); got != cmd {
+			t.Errorf("hookUnwrap(%q) = %q, want it unchanged", cmd, got)
+		}
+	}
+	if p := proofFor("(cd sub && go test ./...)", 0); p.passedAt.IsZero() {
+		t.Errorf("a one-line in-tree subshell keeps passing as on Base: %+v", p)
+	}
+	// A wrapped near-miss names the inner command as the closest one, as the plain form does.
+	near := "cd sub && go test -run X ./..."
+	if pw, pp := proofFor(hookWrap(near), 0), proofFor(near, 0); pw.closest != pp.closest || pw.closest == "" || strings.HasPrefix(pw.closest, "(") {
+		t.Errorf("closest: wrapped %q, plain %q", pw.closest, pp.closest)
+	}
 }
 
 func unwrapReport(t *testing.T, taskDir string) {
