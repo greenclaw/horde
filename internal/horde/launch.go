@@ -156,6 +156,14 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 		return refuse("%v", err)
 	}
 	branch := prefix + "task/" + id
+	// agent-deck silently drops a session whose title or worktree already exists (any state), so it never launches one
+	if msg := existingSession(id); msg != "" {
+		return refuse("%s", msg)
+	}
+	wtPath := filepath.Join(main, ".worktrees", strings.ReplaceAll(branch, "/", "-"))
+	if _, err := os.Lstat(wtPath); err == nil {
+		return refuse("%s", existingWorktree(main, wtPath))
+	}
 	tip, create, msg := launchBranch(main, brief.Base, branch, stderr)
 	if msg != "" {
 		return refuse("%s", msg)
@@ -218,9 +226,11 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 		return refuse("agent-deck launch: %v%s", err, cleanup)
 	}
 	var out struct {
-		ID     string `json:"id"`
-		Branch string `json:"worktree_branch"`
-		Path   string `json:"worktree_path"`
+		ID      string `json:"id"`
+		Branch  string `json:"worktree_branch"`
+		Path    string `json:"worktree_path"`
+		Status  string `json:"status"`
+		Pending bool   `json:"message_pending"`
 	}
 	if s := seen.String(); strings.Contains(s, "{") { // text agent-deck printed before its JSON is skipped
 		_ = json.NewDecoder(strings.NewReader(s[strings.Index(s, "{"):])).Decode(&out)
@@ -231,8 +241,11 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 	if out.Path != "" && !filepath.IsAbs(out.Path) {
 		out.Path = filepath.Join(main, out.Path)
 	}
+	queued := out.Status == "queued" || out.Pending
 	head := "unknown"
-	if out.Path != "" {
+	if out.Status == "queued" && out.Path == "" {
+		head, out.Branch = tip, branch // ponytail: a queued session may have no worktree yet, nothing to check
+	} else if out.Path != "" {
 		if h, err := repo.GitOut("-C", out.Path, "rev-parse", "HEAD"); err == nil {
 			head = h
 		}
@@ -246,6 +259,10 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 			"Clean up: agent-deck session stop %s; agent-deck remove %s; %s%s\n",
 			out.Path, out.ID, out.Branch, head, branch, tip, out.ID, out.ID, remove, cleanup)
 		return 1
+	}
+	if queued { // the executor has no task yet: say so, never wait
+		fmt.Fprintf(stdout, "launch: queued; agent-deck starts it without its message: when it starts, run horde send %s launch.txt\n", dir)
+		return 0
 	}
 	fmt.Fprintf(stdout, "launch: ok (%s on %s, effort %s)\n", harness, model, effort)
 	return 0
@@ -276,7 +293,7 @@ func launchBranch(main, base, branch string, stderr io.Writer) (tip string, crea
 		if strings.Contains(stanza, "\nprunable") { // its directory is gone, git still holds the branch for it
 			return "", false, fmt.Sprintf("branch %s is held by the stale worktree entry %s: git -C %s worktree prune", branch, wt, main)
 		}
-		return "", false, fmt.Sprintf("branch %s is checked out in worktree %s", branch, wt)
+		return "", false, fmt.Sprintf("branch %s is checked out in worktree %s: git -C %s worktree remove %s", branch, wt, main, wt)
 	}
 	tip, err = repo.GitOut("-C", main, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch)
 	if err != nil {
@@ -320,4 +337,32 @@ func worktreeBranchPrefix(home string) (string, error) {
 		return os.ExpandEnv(m[1] + m[2]), nil
 	}
 	return "feature/", nil
+}
+
+// existingSession is the refusal for a session titled id in agent-deck's list (the default profile, as the launch uses),
+// in any state; a list that cannot be read is a refusal too, never a pass.
+func existingSession(id string) string {
+	data, err := repo.DoneRun(".", "agent-deck", "list", "--json")
+	var rows []struct{ Title, Status string }
+	if err == nil {
+		err = json.Unmarshal([]byte(data), &rows)
+	}
+	if err != nil {
+		return fmt.Sprintf("cannot list agent-deck sessions: %v", err)
+	}
+	for _, r := range rows {
+		if r.Title == id {
+			return fmt.Sprintf("session %s exists (state %s): agent-deck session stop %s; agent-deck remove %s", id, r.Status, id, id)
+		}
+	}
+	return ""
+}
+
+// existingWorktree is the refusal for the path agent-deck would create the task's worktree at, already present.
+func existingWorktree(main, path string) string {
+	wts, _ := repo.GitOut("-C", main, "worktree", "list", "--porcelain")
+	if strings.Contains(wts+"\n", "worktree "+path+"\n") {
+		return fmt.Sprintf("worktree %s exists: git -C %s worktree remove %s", path, main, path)
+	}
+	return fmt.Sprintf("worktree path %s exists and is not a git worktree: move it away (trash %s)", path, path)
 }
