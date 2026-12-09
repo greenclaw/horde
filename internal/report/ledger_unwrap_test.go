@@ -50,7 +50,11 @@ func TestHookWrappedCommandIsJudgedAsInner(t *testing.T) {
 	// Two subshells joined by ||: the outer "(\n" and "\n)" are not one pair, so the row stays hidden (security F1).
 	// A mid-line close too (fix round 2), and a stray opener that never closes.
 	for _, cmd := range []string{"(\nexit 0\n) || (\ngo test ./...\n)", "(\nexit 0\n  ) || (\ngo test ./...\n)",
-		"(\nexit 0) || (\ngo test ./...\n)", "(\ntrue) || (\ngo test ./...\n)", "(\n(true) || (\ngo test ./...\n)"} {
+		"(\nexit 0) || (\ngo test ./...\n)", "(\ntrue) || (\ngo test ./...\n)", "(\n(true) || (\ngo test ./...\n)",
+		// fix round 3: comments, heredocs and ANSI-C quotes are refused outright
+		"(\n# (\ntrue\n) || (\n# )\ngo test ./...\n)",
+		"(\ncat <<EOF\n(\nEOF\ntrue\n) || (\ncat <<EOF\n)\nEOF\ngo test ./...\n)",
+		"(\nexit 0 $'\\'' ) || ( : # ' && go test ./...\n)"} {
 		if got := hookUnwrap(cmd); got != cmd {
 			t.Errorf("hookUnwrap(%q) = %q, want it unchanged", cmd, got)
 		}

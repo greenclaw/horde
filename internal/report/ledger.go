@@ -354,6 +354,12 @@ func hookUnwrap(cmd string) string {
 		return cmd
 	}
 	inner := strings.TrimSuffix(strings.TrimPrefix(cmd, "(\n"), "\n)")
+	// Comments, heredocs and ANSI-C quotes can hide or fake parentheses balanced does not see: refused outright.
+	for _, s := range []string{"#", "<<", "$'"} {
+		if strings.Contains(inner, s) {
+			return cmd
+		}
+	}
 	if !balanced(inner) {
 		return cmd
 	}
@@ -362,8 +368,10 @@ func hookUnwrap(cmd string) string {
 
 // balanced says whether the parentheses of s, outside quotes and backslash escapes, close in order and all close.
 // Otherwise the hook's outer pair may not match, as in "(\nexit 0) || (\ngo test\n)", whose unwrapped text would
-// credit a command that never ran. "$(" and "$((" count as openers through their "(". ponytail: no shell parser;
-// a ")" in a comment, a heredoc body or a case arm keeps the row hidden, as on Base, never a false pass.
+// credit a command that never ran. "$(" and "$((" count as openers through their "(". Refused: a close before its
+// opener, an opener never closed, an unclosed quote. ponytail: no shell parser, it knows plain single and double
+// quotes and backslash escapes only; comments, heredocs and ANSI-C quotes are not understood, so hookUnwrap refuses
+// any text holding "#", "<<" or "$'" before calling it, and a ")" in a case arm keeps the row hidden as on Base.
 func balanced(s string) bool {
 	depth := 0
 	var quote rune
