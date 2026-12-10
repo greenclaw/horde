@@ -115,6 +115,13 @@ func TestGitDashCCountsAsPlainGit(t *testing.T) {
 		{"diff --check, --git-dir", "git diff --check", "git --git-dir={wt}/.git diff --check", false},
 		{"diff --check, --work-tree", "git diff --check", "git --work-tree={wt} diff --check", false},
 		{"diff --check, expansion", "git diff --check", "git -C $D diff --check", false},
+		{"diff --check, option as dir", "git diff --check", "git -C -p diff --check", false},
+		{"diff --check, quoted option as dir", "git diff --check", "git -C '-p' diff --check", false},
+		{"diff --check, empty dir", "git diff --check", "git -C '' diff --check", false},
+		{"check written with -C, row as written", "git -C . diff --check", "git -C . diff --check", true},
+		{"check written with -C naming another tree, row as written", "git -C ../x log -1", "git -C ../x log -1", true},
+		{"check written with -C, plain row", "git -C . diff --check", "git diff --check", false},
+		{"go check written with -C, row as written", "go -C . vet ./...", "go -C . vet ./...", true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			p := pushProblems(t, c.check, row("", c.cmd))
@@ -156,6 +163,12 @@ func TestThisTreeRunWithOtherArgumentsIsNamed(t *testing.T) {
 		p := strings.Join(pushProblems(t, "go test ./...", row("main", "go test ./..."), row("", "go vet ./...")), "\n")
 		if !strings.Contains(p, "ran only in another tree") || strings.Contains(p, "different arguments") ||
 			!strings.Contains(p, `closest recorded: "go vet ./..."`) {
+			t.Errorf("got %s", p)
+		}
+	})
+	t.Run("git -C naming its own other tree: that tree is named", func(t *testing.T) {
+		p := strings.Join(pushProblems(t, "git diff --check", row("main", "git -C {main} diff --check")), "\n")
+		if !strings.Contains(p, "ran only in another tree, ") || !strings.Contains(p, "/main; run it in the tree you are checking") {
 			t.Errorf("got %s", p)
 		}
 	})
