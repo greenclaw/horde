@@ -18,8 +18,9 @@ import (
 
 const stallAfter = 5 * time.Minute
 
-// longByDesign are tools that wait long without a prompt; Bash and REPL only with a timeout above stallAfter.
-var longByDesign = map[string]bool{"Poll": true, "Monitor": true, "Agent": true, "Workflow": true}
+// longByDesign are tools that wait long without a prompt (Task: the older name of Agent); Bash and REPL only with a
+// timeout above stallAfter.
+var longByDesign = map[string]bool{"Poll": true, "Monitor": true, "Agent": true, "Task": true, "Workflow": true}
 
 type pendingTool struct {
 	id, name, target string
@@ -51,6 +52,11 @@ func stallExecutor(taskID, taskDir, repoCanon string, execSess watchSession, has
 	if err != nil {
 		warn("%s: stall check: executor status: %v", taskID, err)
 		return ev, false, true
+	}
+	switch row.Status { // a stopped or failed session waits on nothing, whatever its transcript ends on
+	case "running", "waiting", "idle":
+	default:
+		return
 	}
 	// agent-deck's own transcript_path only: a Claude id guessed by glob may name an older conversation
 	p, err := pendingToolUse(row.TranscriptPath)

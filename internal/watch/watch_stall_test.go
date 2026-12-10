@@ -52,6 +52,7 @@ func TestWatchStallLeavesOthersAlone(t *testing.T) {
 	}{
 		"answered":          {"stall-answered.jsonl", 6 * time.Minute},
 		"poll pending":      {"stall-poll.jsonl", 30 * time.Minute},
+		"task pending":      {"stall-task.jsonl", 30 * time.Minute},
 		"long bash timeout": {"stall-long-bash.jsonl", 6 * time.Minute},
 		"three minutes old": {"stall-bash.jsonl", 3 * time.Minute},
 	}
@@ -64,6 +65,16 @@ func TestWatchStallLeavesOthersAlone(t *testing.T) {
 				t.Fatalf("false stall notice:\n%s", r.sent("lead-1"))
 			}
 		})
+	}
+}
+
+// A stopped session waits on nothing: no notice, although its transcript ends on an unanswered tool_use.
+func TestWatchStallStoppedSessionIsNoStall(t *testing.T) {
+	r, tr := stallRig(t, "stall-bash.jsonl", 6*time.Minute)
+	r.transcript(filepath.Join(filepath.Dir(r.main), "feature-task-CC1"), "stopped", tr)
+	r.tick()
+	if strings.Contains(r.sent("lead-1"), stallText) {
+		t.Fatalf("notice for a stopped session:\n%s", r.sent("lead-1"))
 	}
 }
 
