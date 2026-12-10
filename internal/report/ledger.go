@@ -420,7 +420,7 @@ func proofOf(entries []Entry, check, tree string, expected int, waiveTree bool, 
 			last = segs[len(segs)-1].group
 		}
 		for i, s := range segs {
-			ev := evals[i]
+			ev := evals[i].asWritten(want)
 			if !ev.inTree {
 				continue
 			}
@@ -466,7 +466,7 @@ func proofOf(entries []Entry, check, tree string, expected int, waiveTree bool, 
 		if !sameTree(e.Tree, tree) {
 			evalsOther := evalSegments(segs, e.Tree, e.Tree, false)
 			for i := range segs {
-				if !evals[i].inTree && evalsOther[i].inTree && evalsOther[i].cmd == want {
+				if ev, eo := evals[i].asWritten(want), evalsOther[i].asWritten(want); !ev.inTree && eo.inTree && eo.cmd == want {
 					other = e.Tree
 				}
 			}
