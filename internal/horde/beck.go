@@ -25,7 +25,7 @@ const beckUsage = "usage: horde beck [--on|--off [--session <id> [--force]]|--se
 // profile but refuses the keys that define or bypass the restriction (profile_cmd.go).
 var beckExcluded = []string{
 	"horde report *", "horde ship *", "horde close *", "horde done *", "horde adopt *", "horde tasks *", "horde status *",
-	"horde send *", "horde take *", "horde feedback *", "horde remind *", "horde launch *", "horde digest *", "horde version",
+	"horde send *", "horde take *", "horde feedback *", "horde remind *", "horde launch *", "horde spawn *", "horde digest *", "horde version",
 	"horde gate *", "horde critique *", "horde review *", "horde model *", "horde profile *",
 	"agent-deck list *", "agent-deck session send *", "agent-deck session output *", "agent-deck session show *",
 	"agent-deck session children *", "agent-deck session current *", "agent-deck inbox drain *",
@@ -177,6 +177,7 @@ func beckPrepare(main string, forceOn bool) (beckPlan, error) {
 	role := fmt.Sprintf("You are the beck of %s (%s), launched by horde beck.\n"+
 		"Product code is closed to you in every tree of this repository (%s): the session's sandbox and permission rules refuse any write there, so do not try.\n"+
 		"Hand code changes to executors: write the brief with the delegate skill, then run horde launch <task dir> --harness claude|kimi. No other way of launching an executor is open to you.\n"+
+		"Work for another repository goes to that repository's beck: when none runs, start it with horde spawn <repo dir> --message-file <handover file>.\n"+
 		"Commands run outside the sandbox only when the command line starts with them: run horde gate, critique, review and model bare, with an absolute task path, never inside a cd subshell, after a variable assignment or with &.\n"+
 		"The owner switches this experiment off with horde beck --off.\n", filepath.Base(main), main, strings.Join(p.code, ", "))
 	return p, repo.WriteAtomic(p.role, []byte(role))
@@ -284,6 +285,8 @@ func beckSettings(main, beckDir string, code []string) map[string]any {
 			"network":          map[string]any{"allowLocalBinding": true},
 		},
 		"permissions": map[string]any{"deny": edit},
+		// horde spawn refuses the beck's own repository by it
+		"env": map[string]any{beckRepoEnv: main},
 	}
 }
 
@@ -396,6 +399,12 @@ func runBeck(args []string, stdout, stderr io.Writer) int {
 	case "--on":
 		return beckSwitch(main, true, session, force, stdout, fail)
 	}
+	return beckStart(main, abs, pass, mode == "--settings-only", stdout, stderr, fail)
+}
+
+// beckStart checks the tree and the profile, writes the settings and launches the beck of main in abs with the extra
+// agent-deck flags pass (or only prints the settings path). Shared by horde beck and horde spawn.
+func beckStart(main, abs string, pass []string, settingsOnly bool, stdout, stderr io.Writer, fail func(string, ...any) int) int {
 	abs = repo.RealPath(abs)
 	if abs != main && !strings.HasPrefix(abs, filepath.Join(main, ".worktrees")+string(filepath.Separator)) {
 		return fail("a beck runs in the main checkout or a tree under %s/.worktrees, not in %s", main, abs)
@@ -404,7 +413,7 @@ func runBeck(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail("%v", err)
 	}
-	if mode == "--settings-only" {
+	if settingsOnly {
 		fmt.Fprintln(stdout, p.settings)
 		return 0
 	}

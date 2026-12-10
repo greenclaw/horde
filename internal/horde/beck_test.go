@@ -123,8 +123,15 @@ func TestBeckSettingsContent(t *testing.T) {
 			Network                                              struct{ AllowLocalBinding bool }
 		}
 		Permissions struct{ Deny []string }
+		Env         map[string]string
 	}
 	readJSON(t, p.settings, &s)
+	if !reflect.DeepEqual(s.Env, map[string]string{"HORDE_BECK_REPO": main}) { // horde spawn refuses the beck's own repository by it
+		t.Errorf("env = %q", s.Env)
+	}
+	if !slices.Contains(s.Sandbox.ExcludedCommands, "horde spawn *") {
+		t.Errorf("excludedCommands lacks horde spawn *: %q", s.Sandbox.ExcludedCommands)
+	}
 	beck := filepath.Dir(p.settings)
 	home := os.Getenv("HOME")
 	wantDeny := []string{
@@ -161,7 +168,7 @@ func TestBeckSettingsContent(t *testing.T) {
 			}
 		}
 	}
-	if role := testkit.Read(t, p.role); !strings.Contains(role, "horde launch") || !strings.Contains(role, "backend, *.go") {
+	if role := testkit.Read(t, p.role); !strings.Contains(role, "horde launch") || !strings.Contains(role, "horde spawn") || !strings.Contains(role, "backend, *.go") {
 		t.Errorf("role text: %s", role)
 	}
 }
