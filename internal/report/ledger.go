@@ -424,7 +424,7 @@ func proofOf(entries []Entry, check, tree string, expected int, waiveTree bool, 
 			if !ev.inTree {
 				continue
 			}
-			if alias != "" && expected == 0 && len(segs) == 1 && !s.piped && (ev.cmd == alias || ev.cmd == strings.Replace(alias, " -u ", " --set-upstream ", 1)) {
+			if alias != "" && expected == 0 && len(segs) == 1 && !s.piped && (unquoteBranch(ev.cmd) == alias || unquoteBranch(ev.cmd) == strings.Replace(alias, " -u ", " --set-upstream ", 1)) {
 				ev.cmd = want
 			}
 			switch {
@@ -554,6 +554,50 @@ func pushAlias(check, tree string) string {
 		return ""
 	}
 	return normalise("git push -u origin " + branch)
+}
+
+// unquoteBranch: cmd with its last word unquoted as the shell reads a branch word; only pushAlias comparisons use it.
+func unquoteBranch(cmd string) string {
+	words := shellWords(cmd)
+	if n := len(words); n > 0 {
+		words[n-1] = shellUnquote(words[n-1])
+	}
+	return strings.Join(words, " ")
+}
+
+// shellUnquote reads one word as the shell does: '...' literal, "..." with \ before $ ` " \, a bare \ escaping the next rune.
+func shellUnquote(w string) string {
+	var b strings.Builder
+	var q rune
+	rs := []rune(w)
+	for i := 0; i < len(rs); i++ {
+		c := rs[i]
+		switch {
+		case q == '\'':
+			if c == '\'' {
+				q = 0
+			} else {
+				b.WriteRune(c)
+			}
+		case q == '"':
+			if c == '"' {
+				q = 0
+			} else if c == '\\' && i+1 < len(rs) && strings.ContainsRune("$`\"\\", rs[i+1]) {
+				i++
+				b.WriteRune(rs[i])
+			} else {
+				b.WriteRune(c)
+			}
+		case c == '\'' || c == '"':
+			q = c
+		case c == '\\' && i+1 < len(rs):
+			i++
+			b.WriteRune(rs[i])
+		default:
+			b.WriteRune(c)
+		}
+	}
+	return b.String()
 }
 
 func anyPiped(segs []segment) bool {
