@@ -23,17 +23,17 @@ const stallAfter = 5 * time.Minute
 var longByDesign = map[string]bool{"Poll": true, "Monitor": true, "Agent": true, "Task": true, "Workflow": true}
 
 type pendingTool struct {
-	id, name, target string
-	at               time.Time
+	id, name, target, at string
 }
 
 func stallNoticeID(taskDir, toolUseID string) string {
 	return "ex-" + repo.Sum(fmt.Sprintf("%s\nprompt\n%s", taskDir, toolUseID))[:10]
 }
 
-// stallExecutor returns the stall notice of one open session-mode task, if any. errored: the status or the transcript
-// could not be read this tick (warned), so the caller keeps the task's offers.
-func stallExecutor(taskID, taskDir, repoCanon string, execSess watchSession, hasExec bool, wd *watchDeck, warn func(string, ...any)) (ev execEvent, ok, errored bool) {
+// stallExecutor returns the stall notice of one open session-mode task, if any. keep: this tick cannot tell whether a
+// delivered notice is still open (a lookup failed, warned; or the status is not live), so the caller keeps the task's
+// offers rather than let prune drop one that the next tick would send again.
+func stallExecutor(taskID, taskDir, repoCanon string, execSess watchSession, hasExec bool, wd *watchDeck, warn func(string, ...any)) (ev execEvent, ok, keep bool) {
 	if !hasExec || !isClaudeSession(execSess) {
 		return
 	}
@@ -56,7 +56,7 @@ func stallExecutor(taskID, taskDir, repoCanon string, execSess watchSession, has
 	switch row.Status { // a stopped or failed session waits on nothing, whatever its transcript ends on
 	case "running", "waiting", "idle":
 	default:
-		return
+		return ev, false, true
 	}
 	// agent-deck's own transcript_path only: a Claude id guessed by glob may name an older conversation
 	p, err := pendingToolUse(row.TranscriptPath)
@@ -64,7 +64,15 @@ func stallExecutor(taskID, taskDir, repoCanon string, execSess watchSession, has
 		warn("%s: stall check: transcript not read: %v", taskID, err)
 		return ev, false, true
 	}
-	if p == nil || time.Since(p.at) <= stallAfter {
+	if p == nil {
+		return
+	}
+	at, err := time.Parse(time.RFC3339Nano, p.at)
+	if err != nil {
+		warn("%s: stall check: tool_use %s: %v", taskID, p.id, err)
+		return ev, false, true
+	}
+	if time.Since(at) <= stallAfter {
 		return
 	}
 	e := watchEvent{
@@ -72,7 +80,7 @@ func stallExecutor(taskID, taskDir, repoCanon string, execSess watchSession, has
 		repo:     filepath.Base(repoCanon),
 		repoPath: repoCanon,
 		text: fmt.Sprintf("executor %s waits on a prompt for %d min: %s %s; open its session and answer, or send it a note when it is free",
-			taskID, int(time.Since(p.at).Minutes()), p.name, capRunes(repo.CollapseSpace(p.target), 120)),
+			taskID, int(time.Since(at).Minutes()), p.name, capRunes(repo.CollapseSpace(p.target), 120)),
 		oneShot: true,
 	}
 	return execEvent{event: e, kind: "prompt", taskDir: taskDir, repoMain: repoCanon, execSess: execSess, hasExec: true}, true, false
@@ -88,7 +96,6 @@ func pendingToolUse(path string) (*pendingTool, error) {
 	var lastMsg string
 	var last []pendingTool
 	answered := map[string]bool{}
-	var bad error
 	err := repo.EachLine(path, make([]byte, 1<<20), func(line []byte) bool {
 		if !bytes.Contains(line, []byte(`"assistant"`)) && !bytes.Contains(line, []byte(`"user"`)) {
 			return true
@@ -128,11 +135,6 @@ func pendingToolUse(path string) (*pendingTool, error) {
 			if b.Type != "tool_use" {
 				continue
 			}
-			at, err := time.Parse(time.RFC3339Nano, e.Timestamp)
-			if err != nil {
-				bad = fmt.Errorf("tool_use %s: timestamp %q: %w", b.ID, e.Timestamp, err)
-				return false
-			}
 			var in struct {
 				Command  string  `json:"command"`
 				FilePath string  `json:"file_path"`
@@ -150,13 +152,10 @@ func pendingToolUse(path string) (*pendingTool, error) {
 			if target == "" {
 				target = in.Code
 			}
-			last = append(last, pendingTool{id: b.ID, name: b.Name, target: target, at: at})
+			last = append(last, pendingTool{id: b.ID, name: b.Name, target: target, at: e.Timestamp})
 		}
 		return true
 	})
-	if err == nil {
-		err = bad
-	}
 	if err != nil {
 		return nil, err
 	}

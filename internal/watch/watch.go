@@ -963,9 +963,9 @@ func collectExecutorEvents(repoTasks map[string][]string, wd *watchDeck, state *
 				resumeErrored[taskDir] = true // keeps the task's offers, but never defers its seeding
 			}
 			// a stall is live when first seen too: never seeded either (watch_stall.go)
-			if ee, ok, failed := stallExecutor(taskID, taskDir, repoCanon, execSess, hasExec && execErr == nil, wd, warn); ok {
+			if ee, ok, keep := stallExecutor(taskID, taskDir, repoCanon, execSess, hasExec && execErr == nil, wd, warn); ok {
 				resumeEvents = append(resumeEvents, ee)
-			} else if failed {
+			} else if keep {
 				resumeErrored[taskDir] = true
 			}
 			if execErr == nil && hasExec && (execSess.Tool == "antigravity" || execSess.Tool == "") {

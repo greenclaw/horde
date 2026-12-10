@@ -78,6 +78,32 @@ func TestWatchStallStoppedSessionIsNoStall(t *testing.T) {
 	}
 }
 
+// A status flap after the notice (starting for one tick) does not drop the delivered offer: no second notice.
+func TestWatchStallStatusFlapSendsNoSecondNotice(t *testing.T) {
+	r, tr := stallRig(t, "stall-bash.jsonl", 6*time.Minute)
+	wt := filepath.Join(filepath.Dir(r.main), "feature-task-CC1")
+	r.tick()
+	r.transcript(wt, "starting", tr)
+	r.tick()
+	r.transcript(wt, "waiting", tr)
+	r.tick()
+	if n := strings.Count(r.sent("lead-1"), stallText); n != 1 {
+		t.Fatalf("want one notice, got %d:\n%s", n, r.sent("lead-1"))
+	}
+}
+
+// A malformed timestamp on an answered tool_use does not hide a later stall.
+func TestWatchStallBadTimestampOfAnAnsweredCall(t *testing.T) {
+	r, tr := stallRig(t, "stall-bash.jsonl", 6*time.Minute)
+	answered := `{"type":"assistant","isSidechain":false,"timestamp":"not a time","message":{"id":"msg_00","role":"assistant","content":[{"type":"tool_use","id":"toolu_old","name":"Bash","input":{"command":"ls"}}]}}` + "\n" +
+		`{"type":"user","isSidechain":false,"timestamp":"not a time","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_old","content":"ok"}]}}` + "\n"
+	testkit.Write(t, tr, answered+testkit.Read(t, tr))
+	out := r.tick()
+	if strings.Count(r.sent("lead-1"), stallText) != 1 || strings.Contains(out, "stall check") {
+		t.Fatalf("tick:\n%s\nlead:\n%s", out, r.sent("lead-1"))
+	}
+}
+
 func TestWatchStallUnreadableTranscriptWarns(t *testing.T) {
 	r, tr := stallRig(t, "stall-bash.jsonl", 6*time.Minute)
 	if err := os.Remove(tr); err != nil {
