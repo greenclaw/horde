@@ -1,4 +1,4 @@
-<!-- horde-version: 14 -->
+<!-- horde-version: 15 -->
 # Task <ID>: <one-line objective>
 Ticket: <board link or none>     Lead session: <agent-deck title>     Base: <branch> @ <short sha>
 
@@ -23,7 +23,7 @@ Completeness:       executor
 Checks:             executor (every "Done when" line)
 Package review:     lead (dev-review-gate) | lead (fresh reviewer + the matching specialist: security, performance or silent-failure) | none   <!-- by change class: delegate skill, section 3 -->
 Fix rounds:         executor (same one)
-Live smoke:         lead after integration | executor (the Smoke line below) | none
+Live smoke:         lead after integration | lead before ship (horde gate waits for horde gate --record smoke) | executor (the Smoke line below) | none
 
 ## Objective
 <What must be true when done. 1-3 sentences, not steps.>

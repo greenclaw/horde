@@ -37,7 +37,7 @@ var riskTmpl string
 var reviewTmpl string
 
 const (
-	gateUsage  = "usage: horde gate [--reviewer-model sonnet|opus] <task dir> | --risk-delivered <task dir>"
+	gateUsage  = "usage: horde gate [--reviewer-model sonnet|opus] <task dir> | --risk-delivered <task dir> | --record <check> <task dir> pass|fail <file>"
 	riskName   = "risk-check.md"
 	RiskHeader = "# Risk list: a self-check, not a fix round\n\n" +
 		"Answer every item below in report.json as a decisions_made or deviations entry: fixed (with the commit), or not a\n" +
@@ -67,6 +67,9 @@ type gateRun struct {
 }
 
 func RunGate(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == "--record" {
+		return runRecord(args[1:], stdout, stderr)
+	}
 	model, delivered := "sonnet", false
 	var tasks []string
 	for i := 0; i < len(args); i++ {
