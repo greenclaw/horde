@@ -396,47 +396,70 @@ func (g *gateRun) decide(kinds, files []string, delivered []sentRow, bad int) in
 	return g.fixRound(body.String(), k, delivered, bad, reviewRound, "")
 }
 
+// reviewArgsName holds the args of the printed dev-review-gate call as JSON, in the task dir.
+const reviewArgsName = "review-args.json"
+
 // devReviewCall is the exact call that reviews the executor's accepted head where it lives, so the lead never checks
 // the branch out, with every argument the workflow's gate needs (~/.claude/workflows/dev-review-gate.js): testsGreen
 // is true because the gate reviews only after the report check passed; scriptPath is the form for a session that
 // started before a workflow edit. It ends with the form of the review file horde review records.
 func (g *gateRun) devReviewCall() string {
-	if g.tree == "" {
-		return "stop-check.json names no tree: claim completion again from the task's tree, then run dev-review-gate on it"
-	}
 	dir, err := filepath.Abs(g.dir)
 	if err != nil {
 		dir = g.dir
 	}
+	// An earlier run's file names an older head or files: gone before any return, so the file is this call's or none.
+	path := filepath.Join(dir, reviewArgsName)
+	stale := ""
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		stale = "; the earlier " + path + " could not be removed (" + repo.OneLine(err.Error(), 200) + "): do not use it"
+	}
+	if g.tree == "" {
+		return "stop-check.json names no tree: claim completion again from the task's tree, then run dev-review-gate on it" + stale
+	}
 	changed, err := g.changedFiles()
 	if err != nil {
-		return "the changed files are unknown (" + repo.OneLine(err.Error(), 200) + "): run dev-review-gate on " + g.tree + " yourself"
+		return "the changed files are unknown (" + repo.OneLine(err.Error(), 200) + "): run dev-review-gate on " + g.tree + " yourself" + stale
 	}
-	files := []string{}
+	files := []string{} // never nil: "files":[] rather than null
 	for _, f := range strings.Split(changed, "\n") {
 		if f != "" {
 			files = append(files, f)
 		}
 	}
-	list, err := json.Marshal(files)
-	if err != nil {
-		return err.Error()
-	}
 	risks := "none: no risk list"
 	if p := filepath.Join(dir, riskName); report.FileSum(p) != "" {
 		risks = p
 	}
-	args := fmt.Sprintf("tree: %q", g.tree)
-	if branch, _ := repo.GitOut("-C", g.tree, "branch", "--show-current"); branch != "" {
-		args += fmt.Sprintf(", branch: %q", branch)
-	} // else the tree is on a detached HEAD: no branch to name, the lead adds it
-	args += fmt.Sprintf(", head: %q, files: %s, testsGreen: true, smoke: {tier: \"live\", result: %q}, risks: %q",
-		g.head, list, smokeResult(dir), risks)
-	return fmt.Sprintf("run Workflow({name: \"dev-review-gate\", args: {%s}}), or the same call with scriptPath: \"~/.claude/workflows/dev-review-gate.js\" "+
+	type smoke struct {
+		Tier   string `json:"tier"`
+		Result string `json:"result"`
+	}
+	branch, _ := repo.GitOut("-C", g.tree, "branch", "--show-current") // "" on a detached HEAD: no branch key, the lead adds it
+	args, err := json.Marshal(struct {
+		Tree       string   `json:"tree"`
+		Branch     string   `json:"branch,omitempty"`
+		Head       string   `json:"head"`
+		Files      []string `json:"files"`
+		TestsGreen bool     `json:"testsGreen"`
+		Smoke      smoke    `json:"smoke"`
+		Risks      string   `json:"risks"`
+	}{g.tree, branch, g.head, files, true, smoke{"live", smokeResult(dir)}, risks})
+	if err != nil {
+		return err.Error() + stale
+	}
+	// One JSON for the file and the printed call: a REPL lead cannot eval a literal and passes JSON.parse of the file.
+	saved := "args: JSON.parse of " + path
+	if stale != "" {
+		saved = "review-args.json not written" + stale + ": use the printed args"
+	} else if err := repo.WriteAtomic(path, append(args, '\n')); err != nil {
+		saved = "review-args.json not written: " + repo.OneLine(err.Error(), 200) + "; " + path + " does not exist: use the printed args"
+	}
+	return fmt.Sprintf("run Workflow({name: \"dev-review-gate\", args: %s}) (%s), or the same call with scriptPath: \"~/.claude/workflows/dev-review-gate.js\" "+
 		"in place of name for a session started before a workflow edit, then horde review %s dev-review-gate <file>, the file holding one line "+
 		"per confirmed finding, \"- F<n> | important|minor | <file>:<line> | <text>\" (none: the line \"No findings.\"), then a last line "+
 		"\"Verdict: ship\" or \"Verdict: fix first\" (a result incomplete only because the smoke is pending, with no confirmed finding, "+
-		"is Verdict: ship: %s)", args, dir, smokeTiming(dir))
+		"is Verdict: ship: %s)", args, saved, dir, smokeTiming(dir))
 }
 
 // briefSmoke is the brief's Live smoke owner ("executor" when there is no Live smoke line, as report.ParseBrief reads

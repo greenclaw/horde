@@ -1,9 +1,9 @@
 package gate
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -61,10 +61,12 @@ func TestDevReviewCallArgs(t *testing.T) {
 			}
 			branch := testkit.Git(t, g.tree, "branch", "--show-current")
 			call := g.devReviewCall()
-			files, _ := json.Marshal([]string{"b.txt"})
+			want := map[string]any{"tree": g.tree, "branch": branch, "head": g.head, "files": []any{"b.txt"}, "testsGreen": true,
+				"smoke": map[string]any{"tier": "live", "result": c.want}, "risks": risks}
+			if args := printedArgs(t, call); !reflect.DeepEqual(args, want) {
+				t.Errorf("args %v, want %v", args, want)
+			}
 			for _, want := range []string{
-				"tree: " + quote(g.tree), "branch: " + quote(branch), "head: " + quote(g.head), "files: " + string(files),
-				"testsGreen: true", "smoke: {tier: \"live\", result: \"" + c.want + "\"}", "risks: " + quote(risks),
 				"Verdict: ship", "Verdict: fix first", "- F<n> | important|minor | <file>:<line> | <text>", "No findings.", "horde review " + g.dir + " dev-review-gate",
 			} {
 				if !strings.Contains(call, want) {
@@ -74,8 +76,6 @@ func TestDevReviewCallArgs(t *testing.T) {
 		})
 	}
 }
-
-func quote(s string) string { b, _ := json.Marshal(s); return string(b) }
 
 // A Verdict line with another value is named, never read as a missing line (feedback 2026-12-10).
 func TestVerdictLineNotShipOrFixFirst(t *testing.T) {
