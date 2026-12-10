@@ -524,9 +524,9 @@ func (g *gateRun) summary(kind, file string) string {
 	if err != nil {
 		return fmt.Sprintf("review %s: recorded, but unreadable (%v)", kind, err)
 	}
-	verdict := gateVerdict(string(data))
+	verdict := verdictProblem(string(data))
 	if verdict == "" {
-		verdict = verdictProblem(string(data))
+		verdict = gateVerdict(string(data))
 	}
 	return fmt.Sprintf("review %s: %s %s%s %s", kind, verdict, parseReview(string(data)).counts(), refusedNote(string(data)), file)
 }

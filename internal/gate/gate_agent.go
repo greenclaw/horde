@@ -54,16 +54,18 @@ func gateVerdict(answer string) string {
 	return "Verdict: " + strings.ToLower(m[len(m)-1][1])
 }
 
-// verdictProblem is "" when gateVerdict reads the answer, else why not: its last Verdict line names another value
-// ("Verdict: incomplete ..." from a dev-review-gate result, 2026-12-10), or there is none.
+// verdictProblem is "" when gateVerdict reads the answer's last Verdict line, else why not: that line names another
+// value ("Verdict: incomplete ..." from a dev-review-gate result, 2026-12-10; an earlier "Verdict: ship" does not
+// hide it), or there is none.
 func verdictProblem(answer string) string {
-	if gateVerdict(answer) != "" {
-		return ""
-	}
-	if m := verdictLineRe.FindAllString(answer, -1); m != nil {
+	m := verdictLineRe.FindAllString(answer, -1)
+	switch {
+	case m == nil:
+		return "no Verdict line"
+	case gateVerdict(m[len(m)-1]) == "":
 		return notShipOrFixFirst(m[len(m)-1])
 	}
-	return "no Verdict line"
+	return ""
 }
 
 func notShipOrFixFirst(line string) string {
@@ -119,6 +121,9 @@ func parseReview(answer string) parsedReview {
 			none = true
 		default:
 			p.bad = line
+			if verdictLineRe.MatchString(line) && gateVerdict(line) == "" { // "- Verdict: incomplete": named as summary names it
+				p.bad = notShipOrFixFirst(line)
+			}
 			return p
 		}
 	}
@@ -425,35 +430,40 @@ func (g *gateRun) devReviewCall() string {
 		g.head, list, smokeResult(dir), risks)
 	return fmt.Sprintf("run Workflow({name: \"dev-review-gate\", args: {%s}}), or the same call with scriptPath: \"~/.claude/workflows/dev-review-gate.js\" "+
 		"in place of name for a session started before a workflow edit, then horde review %s dev-review-gate <file>, the file holding one line "+
-		"per confirmed finding, then a last line \"Verdict: ship\" or \"Verdict: fix first\" (a result incomplete only because the smoke is "+
-		"pending, with no confirmed finding, is Verdict: ship: the smoke runs after integration)", args, dir)
+		"per confirmed finding, \"- F<n> | important|minor | <file>:<line> | <text>\" (none: the line \"No findings.\"), then a last line "+
+		"\"Verdict: ship\" or \"Verdict: fix first\" (a result incomplete only because the smoke is pending, with no confirmed finding, "+
+		"is Verdict: ship: the smoke runs after integration)", args, dir)
 }
 
-// smokeResult is the smoke result the dev-review-gate call passes: "pass" only when the brief's Live smoke owner is
-// the executor and every done_when row of report.json taken from a Smoke bullet of the brief passed; else "pending".
+// smokeResult is the smoke result the dev-review-gate call passes: "pass" only when the executor owns the smoke (the
+// brief's Live smoke owner starts with "executor", or there is no Live smoke line, as report.ParseBrief reads it)
+// and every check of each Smoke bullet has a passed done_when row in report.json; else "pending".
 func smokeResult(dir string) string {
 	brief, err := os.ReadFile(filepath.Join(dir, "brief.md"))
 	if err != nil {
 		return "pending"
 	}
-	section, owner := "", ""
+	section, ours := "", true
 	var bullets []string
 	for _, line := range strings.Split(string(brief), "\n") {
 		if h, ok := strings.CutPrefix(line, "## "); ok {
 			section = strings.TrimSpace(h)
 			continue
 		}
-		name, value, ok := strings.Cut(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "- ")), ":")
+		name, value, ok := strings.Cut(line, ":")
 		switch {
 		case !ok:
 		case section == "Stage owners" && strings.Trim(report.NonAlnumRe.ReplaceAllString(strings.ToLower(name), "_"), "_") == "live_smoke":
-			owner = strings.TrimSpace(value)
-		case section == "Done when" && strings.HasPrefix(strings.TrimSpace(line), "- ") && strings.EqualFold(name, "smoke") &&
-			!report.NoneRe.MatchString(strings.TrimSpace(value)):
-			bullets = append(bullets, value)
+			ours = strings.HasPrefix(strings.TrimSpace(value), "executor")
+		case section == "Done when":
+			text, bullet := strings.CutPrefix(strings.TrimSpace(line), "- ")
+			name, value, _ = strings.Cut(text, ":")
+			if rest := strings.TrimSpace(value); bullet && strings.EqualFold(name, "smoke") && !report.NoneRe.MatchString(rest) {
+				bullets = append(bullets, rest)
+			}
 		}
 	}
-	if !strings.HasPrefix(owner, "executor") || len(bullets) == 0 {
+	if !ours || len(bullets) == 0 {
 		return "pending"
 	}
 	var r struct {
@@ -463,22 +473,32 @@ func smokeResult(dir string) string {
 	if err != nil || json.Unmarshal(data, &r) != nil {
 		return "pending"
 	}
-	found := false
-	for _, row := range r.DoneWhen { // ponytail: a row counts as the smoke's when its check is quoted in a Smoke bullet
-		check := strings.TrimSpace(row.Check)
-		if check == "" || !slices.ContainsFunc(bullets, func(b string) bool { return strings.Contains(b, check) }) {
-			continue
+	results := map[string]map[bool]bool{} // check -> pass seen, other result seen
+	for _, row := range r.DoneWhen {
+		c := strings.TrimSpace(row.Check)
+		if results[c] == nil {
+			results[c] = map[bool]bool{}
 		}
-		if row.Result != "pass" {
+		results[c][row.Result == "pass"] = true
+	}
+	passed := func(c string) bool { return results[c][true] && !results[c][false] }
+	for _, b := range bullets {
+		// the bullet's checks as report new lists them: one per backtick span (split on &&), or the whole bullet
+		var checks []string
+		for _, span := range smokeSpanRe.FindAllStringSubmatch(b, -1) {
+			for _, seg := range strings.Split(span[1], "&&") {
+				checks = append(checks, strings.TrimSpace(seg))
+			}
+		}
+		spansPass := len(checks) > 0 && !slices.ContainsFunc(checks, func(c string) bool { return !passed(c) })
+		if !spansPass && !passed(b) {
 			return "pending"
 		}
-		found = true
-	}
-	if !found {
-		return "pending"
 	}
 	return "pass"
 }
+
+var smokeSpanRe = regexp.MustCompile("`([^`]+)`")
 
 func (g *gateRun) lead(why string) int {
 	fmt.Fprintf(g.stdout, "gate: lead decides (%s)\n", why)
