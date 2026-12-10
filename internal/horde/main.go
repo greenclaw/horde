@@ -12,6 +12,7 @@
 //	horde adopt <task> <session> make a fresh agent-deck Claude session the executor of a task
 //	horde beck [--on|--off|--settings-only] [dir]  launch the repository's beck (coordinator that cannot write product code), or switch the experiment on or off
 //	horde launch <task> --harness claude|kimi  launch a task's executor session (the only launch open to a beck)
+//	horde spawn <repo dir> --message-file <file>  start the beck of another repository with a first message
 //	horde review <task dir> <kind> <file>  record the lead's package review of a task
 //	horde gate <task dir>       accept a claim, then send the opus risk list or run and record the package reviewers
 //	horde status <task>         read-only view of a task's running executor, commits, report and context
@@ -76,7 +77,7 @@ var stdin io.Reader = os.Stdin
 
 func Main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
-const cliUsage = "usage: horde init [dir] | --all\n       horde install [--dir <bin-dir>] [--claude-dir <claude-dir>]\n       horde report new|put|check <task> ...\n       horde ship [--keep] <task> [<pr>] | --check <task> | [--keep] --tasks <task> <task>... [<pr> --review <file> --head <sha>] | --no-task <pr>\n       horde critique <task dir> <pgate-agy result.json | wf_ run id> [--stats <file>]\n       horde tasks [--all] [dir]\n       horde close <task dir> <reason...>\n       horde done [--into <branch>] <task dir>\n       horde adopt <task dir> <session id or title>\n       horde beck [--on|--off|--settings-only] [dir] [-- agent-deck launch flags]\n       horde profile set <key> <value...> [--dir <dir>]\n       horde launch <task dir> --harness claude|kimi [--model m] [--effort e]\n       horde review <task dir> <kind> <file>\n       horde gate [--reviewer-model sonnet|opus] <task dir> | --risk-delivered <task dir>\n       horde status <task dir>\n       horde send <task dir> <file> | --pause <task dir>\n       horde model <task dir> opus|sonnet|haiku [reason...]\n       horde feedback <text...> | - | list [--all] | show <id>\n       horde remind <YYYY-MM-DD> <text...> | list [--all]\n       horde take <id> | --hold <id> | --done <id> | --release <id>\n       horde watch [--plist] --repo <main checkout> | --seed\n       horde digest [--side work|personal] [--since T] [--until T] [--all] [--json] [--prompt]\n       horde digest --triage | --plist\n       horde version\n       horde hook post-tool|stop|session-start"
+const cliUsage = "usage: horde init [dir] | --all\n       horde install [--dir <bin-dir>] [--claude-dir <claude-dir>]\n       horde report new|put|check <task> ...\n       horde ship [--keep] <task> [<pr>] | --check <task> | [--keep] --tasks <task> <task>... [<pr> --review <file> --head <sha>] | --no-task <pr>\n       horde critique <task dir> <pgate-agy result.json | wf_ run id> [--stats <file>]\n       horde tasks [--all] [dir]\n       horde close <task dir> <reason...>\n       horde done [--into <branch>] <task dir>\n       horde adopt <task dir> <session id or title>\n       horde beck [--on|--off|--settings-only] [dir] [-- agent-deck launch flags]\n       horde profile set <key> <value...> [--dir <dir>]\n       horde launch <task dir> --harness claude|kimi [--model m] [--effort e]\n       horde spawn <repo dir> --message-file <file>\n       horde review <task dir> <kind> <file>\n       horde gate [--reviewer-model sonnet|opus] <task dir> | --risk-delivered <task dir>\n       horde status <task dir>\n       horde send <task dir> <file> | --pause <task dir>\n       horde model <task dir> opus|sonnet|haiku [reason...]\n       horde feedback <text...> | - | list [--all] | show <id>\n       horde remind <YYYY-MM-DD> <text...> | list [--all]\n       horde take <id> | --hold <id> | --done <id> | --release <id>\n       horde watch [--plist] --repo <main checkout> | --seed\n       horde digest [--side work|personal] [--since T] [--until T] [--all] [--json] [--prompt]\n       horde digest --triage | --plist\n       horde version\n       horde hook post-tool|stop|session-start"
 
 // run is main without the process globals; it returns the exit code.
 func run(args []string, stdout, stderr io.Writer) int {
@@ -111,6 +112,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	if len(args) > 0 && args[0] == "launch" {
 		return runLaunch(args[1:], stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == "spawn" {
+		return runSpawn(args[1:], stdout, stderr)
 	}
 	if len(args) > 0 && args[0] == "status" {
 		return executor.RunStatus(args[1:], stdout, stderr)
