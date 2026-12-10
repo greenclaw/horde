@@ -2,6 +2,7 @@ package gate
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -70,16 +71,65 @@ func TestReviewArgsDetachedHasNoBranch(t *testing.T) {
 	}
 }
 
-// An unwritable task dir is named in the hint, and the call is still printed.
+// A failed write is named in the hint, the call is still printed and no earlier file is left. A directory in the
+// file's place fails the rename even for root, where a read-only dir would not.
 func TestReviewArgsNotWritten(t *testing.T) {
+	g, _, _ := proseRig(t, "session")
+	path := filepath.Join(g.dir, "review-args.json")
+	g.devReviewCall() // an earlier run's file
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(path, "x"), 0o755); err != nil { // not removable: the stale-file branch
+		t.Fatal(err)
+	}
+	call := g.devReviewCall()
+	if !strings.Contains(call, "review-args.json not written") || !strings.Contains(call, "could not be removed") || !strings.Contains(call, "use the printed args") {
+		t.Errorf("no not-written text:\n%s", call)
+	}
+	printedArgs(t, call)
+}
+
+// A read-only task dir without an earlier file: the write fails and the hint says the file does not exist. Root
+// writes there anyway, so the test is skipped under root (the directory case above covers it).
+func TestReviewArgsWriteFails(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
 	g, _, _ := proseRig(t, "session")
 	if err := os.Chmod(g.dir, 0o500); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.Chmod(g.dir, 0o755) })
 	call := g.devReviewCall()
-	if !strings.Contains(call, "review-args.json not written: ") {
+	if !strings.Contains(call, "review-args.json not written: ") || !strings.Contains(call, "does not exist: use the printed args") {
 		t.Errorf("no not-written text:\n%s", call)
 	}
 	printedArgs(t, call)
+}
+
+// An earlier run's file is replaced by this call's args.
+func TestReviewArgsReplacesEarlier(t *testing.T) {
+	g, _, _ := proseRig(t, "session")
+	path := filepath.Join(g.dir, "review-args.json")
+	testkit.Write(t, path, `{"head":"old"}`)
+	printed := printedArgs(t, g.devReviewCall())
+	if file := fileArgs(t, g.dir); !reflect.DeepEqual(file, printed) {
+		t.Errorf("file %v != printed %v", file, printed)
+	}
+}
+
+// An early return (no tree) leaves no earlier file that would disagree with the hint.
+func TestReviewArgsNoTreeRemovesEarlier(t *testing.T) {
+	g, _, _ := proseRig(t, "session")
+	path := filepath.Join(g.dir, "review-args.json")
+	testkit.Write(t, path, `{"head":"old"}`)
+	g.tree = ""
+	g.devReviewCall()
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the earlier review-args.json is still there: %v", err)
+	}
 }

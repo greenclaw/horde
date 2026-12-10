@@ -404,18 +404,24 @@ const reviewArgsName = "review-args.json"
 // is true because the gate reviews only after the report check passed; scriptPath is the form for a session that
 // started before a workflow edit. It ends with the form of the review file horde review records.
 func (g *gateRun) devReviewCall() string {
-	if g.tree == "" {
-		return "stop-check.json names no tree: claim completion again from the task's tree, then run dev-review-gate on it"
-	}
 	dir, err := filepath.Abs(g.dir)
 	if err != nil {
 		dir = g.dir
 	}
+	// An earlier run's file names an older head or files: gone before any return, so the file is this call's or none.
+	path := filepath.Join(dir, reviewArgsName)
+	stale := ""
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		stale = "; the earlier " + path + " could not be removed (" + repo.OneLine(err.Error(), 200) + "): do not use it"
+	}
+	if g.tree == "" {
+		return "stop-check.json names no tree: claim completion again from the task's tree, then run dev-review-gate on it" + stale
+	}
 	changed, err := g.changedFiles()
 	if err != nil {
-		return "the changed files are unknown (" + repo.OneLine(err.Error(), 200) + "): run dev-review-gate on " + g.tree + " yourself"
+		return "the changed files are unknown (" + repo.OneLine(err.Error(), 200) + "): run dev-review-gate on " + g.tree + " yourself" + stale
 	}
-	files := []string{}
+	files := []string{} // never nil: "files":[] rather than null
 	for _, f := range strings.Split(changed, "\n") {
 		if f != "" {
 			files = append(files, f)
@@ -440,13 +446,14 @@ func (g *gateRun) devReviewCall() string {
 		Risks      string   `json:"risks"`
 	}{g.tree, branch, g.head, files, true, smoke{"live", smokeResult(dir)}, risks})
 	if err != nil {
-		return err.Error()
+		return err.Error() + stale
 	}
 	// One JSON for the file and the printed call: a REPL lead cannot eval a literal and passes JSON.parse of the file.
-	path := filepath.Join(dir, reviewArgsName)
 	saved := "args: JSON.parse of " + path
-	if err := repo.WriteAtomic(path, append(args, '\n')); err != nil {
-		saved = "review-args.json not written: " + repo.OneLine(err.Error(), 200)
+	if stale != "" {
+		saved = "review-args.json not written" + stale + ": use the printed args"
+	} else if err := repo.WriteAtomic(path, append(args, '\n')); err != nil {
+		saved = "review-args.json not written: " + repo.OneLine(err.Error(), 200) + "; " + path + " does not exist: use the printed args"
 	}
 	return fmt.Sprintf("run Workflow({name: \"dev-review-gate\", args: %s}) (%s), or the same call with scriptPath: \"~/.claude/workflows/dev-review-gate.js\" "+
 		"in place of name for a session started before a workflow edit, then horde review %s dev-review-gate <file>, the file holding one line "+
