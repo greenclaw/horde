@@ -193,10 +193,20 @@ func ShipCommand(profile string) string {
 	return ""
 }
 
-// postAcceptPaths reads the Post-accept paths globs from the profile; nil means none are allowed.
-func postAcceptPaths(profile string) []string {
+// PostAcceptPaths reads the Post-accept paths globs from the profile; nil means none are allowed.
+func PostAcceptPaths(profile string) []string {
 	data, _ := os.ReadFile(profile)
 	return repo.ParsePostAcceptPaths(data)
+}
+
+// PostAcceptRefusal is horde ship's head rule for horde commit: "" when head is acceptedHead or a descendant whose
+// commits after it touch only globs (checkPostAccept, with the brief's Base and no pull request), else the reason.
+func PostAcceptRefusal(main, taskDir, acceptedHead, head string, globs []string) string {
+	if head == acceptedHead {
+		return ""
+	}
+	_, reason, _ := checkPostAccept(main, briefBase(taskDir), acceptedHead, head, 0, globs)
+	return reason
 }
 
 // checkPostAccept verifies that prHead is a descendant of acceptedHead in main and that every changed path matches
@@ -597,7 +607,7 @@ func RunShip(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "note: the executor's tree had uncommitted changes at the stop check (the lead commits afterwards); the head rule is skipped")
 		}
 		if !dirty && head != sc.Head {
-			globs := postAcceptPaths(profilePath)
+			globs := PostAcceptPaths(profilePath)
 			if len(globs) == 0 {
 				fmt.Fprintf(stdout, "not accepted, nothing was run: the pull request head is %s but the accepted work is at %s; the executor must claim completion again on the new head\n", head, sc.Head)
 				return 1

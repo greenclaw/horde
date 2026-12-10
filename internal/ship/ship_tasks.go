@@ -84,7 +84,7 @@ func gateTask(arg string, pr int, exact, command bool, stderr io.Writer) (t ship
 		t.note = "the executor's tree had uncommitted changes at the stop check; the head rule is skipped"
 	case t.tip != sc.Head:
 		refused := "its tip is " + t.tip + " but the accepted work is at " + sc.Head
-		globs := postAcceptPaths(filepath.Join(t.main, ".horde", "profile.md"))
+		globs := PostAcceptPaths(filepath.Join(t.main, ".horde", "profile.md"))
 		if len(globs) == 0 {
 			return fail("%s", refused+again)
 		}
