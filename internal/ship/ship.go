@@ -624,7 +624,11 @@ func RunShip(args []string, stdout, stderr io.Writer) int {
 			}
 		}
 	}
-	rec, out := runShipCommand(main, command, pr, head, stdout, stderr)
+	var env []string
+	if !noTask { // a project's script reads the lead checks' records as $HORDE_TASK_DIR/preship/<check>.json
+		env = []string{"HORDE_TASK_DIR=" + taskDir, "HORDE_HEAD=" + sc.Head}
+	}
+	rec, out := runShipCommand(main, command, pr, head, stdout, stderr, env...)
 	rec.PostAccept, rec.Waited = postAccept, waited
 	code := rec.Exit
 	path := filepath.Join(taskDir, "ship.json")
@@ -652,13 +656,13 @@ func RunShip(args []string, stdout, stderr io.Writer) int {
 }
 
 // runShipCommand runs the profile's ship command for pr in the main checkout and returns its record; out holds a DONE
-// line that the caller releases after its cleanup.
-func runShipCommand(main, command string, pr int, head string, stdout, stderr io.Writer) (rec ShipRecord, out *holdDone) {
+// line that the caller releases after its cleanup. env is added to its environment (a task's HORDE_TASK_DIR and HORDE_HEAD).
+func runShipCommand(main, command string, pr int, head string, stdout, stderr io.Writer, env ...string) (rec ShipRecord, out *holdDone) {
 	command = strings.ReplaceAll(command, "{pr}", strconv.Itoa(pr))
 	last := &lastLine{}
 	cmd := exec.Command(Shell, "-c", command)
 	cmd.Dir = main
-	cmd.Env = append(os.Environ(), "HORDE_PR="+strconv.Itoa(pr), "HORDE_PR_HEAD="+head)
+	cmd.Env = append(append(os.Environ(), "HORDE_PR="+strconv.Itoa(pr), "HORDE_PR_HEAD="+head), env...)
 	out = &holdDone{w: stdout}
 	cmd.Stdout = io.MultiWriter(out, last)
 	cmd.Stderr = stderr

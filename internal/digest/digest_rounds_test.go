@@ -74,7 +74,7 @@ func TestDigestRoundsTable(t *testing.T) {
 	if c := got["opus|unknown|unknown"]; c.Tasks != 1 {
 		t.Errorf("unknown: %+v", c)
 	}
-	if text := d.roundsText(); !strings.Contains(text, "sonnet | 0-2 | dev | 2 | 1.50 | 1 | 1 | 3 | 1 | 0 | 45 | 0") {
+	if text := d.roundsText(); !strings.Contains(text, "sonnet | 0-2 | dev | 2 | 1.50 | 1 | 1 | 3 | 1 | 0 | 0 | 45 | 0") {
 		t.Errorf("text:\n%s", text)
 	}
 }
@@ -102,10 +102,12 @@ func TestDigestRoundsRealFixRound(t *testing.T) {
 	roundsTask(t, dir, map[string]string{"brief.md": "Methodology: dev\nModel: sonnet\n", "report.json": `{"changed_files":["a"]}`, "fix-round-1.md": string(real),
 		"fix-round-2.md": "1. [fix] numbered\n* [brief] star\n    - [execution] indented\n[fixme] no\n- [review] F1 | minor | a.go | gate round\n  its continuation\n", "sends.jsonl": "{\"kind\":\"model\",\"result\":\"switched; set failed: x\"}\n",
 		// a round horde gate wrote: continuation lines quote reviewers, only its own [review] lines count
-		"fix-round-3.md": fmt.Sprintf(gate.FixRoundHeader, 3, "abcdef1234") + "\n## reviewer\n- [review] F1 | minor | a | x\n  [fix] quoted\n- [review] F2 | minor | b | y\n    - [execution] quoted\n"}, nil)
+		"fix-round-3.md": fmt.Sprintf(gate.FixRoundHeader, 3, "abcdef1234") + "\n## reviewer\n- [review] F1 | minor | a | x\n  [fix] quoted\n- [review] F2 | minor | b | y\n    - [execution] quoted\n",
+		// a lead-check round: the lead's notes are continuation lines, only the gate's own label lines count
+		"fix-round-4.md": fmt.Sprintf(gate.LeadCheckRoundHeader, 4, "abcdef1234") + "\n- [smoke] 500 on /a\n  - [fix] quoted\n- [check] lint-ui: x\n- [docs] stale\n"}, nil)
 	d := &digest{}
 	d.readRounds([]string{e.repo("personal")})
-	if len(d.Rounds) != 1 || d.Rounds[0].Model != "sonnet->opus" || d.Rounds[0].Brief != 2+1 || d.Rounds[0].Execution != 2+1 || d.Rounds[0].Fix != 1 || d.Rounds[0].Review != 1+2 {
+	if len(d.Rounds) != 1 || d.Rounds[0].Model != "sonnet->opus" || d.Rounds[0].Brief != 2+1 || d.Rounds[0].Execution != 2+1 || d.Rounds[0].Fix != 1 || d.Rounds[0].Review != 1+2 || d.Rounds[0].LeadCheck != 3 {
 		t.Errorf("%+v", d.Rounds)
 	}
 }
