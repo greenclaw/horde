@@ -44,7 +44,7 @@ func TestTaskRangeSkipsAMergedBase(t *testing.T) {
 	if files, err := g.changedFiles(); err != nil || files != "b.txt" {
 		t.Errorf("changed files %q, %v; want b.txt only", files, err)
 	}
-	if call := g.devReviewCall(); !strings.Contains(call, `files: ["b.txt"]`) {
+	if call := g.devReviewCall(); !strings.Contains(call, `"files":["b.txt"]`) {
 		t.Errorf("the dev-review-gate call names other files:\n%s", call)
 	}
 	want := "git diff " + moved + ".." + g.head
