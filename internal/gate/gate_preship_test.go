@@ -1,0 +1,103 @@
+package gate
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"horde/internal/report"
+	"horde/internal/testkit"
+)
+
+// preshipDir is a task dir in a fresh repository whose profile has profile and whose brief has owner as Live smoke.
+func preshipDir(t *testing.T, profile, owner string) string {
+	t.Helper()
+	main, _ := testkit.Repo(t)
+	dir := filepath.Join(main, ".horde", "tasks", "T-1")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, filepath.Join(main, ".horde", "profile.md"), profile)
+	testkit.Write(t, filepath.Join(dir, "brief.md"), devBrief(owner, "open /a"))
+	return dir
+}
+
+func TestLeadChecks(t *testing.T) {
+	for _, c := range []struct {
+		name, profile, owner string
+		want                 []string
+		err                  string
+	}{
+		{"none", "Lead checks before ship: none\n", "lead after integration", nil, ""},
+		{"synced default", "Lead checks before ship: TODO (default: none <!-- x -->)\n", "executor", nil, ""},
+		{"no key", "Ship command: x\n", "", nil, ""},
+		{"list, duplicates dropped", "Lead checks before ship: docs, smoke,docs <!-- c -->\n", "executor", []string{"docs", "smoke"}, ""},
+		{"owner adds smoke", "Lead checks before ship: docs\n", "lead before ship", []string{"docs", "smoke"}, ""},
+		{"owner, smoke listed", "Lead checks before ship: smoke, docs\n", "lead before ship", []string{"smoke", "docs"}, ""},
+		{"bad name", "Lead checks before ship: Smoke Test\n", "executor", nil, "a check name is [a-z0-9-]+"},
+		{"path in a name", "Lead checks before ship: ../x\n", "executor", nil, "a check name is [a-z0-9-]+"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			got, err := leadChecks(preshipDir(t, c.profile, c.owner))
+			if c.err != "" {
+				if err == nil || !strings.Contains(err.Error(), c.err) {
+					t.Fatalf("%v %v", got, err)
+				}
+				return
+			}
+			if err != nil || !slices.Equal(got, c.want) {
+				t.Fatalf("%v %v, want %v", got, err, c.want)
+			}
+		})
+	}
+}
+
+func TestLeadFinding(t *testing.T) {
+	for check, want := range map[string]string{
+		"smoke":   "- [smoke] 500 on /a\n  stack\n",
+		"docs":    "- [docs] 500 on /a\n  stack\n",
+		"lint-ui": "- [check] lint-ui: 500 on /a\n  stack\n",
+	} {
+		if got := leadFinding(check, "\n500 on /a\r\nstack\n\n"); got != want {
+			t.Errorf("%s: %q, want %q", check, got, want)
+		}
+	}
+	if got := leadFinding("docs", " \n"); got != "- [docs] failed (the lead's notes are empty)\n" {
+		t.Errorf("%q", got)
+	}
+	if n := roundFindings(LeadCheckRoundHeader + leadFinding("smoke", "a") + leadFinding("x", "b")); n != 2 {
+		t.Errorf("roundFindings: %d", n)
+	}
+}
+
+// A Live smoke owner "lead before ship": the dev-review-gate call's smoke is pass only on the lead's pass on the head.
+func TestSmokeResultLeadBeforeShip(t *testing.T) {
+	dir := preshipDir(t, "", "lead before ship")
+	head := strings.Repeat("a", 40)
+	testkit.Write(t, filepath.Join(dir, "stop-check.json"), testkit.JsonLine(t, report.StopCheck{OK: true, Head: head}))
+	if got := smokeResult(dir); got != "pending" {
+		t.Errorf("no record: %s", got)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "preship"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for rec, want := range map[PreshipRecord]string{
+		{Check: "smoke", Result: "pass", Head: head}:  "pass",
+		{Check: "smoke", Result: "pass", Head: "old"}: "pending",
+		{Check: "smoke", Result: "fail", Head: head}:  "pending",
+	} {
+		testkit.Write(t, filepath.Join(dir, "preship", "smoke.json"), testkit.JsonLine(t, rec))
+		if got := smokeResult(dir); got != want {
+			t.Errorf("%+v: %s, want %s", rec, got, want)
+		}
+	}
+	if got := smokeTiming(dir); !strings.Contains(got, "before ship") {
+		t.Errorf("timing: %s", got)
+	}
+	testkit.Write(t, filepath.Join(dir, "brief.md"), devBrief("lead after integration", "none"))
+	if got := smokeTiming(dir); got != "the smoke runs after integration" {
+		t.Errorf("timing: %s", got)
+	}
+}

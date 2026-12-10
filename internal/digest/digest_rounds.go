@@ -23,7 +23,10 @@ var (
 	briefModelWordRe = regexp.MustCompile(`(?m)^Model:[ \t]*(\S+)`)
 	briefMethodRe    = regexp.MustCompile(`(?m)^Methodology:[ \t]*(\S+)`)
 	gateRoundRe      = regexp.MustCompile(`^# Fix round [0-9]+: every finding of the reviews of \S+, written by horde gate\n`) // gate.FixRoundHeader
-	roundLabelRe     = regexp.MustCompile(`^\s*(?:(?:[-*]|[0-9]+\.)\s+)?\[(brief|fix|execution|review)\]`)
+	leadRoundRe      = regexp.MustCompile(`^# Fix round [0-9]+: a failed lead check on \S+, written by horde gate\n`)          // gate.LeadCheckRoundHeader
+	reviewLabelRe    = regexp.MustCompile(`^- \[review\] `)                                                                    // the only label the gate writes in a review round
+	leadLabelRe      = regexp.MustCompile(`^- \[(?:smoke|docs|check)\] `)                                                      // the labels the gate writes in a lead-check round
+	roundLabelRe     = regexp.MustCompile(`^\s*(?:(?:[-*]|[0-9]+\.)\s+)?\[(brief|fix|execution|review|smoke|docs|check)\]`)
 )
 
 // roundsRow is one model x size x methodology cell.
@@ -38,6 +41,7 @@ type roundsRow struct {
 	Fix           int     `json:"fix"`
 	Execution     int     `json:"execution"`
 	Review        int     `json:"review"`         // a finding of a round horde gate wrote
+	LeadCheck     int     `json:"lead_check"`     // a failed lead check before ship ([smoke], [docs], [check])
 	MedianMinutes *int    `json:"median_minutes"` // nil: no task of the cell has a time
 	NoTime        int     `json:"no_time"`
 }
@@ -197,16 +201,26 @@ func (d *digest) addRoundsTask(cells map[[3]string]*roundsAcc, dir string) {
 		if !ok {
 			continue
 		}
-		gateRound := gateRoundRe.Match(data) // its continuation lines quote reviewers: only its own [review] lines are labels
+		// a round horde gate wrote quotes reviewers (also unindented, a lead-in before F1) or the lead: only the labels the
+		// gate writes for that kind of round count
+		own := (*regexp.Regexp)(nil)
+		switch {
+		case gateRoundRe.Match(data):
+			own = reviewLabelRe
+		case leadRoundRe.Match(data):
+			own = leadLabelRe
+		}
 		for _, line := range bytes.Split(data, []byte("\n")) {
 			switch m := roundLabelRe.FindSubmatch(line); {
-			case m == nil, gateRound && !bytes.HasPrefix(line, []byte("- [review] ")):
+			case m == nil, own != nil && !own.Match(line):
 			case string(m[1]) == "brief":
 				c.Brief++
 			case string(m[1]) == "fix":
 				c.Fix++
 			case string(m[1]) == "review":
 				c.Review++
+			case string(m[1]) == "smoke", string(m[1]) == "docs", string(m[1]) == "check":
+				c.LeadCheck++
 			default:
 				c.Execution++
 			}
@@ -231,13 +245,13 @@ func (d *digest) roundsText() string {
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "\n## Fix rounds by executor model, change size and methodology (cumulative over every task with a report, not limited to the window)\n")
-	fmt.Fprintf(&b, "model | size | methodology | tasks | mean rounds | >=3 rounds | [brief] | [fix] | [execution] | [review] | median min | no time\n")
+	fmt.Fprintf(&b, "model | size | methodology | tasks | mean rounds | >=3 rounds | [brief] | [fix] | [execution] | [review] | [lead check] | median min | no time\n")
 	for _, r := range d.Rounds {
 		med := "-"
 		if r.MedianMinutes != nil {
 			med = fmt.Sprint(*r.MedianMinutes)
 		}
-		fmt.Fprintf(&b, "%s | %s | %s | %d | %.2f | %d | %d | %d | %d | %d | %s | %d\n", r.Model, r.Size, r.Methodology, r.Tasks, r.MeanRounds, r.Rounds3, r.Brief, r.Fix, r.Execution, r.Review, med, r.NoTime)
+		fmt.Fprintf(&b, "%s | %s | %s | %d | %.2f | %d | %d | %d | %d | %d | %d | %s | %d\n", r.Model, r.Size, r.Methodology, r.Tasks, r.MeanRounds, r.Rounds3, r.Brief, r.Fix, r.Execution, r.Review, r.LeadCheck, med, r.NoTime)
 	}
 	return b.String()
 }
