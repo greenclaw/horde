@@ -23,11 +23,13 @@ import (
 
 	"horde/internal/executor"
 	"horde/internal/repo"
+	"horde/internal/report"
 )
 
 var (
-	verdictRe = regexp.MustCompile(`(?mi)^[ \t>*_-]*Verdict:[ \t*_]*(ship|fix first)\b`)
-	fLineRe   = regexp.MustCompile(`^(?:- )?F[0-9]+ \| ((?i:important|minor)) \| [^|<]*[^|\s<][^|<]* \| \S`) // templates/review.md; "<file>" is the echoed format
+	verdictRe     = regexp.MustCompile(`(?mi)^[ \t>*_-]*Verdict:[ \t*_]*(ship|fix first)\b`)
+	verdictLineRe = regexp.MustCompile(`(?mi)^[ \t>*_-]*Verdict:.*$`)                                            // any value
+	fLineRe       = regexp.MustCompile(`^(?:- )?F[0-9]+ \| ((?i:important|minor)) \| [^|<]*[^|\s<][^|<]* \| \S`) // templates/review.md; "<file>" is the echoed format
 )
 
 // userInstructions is the owner's own CLAUDE.md, which a run without user settings does not load; "" when there is none.
@@ -50,6 +52,24 @@ func gateVerdict(answer string) string {
 		return ""
 	}
 	return "Verdict: " + strings.ToLower(m[len(m)-1][1])
+}
+
+// verdictProblem is "" when gateVerdict reads the answer's last Verdict line, else why not: that line names another
+// value ("Verdict: incomplete ..." from a dev-review-gate result, 2026-12-10; an earlier "Verdict: ship" does not
+// hide it), or there is none.
+func verdictProblem(answer string) string {
+	m := verdictLineRe.FindAllString(answer, -1)
+	switch {
+	case m == nil:
+		return "no Verdict line"
+	case gateVerdict(m[len(m)-1]) == "":
+		return notShipOrFixFirst(m[len(m)-1])
+	}
+	return ""
+}
+
+func notShipOrFixFirst(line string) string {
+	return `Verdict line "` + strings.TrimSpace(line) + `" is not ship or fix first`
 }
 
 // parsedReview is a reviewer's answer read against the format templates/review.md asks for.
@@ -101,6 +121,9 @@ func parseReview(answer string) parsedReview {
 			none = true
 		default:
 			p.bad = line
+			if verdictLineRe.MatchString(line) && gateVerdict(line) == "" { // "- Verdict: incomplete": named as summary names it
+				p.bad = notShipOrFixFirst(line)
+			}
 			return p
 		}
 	}
@@ -113,8 +136,10 @@ func parseReview(answer string) parsedReview {
 	switch {
 	case verdict == "":
 		p.bad = "no Verdict line"
+	case gateVerdict(verdict) == "": // neither value: named, never "no Verdict line"
+		p.bad = notShipOrFixFirst(verdict)
 	case verdict != "Verdict: ship" && verdict != "Verdict: fix first", none && verdict != "Verdict: ship":
-		p.bad = verdict
+		p.bad = verdict // a known value off the exact form ("fix first (F1 only)"), or fix first without findings
 	case !none && len(p.findings) == 0:
 		p.bad = "no findings part before " + verdict
 	}
@@ -368,21 +393,127 @@ func (g *gateRun) decide(kinds, files []string, delivered []sentRow, bad int) in
 }
 
 // devReviewCall is the exact call that reviews the executor's accepted head where it lives, so the lead never checks
-// the branch out; scriptPath is the form for a session that started before a workflow edit.
+// the branch out, with every argument the workflow's gate needs (~/.claude/workflows/dev-review-gate.js): testsGreen
+// is true because the gate reviews only after the report check passed; scriptPath is the form for a session that
+// started before a workflow edit. It ends with the form of the review file horde review records.
 func (g *gateRun) devReviewCall() string {
 	if g.tree == "" {
 		return "stop-check.json names no tree: claim completion again from the task's tree, then run dev-review-gate on it"
 	}
-	args := fmt.Sprintf("args: {tree: %q, head: %q}", g.tree, g.head)
-	if branch, _ := repo.GitOut("-C", g.tree, "branch", "--show-current"); branch != "" {
-		args = fmt.Sprintf("args: {tree: %q, branch: %q, head: %q}", g.tree, branch, g.head)
-	} // else the tree is on a detached HEAD: no branch to name, the lead adds it
 	dir, err := filepath.Abs(g.dir)
 	if err != nil {
 		dir = g.dir
 	}
-	return fmt.Sprintf("run Workflow({name: \"dev-review-gate\", %s}), or Workflow({scriptPath: \"~/.claude/workflows/dev-review-gate.js\", %s}) for a session started before a workflow edit, then horde review %s dev-review-gate <file>", args, args, dir)
+	changed, err := g.changedFiles()
+	if err != nil {
+		return "the changed files are unknown (" + repo.OneLine(err.Error(), 200) + "): run dev-review-gate on " + g.tree + " yourself"
+	}
+	files := []string{}
+	for _, f := range strings.Split(changed, "\n") {
+		if f != "" {
+			files = append(files, f)
+		}
+	}
+	list, err := json.Marshal(files)
+	if err != nil {
+		return err.Error()
+	}
+	risks := "none: no risk list"
+	if p := filepath.Join(dir, riskName); report.FileSum(p) != "" {
+		risks = p
+	}
+	args := fmt.Sprintf("tree: %q", g.tree)
+	if branch, _ := repo.GitOut("-C", g.tree, "branch", "--show-current"); branch != "" {
+		args += fmt.Sprintf(", branch: %q", branch)
+	} // else the tree is on a detached HEAD: no branch to name, the lead adds it
+	args += fmt.Sprintf(", head: %q, files: %s, testsGreen: true, smoke: {tier: \"live\", result: %q}, risks: %q",
+		g.head, list, smokeResult(dir), risks)
+	return fmt.Sprintf("run Workflow({name: \"dev-review-gate\", args: {%s}}), or the same call with scriptPath: \"~/.claude/workflows/dev-review-gate.js\" "+
+		"in place of name for a session started before a workflow edit, then horde review %s dev-review-gate <file>, the file holding one line "+
+		"per confirmed finding, \"- F<n> | important|minor | <file>:<line> | <text>\" (none: the line \"No findings.\"), then a last line "+
+		"\"Verdict: ship\" or \"Verdict: fix first\" (a result incomplete only because the smoke is pending, with no confirmed finding, "+
+		"is Verdict: ship: the smoke runs after integration)", args, dir)
 }
+
+// smokeResult is the smoke result the dev-review-gate call passes: "pass" only when the executor owns the smoke (the
+// brief's Live smoke owner starts with "executor", or there is no Live smoke line, as report.ParseBrief reads it)
+// and every check of each Smoke bullet has a passed done_when row in report.json; else "pending".
+func smokeResult(dir string) string {
+	brief, err := os.ReadFile(filepath.Join(dir, "brief.md"))
+	if err != nil {
+		return "pending"
+	}
+	section, ours := "", true
+	var bullets []string
+	for _, line := range strings.Split(string(brief), "\n") {
+		if h, ok := strings.CutPrefix(line, "## "); ok {
+			section = strings.TrimSpace(h)
+			continue
+		}
+		name, value, ok := strings.Cut(line, ":")
+		switch {
+		case !ok:
+		case section == "Stage owners" && strings.Trim(report.NonAlnumRe.ReplaceAllString(strings.ToLower(name), "_"), "_") == "live_smoke":
+			ours = strings.HasPrefix(strings.TrimSpace(value), "executor")
+		case section == "Done when":
+			text, bullet := strings.CutPrefix(strings.TrimSpace(line), "- ")
+			name, value, _ = strings.Cut(text, ":")
+			if rest := strings.TrimSpace(value); bullet && strings.EqualFold(name, "smoke") && !report.NoneRe.MatchString(rest) {
+				bullets = append(bullets, rest)
+			}
+		}
+	}
+	if !ours || len(bullets) == 0 {
+		return "pending"
+	}
+	var r struct {
+		DoneWhen []struct{ Check, Result string } `json:"done_when"`
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "report.json"))
+	if err != nil || json.Unmarshal(data, &r) != nil {
+		return "pending"
+	}
+	results := map[string]map[bool]bool{} // check -> pass seen, other result seen
+	for _, row := range r.DoneWhen {
+		c := strings.TrimSpace(row.Check)
+		if results[c] == nil {
+			results[c] = map[bool]bool{}
+		}
+		results[c][row.Result == "pass"] = true
+	}
+	passed := func(c string) bool { return results[c][true] && !results[c][false] }
+	for _, b := range bullets {
+		// the bullet's checks as report new lists them (report.bulletChecks): when it starts with a backtick span, one
+		// per leading span joined by and, then, a comma or &&, each split on &&; else (or for a span with a pipe or ;,
+		// whose row holds the whole text) only the whole bullet text
+		var checks []string
+		for rest := b; ; {
+			m := smokeSpanRe.FindStringSubmatch(rest)
+			if m == nil {
+				break
+			}
+			for _, seg := range strings.Split(m[1], "&&") {
+				checks = append(checks, strings.TrimSpace(seg))
+			}
+			rest = rest[len(m[0]):]
+			j := smokeJoinRe.FindString(rest)
+			if j == "" || !strings.HasPrefix(rest[len(j):], "`") {
+				break
+			}
+			rest = rest[len(j):]
+		}
+		spansPass := len(checks) > 0 && !slices.ContainsFunc(checks, func(c string) bool { return !passed(c) })
+		if !spansPass && !passed(b) {
+			return "pending"
+		}
+	}
+	return "pass"
+}
+
+var (
+	smokeSpanRe = regexp.MustCompile("^`([^`]+)`")
+	smokeJoinRe = regexp.MustCompile(`^\s*(?:and|then|,|&&)\s*`)
+)
 
 func (g *gateRun) lead(why string) int {
 	fmt.Fprintf(g.stdout, "gate: lead decides (%s)\n", why)
