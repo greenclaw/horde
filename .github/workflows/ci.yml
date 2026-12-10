@@ -17,6 +17,10 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false  # stdlib only: there is no go.sum to key a cache on
+      - name: gofmt
+        run: |
+          out=$(gofmt -l .)
+          test -z "$out" || { echo "$out"; exit 1; }
       - name: go vet
         run: go vet ./...
       - name: go test

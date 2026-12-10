@@ -159,7 +159,7 @@ func TestRoundFindingsCountsLabelsOnly(t *testing.T) {
 	for text, want := range map[string]int{
 		body: 1,
 		"- [review] F1 kept\n- [fix] the lead's own finding\n- [brief] b\n- [execution] e\n": 4,
-		"- [ ] todo\n- [x] done\n  - [review] quoted\n": 0,
+		"- [ ] todo\n- [x] done\n  - [review] quoted\n":                                      0,
 	} {
 		if got := roundFindings(text); got != want {
 			t.Errorf("%q: %d findings, want %d", text, got, want)
