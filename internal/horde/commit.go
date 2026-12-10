@@ -133,7 +133,10 @@ func runCommit(args []string, stdout, stderr io.Writer) int {
 	if b, err := add.CombinedOutput(); err != nil {
 		return failed("git add", fmt.Errorf("%v: %s", err, strings.TrimSpace(string(b))))
 	}
-	// the tree's own hooks and signing settings apply; stdin is /dev/null, so a prompt fails instead of waiting
+	// the tree's own hooks and signing settings apply; stdin is /dev/null, so a prompt fails instead of waiting.
+	// ponytail: the repository's shared config and hooks (which the executor can write) run here with the caller's rights,
+	// outside a beck's sandbox, as they already do for "git push *" (pre-push) and horde status/ship; turning off
+	// core.hooksPath and core.fsmonitor alone would leave filter.*.clean and gpg.program, so nothing is half-closed here.
 	if _, err := repo.DoneRunFor(commitTimeout, nil, tree, "git", "commit", "-q", "-m", msg); err != nil {
 		return failed("git commit", err)
 	}
