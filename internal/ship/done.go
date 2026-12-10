@@ -16,8 +16,6 @@ import (
 	"horde/internal/report"
 )
 
-var ()
-
 func RunDone(args []string, stdout, stderr io.Writer) int {
 	into, args, given, ok := parseInto(args)
 	given0 := into

@@ -48,6 +48,17 @@ func (r *gateRig) mergeRound(n string) {
 	}
 }
 
+// Only the header names the branch: a later "Base: <branch> @ <sha>" in the prose does not.
+func TestGateBaseBranchOnlyFromHeader(t *testing.T) {
+	r := newGateRig(t, testkit.GateClean)
+	r.answered()
+	brief := filepath.Join(r.taskDir, "brief.md")
+	testkit.Write(t, brief, strings.Replace(testkit.Read(t, brief), "Base: main @", "Base: @", 1)+"\n## Context\nBase: main @ "+r.baseSHA+"\n")
+	if code, out, last := r.gate(); code != 3 || !strings.Contains(last, "names no branch") {
+		t.Fatalf("%d %s", code, out)
+	}
+}
+
 // A "Base:" in the title is not the base line: the branch comes from the header form, branch @ sha.
 func TestGateBaseBranchIgnoresTitleText(t *testing.T) {
 	r := newShipGateRig(t, shipOn)
