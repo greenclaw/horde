@@ -3,8 +3,8 @@ package watch
 // Stall: a Claude executor whose last assistant message holds a tool_use without a tool_result for longer than
 // stallAfter is most likely held by a permission prompt or a dialog; the brief's lead gets one notice per tool_use id.
 // A second signal covers a prompt the transcript cannot show (a REPL answers "(dispatched #N)" at once while its Bash
-// waits): agent-deck's substate interactive-menu older than stallAfter, one notice per waiting_since. When both hold,
-// the menu notice is the only one.
+// waits): agent-deck's substate interactive-menu older than stallAfter, one notice per waiting_since, or per the
+// pending tool_use when the transcript has one. When both hold, the menu notice is the only one.
 
 import (
 	"bytes"
@@ -61,25 +61,39 @@ func stallExecutor(taskID, taskDir, repoCanon string, execSess watchSession, has
 	default:
 		return ev, false, true
 	}
+	var menuKey, menuText string
+	menuBad := false // an unparseable waiting_since: this tick cannot tell whether a delivered menu notice is still open
 	if row.Substate == "interactive-menu" && row.WaitingSince != "" {
 		since, err := time.Parse(time.RFC3339Nano, row.WaitingSince)
 		switch {
 		case err != nil:
 			warn("%s: stall check: waiting_since: %v", taskID, err)
+			menuBad = true
 		case time.Since(since) > stallAfter:
-			text := fmt.Sprintf("executor %s waits on a prompt for %d min (agent-deck shows an interactive menu); open its session and answer, or send it a note when it is free",
+			menuKey = "menu:" + row.WaitingSince
+			menuText = fmt.Sprintf("executor %s waits on a prompt for %d min (agent-deck shows an interactive menu); open its session and answer, or send it a note when it is free",
 				taskID, int(time.Since(since).Minutes()))
-			return stallEvent(taskDir, "menu:"+row.WaitingSince, text, repoCanon, execSess), true, false
 		}
 	}
 	// agent-deck's own transcript_path only: a Claude id guessed by glob may name an older conversation
 	p, err := pendingToolUse(row.TranscriptPath)
 	if err != nil {
+		if menuText != "" {
+			return stallEvent(taskDir, menuKey, menuText, repoCanon, execSess), true, false
+		}
 		warn("%s: stall check: transcript not read: %v", taskID, err)
 		return ev, false, true
 	}
+	if menuText != "" {
+		// a pending tool_use is the menu's own call: its id keys the notice, so the transcript notice sent before the
+		// menu turned 5 min old, or after the menu closes, is the same notice and is not sent twice
+		if p != nil {
+			menuKey = p.id
+		}
+		return stallEvent(taskDir, menuKey, menuText, repoCanon, execSess), true, false
+	}
 	if p == nil {
-		return
+		return ev, false, menuBad
 	}
 	at, err := time.Parse(time.RFC3339Nano, p.at)
 	if err != nil {
@@ -87,7 +101,7 @@ func stallExecutor(taskID, taskDir, repoCanon string, execSess watchSession, has
 		return ev, false, true
 	}
 	if time.Since(at) <= stallAfter {
-		return
+		return ev, false, menuBad
 	}
 	text := fmt.Sprintf("executor %s waits on a prompt for %d min: %s %s; open its session and answer, or send it a note when it is free",
 		taskID, int(time.Since(at).Minutes()), p.name, capRunes(repo.CollapseSpace(p.target), 120))

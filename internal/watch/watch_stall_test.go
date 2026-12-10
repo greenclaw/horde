@@ -207,3 +207,54 @@ func TestWatchStallMenuAndTranscriptSendOneNotice(t *testing.T) {
 		t.Fatalf("want exactly the menu notice, lead got:\n%s", lead)
 	}
 }
+
+// A transcript stall noticed before the menu turns 5 min old, the menu, then the menu gone with the call still
+// pending: one notice for the one prompt.
+func TestWatchStallMenuAfterTranscriptNoticeIsNoSecondNotice(t *testing.T) {
+	r, tr := stallRig(t, "stall-bash.jsonl", 6*time.Minute)
+	since := ago(2 * time.Minute)
+	r.menu(tr, "interactive-menu", since)
+	r.tick()
+	if n := strings.Count(r.sent("lead-1"), stallText); n != 1 {
+		t.Fatalf("want the transcript notice first, got %d:\n%s", n, r.sent("lead-1"))
+	}
+	r.menu(tr, "interactive-menu", ago(6*time.Minute))
+	r.tick()
+	r.menu(tr, "", "")
+	r.tick()
+	if n := strings.Count(r.sent("lead-1"), stallText); n != 1 {
+		t.Fatalf("one prompt noticed %d times:\n%s", n, r.sent("lead-1"))
+	}
+}
+
+// The menu notice first, then the substate drops (status running, no waiting_since) and returns with a new
+// waiting_since while the same call is pending: one notice.
+func TestWatchStallMenuFlapWithPendingCallSendsNoSecondNotice(t *testing.T) {
+	r, tr := stallRig(t, "stall-bash.jsonl", 6*time.Minute)
+	r.menu(tr, "interactive-menu", ago(6*time.Minute))
+	r.tick()
+	r.menu(tr, "running", "")
+	r.tick()
+	r.menu(tr, "interactive-menu", ago(6*time.Minute+10*time.Second))
+	r.tick()
+	if lead := r.sent("lead-1"); strings.Count(lead, stallText) != 1 || !strings.Contains(lead, menuText) {
+		t.Fatalf("want one menu notice, lead got:\n%s", lead)
+	}
+}
+
+// An unparseable waiting_since for one tick keeps the delivered menu notice: no second notice when it parses again.
+func TestWatchStallMenuUnparseableTickKeepsTheNotice(t *testing.T) {
+	r, tr := stallRig(t, "stall-repl-dispatched.jsonl", 6*time.Minute)
+	since := ago(6 * time.Minute)
+	r.menu(tr, "interactive-menu", since)
+	r.tick()
+	r.menu(tr, "interactive-menu", "yesterday")
+	if out := r.tick(); !strings.Contains(out, "CC1: stall check: waiting_since") {
+		t.Fatalf("no warn line:\n%s", out)
+	}
+	r.menu(tr, "interactive-menu", since)
+	r.tick()
+	if n := strings.Count(r.sent("lead-1"), stallText); n != 1 {
+		t.Fatalf("want one notice, got %d:\n%s", n, r.sent("lead-1"))
+	}
+}
