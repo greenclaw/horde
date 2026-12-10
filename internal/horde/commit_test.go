@@ -103,10 +103,8 @@ func TestCommitRefusals(t *testing.T) {
 			testkit.Git(r.t, r.tree, "checkout", "-q", "--detach")
 			r.put(map[string]string{"docs/a.md": "a\n"})
 		}, nil},
-		{"commit hook fails", commitProfile, "its index is restored", func(r *doneRig) {
-			hooks := r.t.TempDir()
-			testkit.Executable(r.t, filepath.Join(hooks, "pre-commit"), "#!/bin/sh\nexit 1\n")
-			testkit.Git(r.t, r.tree, "config", "core.hooksPath", hooks)
+		{"commit fails", commitProfile, "its index is restored", func(r *doneRig) {
+			r.t.Setenv("GIT_AUTHOR_NAME", "") // git commit: empty ident name not allowed
 			r.put(map[string]string{"docs/a.md": "staged\n"})
 			testkit.Git(r.t, r.tree, "add", "docs/a.md")
 			r.put(map[string]string{"docs/a.md": "edited\n", "docs/b.md": "b\n"})
@@ -180,6 +178,59 @@ func TestCommitDirtyStopCheckAndSubdirectoryTree(t *testing.T) {
 			}
 			if st := testkit.Git(t, r.tree, "status", "--porcelain"); st != "" {
 				t.Errorf("tree left dirty: %s", st)
+			}
+		})
+	}
+}
+
+// A beck can write the repository's git dir from inside its sandbox and horde commit runs outside it: no hook, fsmonitor
+// or signing program of the repository's runs, and the process environment is left as it was.
+func TestCommitRunsNoPlantedHook(t *testing.T) {
+	r := commitRig(t, commitProfile)
+	marker := filepath.Join(t.TempDir(), "ran")
+	script := "#!/bin/sh\necho \"$0\" >> " + marker + "\nexit 1\n"
+	hooks := t.TempDir()
+	for _, dir := range []string{filepath.Join(r.main, ".git", "hooks"), hooks} {
+		for _, h := range []string{"pre-commit", "commit-msg", "post-commit", "post-index-change"} {
+			testkit.Executable(t, filepath.Join(dir, h), script)
+		}
+	}
+	testkit.Executable(t, filepath.Join(hooks, "fsmonitor"), script)
+	testkit.Executable(t, filepath.Join(hooks, "gpg"), script)
+	r.put(map[string]string{"docs/a.md": "a\n"})
+	// set last: from here on every git call of the test itself would run them
+	testkit.Git(t, r.tree, "config", "gpg.program", filepath.Join(hooks, "gpg"))
+	testkit.Git(t, r.tree, "config", "commit.gpgSign", "true")
+	testkit.Git(t, r.tree, "config", "core.fsmonitor", filepath.Join(hooks, "fsmonitor"))
+	testkit.Git(t, r.tree, "config", "core.hooksPath", hooks)
+	code, out := horde(t, "commit", r.task, "-m", "docs: x")
+	ran, _ := os.ReadFile(marker)
+	if code != 0 || len(ran) != 0 {
+		t.Fatalf("exit %d, ran %q: %s", code, ran, out)
+	}
+	if _, set := os.LookupEnv("GIT_CONFIG_COUNT"); set {
+		t.Errorf("GIT_CONFIG_COUNT left set")
+	}
+}
+
+// A filter or merge driver the repository's own config defines is refused before any git command could run it.
+func TestCommitRefusesRepositoryDrivers(t *testing.T) {
+	for _, key := range []string{"filter.evil.clean", "merge.evil.driver"} {
+		t.Run(key, func(t *testing.T) {
+			r := commitRig(t, commitProfile)
+			marker := filepath.Join(t.TempDir(), "ran")
+			r.put(map[string]string{"docs/.gitattributes": "*.md filter=evil merge=evil\n", "docs/a.md": "a\n"})
+			testkit.Git(t, r.tree, "config", key, "touch "+marker)
+			head := testkit.Git(t, r.tree, "rev-parse", "HEAD")
+			code, out := horde(t, "commit", r.task, "-m", "docs: x")
+			if _, err := os.Stat(marker); err == nil {
+				t.Errorf("the driver ran")
+			}
+			if code != 1 || !strings.Contains(out, "defines "+key+";") {
+				t.Errorf("%d %s", code, out)
+			}
+			if got := testkit.Git(t, r.tree, "rev-parse", "HEAD"); got != head {
+				t.Errorf("committed %s", got)
 			}
 		})
 	}

@@ -5,10 +5,13 @@ package horde
 // that horde ship would accept; it stages and commits in that one tree and never pushes.
 
 import (
+	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -39,6 +42,11 @@ func runCommit(args []string, stdout, stderr io.Writer) int {
 	if strings.TrimSpace(msg) == "" {
 		return refuse("empty message")
 	}
+	undo, err := withGitConfig(commitGitConfig)
+	if err != nil {
+		return refuse("%v", err)
+	}
+	defer undo()
 	dir, err := report.ResolveTask(task)
 	if err != nil {
 		return refuse("%s", report.FirstLine(err.Error()))
@@ -74,6 +82,12 @@ func runCommit(args []string, stdout, stderr io.Writer) int {
 		return refuse("the tree %s that stop-check.json names is not the worktree %s of the task branch %s", sc.Tree, wt.Path, wt.Branch)
 	}
 	tree := wt.Path
+	if key, err := repoDriver(tree); err != nil || key != "" {
+		if err != nil {
+			return refuse("git config in %s: %s", tree, report.FirstLine(err.Error()))
+		}
+		return refuse("the repository's own git config defines %s; horde commit runs no filter or merge driver", key)
+	}
 	head, err := repo.GitOut("-C", tree, "rev-parse", "HEAD")
 	if err != nil {
 		return refuse("git rev-parse HEAD in %s: %s", tree, report.FirstLine(err.Error()))
@@ -133,11 +147,8 @@ func runCommit(args []string, stdout, stderr io.Writer) int {
 	if b, err := add.CombinedOutput(); err != nil {
 		return failed("git add", fmt.Errorf("%v: %s", err, strings.TrimSpace(string(b))))
 	}
-	// the tree's own hooks and signing settings apply; stdin is /dev/null, so a prompt fails instead of waiting.
-	// ponytail: the repository's shared config and hooks (which the executor can write) run here with the caller's rights,
-	// outside a beck's sandbox, as they already do for "git push *" (pre-push) and horde status/ship; turning off
-	// core.hooksPath and core.fsmonitor alone would leave filter.*.clean and gpg.program, so nothing is half-closed here.
-	if _, err := repo.DoneRunFor(commitTimeout, nil, tree, "git", "commit", "-q", "-m", msg); err != nil {
+	// no hook runs (commitGitConfig, --no-verify); stdin is /dev/null, so a prompt fails instead of waiting
+	if _, err := repo.DoneRunFor(commitTimeout, nil, tree, "git", "commit", "-q", "--no-verify", "-m", msg); err != nil {
 		return failed("git commit", err)
 	}
 	tip, _ := repo.GitOut("-C", tree, "rev-parse", "HEAD")
@@ -145,5 +156,61 @@ func runCommit(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// commitTimeout bounds git commit: the tree's pre-commit hook may run checks.
+// commitTimeout bounds git commit.
 const commitTimeout = 10 * time.Minute
+
+// commitGitConfig holds for every git process horde commit starts, its own and ship.PostAcceptRefusal's. horde commit
+// runs outside a beck's sandbox, and the repository's git dir (hooks, config) is writable from inside it: no hook, no
+// fsmonitor, no pager and no signing program may run.
+var commitGitConfig = [][2]string{
+	{"core.hooksPath", "/dev/null"}, {"core.fsmonitor", "false"}, {"core.pager", "cat"}, {"commit.gpgSign", "false"},
+}
+
+// withGitConfig adds kv to this process's GIT_CONFIG_COUNT entries, which git reads like -c, and returns the undo.
+func withGitConfig(kv [][2]string) (func(), error) {
+	count, had := os.LookupEnv("GIT_CONFIG_COUNT")
+	n := 0
+	if had {
+		var err error
+		if n, err = strconv.Atoi(count); err != nil || n < 0 {
+			return nil, fmt.Errorf("GIT_CONFIG_COUNT is %q, not a count", count)
+		}
+	}
+	for i, p := range kv {
+		os.Setenv(fmt.Sprintf("GIT_CONFIG_KEY_%d", n+i), p[0])
+		os.Setenv(fmt.Sprintf("GIT_CONFIG_VALUE_%d", n+i), p[1])
+	}
+	os.Setenv("GIT_CONFIG_COUNT", strconv.Itoa(n+len(kv)))
+	return func() {
+		for i := range kv {
+			os.Unsetenv(fmt.Sprintf("GIT_CONFIG_KEY_%d", n+i))
+			os.Unsetenv(fmt.Sprintf("GIT_CONFIG_VALUE_%d", n+i))
+		}
+		if had {
+			os.Setenv("GIT_CONFIG_COUNT", count)
+		} else {
+			os.Unsetenv("GIT_CONFIG_COUNT")
+		}
+	}, nil
+}
+
+// repoDriver names the first filter or merge driver the repository's own config (local or worktree scope, includes
+// counted) defines: git status and add run filters and merge-tree runs merge drivers, chosen by .gitattributes, and a
+// sandbox can write both; a driver of the user's global config (git-lfs) is out of its reach. "" when there is none.
+func repoDriver(tree string) (string, error) {
+	cmd := exec.Command("git", "-C", tree, "config", "--show-scope", "--get-regexp", `^(filter\.|merge\..*\.driver$)`)
+	out, err := cmd.Output()
+	if ee := (*exec.ExitError)(nil); errors.As(err, &ee) && ee.ExitCode() == 1 {
+		return "", nil // no such key
+	} else if err != nil {
+		return "", err
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		scope, rest, _ := strings.Cut(line, "\t")
+		if scope == "local" || scope == "worktree" {
+			key, _, _ := strings.Cut(rest, " ")
+			return key, nil
+		}
+	}
+	return "", nil
+}
