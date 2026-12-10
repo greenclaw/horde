@@ -23,6 +23,7 @@ var (
 	// a patch header at a line start (git log indents a commit message); a Read shows "<n>\t" before each line
 	patchRe     = regexp.MustCompile(`(?m)^diff --git `)
 	readPatchRe = regexp.MustCompile(`(?m)^\s*\d+\tdiff --git `)
+	readLineRe  = regexp.MustCompile(`^\s*\d+\t`)
 )
 
 const refusedHead = "Refused calls:"
@@ -88,9 +89,11 @@ func resultText(raw json.RawMessage) string {
 }
 
 // readTheChange is nil when the transcript of session id shows a successful call that read the change from..head in
-// tree: git diff, show or log of a range ending at head (git show <head> too) whose output holds a patch, or a Read of a
-// file the change touches. A large output is saved to a file and the agent sees a 2 KB preview, so such a call counts
-// once a Read of that file shows a patch. A transcript that cannot be found or read is an error: the kind fails closed.
+// tree: git diff, show or log of a range ending at head (git show <head> too) whose output holds a patch, a git diff
+// of any revision to head whose output holds the patch header of a file the change touches, or a Read of a file the
+// change touches. A large output is saved to a file and the agent sees a 2 KB preview, so such a call counts once a
+// Read of that file shows a patch (a touched file's patch header for the wider diff). A transcript that cannot be
+// found or read is an error: the kind fails closed.
 func readTheChange(tree, id, from, head string) error {
 	path, err := transcriptPath(tree, id)
 	if err != nil {
@@ -115,7 +118,13 @@ func readTheChange(tree, id, from, head string) error {
 	}
 	trees := []string{filepath.Clean(tree), real}
 	touched := slices.DeleteFunc(strings.Split(names, "\x00"), func(s string) bool { return s == "" }) // "" is relTo's outside
-	calls, saved := map[string]toolItem{}, map[string]bool{}
+	// the ends of the touched files' patch header lines, as git prints them: the new side's name (--name-only lists a
+	// renamed file by it)
+	headers := []string{}
+	for _, p := range touched {
+		headers = append(headers, " b/"+p, ` "b/`+gitQuote(p)+`"`)
+	}
+	calls, saved := map[string]toolItem{}, map[string]bool{} // saved: the file of a large output, true for a wider diff
 	for dec := json.NewDecoder(f); ; {
 		var e struct {
 			Type          string
@@ -137,21 +146,72 @@ func readTheChange(tree, id, from, head string) error {
 				calls[it.ID] = it
 			case e.Type != "user" || it.Type != "tool_result" || it.IsError:
 			case c.Name == "Read" && slices.Contains(touched, relTo(real, c.Input.FilePath)),
-				c.Name == "Read" && saved[filepath.Clean(c.Input.FilePath)] && readPatchRe.MatchString(resultText(it.Content)):
+				c.Name == "Read" && readsSaved(saved, c.Input.FilePath, resultText(it.Content), headers):
 				return nil
-			case c.Name == "Bash" && readsRange(c.Input.Command, trees, fromSHA, head):
+			case c.Name == "Bash":
+				exact, wide := readsRange(c.Input.Command, trees, fromSHA, head)
+				if !exact && !wide {
+					continue
+				}
 				var out struct {
 					Saved string `json:"persistedOutputPath"`
 				}
+				text := resultText(it.Content)
 				if json.Unmarshal(e.ToolUseResult, &out) == nil && out.Saved != "" { // the preview may end before the patch
-					saved[filepath.Clean(out.Saved)] = true
-				} else if patchRe.MatchString(resultText(it.Content)) {
+					saved[filepath.Clean(out.Saved)] = !exact
+				} else if exact && patchRe.MatchString(text) || !exact && patchOf(text, headers, false) {
 					return nil
 				}
 			}
 		}
 	}
 	return fmt.Errorf("the run did not read the change: no successful git diff, show or log of %.7s..%.7s that printed a patch (a saved large output counts once a Read of its file shows one) and no Read of a changed file", fromSHA, head)
+}
+
+// readsSaved: the file a Read shows is a saved large output of a reading call, and the Read shows a patch: any for
+// the exact range, a touched file's for the wider diff.
+func readsSaved(saved map[string]bool, path, text string, headers []string) bool {
+	wide, ok := saved[filepath.Clean(path)]
+	return ok && (!wide && readPatchRe.MatchString(text) || wide && patchOf(text, headers, true))
+}
+
+// patchOf: a line of text is a patch header that ends with one of ends; numbered is a Read's output, "<n>\t" before
+// each line.
+func patchOf(text string, ends []string, numbered bool) bool {
+	for _, line := range strings.Split(text, "\n") {
+		if numbered {
+			n := readLineRe.FindStringIndex(line)
+			if n == nil {
+				continue
+			}
+			line = line[n[1]:]
+		}
+		if strings.HasPrefix(line, "diff --git ") && slices.ContainsFunc(ends, func(e string) bool { return strings.HasSuffix(line, e) }) {
+			return true
+		}
+	}
+	return false
+}
+
+// gitQuote is p as git quotes a path with core.quotePath on (its default) inside the quotes: a backslash before " and
+// \, C escapes for \a to \r, octal escapes for the other bytes outside printable ASCII.
+func gitQuote(p string) string {
+	var b strings.Builder
+	for i := 0; i < len(p); i++ {
+		switch c := p[i]; {
+		case c == '"' || c == '\\':
+			b.WriteByte('\\')
+			b.WriteByte(c)
+		case c >= '\a' && c <= '\r':
+			b.WriteByte('\\')
+			b.WriteByte("abtnvfr"[c-'\a'])
+		case c < 0x20 || c >= 0x7f:
+			fmt.Fprintf(&b, `\%03o`, c)
+		default:
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
 }
 
 // relTo is p relative to the resolved tree real, "" when it is outside.
@@ -165,12 +225,15 @@ func relTo(real, p string) string {
 	return ""
 }
 
-// readsRange: cmd is one plain git diff, show or log (optionally git -C <tree>) of from..head; git show <head>, git diff
-// <from> <head> and git diff <from> (the tree is clean) count. Whether it printed the change is the output's to say. HEAD is head: the tree is checked to be at head before and after the run.
-func readsRange(cmd string, trees []string, from, head string) bool {
+// readsRange: exact when cmd is one plain git diff, show or log (optionally git -C <tree>) of from..head; git show
+// <head>, git diff <from> <head> and git diff <from> (the tree is clean) count. wide when it is instead a plain git diff
+// of any revision to head (<any> <head>, <any>..<head>, <any>...<head>, then paths with or without --) without
+// --no-index or --output; the left side is not resolved. Whether it printed
+// the change is the output's to say. HEAD is head: the tree is checked to be at head before and after the run.
+func readsRange(cmd string, trees []string, from, head string) (exact, wide bool) {
 	cmd = strings.ReplaceAll(cmd, " 2>&1", "") // stderr joined to the output cuts nothing
 	if strings.ContainsAny(cmd, "|;&<>`$\n") { // a pipe or a second command may cut the output
-		return false
+		return false, false
 	}
 	f := strings.Fields(cmd)
 	for i := range f {
@@ -180,11 +243,12 @@ func readsRange(cmd string, trees []string, from, head string) bool {
 		f = append([]string{"git"}, f[3:]...)
 	}
 	if len(f) < 3 || f[0] != "git" || !slices.Contains([]string{"diff", "show", "log"}, f[1]) {
-		return false
+		return false, false
 	}
 	isRev := func(s, sha string) bool { return len(s) >= 7 && strings.HasPrefix(sha, s) }
 	isHead := func(s string) bool { return s == "HEAD" || isRev(s, head) }
-	var revs []string // git diff's revisions given without ..
+	var revs, pos []string // git diff's revisions given without .., and every revision, range or path in order
+	other := false         // an option that reads no revisions or writes the patch elsewhere
 	for _, a := range f[2:] {
 		if a == "--" {
 			break
@@ -193,12 +257,30 @@ func readsRange(cmd string, trees []string, from, head string) bool {
 		y = strings.TrimPrefix(y, ".") // a...b
 		switch {
 		case f[1] == "show" && isHead(a), isRange && isRev(x, from) && (y == "" || isHead(y)): // from.. is from..HEAD
-			return true
-		case f[1] == "diff" && !isRange && !strings.HasPrefix(a, "-"):
-			revs = append(revs, a)
+			return true, false
+		case f[1] == "diff" && strings.HasPrefix(a, "-"):
+			other = other || a == "--no-index" || strings.HasPrefix(a, "--output")
+		case f[1] == "diff":
+			pos = append(pos, a)
+			if !isRange {
+				revs = append(revs, a)
+			}
 		}
 	}
-	return f[1] == "diff" && len(revs) > 0 && isRev(revs[0], from) && (len(revs) == 1 || len(revs) == 2 && isHead(revs[1]))
+	if f[1] != "diff" {
+		return false, false
+	}
+	if len(revs) > 0 && isRev(revs[0], from) && (len(revs) == 1 || len(revs) == 2 && isHead(revs[1])) {
+		return true, false
+	}
+	// wide: <any>..<head> or <any> <head> first, then only paths (no -- needed)
+	if other || len(pos) == 0 || slices.ContainsFunc(pos[1:], func(s string) bool { return strings.Contains(s, "..") }) {
+		return false, false
+	}
+	if x, y, isRange := strings.Cut(pos[0], ".."); isRange {
+		return false, x != "" && (strings.TrimPrefix(y, ".") == "" || isHead(strings.TrimPrefix(y, ".")))
+	}
+	return false, len(pos) >= 2 && isHead(pos[1])
 }
 
 // withRefused adds the section "Refused calls" to a reviewer's answer, before it is written and recorded: the recorded
