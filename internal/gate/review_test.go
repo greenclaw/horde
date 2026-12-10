@@ -33,7 +33,7 @@ func TestRequiredReviewKindsRealForms(t *testing.T) {
 
 func TestRequiredReviewKindsRefusals(t *testing.T) {
 	_, taskDir := testkit.TaskFixture(t)
-	for _, v := range []string{"lead", "lead (fresh reviewer) | none", "lead (fresh reviewer + the matching specialist: ui)", "lead (something else)"} {
+	for _, v := range []string{"lead", "lead (fresh reviewer) | none", "lead (fresh reviewer + the matching specialist: ui)", "lead (something else)", "lead (fresh reviewer + security)", "lead (fresh reviewer + silent-failure)", "lead (dev-review-gate + performance)"} {
 		testkit.SetPackageReview(t, taskDir, v)
 		if got, err := requiredReviewKinds(taskDir); err == nil || !strings.Contains(err.Error(), v) {
 			t.Errorf("%q: %v %v", v, got, err)
