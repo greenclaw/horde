@@ -62,6 +62,8 @@ type gateRun struct {
 	stdout, stderr              io.Writer
 	ctx                         context.Context // cancelled by SIGINT, SIGTERM or SIGHUP: every agent's group is killed
 	mu                          sync.Mutex      // reviewers print and record from their own goroutines
+	startOnce                   sync.Once
+	start                       string // the start of every task range, rangeStart's
 }
 
 func RunGate(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -222,10 +224,73 @@ func treeAt(tree, head string) error {
 	return nil
 }
 
-// changedFiles is the files changed from the brief's Base to the head, one per line, as the risk agent and the
+// changedFiles is the files changed from rangeStart to the head, one per line, as the risk agent and the
 // dev-review-gate call get them.
 func (g *gateRun) changedFiles() (string, error) {
-	return repo.GitOut("-C", g.tree, "diff", "--name-only", g.base+".."+g.head)
+	return repo.GitOut("-C", g.tree, "diff", "--name-only", g.rangeStart()+".."+g.head)
+}
+
+// rangeFetchTimeout bounds the fetch of rangeStart; a variable so that a test can shorten it.
+var rangeFetchTimeout = time.Minute
+
+// rangeStart is the start of every task range the gate uses (the changed files, the risk agent's and the reviewers'
+// diffs, the dev-review-gate files), found once per run: the merge-base of the head with origin's base branch,
+// fetched as the base check fetches it, so a newer base the executor merged in is not read as the task's change
+// (feedback 2026-12-10). Without that (no origin remote, a failed fetch, no merge-base) the merge-base with the local
+// base branch, else the brief's Base commit, with one warning line naming what was used; it never fails the gate. A
+// merge-base older than the brief's Base (base commits not yet on origin) gives way to the Base. An interrupted run
+// warns nothing: its next agent call ends it.
+func (g *gateRun) rangeStart() string {
+	g.startOnce.Do(func() {
+		var why string
+		var refs []string
+		if !usableRef(g.branch) {
+			why = "the brief's Base line names no branch"
+		} else {
+			var ref string
+			common, err := repo.CommonDir(g.dir)
+			if err == nil {
+				ctx, cancel := context.WithTimeout(g.ctx, rangeFetchTimeout)
+				ref, err = baseRef(ctx, filepath.Dir(common), g.branch)
+				if g.ctx.Err() == nil && errors.Is(ctx.Err(), context.DeadlineExceeded) { // gitIn names its own, longer limit
+					err = fmt.Errorf("git fetch origin %s timed out after %s", g.branch, rangeFetchTimeout)
+				}
+				cancel()
+			}
+			switch {
+			case g.ctx.Err() != nil:
+				g.start = g.base
+				return
+			case err != nil:
+				why = repo.OneLine(err.Error(), 200)
+			case ref == g.branch:
+				why = "no origin remote"
+			default:
+				refs = append(refs, "refs/remotes/"+ref)
+			}
+			refs = append(refs, "refs/heads/"+g.branch)
+		}
+		for _, ref := range refs {
+			mb, err := repo.GitOut("-C", g.tree, "merge-base", g.head, ref)
+			if err != nil {
+				if why == "" {
+					why = fmt.Sprintf("no merge-base of %.7s and %s", g.head, ref)
+				}
+				continue
+			}
+			g.start = mb
+			if mb != g.base && isAncestor(g.tree, mb, g.base) && isAncestor(g.tree, g.base, g.head) {
+				g.start = g.base // the head's base is newer than that ref
+			}
+			if why != "" {
+				g.say(fmt.Sprintf("warning: %s; the task's range starts at %.7s, from the local %s", why, g.start, g.branch))
+			}
+			return
+		}
+		g.start = g.base
+		g.say(fmt.Sprintf("warning: %s; the task's range starts at the brief's Base %.7s", why, g.base))
+	})
+	return g.start
 }
 
 // isAncestor: a is b or an ancestor of b in tree.
@@ -292,12 +357,12 @@ func (g *gateRun) riskPhase() int {
 		if err != nil {
 			return failed(err.Error())
 		}
-		prompt, err := render(riskTmpl, map[string]any{"Brief": filepath.Join(g.dir, "brief.md"), "From": g.base, "Head": g.head, "Files": files, "Allowed": g.allowedText()})
+		prompt, err := render(riskTmpl, map[string]any{"Brief": filepath.Join(g.dir, "brief.md"), "From": g.rangeStart(), "Head": g.head, "Files": files, "Allowed": g.allowedText()})
 		if err != nil {
 			return failed(err.Error())
 		}
 		fmt.Fprintln(g.stdout, "risk list: asking opus")
-		answer, refused, err := g.claude("opus", "medium", riskTimeout, prompt, g.base)
+		answer, refused, err := g.claude("opus", "medium", riskTimeout, prompt, g.rangeStart())
 		if err == nil {
 			err = treeAt(g.tree, g.head)
 		}
@@ -419,7 +484,7 @@ func (g *gateRun) review(kind, model string, prev *reviewRow, delivered []sentRo
 	if err := os.Remove(file); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return "", "", err
 	}
-	data := map[string]any{"Kind": kind, "Brief": filepath.Join(g.dir, "brief.md"), "From": g.base, "Head": g.head, "Prev": "", "Risk": "",
+	data := map[string]any{"Kind": kind, "Brief": filepath.Join(g.dir, "brief.md"), "From": g.rangeStart(), "Head": g.head, "Prev": "", "Risk": "",
 		"UserMD": userInstructions(), "Standard": g.standard, "Allowed": g.allowedText(), "Prose": prose}
 	if prev != nil {
 		sent, err := g.sentSince(prev.TS, delivered)
