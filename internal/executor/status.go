@@ -238,6 +238,8 @@ type StatusProfileRow struct {
 	ConversationID string `json:"conversation_id"`
 	TranscriptPath string `json:"transcript_path"`
 	Path           string `json:"path"`
+	Substate       string `json:"substate"`      // "interactive-menu": a prompt or dialog is open (horde watch)
+	WaitingSince   string `json:"waiting_since"` // RFC 3339, when the current wait began
 }
 
 func readStatusProfileRow(sess deck.DeckSession) (StatusProfileRow, error) {
