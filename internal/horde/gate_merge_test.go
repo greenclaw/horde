@@ -53,7 +53,7 @@ func TestGateBaseBranchOnlyFromHeader(t *testing.T) {
 	r := newGateRig(t, testkit.GateClean)
 	r.answered()
 	brief := filepath.Join(r.taskDir, "brief.md")
-	testkit.Write(t, brief, strings.Replace(testkit.Read(t, brief), "Base: main @", "Base: @", 1)+"\n## Context\nBase: main @ "+r.baseSHA+"\n")
+	testkit.Write(t, brief, strings.Replace(testkit.Read(t, brief), "Base: main @ "+r.baseSHA, "Base: main", 1)+"\n## Context\nBase: x @ "+r.baseSHA+"\n")
 	if code, out, last := r.gate(); code != 3 || !strings.Contains(last, "names no branch") {
 		t.Fatalf("%d %s", code, out)
 	}

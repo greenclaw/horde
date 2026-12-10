@@ -3,6 +3,7 @@ package hooks
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -513,7 +514,8 @@ func nothingCommitted(taskDir, cwd, head string) []string {
 	// matches; a Base object that is missing cannot be head), or head is already in the Base branch, as after a
 	// fast-forward merge of it.
 	own := !strings.HasPrefix(head, base)
-	if b := report.BaseBranchRe.FindSubmatch(brief); own && b != nil && len(b[1]) > 0 {
+	header, _, _ := bytes.Cut(brief, []byte("\n## ")) // only the header names the branch, as in gate, ship and done
+	if b := report.BaseBranchRe.FindSubmatch(header); own && b != nil && len(b[1]) > 0 {
 		for _, ref := range []string{"refs/remotes/origin/" + string(b[1]), "refs/heads/" + string(b[1])} {
 			if _, err := repo.GitOut("-C", cwd, "merge-base", "--is-ancestor", head, ref); err == nil {
 				own = false
