@@ -22,6 +22,17 @@ func commitRig(t *testing.T, profile string) *doneRig {
 	return r
 }
 
+// stopCheckSub replaces old with new in the rig's stop-check.json.
+func (r *doneRig) stopCheckSub(old, new string) {
+	r.t.Helper()
+	p := filepath.Join(r.task, "stop-check.json")
+	sc := testkit.Read(r.t, p)
+	if !strings.Contains(sc, old) {
+		r.t.Fatalf("stop-check.json has no %s: %s", old, sc)
+	}
+	testkit.Write(r.t, p, strings.Replace(sc, old, new, 1))
+}
+
 // put writes files into the executor's tree.
 func (r *doneRig) put(files map[string]string) {
 	r.t.Helper()
@@ -84,10 +95,21 @@ func TestCommitRefusals(t *testing.T) {
 			os.Remove(filepath.Join(r.task, "stop-check.json"))
 			r.put(map[string]string{"docs/a.md": "a\n"})
 		}, nil},
-		{"dirty stop check", commitProfile, "no accepted head", func(r *doneRig) {
-			sc := testkit.Read(r.t, filepath.Join(r.task, "stop-check.json"))
-			testkit.Write(r.t, filepath.Join(r.task, "stop-check.json"), strings.Replace(sc, `"dirty":false`, `"dirty":true`, 1))
+		{"tree is the main checkout", commitProfile, "is not the worktree", func(r *doneRig) {
+			r.stopCheckSub(`"tree":"`+r.tree+`"`, `"tree":"`+r.main+`"`)
 			r.put(map[string]string{"docs/a.md": "a\n"})
+		}, nil},
+		{"detached HEAD", commitProfile, "no worktree for branch feature/task/T1", func(r *doneRig) {
+			testkit.Git(r.t, r.tree, "checkout", "-q", "--detach")
+			r.put(map[string]string{"docs/a.md": "a\n"})
+		}, nil},
+		{"commit hook fails", commitProfile, "its index is restored", func(r *doneRig) {
+			hooks := r.t.TempDir()
+			testkit.Executable(r.t, filepath.Join(hooks, "pre-commit"), "#!/bin/sh\nexit 1\n")
+			testkit.Git(r.t, r.tree, "config", "core.hooksPath", hooks)
+			r.put(map[string]string{"docs/a.md": "staged\n"})
+			testkit.Git(r.t, r.tree, "add", "docs/a.md")
+			r.put(map[string]string{"docs/a.md": "edited\n", "docs/b.md": "b\n"})
 		}, nil},
 		{"path outside", commitProfile, "pkg/x.go is outside Post-accept paths (docs/**)", func(r *doneRig) {
 			r.put(map[string]string{"docs/a.md": "a\n", "pkg/x.go": "package pkg\n"})
@@ -135,6 +157,29 @@ func TestCommitRefusals(t *testing.T) {
 			}
 			if got := testkit.Git(t, r.tree, "status", "--porcelain"); got != status {
 				t.Errorf("index or tree changed:\n%s\nwas:\n%s", got, status)
+			}
+		})
+	}
+}
+
+// A dirty stop check still names the accepted head, and a tree recorded as a subdirectory still commits at its root.
+func TestCommitDirtyStopCheckAndSubdirectoryTree(t *testing.T) {
+	for name, sub := range map[string][2]string{
+		"dirty":        {`"dirty":false`, `"dirty":true`},
+		"subdirectory": {"/t1\"", "/t1/docs\""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := commitRig(t, commitProfile)
+			r.put(map[string]string{"docs/a.md": "a\n", "docs/b.md": "b\n"})
+			r.stopCheckSub(sub[0], sub[1])
+			if code, out := horde(t, "commit", r.task, "-m", "docs: x"); code != 0 {
+				t.Fatalf("%d %s", code, out)
+			}
+			if got := testkit.Git(t, r.main, "diff", "--name-only", r.head, r.branch); got != "docs/a.md\ndocs/b.md" {
+				t.Errorf("files %q", got)
+			}
+			if st := testkit.Git(t, r.tree, "status", "--porcelain"); st != "" {
+				t.Errorf("tree left dirty: %s", st)
 			}
 		})
 	}
