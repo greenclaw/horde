@@ -2,6 +2,9 @@ package watch
 
 // Stall: a Claude executor whose last assistant message holds a tool_use without a tool_result for longer than
 // stallAfter is most likely held by a permission prompt or a dialog; the brief's lead gets one notice per tool_use id.
+// A second signal covers a prompt the transcript cannot show (a REPL answers "(dispatched #N)" at once while its Bash
+// waits): agent-deck's substate interactive-menu older than stallAfter, one notice per waiting_since. When both hold,
+// the menu notice is the only one.
 
 import (
 	"bytes"
@@ -58,6 +61,17 @@ func stallExecutor(taskID, taskDir, repoCanon string, execSess watchSession, has
 	default:
 		return ev, false, true
 	}
+	if row.Substate == "interactive-menu" && row.WaitingSince != "" {
+		since, err := time.Parse(time.RFC3339Nano, row.WaitingSince)
+		switch {
+		case err != nil:
+			warn("%s: stall check: waiting_since: %v", taskID, err)
+		case time.Since(since) > stallAfter:
+			text := fmt.Sprintf("executor %s waits on a prompt for %d min (agent-deck shows an interactive menu); open its session and answer, or send it a note when it is free",
+				taskID, int(time.Since(since).Minutes()))
+			return stallEvent(taskDir, "menu:"+row.WaitingSince, text, repoCanon, execSess), true, false
+		}
+	}
 	// agent-deck's own transcript_path only: a Claude id guessed by glob may name an older conversation
 	p, err := pendingToolUse(row.TranscriptPath)
 	if err != nil {
@@ -75,15 +89,14 @@ func stallExecutor(taskID, taskDir, repoCanon string, execSess watchSession, has
 	if time.Since(at) <= stallAfter {
 		return
 	}
-	e := watchEvent{
-		id:       stallNoticeID(taskDir, p.id),
-		repo:     filepath.Base(repoCanon),
-		repoPath: repoCanon,
-		text: fmt.Sprintf("executor %s waits on a prompt for %d min: %s %s; open its session and answer, or send it a note when it is free",
-			taskID, int(time.Since(at).Minutes()), p.name, capRunes(repo.CollapseSpace(p.target), 120)),
-		oneShot: true,
-	}
-	return execEvent{event: e, kind: "prompt", taskDir: taskDir, repoMain: repoCanon, execSess: execSess, hasExec: true}, true, false
+	text := fmt.Sprintf("executor %s waits on a prompt for %d min: %s %s; open its session and answer, or send it a note when it is free",
+		taskID, int(time.Since(at).Minutes()), p.name, capRunes(repo.CollapseSpace(p.target), 120))
+	return stallEvent(taskDir, p.id, text, repoCanon, execSess), true, false
+}
+
+func stallEvent(taskDir, key, text, repoCanon string, execSess watchSession) execEvent {
+	e := watchEvent{id: stallNoticeID(taskDir, key), repo: filepath.Base(repoCanon), repoPath: repoCanon, text: text, oneShot: true}
+	return execEvent{event: e, kind: "prompt", taskDir: taskDir, repoMain: repoCanon, execSess: execSess, hasExec: true}
 }
 
 // pendingToolUse returns the first tool_use of the last main-chain assistant message that has no tool_result and is
