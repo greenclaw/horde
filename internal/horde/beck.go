@@ -26,7 +26,7 @@ const beckUsage = "usage: horde beck [--on|--off [--session <id> [--force]]|--se
 var beckExcluded = []string{
 	"horde report *", "horde ship *", "horde close *", "horde done *", "horde adopt *", "horde tasks *", "horde status *",
 	"horde send *", "horde take *", "horde feedback *", "horde remind *", "horde launch *", "horde spawn *", "horde digest *", "horde version",
-	"horde gate *", "horde commit *", "horde critique *", "horde review *", "horde model *", "horde profile *",
+	"horde gate *", "horde critique *", "horde review *", "horde model *", "horde profile *",
 	"agent-deck list *", "agent-deck session send *", "agent-deck session output *", "agent-deck session show *",
 	"agent-deck session children *", "agent-deck session current *", "agent-deck inbox drain *",
 	"gh pr create *", "gh pr view *", "gh pr list *", "gh pr checks *", "gh issue *", "gh run view *", "gh run list *",

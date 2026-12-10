@@ -179,9 +179,10 @@ func runCommit(args []string, stdout, stderr io.Writer) int {
 // commitTimeout bounds git commit.
 const commitTimeout = 10 * time.Minute
 
-// commitGitConfig holds for every git process horde commit starts, its own and ship.PostAcceptRefusal's. horde commit
-// runs outside a beck's sandbox, and the repository's git dir (hooks, config) is writable from inside it: no hook, no
-// fsmonitor, no pager and no signing program may run.
+// commitGitConfig holds for every git process horde commit starts, its own and ship.PostAcceptRefusal's. The executor
+// can write the repository's git dir (hooks, config) and the lead runs horde commit with its own rights: no hook, no
+// fsmonitor, no pager and no signing program of the repository's may run. A beck runs it inside its sandbox (it is not
+// in beckExcluded), so planted code gains nothing there either.
 var commitGitConfig = [][2]string{
 	{"core.hooksPath", "/dev/null"}, {"core.fsmonitor", "false"}, {"core.pager", "cat"}, {"commit.gpgSign", "false"},
 }

@@ -184,7 +184,7 @@ func TestCommitDirtyStopCheckAndSubdirectoryTree(t *testing.T) {
 	}
 }
 
-// A beck can write the repository's git dir from inside its sandbox and horde commit runs outside it: no hook, fsmonitor
+// The executor can write the repository's git dir and the lead runs horde commit with its own rights: no hook, fsmonitor
 // or signing program of the repository's runs, and the process environment is left as it was.
 func TestCommitRunsNoPlantedHook(t *testing.T) {
 	r := commitRig(t, commitProfile)
@@ -281,8 +281,9 @@ func TestCommitUsage(t *testing.T) {
 	}
 }
 
-func TestBeckRunsHordeCommitOutsideTheSandbox(t *testing.T) {
-	if !slices.Contains(beckExcluded, "horde commit *") {
+// horde commit runs git in a tree whose hooks and config a beck could plant: a beck runs it inside its sandbox.
+func TestBeckRunsHordeCommitInsideTheSandbox(t *testing.T) {
+	if slices.ContainsFunc(beckExcluded, func(c string) bool { return strings.HasPrefix(c, "horde commit") }) {
 		t.Errorf("beckExcluded = %q", beckExcluded)
 	}
 }
