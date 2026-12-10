@@ -19,6 +19,9 @@ func spawnRepo(t *testing.T, profile string) (f *beckFake, main, msg string) {
 	main = beckRepo(t, profile)
 	msg = filepath.Join(t.TempDir(), "handover.md")
 	testkit.Write(t, msg, "update the docs\n")
+	if err := beckLog(main, "launch", "owner-1"); err != nil { // the owner launched this repository's beck once
+		t.Fatal(err)
+	}
 	t.Chdir(t.TempDir())
 	t.Setenv("HORDE_BECK_REPO", "")
 	return f, main, msg
@@ -103,11 +106,23 @@ func TestSpawnRefusals(t *testing.T) {
 			testkit.Write(t, filepath.Join(os.Getenv("FAKE"), "rows.json"), "not json")
 			return []string{main, "--message-file", msg}
 		}, "cannot list agent-deck sessions"},
+		{"a repository the caller made: no beck launched by the owner", beckOn, func(t *testing.T, _, msg string) []string {
+			made := beckRepo(t, beckOn) // Beck: on in a profile the caller wrote
+			return []string{made, "--message-file", msg}
+		}, "the owner never launched a beck in"},
+		{"only a profile-set row", beckOn, func(t *testing.T, main, msg string) []string {
+			log := filepath.Join(os.Getenv("HORDE_HOME"), "beck", "log.jsonl")
+			testkit.Write(t, log, `{"repo":"`+main+`","event":"profile-set"}`+"\n"+`{"repo":"`+main+`x","event":"launch"}`+"\n")
+			return []string{main, "--message-file", msg}
+		}, "the owner never launched a beck in"},
 		{"beck off", "Beck: off\nCode dirs: backend, *.go\nOpen dirs: docs, .horde\n", func(t *testing.T, main, msg string) []string {
 			return []string{main, "--message-file", msg}
 		}, "Beck is off"},
 		{"no profile", "", func(t *testing.T, _, msg string) []string {
 			other, _ := testkit.Repo(t)
+			if err := beckLog(repo.RealPath(other), "on", "owner-2"); err != nil {
+				t.Fatal(err)
+			}
 			return []string{other, "--message-file", msg}
 		}, "run horde init first"},
 		{"missing message file", beckOn, func(t *testing.T, main, msg string) []string {
