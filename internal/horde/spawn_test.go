@@ -2,11 +2,13 @@ package horde
 
 import (
 	"bytes"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
+	"horde/internal/repo"
 	"horde/internal/testkit"
 )
 
@@ -34,8 +36,43 @@ func TestSpawnLaunchesTheBeckArgv(t *testing.T) {
 		t.Fatalf("spawn: exit %d: %s%s", code, out.String(), errb.String())
 	}
 	calls := f.changes()
-	if len(calls) != 2 || !reflect.DeepEqual(calls[0], calls[1]) || !strings.Contains(strings.Join(calls[1], " "), " -message-file "+msg+" "+main) {
+	if len(calls) != 2 || !reflect.DeepEqual(calls[0], calls[1]) || !reflect.DeepEqual(calls[1][len(calls[1])-3:], []string{"-message-file", msg, main}) {
 		t.Errorf("calls = %q", calls)
+	}
+}
+
+// a relative message file reaches the launch as an absolute path (agent-deck, run by spawn outside the sandbox, reads it)
+func TestSpawnMessageFileIsAbsolute(t *testing.T) {
+	f, main, msg := spawnRepo(t, beckOn)
+	t.Chdir(filepath.Dir(msg))
+	var out, errb bytes.Buffer
+	if code := run([]string{"spawn", main, "--message-file", "handover.md"}, &out, &errb); code != 0 {
+		t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
+	}
+	calls := f.changes()
+	if len(calls) != 1 || !filepath.IsAbs(calls[0][len(calls[0])-2]) || !repo.SamePath(calls[0][len(calls[0])-2], msg) {
+		t.Errorf("calls = %q", calls)
+	}
+}
+
+// a second spawn for the same repository, once its beck is listed in any state, is refused, never dropped by agent-deck
+func TestSpawnTwiceRefusesTheSecond(t *testing.T) {
+	f, main, msg := spawnRepo(t, beckOn)
+	var out, errb bytes.Buffer
+	if code := run([]string{"spawn", main, "--message-file", msg}, &out, &errb); code != 0 {
+		t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
+	}
+	for _, state := range []string{"running", "stopped"} {
+		testkit.Write(t, filepath.Join(f.dir, "rows.json"), `[{"id":"new-1","title":"`+filepath.Base(main)+`-beck","status":"`+state+`"}]`)
+		out.Reset()
+		code := run([]string{"spawn", main, "--message-file", msg}, &out, &errb)
+		if code != 1 || !strings.Contains(out.String(), "spawn: refused session "+filepath.Base(main)+"-beck exists (state "+state+")") ||
+			!strings.Contains(out.String(), "agent-deck session send "+filepath.Base(main)+"-beck") {
+			t.Errorf("%s: exit %d: %s", state, code, out.String())
+		}
+	}
+	if calls := f.changes(); len(calls) != 1 {
+		t.Errorf("launches = %q", calls)
 	}
 }
 
@@ -54,6 +91,18 @@ func TestSpawnRefusals(t *testing.T) {
 			t.Chdir(filepath.Join(main, "docs"))
 			return []string{main, "--message-file", msg}
 		}, "own repository"},
+		{"own repository by a symlinked cwd", beckOn, func(t *testing.T, main, msg string) []string {
+			link := filepath.Join(t.TempDir(), "link")
+			if err := os.Symlink(filepath.Join(main, "docs"), link); err != nil {
+				t.Fatal(err)
+			}
+			t.Chdir(link)
+			return []string{main, "--message-file", msg}
+		}, "own repository"},
+		{"sessions cannot be listed", beckOn, func(t *testing.T, main, msg string) []string {
+			testkit.Write(t, filepath.Join(os.Getenv("FAKE"), "rows.json"), "not json")
+			return []string{main, "--message-file", msg}
+		}, "cannot list agent-deck sessions"},
 		{"beck off", "Beck: off\nCode dirs: backend, *.go\nOpen dirs: docs, .horde\n", func(t *testing.T, main, msg string) []string {
 			return []string{main, "--message-file", msg}
 		}, "Beck is off"},
@@ -81,8 +130,8 @@ func TestSpawnRefusals(t *testing.T) {
 			if code != 1 || !strings.Contains(out.String()+errb.String(), "spawn: refused") || !strings.Contains(out.String()+errb.String(), c.want) {
 				t.Errorf("exit %d: %q %q", code, out.String(), errb.String())
 			}
-			if ch := f.calls(); len(ch) != 0 {
-				t.Errorf("agent-deck called: %q", ch)
+			if ch := f.changes(); len(ch) != 0 {
+				t.Errorf("agent-deck launched: %q", ch)
 			}
 		})
 	}

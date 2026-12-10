@@ -55,7 +55,7 @@ func runSpawn(args []string, stdout, stderr io.Writer) int {
 	if own := os.Getenv(beckRepoEnv); own != "" && repo.SamePath(own, main) {
 		return fail("%s is your own repository (%s): hand the work to an executor with horde launch", main, beckRepoEnv)
 	}
-	if cwd, err := beckMain("."); err == nil && cwd == main { // run from a tree of that repository
+	if cwd, err := beckMain("."); err == nil && repo.SamePath(cwd, main) { // run from a tree of that repository
 		return fail("%s is your own repository (the current directory): hand the work to an executor with horde launch", main)
 	}
 	if msg, err = filepath.Abs(msg); err != nil {
@@ -66,6 +66,11 @@ func runSpawn(args []string, stdout, stderr io.Writer) int {
 		return fail("message file: %v", err)
 	case strings.TrimSpace(string(data)) == "":
 		return fail("message file %s is empty", msg)
+	}
+	// agent-deck silently drops a launch whose title exists (any state): the handover would be lost behind exit 0
+	title := filepath.Base(main) + "-beck"
+	if m := existingSession(title); m != "" {
+		return fail("%s; to hand work to a running beck, agent-deck session send %s instead", m, title)
 	}
 	return beckStart(main, abs, []string{"-message-file", msg}, false, stdout, stderr, fail)
 }
