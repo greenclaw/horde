@@ -75,7 +75,7 @@ func TestTaskRangeFetchFailureFallsBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	local := testkit.Git(t, g.tree, "merge-base", g.head, "refs/heads/main")
-	if !strings.Contains(out.String(), "warning: git fetch origin main failed") || !strings.Contains(out.String(), "merge-base with the local main "+local[:7]) {
+	if !strings.Contains(out.String(), "warning: git fetch origin main failed") || !strings.Contains(out.String(), "the task's range starts at "+local[:7]+", from the local main") {
 		t.Errorf("no warning naming the fallback:\n%s", out)
 	}
 	if strings.Count(out.String(), "warning:") != 1 {
@@ -99,11 +99,50 @@ func TestTaskRangeNoBranchUsesBriefBase(t *testing.T) {
 	}
 }
 
-// The range's fetch has a deadline shorter than baseTimeout: a timeout names that one.
-func TestGitInNamesTheCallersDeadline(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
-	defer cancel()
-	if _, _, err := gitIn(ctx, t.TempDir(), "-c", "alias.slp=!sleep 2", "slp"); err == nil || err.Error() != "timed out after 1s" {
-		t.Errorf("err %v, want timed out after 1s", err)
+// A fetch that outlives rangeFetchTimeout falls back, and the warning names that limit, not gitIn's longer one.
+func TestTaskRangeFetchTimeout(t *testing.T) {
+	g, out, _, _ := mergedBaseRig(t, "session")
+	main := filepath.Dir(filepath.Dir(filepath.Dir(g.dir)))
+	testkit.Git(t, main, "remote", "set-url", "origin", "ext::sleep 2")
+	t.Setenv("GIT_CONFIG_COUNT", "1")
+	t.Setenv("GIT_CONFIG_KEY_0", "protocol.ext.allow")
+	t.Setenv("GIT_CONFIG_VALUE_0", "always")
+	defer func(d time.Duration) { rangeFetchTimeout = d }(rangeFetchTimeout)
+	rangeFetchTimeout = 300 * time.Millisecond
+	g.rangeStart()
+	if !strings.Contains(out.String(), "warning: git fetch origin main timed out after 300ms; the task's range starts at ") {
+		t.Errorf("no timeout warning:\n%s", out)
+	}
+}
+
+// Base commits not yet on origin: the brief's Base is newer than the merge-base with origin/main, so it is the start.
+func TestTaskRangeBaseAheadOfOrigin(t *testing.T) {
+	g, out, _ := proseRig(t, "session")
+	main := filepath.Dir(filepath.Dir(filepath.Dir(g.dir)))
+	bare := filepath.Join(t.TempDir(), "origin.git")
+	testkit.Git(t, main, "clone", "-q", "--bare", main, bare)
+	testkit.Git(t, main, "remote", "add", "origin", bare)
+	testkit.Write(t, filepath.Join(main, "d.txt"), "d\n") // a local base commit, never pushed
+	testkit.Git(t, main, "add", "d.txt")
+	testkit.Git(t, main, "commit", "-q", "-m", "local base")
+	testkit.Git(t, g.tree, "merge", "-q", "--no-edit", "main")
+	g.base = testkit.Git(t, main, "rev-parse", "HEAD")
+	g.head = testkit.Git(t, g.tree, "rev-parse", "HEAD")
+	if files, err := g.changedFiles(); err != nil || files != "b.txt" {
+		t.Errorf("changed files %q, %v; want b.txt only\n%s", files, err, out)
+	}
+	if strings.Contains(out.String(), "warning:") {
+		t.Errorf("warning:\n%s", out)
+	}
+}
+
+// An interrupted fetch prints no fallback warning.
+func TestTaskRangeInterrupted(t *testing.T) {
+	g, out, _, _ := mergedBaseRig(t, "session")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	g.ctx = ctx
+	if got := g.rangeStart(); got != g.base || out.String() != "" {
+		t.Errorf("start %q, output %q", got, out)
 	}
 }

@@ -111,15 +111,10 @@ func pathList(paths []string) string {
 // baseTimeout bounds one git call of the base check; a variable so that a test can shorten it.
 var baseTimeout = repo.DoneTimeout
 
-// gitIn runs git in main under ctx (the gate's signals, and a deadline of its own when the caller set one) and
-// baseTimeout: its stdout and exit code (-1 when it did not exit by itself), and an error that carries the first line
-// of git's stderr or says why it was stopped.
+// gitIn runs git in main under ctx (the gate's signals) and baseTimeout: its stdout and exit code (-1 when it did not
+// exit by itself), and an error that carries the first line of git's stderr or says why it was stopped.
 func gitIn(ctx context.Context, main string, args ...string) (string, int, error) {
-	limit := baseTimeout
-	if d, ok := ctx.Deadline(); ok && time.Until(d) < limit {
-		limit = time.Until(d).Round(time.Second)
-	}
-	ctx, cancel := context.WithTimeout(ctx, limit)
+	ctx, cancel := context.WithTimeout(ctx, baseTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", main}, args...)...)
 	cmd.WaitDelay = 5 * time.Second
@@ -129,7 +124,7 @@ func gitIn(ctx context.Context, main string, args ...string) (string, int, error
 	case err == nil:
 		return string(out), 0, nil
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
-		return "", -1, fmt.Errorf("timed out after %s", limit)
+		return "", -1, fmt.Errorf("timed out after %s", baseTimeout)
 	case ctx.Err() != nil:
 		return "", -1, errors.New("interrupted")
 	case errors.As(err, &ee) && len(ee.Stderr) > 0:

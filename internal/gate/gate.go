@@ -234,7 +234,9 @@ var rangeFetchTimeout = time.Minute
 // diffs, the dev-review-gate files), found once per run: the merge-base of the head with origin's base branch,
 // fetched as the base check fetches it, so a newer base the executor merged in is not read as the task's change
 // (feedback 2026-12-10). Without that (no origin remote, a failed fetch, no merge-base) the merge-base with the local
-// base branch, else the brief's Base commit, with one warning line naming what was used; it never fails the gate.
+// base branch, else the brief's Base commit, with one warning line naming what was used; it never fails the gate. A
+// merge-base older than the brief's Base (base commits not yet on origin) gives way to the Base. An interrupted run
+// warns nothing: its next agent call ends it.
 func (g *gateRun) rangeStart() string {
 	g.startOnce.Do(func() {
 		var why string
@@ -247,9 +249,15 @@ func (g *gateRun) rangeStart() string {
 			if err == nil {
 				ctx, cancel := context.WithTimeout(g.ctx, rangeFetchTimeout)
 				ref, err = baseRef(ctx, filepath.Dir(common), g.branch)
+				if g.ctx.Err() == nil && errors.Is(ctx.Err(), context.DeadlineExceeded) { // gitIn names its own, longer limit
+					err = fmt.Errorf("git fetch origin %s timed out after %s", g.branch, rangeFetchTimeout)
+				}
 				cancel()
 			}
 			switch {
+			case g.ctx.Err() != nil:
+				g.start = g.base
+				return
 			case err != nil:
 				why = repo.OneLine(err.Error(), 200)
 			case ref == g.branch:
@@ -267,8 +275,12 @@ func (g *gateRun) rangeStart() string {
 				}
 				continue
 			}
-			if g.start = mb; why != "" {
-				g.say(fmt.Sprintf("warning: %s; the task's range starts at the merge-base with the local %s %.7s", why, g.branch, mb))
+			g.start = mb
+			if mb != g.base && isAncestor(g.tree, mb, g.base) && isAncestor(g.tree, g.base, g.head) {
+				g.start = g.base // the head's base is newer than that ref
+			}
+			if why != "" {
+				g.say(fmt.Sprintf("warning: %s; the task's range starts at %.7s, from the local %s", why, g.start, g.branch))
 			}
 			return
 		}
