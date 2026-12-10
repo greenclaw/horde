@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"horde/internal/testkit"
 )
@@ -227,6 +228,41 @@ func TestCommitRefusesRepositoryDrivers(t *testing.T) {
 				t.Errorf("the driver ran")
 			}
 			if code != 1 || !strings.Contains(out, "defines "+key+";") {
+				t.Errorf("%d %s", code, out)
+			}
+			if got := testkit.Git(t, r.tree, "rev-parse", "HEAD"); got != head {
+				t.Errorf("committed %s", got)
+			}
+		})
+	}
+}
+
+// A nested repository the executor made carries its own config, which a git status or git add inside it would read:
+// horde commit refuses it, staged as a gitlink or untracked, before any git command descends into it.
+func TestCommitRefusesNestedRepository(t *testing.T) {
+	for name, stage := range map[string]bool{"gitlink": true, "untracked": false} {
+		t.Run(name, func(t *testing.T) {
+			r := commitRig(t, commitProfile)
+			marker := filepath.Join(t.TempDir(), "ran")
+			nested := filepath.Join(r.tree, "docs", "x")
+			r.put(map[string]string{"docs/x/f.md": "f\n", "docs/x/.gitattributes": "* filter=evil\n", "docs/a.md": "a\n"})
+			testkit.Git(t, nested, "init", "-q")
+			testkit.Git(t, nested, "add", "-A")
+			testkit.Git(t, nested, "commit", "-qm", "nested")
+			if stage {
+				testkit.Git(t, r.tree, "add", "docs/x")
+			}
+			testkit.Git(t, nested, "config", "filter.evil.clean", "sh -c 'echo ran >> "+marker+"; cat'")
+			later := time.Now().Add(time.Hour) // same content, new mtime: a status inside x must re-hash f.md
+			if err := os.Chtimes(filepath.Join(nested, "f.md"), later, later); err != nil {
+				t.Fatal(err)
+			}
+			head := testkit.Git(t, r.tree, "rev-parse", "HEAD")
+			code, out := horde(t, "commit", r.task, "-m", "docs: x")
+			if ran, _ := os.ReadFile(marker); len(ran) != 0 {
+				t.Errorf("the nested repository's filter ran")
+			}
+			if code != 1 || !strings.Contains(out, "docs/x: a nested repository or submodule") {
 				t.Errorf("%d %s", code, out)
 			}
 			if got := testkit.Git(t, r.tree, "rev-parse", "HEAD"); got != head {

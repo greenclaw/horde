@@ -96,17 +96,33 @@ func runCommit(args []string, stdout, stderr io.Writer) int {
 	if why := ship.PostAcceptRefusal(main, dir, sc.Head, head, globs); why != "" {
 		return refuse("the tree's HEAD %.12s is not the accepted head %.12s or a descendant past it only in Post-accept paths (%s)", head, sc.Head, why)
 	}
-	out, err := exec.Command("git", "-C", tree, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames").Output()
+	// --ignore-submodules=dirty: no child git status inside a nested repository, whose own config could name a filter
+	out, err := exec.Command("git", "-C", tree, "status", "--porcelain=v2", "-z", "--untracked-files=all", "--no-renames",
+		"--ignore-submodules=dirty").Output()
 	if err != nil {
 		return refuse("git status in %s: %v", tree, err)
 	}
-	var paths, outside []string
+	var paths, outside, nested []string
 	for _, e := range strings.Split(string(out), "\x00") {
-		if len(e) < 4 {
+		var p string
+		sub := false
+		switch f := strings.Split(e, " "); {
+		case e == "":
 			continue
+		case f[0] == "1" && len(f) >= 9: // 1 XY sub mH mI mW hH hI path; --no-renames: never a "2" entry
+			p, sub = strings.Join(f[8:], " "), strings.HasPrefix(f[2], "S")
+		case f[0] == "u" && len(f) >= 11: // u XY sub m1 m2 m3 mW h1 h2 h3 path
+			p, sub = strings.Join(f[10:], " "), strings.HasPrefix(f[2], "S")
+		case f[0] == "?":
+			p = e[2:]
+			sub = strings.HasSuffix(p, "/") // with --untracked-files=all only a nested repository stays a directory
+		default:
+			return refuse("git status in %s: unexpected entry %q", tree, repo.FirstRunes(e, 80))
 		}
-		p := e[3:] // "XY path"; --no-renames: never a second path
 		paths = append(paths, p)
+		if sub {
+			nested = append(nested, strings.TrimSuffix(p, "/"))
+		}
 		matched := false
 		for _, g := range globs {
 			matched = matched || repo.MatchPostAcceptGlob(g, p)
@@ -114,6 +130,10 @@ func runCommit(args []string, stdout, stderr io.Writer) int {
 		if !matched {
 			outside = append(outside, p)
 		}
+	}
+	// git add and git commit run git inside a submodule under its own config: horde commit commits none
+	if len(nested) > 0 {
+		return refuse("%s: a nested repository or submodule; horde commit commits none", strings.Join(nested, ", "))
 	}
 	if len(paths) == 0 {
 		return refuse("no changes in %s", tree)
