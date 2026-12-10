@@ -1,0 +1,245 @@
+package gate
+
+// Lead checks before ship: checks the lead runs on the accepted head before it ships (a live smoke on a database copy,
+// a docs fact-check). The profile's "Lead checks before ship:" lists them; a brief whose Live smoke owner is "lead before
+// ship" adds smoke. `horde gate --record <check> <task dir> pass|fail <file>` records the lead's result in
+// <task dir>/preship/<check>.json, and a clean gate ships only when each one passed on the head. horde ship gives the
+// profile's ship command HORDE_TASK_DIR, so a project's script can read the same records.
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"horde/internal/repo"
+	"horde/internal/report"
+)
+
+const recordUsage = "usage: horde gate --record <check> <task dir> pass|fail <file>"
+
+// checkNameRe is a lead check's name; it is also a file name under preship/.
+var checkNameRe = regexp.MustCompile(`^[a-z0-9-]+$`)
+
+// PreshipRecord is <task dir>/preship/<check>.json: the lead's result of one check on one head.
+type PreshipRecord struct {
+	Check  string `json:"check"`
+	Result string `json:"result"` // pass or fail
+	Head   string `json:"head"`
+	File   string `json:"file"` // the lead's notes, absolute
+	SHA256 string `json:"sha256"`
+	TS     string `json:"ts"`
+}
+
+// LeadCheckRoundHeader heads a round of failed lead checks; its findings are the lead's notes, not a review's.
+const LeadCheckRoundHeader = "# Fix round %d: a failed lead check on %.7s, written by horde gate\n\n" +
+	"The lead ran the check(s) below on this head before ship and they failed; each finding is the lead's notes. Fix or\n" +
+	"answer each one in report.json as a decisions_made entry: fixed (with the commit) or not a defect (with the reason).\n" +
+	"Make one commit, rerun every Done-when command, run horde report check and claim completion again.\n"
+
+// leadChecks are the task's lead checks in order: the profile's list, then smoke when the brief's Live smoke owner is
+// "lead before ship" and the list lacks it. A missing profile lists none; an unreadable one, or a name off the form, is
+// an error: a check silently dropped would ship without it.
+func leadChecks(dir string) ([]string, error) {
+	common, err := repo.CommonDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	profile, err := os.ReadFile(filepath.Join(filepath.Dir(common), ".horde", "profile.md"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	var checks []string
+	for _, n := range strings.Split(profileKey(profile, "Lead checks before ship"), ",") {
+		if n = strings.TrimSpace(n); n == "" || slices.Contains(checks, n) {
+			continue
+		}
+		if !checkNameRe.MatchString(n) {
+			return nil, fmt.Errorf("the profile's Lead checks before ship names %q; a check name is [a-z0-9-]+", n)
+		}
+		checks = append(checks, n)
+	}
+	// the gate and horde ship refuse a task without a brief before they get here
+	brief, err := os.ReadFile(filepath.Join(dir, "brief.md"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	if owner, _ := briefSmoke(brief); leadBeforeShip(owner) && !slices.Contains(checks, "smoke") {
+		checks = append(checks, "smoke")
+	}
+	return checks, nil
+}
+
+func leadBeforeShip(owner string) bool { return strings.HasPrefix(owner, "lead before ship") }
+
+// readPreship is the record of check; an empty one when there is none.
+func readPreship(dir, check string) (PreshipRecord, error) {
+	var rec PreshipRecord
+	data, err := os.ReadFile(filepath.Join(dir, "preship", check+".json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return rec, nil
+	}
+	if err == nil {
+		err = json.Unmarshal(data, &rec)
+	}
+	if err != nil {
+		return rec, fmt.Errorf("preship/%s.json: %w", check, err)
+	}
+	return rec, nil
+}
+
+// preship runs after a clean base check: send a fix round with every check that failed on the head (the head will
+// change, so a check still missing would be spent on it), else stop at the first check without a pass on the head, go
+// on (stop false) when all passed.
+func (g *gateRun) preship(delivered []sentRow, bad int) (code int, stop bool) {
+	checks, err := leadChecks(g.dir)
+	if err != nil {
+		return g.lead("lead checks: " + repo.OneLine(err.Error(), 200)), true
+	}
+	var failed []PreshipRecord
+	missing := ""
+	for _, c := range checks {
+		rec, err := readPreship(g.dir, c)
+		switch {
+		case err != nil:
+			return g.lead("lead check " + c + ": " + repo.OneLine(err.Error(), 200)), true
+		case rec.Head == g.head && rec.Result == "pass":
+		case rec.Head == g.head && rec.Result == "fail":
+			failed = append(failed, rec)
+		case missing == "":
+			missing = g.awaiting(c, rec)
+		}
+	}
+	switch {
+	case len(failed) == 0 && missing != "":
+		return g.lead(missing), true
+	case len(failed) == 0:
+		return 0, false
+	}
+	var body strings.Builder
+	for _, rec := range failed {
+		text, err := os.ReadFile(rec.File)
+		switch {
+		case err != nil:
+			return g.lead("lead check " + rec.Check + ": its notes are unreadable (" + repo.OneLine(err.Error(), 200) + "); record it again"), true
+		case report.FileSum(rec.File) != rec.SHA256:
+			return g.lead("lead check " + rec.Check + ": " + rec.File + " changed since it was recorded; record it again"), true
+		}
+		body.WriteString("\n" + leadFinding(rec.Check, string(text)))
+	}
+	names := make([]string, len(failed))
+	for i, rec := range failed {
+		names[i] = rec.Check
+	}
+	if g.mode == "subagent" {
+		return g.lead("Mode: subagent: lead check " + strings.Join(names, ", ") + " failed; send the executor its notes with SendMessage yourself"), true
+	}
+	return g.fixRound(body.String(), len(failed), delivered, bad, leadRound, ""), true
+}
+
+// awaiting is the lead call for a check without a pass on the head: what to run and the exact record command.
+func (g *gateRun) awaiting(check string, rec PreshipRecord) string {
+	why := "no result recorded"
+	switch {
+	case rec.Head != "" && rec.Head != g.head:
+		why = fmt.Sprintf("its %s record is on %.7s, not the head", rec.Result, rec.Head)
+	case rec.Head != "":
+		why = fmt.Sprintf("its record says %q", rec.Result)
+	}
+	what := ""
+	if check == "smoke" {
+		if brief, err := os.ReadFile(filepath.Join(g.dir, "brief.md")); err == nil {
+			if _, bullets := briefSmoke(brief); len(bullets) > 0 {
+				what = "; Smoke: " + strings.Join(bullets, "; ")
+			}
+		}
+	}
+	return fmt.Sprintf("lead check %s on %.7s: %s%s; run it, then horde gate --record %s %s pass|fail <notes file>", check, g.head, why, what, check, g.dir)
+}
+
+// leadFinding is one finding of a failed check: [smoke] and [docs] by name, [check] <name>: for any other; the notes'
+// first line on the label line, the rest indented under it.
+func leadFinding(check, text string) string {
+	label := "- [check] " + check + ": "
+	if check == "smoke" || check == "docs" {
+		label = "- [" + check + "] "
+	}
+	lines := strings.Split(strings.TrimSpace(strings.ReplaceAll(text, "\r\n", "\n")), "\n")
+	if lines[0] == "" {
+		lines[0] = "failed (the lead's notes are empty)"
+	}
+	out := label + lines[0] + "\n"
+	for _, l := range lines[1:] {
+		out += "  " + l + "\n"
+	}
+	return out
+}
+
+// runRecord is `horde gate --record`: the lead's result of one lead check on the task's accepted head.
+func runRecord(args []string, stdout, stderr io.Writer) int {
+	if len(args) != 4 || args[2] != "pass" && args[2] != "fail" {
+		fmt.Fprintln(stderr, recordUsage)
+		return 64
+	}
+	check, result := args[0], args[2]
+	refuse := func(format string, a ...any) int {
+		fmt.Fprintf(stderr, "horde: gate --record: "+format+"\n", a...)
+		return 1
+	}
+	dir, err := report.ResolveTask(args[1])
+	if err != nil {
+		return refuse("%v", err)
+	}
+	checks, err := leadChecks(dir)
+	if err != nil {
+		return refuse("%v", err)
+	}
+	if !slices.Contains(checks, check) {
+		list := strings.Join(checks, ", ")
+		if list == "" {
+			list = "none"
+		}
+		return refuse("%q is not a lead check of this task (its lead checks: %s; the profile's Lead checks before ship, plus smoke for a Live smoke owner \"lead before ship\")", check, list)
+	}
+	file, err := filepath.Abs(args[3])
+	if err != nil {
+		return refuse("%v", err)
+	}
+	if fi, err := os.Stat(file); err != nil || !fi.Mode().IsRegular() {
+		return refuse("no notes file %s", file)
+	}
+	sc, err := report.ReadStopCheck(dir)
+	if err != nil {
+		return refuse("%v", err)
+	}
+	if sc.Head == "" || sc.Tree == "" {
+		return refuse("stop-check.json names no head or no tree: the executor must claim completion first")
+	}
+	// the check ran on the executor's tree: a tree that moved since the claim ran something else
+	if at, err := repo.GitOut("-C", sc.Tree, "rev-parse", "HEAD"); err != nil || at != sc.Head {
+		return refuse("the executor's tree %s is not at the claimed head %.7s (%s): wait for its claim, then check that head", sc.Tree, sc.Head, cmpOr(at, err))
+	}
+	rec := PreshipRecord{Check: check, Result: result, Head: sc.Head, File: file, SHA256: report.FileSum(file), TS: time.Now().UTC().Format(time.RFC3339)}
+	if err := os.MkdirAll(filepath.Join(dir, "preship"), 0o700); err != nil {
+		return refuse("%v", err)
+	}
+	path := filepath.Join(dir, "preship", check+".json")
+	if err := repo.WriteJSONMode(path, rec, 0o600); err != nil {
+		return refuse("%v", err)
+	}
+	fmt.Fprintf(stdout, "gate: recorded %s %s on %.7s in %s\n", check, result, sc.Head, path)
+	return 0
+}
+
+func cmpOr(at string, err error) string {
+	if err != nil {
+		return repo.OneLine(err.Error(), 200)
+	}
+	return "it is at " + at
+}

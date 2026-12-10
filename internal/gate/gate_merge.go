@@ -26,8 +26,8 @@ const MergeRoundHeader = "# Fix round %d: a merge with the base, written by hord
 	"The reviews of %.7s are clean, but the head does not merge with the base. Resolve it as the line below says, make\n" +
 	"one commit, answer it in report.json as a decisions_made entry, run horde report check and claim completion again.\n\n"
 
-// clean is the verdict of clean reviews, or of none when the brief requires none and Ship by gate is on: the head must
-// merge with the base first.
+// clean is the verdict of clean reviews, or of none when the brief requires none and Ship by gate is on or the task has
+// lead checks: the head must merge with the base first, then every lead check must have passed on it (gate_preship.go).
 func (g *gateRun) clean(delivered []sentRow, bad int) int {
 	if !usableRef(g.branch) {
 		return g.lead("base check: the brief's Base line names no branch; write it as Base: <branch> @ <sha>")
@@ -49,6 +49,9 @@ func (g *gateRun) clean(delivered []sentRow, bad int) int {
 	case err != nil:
 		return g.lead("base check: " + repo.OneLine(err.Error(), 200))
 	case len(paths) == 0:
+		if code, stop := g.preship(delivered, bad); stop {
+			return code
+		}
 		return g.shipByGate()
 	case g.mode == "subagent":
 		return g.lead(fmt.Sprintf("Mode: subagent: %s conflicts with the head in %s; send the executor a merge round with SendMessage yourself", ref, pathList(paths)))
@@ -56,7 +59,7 @@ func (g *gateRun) clean(delivered []sentRow, bad int) int {
 	line := fmt.Sprintf("- [merge] %s moved and conflicts with your head %s in: %s. Merge %s, keep both sides, diff each resolved "+
 		"file against both, rerun every Done-when command, check git merge-tree --write-tree %s HEAD is clean, claim again.\n",
 		ref, g.head, pathList(paths), ref, ref)
-	return g.fixRound(line, 1, delivered, bad, ref)
+	return g.fixRound(line, 1, delivered, bad, mergeRound, ref)
 }
 
 // baseRef fetches origin's base branch with an explicit refspec (a single-branch clone or a custom fetch refspec would

@@ -355,7 +355,11 @@ const FixRoundHeader = "# Fix round %d: every finding of the reviews of %.7s, wr
 // is clean, or write and send the next fix round with every finding.
 func (g *gateRun) decide(kinds, files []string, delivered []sentRow, bad int) int {
 	if len(kinds) == 0 { // Package review: none
-		if _, _, on := g.shipKey(); on {
+		checks, err := leadChecks(g.dir)
+		if err != nil {
+			return g.lead("lead checks: " + repo.OneLine(err.Error(), 200))
+		}
+		if _, _, on := g.shipKey(); on || len(checks) > 0 {
 			return g.clean(delivered, bad)
 		}
 		fmt.Fprintln(g.stdout, "gate: no review required by the brief")
@@ -389,7 +393,7 @@ func (g *gateRun) decide(kinds, files []string, delivered []sentRow, bad int) in
 	case g.mode == "subagent":
 		return g.lead("Mode: subagent: send the findings to the executor with SendMessage yourself")
 	}
-	return g.fixRound(body.String(), k, delivered, bad, "")
+	return g.fixRound(body.String(), k, delivered, bad, reviewRound, "")
 }
 
 // devReviewCall is the exact call that reviews the executor's accepted head where it lives, so the lead never checks
@@ -432,19 +436,13 @@ func (g *gateRun) devReviewCall() string {
 		"in place of name for a session started before a workflow edit, then horde review %s dev-review-gate <file>, the file holding one line "+
 		"per confirmed finding, \"- F<n> | important|minor | <file>:<line> | <text>\" (none: the line \"No findings.\"), then a last line "+
 		"\"Verdict: ship\" or \"Verdict: fix first\" (a result incomplete only because the smoke is pending, with no confirmed finding, "+
-		"is Verdict: ship: the smoke runs after integration)", args, dir)
+		"is Verdict: ship: %s)", args, dir, smokeTiming(dir))
 }
 
-// smokeResult is the smoke result the dev-review-gate call passes: "pass" only when the executor owns the smoke (the
-// brief's Live smoke owner starts with "executor", or there is no Live smoke line, as report.ParseBrief reads it)
-// and every check of each Smoke bullet has a passed done_when row in report.json; else "pending".
-func smokeResult(dir string) string {
-	brief, err := os.ReadFile(filepath.Join(dir, "brief.md"))
-	if err != nil {
-		return "pending"
-	}
-	section, ours := "", true
-	var bullets []string
+// briefSmoke is the brief's Live smoke owner ("executor" when there is no Live smoke line, as report.ParseBrief reads
+// it) and its Smoke bullets that are not none.
+func briefSmoke(brief []byte) (owner string, bullets []string) {
+	section, owner := "", "executor"
 	for _, line := range strings.Split(string(brief), "\n") {
 		if h, ok := strings.CutPrefix(line, "## "); ok {
 			section = strings.TrimSpace(h)
@@ -454,7 +452,7 @@ func smokeResult(dir string) string {
 		switch {
 		case !ok:
 		case section == "Stage owners" && strings.Trim(report.NonAlnumRe.ReplaceAllString(strings.ToLower(name), "_"), "_") == "live_smoke":
-			ours = strings.HasPrefix(strings.TrimSpace(value), "executor")
+			owner = strings.TrimSpace(value)
 		case section == "Done when":
 			text, bullet := strings.CutPrefix(strings.TrimSpace(line), "- ")
 			name, value, _ = strings.Cut(text, ":")
@@ -463,7 +461,42 @@ func smokeResult(dir string) string {
 			}
 		}
 	}
-	if !ours || len(bullets) == 0 {
+	return owner, bullets
+}
+
+// smokeTiming is when the smoke runs, by the brief's Live smoke owner, for the dev-review-gate hint.
+func smokeTiming(dir string) string {
+	brief, _ := os.ReadFile(filepath.Join(dir, "brief.md"))
+	switch owner, _ := briefSmoke(brief); {
+	case leadBeforeShip(owner):
+		return "the lead's smoke runs before ship, recorded with horde gate --record smoke"
+	case strings.HasPrefix(owner, "executor"):
+		return "the executor's Smoke line runs before its claim"
+	case report.NoneRe.MatchString(owner):
+		return "the brief plans no smoke"
+	}
+	return "the smoke runs after integration"
+}
+
+// smokeResult is the smoke result the dev-review-gate call passes: "pass" when the executor owns the smoke (the
+// brief's Live smoke owner starts with "executor", or there is no Live smoke line) and every check of each Smoke bullet
+// has a passed done_when row in report.json, or when the owner is "lead before ship" and the lead recorded a pass on
+// the claimed head (horde gate --record smoke); else "pending".
+func smokeResult(dir string) string {
+	brief, err := os.ReadFile(filepath.Join(dir, "brief.md"))
+	if err != nil {
+		return "pending"
+	}
+	owner, bullets := briefSmoke(brief)
+	if leadBeforeShip(owner) {
+		sc, err := report.ReadStopCheck(dir)
+		rec, rerr := readPreship(dir, "smoke")
+		if err == nil && rerr == nil && sc.Head != "" && rec.Head == sc.Head && rec.Result == "pass" {
+			return "pass"
+		}
+		return "pending"
+	}
+	if !strings.HasPrefix(owner, "executor") || len(bullets) == 0 {
 		return "pending"
 	}
 	var r struct {
@@ -523,8 +556,8 @@ func (g *gateRun) lead(why string) int {
 // fixRound writes fix-round-<N>.md and sends it as `horde send` does. N is the next free number; the gate's own round
 // that did not reach the executor is sent again as the file is now, never rewritten (the lead may have edited it): the
 // send row, not the file, says a round was sent. A round the lead wrote and delivered counts as the gate's own.
-// merge, when not empty, is the base ref of a merge-only round: findings is its one [merge] line.
-func (g *gateRun) fixRound(findings string, k int, delivered []sentRow, bad int, merge string) int {
+// kind says whose findings these are; for a mergeRound, merge is the base ref and findings its one [merge] line.
+func (g *gateRun) fixRound(findings string, k int, delivered []sentRow, bad int, kind roundKind, merge string) int {
 	failed := func(why string) int {
 		why = executor.FoldLines(why)
 		fmt.Fprintf(g.stdout, "fix round: failed (%s)\ngate: incomplete (fix round: %s)\n", why, why)
@@ -565,14 +598,17 @@ func (g *gateRun) fixRound(findings string, k int, delivered []sentRow, bad int,
 	}
 	path := filepath.Join(g.dir, fmt.Sprintf("fix-round-%d.md", n))
 	// a new merge round is merge-only by construction; the file it reads does not exist yet (send checks it again)
-	if merge == "" || resend {
+	if kind != mergeRound || resend {
 		if err := executor.DecisionNote(g.dir, path); err != nil {
 			return g.lead(executor.FoldLines(err.Error()))
 		}
 	}
 	header, sent := FixRoundHeader, fmt.Sprintf("fix round %d sent (%d findings)", n, k)
-	if merge != "" {
+	switch kind {
+	case mergeRound:
 		header, sent = MergeRoundHeader, fmt.Sprintf("merge round %d sent (conflict with %s)", n, merge)
+	case leadRound:
+		header = LeadCheckRoundHeader
 	}
 	if resend {
 		text, err := os.ReadFile(path)
@@ -580,14 +616,12 @@ func (g *gateRun) fixRound(findings string, k int, delivered []sentRow, bad int,
 			return failed(err.Error())
 		}
 		// the unsent round is of the other kind: its findings are not this run's, and this run's would go nowhere
-		if executor.MergeOnly(path) != (merge != "") {
-			now := "the reviews now have findings"
-			if merge != "" {
-				now = "the reviews are now clean and the base conflicts"
-			}
+		if roundKindOf(path, string(text)) != kind {
+			now := map[roundKind]string{reviewRound: "the reviews now have findings", mergeRound: "the reviews are now clean and the base conflicts",
+				leadRound: "a lead check failed"}[kind]
 			return g.lead(fmt.Sprintf("fix-round-%d.md was never delivered and %s: remove it, then run horde gate again", n, now))
 		}
-		if merge == "" {
+		if kind != mergeRound {
 			sent = fmt.Sprintf("fix round %d sent (%d findings)", n, roundFindings(string(text)))
 		}
 		return g.sendRound(path, n, sent, failed)
@@ -608,9 +642,31 @@ func (g *gateRun) fixRound(findings string, k int, delivered []sentRow, bad int,
 	return g.sendRound(path, n, sent, failed)
 }
 
+// roundKind is whose findings a round of the gate carries.
+type roundKind int
+
+const (
+	reviewRound roundKind = iota // the reviewers'
+	mergeRound                   // the base check's one [merge] line
+	leadRound                    // the lead's failed lead checks
+)
+
+// roundKindOf reads a round file's kind: merge-only by its lines, a lead-check round by its header, else a review round.
+func roundKindOf(path, text string) roundKind {
+	switch {
+	case executor.MergeOnly(path):
+		return mergeRound
+	case leadRoundRe.MatchString(text):
+		return leadRound
+	}
+	return reviewRound
+}
+
+var leadRoundRe = regexp.MustCompile(`^# Fix round [0-9]+: a failed lead check on `) // LeadCheckRoundHeader
+
 // roundLabelRe marks one finding of a fix round: the labels horde digest counts. A forwarded lead-in may hold other
 // "- [" lines ("- [x] a.go", a checklist); they are no findings.
-var roundLabelRe = regexp.MustCompile(`^- \[(?:brief|fix|execution|review|merge)\] `)
+var roundLabelRe = regexp.MustCompile(`^- \[(?:brief|fix|execution|review|merge|smoke|docs|check)\] `)
 
 // roundFindings is the number of findings in a fix round's text, as the gate wrote it or the lead edited it.
 func roundFindings(text string) int {
