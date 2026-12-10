@@ -48,6 +48,19 @@ func (r *gateRig) mergeRound(n string) {
 	}
 }
 
+// A "Base:" in the title is not the base line: the branch comes from the header form, branch @ sha.
+func TestGateBaseBranchIgnoresTitleText(t *testing.T) {
+	r := newShipGateRig(t, shipOn)
+	brief := filepath.Join(r.taskDir, "brief.md")
+	testkit.Write(t, brief, strings.Replace(testkit.Read(t, brief), "# Task SD-1: test", "# Task SD-1: tests on Base: a detached worktree", 1))
+	r.origin("b.txt", "theirs\n")
+	r.answered()
+	code, out, last := r.gate()
+	if code != 0 || last != "gate: merge round 1 sent (conflict with origin/main)" || strings.Contains(out, "couldn't find remote ref") {
+		t.Fatalf("%d %s", code, out)
+	}
+}
+
 func TestGateMergeRoundOnConflict(t *testing.T) {
 	r := newShipGateRig(t, shipOn)
 	r.origin("b.txt", "theirs\n") // the head adds b.txt too

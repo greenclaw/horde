@@ -153,7 +153,7 @@ func RunGate(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if m := report.ModeRe.FindSubmatch(text); m != nil {
 		g.mode = string(m[1])
 	}
-	if m := baseBranchRe.FindSubmatch(text); m != nil {
+	if m := report.BaseBranchRe.FindSubmatch(text); m != nil {
 		g.branch = string(m[1])
 	}
 	profile, err := os.ReadFile(filepath.Join(dir, "..", "..", "profile.md"))

@@ -28,9 +28,8 @@ const (
 )
 
 var (
-	baseBranchRe = regexp.MustCompile(`Base:[ \t]*([^ \t\r\n@]*)`) // the branch of "Base: <branch> @ <sha>", as ship/done.go reads it
-	exitRe       = regexp.MustCompile(`Exit code (\d+)`)
-	LaunchRe     = regexp.MustCompile(`^\s*(?:(?:\[agent-deck from:[^\]]*\]|<teammate-message\b(?:"[^"]*"|'[^']*'|[^>"'])*>)\s*)*Task ([A-Za-z0-9][A-Za-z0-9._-]*):`)
+	exitRe   = regexp.MustCompile(`Exit code (\d+)`)
+	LaunchRe = regexp.MustCompile(`^\s*(?:(?:\[agent-deck from:[^\]]*\]|<teammate-message\b(?:"[^"]*"|'[^']*'|[^>"'])*>)\s*)*Task ([A-Za-z0-9][A-Za-z0-9._-]*):`)
 )
 
 // exit1Meaning is the Bash tool's returnCodeInterpretation vocabulary for the grep family's exit 1, which
@@ -514,7 +513,7 @@ func nothingCommitted(taskDir, cwd, head string) []string {
 	// matches; a Base object that is missing cannot be head), or head is already in the Base branch, as after a
 	// fast-forward merge of it.
 	own := !strings.HasPrefix(head, base)
-	if b := baseBranchRe.FindSubmatch(brief); own && b != nil && len(b[1]) > 0 {
+	if b := report.BaseBranchRe.FindSubmatch(brief); own && b != nil && len(b[1]) > 0 {
 		for _, ref := range []string{"refs/remotes/origin/" + string(b[1]), "refs/heads/" + string(b[1])} {
 			if _, err := repo.GitOut("-C", cwd, "merge-base", "--is-ancestor", head, ref); err == nil {
 				own = false

@@ -648,6 +648,24 @@ func TestDoneFetchesTheBaseOfTheBrief(t *testing.T) {
 	}
 }
 
+// A "Base:" in the title is not the base line: done fetches the branch of the header form.
+func TestDoneBaseBranchIgnoresTitleText(t *testing.T) {
+	r := newDoneRig(t)
+	origin := filepath.Join(t.TempDir(), "origin.git")
+	testkit.Git(t, r.main, "init", "-q", "--bare", origin)
+	testkit.Git(t, r.main, "remote", "add", "origin", origin)
+	testkit.Git(t, r.main, "branch", "dev")
+	testkit.Git(t, r.main, "push", "-q", "origin", "dev", r.branch+":refs/heads/merged")
+	testkit.Git(t, origin, "update-ref", "refs/heads/dev", r.head)
+	r.brief("dev", "session")
+	b := filepath.Join(r.task, "brief.md")
+	testkit.Write(t, b, strings.Replace(testkit.Read(t, b), "# Task T1: x", "# Task T1: tests on Base: a detached worktree", 1))
+	code, out := horde(t, "done", r.task)
+	if log := r.log(); code != 0 || !strings.Contains(log, "fetch origin dev\n") || strings.Contains(log, "fetch origin a\n") {
+		t.Errorf("%d %s\n%s", code, out, log)
+	}
+}
+
 func TestDoneRemoveFailureLeavesTheRest(t *testing.T) {
 	r := newDoneRig(t)
 	r.shipped(7)

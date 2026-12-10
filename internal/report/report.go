@@ -38,6 +38,9 @@ func Sanitize(id string) string { return sanitizeRe.ReplaceAllString(id, "_") }
 // ModeRe reads the brief's Mode line.
 var ModeRe = regexp.MustCompile(`(?m)^Mode:[ \t]*(.*?)[ \t\r]*$`)
 
+// BaseBranchRe is the branch of the header form "Base: <branch> @ <sha>"; "Base:" in a title or prose does not match.
+var BaseBranchRe = regexp.MustCompile(`Base:[ \t]*([^ \t\r\n@]*)[ \t]*@[ \t]*[0-9a-f]{7,40}\b`)
+
 var BaseRe = regexp.MustCompile(`Base:[^\n]*?@\s*([0-9a-f]{7,40})\b`)
 
 type BriefInfo struct {
