@@ -118,11 +118,11 @@ func readTheChange(tree, id, from, head string) error {
 	}
 	trees := []string{filepath.Clean(tree), real}
 	touched := slices.DeleteFunc(strings.Split(names, "\x00"), func(s string) bool { return s == "" }) // "" is relTo's outside
-	// the patch header lines of the touched files, as git prints them
-	headers := map[string]bool{}
+	// the ends of the touched files' patch header lines, as git prints them: the new side's name (--name-only lists a
+	// renamed file by it)
+	headers := []string{}
 	for _, p := range touched {
-		headers["diff --git a/"+p+" b/"+p] = true
-		headers["diff --git \"a/"+gitQuote(p)+"\" \"b/"+gitQuote(p)+"\""] = true
+		headers = append(headers, " b/"+p, ` "b/`+gitQuote(p)+`"`)
 	}
 	calls, saved := map[string]toolItem{}, map[string]bool{} // saved: the file of a large output, true for a wider diff
 	for dec := json.NewDecoder(f); ; {
@@ -170,13 +170,14 @@ func readTheChange(tree, id, from, head string) error {
 
 // readsSaved: the file a Read shows is a saved large output of a reading call, and the Read shows a patch: any for
 // the exact range, a touched file's for the wider diff.
-func readsSaved(saved map[string]bool, path, text string, headers map[string]bool) bool {
+func readsSaved(saved map[string]bool, path, text string, headers []string) bool {
 	wide, ok := saved[filepath.Clean(path)]
 	return ok && (!wide && readPatchRe.MatchString(text) || wide && patchOf(text, headers, true))
 }
 
-// patchOf: a line of text is one of headers; numbered is a Read's output, "<n>\t" before each line.
-func patchOf(text string, headers map[string]bool, numbered bool) bool {
+// patchOf: a line of text is a patch header that ends with one of ends; numbered is a Read's output, "<n>\t" before
+// each line.
+func patchOf(text string, ends []string, numbered bool) bool {
 	for _, line := range strings.Split(text, "\n") {
 		if numbered {
 			n := readLineRe.FindStringIndex(line)
@@ -185,7 +186,7 @@ func patchOf(text string, headers map[string]bool, numbered bool) bool {
 			}
 			line = line[n[1]:]
 		}
-		if headers[line] {
+		if strings.HasPrefix(line, "diff --git ") && slices.ContainsFunc(ends, func(e string) bool { return strings.HasSuffix(line, e) }) {
 			return true
 		}
 	}
@@ -226,7 +227,8 @@ func relTo(real, p string) string {
 
 // readsRange: exact when cmd is one plain git diff, show or log (optionally git -C <tree>) of from..head; git show
 // <head>, git diff <from> <head> and git diff <from> (the tree is clean) count. wide when it is instead a plain git diff
-// of any revision to head (<any> <head>, <any>..<head>, <any>...<head>); the left side is not resolved. Whether it printed
+// of any revision to head (<any> <head>, <any>..<head>, <any>...<head>, then paths with or without --) without
+// --no-index or --output; the left side is not resolved. Whether it printed
 // the change is the output's to say. HEAD is head: the tree is checked to be at head before and after the run.
 func readsRange(cmd string, trees []string, from, head string) (exact, wide bool) {
 	cmd = strings.ReplaceAll(cmd, " 2>&1", "") // stderr joined to the output cuts nothing
@@ -245,7 +247,8 @@ func readsRange(cmd string, trees []string, from, head string) (exact, wide bool
 	}
 	isRev := func(s, sha string) bool { return len(s) >= 7 && strings.HasPrefix(sha, s) }
 	isHead := func(s string) bool { return s == "HEAD" || isRev(s, head) }
-	var revs, ranges []string // git diff's revisions given without .., and its ranges
+	var revs, pos []string // git diff's revisions given without .., and every revision, range or path in order
+	other := false         // an option that reads no revisions or writes the patch elsewhere
 	for _, a := range f[2:] {
 		if a == "--" {
 			break
@@ -256,10 +259,12 @@ func readsRange(cmd string, trees []string, from, head string) (exact, wide bool
 		case f[1] == "show" && isHead(a), isRange && isRev(x, from) && (y == "" || isHead(y)): // from.. is from..HEAD
 			return true, false
 		case f[1] == "diff" && strings.HasPrefix(a, "-"):
-		case f[1] == "diff" && isRange:
-			ranges = append(ranges, a)
+			other = other || a == "--no-index" || strings.HasPrefix(a, "--output")
 		case f[1] == "diff":
-			revs = append(revs, a)
+			pos = append(pos, a)
+			if !isRange {
+				revs = append(revs, a)
+			}
 		}
 	}
 	if f[1] != "diff" {
@@ -268,12 +273,14 @@ func readsRange(cmd string, trees []string, from, head string) (exact, wide bool
 	if len(revs) > 0 && isRev(revs[0], from) && (len(revs) == 1 || len(revs) == 2 && isHead(revs[1])) {
 		return true, false
 	}
-	if len(ranges) == 1 && len(revs) == 0 {
-		x, y, _ := strings.Cut(ranges[0], "..")
-		y = strings.TrimPrefix(y, ".")
-		return false, x != "" && (y == "" || isHead(y))
+	// wide: <any>..<head> or <any> <head> first, then only paths (no -- needed)
+	if other || len(pos) == 0 || slices.ContainsFunc(pos[1:], func(s string) bool { return strings.Contains(s, "..") }) {
+		return false, false
 	}
-	return false, len(ranges) == 0 && len(revs) == 2 && isHead(revs[1])
+	if x, y, isRange := strings.Cut(pos[0], ".."); isRange {
+		return false, x != "" && (strings.TrimPrefix(y, ".") == "" || isHead(strings.TrimPrefix(y, ".")))
+	}
+	return false, len(pos) >= 2 && isHead(pos[1])
 }
 
 // withRefused adds the section "Refused calls" to a reviewer's answer, before it is written and recorded: the recorded

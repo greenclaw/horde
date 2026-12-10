@@ -27,7 +27,7 @@ func TestReadsRange(t *testing.T) {
 		"git diff -U5 aaaaaaa HEAD -- a.go":        exact,
 		"git diff aaaaaaa ccccccc":                 no,
 		"git diff HEAD":                            no,
-		"git diff aaaaaaa bbbbbbb a.go":            no,
+		"git diff aaaaaaa bbbbbbb a.go":            wide,
 		"git -C /w/t diff aaaaaaa..bbbbbbb2222222": exact,
 		"git -C '/w/t' diff aaaaaaa..HEAD":         exact,
 		"git show bbbbbbb":                         exact,
@@ -51,10 +51,16 @@ func TestReadsRange(t *testing.T) {
 		"git diff origin/main ccccccc":             no,
 		"git diff origin/main..ccccccc":            no,
 		"git diff ..HEAD":                          no,
-		"git diff origin/main HEAD a.go":           no,
+		"git diff origin/main HEAD a.go":           wide,
 		"git diff x..HEAD y..HEAD":                 no,
 		"git diff HEAD~1 HEAD | cat":               no,
 		"git diff HEAD~1 HEAD > /tmp/x":            no,
+		"git diff origin/main..HEAD a.go b.go":     wide,
+		"git diff a.go origin/main..HEAD":          no,
+		"git diff --no-index a.go HEAD":            no,
+		"git diff --output=x HEAD~1 HEAD":          no,
+		"git diff --output x HEAD~1 HEAD":          no,
+		"git diff origin/main HEAD x..y":           no,
 		"git log HEAD~1..HEAD":                     no,
 		"git show HEAD~1":                          no,
 	} {
@@ -125,8 +131,8 @@ func TestGateToolRules(t *testing.T) {
 	}
 }
 
-// readRig is a worktree whose branch adds b.txt and ü.txt on the base and then merges a side branch that adds c.txt:
-// from is the base, head the merge, and the change from..head touches all three files.
+// readRig is a worktree whose branch adds b.txt and ü.txt and renames a.txt to r.txt on the base, then merges a side
+// branch that adds c.txt: from is the base, head the merge, and the change from..head touches b.txt, ü.txt, r.txt, c.txt.
 func readRig(t *testing.T) (tree, from, head string) {
 	t.Helper()
 	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
@@ -140,6 +146,7 @@ func readRig(t *testing.T) (tree, from, head string) {
 	testkit.Write(t, filepath.Join(tree, "b.txt"), "b\n")
 	testkit.Write(t, filepath.Join(tree, "ü.txt"), "u\n")
 	testkit.Git(t, tree, "add", "b.txt", "ü.txt")
+	testkit.Git(t, tree, "mv", "a.txt", "r.txt")
 	testkit.Git(t, tree, "commit", "-q", "-m", "b")
 	testkit.Git(t, tree, "merge", "-q", "--no-edit", "side")
 	return tree, from, testkit.Git(t, tree, "rev-parse", "HEAD")
@@ -191,7 +198,11 @@ func TestReadTheChangeWiderDiffToHead(t *testing.T) {
 	mergeSide := testkit.Git(t, tree, "diff", head+"^2", head)         // b.txt and ü.txt, as the merge brought them
 	bOnly := testkit.Git(t, tree, "diff", from, "HEAD", "--", "b.txt") // b.txt only
 	uOnly := testkit.Git(t, tree, "-c", "core.quotePath=true", "diff", from, "HEAD", "--", "ü.txt")
-	untouched := "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-a\n+x\n"
+	renamed := testkit.Git(t, tree, "diff", "-M", from, "HEAD", "--", "a.txt", "r.txt")
+	if !strings.HasPrefix(renamed, "diff --git a/a.txt b/r.txt\n") {
+		t.Fatalf("not a rename patch: %s", renamed)
+	}
+	untouched := "diff --git a/z.txt b/z.txt\n--- a/z.txt\n+++ b/z.txt\n@@ -1 +1 @@\n-a\n+x\n"
 	quoted := "diff --git a/x b/x\n+    diff --git a/b.txt b/b.txt\n" // a touched header inside a hunk is no header
 	saved := "/c/tool-results/w.txt"
 	for name, tc := range map[string]struct {
@@ -203,6 +214,10 @@ func TestReadTheChangeWiderDiffToHead(t *testing.T) {
 		"other base, one touched file":        {[]readCall{{"Bash", "git diff origin/main HEAD -- b.txt", bOnly, ""}}, true},
 		"other base, three dots":              {[]readCall{{"Bash", "git diff -U5 origin/main..." + head[:7], bOnly, ""}}, true},
 		"other base, a quoted non-ASCII path": {[]readCall{{"Bash", "git diff HEAD~1 HEAD", uOnly, ""}}, true},
+		"other base, paths without --":        {[]readCall{{"Bash", "git diff origin/main HEAD b.txt", bOnly, ""}}, true},
+		"other base, range and a path":        {[]readCall{{"Bash", "git diff origin/main..HEAD b.txt", bOnly, ""}}, true},
+		"a renamed touched file":              {[]readCall{{"Bash", "git diff HEAD~1 HEAD -- a.txt r.txt", renamed, ""}}, true},
+		"no-index of a file named HEAD":       {[]readCall{{"Bash", "git diff --no-index b.txt HEAD", bOnly, ""}}, false},
 		"only an untouched file":              {[]readCall{{"Bash", "git diff " + head + "^2 " + head, untouched, ""}}, false},
 		"touched header inside a hunk":        {[]readCall{{"Bash", "git diff HEAD~1 HEAD", quoted, ""}}, false},
 		"right side is not the head":          {[]readCall{{"Bash", "git diff origin/main " + from, bOnly, ""}}, false},
