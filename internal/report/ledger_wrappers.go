@@ -148,9 +148,11 @@ func stripClosingParen(s string) (string, bool) {
 	return s, false
 }
 
+// unwrapFlagDir reads "go|make|git -C <dir> <rest>" as "<program> <rest>" run in dir; only -C as the first word after
+// the program (git -c k=v -C, a second -C, --git-dir and --work-tree are not unwrapped).
 func unwrapFlagDir(s, targetTree string, waiveTree, allowRel bool) (cmd string, wrapped bool, valid bool) {
 	words := shellWords(s)
-	if len(words) >= 3 && (words[0] == "go" || words[0] == "make") && words[1] == "-C" {
+	if len(words) >= 3 && (words[0] == "go" || words[0] == "make" || words[0] == "git") && words[1] == "-C" {
 		valid = validWrappedDir(words[2], targetTree, false, waiveTree, allowRel)
 		cmd = words[0]
 		if len(words) > 3 {
@@ -211,7 +213,7 @@ type subFrame struct {
 }
 
 // evalSegments tracks subshell scopes and preceding directory changes (cd/pushd/popd) to determine which segments
-// run in checkTree and to unwrap directory wrappers ((cd <dir> && <check>), go -C <dir>, make -C <dir>). Rows from
+// run in checkTree and to unwrap directory wrappers ((cd <dir> && <check>), go -C <dir>, make -C <dir>, git -C <dir>). Rows from
 // another tree (or with an empty rowTree) start out-of-tree for relative dirs and only enter checkTree through an
 // absolute directory wrapper resolving into checkTree.
 func evalSegments(segs []segment, rowTree, checkTree string, waiveTree bool) []segEval {
@@ -392,7 +394,7 @@ func evalSegments(segs []segment, rowTree, checkTree string, waiveTree bool) []s
 	return res
 }
 
-// directoryWrapperMatches recognises (cd <dir> && <check>), go -C <dir> <rest>, and make -C <dir> <rest>.
+// directoryWrapperMatches recognises (cd <dir> && <check>), go -C <dir> <rest>, make -C <dir> <rest> and git -C <dir> <rest>.
 func directoryWrapperMatches(segs []segment, i int, want, tree string) bool {
 	evals := evalSegments(segs, tree, tree, false)
 	if i < 0 || i >= len(evals) {

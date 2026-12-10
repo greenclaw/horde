@@ -15,6 +15,7 @@ func pushProblems(t *testing.T, check string, rows ...Entry) []string {
 	t.Helper()
 	mainDir, wt := testkit.Repo(t)
 	for i := range rows {
+		rows[i].Cmd = strings.NewReplacer("{wt}", wt, "{main}", mainDir).Replace(rows[i].Cmd)
 		switch rows[i].Tree {
 		case "main":
 			rows[i].Tree = TreeRoot(mainDir)
@@ -85,6 +86,38 @@ func TestPushNamingTheBranchSatisfiesPushCheck(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			p := pushProblems(t, c.check, c.rows...)
+			if c.pass != (len(p) == 0) {
+				t.Errorf("pass=%v, problems: %q", c.pass, p)
+			}
+		})
+	}
+}
+
+// git -C <dir> <rest> counts as git <rest> under the go -C directory rule ({wt}: the checked tree, {main}: another tree).
+func TestGitDashCCountsAsPlainGit(t *testing.T) {
+	for _, c := range []struct {
+		name, check, cmd string
+		pass             bool
+	}{
+		{"push, own tree, own branch", "git push -u origin", "git -C {wt} push -u origin wt", true},
+		{"push, quoted own tree", "git push -u origin", "git -C '{wt}' push -u origin wt", true},
+		{"push --set-upstream, own tree", "git push -u origin", "git -C {wt} push --set-upstream origin wt", true},
+		{"push placeholder check, own tree", "git push -u origin <branch>", "git -C {wt} push -u origin wt", true},
+		{"push, another tree's path", "git push -u origin", "git -C {main} push -u origin wt", false},
+		{"push, own tree, another branch", "git push -u origin", "git -C {wt} push -u origin other", false},
+		{"push, own tree, HEAD form", "git push -u origin", "git -C {wt} push -u origin HEAD", false},
+		{"push, own tree, chained", "git push -u origin", "git add -A && git -C {wt} push -u origin wt", false},
+		{"diff --check, own tree", "git diff --check", "git -C {wt} diff --check", true},
+		{"diff --check, relative dir", "git diff --check", "git -C . diff --check", true},
+		{"diff --check, another tree", "git diff --check", "git -C {main} diff --check", false},
+		{"diff --check, -c before -C", "git diff --check", "git -c x=y -C {wt} diff --check", false},
+		{"diff --check, two -C", "git diff --check", "git -C {wt} -C . diff --check", false},
+		{"diff --check, --git-dir", "git diff --check", "git --git-dir={wt}/.git diff --check", false},
+		{"diff --check, --work-tree", "git diff --check", "git --work-tree={wt} diff --check", false},
+		{"diff --check, expansion", "git diff --check", "git -C $D diff --check", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p := pushProblems(t, c.check, row("", c.cmd))
 			if c.pass != (len(p) == 0) {
 				t.Errorf("pass=%v, problems: %q", c.pass, p)
 			}
