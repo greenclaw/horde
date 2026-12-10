@@ -21,6 +21,10 @@ type menuRig struct {
 }
 
 func newMenuRig(t *testing.T, substate, since string) *menuRig {
+	return newMenuRigFor(t, "claude", "opus", substate, since)
+}
+
+func newMenuRigFor(t *testing.T, tool, model, substate, since string) *menuRig {
 	t.Helper()
 	mainDir, _ := testkit.Repo(t)
 	baseSHA := testkit.Git(t, mainDir, "rev-parse", "HEAD")
@@ -44,6 +48,8 @@ case "$1 $2" in
 "session output") echo ready ;;
 "session send") cat >> "$FAKE/sent.txt"; echo '{"send_id":"q-1","state":"queued"}' ;;
 "session send-status") echo '{"state":"landed"}' ;;
+"session command") [ -f "$FAKE/after-command.json" ] && cp "$FAKE/after-command.json" "$FAKE/profile.json"; echo '{"ok":true}' ;;
+"session set") exit 0 ;;
 *) exit 2 ;;
 esac
 `)
@@ -56,8 +62,8 @@ esac
 		testkit.Write(t, filepath.Join(r.fake, name), string(b))
 	}
 	put("all.json", map[string]string{"id": "sess-1", "title": "MN-1", "path": wt, "profile": "personal"})
-	put("profile.json", map[string]string{"id": "sess-1", "tool": "claude", "status": "waiting", "status_source": "live",
-		"tmux_session": "tm-1", "model": "opus", "substate": substate, "waiting_since": since})
+	put("profile.json", map[string]string{"id": "sess-1", "tool": tool, "status": "waiting", "status_source": "live",
+		"tmux_session": "tm-1", "model": model, "substate": substate, "waiting_since": since})
 	t.Setenv("HOME", filepath.Join(base, "home"))
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 	t.Setenv("FAKE", r.fake)
@@ -140,5 +146,48 @@ func TestSendOtherSubstateSends(t *testing.T) {
 				t.Fatalf("pause: exit %d: %q", code, errOut)
 			}
 		})
+	}
+}
+
+// The check reads agent-deck's row, not the harness: an Antigravity session (sent --no-wait) and a Kimi one (tool
+// claude under a wrapper) are refused alike.
+func TestSendMenuEveryTool(t *testing.T) {
+	for _, tool := range []string{"antigravity", "codex"} {
+		t.Run(tool, func(t *testing.T) {
+			r := newMenuRigFor(t, tool, "", "interactive-menu", "2026-12-10T12:00:00Z")
+			for _, args := range [][]string{{r.taskDir, r.msg}, {"--pause", r.taskDir}} {
+				if code, errOut := r.send(args...); code == 0 || !strings.Contains(errOut, "waits on a prompt since 2026-12-10T12:00:00Z") {
+					t.Fatalf("%v: exit %d: %q", args, code, errOut)
+				}
+			}
+			if r.sent() {
+				t.Error("agent-deck received a send")
+			}
+		})
+	}
+}
+
+// /model can leave a picker open: the recheck after the switch to opus refuses too, and types nothing.
+func TestSendMenuAfterModelSwitch(t *testing.T) {
+	r := newMenuRigFor(t, "claude", "sonnet", "", "")
+	after := strings.Replace(testkit.Read(t, filepath.Join(r.fake, "profile.json")), `"substate":""`, `"substate":"interactive-menu"`, 1)
+	if !strings.Contains(after, "interactive-menu") {
+		t.Fatal("fixture: no substate field")
+	}
+	testkit.Write(t, filepath.Join(r.fake, "after-command.json"), after)
+	round := filepath.Join(r.taskDir, "fix-round-2.md")
+	testkit.Write(t, round, "- [execution] redo it\n")
+	code, errOut := r.send(r.taskDir, round)
+	if code == 0 || !strings.Contains(errOut, "waits on a prompt since an unknown time") {
+		t.Fatalf("exit %d: %q", code, errOut)
+	}
+	if !strings.Contains(testkit.Read(t, filepath.Join(r.fake, "deck.log")), "session command") {
+		t.Error("no model switch ran")
+	}
+	if r.sent() {
+		t.Error("agent-deck received a send")
+	}
+	if row := r.lastRow(); row.Kind != "message" || !strings.HasPrefix(row.Result, "refused: the executor waits on a prompt") {
+		t.Errorf("row %+v", row)
 	}
 }

@@ -109,8 +109,21 @@ func RunSend(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		fmt.Fprintf(stdout, "send: session %s switched to opus\n", sess.ID)
-		// The switch can take minutes: a commit that landed meanwhile is a head the lead never saw.
-		if v, lookErr := freshStatus(dir); lookErr != nil || v.head != row.Head {
+		// The switch can take minutes: a commit that landed meanwhile is a head the lead never saw, and /model can
+		// leave a picker or prompt open.
+		v, lookErr := freshStatus(dir)
+		if lookErr == nil && v.head == row.Head {
+			if err := menuOpen(sess, v.row); err != nil {
+				row.Result = "refused: " + FoldLines(err.Error())
+				fmt.Fprintf(stderr, "horde: send %s\n", row.Result)
+				row.At = time.Now().UTC().Format(time.RFC3339)
+				if err := AppendSendRow(dir, row); err != nil {
+					fmt.Fprintln(stderr, "horde: sends.jsonl not written:", err)
+				}
+				return 1
+			}
+		}
+		if lookErr != nil || v.head != row.Head {
 			why, next := "a commit landed during the model switch", "; the status above is fresh, read it and send again"
 			showStatus(dir, v, &row, stdout)
 			if lookErr != nil {
