@@ -22,8 +22,10 @@ import (
 var (
 	briefModelWordRe = regexp.MustCompile(`(?m)^Model:[ \t]*(\S+)`)
 	briefMethodRe    = regexp.MustCompile(`(?m)^Methodology:[ \t]*(\S+)`)
-	gateRoundRe      = regexp.MustCompile(`^# Fix round [0-9]+: (?:every finding of the reviews of|a failed lead check on) \S+, written by horde gate\n`) // gate.FixRoundHeader, gate.LeadCheckRoundHeader
-	gateLabelRe      = regexp.MustCompile(`^- \[(?:review|smoke|docs|check)\] `)                                                                          // the labels the gate itself writes
+	gateRoundRe      = regexp.MustCompile(`^# Fix round [0-9]+: every finding of the reviews of \S+, written by horde gate\n`) // gate.FixRoundHeader
+	leadRoundRe      = regexp.MustCompile(`^# Fix round [0-9]+: a failed lead check on \S+, written by horde gate\n`)          // gate.LeadCheckRoundHeader
+	reviewLabelRe    = regexp.MustCompile(`^- \[review\] `)                                                                    // the only label the gate writes in a review round
+	leadLabelRe      = regexp.MustCompile(`^- \[(?:smoke|docs|check)\] `)                                                      // the labels the gate writes in a lead-check round
 	roundLabelRe     = regexp.MustCompile(`^\s*(?:(?:[-*]|[0-9]+\.)\s+)?\[(brief|fix|execution|review|smoke|docs|check)\]`)
 )
 
@@ -199,10 +201,18 @@ func (d *digest) addRoundsTask(cells map[[3]string]*roundsAcc, dir string) {
 		if !ok {
 			continue
 		}
-		gateRound := gateRoundRe.Match(data) // its continuation lines quote reviewers or the lead: only its own label lines count
+		// a round horde gate wrote quotes reviewers (also unindented, a lead-in before F1) or the lead: only the labels the
+		// gate writes for that kind of round count
+		own := (*regexp.Regexp)(nil)
+		switch {
+		case gateRoundRe.Match(data):
+			own = reviewLabelRe
+		case leadRoundRe.Match(data):
+			own = leadLabelRe
+		}
 		for _, line := range bytes.Split(data, []byte("\n")) {
 			switch m := roundLabelRe.FindSubmatch(line); {
-			case m == nil, gateRound && !gateLabelRe.Match(line):
+			case m == nil, own != nil && !own.Match(line):
 			case string(m[1]) == "brief":
 				c.Brief++
 			case string(m[1]) == "fix":

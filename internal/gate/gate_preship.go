@@ -94,14 +94,16 @@ func readPreship(dir, check string) (PreshipRecord, error) {
 	return rec, nil
 }
 
-// preship runs after a clean base check: stop when a lead check has no pass on the head, send a fix round when the
-// first one without a pass failed there (with every failed one), go on (stop false) when all passed.
+// preship runs after a clean base check: send a fix round with every check that failed on the head (the head will
+// change, so a check still missing would be spent on it), else stop at the first check without a pass on the head, go
+// on (stop false) when all passed.
 func (g *gateRun) preship(delivered []sentRow, bad int) (code int, stop bool) {
 	checks, err := leadChecks(g.dir)
 	if err != nil {
 		return g.lead("lead checks: " + repo.OneLine(err.Error(), 200)), true
 	}
 	var failed []PreshipRecord
+	missing := ""
 	for _, c := range checks {
 		rec, err := readPreship(g.dir, c)
 		switch {
@@ -110,11 +112,14 @@ func (g *gateRun) preship(delivered []sentRow, bad int) (code int, stop bool) {
 		case rec.Head == g.head && rec.Result == "pass":
 		case rec.Head == g.head && rec.Result == "fail":
 			failed = append(failed, rec)
-		case len(failed) == 0:
-			return g.lead(g.awaiting(c, rec)), true
+		case missing == "":
+			missing = g.awaiting(c, rec)
 		}
 	}
-	if len(failed) == 0 {
+	switch {
+	case len(failed) == 0 && missing != "":
+		return g.lead(missing), true
+	case len(failed) == 0:
 		return 0, false
 	}
 	var body strings.Builder

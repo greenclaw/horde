@@ -98,6 +98,20 @@ func TestGateLeadCheckFailSendsRound(t *testing.T) {
 	}
 }
 
+// A fail goes out even when an earlier check has no record: the head will change, so that check would be wasted on it.
+func TestGateLeadCheckFailBeforeMissingCheck(t *testing.T) {
+	r := newShipGateRig(t, leadChecksOn)
+	r.answered()
+	r.mustRecord("docs", "fail", "README names a removed flag\n")
+	code, out, last := r.gate()
+	if code != 0 || last != "gate: fix round 1 sent (1 findings)" || r.shipLog() != "" {
+		t.Fatalf("%d %s", code, out)
+	}
+	if text := testkit.Read(t, filepath.Join(r.taskDir, "fix-round-1.md")); !strings.HasSuffix(text, "\n- [docs] README names a removed flag\n") {
+		t.Fatalf("%q", text)
+	}
+}
+
 // A base that conflicts gets the merge round first: no lead check is spent on a head that will change.
 func TestGateLeadChecksAfterMergeRound(t *testing.T) {
 	r := newShipGateRig(t, leadChecksOn)

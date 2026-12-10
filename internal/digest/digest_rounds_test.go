@@ -102,7 +102,7 @@ func TestDigestRoundsRealFixRound(t *testing.T) {
 	roundsTask(t, dir, map[string]string{"brief.md": "Methodology: dev\nModel: sonnet\n", "report.json": `{"changed_files":["a"]}`, "fix-round-1.md": string(real),
 		"fix-round-2.md": "1. [fix] numbered\n* [brief] star\n    - [execution] indented\n[fixme] no\n- [review] F1 | minor | a.go | gate round\n  its continuation\n", "sends.jsonl": "{\"kind\":\"model\",\"result\":\"switched; set failed: x\"}\n",
 		// a round horde gate wrote: continuation lines quote reviewers, only its own [review] lines count
-		"fix-round-3.md": fmt.Sprintf(gate.FixRoundHeader, 3, "abcdef1234") + "\n## reviewer\n- [review] F1 | minor | a | x\n  [fix] quoted\n- [review] F2 | minor | b | y\n    - [execution] quoted\n",
+		"fix-round-3.md": fmt.Sprintf(gate.FixRoundHeader, 3, "abcdef1234") + "\n## reviewer\n- [smoke] a reviewer's lead-in\n- [review] F1 | minor | a | x\n  [fix] quoted\n- [review] F2 | minor | b | y\n    - [execution] quoted\n",
 		// a lead-check round: the lead's notes are continuation lines, only the gate's own label lines count
 		"fix-round-4.md": fmt.Sprintf(gate.LeadCheckRoundHeader, 4, "abcdef1234") + "\n- [smoke] 500 on /a\n  - [fix] quoted\n- [check] lint-ui: x\n- [docs] stale\n"}, nil)
 	d := &digest{}
