@@ -109,8 +109,21 @@ func RunSend(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		fmt.Fprintf(stdout, "send: session %s switched to opus\n", sess.ID)
-		// The switch can take minutes: a commit that landed meanwhile is a head the lead never saw.
-		if v, lookErr := freshStatus(dir); lookErr != nil || v.head != row.Head {
+		// The switch can take minutes: a commit that landed meanwhile is a head the lead never saw, and /model can
+		// leave a picker or prompt open.
+		v, lookErr := freshStatus(dir)
+		if lookErr == nil && v.head == row.Head {
+			if err := menuOpen(sess, v.row); err != nil {
+				row.Result = "refused: " + FoldLines(err.Error())
+				fmt.Fprintf(stderr, "horde: send %s\n", row.Result)
+				row.At = time.Now().UTC().Format(time.RFC3339)
+				if err := AppendSendRow(dir, row); err != nil {
+					fmt.Fprintln(stderr, "horde: sends.jsonl not written:", err)
+				}
+				return 1
+			}
+		}
+		if lookErr != nil || v.head != row.Head {
 			why, next := "a commit landed during the model switch", "; the status above is fresh, read it and send again"
 			showStatus(dir, v, &row, stdout)
 			if lookErr != nil {
@@ -241,6 +254,9 @@ func prepareSend(dir string, row *SendRow, stdout io.Writer) (sess deck.DeckSess
 	case !live:
 		return sess, meta, fmt.Errorf("the executor's session %s is not live (status %s, source %s)", sess.ID, r.Status, r.StatusSource)
 	}
+	if err := menuOpen(sess, r); err != nil {
+		return sess, meta, err
+	}
 	if err := recordStatus(dir, v, row); err != nil {
 		return sess, meta, err
 	}
@@ -272,7 +288,26 @@ func preparePause(dir string, row *SendRow) (sess deck.DeckSession, meta StatusP
 	if err != nil {
 		return notFound(err)
 	}
+	if err := menuOpen(sess, r); err != nil { // text typed into an open menu can pick an option
+		return sess, meta, err
+	}
 	return sess, r, nil
+}
+
+// menuOpen refuses a send while agent-deck reports a prompt or dialog open in the session (any tool): a queued
+// message would wait behind it until SendPollLimit and never be proven.
+func menuOpen(sess deck.DeckSession, r StatusProfileRow) error {
+	if r.Substate != "interactive-menu" {
+		return nil
+	}
+	since, title := r.WaitingSince, sess.Title
+	if since == "" {
+		since = "an unknown time"
+	}
+	if title == "" {
+		title = sess.ID
+	}
+	return fmt.Errorf("the executor waits on a prompt since %s: the owner must answer it in session %s; send again after", since, title)
 }
 
 type sendExecutor struct {
