@@ -1,6 +1,7 @@
 package gate
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -13,35 +14,61 @@ import (
 func TestReadsRange(t *testing.T) {
 	from, head, tree := "aaaaaaa1111111", "bbbbbbb2222222", "/w/t"
 	trees := []string{tree}
-	for cmd, want := range map[string]bool{
-		"git diff aaaaaaa..bbbbbbb":                true,
-		"git diff aaaaaaa...HEAD -- a.go":          true,
-		"git diff aaaaaaa bbbbbbb":                 true,
-		"git diff aaaaaaa..bbbbbbb 2>&1":           true,
-		`git diff "aaaaaaa..bbbbbbb"`:              true,
-		"git diff aaaaaaa..":                       true,
-		"git diff aaaaaaa..bbbbbbb 2>/dev/null":    false,
-		"git diff aaaaaaa1111111":                  true,
-		"git diff -U5 aaaaaaa HEAD -- a.go":        true,
-		"git diff aaaaaaa ccccccc":                 false,
-		"git diff HEAD":                            false,
-		"git diff aaaaaaa bbbbbbb a.go":            false,
-		"git -C /w/t diff aaaaaaa..bbbbbbb2222222": true,
-		"git -C '/w/t' diff aaaaaaa..HEAD":         true,
-		"git show bbbbbbb":                         true,
-		"git log -p aaaaaaa..bbbbbbb":              true,
-		"git log --patch aaaaaaa..HEAD":            true,
-		"git diff aaaaaaa..bbbbbbb | head":         false,
-		"git diff aaaaaaa..bbbbbbb; cat /dev/null": false,
-		"git -C /other diff aaaaaaa..bbbbbbb":      false,
-		"git diff ccccccc..bbbbbbb":                false,
-		"git diff aaaaaaa..ccccccc":                false,
-		"git diff aaa..bbb":                        false,
-		"git diff":                                 false,
-		"git blame bbbbbbb a.go":                   false,
+	const no, exact, wide = 0, 1, 2
+	for cmd, want := range map[string]int{
+		"git diff aaaaaaa..bbbbbbb":                exact,
+		"git diff aaaaaaa...HEAD -- a.go":          exact,
+		"git diff aaaaaaa bbbbbbb":                 exact,
+		"git diff aaaaaaa..bbbbbbb 2>&1":           exact,
+		`git diff "aaaaaaa..bbbbbbb"`:              exact,
+		"git diff aaaaaaa..":                       exact,
+		"git diff aaaaaaa..bbbbbbb 2>/dev/null":    no,
+		"git diff aaaaaaa1111111":                  exact,
+		"git diff -U5 aaaaaaa HEAD -- a.go":        exact,
+		"git diff aaaaaaa ccccccc":                 no,
+		"git diff HEAD":                            no,
+		"git diff aaaaaaa bbbbbbb a.go":            no,
+		"git -C /w/t diff aaaaaaa..bbbbbbb2222222": exact,
+		"git -C '/w/t' diff aaaaaaa..HEAD":         exact,
+		"git show bbbbbbb":                         exact,
+		"git log -p aaaaaaa..bbbbbbb":              exact,
+		"git log --patch aaaaaaa..HEAD":            exact,
+		"git diff aaaaaaa..bbbbbbb | head":         no,
+		"git diff aaaaaaa..bbbbbbb; cat /dev/null": no,
+		"git -C /other diff aaaaaaa..bbbbbbb":      no,
+		"git diff ccccccc..bbbbbbb":                wide,
+		"git diff aaaaaaa..ccccccc":                no,
+		"git diff aaa..bbb":                        no,
+		"git diff":                                 no,
+		"git blame bbbbbbb a.go":                   no,
+		"git diff bbbbbbb^2 bbbbbbb":               wide,
+		"git diff HEAD^2 HEAD":                     wide,
+		"git diff origin/main HEAD -- a.go":        wide,
+		"git diff --stat origin/main...HEAD":       wide,
+		"git diff origin/main..":                   wide,
+		"git -C /w/t diff HEAD~3..bbbbbbb":         wide,
+		"git -C /other diff HEAD~3..HEAD":          no,
+		"git diff origin/main ccccccc":             no,
+		"git diff origin/main..ccccccc":            no,
+		"git diff ..HEAD":                          no,
+		"git diff origin/main HEAD a.go":           no,
+		"git diff x..HEAD y..HEAD":                 no,
+		"git diff HEAD~1 HEAD | cat":               no,
+		"git diff HEAD~1 HEAD > /tmp/x":            no,
+		"git log HEAD~1..HEAD":                     no,
+		"git show HEAD~1":                          no,
 	} {
-		if got := readsRange(cmd, trees, from, head); got != want {
-			t.Errorf("%q: %v, want %v", cmd, got, want)
+		e, w := readsRange(cmd, trees, from, head)
+		if got := map[[2]bool]int{{true, false}: exact, {false, true}: wide}[[2]bool{e, w}]; got != want || e && w {
+			t.Errorf("%q: exact %v wide %v, want %d", cmd, e, w, want)
+		}
+	}
+}
+
+func TestGitQuote(t *testing.T) {
+	for p, want := range map[string]string{"b.txt": "b.txt", "ü.txt": `\303\274.txt`, "a\"b\\c": `a\"b\\c`, "a\tb\rc\x01": `a\tb\rc\001`} {
+		if got := gitQuote(p); got != want {
+			t.Errorf("%q: %q, want %q", p, got, want)
 		}
 	}
 }
@@ -95,5 +122,110 @@ func TestGateToolRules(t *testing.T) {
 	}
 	if !slices.Contains(deny, "Bash(git -C*--output*)") {
 		t.Errorf("deny: %q", deny)
+	}
+}
+
+// readRig is a worktree whose branch adds b.txt and ü.txt on the base and then merges a side branch that adds c.txt:
+// from is the base, head the merge, and the change from..head touches all three files.
+func readRig(t *testing.T) (tree, from, head string) {
+	t.Helper()
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	_, tree = testkit.Repo(t)
+	from = testkit.Git(t, tree, "rev-parse", "HEAD")
+	testkit.Git(t, tree, "checkout", "-q", "-b", "side")
+	testkit.Write(t, filepath.Join(tree, "c.txt"), "c\n")
+	testkit.Git(t, tree, "add", "c.txt")
+	testkit.Git(t, tree, "commit", "-q", "-m", "side")
+	testkit.Git(t, tree, "checkout", "-q", "wt")
+	testkit.Write(t, filepath.Join(tree, "b.txt"), "b\n")
+	testkit.Write(t, filepath.Join(tree, "ü.txt"), "u\n")
+	testkit.Git(t, tree, "add", "b.txt", "ü.txt")
+	testkit.Git(t, tree, "commit", "-q", "-m", "b")
+	testkit.Git(t, tree, "merge", "-q", "--no-edit", "side")
+	return tree, from, testkit.Git(t, tree, "rev-parse", "HEAD")
+}
+
+// readCall is one successful call of a fake transcript: a Bash command or a Read path, its output and the file claude
+// saved a large output to.
+type readCall struct{ name, arg, out, saved string }
+
+func writeReadTranscript(t *testing.T, tree, id string, calls ...readCall) {
+	t.Helper()
+	var b strings.Builder
+	for i, c := range calls {
+		tid := fmt.Sprintf("t%d", i)
+		input := map[string]any{"command": c.arg}
+		if c.name == "Read" {
+			input = map[string]any{"file_path": c.arg}
+		}
+		result := map[string]any{}
+		if c.saved != "" {
+			result["persistedOutputPath"] = c.saved
+		}
+		b.WriteString(testkit.JsonLine(t, map[string]any{"type": "assistant", "message": map[string]any{"content": []any{
+			map[string]any{"type": "tool_use", "id": tid, "name": c.name, "input": input}}}}))
+		b.WriteString(testkit.JsonLine(t, map[string]any{"type": "user", "toolUseResult": result, "message": map[string]any{"content": []any{
+			map[string]any{"type": "tool_result", "tool_use_id": tid, "is_error": false, "content": c.out}}}}))
+	}
+	p, err := transcriptPath(tree, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, p, b.String())
+}
+
+// Feedback 2026-12-10 (fb-21e8af7305): a reviewer that printed the merge's patch with git diff <merge>^2 <merge>, or a
+// touched file's patch against another base, read the change; a diff to the head whose patch names no touched file did not.
+func TestReadTheChangeWiderDiffToHead(t *testing.T) {
+	tree, from, head := readRig(t)
+	numbered := func(s string) string { // a Read of a saved output: "<n>\t" before each line
+		lines := strings.Split(strings.TrimSuffix(s, "\n"), "\n")
+		for i := range lines {
+			lines[i] = fmt.Sprintf("%6d\t%s", i+1, lines[i])
+		}
+		return strings.Join(lines, "\n")
+	}
+	mergeSide := testkit.Git(t, tree, "diff", head+"^2", head)         // b.txt and ü.txt, as the merge brought them
+	bOnly := testkit.Git(t, tree, "diff", from, "HEAD", "--", "b.txt") // b.txt only
+	uOnly := testkit.Git(t, tree, "-c", "core.quotePath=true", "diff", from, "HEAD", "--", "ü.txt")
+	untouched := "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-a\n+x\n"
+	quoted := "diff --git a/x b/x\n+    diff --git a/b.txt b/b.txt\n" // a touched header inside a hunk is no header
+	saved := "/c/tool-results/w.txt"
+	for name, tc := range map[string]struct {
+		calls []readCall
+		read  bool
+	}{
+		"merge side, sha^2 sha":               {[]readCall{{"Bash", "git diff " + head + "^2 " + head, mergeSide, ""}}, true},
+		"merge side, HEAD^2..HEAD":            {[]readCall{{"Bash", "git -C " + tree + " diff HEAD^2..HEAD", mergeSide, ""}}, true},
+		"other base, one touched file":        {[]readCall{{"Bash", "git diff origin/main HEAD -- b.txt", bOnly, ""}}, true},
+		"other base, three dots":              {[]readCall{{"Bash", "git diff -U5 origin/main..." + head[:7], bOnly, ""}}, true},
+		"other base, a quoted non-ASCII path": {[]readCall{{"Bash", "git diff HEAD~1 HEAD", uOnly, ""}}, true},
+		"only an untouched file":              {[]readCall{{"Bash", "git diff " + head + "^2 " + head, untouched, ""}}, false},
+		"touched header inside a hunk":        {[]readCall{{"Bash", "git diff HEAD~1 HEAD", quoted, ""}}, false},
+		"right side is not the head":          {[]readCall{{"Bash", "git diff origin/main " + from, bOnly, ""}}, false},
+		"wide diff cut by a pipe":             {[]readCall{{"Bash", "git diff HEAD^2 HEAD | head", mergeSide, ""}}, false},
+		"wide diff of another tree":           {[]readCall{{"Bash", "git -C /elsewhere diff HEAD^2 HEAD", mergeSide, ""}}, false},
+		"saved wide diff, file read": {[]readCall{{"Bash", "git diff HEAD^2 HEAD", "<persisted-output>\nPreview (first 2KB):\n", saved},
+			{"Read", saved, numbered(mergeSide), ""}}, true},
+		"saved wide diff, file shows no touched file": {[]readCall{{"Bash", "git diff HEAD^2 HEAD", "<persisted-output>\nPreview (first 2KB):\n" + bOnly, saved},
+			{"Read", saved, numbered(untouched), ""}}, false},
+		"saved wide diff, never read":            {[]readCall{{"Bash", "git diff HEAD^2 HEAD", "<persisted-output>\nPreview (first 2KB):\n" + bOnly, saved}}, false},
+		"exact range, any patch counts as today": {[]readCall{{"Bash", "git diff " + from[:7] + ".." + head, untouched, ""}}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			id := "s-" + strings.NewReplacer(" ", "-", ",", "", "^", "", ".", "", "-", "").Replace(name)
+			writeReadTranscript(t, tree, id, tc.calls...)
+			err := readTheChange(tree, id, from, head)
+			if tc.read && err != nil {
+				t.Errorf("not read: %v", err)
+			}
+			want := "the run did not read the change: no successful git diff, show or log of " + from[:7] + ".." + head[:7]
+			if !tc.read && (err == nil || !strings.HasPrefix(err.Error(), want)) {
+				t.Errorf("got %v, want %q...", err, want)
+			}
+		})
 	}
 }
