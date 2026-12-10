@@ -15,7 +15,10 @@ func TestBriefTemplateScratchLineForbidsStash(t *testing.T) {
 			line = l
 		}
 	}
-	for _, want := range []string{"never `git stash`", "git worktree add --detach .horde/tasks/<ID>/base", "git worktree remove --force", "<!-- enforcement: none by code;"} {
+	if line == "" {
+		t.Fatal("brief template has no Scratch: line")
+	}
+	for _, want := range []string{"never `git stash`", "git worktree add --detach <main checkout>/.horde/tasks/<ID>/base", "copy the new test files", "git worktree remove --force", "git worktree prune", "<!-- enforcement: none by code;"} {
 		if !strings.Contains(line, want) {
 			t.Errorf("Scratch line lacks %q: %s", want, line)
 		}

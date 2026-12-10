@@ -40,7 +40,7 @@ Read-only: ...
 Migrations: allowed in <app> only | forbidden
 Stands: none (no access to any dev or production stand or its data; ask the lead for any measurement there)
 Shared files: forbidden - list needed changes in the report
-Scratch: only under `.horde/tasks/<ID>/`; delete nothing you did not create; never `git stash` (one stash serves every tree of the repository); to run tests on Base, `git worktree add --detach .horde/tasks/<ID>/base <Base commit>`, run them there, then `git worktree remove --force .horde/tasks/<ID>/base` <!-- enforcement: none by code; a hook would live in the managed hooks (2026-12-10: two stalls on a stash drop) -->
+Scratch: only under `.horde/tasks/<ID>/`; delete nothing you did not create; never `git stash` (one stash serves every tree of the repository); to run tests on Base, `git worktree add --detach <main checkout>/.horde/tasks/<ID>/base <Base sha>` (the main checkout's task dir, not your own tree's), copy the new test files in, run them there, then `git worktree remove --force` it (after a crash, `git worktree prune`) <!-- enforcement: none by code; a hook would live in the managed hooks (2026-12-10: two stalls on a stash drop) -->
 Out of scope: pre-existing failures elsewhere
 
 ## Done when
