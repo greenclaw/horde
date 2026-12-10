@@ -33,6 +33,8 @@ var reviewKinds = []string{"reviewer", "security", "performance", "silent-failur
 
 var (
 	specialistSplitRe = regexp.MustCompile(`[,/+&]|\band\b|\bor\b`)
+	looseSpecialistRe = regexp.MustCompile(`(?i)(?:^|[^\w/-])(security|performance|silent-failure)(?:[^\w/-]|$)`)
+	specialistListRe  = regexp.MustCompile(`specialist:[^)]*`)
 )
 
 // reviewRow is one line of reviews.jsonl. head is the reviewed commit: the stop check's head at record time for
@@ -131,6 +133,9 @@ func requiredReviewKinds(taskDir string) ([]string, error) {
 			return nil, nil
 		case strings.Contains(v, " | "):
 			return nil, bad("still lists the template options; pick one")
+		}
+		if m := looseSpecialistRe.FindStringSubmatch(specialistListRe.ReplaceAllString(v, " ")); m != nil {
+			return nil, bad("names " + m[1] + " outside a specialist list; write it as the matching specialist: " + m[1])
 		}
 		var kinds []string
 		if strings.Contains(v, "dev-review-gate") {

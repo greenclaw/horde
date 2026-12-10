@@ -219,6 +219,12 @@ func treeAt(tree, head string) error {
 	return nil
 }
 
+// changedFiles is the files changed from the brief's Base to the head, one per line, as the risk agent and the
+// dev-review-gate call get them.
+func (g *gateRun) changedFiles() (string, error) {
+	return repo.GitOut("-C", g.tree, "diff", "--name-only", g.base+".."+g.head)
+}
+
 // isAncestor: a is b or an ancestor of b in tree.
 func isAncestor(tree, a, b string) bool {
 	return exec.Command("git", "-C", tree, "merge-base", "--is-ancestor", a, b).Run() == nil
@@ -279,7 +285,7 @@ func (g *gateRun) riskPhase() int {
 	}
 	path := filepath.Join(g.dir, riskName)
 	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
-		files, err := repo.GitOut("-C", g.tree, "diff", "--name-only", g.base+".."+g.head)
+		files, err := g.changedFiles()
 		if err != nil {
 			return failed(err.Error())
 		}
@@ -444,8 +450,10 @@ func (g *gateRun) review(kind, model string, prev *reviewRow, delivered []sentRo
 	if err != nil {
 		return "", "", err
 	}
-	if gateVerdict(answer) == "" {
+	if why := verdictProblem(answer); why == "no Verdict line" {
 		return "", "", fmt.Errorf("the answer has no Verdict: line: %s", repo.OneLine(answer, 200))
+	} else if why != "" {
+		return "", "", fmt.Errorf("%s: %s", why, repo.OneLine(answer, 200))
 	}
 	if err := treeAt(g.tree, g.head); err != nil {
 		return "", "", fmt.Errorf("%w during the review; it read another tree", err)
@@ -516,9 +524,9 @@ func (g *gateRun) summary(kind, file string) string {
 	if err != nil {
 		return fmt.Sprintf("review %s: recorded, but unreadable (%v)", kind, err)
 	}
-	verdict := gateVerdict(string(data))
+	verdict := verdictProblem(string(data))
 	if verdict == "" {
-		verdict = "no Verdict line"
+		verdict = gateVerdict(string(data))
 	}
 	return fmt.Sprintf("review %s: %s %s%s %s", kind, verdict, parseReview(string(data)).counts(), refusedNote(string(data)), file)
 }
