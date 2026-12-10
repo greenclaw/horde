@@ -99,7 +99,7 @@ func newRig(t *testing.T) *rig {
 	t.Setenv("FAKE_SHA", "abc1234def0000000000000000000000000000ab")
 	t.Setenv("FAKE_REPO", "")
 	t.Setenv("FAKE_SHA_LATE", "") // the number of first mergeCommit answers that are empty
-	t.Setenv("GH_HINT", ghHint) // every test runs with the hint block; TestGhHintBlockChangesNothing compares without it
+	t.Setenv("GH_HINT", ghHint)   // every test runs with the hint block; TestGhHintBlockChangesNothing compares without it
 	t.Setenv("FAKE_MAIN", "9f8e7d6000")
 	t.Setenv("FAKE_SHORT", "9f8e7d6")
 	t.Setenv("FAKE_VERSION", "9f8e7d6")

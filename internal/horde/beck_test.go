@@ -173,7 +173,9 @@ func TestBeckExcludesReviewCommands(t *testing.T) {
 	if code := run([]string{"beck", "--settings-only", main}, &out, &errb); code != 0 {
 		t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
 	}
-	var s struct{ Sandbox struct{ ExcludedCommands []string } }
+	var s struct {
+		Sandbox struct{ ExcludedCommands []string }
+	}
 	if err := json.Unmarshal([]byte(testkit.Read(t, strings.TrimSpace(out.String()))), &s); err != nil {
 		t.Fatal(err)
 	}
