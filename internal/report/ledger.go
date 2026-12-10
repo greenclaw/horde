@@ -424,7 +424,7 @@ func proofOf(entries []Entry, check, tree string, expected int, waiveTree bool, 
 			if !ev.inTree {
 				continue
 			}
-			if alias != "" && expected == 0 && len(segs) == 1 && !s.piped && (ev.cmd == alias || ev.cmd == strings.Replace(alias, " -u ", " --set-upstream ", 1)) {
+			if alias != "" && expected == 0 && len(segs) == 1 && !s.piped && (unquoteBranch(ev.cmd) == alias || unquoteBranch(ev.cmd) == strings.Replace(alias, " -u ", " --set-upstream ", 1)) {
 				ev.cmd = want
 			}
 			switch {
@@ -554,6 +554,18 @@ func pushAlias(check, tree string) string {
 		return ""
 	}
 	return normalise("git push -u origin " + branch)
+}
+
+// unquoteBranch: cmd with its last word stripped of one pair of single or double quotes, as the shell reads a branch
+// word; only pushAlias comparisons use it.
+func unquoteBranch(cmd string) string {
+	words := shellWords(cmd)
+	if n := len(words); n > 0 {
+		if w := words[n-1]; len(w) >= 2 && (w[0] == '\'' || w[0] == '"') && w[len(w)-1] == w[0] {
+			words[n-1] = w[1 : len(w)-1]
+		}
+	}
+	return strings.Join(words, " ")
 }
 
 func anyPiped(segs []segment) bool {
