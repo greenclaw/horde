@@ -483,12 +483,24 @@ func smokeResult(dir string) string {
 	}
 	passed := func(c string) bool { return results[c][true] && !results[c][false] }
 	for _, b := range bullets {
-		// the bullet's checks as report new lists them: one per backtick span (split on &&), or the whole bullet
+		// the bullet's checks as report new lists them (report.bulletChecks): when it starts with a backtick span, one
+		// per leading span joined by and, then, a comma or &&, each split on &&; else (or for a span with a pipe or ;,
+		// whose row holds the whole text) only the whole bullet text
 		var checks []string
-		for _, span := range smokeSpanRe.FindAllStringSubmatch(b, -1) {
-			for _, seg := range strings.Split(span[1], "&&") {
+		for rest := b; ; {
+			m := smokeSpanRe.FindStringSubmatch(rest)
+			if m == nil {
+				break
+			}
+			for _, seg := range strings.Split(m[1], "&&") {
 				checks = append(checks, strings.TrimSpace(seg))
 			}
+			rest = rest[len(m[0]):]
+			j := smokeJoinRe.FindString(rest)
+			if j == "" || !strings.HasPrefix(rest[len(j):], "`") {
+				break
+			}
+			rest = rest[len(j):]
 		}
 		spansPass := len(checks) > 0 && !slices.ContainsFunc(checks, func(c string) bool { return !passed(c) })
 		if !spansPass && !passed(b) {
@@ -498,7 +510,10 @@ func smokeResult(dir string) string {
 	return "pass"
 }
 
-var smokeSpanRe = regexp.MustCompile("`([^`]+)`")
+var (
+	smokeSpanRe = regexp.MustCompile("^`([^`]+)`")
+	smokeJoinRe = regexp.MustCompile(`^\s*(?:and|then|,|&&)\s*`)
+)
 
 func (g *gateRun) lead(why string) int {
 	fmt.Fprintf(g.stdout, "gate: lead decides (%s)\n", why)
