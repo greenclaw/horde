@@ -753,7 +753,7 @@ func (wd *watchDeck) repoWorktrees(repoMain string) ([]deck.WorktreeEntry, error
 
 type execEvent struct {
 	event     watchEvent
-	kind      string // "claimed" or "stalled"
+	kind      string // "claimed", "stalled", "resume" or "prompt"
 	taskDir   string
 	repoMain  string
 	execSess  watchSession
@@ -961,6 +961,12 @@ func collectExecutorEvents(repoTasks map[string][]string, wd *watchDeck, state *
 				resumeEvents = append(resumeEvents, ee) // never seeded: it takes two ticks of watching to arise
 			} else if failed {
 				resumeErrored[taskDir] = true // keeps the task's offers, but never defers its seeding
+			}
+			// a stall is live when first seen too: never seeded either (watch_stall.go)
+			if ee, ok, failed := stallExecutor(taskID, taskDir, repoCanon, execSess, hasExec && execErr == nil, wd, warn); ok {
+				resumeEvents = append(resumeEvents, ee)
+			} else if failed {
+				resumeErrored[taskDir] = true
 			}
 			if execErr == nil && hasExec && (execSess.Tool == "antigravity" || execSess.Tool == "") {
 				row, rowErr := wd.statusRow(execSess)
