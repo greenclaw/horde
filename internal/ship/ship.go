@@ -372,7 +372,7 @@ var ShipPRTarget = prTarget
 func briefBase(taskDir string) string {
 	brief, _ := os.ReadFile(filepath.Join(taskDir, "brief.md"))
 	header, _, _ := strings.Cut(string(brief), "\n## ")
-	if m := headerBaseRe.FindStringSubmatch(header); m != nil {
+	if m := report.BaseBranchRe.FindStringSubmatch(header); m != nil {
 		return strings.TrimPrefix(m[1], "origin/")
 	}
 	return ""

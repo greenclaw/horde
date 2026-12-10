@@ -59,7 +59,7 @@ func gateTask(arg string, pr int, exact, command bool, stderr io.Writer) (t ship
 		return fail("%w", err)
 	}
 	header, _, _ := strings.Cut(string(brief), "\n## ")
-	if m := headerBaseRe.FindStringSubmatch(header); m != nil {
+	if m := report.BaseBranchRe.FindStringSubmatch(header); m != nil {
 		t.base = strings.TrimPrefix(m[1], "origin/")
 	}
 	if !usableRef(t.base) {

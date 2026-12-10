@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,10 +14,6 @@ import (
 	"horde/internal/deck"
 	"horde/internal/repo"
 	"horde/internal/report"
-)
-
-var (
-	headerBaseRe = regexp.MustCompile(`Base:[ \t]*([^ \t\r\n@]*)`)
 )
 
 func RunDone(args []string, stdout, stderr io.Writer) int {
@@ -75,7 +70,7 @@ func cleanupInto(task, into string, w io.Writer) bool {
 	}
 	header, _, _ := strings.Cut(string(brief), "\n## ")
 	base := ""
-	if m := headerBaseRe.FindStringSubmatch(header); m != nil {
+	if m := report.BaseBranchRe.FindStringSubmatch(header); m != nil {
 		base = strings.TrimPrefix(m[1], "origin/")
 	}
 	baseSHA := ""

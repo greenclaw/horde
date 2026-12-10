@@ -10,16 +10,12 @@ import (
 	"fmt"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
 
 	"horde/internal/repo"
 )
-
-// baseBranchRe is the branch of the brief's "Base: <branch> @ <sha>", as ship/done.go reads it.
-var baseBranchRe = regexp.MustCompile(`Base:[ \t]*([^ \t\r\n@]*)`)
 
 // MergeRoundHeader heads a merge-only round; it holds no list item, so the round stays merge-only.
 const MergeRoundHeader = "# Fix round %d: a merge with the base, written by horde gate\n\n" +
