@@ -46,13 +46,18 @@ func TestRequiredReviewKindsRefusals(t *testing.T) {
 }
 
 func TestReviewWarnsOffFormat(t *testing.T) {
+	prose := "I read the diff.\nNo findings.\nVerdict: ship\n"
 	for name, c := range map[string]struct {
-		kind, text string
-		warn       bool
+		kind  string
+		texts []string // recorded in order on one head; the last one is judged
+		want  string   // "" = no warning
 	}{
-		"free text first": {"reviewer", "I read the diff.\nNo findings.\nVerdict: ship\n", true},
-		"exact format":    {"reviewer", "No findings.\nVerdict: ship\n", false},
-		"dev-review-gate": {"dev-review-gate", "I read the diff.\nNo findings.\nVerdict: ship\n", false},
+		"prose, first record":  {"reviewer", []string{prose}, "run the reviewer once more"},
+		"prose, second record": {"reviewer", []string{prose, prose}, "hand this task to the lead"},
+		"other bad":            {"reviewer", []string{"No findings.\nVerdict: ship\nstray text\nVerdict: fix first\n"}, "hand this task to the lead"},
+		"control bytes":        {"reviewer", []string{"\x1b[31mred\nNo findings.\nVerdict: ship\n"}, "run the reviewer once more"},
+		"exact format":         {"reviewer", []string{"No findings.\nVerdict: ship\n"}, ""},
+		"dev-review-gate":      {"dev-review-gate", []string{prose}, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -60,11 +65,22 @@ func TestReviewWarnsOffFormat(t *testing.T) {
 				t.Fatal(err)
 			}
 			var out, errb strings.Builder
-			if code := RunReview([]string{dir, c.kind, testkit.ReviewFile(t, c.text)}, &out, &errb); code != 0 || !strings.Contains(out.String(), "review: recorded") {
-				t.Fatalf("not recorded: %d %s %s", code, out.String(), errb.String())
+			for _, text := range c.texts {
+				out.Reset()
+				errb.Reset()
+				if code := RunReview([]string{dir, c.kind, testkit.ReviewFile(t, text)}, &out, &errb); code != 0 || !strings.Contains(out.String(), "review: recorded") {
+					t.Fatalf("not recorded: %d %s %s", code, out.String(), errb.String())
+				}
 			}
-			if got := strings.Contains(errb.String(), "is off the review format"); got != c.warn {
-				t.Fatalf("warn=%v want %v: %s", got, c.warn, errb.String())
+			e := errb.String()
+			if c.want == "" {
+				if e != "" {
+					t.Fatalf("unexpected warning: %s", e)
+				}
+				return
+			}
+			if !strings.Contains(e, "is off the review format") || !strings.Contains(e, c.want) || strings.Contains(e, "\x1b") {
+				t.Fatalf("want %q, no control bytes: %q", c.want, e)
 			}
 		})
 	}
