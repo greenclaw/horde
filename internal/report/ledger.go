@@ -544,9 +544,14 @@ func sameCommand(check, got string) bool {
 // no other placeholder is a wildcard.
 var pushPlaceholderRe = regexp.MustCompile(` <[^<>]+>$`)
 
-func pushAlias(check, tree string) string {
+// isPushCheck: the check is "git push -u origin" (or --set-upstream), with or without one trailing placeholder.
+func isPushCheck(check string) bool {
 	want := pushPlaceholderRe.ReplaceAllString(normalise(check), "")
-	if (want != "git push -u origin" && want != "git push --set-upstream origin") || tree == "" {
+	return want == "git push -u origin" || want == "git push --set-upstream origin"
+}
+
+func pushAlias(check, tree string) string {
+	if !isPushCheck(check) || tree == "" {
 		return ""
 	}
 	branch, err := repo.GitOut("-C", tree, "branch", "--show-current")

@@ -75,6 +75,8 @@ func runAdopt(args []string, stdout, stderr io.Writer) int {
 		return refuse("brief has no ## Stage owners section")
 	case !brief.HasDoneWhen:
 		return refuse("brief has no ## Done when section")
+	case brief.Placeholder() != "":
+		return refuse("brief Done when: command check holds a placeholder (%s): write real values, or make the line a \"- Behaviour: ...\" line", brief.Placeholder())
 	}
 	for _, name := range []string{"stop-check.json", "report.json"} {
 		if _, err := os.Lstat(filepath.Join(task, name)); err == nil {

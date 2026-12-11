@@ -174,6 +174,23 @@ func bulletChecks(text string) []doneItem {
 	return out
 }
 
+// placeholderRe is a template placeholder such as <scratch dir>: no space just inside either angle, so the shell
+// redirections of "cmd < in > out" do not match.
+var placeholderRe = regexp.MustCompile(`<[^\s<>](?:[^<>\n]*[^\s<>])?>`)
+
+// Placeholder is the first placeholder in a Done-when command check, or "": the ledger never holds such a command as
+// written, so the check could never pass. The push check's one trailing placeholder is allowed (isPushCheck).
+func (b BriefInfo) Placeholder() string {
+	for _, d := range b.doneWhen {
+		if d.Kind == "command" && !isPushCheck(d.Check) {
+			if p := placeholderRe.FindString(d.Check); p != "" {
+				return p
+			}
+		}
+	}
+	return ""
+}
+
 // changedList reads the report's changed_files strings.
 func changedList(r map[string]any) []string {
 	var files []string
