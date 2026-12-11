@@ -47,12 +47,19 @@ func (r *gateRig) originFiles(files map[string]string) string {
 }
 
 // newRegenRig is a ship-by-gate rig whose profile names gen.txt as Regenerable with cmd (plus extra lines), whose head
-// writes gen.txt (and b.txt, as every gate rig) and whose origin's main writes base: past the risk phase.
+// writes gen.txt (the line regenScript reproduces; b.txt, as every gate rig) and whose origin's main writes base: past
+// the risk phase.
 func newRegenRig(t *testing.T, cmd string, base map[string]string, extra string) (*gateRig, string) {
+	t.Helper()
+	return newRegenRigTask(t, cmd, "regenerated\n", base, extra)
+}
+
+// newRegenRigTask is newRegenRig with the task's own content of gen.txt.
+func newRegenRigTask(t *testing.T, cmd, task string, base map[string]string, extra string) (*gateRig, string) {
 	t.Helper()
 	gitIdentity(t)
 	r := newShipGateRig(t, shipOn+"Regenerable: gen.txt -> "+cmd+"\n"+extra)
-	r.commitInWorktree("gen.txt", "task\n", "feat: gen")
+	r.commitInWorktree("gen.txt", task, "feat: gen")
 	r.claim(0)
 	bare := r.originFiles(base)
 	r.answered()
@@ -117,14 +124,68 @@ func TestGateRegeneratesAConflictOnlyInTheRegenerableFile(t *testing.T) {
 	}
 }
 
-// git checkout --theirs, while the base is merged into the task branch, is the base side; the command reads it.
+// git checkout --theirs, while the base is merged into the task branch, is the base side; the command reads it (and
+// appends the task's line, which the gate requires in the result).
 func TestGateRegenCommandSeesTheBaseSide(t *testing.T) {
-	r, _ := newRegenRig(t, "true", map[string]string{"gen.txt": "base\n"}, "")
+	r, _ := newRegenRig(t, "printf 'regenerated\\n' >> gen.txt", map[string]string{"gen.txt": "base\n"}, "")
+	if code, out, last := r.gate(); code != 0 || last != "gate: shipped (PR 7)" {
+		t.Fatalf("%d %s", code, out)
+	}
+	if got := testkit.Git(t, r.worktree, "show", "HEAD:gen.txt"); got != "base\nregenerated" {
+		t.Errorf("gen.txt in the merge: %q, want the base side, then the command's line", got)
+	}
+}
+
+// A command that leaves the base side as it is: the task's only added line is whitespace, which is no loss.
+func TestGateRegenNoOpCommandKeepsTheBaseSide(t *testing.T) {
+	r, _ := newRegenRigTask(t, "true", " \n", map[string]string{"gen.txt": "base\n"}, "")
 	if code, out, last := r.gate(); code != 0 || last != "gate: shipped (PR 7)" {
 		t.Fatalf("%d %s", code, out)
 	}
 	if got := testkit.Git(t, r.worktree, "show", "HEAD:gen.txt"); got != "base" {
 		t.Errorf("gen.txt in the merge: %q, want the base side", got)
+	}
+}
+
+// A file git takes for binary is compared too: its dropped line still sends the merge round.
+func TestGateRegenBinaryFileDroppingATaskLineSendsMergeRound(t *testing.T) {
+	r, _ := newRegenRigTask(t, regenScript, "bin\x00hand\nregenerated\n", map[string]string{"gen.txt": "base\n"}, "")
+	code, out, last := r.gate()
+	if code != 0 || last != "gate: merge round 1 sent (conflict with origin/main)" || r.shipLog() != "" {
+		t.Fatalf("%d %s", code, out)
+	}
+	r.cleanAt(r.headSHA)
+	if text := testkit.Read(t, filepath.Join(r.taskDir, "fix-round-1.md")); !strings.Contains(text, "failed at regenerate: the result drops 1 line(s) the task added to gen.txt") {
+		t.Errorf("fix-round-1.md: %q", text)
+	}
+}
+
+// A checkout conversion (core.autocrlf) is no loss: the command writes CRLF, git add stores LF, and the check reads the
+// staged file, not the working one.
+func TestGateRegenCRLFCommandStillRegenerates(t *testing.T) {
+	r, _ := newRegenRig(t, "printf 'regenerated\\r\\n' > gen.txt", map[string]string{"gen.txt": "base\n"}, "")
+	testkit.Git(t, r.mainDir, "config", "core.autocrlf", "true")
+	if code, out, last := r.gate(); code != 0 || last != "gate: shipped (PR 7)" {
+		t.Fatalf("%d %s", code, out)
+	}
+}
+
+// A file only partly generated: the task's hand-written line is not in the regenerated result, so the gate aborts and
+// sends the merge round naming it, the tree back at the claimed head; the generated line the command reproduces and a
+// whitespace-only line are no loss.
+func TestGateRegenDroppingATaskLineSendsMergeRound(t *testing.T) {
+	r, _ := newRegenRigTask(t, regenScript, "hand = 1\n  \nregenerated\n", map[string]string{"gen.txt": "base\n"}, "")
+	code, out, last := r.gate()
+	if code != 0 || last != "gate: merge round 1 sent (conflict with origin/main)" || r.shipLog() != "" {
+		t.Fatalf("%d %s", code, out)
+	}
+	r.cleanAt(r.headSHA)
+	if _, ok := r.regenJSON(); ok {
+		t.Error("regen.json written")
+	}
+	const want = "The gate's regeneration of gen.txt failed at regenerate: the result drops 1 line(s) the task added to gen.txt (first: hand = 1); merge it by hand; the tree is back at "
+	if text := testkit.Read(t, filepath.Join(r.taskDir, "fix-round-1.md")); !strings.Contains(text, want) || !strings.Contains(text, "\n- [merge] origin/main moved") {
+		t.Errorf("fix-round-1.md: %q", text)
 	}
 }
 

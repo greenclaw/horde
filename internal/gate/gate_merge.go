@@ -285,6 +285,9 @@ func (g *gateRun) resolve(git func(...string) (string, int, error), top string, 
 	if _, _, err := git("add", "--", regen.Path); err != nil {
 		return "add", repo.OneLine(err.Error(), 200)
 	}
+	if why := g.keeps(git, regen.Path, full); why != "" {
+		return "regenerate", why
+	}
 	for _, c := range []struct {
 		what string
 		args []string
@@ -348,6 +351,51 @@ func (g *gateRun) runRegen(top, command string) string {
 		return err.Error() + "; last output line: " + repo.OneLine(last, 200)
 	}
 	return err.Error() + "; no output"
+}
+
+// keeps: why the staged regenerated path lost a line the head added to it since its merge-base with ref (the base side
+// of the whole file was taken, so a hand-written line of a partly generated file would be gone), or "". Lines the task
+// removed are not checked. --text: a file git takes for binary (by content or a -diff attribute) is compared too. The
+// result is read from the index, as the diff reads blobs, so a checkout conversion (autocrlf, eol, a smudge filter)
+// makes no difference.
+func (g *gateRun) keeps(git func(...string) (string, int, error), path, ref string) string {
+	mb, _, err := git("merge-base", g.head, ref)
+	if err != nil {
+		return repo.OneLine(err.Error(), 200)
+	}
+	diff, _, err := git("diff", "--text", "--no-ext-diff", "--no-textconv", "--no-color", "-U0", strings.TrimSpace(mb), g.head, "--", path)
+	if err != nil {
+		return repo.OneLine(err.Error(), 200)
+	}
+	staged, _, err := git("cat-file", "blob", ":"+path)
+	if err != nil {
+		return repo.OneLine(err.Error(), 200)
+	}
+	lost := droppedLines(diff, staged)
+	if len(lost) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("the result drops %d line(s) the task added to %s (first: %s); merge it by hand", len(lost), path, repo.OneLine(lost[0], 80))
+}
+
+// droppedLines are the added lines of a one-file diff (after its first hunk header; whitespace-only lines skipped)
+// that are not a whole line of result.
+func droppedLines(diff, result string) []string {
+	have := map[string]bool{}
+	for _, l := range strings.Split(result, "\n") {
+		have[l] = true
+	}
+	var lost []string
+	hunks := false
+	for _, l := range strings.Split(diff, "\n") {
+		switch {
+		case strings.HasPrefix(l, "@@"):
+			hunks = true
+		case hunks && strings.HasPrefix(l, "+") && strings.TrimSpace(l[1:]) != "" && !have[l[1:]]:
+			lost = append(lost, l[1:])
+		}
+	}
+	return lost
 }
 
 // restore puts the tree back at old after a failed regeneration: the merge aborted, the untracked files the command
