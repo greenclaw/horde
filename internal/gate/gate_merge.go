@@ -6,15 +6,19 @@ package gate
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"horde/internal/repo"
+	"horde/internal/report"
 )
 
 // MergeRoundHeader heads a merge-only round; it holds no list item, so the round stays merge-only.
@@ -24,7 +28,17 @@ const MergeRoundHeader = "# Fix round %d: a merge with the base, written by hord
 
 // clean is the verdict of clean reviews, or of none when the brief requires none and Ship by gate is on or the task has
 // lead checks: the head must merge with the base first, then every lead check must have passed on it (gate_preship.go).
+// A conflict only in the profile's Regenerable file is resolved here instead (regenerate), and the run goes on from the
+// merge it made.
 func (g *gateRun) clean(delivered []sentRow, bad int) int {
+	if g.regenTo != "" {
+		g.head = g.regenTo // an earlier run regenerated the claimed head; regen.json was checked on entry
+	}
+	_, profile, _ := g.shipKey()
+	regen, err := repo.ParseRegenerable(profile)
+	if err != nil {
+		return g.lead("Regenerable: " + err.Error())
+	}
 	ref, paths, err := g.baseCheck()
 	switch {
 	case g.ctx.Err() != nil:
@@ -33,12 +47,33 @@ func (g *gateRun) clean(delivered []sentRow, bad int) int {
 	case err != nil:
 		return g.lead("base check: " + err.Error())
 	case len(paths) == 0:
-		if code, stop := g.preship(delivered, bad); stop {
+		return g.afterBase(delivered, bad)
+	}
+	// Ship command merge has no origin remote, and horde ship's merge form takes no merge commit after acceptance.
+	if regen.Path != "" && slices.Equal(paths, []string{regen.Path}) && g.mode == "session" && strings.HasPrefix(ref, "origin/") &&
+		profileKey(profile, "Ship command") != mergeCommand && treeAt(g.tree, g.head) == nil {
+		head, failed, code := g.regenerate(regen, ref)
+		switch {
+		case code >= 0:
 			return code
+		case failed == "":
+			g.head, g.regenTo = head, head
+			return g.afterBase(delivered, bad)
 		}
-		return g.shipByGate()
+		g.mergeNote = fmt.Sprintf("The gate's regeneration of %s %s; the tree is back at %.7s.\n\n", regen.Path, failed, g.head)
 	}
 	return g.mergeConflict(ref, paths, delivered, bad)
+}
+
+// mergeCommand is the profile's Ship command for a repository without a remote (ship.mergeCommand).
+const mergeCommand = "merge"
+
+// afterBase is what follows a clean base check: the lead checks, then the ship or the clean line.
+func (g *gateRun) afterBase(delivered []sentRow, bad int) int {
+	if code, stop := g.preship(delivered, bad); stop {
+		return code
+	}
+	return g.shipByGate()
 }
 
 // baseCheck merges the head with the base in memory: the base ref and the conflicted paths (none: it merges), or why
@@ -69,7 +104,7 @@ func (g *gateRun) mergeConflict(ref string, paths []string, delivered []sentRow,
 	if g.mode == "subagent" {
 		return g.lead(fmt.Sprintf("Mode: subagent: %s conflicts with the head in %s; send the executor a merge round with SendMessage yourself", ref, pathList(paths)))
 	}
-	line := fmt.Sprintf("- [merge] %s moved and conflicts with your head %s in: %s. Merge %s, keep both sides, diff each resolved "+
+	line := g.mergeNote + fmt.Sprintf("- [merge] %s moved and conflicts with your head %s in: %s. Merge %s, keep both sides, diff each resolved "+
 		"file against both, rerun every Done-when command, check git merge-tree --write-tree %s HEAD is clean, claim again.\n",
 		ref, g.head, pathList(paths), ref, ref)
 	return g.fixRound(line, 1, delivered, bad, mergeRound, ref)
@@ -130,9 +165,15 @@ var baseTimeout = repo.DoneTimeout
 // gitIn runs git in main under ctx (the gate's signals) and baseTimeout: its stdout and exit code (-1 when it did not
 // exit by itself), and an error that carries the first line of git's stderr or says why it was stopped.
 func gitIn(ctx context.Context, main string, args ...string) (string, int, error) {
+	return gitRun(ctx, main, nil, args...)
+}
+
+// gitRun is gitIn with env as the process's environment (nil: the gate's own).
+func gitRun(ctx context.Context, main string, env []string, args ...string) (string, int, error) {
 	ctx, cancel := context.WithTimeout(ctx, baseTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", main}, args...)...)
+	cmd.Env = env
 	cmd.WaitDelay = 5 * time.Second
 	out, err := cmd.Output()
 	ee := (*exec.ExitError)(nil)
@@ -155,4 +196,225 @@ func gitIn(ctx context.Context, main string, args ...string) (string, int, error
 // usableRef: a name goes to git as an argument and must not read as an option or a refspec.
 func usableRef(n string) bool {
 	return n != "" && !strings.HasPrefix(n, "-") && !strings.ContainsRune(n, ':')
+}
+
+// regenTimeout bounds the profile's regenerate command; a variable so that a test can shorten it.
+var regenTimeout = 10 * time.Minute
+
+// RegenRecord is <task dir>/regen.json: the gate merged ref into the claimed head From in the executor's tree,
+// regenerated Path and committed To.
+type RegenRecord struct {
+	From string `json:"from"`
+	To   string `json:"to"`
+	Path string `json:"path"`
+	Ref  string `json:"ref"`
+	TS   string `json:"ts"`
+}
+
+// regenerate merges ref into the head in the executor's tree, takes the base side of the Regenerable file, runs its
+// command and commits the merge. code >= 0 ends the run (the lead, an interrupt); otherwise head is the merge, or
+// failed names the step that failed, the tree back at the old head, for the merge round.
+func (g *gateRun) regenerate(regen repo.Regenerable, ref string) (head, failed string, code int) {
+	// every git process: no hook, fsmonitor, pager or signing program of the executor's repository; only git's own
+	// environment carries these, so the command and horde ship start without them
+	env, err := repo.GitConfigEnv(os.Environ(), repo.SafeGit)
+	if err != nil {
+		return "", "could not start (" + err.Error() + ")", -1
+	}
+	top, _, err := gitRun(g.ctx, g.tree, env, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return "", "could not start (" + repo.OneLine(err.Error(), 200) + ")", -1
+	}
+	top = strings.TrimSpace(top)
+	git := func(args ...string) (string, int, error) { return gitRun(g.ctx, top, env, args...) }
+	old := g.head
+	fmt.Fprintf(g.stdout, "gate: %s conflicts with %.7s only in %s; regenerating it: %s\n", ref, old, regen.Path, regen.Command)
+	step, why := g.resolve(git, top, regen, ref)
+	if step == "" {
+		head, _, err = git("rev-parse", "HEAD")
+		head = strings.TrimSpace(head)
+		if err == nil {
+			err = treeAt(top, head)
+		}
+		if err == nil {
+			err = repo.WriteJSON(filepath.Join(g.dir, "regen.json"), RegenRecord{From: g.claimed, To: head, Path: regen.Path, Ref: ref, TS: time.Now().UTC().Format(time.RFC3339)})
+		}
+		if err != nil {
+			return "", "", g.lead(fmt.Sprintf("regenerate: the merge is committed, but %s; the tree %s needs a look", repo.OneLine(err.Error(), 200), top))
+		}
+		fmt.Fprintf(g.stdout, "gate: regenerated %s (merge of %s, %.7s)\n", regen.Path, ref, head)
+		return head, "", -1
+	}
+	if err := restore(top, old, env); err != nil {
+		return "", "", g.lead(fmt.Sprintf("regenerate: %s failed (%s), and restoring it failed (%s); the tree %s needs a look", step, why, repo.OneLine(err.Error(), 200), top))
+	}
+	if g.ctx.Err() != nil {
+		fmt.Fprintln(g.stdout, "interrupted")
+		return "", "", 130
+	}
+	return "", "failed at " + step + ": " + why, -1
+}
+
+// resolve runs the steps of a regeneration in top: the failed step and why, "" when the merge is committed.
+func (g *gateRun) resolve(git func(...string) (string, int, error), top string, regen repo.Regenerable, ref string) (step, why string) {
+	full := "refs/remotes/" + ref
+	tree, conflicts, err := repo.MergeTree(top, g.head, full) // the result the resolution is held to, conflict markers included
+	switch {
+	case err != nil:
+		return "merge", repo.OneLine(err.Error(), 200)
+	case !slices.Equal(conflicts, []string{regen.Path}):
+		return "merge", "the merge now conflicts in " + pathList(conflicts)
+	}
+	if _, code, err := git("merge", "--no-ff", "--no-commit", full); code != 0 && code != 1 { // 1: the conflict
+		return "merge", repo.OneLine(err.Error(), 200)
+	}
+	if _, _, err := git("rev-parse", "-q", "--verify", "MERGE_HEAD"); err != nil {
+		return "merge", "git merge left no merge in progress"
+	}
+	// merging the base into the task branch: theirs is the base
+	if _, _, err := git("checkout", "--theirs", "--", regen.Path); err != nil {
+		return "checkout", repo.OneLine(err.Error(), 200)
+	}
+	if why := g.runRegen(top, regen.Command); why != "" {
+		return "command", why
+	}
+	if _, _, err := git("add", "--", regen.Path); err != nil {
+		return "add", repo.OneLine(err.Error(), 200)
+	}
+	for _, c := range []struct {
+		what string
+		args []string
+	}{
+		{"unmerged paths remain: ", []string{"diff", "--name-only", "-z", "--diff-filter=U"}},
+		{"the command changed ", []string{"diff", "--name-only", "-z", "--no-renames"}},
+		{"the command left untracked ", []string{"ls-files", "-z", "--others", "--exclude-standard"}},
+	} {
+		out, _, err := git(c.args...)
+		if err != nil {
+			return "check", repo.OneLine(err.Error(), 200)
+		}
+		if paths := zPaths(out); len(paths) > 0 {
+			return "check", c.what + pathList(paths)
+		}
+	}
+	index, _, err := git("write-tree")
+	if err != nil {
+		return "check", repo.OneLine(err.Error(), 200)
+	}
+	out, _, err := git("diff-tree", "-r", "-z", "--name-only", "--no-renames", tree, strings.TrimSpace(index))
+	if err != nil {
+		return "check", repo.OneLine(err.Error(), 200)
+	}
+	if extra := slices.DeleteFunc(zPaths(out), func(p string) bool { return p == regen.Path }); len(extra) > 0 {
+		return "check", pathList(extra) + " differ from the merge"
+	}
+	if _, _, err := git("commit", "--no-edit", "--no-verify", "-q"); err != nil {
+		return "commit", repo.OneLine(err.Error(), 200)
+	}
+	return "", ""
+}
+
+// runRegen runs the Regenerable command through sh -c in top, in a process group of its own that a signal to the gate
+// or regenTimeout stops: why it failed, with its last output line, or "".
+func (g *gateRun) runRegen(top, command string) string {
+	ctx, cancel := context.WithTimeout(g.ctx, regenTimeout)
+	defer cancel()
+	out := &headTail{}
+	cmd := exec.CommandContext(ctx, "sh", "-c", command) // nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command -- the owner's profile command (profile set refuses Regenerable), as horde ship runs its Ship command
+	cmd.Dir, cmd.Stdout, cmd.Stderr = top, out, out
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) }
+	cmd.WaitDelay = shipWaitDelay
+	err := cmd.Run()
+	if cmd.Process != nil && ctx.Err() != nil {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) // a command that ignored SIGTERM; ESRCH when none is left
+	}
+	switch {
+	case errors.Is(ctx.Err(), context.DeadlineExceeded) && g.ctx.Err() == nil:
+		err = fmt.Errorf("timed out after %s", regenTimeout)
+	case g.ctx.Err() != nil:
+		err = errors.New("interrupted")
+	case errors.Is(err, exec.ErrWaitDelay): // it exited 0; a child kept the pipe open
+		err = nil
+	}
+	if err == nil {
+		return ""
+	}
+	if last := lastLine(out.tail); last != "" {
+		return err.Error() + "; last output line: " + repo.OneLine(last, 200)
+	}
+	return err.Error() + "; no output"
+}
+
+// restore puts the tree back at old after a failed regeneration: the merge aborted, the untracked files the command
+// left removed (the tree was clean before), and, when a tracked change is still there, a hard reset to old. It runs
+// without the gate's context, so an interrupted run restores too.
+func restore(top, old string, env []string) error {
+	ctx := context.Background()
+	if _, _, err := gitRun(ctx, top, env, "rev-parse", "-q", "--verify", "MERGE_HEAD"); err == nil {
+		_, _, _ = gitRun(ctx, top, env, "merge", "--abort") // a tree it leaves dirty is reset below
+	}
+	out, _, err := gitRun(ctx, top, env, "ls-files", "-z", "--others", "--exclude-standard")
+	if err != nil {
+		return err
+	}
+	for _, p := range zPaths(out) {
+		if err := os.Remove(filepath.Join(top, p)); err != nil {
+			return err
+		}
+	}
+	if treeAt(top, old) == nil {
+		return nil
+	}
+	if _, _, err := gitRun(ctx, top, env, "reset", "--hard", "-q", old); err != nil {
+		return err
+	}
+	return treeAt(top, old)
+}
+
+// zPaths are the paths of a -z listing.
+func zPaths(out string) []string {
+	return slices.DeleteFunc(strings.Split(out, "\x00"), func(p string) bool { return p == "" })
+}
+
+// regenHead is the head an earlier run's regeneration moved the claimed head sc.Head to (regen.json): "" when there is
+// none for this claim; else the head, once the executor's tree is exactly at it and repo.RegenMerged holds for the
+// profile's Regenerable path and Post-accept paths; err says why not.
+func regenHead(dir string, sc report.StopCheck) (string, error) {
+	data, err := os.ReadFile(filepath.Join(dir, "regen.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	var rec RegenRecord
+	if err == nil {
+		err = json.Unmarshal(data, &rec)
+	}
+	if err != nil {
+		return "", err
+	}
+	if rec.From != sc.Head || rec.To == "" {
+		return "", nil // a regeneration of an earlier claim
+	}
+	common, err := repo.CommonDir(dir)
+	if err != nil {
+		return "", err
+	}
+	profile, err := os.ReadFile(filepath.Join(filepath.Dir(common), ".horde", "profile.md"))
+	if err != nil {
+		return "", err
+	}
+	regen, err := repo.ParseRegenerable(profile)
+	switch {
+	case err != nil:
+		return "", fmt.Errorf("Regenerable: %w", err)
+	case regen.Path != rec.Path:
+		return "", fmt.Errorf("it names %s, the profile's Regenerable %q", rec.Path, regen.Path)
+	}
+	if err := treeAt(sc.Tree, rec.To); err != nil {
+		return "", err
+	}
+	if err := repo.RegenMerged(sc.Tree, rec.From, rec.To, regen.Path, repo.ParsePostAcceptPaths(profile)); err != nil {
+		return "", err
+	}
+	return rec.To, nil
 }

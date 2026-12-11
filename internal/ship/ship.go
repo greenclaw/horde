@@ -199,13 +199,24 @@ func PostAcceptPaths(profile string) []string {
 	return repo.ParsePostAcceptPaths(data)
 }
 
+// regenPath is the profile's Regenerable path, "" when off or unreadable: a bad value leaves a conflict in it refused
+// (the gate, which names the value, never regenerates with it).
+func regenPath(profile string) string {
+	data, _ := os.ReadFile(profile)
+	r, err := repo.ParseRegenerable(data)
+	if err != nil {
+		return ""
+	}
+	return r.Path
+}
+
 // PostAcceptRefusal is horde ship's head rule for horde commit: "" when head is acceptedHead or a descendant whose
 // commits after it touch only globs (checkPostAccept, with the brief's Base and no pull request), else the reason.
 func PostAcceptRefusal(main, taskDir, acceptedHead, head string, globs []string) string {
 	if head == acceptedHead {
 		return ""
 	}
-	_, reason, _ := checkPostAccept(main, briefBase(taskDir), acceptedHead, head, 0, globs)
+	_, reason, _ := checkPostAccept(main, briefBase(taskDir), acceptedHead, head, 0, globs, "")
 	return reason
 }
 
@@ -213,8 +224,8 @@ func PostAcceptRefusal(main, taskDir, acceptedHead, head string, globs []string)
 // one of globs. Without merges on prHead's first-parent line every commit must be a non-merge; with them (the lead
 // merged base, the brief's Base branch), the changes are read against a clean merge of base into acceptedHead.
 // lead is true when the refusal names the lead's own next step (no new claim from the executor).
-// pr names the pull request in a refusal; 0 when there is none yet.
-func checkPostAccept(main, base, acceptedHead, prHead string, pr int, globs []string) (rec *postAcceptRecord, reason string, lead bool) {
+// pr names the pull request in a refusal; 0 when there is none yet. regen is the profile's Regenerable path, "" when off.
+func checkPostAccept(main, base, acceptedHead, prHead string, pr int, globs []string, regen string) (rec *postAcceptRecord, reason string, lead bool) {
 	if _, err := repo.GitOut("-C", main, "cat-file", "-e", prHead+"^{commit}"); err != nil {
 		return nil, fmt.Sprintf("PR head %s not found locally; git fetch first", prHead), true
 	}
@@ -234,7 +245,7 @@ func checkPostAccept(main, base, acceptedHead, prHead string, pr int, globs []st
 		return nil, fmt.Sprintf("git rev-list --merges failed: %v", err), false
 	}
 	if fields := strings.Fields(leadMerges); len(fields) > 0 {
-		return checkBaseMerge(main, base, acceptedHead, prHead, pr, fields, globs)
+		return checkBaseMerge(main, base, acceptedHead, prHead, pr, fields, globs, regen)
 	}
 	merges, err := repo.GitOut("-C", main, "rev-list", "--merges", acceptedHead+".."+prHead)
 	if err != nil {
@@ -254,7 +265,8 @@ func checkPostAccept(main, base, acceptedHead, prHead string, pr int, globs []st
 // of those merges that origin/<base> contains (what the lead's merges brought in from base, never the PR's own commits
 // even once base holds them), T a clean merge of B into acceptedHead, and T..prHead may touch only Post-accept paths.
 // Without such a parent (side-branch merges only) T is acceptedHead, so whatever the merges brought lands in T..prHead.
-func checkBaseMerge(main, base, acceptedHead, prHead string, pr int, merges, globs []string) (*postAcceptRecord, string, bool) {
+// A conflict only in regen, the Regenerable path the gate regenerated, lets T..prHead touch it too (repo.MergedBase).
+func checkBaseMerge(main, base, acceptedHead, prHead string, pr int, merges, globs []string, regen string) (*postAcceptRecord, string, bool) {
 	gitFailed := func(err error) (*postAcceptRecord, string, bool) {
 		return nil, baseMergeStep + "git failed (" + err.Error() + "); fix it and run horde ship again", true
 	}
@@ -305,29 +317,28 @@ func checkBaseMerge(main, base, acceptedHead, prHead string, pr int, merges, glo
 			return gitFailed(fmt.Errorf("git merge-base --is-ancestor %s origin/%s: %v", p2, base, err))
 		}
 	}
+	allowed, regenerated := globs, false
 	if b != "" {
-		out, err := exec.Command("git", "-C", main, "merge-tree", "--write-tree", acceptedHead, b).Output()
-		if err != nil {
-			var ee *exec.ExitError
-			if errors.As(err, &ee) && ee.ExitCode() == 1 {
-				return nil, "the merge of " + base + " needed conflict resolution; the executor must claim completion again", true
-			}
-			why := err.Error()
-			if ee != nil && strings.TrimSpace(string(ee.Stderr)) != "" {
-				why = strings.TrimSpace(string(ee.Stderr))
-			}
-			return nil, baseMergeStep + "git merge-tree failed (" + why + "); fix it and run horde ship again", true
+		var err error
+		from, allowed, regenerated, err = repo.MergedBase(main, acceptedHead, b, regen, globs)
+		if errors.Is(err, repo.ErrNeedsResolution) {
+			return nil, "the merge of " + base + " needed conflict resolution; the executor must claim completion again", true
+		} else if err != nil {
+			return nil, baseMergeStep + err.Error() + "; fix it and run horde ship again", true
 		}
-		from, _, _ = strings.Cut(string(out), "\n")
 	}
-	files, reason, failed := postAcceptFiles(main, from, prHead, globs)
+	files, reason, failed := postAcceptFiles(main, from, prHead, allowed)
 	if reason != "" {
 		if failed {
 			return nil, baseMergeStep + reason + "; fix it and run horde ship again", true
 		}
 		return nil, reason, false
 	}
-	return &postAcceptRecord{From: acceptedHead, To: prHead, Files: files, Base: b, Merges: merges}, "", false
+	rec := &postAcceptRecord{From: acceptedHead, To: prHead, Files: files, Base: b, Merges: merges}
+	if regenerated {
+		rec.Regenerated = regen
+	}
+	return rec, "", false
 }
 
 // baseMergeStep starts a refusal of the base-merge check whose next step is the lead's, not a new claim.
@@ -447,6 +458,8 @@ type postAcceptRecord struct {
 	// set only when the lead merged on the PR head's first-parent line: files is then read from a clean merge of Base
 	Base   string   `json:"base,omitempty"`
 	Merges []string `json:"merges,omitempty"`
+	// the Regenerable path, when the merge of Base conflicted only in it and the diff may touch it (horde gate regenerated it)
+	Regenerated string `json:"regenerated,omitempty"`
 }
 
 type ShipRecord struct {
@@ -598,15 +611,15 @@ func RunShip(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "note: the executor's tree had uncommitted changes at the stop check (the lead commits afterwards); the head rule is skipped")
 		}
 		if !dirty && head != sc.Head {
-			globs := PostAcceptPaths(profilePath)
-			if len(globs) == 0 {
+			globs, regen := PostAcceptPaths(profilePath), regenPath(profilePath)
+			if len(globs) == 0 && regen == "" {
 				fmt.Fprintf(stdout, "not accepted, nothing was run: the pull request head is %s but the accepted work is at %s; the executor must claim completion again on the new head\n", head, sc.Head)
 				return 1
 			}
 			var reason string
 			var lead bool
 			base := briefBase(taskDir)
-			postAccept, reason, lead = checkPostAccept(main, base, sc.Head, head, pr, globs)
+			postAccept, reason, lead = checkPostAccept(main, base, sc.Head, head, pr, globs, regen)
 			if reason == "" && postAccept != nil && len(postAccept.Merges) > 0 {
 				// commits that base brought in ship only into base itself
 				if why, unknown := ShipPRTarget(main, pr, base); unknown {

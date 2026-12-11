@@ -1,0 +1,254 @@
+package horde
+
+import (
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"horde/internal/gate"
+	"horde/internal/testkit"
+)
+
+// Regenerable: a base conflict limited to the profile's generated file is resolved by the gate itself (base side, the
+// project's command, a merge commit in the executor's tree); any other conflict still goes to the executor.
+
+// regenScript is the project's regenerate command of the rigs: it writes gen.txt.
+const regenScript = "printf 'regenerated\\n' > gen.txt"
+
+// gitIdentity gives the git processes the gate starts an identity, as the executor's tree has one.
+func gitIdentity(t *testing.T) {
+	for _, k := range []string{"GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"} {
+		t.Setenv(k, "t")
+	}
+	for _, k := range []string{"GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"} {
+		t.Setenv(k, "t@example.invalid")
+	}
+}
+
+// originFiles gives the rig's repository an origin remote, a bare copy of main whose main gains one commit writing
+// files; it returns the bare repository.
+func (r *gateRig) originFiles(files map[string]string) string {
+	r.t.Helper()
+	bare := filepath.Join(r.t.TempDir(), "origin.git")
+	testkit.Git(r.t, r.mainDir, "clone", "-q", "--bare", r.mainDir, bare)
+	testkit.Git(r.t, r.mainDir, "remote", "add", "origin", bare)
+	clone := filepath.Join(r.t.TempDir(), "c")
+	testkit.Git(r.t, r.mainDir, "clone", "-q", "-b", "main", bare, clone)
+	for name, content := range files {
+		testkit.Write(r.t, filepath.Join(clone, name), content)
+		testkit.Git(r.t, clone, "add", name)
+	}
+	testkit.Git(r.t, clone, "commit", "-q", "-m", "base moved")
+	testkit.Git(r.t, clone, "push", "-q", "origin", "HEAD:main")
+	return bare
+}
+
+// newRegenRig is a ship-by-gate rig whose profile names gen.txt as Regenerable with cmd (plus extra lines), whose head
+// writes gen.txt (and b.txt, as every gate rig) and whose origin's main writes base: past the risk phase.
+func newRegenRig(t *testing.T, cmd string, base map[string]string, extra string) (*gateRig, string) {
+	t.Helper()
+	gitIdentity(t)
+	r := newShipGateRig(t, shipOn+"Regenerable: gen.txt -> "+cmd+"\n"+extra)
+	r.commitInWorktree("gen.txt", "task\n", "feat: gen")
+	r.claim(0)
+	bare := r.originFiles(base)
+	r.answered()
+	return r, bare
+}
+
+func (r *gateRig) treeHead() string { return testkit.Git(r.t, r.worktree, "rev-parse", "HEAD") }
+
+// cleanAt: the executor's tree is clean at head, with no merge in progress.
+func (r *gateRig) cleanAt(head string) {
+	r.t.Helper()
+	if got := r.treeHead(); got != head {
+		r.t.Errorf("the tree is at %s, want %s", got, head)
+	}
+	if st := testkit.Git(r.t, r.worktree, "status", "--porcelain", "--untracked-files=all"); st != "" {
+		r.t.Errorf("the tree is not clean:\n%s", st)
+	}
+	if exec.Command("git", "-C", r.worktree, "rev-parse", "-q", "--verify", "MERGE_HEAD").Run() == nil {
+		r.t.Error("a merge is still in progress")
+	}
+}
+
+type regenRecord struct{ From, To, Path, Ref, TS string }
+
+func (r *gateRig) regenJSON() (regenRecord, bool) {
+	var rec regenRecord
+	data, err := os.ReadFile(filepath.Join(r.taskDir, "regen.json"))
+	if err != nil {
+		return rec, false
+	}
+	if err := json.Unmarshal(data, &rec); err != nil {
+		r.t.Fatal(err)
+	}
+	return rec, true
+}
+
+func TestGateRegeneratesAConflictOnlyInTheRegenerableFile(t *testing.T) {
+	r, _ := newRegenRig(t, regenScript, map[string]string{"gen.txt": "base\n"}, "")
+	claimed := r.headSHA
+	code, out, last := r.gate()
+	if code != 0 || last != "gate: shipped (PR 7)" || !strings.HasPrefix(r.shipLog(), "ship ") {
+		t.Fatalf("%d %s", code, out)
+	}
+	head := r.treeHead()
+	if !strings.Contains(out, "\ngate: regenerated gen.txt (merge of origin/main, "+head[:7]+")\n") {
+		t.Errorf("no regenerated line for %s:\n%s", head[:7], out)
+	}
+	base := testkit.Git(t, r.mainDir, "rev-parse", "refs/remotes/origin/main")
+	if p := testkit.Git(t, r.worktree, "rev-parse", "HEAD^1", "HEAD^2"); p != claimed+"\n"+base {
+		t.Errorf("parents of the merge: %s, want %s and %s", p, claimed, base)
+	}
+	if got := testkit.Git(t, r.worktree, "show", "HEAD:gen.txt"); got != "regenerated" {
+		t.Errorf("gen.txt in the merge: %q", got)
+	}
+	r.cleanAt(head)
+	rec, ok := r.regenJSON()
+	if !ok || rec.From != claimed || rec.To != head || rec.Path != "gen.txt" || rec.Ref != "origin/main" || rec.TS == "" {
+		t.Errorf("regen.json: %+v", rec)
+	}
+	if _, err := os.Stat(filepath.Join(r.taskDir, "fix-round-1.md")); err == nil {
+		t.Error("a merge round was written")
+	}
+}
+
+// git checkout --theirs, while the base is merged into the task branch, is the base side; the command reads it.
+func TestGateRegenCommandSeesTheBaseSide(t *testing.T) {
+	r, _ := newRegenRig(t, "true", map[string]string{"gen.txt": "base\n"}, "")
+	if code, out, last := r.gate(); code != 0 || last != "gate: shipped (PR 7)" {
+		t.Fatalf("%d %s", code, out)
+	}
+	if got := testkit.Git(t, r.worktree, "show", "HEAD:gen.txt"); got != "base" {
+		t.Errorf("gen.txt in the merge: %q, want the base side", got)
+	}
+}
+
+func TestGateRegenAnotherConflictSendsMergeRound(t *testing.T) {
+	r, _ := newRegenRig(t, regenScript, map[string]string{"gen.txt": "base\n", "b.txt": "theirs\n"}, "")
+	code, out, last := r.gate()
+	if code != 0 || last != "gate: merge round 1 sent (conflict with origin/main)" || r.shipLog() != "" {
+		t.Fatalf("%d %s", code, out)
+	}
+	r.cleanAt(r.headSHA)
+	if _, ok := r.regenJSON(); ok {
+		t.Error("regen.json written")
+	}
+	if text := testkit.Read(t, filepath.Join(r.taskDir, "fix-round-1.md")); !strings.Contains(text, "in: b.txt, gen.txt.") && !strings.Contains(text, "in: gen.txt, b.txt.") {
+		t.Errorf("%q", text)
+	}
+}
+
+// Each failed step aborts the merge, leaves the tree clean at the claimed head and sends the merge round naming it.
+func TestGateRegenFailureSendsMergeRound(t *testing.T) {
+	for name, c := range map[string]struct{ cmd, want string }{
+		"command fails":         {"echo boom; exit 3", "failed at command: exit status 3; last output line: boom"},
+		"edits another file":    {regenScript + "; echo changed > a.txt", "failed at check: the command changed a.txt"},
+		"leaves untracked file": {regenScript + "; echo junk > left.txt", "failed at check: the command left untracked left.txt"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, _ := newRegenRig(t, c.cmd, map[string]string{"gen.txt": "base\n"}, "")
+			code, out, last := r.gate()
+			if code != 0 || last != "gate: merge round 1 sent (conflict with origin/main)" || r.shipLog() != "" {
+				t.Fatalf("%d %s", code, out)
+			}
+			r.cleanAt(r.headSHA)
+			if _, ok := r.regenJSON(); ok {
+				t.Error("regen.json written")
+			}
+			text := testkit.Read(t, filepath.Join(r.taskDir, "fix-round-1.md"))
+			if !strings.Contains(text, "The gate's regeneration of gen.txt "+c.want) || !strings.Contains(text, "\n- [merge] origin/main moved") {
+				t.Errorf("fix-round-1.md: %q", text)
+			}
+		})
+	}
+}
+
+func TestGateRegenBadValueCallsLead(t *testing.T) {
+	for _, v := range []string{"gen.txt", "/abs/gen.txt -> x", "../gen.txt -> x", "a/../../gen.txt -> x", "gen*.txt -> x", "gen.txt -> "} {
+		t.Run(v, func(t *testing.T) {
+			gitIdentity(t)
+			r := newShipGateRig(t, shipOn+"Regenerable: "+v+"\n")
+			r.commitInWorktree("gen.txt", "task\n", "feat: gen")
+			r.claim(0)
+			r.originFiles(map[string]string{"gen.txt": "base\n"})
+			r.answered()
+			code, out, last := r.gate()
+			if code != 3 || !strings.HasPrefix(last, "gate: lead decides (Regenerable: ") || r.shipLog() != "" {
+				t.Fatalf("%d %s", code, out)
+			}
+			r.cleanAt(r.headSHA)
+		})
+	}
+}
+
+// The dev-review-gate path keeps its merge round: no regeneration.
+func TestGateRegenNotInDevReviewPath(t *testing.T) {
+	gitIdentity(t)
+	r := newGateRig(t, testkit.GateClean)
+	testkit.Write(t, filepath.Join(r.mainDir, ".horde", "profile.md"), gateProfile+"## Ship\nRegenerable: b.txt -> "+regenScript+"\n")
+	r.setBrief("session", pkgDev)
+	r.origin("b.txt", "theirs\n")
+	r.devReviewed()
+	if code, out, last := r.gate(); code != 0 || last != devMergeLine(r) {
+		t.Fatalf("%d %s", code, out)
+	}
+	r.mergeRound("1")
+	r.cleanAt(r.headSHA)
+}
+
+// Without an origin remote (Ship command: merge) the merge round goes out as before.
+func TestGateRegenOffWithoutOrigin(t *testing.T) {
+	gitIdentity(t)
+	r := newShipGateRig(t, "Ship command: merge\nShip by gate: on\nRegenerable: b.txt -> "+regenScript+"\n")
+	testkit.Write(t, filepath.Join(r.mainDir, "b.txt"), "theirs\n")
+	testkit.Git(t, r.mainDir, "add", "b.txt")
+	testkit.Git(t, r.mainDir, "commit", "-q", "-m", "base moved")
+	r.answered()
+	if code, out, last := r.gate(); code != 0 || last != "gate: merge round 1 sent (conflict with main)" {
+		t.Fatalf("%d %s", code, out)
+	}
+	r.cleanAt(r.headSHA)
+}
+
+// Regenerate, stop at a lead check, record it on the new head, run the gate again: the real horde ship ships the
+// regenerated merge and records it in ship.json.
+func TestGateRegenLeadCheckRecordRerunShips(t *testing.T) {
+	r, bare := newRegenRig(t, regenScript, map[string]string{"gen.txt": "base\n"}, "Lead checks before ship: smoke\n")
+	testkit.Write(t, filepath.Join(r.mainDir, ".horde", "profile.md"),
+		gateProfile+"## Ship\n"+shipLabel+"echo DONE\nShip by gate: on\nLead checks before ship: smoke\nRegenerable: gen.txt -> "+regenScript+"\n")
+	// queueGH, plus the title and body horde ship reads before it ships (the in-process tests stub that read)
+	testkit.Executable(t, filepath.Join(r.bin, "gh"), "#!/bin/sh\ncase \"$*\" in *\"--json title,body\"*) echo '{\"title\":\"t\",\"body\":\"b\"}'; exit 0 ;; esac\n"+queueGH)
+	t.Setenv("ORIGIN", bare)
+	t.Setenv("FAKE_CROSS", "false")
+	t.Setenv("FAKE_PULL_LAG", "")
+	t.Setenv("FAKE_KILL", "")
+	t.Setenv("FAKE_GH_NOJSON", "")
+	t.Setenv("GH_HINT", ghHint)
+	orig := gate.HordePath
+	gate.HordePath = func() (string, error) { return testkit.Binary(t), nil }
+	t.Cleanup(func() { gate.HordePath = orig })
+
+	claimed := r.headSHA
+	code, out, last := r.gate()
+	head := r.treeHead()
+	if code != 3 || !strings.Contains(out, "gate: regenerated gen.txt (merge of origin/main, "+head[:7]+")") ||
+		!strings.HasPrefix(last, "gate: lead decides (lead check smoke on "+head[:7]+": no result recorded;") {
+		t.Fatalf("first run: %d %s", code, out)
+	}
+	if code, out := r.record("smoke", "pass", "ok\n"); code != 0 || !strings.Contains(out, "gate: recorded smoke pass on "+head[:7]) {
+		t.Fatalf("record: %d %s", code, out)
+	}
+	code, out, last = r.gate()
+	if code != 0 || last != "gate: shipped (PR 7)" {
+		t.Fatalf("rerun: %d %s", code, out)
+	}
+	pa, _ := readShip(t, filepath.Join(r.taskDir, "ship.json"))["post_accept"].(map[string]any)
+	if pa == nil || pa["regenerated"] != "gen.txt" || pa["from"] != claimed || pa["to"] != head {
+		t.Errorf("post_accept: %v", pa)
+	}
+}

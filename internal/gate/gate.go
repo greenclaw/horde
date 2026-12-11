@@ -66,6 +66,9 @@ type gateRun struct {
 	startOnce                   sync.Once
 	start                       string // the start of every task range, rangeStart's
 	sentNote                    string // appended to the "sent" line of a delivered round: what the lead still owns
+	claimed                     string // the stop check's head; head moves off it only to a regeneration's merge
+	regenTo                     string // the merge an earlier run's regeneration made from the claimed head (regen.json), "" when none
+	mergeNote                   string // put before a merge round's line: why the gate's regeneration failed
 }
 
 func RunGate(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -129,8 +132,17 @@ func RunGate(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	case sc.Head == "" || sc.Tree == "":
 		return refuse("stop-check.json names no head or no tree; the executor must claim completion again")
 	}
+	var regenTo string
 	if err := treeAt(sc.Tree, sc.Head); err != nil {
-		return refuse("%v; the executor must claim completion again", err)
+		// a regeneration moved the tree to its merge; the claim stands for it (regen.json, repo.RegenMerged)
+		to, rerr := regenHead(dir, sc)
+		switch {
+		case rerr != nil:
+			return refuse("%v (regen.json: %s); the executor must claim completion again", err, repo.OneLine(rerr.Error(), 200))
+		case to == "":
+			return refuse("%v; the executor must claim completion again", err)
+		}
+		regenTo = to
 	}
 	briefPath := filepath.Join(dir, "brief.md")
 	brief, err := report.ParseBrief(briefPath)
@@ -147,7 +159,7 @@ func RunGate(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	// The agents run in process groups of their own, out of reach of the terminal's Ctrl-C: horde kills them itself.
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
-	g := &gateRun{dir: dir, tree: sc.Tree, base: brief.Base, head: sc.Head, stdout: stdout, stderr: stderr, ctx: ctx}
+	g := &gateRun{dir: dir, tree: sc.Tree, base: brief.Base, head: sc.Head, claimed: sc.Head, regenTo: regenTo, stdout: stdout, stderr: stderr, ctx: ctx}
 	text, err := os.ReadFile(briefPath)
 	if err != nil {
 		return refuse("%v", err)

@@ -106,11 +106,13 @@ func (g *gateRun) preship(delivered []sentRow, bad int) (code int, stop bool) {
 	missing := ""
 	for _, c := range checks {
 		rec, err := readPreship(g.dir, c)
+		// a record on the claimed head carries to the merge a regeneration made from it
+		onHead := rec.Head == g.head || rec.Head != "" && rec.Head == g.claimed && g.regenTo == g.head
 		switch {
 		case err != nil:
 			return g.lead("lead check " + c + ": " + repo.OneLine(err.Error(), 200)), true
-		case rec.Head == g.head && rec.Result == "pass":
-		case rec.Head == g.head && rec.Result == "fail":
+		case onHead && rec.Result == "pass":
+		case onHead && rec.Result == "fail":
 			failed = append(failed, rec)
 		case missing == "":
 			missing = g.awaiting(c, rec)
@@ -221,11 +223,19 @@ func runRecord(args []string, stdout, stderr io.Writer) int {
 	if sc.Head == "" || sc.Tree == "" {
 		return refuse("stop-check.json names no head or no tree: the executor must claim completion first")
 	}
-	// the check ran on the executor's tree: a tree that moved since the claim ran something else
-	if at, err := repo.GitOut("-C", sc.Tree, "rev-parse", "HEAD"); err != nil || at != sc.Head {
+	// the check ran on the executor's tree: a tree that moved since the claim ran something else, unless the gate's
+	// regeneration moved it (regen.json): then the check ran on that merge, and is recorded on it
+	head := sc.Head
+	at, err := repo.GitOut("-C", sc.Tree, "rev-parse", "HEAD")
+	if err == nil && at != head {
+		if to, rerr := regenHead(dir, sc); rerr == nil && to == at {
+			head = to
+		}
+	}
+	if err != nil || at != head {
 		return refuse("the executor's tree %s is not at the claimed head %.7s (%s): wait for its claim, then check that head", sc.Tree, sc.Head, cmpOr(at, err))
 	}
-	rec := PreshipRecord{Check: check, Result: result, Head: sc.Head, File: file, SHA256: report.FileSum(file), TS: time.Now().UTC().Format(time.RFC3339)}
+	rec := PreshipRecord{Check: check, Result: result, Head: head, File: file, SHA256: report.FileSum(file), TS: time.Now().UTC().Format(time.RFC3339)}
 	if err := os.MkdirAll(filepath.Join(dir, "preship"), 0o700); err != nil {
 		return refuse("%v", err)
 	}
@@ -233,7 +243,7 @@ func runRecord(args []string, stdout, stderr io.Writer) int {
 	if err := repo.WriteJSONMode(path, rec, 0o600); err != nil {
 		return refuse("%v", err)
 	}
-	fmt.Fprintf(stdout, "gate: recorded %s %s on %.7s in %s\n", check, result, sc.Head, path)
+	fmt.Fprintf(stdout, "gate: recorded %s %s on %.7s in %s\n", check, result, head, path)
 	return 0
 }
 
