@@ -306,3 +306,20 @@ func TestGateRegenRefusesARepositoryDriver(t *testing.T) {
 		t.Errorf("fix-round-1.md: %q", text)
 	}
 }
+
+// A driver added after the regeneration stops the rerun and gate --record before they run git status or merge-tree in
+// the tree.
+func TestGateRegenRerunRefusesARepositoryDriver(t *testing.T) {
+	r, _ := newRegenRig(t, regenScript, map[string]string{"gen.txt": "base\n"}, "Lead checks before ship: smoke\n")
+	if code, out, last := r.gate(); code != 3 || !strings.HasPrefix(last, "gate: lead decides (lead check smoke on ") {
+		t.Fatalf("first run: %d %s", code, out)
+	}
+	testkit.Git(t, r.mainDir, "config", "filter.evil.clean", "true")
+	const want = "(regen.json: the repository's own git config defines filter.evil.clean; the gate runs no filter or merge driver)"
+	if code, out, _ := r.gate(); code != 1 || !strings.Contains(out, want) {
+		t.Fatalf("rerun: %d %s", code, out)
+	}
+	if code, out := r.record("smoke", "pass", "ok\n"); code != 1 || !strings.Contains(out, "is not at the claimed head") {
+		t.Fatalf("record: %d %s", code, out)
+	}
+}

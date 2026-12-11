@@ -423,6 +423,12 @@ func regenHead(dir string, sc report.StopCheck) (string, error) {
 	if m == nil || !usableRef(m[1]) || rec.Ref != "origin/"+m[1] {
 		return "", fmt.Errorf("it merged %q, not origin's branch of the brief's Base line", rec.Ref)
 	}
+	// treeAt runs git status (filters) and RegenMerged git merge-tree (merge drivers) in the executor's tree
+	if key, err := repo.RepoDriver(sc.Tree); err != nil {
+		return "", err
+	} else if key != "" {
+		return "", fmt.Errorf("the repository's own git config defines %s; the gate runs no filter or merge driver", key)
+	}
 	if err := treeAt(sc.Tree, rec.To); err != nil {
 		return "", err
 	}
