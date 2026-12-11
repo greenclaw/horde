@@ -510,6 +510,7 @@ func ledgerProblems(taskDir string, dw []any, ledgers []string, noLedger bool, f
 		return nil
 	}
 	entries, found := loadLedgers(ledgers)
+	resolveBackground(entries)
 	if !found {
 		if len(ledgers) == 0 {
 			return []string{"ledger: none found in .horde/ledger and none given; run each Done-when command as its own command in the session (or pass --session <id> or --ledger <file>)"}

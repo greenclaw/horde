@@ -283,12 +283,19 @@ func postTool(ev map[string]any) {
 		n, _ := strconv.Atoi(m[1])
 		e.Exit = &n
 	}
+	if e.BG { // no hook event fires at its end: report check reads the end from this transcript (report/ledger_bg.go)
+		e.Transcript = repo.Str(ev, "transcript_path")
+		if d, ok := ev["duration_ms"].(float64); ok && d > 0 { // the check dates from the call's start, as the brief's freshness rule needs
+			e.TS = e.TS.Add(-time.Duration(d * float64(time.Millisecond)))
+		}
+	}
 	_ = report.AppendLedger(filepath.Join(main, ".horde", "ledger", session+".jsonl"), e)
 }
 
 // backgroundMarked fails safe: any key naming "background", at any depth of tool_response, whose value is true, a
 // non-empty string or a non-zero number marks the call as backgrounded (Claude Code 2.1.340 sends a top-level
-// backgroundTaskId; testdata). OK stays as for run_in_background: a bg row never proves a check.
+// backgroundTaskId; testdata). OK stays as for run_in_background: a bg row proves a check only through a completion
+// with exit code 0 in its transcript (report/ledger_bg.go).
 func backgroundMarked(v any) bool {
 	switch v := v.(type) {
 	case map[string]any:
