@@ -374,7 +374,8 @@ func (g *gateRun) decide(kinds, files []string, delivered []sentRow, bad int) in
 			return 130
 		case err != nil:
 			why = "; base check: " + err.Error()
-		case len(paths) > 0 && reviewsClean(files):
+		case len(paths) > 0 && mergeMayGo(kinds, files):
+			g.sentNote = fmt.Sprintf("; the dev-review-gate findings of %.7s, if any, are still yours to send", g.head)
 			return g.mergeConflict(ref, paths, delivered, bad)
 		case len(paths) > 0: // findings, or a report off the format, go out through the lead
 			why = fmt.Sprintf("; base check: %s conflicts with the head in %s", ref, pathList(paths))
@@ -409,12 +410,21 @@ func (g *gateRun) decide(kinds, files []string, delivered []sentRow, bad int) in
 	return g.fixRound(body.String(), k, delivered, bad, reviewRound, "")
 }
 
-// reviewsClean: every kind, dev-review-gate included, has a report in the strict format without findings, so a merge
-// round sent now loses none of them (a later run reviews only the change).
-func reviewsClean(files []string) bool {
-	for _, f := range files {
-		data, err := os.ReadFile(f)
-		if p := parseReview(string(data)); err != nil || p.bad != "" || len(p.findings) > 0 {
+// mergeMayGo: a merge round sent now loses no finding the gate can read (a later run reviews only the change). Every
+// kind but dev-review-gate must parse clean without findings; the dev-review-gate report holds the round back only
+// when it parses with findings, since the workflow's own report is off the strict format and its findings are the
+// lead's to send (the round's last line says so).
+func mergeMayGo(kinds, files []string) bool {
+	for i, kind := range kinds {
+		data, err := os.ReadFile(files[i])
+		p := parseReview(string(data))
+		if kind == "dev-review-gate" {
+			if err == nil && p.bad == "" && len(p.findings) > 0 {
+				return false
+			}
+			continue
+		}
+		if err != nil || p.bad != "" || len(p.findings) > 0 {
 			return false
 		}
 	}
@@ -733,7 +743,7 @@ func (g *gateRun) sendRound(path string, n int, sent string, failed func(string)
 	if executor.RunSend([]string{g.dir, path}, g.stdout, io.MultiWriter(g.stderr, &sendErr)) != 0 {
 		return failed(fmt.Sprintf("fix-round-%d.md not delivered: %s", n, sendErr.String()))
 	}
-	fmt.Fprintln(g.stdout, "gate: "+sent)
+	fmt.Fprintln(g.stdout, "gate: "+sent+g.sentNote)
 	return 0
 }
 

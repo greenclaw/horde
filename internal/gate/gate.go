@@ -65,6 +65,7 @@ type gateRun struct {
 	mu                          sync.Mutex      // reviewers print and record from their own goroutines
 	startOnce                   sync.Once
 	start                       string // the start of every task range, rangeStart's
+	sentNote                    string // appended to the "sent" line of a delivered round: what the lead still owns
 }
 
 func RunGate(args []string, stdin io.Reader, stdout, stderr io.Writer) int {

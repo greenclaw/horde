@@ -27,10 +27,15 @@ func TestGateDevReviewMergeRoundOnConflict(t *testing.T) {
 	r.setBrief("session", pkgDev)
 	r.origin("b.txt", "theirs\n") // the head adds b.txt too
 	r.devReviewed()
-	if code, out, last := r.gate(); code != 0 || last != "gate: merge round 1 sent (conflict with origin/main)" {
+	if code, out, last := r.gate(); code != 0 || last != devMergeLine(r) {
 		t.Fatalf("%d %s", code, out)
 	}
 	r.mergeRound("1")
+}
+
+// devMergeLine is the last line of a merge round sent in the dev-review-gate path: what the lead still owns.
+func devMergeLine(r *gateRig) string {
+	return "gate: merge round 1 sent (conflict with origin/main); the dev-review-gate findings of " + r.headSHA[:7] + ", if any, are still yours to send"
 }
 
 func TestGateDevReviewNoConflictCallsLead(t *testing.T) {
@@ -102,24 +107,36 @@ func TestGateDevReviewConflictKeepsOtherFindings(t *testing.T) {
 	}
 }
 
-// Reviewer F1 of e61894c: a dev-review-gate report with findings (or off the strict format) holds back the merge
-// round as another kind's does: the lead gets the findings and the conflict on one line.
-func TestGateDevReviewConflictKeepsDevFindings(t *testing.T) {
-	for name, text := range map[string]string{"findings": gateReviewAnswer, "unparsed": "Verdict: ship\nno findings"} {
+// Reviewer F1 of e61894c, fix round 2: only a dev-review-gate report in the strict format with findings holds back the
+// merge round; the workflow's own form (off the format) and a strict clean one let it go out, with a note to the lead.
+func TestGateDevReviewConflictByDevReport(t *testing.T) {
+	for name, c := range map[string]struct {
+		text string
+		held bool
+	}{
+		"strict with findings": {gateReviewAnswer, true},
+		"workflow prose":       {"## dev-review-gate\nAll reviewers agree; nothing confirmed.\nTests green.", false},
+		"strict clean":         {"No findings.\nVerdict: ship", false},
+	} {
 		t.Run(name, func(t *testing.T) {
 			r := newGateRig(t, testkit.GateClean)
 			r.setBrief("session", pkgDev)
 			r.origin("b.txt", "theirs\n")
 			r.answered()
-			if code, out := horde(t, "review", r.taskDir, "dev-review-gate", testkit.ReviewFile(t, text)); code != 0 {
+			if code, out := horde(t, "review", r.taskDir, "dev-review-gate", testkit.ReviewFile(t, c.text)); code != 0 {
 				t.Fatalf("review: %d %s", code, out)
 			}
 			code, out, last := r.gate()
-			if code != 3 || !strings.HasPrefix(last, devLead) || !strings.HasSuffix(last, "; base check: origin/main conflicts with the head in b.txt)") {
-				t.Fatalf("%d %s", code, out)
+			names, _ := filepath.Glob(filepath.Join(r.taskDir, "fix-round-*.md"))
+			if !c.held {
+				if code != 0 || last != devMergeLine(r) {
+					t.Fatalf("%d %s", code, out)
+				}
+				r.mergeRound("1")
+				return
 			}
-			if names, _ := filepath.Glob(filepath.Join(r.taskDir, "fix-round-*.md")); len(names) != 0 {
-				t.Errorf("a round was written past the dev-review-gate findings: %v", names)
+			if code != 3 || !strings.HasPrefix(last, devLead) || !strings.HasSuffix(last, "; base check: origin/main conflicts with the head in b.txt)") || len(names) != 0 {
+				t.Fatalf("%d %s (rounds %v)", code, out, names)
 			}
 		})
 	}
