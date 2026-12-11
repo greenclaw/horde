@@ -25,6 +25,9 @@ type Entry struct {
 	ID    string    `json:"id,omitempty"`   // tool_use_id: the failure and the completion events of one call share it
 	BG    bool      `json:"bg,omitempty"`   // ran in the background: its exit code was not known when the event fired
 	Tree  string    `json:"tree,omitempty"` // root of the checkout the shell's cwd was in; empty in old rows
+	// Transcript is the session transcript of a bg row, where Claude Code records the call's end (ledger_bg.go).
+	Transcript string `json:"transcript,omitempty"`
+	bgWhy      string // why a bg row proves nothing: set by resolveBackground
 }
 
 // idTail is how much of the file end AppendLedger searches for a row with the same id. A call's two events
@@ -302,6 +305,7 @@ type proof struct {
 	passedAt                       time.Time // newest passing run as its own command
 	failed, piped, hidden, chained bool
 	bg                             bool   // ran only in the background
+	bgWhy                          string // why the newest such run proves nothing
 	lastFailed                     bool   // failed after its newest pass
 	otherTree                      string // a tree other than the checked one where the check ran (set only when nothing counted)
 	failedExit                     *int   // exit of the newest deciding failure; nil means no exit was recorded
@@ -448,7 +452,8 @@ func proofOf(entries []Entry, check, tree string, expected int, waiveTree bool, 
 			case expected != 0 && (len(segs) != 1 || s.text != want):
 				p.chained = true
 			case e.BG && e.OK && e.Exit == nil && !failedCall:
-				p.bg = true // a started background command has no exit yet
+				p.bg = true // no completion with exit 0 for it in its transcript (resolveBackground)
+				p.bgWhy = e.bgWhy
 			case !passed:
 				p.failed = true
 				decide(e, false)
@@ -505,6 +510,9 @@ func proofProblem(pr proof, i int, check string, expected int) string {
 		why = "ran only inside a chain, which hides which command set the exit code; run it as its own command"
 	case pr.bg:
 		why = "ran in the background; run it in the foreground"
+		if pr.bgWhy != "" {
+			why += " (no completion with exit 0 recorded: " + pr.bgWhy + ")"
+		}
 	case pr.hidden:
 		why = "ran, but a later command in the same call hides its exit code; run it as its own command"
 	case pr.piped:

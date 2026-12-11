@@ -350,17 +350,8 @@ func postAcceptFiles(main, from, to string, globs []string) (files []string, rea
 	}
 	files = make([]string, 0, len(parts))
 	files = append(files, parts...)
-	for _, p := range files {
-		matched := false
-		for _, g := range globs {
-			if repo.MatchPostAcceptGlob(g, p) {
-				matched = true
-				break
-			}
-		}
-		if !matched {
-			return nil, p + " is outside Post-accept paths", false
-		}
+	if p := repo.PostAcceptOutside(files, globs); p != "" {
+		return nil, p + " is outside Post-accept paths", false
 	}
 	return files, "", false
 }

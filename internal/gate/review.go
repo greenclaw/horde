@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"horde/internal/executor"
 	"horde/internal/repo"
@@ -58,13 +59,49 @@ func RunReview(args []string, stdout, stderr io.Writer) int {
 		head, err = reviewHead(dir)
 	}
 	if err == nil {
-		_, err = RecordReview(dir, args[1], args[2], head, stdout)
+		var name string
+		if name, err = RecordReview(dir, args[1], args[2], head, stdout); err == nil && args[1] != "dev-review-gate" {
+			warnOffFormat(dir, name, args[1], head, args[2], stderr)
+		}
 	}
 	if err != nil {
 		fmt.Fprintln(stderr, "horde: review refused:", executor.FoldLines(err.Error()))
 		return 1
 	}
 	return 0
+}
+
+// warnOffFormat tells the lead, after recording, what the gate will do with the copy. CLI path only: the gate
+// records through RecordReview and prints nothing here. It mirrors the gate's rule (gate.go, "again"): prose before
+// "No findings." with this the only record of the kind on the head gets one model re-run; anything else is the lead's.
+func warnOffFormat(dir, name, kind, head, src string, stderr io.Writer) {
+	data, err := os.ReadFile(filepath.Join(dir, "reviews", name))
+	if err != nil {
+		return
+	}
+	p := parseReview(string(data))
+	if p.bad == "" {
+		return
+	}
+	n := 0
+	if rows, err := ReadReviewRows(dir); err == nil {
+		for _, r := range rows {
+			if r.Kind == kind && r.Head == head {
+				n++
+			}
+		}
+	}
+	next := "horde gate will hand this task to the lead"
+	if p.prose != "" && n == 1 {
+		next = "horde gate will run the reviewer once more (a model run) instead of reading this file"
+	}
+	bad := strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, repo.OneLine(p.bad, 120))
+	fmt.Fprintf(stderr, "horde review: %s is off the review format (%s): %s; the format is internal/gate/templates/review.md\n", src, bad, next)
 }
 
 // reviewHead is the head `horde review` records: that of the stop check.
@@ -198,6 +235,22 @@ func ReadReviewRows(taskDir string) ([]reviewRow, error) {
 	return rows, nil
 }
 
+// carriedOver reports whether a row recorded on an earlier head stands for head: every commit after it touches only the
+// profile's Post-accept paths (repo.PostAcceptOnly), read in the main checkout. A git or profile error is false.
+func carriedOver(taskDir string, rows []reviewRow, head string) bool {
+	common, err := repo.CommonDir(taskDir)
+	if err != nil {
+		return false
+	}
+	main := filepath.Dir(common)
+	profile, err := os.ReadFile(filepath.Join(main, ".horde", "profile.md"))
+	if err != nil {
+		return false
+	}
+	globs := repo.ParsePostAcceptPaths(profile)
+	return slices.ContainsFunc(rows, func(r reviewRow) bool { return repo.PostAcceptOnly(main, r.Head, head, globs) })
+}
+
 // ReviewGate returns why the task may not ship for want of a recorded review, or "". skipHead is the head rule's skip
 // case (no head, or a dirty tree at the stop check): then any record suffices for the accepted head.
 func ReviewGate(taskDir string, head string, skipHead bool) string {
@@ -218,7 +271,7 @@ func ReviewGate(taskDir string, head string, skipHead bool) string {
 			missing = append(missing, "no "+k+" review recorded")
 		}
 	}
-	if !skipHead && !slices.ContainsFunc(rows, func(r reviewRow) bool { return r.Head == head }) {
+	if !skipHead && !slices.ContainsFunc(rows, func(r reviewRow) bool { return r.Head == head }) && !carriedOver(taskDir, rows, head) {
 		missing = append(missing, "no review recorded on the accepted head "+head)
 	}
 	if len(missing) == 0 {
