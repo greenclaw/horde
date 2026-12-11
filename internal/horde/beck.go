@@ -23,6 +23,12 @@ const beckUsage = "usage: horde beck [--on|--off [--session <id> [--force]]|--se
 // unrestricted session or write code through gh. Never bare "git *": git apply, checkout and stash pop write tracked files.
 // "horde beck" is not listed, so inside the sandbox it cannot write the profile or the settings; "horde profile" writes the
 // profile but refuses the keys that define or bypass the restriction (profile_cmd.go).
+// Claude Code matches an entry against the whole Bash call (permission-rule syntax; every command of a compound call must
+// match; a redirect, a cd or $(...) keeps the call sandboxed, documented). Observed on 2.1.345 (BECK-SBX): a line with
+// "git -C <dir>" never matches, not even an entry with the literal dir, and neither does a line holding a backtick or $(,
+// quoted or escaped (double quotes, $name, |, ; and > inside single quotes do match); a subagent's Bash honours the same entries. So there is no "git -C" entry: the beck fetches and pushes in the
+// tree itself (a sandboxed git -C fetch or push still reaches the remote through allowRead ~/.ssh), and a profile value with
+// a backtick or $( goes through horde profile set --value-file.
 var beckExcluded = []string{
 	"horde report *", "horde ship *", "horde close *", "horde done *", "horde adopt *", "horde tasks *", "horde status *",
 	"horde send *", "horde take *", "horde feedback *", "horde remind *", "horde launch *", "horde spawn *", "horde digest *", "horde version",
@@ -30,7 +36,7 @@ var beckExcluded = []string{
 	"agent-deck list *", "agent-deck session send *", "agent-deck session output *", "agent-deck session show *",
 	"agent-deck session children *", "agent-deck session current *", "agent-deck inbox drain *",
 	"gh pr create *", "gh pr view *", "gh pr list *", "gh pr checks *", "gh issue *", "gh run view *", "gh run list *",
-	"git push *", "git fetch *", "git -C * push *", "git -C * fetch *",
+	"git push *", "git fetch *",
 }
 
 var anyCommentRe = regexp.MustCompile(`\s*<!--.*?-->`)
@@ -179,6 +185,7 @@ func beckPrepare(main string, forceOn bool) (beckPlan, error) {
 		"Hand code changes to executors: write the brief with the delegate skill, then run horde launch <task dir> --harness claude|kimi. No other way of launching an executor is open to you.\n"+
 		"Work for another repository goes to that repository's beck: when none runs, start it with horde spawn <repo dir> --message-file <handover file>.\n"+
 		"Commands run outside the sandbox only when the command line starts with them: run horde gate, critique, review and model bare, with an absolute task path, never inside a cd subshell, after a variable assignment or with &.\n"+
+		"A line holding git -C, a backtick or $( stays sandboxed: run git fetch and git push in the tree itself, and give a profile value with a backtick or $( as horde profile set <key> --value-file <file under .horde/>.\n"+
 		"The owner switches this experiment off with horde beck --off.\n", filepath.Base(main), main, strings.Join(p.code, ", "))
 	return p, repo.WriteAtomic(p.role, []byte(role))
 }
@@ -277,12 +284,22 @@ func beckSettings(main, beckDir string, code []string) map[string]any {
 	profile := filepath.Join(main, ".horde", "profile.md")
 	deny = append(deny, profile, beckDir)
 	edit = append(edit, "Edit(/"+profile+")", "Edit(/"+filepath.Join(beckDir, "**")+")")
+	fs := map[string]any{"denyWrite": deny}
+	// Claude Code hides credential files from sandboxed commands; only ~/.ssh is reopened (owner, 2026-12-11), so a sandboxed
+	// git over ssh finds its keys and config. The other credential directories stay hidden: never credentials preset none.
+	if home, err := os.UserHomeDir(); err == nil {
+		fs["allowRead"] = []string{filepath.Join(home, ".ssh")}
+	}
 	return map[string]any{
 		"sandbox": map[string]any{
 			"enabled": true, "failIfUnavailable": true, "allowUnsandboxedCommands": false,
-			"filesystem":       map[string]any{"denyWrite": deny},
+			"filesystem":       fs,
 			"excludedCommands": beckExcluded,
 			"network":          map[string]any{"allowLocalBinding": true},
+			// the macOS trust service (com.apple.trustd.agent): without it a sandboxed Go program such as gh fails every TLS
+			// check with x509 OSStatus -26276. Claude Code documents it as a possible exfiltration path; the excluded gh
+			// subcommands already reach GitHub outside the sandbox, so it adds a channel, not a capability.
+			"enableWeakerNetworkIsolation": true,
 		},
 		"permissions": map[string]any{"deny": edit},
 		// horde spawn refuses the beck's own repository by it

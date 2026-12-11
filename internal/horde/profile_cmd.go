@@ -8,12 +8,13 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 
 	"horde/internal/repo"
 )
 
-const profileUsage = "usage: horde profile set <key> <value...> [--dir <dir>]"
+const profileUsage = "usage: horde profile set <key> <value...>|--value-file <file> [--dir <dir>]"
 
 // profileRefused are the normalised keys a beck must not set: the restriction's own inputs, Ship command, which horde
 // ship runs unsandboxed through sh -c, and Post-accept paths, whose globs let commits after acceptance ship without review.
@@ -113,12 +114,13 @@ func runProfile(args []string, stdout, stderr io.Writer) int {
 	case n >= 1 && args[n-1] == "--dir":
 		rest = nil
 	}
-	if len(rest) < 3 || rest[0] != "set" {
+	if len(rest) < 3 || rest[0] != "set" || rest[2] == "--value-file" && len(rest) != 4 {
 		fmt.Fprintln(stderr, profileUsage)
 		return 64
 	}
 	key, value := rest[1], strings.Join(rest[2:], " ")
-	if why := profileSetRefusal(key, value); why != "" {
+	valueFile := rest[2] == "--value-file"
+	if why := profileSetRefusal(key, value); why != "" && !valueFile {
 		fmt.Fprintf(stdout, "profile: refused %s\n", why)
 		return 1
 	}
@@ -131,6 +133,16 @@ func runProfile(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		fmt.Fprintln(stdout, "profile: refused", err)
 		return 1
+	}
+	if valueFile {
+		if value, err = profileValueFile(main, rest[3]); err != nil {
+			fmt.Fprintln(stdout, "profile: refused", err)
+			return 1
+		}
+		if why := profileSetRefusal(key, value); why != "" {
+			fmt.Fprintf(stdout, "profile: refused %s\n", why)
+			return 1
+		}
 	}
 	path := filepath.Join(main, ".horde", "profile.md")
 	data, err := os.ReadFile(path)
@@ -154,6 +166,64 @@ func runProfile(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+// profileValueFile is the value a --value-file holds: its text with one trailing newline cut. A backtick or $( anywhere in
+// a beck's command line keeps it sandboxed, where the profile is read-only (beckExcluded), so such a value comes from a file.
+// horde profile itself runs outside the sandbox, which hides credential files: only a regular file inside the main
+// checkout with a single link is read, symlinks resolved, so the beck cannot copy a hidden file into the profile. A
+// relative path is read from the cwd, like every file argument.
+// ponytail: a directory of the path swapped for a symlink between the check and the open is still followed; only the
+// final component is held by O_NOFOLLOW. That needs a cheating coordinator, which the threat model excludes.
+func profileValueFile(main, path string) (string, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	real, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return "", err
+	}
+	if !strings.HasPrefix(real, main+string(filepath.Separator)) {
+		return "", fmt.Errorf("--value-file %s is outside the main checkout %s: write the value file under it, e.g. in .horde/", path, main)
+	}
+	f, err := profileOpen(real, path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, 1<<16+1))
+	if err != nil {
+		return "", err
+	}
+	if len(data) > 1<<16 {
+		return "", fmt.Errorf("--value-file %s is over 64 KiB", path)
+	}
+	return strings.TrimSuffix(strings.TrimSuffix(string(data), "\n"), "\r"), nil
+}
+
+// profileOpen opens the checked path real (named path in errors) without following a final symlink swapped in after the
+// check, and without waiting for a FIFO's writer, then holds the opened file to one regular file with one link.
+func profileOpen(real, path string) (*os.File, error) {
+	f, err := os.OpenFile(real, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, fmt.Errorf("--value-file %s: %v", path, err)
+	}
+	st, err := f.Stat()
+	switch {
+	case err != nil:
+	case !st.Mode().IsRegular():
+		err = fmt.Errorf("--value-file %s is not a regular file", path)
+	default:
+		if s, ok := st.Sys().(*syscall.Stat_t); !ok || s.Nlink != 1 {
+			err = fmt.Errorf("--value-file %s has more than one hard link: write a fresh file", path)
+		}
+	}
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
 }
 
 // profileReadForm is line as repo.ProfileLine returns it.
