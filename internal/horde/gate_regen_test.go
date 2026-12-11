@@ -136,6 +136,30 @@ func TestGateRegenCommandSeesTheBaseSide(t *testing.T) {
 	}
 }
 
+// A command that leaves the base side as it is: the task's only added line is whitespace, which is no loss.
+func TestGateRegenNoOpCommandKeepsTheBaseSide(t *testing.T) {
+	r, _ := newRegenRigTask(t, "true", " \n", map[string]string{"gen.txt": "base\n"}, "")
+	if code, out, last := r.gate(); code != 0 || last != "gate: shipped (PR 7)" {
+		t.Fatalf("%d %s", code, out)
+	}
+	if got := testkit.Git(t, r.worktree, "show", "HEAD:gen.txt"); got != "base" {
+		t.Errorf("gen.txt in the merge: %q, want the base side", got)
+	}
+}
+
+// A file git takes for binary is compared too: its dropped line still sends the merge round.
+func TestGateRegenBinaryFileDroppingATaskLineSendsMergeRound(t *testing.T) {
+	r, _ := newRegenRigTask(t, regenScript, "bin\x00hand\nregenerated\n", map[string]string{"gen.txt": "base\n"}, "")
+	code, out, last := r.gate()
+	if code != 0 || last != "gate: merge round 1 sent (conflict with origin/main)" || r.shipLog() != "" {
+		t.Fatalf("%d %s", code, out)
+	}
+	r.cleanAt(r.headSHA)
+	if text := testkit.Read(t, filepath.Join(r.taskDir, "fix-round-1.md")); !strings.Contains(text, "failed at regenerate: the result drops 1 line(s) the task added to gen.txt") {
+		t.Errorf("fix-round-1.md: %q", text)
+	}
+}
+
 // A file only partly generated: the task's hand-written line is not in the regenerated result, so the gate aborts and
 // sends the merge round naming it, the tree back at the claimed head; the generated line the command reproduces and a
 // whitespace-only line are no loss.

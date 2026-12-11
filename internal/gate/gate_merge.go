@@ -355,13 +355,13 @@ func (g *gateRun) runRegen(top, command string) string {
 
 // keeps: why the regenerated path in top lost a line the head added to it since its merge-base with ref (the base side
 // of the whole file was taken, so a hand-written line of a partly generated file would be gone), or "". Lines the task
-// removed are not checked.
+// removed are not checked. --text: a file git takes for binary (by content or a -diff attribute) is compared too.
 func (g *gateRun) keeps(git func(...string) (string, int, error), top, path, ref string) string {
 	mb, _, err := git("merge-base", g.head, ref)
 	if err != nil {
 		return repo.OneLine(err.Error(), 200)
 	}
-	diff, _, err := git("diff", "--no-ext-diff", "--no-textconv", "--no-color", "-U0", strings.TrimSpace(mb), g.head, "--", path)
+	diff, _, err := git("diff", "--text", "--no-ext-diff", "--no-textconv", "--no-color", "-U0", strings.TrimSpace(mb), g.head, "--", path)
 	if err != nil {
 		return repo.OneLine(err.Error(), 200)
 	}
