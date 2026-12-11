@@ -25,10 +25,10 @@ const beckUsage = "usage: horde beck [--on|--off [--session <id> [--force]]|--se
 // profile but refuses the keys that define or bypass the restriction (profile_cmd.go).
 // Claude Code matches an entry against the whole Bash call (permission-rule syntax; every command of a compound call must
 // match; a redirect, a cd or $(...) keeps the call sandboxed, documented). Observed on 2.1.345 (BECK-SBX): a line with
-// "git -C <dir>" never matches, not even an entry with the literal dir, and neither does a line holding a backtick, quoted
-// or escaped; a subagent's Bash honours the same entries. So there is no "git -C" entry: the beck fetches and pushes in the
-// tree itself (a sandboxed git -C still reaches the remote through allowRead ~/.ssh), and a profile value with a backtick
-// goes through horde profile set --value-file.
+// "git -C <dir>" never matches, not even an entry with the literal dir, and neither does a line holding a backtick or $(,
+// quoted or escaped (double quotes, $name, |, ; and > inside single quotes do match); a subagent's Bash honours the same entries. So there is no "git -C" entry: the beck fetches and pushes in the
+// tree itself (a sandboxed git -C fetch or push still reaches the remote through allowRead ~/.ssh), and a profile value with
+// a backtick or $( goes through horde profile set --value-file.
 var beckExcluded = []string{
 	"horde report *", "horde ship *", "horde close *", "horde done *", "horde adopt *", "horde tasks *", "horde status *",
 	"horde send *", "horde take *", "horde feedback *", "horde remind *", "horde launch *", "horde spawn *", "horde digest *", "horde version",
@@ -185,7 +185,7 @@ func beckPrepare(main string, forceOn bool) (beckPlan, error) {
 		"Hand code changes to executors: write the brief with the delegate skill, then run horde launch <task dir> --harness claude|kimi. No other way of launching an executor is open to you.\n"+
 		"Work for another repository goes to that repository's beck: when none runs, start it with horde spawn <repo dir> --message-file <handover file>.\n"+
 		"Commands run outside the sandbox only when the command line starts with them: run horde gate, critique, review and model bare, with an absolute task path, never inside a cd subshell, after a variable assignment or with &.\n"+
-		"A line holding git -C or a backtick stays sandboxed: run git fetch and git push in the tree itself, and give a profile value with a backtick as horde profile set <key> --value-file <file>.\n"+
+		"A line holding git -C, a backtick or $( stays sandboxed: run git fetch and git push in the tree itself, and give a profile value with a backtick or $( as horde profile set <key> --value-file <file>.\n"+
 		"The owner switches this experiment off with horde beck --off.\n", filepath.Base(main), main, strings.Join(p.code, ", "))
 	return p, repo.WriteAtomic(p.role, []byte(role))
 }

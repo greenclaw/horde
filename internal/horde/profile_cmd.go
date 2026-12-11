@@ -119,7 +119,8 @@ func runProfile(args []string, stdout, stderr io.Writer) int {
 	}
 	key, value := rest[1], strings.Join(rest[2:], " ")
 	if rest[2] == "--value-file" {
-		// a backtick anywhere in a beck's command line keeps it sandboxed, where the profile is read-only (beckExcluded)
+		// a backtick or $( anywhere in a beck's command line keeps it sandboxed, where the profile is read-only (beckExcluded);
+		// a relative path is read from the cwd, like every file argument
 		data, err := os.ReadFile(rest[3])
 		if err != nil {
 			fmt.Fprintln(stdout, "profile: refused", err)

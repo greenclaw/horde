@@ -44,7 +44,7 @@ func TestBeckSettingsSandboxReach(t *testing.T) {
 		}
 	}
 	role := testkit.Read(t, p.role)
-	for _, want := range []string{"git -C", "--value-file"} {
+	for _, want := range []string{"git -C", "$(", "--value-file"} {
 		if !strings.Contains(role, want) {
 			t.Errorf("role text lacks %q: %s", want, role)
 		}
