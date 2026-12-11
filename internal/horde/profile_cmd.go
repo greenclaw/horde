@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 
 	"horde/internal/repo"
@@ -118,17 +119,8 @@ func runProfile(args []string, stdout, stderr io.Writer) int {
 		return 64
 	}
 	key, value := rest[1], strings.Join(rest[2:], " ")
-	if rest[2] == "--value-file" {
-		// a backtick or $( anywhere in a beck's command line keeps it sandboxed, where the profile is read-only (beckExcluded);
-		// a relative path is read from the cwd, like every file argument
-		data, err := os.ReadFile(rest[3])
-		if err != nil {
-			fmt.Fprintln(stdout, "profile: refused", err)
-			return 1
-		}
-		value = strings.TrimSuffix(strings.TrimSuffix(string(data), "\n"), "\r")
-	}
-	if why := profileSetRefusal(key, value); why != "" {
+	valueFile := rest[2] == "--value-file"
+	if why := profileSetRefusal(key, value); why != "" && !valueFile {
 		fmt.Fprintf(stdout, "profile: refused %s\n", why)
 		return 1
 	}
@@ -141,6 +133,16 @@ func runProfile(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		fmt.Fprintln(stdout, "profile: refused", err)
 		return 1
+	}
+	if valueFile {
+		if value, err = profileValueFile(main, rest[3]); err != nil {
+			fmt.Fprintln(stdout, "profile: refused", err)
+			return 1
+		}
+		if why := profileSetRefusal(key, value); why != "" {
+			fmt.Fprintf(stdout, "profile: refused %s\n", why)
+			return 1
+		}
 	}
 	path := filepath.Join(main, ".horde", "profile.md")
 	data, err := os.ReadFile(path)
@@ -164,6 +166,49 @@ func runProfile(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+// profileValueFile is the value a --value-file holds: its text with one trailing newline cut. A backtick or $( anywhere in
+// a beck's command line keeps it sandboxed, where the profile is read-only (beckExcluded), so such a value comes from a file.
+// horde profile itself runs outside the sandbox, which hides credential files: only a regular file inside the main
+// checkout with a single link is read, symlinks resolved, so the beck cannot copy a hidden file into the profile. A
+// relative path is read from the cwd, like every file argument.
+// ponytail: checked by path, then opened: a file swapped between the two is the cheating coordinator the threat model excludes
+func profileValueFile(main, path string) (string, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	real, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return "", err
+	}
+	if !strings.HasPrefix(real, main+string(filepath.Separator)) {
+		return "", fmt.Errorf("--value-file %s is outside the main checkout %s: write the value file under it, e.g. in .horde/", path, main)
+	}
+	f, err := os.Open(real)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	if !st.Mode().IsRegular() {
+		return "", fmt.Errorf("--value-file %s is not a regular file", path)
+	}
+	if s, ok := st.Sys().(*syscall.Stat_t); !ok || s.Nlink != 1 {
+		return "", fmt.Errorf("--value-file %s has more than one hard link: write a fresh file", path)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, 1<<16+1))
+	if err != nil {
+		return "", err
+	}
+	if len(data) > 1<<16 {
+		return "", fmt.Errorf("--value-file %s is over 64 KiB", path)
+	}
+	return strings.TrimSuffix(strings.TrimSuffix(string(data), "\n"), "\r"), nil
 }
 
 // profileReadForm is line as repo.ProfileLine returns it.
