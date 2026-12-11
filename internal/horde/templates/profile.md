@@ -27,7 +27,7 @@ Ship command (the lead runs it through `horde ship`; `{pr}` is the pull request 
 Ship by gate: off <!-- on: a clean horde gate pushes, opens the PR and runs horde ship itself; the lead is called only for exceptions -->
 Lead checks before ship: none <!-- comma-separated names ([a-z0-9-]+) of checks the lead runs on the accepted head before it ships, e.g. smoke, docs: a clean horde gate stops for each until horde gate --record <check> <task dir> pass|fail <notes file> holds a pass on that head (a fail sends the notes as a fix round); the ship command reads $HORDE_TASK_DIR/preship/<check>.json -->
 Post-accept paths: none <!-- comma-separated globs relative to the repository root the lead may change after acceptance, e.g. docs/**; none keeps every post-acceptance change refused -->
-Regenerable: none <!-- <repo-relative path> -> <command>: one generated file the project's command rebuilds; a base conflict only in it is resolved by horde gate (the base side, then the command, a merge commit in the executor's tree) instead of a merge round; none: every conflict goes to the executor -->
+Regenerable: none <!-- <repo-relative path> -> <command>: one generated file the project's command rebuilds; a base conflict only in it is resolved by horde gate (the base side of the whole file, then the command, a merge commit in the executor's tree) instead of a merge round; a result that drops a line the task added to the file goes to the executor as the merge round; none: every conflict goes to the executor -->
 
 ## Beck (experiment)
 Beck: off
