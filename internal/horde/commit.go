@@ -5,13 +5,11 @@ package horde
 // that horde ship would accept; it stages and commits in that one tree and never pushes.
 
 import (
-	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
@@ -82,7 +80,7 @@ func runCommit(args []string, stdout, stderr io.Writer) int {
 		return refuse("the tree %s that stop-check.json names is not the worktree %s of the task branch %s", sc.Tree, wt.Path, wt.Branch)
 	}
 	tree := wt.Path
-	if key, err := repoDriver(tree); err != nil || key != "" {
+	if key, err := repo.RepoDriver(tree); err != nil || key != "" {
 		if err != nil {
 			return refuse("git config in %s: %s", tree, report.FirstLine(err.Error()))
 		}
@@ -181,57 +179,37 @@ const commitTimeout = 10 * time.Minute
 
 // commitGitConfig holds for every git process horde commit starts, its own and ship.PostAcceptRefusal's. The executor
 // can write the repository's git dir (hooks, config) and the lead runs horde commit with its own rights: no hook, no
-// fsmonitor, no pager and no signing program of the repository's may run. A beck runs it inside its sandbox (it is not
-// in beckExcluded), so planted code gains nothing there either.
-var commitGitConfig = [][2]string{
-	{"core.hooksPath", "/dev/null"}, {"core.fsmonitor", "false"}, {"core.pager", "cat"}, {"commit.gpgSign", "false"},
-}
+// fsmonitor, no pager and no signing program of the repository's may run (repo.SafeGit). A beck runs it inside its
+// sandbox (it is not in beckExcluded), so planted code gains nothing there either.
+var commitGitConfig = repo.SafeGit
 
-// withGitConfig adds kv to this process's GIT_CONFIG_COUNT entries, which git reads like -c, and returns the undo.
+// withGitConfig puts repo.GitConfigEnv's entries for kv into this process's environment and returns the undo. horde
+// commit sets them process-wide because ship.PostAcceptRefusal's git calls (a fetch among them) take no env of their
+// own and horde commit starts no other program; horde gate passes the same entries to each exec.Cmd instead.
 func withGitConfig(kv [][2]string) (func(), error) {
-	count, had := os.LookupEnv("GIT_CONFIG_COUNT")
-	n := 0
-	if had {
-		var err error
-		if n, err = strconv.Atoi(count); err != nil || n < 0 {
-			return nil, fmt.Errorf("GIT_CONFIG_COUNT is %q, not a count", count)
+	env, err := repo.GitConfigEnv(os.Environ(), kv)
+	if err != nil {
+		return nil, err
+	}
+	var undo []func()
+	for _, e := range env {
+		k, v, _ := strings.Cut(e, "=")
+		old, had := os.LookupEnv(k)
+		if !strings.HasPrefix(k, "GIT_CONFIG_") || had && old == v {
+			continue
 		}
+		os.Setenv(k, v)
+		undo = append(undo, func() {
+			if had {
+				os.Setenv(k, old)
+			} else {
+				os.Unsetenv(k)
+			}
+		})
 	}
-	for i, p := range kv {
-		os.Setenv(fmt.Sprintf("GIT_CONFIG_KEY_%d", n+i), p[0])
-		os.Setenv(fmt.Sprintf("GIT_CONFIG_VALUE_%d", n+i), p[1])
-	}
-	os.Setenv("GIT_CONFIG_COUNT", strconv.Itoa(n+len(kv)))
 	return func() {
-		for i := range kv {
-			os.Unsetenv(fmt.Sprintf("GIT_CONFIG_KEY_%d", n+i))
-			os.Unsetenv(fmt.Sprintf("GIT_CONFIG_VALUE_%d", n+i))
-		}
-		if had {
-			os.Setenv("GIT_CONFIG_COUNT", count)
-		} else {
-			os.Unsetenv("GIT_CONFIG_COUNT")
+		for _, u := range undo {
+			u()
 		}
 	}, nil
-}
-
-// repoDriver names the first filter or merge driver the repository's own config (local or worktree scope, includes
-// counted) defines: git status and add run filters and merge-tree runs merge drivers, chosen by .gitattributes, and a
-// sandbox can write both; a driver of the user's global config (git-lfs) is out of its reach. "" when there is none.
-func repoDriver(tree string) (string, error) {
-	cmd := exec.Command("git", "-C", tree, "config", "--show-scope", "--get-regexp", `^(filter\.|merge\..*\.driver$)`)
-	out, err := cmd.Output()
-	if ee := (*exec.ExitError)(nil); errors.As(err, &ee) && ee.ExitCode() == 1 {
-		return "", nil // no such key
-	} else if err != nil {
-		return "", err
-	}
-	for _, line := range strings.Split(string(out), "\n") {
-		scope, rest, _ := strings.Cut(line, "\t")
-		if scope == "local" || scope == "worktree" {
-			key, _, _ := strings.Cut(rest, " ")
-			return key, nil
-		}
-	}
-	return "", nil
 }
