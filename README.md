@@ -77,7 +77,7 @@ Horde is built from source. You need:
 
 | Tool | Used for |
 |---|---|
-| Go 1.27.2 or newer | building (`go.mod`) |
+| Go 1.27.5 or newer | building (`go.mod`) |
 | git, [gh](https://cli.github.com/) | worktrees, branches, pull requests |
 | [Claude Code](https://code.claude.com/docs/en/overview) | the lead, executors, reviewers (`claude -p`) |
 | [agent-deck](https://github.com/asheshgoplani/agent-deck), tmux | launching and messaging executor sessions |
