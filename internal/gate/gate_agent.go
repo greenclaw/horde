@@ -365,8 +365,19 @@ func (g *gateRun) decide(kinds, files []string, delivered []sentRow, bad int) in
 		fmt.Fprintln(g.stdout, "gate: no review required by the brief")
 		return 0
 	}
-	if slices.Contains(kinds, "dev-review-gate") {
-		return g.lead("the brief names dev-review-gate: its findings go back through you; " + g.devReviewCall())
+	if slices.Contains(kinds, "dev-review-gate") { // the base check first: a conflict goes back as the merge round
+		ref, paths, err := g.baseCheck()
+		why := ""
+		switch {
+		case g.ctx.Err() != nil:
+			fmt.Fprintln(g.stdout, "interrupted")
+			return 130
+		case err != nil:
+			why = "; base check: " + err.Error()
+		case len(paths) > 0:
+			return g.mergeConflict(ref, paths, delivered, bad)
+		}
+		return g.lead("the brief names dev-review-gate: its findings go back through you; " + g.devReviewCall() + why)
 	}
 	var body strings.Builder
 	k := 0

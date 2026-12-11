@@ -1,6 +1,6 @@
 package gate
 
-// The base check: before a clean verdict the gate merges the accepted head with the newest <base> in memory. A conflict
+// The base check: before a clean verdict, and before it hands a dev-review-gate task to the lead, the gate merges the accepted head with the newest <base> in memory. A conflict
 // goes back to the executor as a merge-only round (one "- [merge]" line, no decision file needed at any number), never
 // to horde ship; the ship script's own stop on a conflicting pull request stays the last line of defence.
 
@@ -19,18 +19,37 @@ import (
 
 // MergeRoundHeader heads a merge-only round; it holds no list item, so the round stays merge-only.
 const MergeRoundHeader = "# Fix round %d: a merge with the base, written by horde gate\n\n" +
-	"The reviews of %.7s are clean, but the head does not merge with the base. Resolve it as the line below says, make\n" +
+	"The head %.7s does not merge with the base. Resolve it as the line below says, make\n" +
 	"one commit, answer it in report.json as a decisions_made entry, run horde report check and claim completion again.\n\n"
 
 // clean is the verdict of clean reviews, or of none when the brief requires none and Ship by gate is on or the task has
 // lead checks: the head must merge with the base first, then every lead check must have passed on it (gate_preship.go).
 func (g *gateRun) clean(delivered []sentRow, bad int) int {
+	ref, paths, err := g.baseCheck()
+	switch {
+	case g.ctx.Err() != nil:
+		fmt.Fprintln(g.stdout, "interrupted")
+		return 130
+	case err != nil:
+		return g.lead("base check: " + err.Error())
+	case len(paths) == 0:
+		if code, stop := g.preship(delivered, bad); stop {
+			return code
+		}
+		return g.shipByGate()
+	}
+	return g.mergeConflict(ref, paths, delivered, bad)
+}
+
+// baseCheck merges the head with the base in memory: the base ref and the conflicted paths (none: it merges), or why
+// the check could not run, on one line.
+func (g *gateRun) baseCheck() (string, []string, error) {
 	if !usableRef(g.branch) {
-		return g.lead("base check: the brief's Base line names no branch; write it as Base: <branch> @ <sha>")
+		return "", nil, errors.New("the brief's Base line names no branch; write it as Base: <branch> @ <sha>")
 	}
 	common, err := repo.CommonDir(g.dir)
 	if err != nil {
-		return g.lead("base check: " + repo.OneLine(err.Error(), 200))
+		return "", nil, errors.New(repo.OneLine(err.Error(), 200))
 	}
 	main := filepath.Dir(common)
 	ref, err := baseRef(g.ctx, main, g.branch)
@@ -38,18 +57,16 @@ func (g *gateRun) clean(delivered []sentRow, bad int) int {
 	if err == nil {
 		paths, err = baseConflict(g.ctx, main, ref, g.head)
 	}
-	switch {
-	case g.ctx.Err() != nil:
-		fmt.Fprintln(g.stdout, "interrupted")
-		return 130
-	case err != nil:
-		return g.lead("base check: " + repo.OneLine(err.Error(), 200))
-	case len(paths) == 0:
-		if code, stop := g.preship(delivered, bad); stop {
-			return code
-		}
-		return g.shipByGate()
-	case g.mode == "subagent":
+	if err != nil {
+		return "", nil, errors.New(repo.OneLine(err.Error(), 200))
+	}
+	return ref, paths, nil
+}
+
+// mergeConflict hands a head that conflicts with ref to the executor as a merge-only round, or in Mode: subagent to
+// the lead.
+func (g *gateRun) mergeConflict(ref string, paths []string, delivered []sentRow, bad int) int {
+	if g.mode == "subagent" {
 		return g.lead(fmt.Sprintf("Mode: subagent: %s conflicts with the head in %s; send the executor a merge round with SendMessage yourself", ref, pathList(paths)))
 	}
 	line := fmt.Sprintf("- [merge] %s moved and conflicts with your head %s in: %s. Merge %s, keep both sides, diff each resolved "+
