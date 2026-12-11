@@ -1,6 +1,8 @@
 package gate
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -40,5 +42,30 @@ func TestRequiredReviewKindsRefusals(t *testing.T) {
 		if got, err := requiredReviewKinds(taskDir); err == nil || !strings.Contains(err.Error(), v) || (strings.Contains(strings.ToLower(v), "security") || strings.Contains(v, "performance") || strings.Contains(v, "silent-failure")) && !strings.Contains(err.Error(), "the matching specialist: ") && !strings.Contains(err.Error(), "unknown specialist") && !strings.Contains(err.Error(), "no package review") {
 			t.Errorf("%q: %v %v", v, got, err)
 		}
+	}
+}
+
+func TestReviewWarnsOffFormat(t *testing.T) {
+	for name, c := range map[string]struct {
+		kind, text string
+		warn       bool
+	}{
+		"free text first": {"reviewer", "I read the diff.\nNo findings.\nVerdict: ship\n", true},
+		"exact format":    {"reviewer", "No findings.\nVerdict: ship\n", false},
+		"dev-review-gate": {"dev-review-gate", "I read the diff.\nNo findings.\nVerdict: ship\n", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "stop-check.json"), []byte(`{"head":"abc"}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var out, errb strings.Builder
+			if code := RunReview([]string{dir, c.kind, testkit.ReviewFile(t, c.text)}, &out, &errb); code != 0 || !strings.Contains(out.String(), "review: recorded") {
+				t.Fatalf("not recorded: %d %s %s", code, out.String(), errb.String())
+			}
+			if got := strings.Contains(errb.String(), "is off the review format"); got != c.warn {
+				t.Fatalf("warn=%v want %v: %s", got, c.warn, errb.String())
+			}
+		})
 	}
 }

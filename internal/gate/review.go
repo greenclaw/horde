@@ -58,13 +58,28 @@ func RunReview(args []string, stdout, stderr io.Writer) int {
 		head, err = reviewHead(dir)
 	}
 	if err == nil {
-		_, err = RecordReview(dir, args[1], args[2], head, stdout)
+		var name string
+		if name, err = RecordReview(dir, args[1], args[2], head, stdout); err == nil && args[1] != "dev-review-gate" {
+			warnOffFormat(dir, name, args[2], stderr)
+		}
 	}
 	if err != nil {
 		fmt.Fprintln(stderr, "horde: review refused:", executor.FoldLines(err.Error()))
 		return 1
 	}
 	return 0
+}
+
+// warnOffFormat tells the lead, after recording, that the gate will read the copy as unparsed. CLI path only: the
+// gate records through RecordReview and prints nothing here.
+func warnOffFormat(dir, name, src string, stderr io.Writer) {
+	data, err := os.ReadFile(filepath.Join(dir, "reviews", name))
+	if err != nil {
+		return
+	}
+	if p := parseReview(string(data)); p.bad != "" {
+		fmt.Fprintf(stderr, "horde review: %s is off the review format (%s): horde gate will hand this task to the lead; the format is internal/gate/templates/review.md\n", src, repo.OneLine(p.bad, 120))
+	}
 }
 
 // reviewHead is the head `horde review` records: that of the stop check.
