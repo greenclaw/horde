@@ -13,7 +13,7 @@ import (
 	"horde/internal/repo"
 )
 
-const profileUsage = "usage: horde profile set <key> <value...> [--dir <dir>]"
+const profileUsage = "usage: horde profile set <key> <value...>|--value-file <file> [--dir <dir>]"
 
 // profileRefused are the normalised keys a beck must not set: the restriction's own inputs, Ship command, which horde
 // ship runs unsandboxed through sh -c, and Post-accept paths, whose globs let commits after acceptance ship without review.
@@ -113,11 +113,20 @@ func runProfile(args []string, stdout, stderr io.Writer) int {
 	case n >= 1 && args[n-1] == "--dir":
 		rest = nil
 	}
-	if len(rest) < 3 || rest[0] != "set" {
+	if len(rest) < 3 || rest[0] != "set" || rest[2] == "--value-file" && len(rest) != 4 {
 		fmt.Fprintln(stderr, profileUsage)
 		return 64
 	}
 	key, value := rest[1], strings.Join(rest[2:], " ")
+	if rest[2] == "--value-file" {
+		// a backtick anywhere in a beck's command line keeps it sandboxed, where the profile is read-only (beckExcluded)
+		data, err := os.ReadFile(rest[3])
+		if err != nil {
+			fmt.Fprintln(stdout, "profile: refused", err)
+			return 1
+		}
+		value = strings.TrimSuffix(strings.TrimSuffix(string(data), "\n"), "\r")
+	}
 	if why := profileSetRefusal(key, value); why != "" {
 		fmt.Fprintf(stdout, "profile: refused %s\n", why)
 		return 1
