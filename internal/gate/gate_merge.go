@@ -282,11 +282,11 @@ func (g *gateRun) resolve(git func(...string) (string, int, error), top string, 
 	if why := g.runRegen(top, regen.Command); why != "" {
 		return "command", why
 	}
-	if why := g.keeps(git, top, regen.Path, full); why != "" {
-		return "regenerate", why
-	}
 	if _, _, err := git("add", "--", regen.Path); err != nil {
 		return "add", repo.OneLine(err.Error(), 200)
+	}
+	if why := g.keeps(git, regen.Path, full); why != "" {
+		return "regenerate", why
 	}
 	for _, c := range []struct {
 		what string
@@ -353,10 +353,12 @@ func (g *gateRun) runRegen(top, command string) string {
 	return err.Error() + "; no output"
 }
 
-// keeps: why the regenerated path in top lost a line the head added to it since its merge-base with ref (the base side
+// keeps: why the staged regenerated path lost a line the head added to it since its merge-base with ref (the base side
 // of the whole file was taken, so a hand-written line of a partly generated file would be gone), or "". Lines the task
-// removed are not checked. --text: a file git takes for binary (by content or a -diff attribute) is compared too.
-func (g *gateRun) keeps(git func(...string) (string, int, error), top, path, ref string) string {
+// removed are not checked. --text: a file git takes for binary (by content or a -diff attribute) is compared too. The
+// result is read from the index, as the diff reads blobs, so a checkout conversion (autocrlf, eol, a smudge filter)
+// makes no difference.
+func (g *gateRun) keeps(git func(...string) (string, int, error), path, ref string) string {
 	mb, _, err := git("merge-base", g.head, ref)
 	if err != nil {
 		return repo.OneLine(err.Error(), 200)
@@ -365,11 +367,11 @@ func (g *gateRun) keeps(git func(...string) (string, int, error), top, path, ref
 	if err != nil {
 		return repo.OneLine(err.Error(), 200)
 	}
-	data, err := os.ReadFile(filepath.Join(top, path))
+	staged, _, err := git("cat-file", "blob", ":"+path)
 	if err != nil {
 		return repo.OneLine(err.Error(), 200)
 	}
-	lost := droppedLines(diff, string(data))
+	lost := droppedLines(diff, staged)
 	if len(lost) == 0 {
 		return ""
 	}

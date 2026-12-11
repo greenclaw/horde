@@ -160,6 +160,16 @@ func TestGateRegenBinaryFileDroppingATaskLineSendsMergeRound(t *testing.T) {
 	}
 }
 
+// A checkout conversion (core.autocrlf) is no loss: the command writes CRLF, git add stores LF, and the check reads the
+// staged file, not the working one.
+func TestGateRegenCRLFCommandStillRegenerates(t *testing.T) {
+	r, _ := newRegenRig(t, "printf 'regenerated\\r\\n' > gen.txt", map[string]string{"gen.txt": "base\n"}, "")
+	testkit.Git(t, r.mainDir, "config", "core.autocrlf", "true")
+	if code, out, last := r.gate(); code != 0 || last != "gate: shipped (PR 7)" {
+		t.Fatalf("%d %s", code, out)
+	}
+}
+
 // A file only partly generated: the task's hand-written line is not in the regenerated result, so the gate aborts and
 // sends the merge round naming it, the tree back at the claimed head; the generated line the command reproduces and a
 // whitespace-only line are no loss.
