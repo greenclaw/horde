@@ -114,7 +114,7 @@ func TestGateBaseFetchFailsCallsLead(t *testing.T) {
 // An unsent round of the other kind on the same head is neither sent as this run's round nor rewritten.
 func TestGateUnsentRoundOfTheOtherKind(t *testing.T) {
 	for name, c := range map[string]struct{ first, then, want string }{
-		"review round, then clean and a conflict": {gateReviewAnswer, testkit.GateClean, "the reviews are now clean and the base conflicts"},
+		"review round, then clean and a conflict": {gateReviewAnswer, testkit.GateClean, "the base now conflicts with the head"},
 		"merge round, then findings":              {testkit.GateClean, gateReviewAnswer, "the reviews now have findings"},
 	} {
 		t.Run(name, func(t *testing.T) {
