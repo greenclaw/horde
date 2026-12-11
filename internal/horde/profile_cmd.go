@@ -173,7 +173,8 @@ func runProfile(args []string, stdout, stderr io.Writer) int {
 // horde profile itself runs outside the sandbox, which hides credential files: only a regular file inside the main
 // checkout with a single link is read, symlinks resolved, so the beck cannot copy a hidden file into the profile. A
 // relative path is read from the cwd, like every file argument.
-// ponytail: checked by path, then opened: a file swapped between the two is the cheating coordinator the threat model excludes
+// ponytail: a directory of the path swapped for a symlink between the check and the open is still followed; only the
+// final component is held by O_NOFOLLOW. That needs a cheating coordinator, which the threat model excludes.
 func profileValueFile(main, path string) (string, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
@@ -186,21 +187,11 @@ func profileValueFile(main, path string) (string, error) {
 	if !strings.HasPrefix(real, main+string(filepath.Separator)) {
 		return "", fmt.Errorf("--value-file %s is outside the main checkout %s: write the value file under it, e.g. in .horde/", path, main)
 	}
-	f, err := os.Open(real)
+	f, err := profileOpen(real, path)
 	if err != nil {
 		return "", err
 	}
 	defer f.Close()
-	st, err := f.Stat()
-	if err != nil {
-		return "", err
-	}
-	if !st.Mode().IsRegular() {
-		return "", fmt.Errorf("--value-file %s is not a regular file", path)
-	}
-	if s, ok := st.Sys().(*syscall.Stat_t); !ok || s.Nlink != 1 {
-		return "", fmt.Errorf("--value-file %s has more than one hard link: write a fresh file", path)
-	}
 	data, err := io.ReadAll(io.LimitReader(f, 1<<16+1))
 	if err != nil {
 		return "", err
@@ -209,6 +200,30 @@ func profileValueFile(main, path string) (string, error) {
 		return "", fmt.Errorf("--value-file %s is over 64 KiB", path)
 	}
 	return strings.TrimSuffix(strings.TrimSuffix(string(data), "\n"), "\r"), nil
+}
+
+// profileOpen opens the checked path real (named path in errors) without following a final symlink swapped in after the
+// check, and without waiting for a FIFO's writer, then holds the opened file to one regular file with one link.
+func profileOpen(real, path string) (*os.File, error) {
+	f, err := os.OpenFile(real, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, fmt.Errorf("--value-file %s: %v", path, err)
+	}
+	st, err := f.Stat()
+	switch {
+	case err != nil:
+	case !st.Mode().IsRegular():
+		err = fmt.Errorf("--value-file %s is not a regular file", path)
+	default:
+		if s, ok := st.Sys().(*syscall.Stat_t); !ok || s.Nlink != 1 {
+			err = fmt.Errorf("--value-file %s has more than one hard link: write a fresh file", path)
+		}
+	}
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
 }
 
 // profileReadForm is line as repo.ProfileLine returns it.
