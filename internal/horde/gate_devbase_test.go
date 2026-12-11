@@ -15,7 +15,7 @@ import (
 func (r *gateRig) devReviewed() {
 	r.t.Helper()
 	r.answered()
-	if code, out := horde(r.t, "review", r.taskDir, "dev-review-gate", testkit.ReviewFile(r.t, "Verdict: ship\nno findings")); code != 0 {
+	if code, out := horde(r.t, "review", r.taskDir, "dev-review-gate", testkit.ReviewFile(r.t, "No findings.\nVerdict: ship")); code != 0 {
 		r.t.Fatalf("review: %d %s", code, out)
 	}
 }
@@ -72,7 +72,7 @@ func TestGateDevReviewSubagentConflict(t *testing.T) {
 		t.Fatalf("risk delivered: %d %s", code, out)
 	}
 	r.claim(2e9)
-	if code, out := horde(t, "review", r.taskDir, "dev-review-gate", testkit.ReviewFile(t, "Verdict: ship\nno findings")); code != 0 {
+	if code, out := horde(t, "review", r.taskDir, "dev-review-gate", testkit.ReviewFile(t, "No findings.\nVerdict: ship")); code != 0 {
 		t.Fatalf("review: %d %s", code, out)
 	}
 	if code, out, last := r.gate(); code != 3 || !strings.HasPrefix(last, "gate: lead decides (Mode: subagent: origin/main conflicts with the head in b.txt;") {
@@ -90,7 +90,7 @@ func TestGateDevReviewConflictKeepsOtherFindings(t *testing.T) {
 	if code, out, _ := r.gate(); code != 2 {
 		t.Fatalf("reviewer: %d %s", code, out)
 	}
-	if code, out := horde(t, "review", r.taskDir, "dev-review-gate", testkit.ReviewFile(t, "Verdict: ship\nno findings")); code != 0 {
+	if code, out := horde(t, "review", r.taskDir, "dev-review-gate", testkit.ReviewFile(t, "No findings.\nVerdict: ship")); code != 0 {
 		t.Fatalf("review: %d %s", code, out)
 	}
 	code, out, last := r.gate()
@@ -99,5 +99,28 @@ func TestGateDevReviewConflictKeepsOtherFindings(t *testing.T) {
 	}
 	if names, _ := filepath.Glob(filepath.Join(r.taskDir, "fix-round-*.md")); len(names) != 0 {
 		t.Errorf("a round was written past the reviewer's findings: %v", names)
+	}
+}
+
+// Reviewer F1 of e61894c: a dev-review-gate report with findings (or off the strict format) holds back the merge
+// round as another kind's does: the lead gets the findings and the conflict on one line.
+func TestGateDevReviewConflictKeepsDevFindings(t *testing.T) {
+	for name, text := range map[string]string{"findings": gateReviewAnswer, "unparsed": "Verdict: ship\nno findings"} {
+		t.Run(name, func(t *testing.T) {
+			r := newGateRig(t, testkit.GateClean)
+			r.setBrief("session", pkgDev)
+			r.origin("b.txt", "theirs\n")
+			r.answered()
+			if code, out := horde(t, "review", r.taskDir, "dev-review-gate", testkit.ReviewFile(t, text)); code != 0 {
+				t.Fatalf("review: %d %s", code, out)
+			}
+			code, out, last := r.gate()
+			if code != 3 || !strings.HasPrefix(last, devLead) || !strings.HasSuffix(last, "; base check: origin/main conflicts with the head in b.txt)") {
+				t.Fatalf("%d %s", code, out)
+			}
+			if names, _ := filepath.Glob(filepath.Join(r.taskDir, "fix-round-*.md")); len(names) != 0 {
+				t.Errorf("a round was written past the dev-review-gate findings: %v", names)
+			}
+		})
 	}
 }

@@ -374,9 +374,9 @@ func (g *gateRun) decide(kinds, files []string, delivered []sentRow, bad int) in
 			return 130
 		case err != nil:
 			why = "; base check: " + err.Error()
-		case len(paths) > 0 && othersClean(kinds, files):
+		case len(paths) > 0 && reviewsClean(files):
 			return g.mergeConflict(ref, paths, delivered, bad)
-		case len(paths) > 0: // another kind's findings go out through the lead with the dev-review-gate ones
+		case len(paths) > 0: // findings, or a report off the format, go out through the lead
 			why = fmt.Sprintf("; base check: %s conflicts with the head in %s", ref, pathList(paths))
 		}
 		return g.lead("the brief names dev-review-gate: its findings go back through you; " + g.devReviewCall() + why)
@@ -409,14 +409,11 @@ func (g *gateRun) decide(kinds, files []string, delivered []sentRow, bad int) in
 	return g.fixRound(body.String(), k, delivered, bad, reviewRound, "")
 }
 
-// othersClean: every kind but dev-review-gate has a parsed report without findings, so a merge round sent now loses
-// none of them (a later run reviews only the change).
-func othersClean(kinds, files []string) bool {
-	for i, kind := range kinds {
-		if kind == "dev-review-gate" {
-			continue
-		}
-		data, err := os.ReadFile(files[i])
+// reviewsClean: every kind, dev-review-gate included, has a report in the strict format without findings, so a merge
+// round sent now loses none of them (a later run reviews only the change).
+func reviewsClean(files []string) bool {
+	for _, f := range files {
+		data, err := os.ReadFile(f)
 		if p := parseReview(string(data)); err != nil || p.bad != "" || len(p.findings) > 0 {
 			return false
 		}
