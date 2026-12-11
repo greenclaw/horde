@@ -117,9 +117,10 @@ func MergedBase(dir, from, b, regen string, globs []string) (tree string, allowe
 }
 
 // RegenMerged says why to is not a head the gate's regeneration made from from (nil when it is): from is on to's
-// first-parent line, a merge is on that line, and the diff from MergedBase of from and the newest such merge's second
-// parent to to touches only regen and globs. It is the rule the gate's tree checks hold a regen.json against.
-func RegenMerged(dir, from, to, regen string, globs []string) error {
+// first-parent line, a merge is on that line whose second parent baseRef (refs/remotes/origin/<base>) contains, and the
+// diff from MergedBase of from and that parent to to touches only regen and globs. It is the rule the gate's tree checks
+// hold a regen.json against; horde ship holds the same parent to origin's Base itself.
+func RegenMerged(dir, from, to, baseRef, regen string, globs []string) error {
 	if regen == "" {
 		return errors.New("the profile names no Regenerable path")
 	}
@@ -145,6 +146,10 @@ func RegenMerged(dir, from, to, regen string, globs []string) error {
 	b, err := GitOut("-C", dir, "rev-parse", "--verify", "--quiet", m[0]+"^2^{commit}")
 	if err != nil {
 		return err
+	}
+	// a merge of anything but the base would bring unreviewed commits past the gate's tree checks
+	if exec.Command("git", "-C", dir, "merge-base", "--is-ancestor", b, baseRef).Run() != nil {
+		return fmt.Errorf("the merge %.7s brought in %.7s, which %s does not contain", m[0], b, strings.TrimPrefix(baseRef, "refs/remotes/"))
 	}
 	tree, allowed, _, err := MergedBase(dir, from, b, regen, globs)
 	if err != nil {

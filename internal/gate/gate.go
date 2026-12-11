@@ -160,6 +160,9 @@ func RunGate(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 	g := &gateRun{dir: dir, tree: sc.Tree, base: brief.Base, head: sc.Head, claimed: sc.Head, regenTo: regenTo, stdout: stdout, stderr: stderr, ctx: ctx}
+	if regenTo != "" {
+		g.head = regenTo // every phase reads the tree, which is at the merge; the claimed head's reviews carry to it (carries)
+	}
 	text, err := os.ReadFile(briefPath)
 	if err != nil {
 		return refuse("%v", err)
@@ -432,7 +435,11 @@ func (g *gateRun) reviewPhase(kinds []string, model string, delivered []sentRow,
 		}
 		if onHead == nil && g.carries(kind, prev) {
 			onHead = prev
-			fmt.Fprintf(g.stdout, "review %s: carried over from %.7s (later commits touch only Post-accept paths)\n", kind, prev.Head)
+			why := "later commits touch only Post-accept paths"
+			if g.regenCarry(prev) {
+				why = "the gate's regenerated merge of it, regen.json"
+			}
+			fmt.Fprintf(g.stdout, "review %s: carried over from %.7s (%s)\n", kind, prev.Head, why)
 		}
 		var recorded string
 		again := false // the one record on the head asks for the re-run a failed or interrupted run did not finish
@@ -492,7 +499,7 @@ func (g *gateRun) reviewPhase(kinds []string, model string, delivered []sentRow,
 // only Post-accept paths (repo.PostAcceptOnly). A review with findings or off the format is not carried (dev-review-gate
 // goes to the lead anyway): a docs commit may answer its findings, and the same findings must not go out again.
 func (g *gateRun) carries(kind string, prev *reviewRow) bool {
-	if prev == nil || !repo.PostAcceptOnly(g.tree, prev.Head, g.head, g.globs) {
+	if prev == nil || !g.regenCarry(prev) && !repo.PostAcceptOnly(g.tree, prev.Head, g.head, g.globs) {
 		return false
 	}
 	if kind == "dev-review-gate" {
@@ -501,6 +508,12 @@ func (g *gateRun) carries(kind string, prev *reviewRow) bool {
 	data, err := os.ReadFile(filepath.Join(g.dir, "reviews", filepath.Base(prev.File)))
 	p := parseReview(string(data))
 	return err == nil && p.bad == "" && len(p.findings) == 0
+}
+
+// regenCarry: prev is a review of the claimed head and the head is the merge the gate's regeneration made from it
+// (regen.json, held to repo.RegenMerged on entry); the merge brings only the base and the regenerated file.
+func (g *gateRun) regenCarry(prev *reviewRow) bool {
+	return g.regenTo != "" && g.head == g.regenTo && prev.Head == g.claimed
 }
 
 func (g *gateRun) say(line string) {

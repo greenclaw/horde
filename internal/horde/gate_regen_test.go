@@ -240,15 +240,54 @@ func TestGateRegenLeadCheckRecordRerunShips(t *testing.T) {
 		!strings.HasPrefix(last, "gate: lead decides (lead check smoke on "+head[:7]+": no result recorded;") {
 		t.Fatalf("first run: %d %s", code, out)
 	}
-	if code, out := r.record("smoke", "pass", "ok\n"); code != 0 || !strings.Contains(out, "gate: recorded smoke pass on "+head[:7]) {
+	// on the claimed head: HORDE_HEAD, by which a ship command reads the record, is the accepted head
+	if code, out := r.record("smoke", "pass", "ok\n"); code != 0 || !strings.Contains(out, "gate: recorded smoke pass on "+claimed[:7]) {
 		t.Fatalf("record: %d %s", code, out)
 	}
 	code, out, last = r.gate()
 	if code != 0 || last != "gate: shipped (PR 7)" {
 		t.Fatalf("rerun: %d %s", code, out)
 	}
+	for _, kind := range []string{"reviewer", "silent-failure"} { // the rerun works on the merge; the claimed head's reviews carry
+		if !strings.Contains(out, "review "+kind+": carried over from "+claimed[:7]+" (the gate's regenerated merge of it, regen.json)\n") {
+			t.Errorf("review %s not carried to the merge:\n%s", kind, out)
+		}
+	}
 	pa, _ := readShip(t, filepath.Join(r.taskDir, "ship.json"))["post_accept"].(map[string]any)
 	if pa == nil || pa["regenerated"] != "gen.txt" || pa["from"] != claimed || pa["to"] != head {
 		t.Errorf("post_accept: %v", pa)
+	}
+}
+
+// regen.json naming a hand-made merge of a commit origin's Base does not hold is not a regeneration: the gate and
+// gate --record refuse the moved tree.
+func TestGateRegenRefusesAMergeOfAnotherBranch(t *testing.T) {
+	gitIdentity(t)
+	r := newShipGateRig(t, shipOn+"Regenerable: gen.txt -> "+regenScript+"\nLead checks before ship: smoke\n")
+	r.commitInWorktree("gen.txt", "task\n", "feat: gen")
+	r.claim(0)
+	r.originFiles(map[string]string{"c.txt": "c\n"})
+	testkit.Git(t, r.mainDir, "fetch", "-q", "origin")
+	r.answered()
+	claimed := r.headSHA
+	testkit.Git(t, r.mainDir, "branch", "side", r.baseSHA)
+	side := filepath.Join(t.TempDir(), "side")
+	testkit.Git(t, r.mainDir, "worktree", "add", "-q", side, "side")
+	testkit.Write(t, filepath.Join(side, "gen.txt"), "side\n")
+	testkit.Write(t, filepath.Join(side, "evil.go"), "package evil\n")
+	testkit.Git(t, side, "add", ".")
+	testkit.Git(t, side, "commit", "-q", "-m", "side")
+	exec.Command("git", "-C", r.worktree, "merge", "--no-ff", "--no-commit", "side").Run() // conflicts in gen.txt
+	testkit.Write(t, filepath.Join(r.worktree, "gen.txt"), "regenerated\n")
+	testkit.Git(t, r.worktree, "add", "gen.txt")
+	testkit.Git(t, r.worktree, "commit", "-q", "--no-edit")
+	to := r.treeHead()
+	testkit.Write(t, filepath.Join(r.taskDir, "regen.json"), `{"from":"`+claimed+`","to":"`+to+`","path":"gen.txt","ref":"origin/main","ts":"x"}`)
+	code, out, _ := r.gate()
+	if code != 1 || !strings.Contains(out, "(regen.json: the merge ") || !strings.Contains(out, "which origin/main does not contain)") {
+		t.Fatalf("gate: %d %s", code, out)
+	}
+	if code, out := r.record("smoke", "pass", "ok\n"); code != 1 || !strings.Contains(out, "is not at the claimed head") {
+		t.Fatalf("record: %d %s", code, out)
 	}
 }

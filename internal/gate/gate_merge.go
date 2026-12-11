@@ -31,9 +31,6 @@ const MergeRoundHeader = "# Fix round %d: a merge with the base, written by hord
 // A conflict only in the profile's Regenerable file is resolved here instead (regenerate), and the run goes on from the
 // merge it made.
 func (g *gateRun) clean(delivered []sentRow, bad int) int {
-	if g.regenTo != "" {
-		g.head = g.regenTo // an earlier run regenerated the claimed head; regen.json was checked on entry
-	}
 	_, profile, _ := g.shipKey()
 	regen, err := repo.ParseRegenerable(profile)
 	if err != nil {
@@ -410,10 +407,19 @@ func regenHead(dir string, sc report.StopCheck) (string, error) {
 	case regen.Path != rec.Path:
 		return "", fmt.Errorf("it names %s, the profile's Regenerable %q", rec.Path, regen.Path)
 	}
+	brief, err := os.ReadFile(filepath.Join(dir, "brief.md"))
+	if err != nil {
+		return "", err
+	}
+	header, _, _ := strings.Cut(string(brief), "\n## ") // only the header names the branch, as in RunGate
+	m := report.BaseBranchRe.FindStringSubmatch(header)
+	if m == nil || !usableRef(m[1]) || rec.Ref != "origin/"+m[1] {
+		return "", fmt.Errorf("it merged %q, not origin's branch of the brief's Base line", rec.Ref)
+	}
 	if err := treeAt(sc.Tree, rec.To); err != nil {
 		return "", err
 	}
-	if err := repo.RegenMerged(sc.Tree, rec.From, rec.To, regen.Path, repo.ParsePostAcceptPaths(profile)); err != nil {
+	if err := repo.RegenMerged(sc.Tree, rec.From, rec.To, "refs/remotes/"+rec.Ref, regen.Path, repo.ParsePostAcceptPaths(profile)); err != nil {
 		return "", err
 	}
 	return rec.To, nil
