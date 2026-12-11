@@ -283,13 +283,22 @@ func postTool(ev map[string]any) {
 		n, _ := strconv.Atoi(m[1])
 		e.Exit = &n
 	}
-	if e.BG { // no hook event fires at its end: report check reads the end from this transcript (report/ledger_bg.go)
+	if d, ok := callDuration(ev); e.BG && ok { // no hook event fires at its end: report check reads it from the transcript (report/ledger_bg.go)
 		e.Transcript = repo.Str(ev, "transcript_path")
-		if d, ok := ev["duration_ms"].(float64); ok && d > 0 { // the check dates from the call's start, as the brief's freshness rule needs
-			e.TS = e.TS.Add(-time.Duration(d * float64(time.Millisecond)))
-		}
+		e.TS = e.TS.Add(-d) // a bg run dates from the call's start; without a known start it never proves a check
 	}
 	_ = report.AppendLedger(filepath.Join(main, ".horde", "ledger", session+".jsonl"), e)
+}
+
+// callDuration is how long the call ran before this event: duration_ms, else the timeout after which it moved to the
+// background (tool_response.timedOutAfterMs); false when the event has neither.
+func callDuration(ev map[string]any) (time.Duration, bool) {
+	for _, v := range []any{ev["duration_ms"], repo.Nested(ev, "tool_response", "timedOutAfterMs")} {
+		if ms, ok := v.(float64); ok && ms >= 0 {
+			return time.Duration(ms * float64(time.Millisecond)), true
+		}
+	}
+	return 0, false
 }
 
 // backgroundMarked fails safe: any key naming "background", at any depth of tool_response, whose value is true, a
