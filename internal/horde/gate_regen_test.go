@@ -291,3 +291,18 @@ func TestGateRegenRefusesAMergeOfAnotherBranch(t *testing.T) {
 		t.Fatalf("record: %d %s", code, out)
 	}
 }
+
+// A filter or merge driver in the repository's own config (which the executor can write) stops the regeneration before
+// any git process could run it: the merge round goes out naming the key.
+func TestGateRegenRefusesARepositoryDriver(t *testing.T) {
+	r, _ := newRegenRig(t, regenScript, map[string]string{"gen.txt": "base\n"}, "")
+	testkit.Git(t, r.mainDir, "config", "merge.evil.driver", "true")
+	code, out, last := r.gate()
+	if code != 0 || last != "gate: merge round 1 sent (conflict with origin/main)" || r.shipLog() != "" {
+		t.Fatalf("%d %s", code, out)
+	}
+	r.cleanAt(r.headSHA)
+	if text := testkit.Read(t, filepath.Join(r.taskDir, "fix-round-1.md")); !strings.Contains(text, "The gate's regeneration of gen.txt failed at config: the repository's own git config defines merge.evil.driver;") {
+		t.Errorf("fix-round-1.md: %q", text)
+	}
+}

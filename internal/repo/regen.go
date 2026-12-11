@@ -170,3 +170,25 @@ func RegenMerged(dir, from, to, baseRef, regen string, globs []string) error {
 	}
 	return nil
 }
+
+// RepoDriver names the first filter or merge driver the repository's own config (local or worktree scope, includes
+// counted) defines: git status and add run filters and merge-tree runs merge drivers, chosen by .gitattributes, and a
+// sandbox can write both; a driver of the user's global config (git-lfs) is out of its reach. "" when there is none. horde commit and the gate's
+// regeneration refuse to run git in a tree whose repository defines one.
+func RepoDriver(tree string) (string, error) {
+	cmd := exec.Command("git", "-C", tree, "config", "--show-scope", "--get-regexp", `^(filter\.|merge\..*\.driver$)`)
+	out, err := cmd.Output()
+	if ee := (*exec.ExitError)(nil); errors.As(err, &ee) && ee.ExitCode() == 1 {
+		return "", nil // no such key
+	} else if err != nil {
+		return "", err
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		scope, rest, _ := strings.Cut(line, "\t")
+		if scope == "local" || scope == "worktree" {
+			key, _, _ := strings.Cut(rest, " ")
+			return key, nil
+		}
+	}
+	return "", nil
+}

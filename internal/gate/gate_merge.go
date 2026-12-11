@@ -254,6 +254,13 @@ func (g *gateRun) regenerate(regen repo.Regenerable, ref string) (head, failed s
 
 // resolve runs the steps of a regeneration in top: the failed step and why, "" when the merge is committed.
 func (g *gateRun) resolve(git func(...string) (string, int, error), top string, regen repo.Regenerable, ref string) (step, why string) {
+	// git merge, checkout and add run the filters and merge drivers .gitattributes picks, and the executor can write the
+	// repository's config: a driver of its own would run with the lead's rights
+	if key, err := repo.RepoDriver(top); err != nil {
+		return "config", repo.OneLine(err.Error(), 200)
+	} else if key != "" {
+		return "config", "the repository's own git config defines " + key + "; the gate runs no filter or merge driver"
+	}
 	full := "refs/remotes/" + ref
 	tree, conflicts, err := repo.MergeTree(top, g.head, full) // the result the resolution is held to, conflict markers included
 	switch {

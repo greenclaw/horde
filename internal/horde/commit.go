@@ -5,7 +5,6 @@ package horde
 // that horde ship would accept; it stages and commits in that one tree and never pushes.
 
 import (
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -81,7 +80,7 @@ func runCommit(args []string, stdout, stderr io.Writer) int {
 		return refuse("the tree %s that stop-check.json names is not the worktree %s of the task branch %s", sc.Tree, wt.Path, wt.Branch)
 	}
 	tree := wt.Path
-	if key, err := repoDriver(tree); err != nil || key != "" {
+	if key, err := repo.RepoDriver(tree); err != nil || key != "" {
 		if err != nil {
 			return refuse("git config in %s: %s", tree, report.FirstLine(err.Error()))
 		}
@@ -213,25 +212,4 @@ func withGitConfig(kv [][2]string) (func(), error) {
 			u()
 		}
 	}, nil
-}
-
-// repoDriver names the first filter or merge driver the repository's own config (local or worktree scope, includes
-// counted) defines: git status and add run filters and merge-tree runs merge drivers, chosen by .gitattributes, and a
-// sandbox can write both; a driver of the user's global config (git-lfs) is out of its reach. "" when there is none.
-func repoDriver(tree string) (string, error) {
-	cmd := exec.Command("git", "-C", tree, "config", "--show-scope", "--get-regexp", `^(filter\.|merge\..*\.driver$)`)
-	out, err := cmd.Output()
-	if ee := (*exec.ExitError)(nil); errors.As(err, &ee) && ee.ExitCode() == 1 {
-		return "", nil // no such key
-	} else if err != nil {
-		return "", err
-	}
-	for _, line := range strings.Split(string(out), "\n") {
-		scope, rest, _ := strings.Cut(line, "\t")
-		if scope == "local" || scope == "worktree" {
-			key, _, _ := strings.Cut(rest, " ")
-			return key, nil
-		}
-	}
-	return "", nil
 }
