@@ -91,7 +91,7 @@ func PostAcceptOnly(dir, from, to string, globs []string) bool {
 	if merges, err := GitOut("-C", dir, "rev-list", "--merges", from+".."+to); err != nil || merges != "" {
 		return false
 	}
-	out, err := exec.Command("git", "-C", dir, "log", "--format=", "--name-only", "-z", "--no-renames", from+".."+to).Output()
+	out, err := exec.Command("git", "-C", dir, "log", "--format=", "--name-only", "-z", "--no-renames", "--ignore-submodules=none", from+".."+to).Output()
 	if err != nil {
 		return false
 	}
