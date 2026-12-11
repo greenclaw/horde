@@ -79,3 +79,25 @@ func TestGateDevReviewSubagentConflict(t *testing.T) {
 		t.Fatalf("%d %s", code, out)
 	}
 }
+
+// Risk check: with another kind beside dev-review-gate, a conflict never sends a merge round past that kind's
+// findings: the lead gets them and the conflict on one line.
+func TestGateDevReviewConflictKeepsOtherFindings(t *testing.T) {
+	r := newGateRig(t, gateReviewAnswer)
+	r.setBrief("session", "lead (dev-review-gate + fresh reviewer)")
+	r.origin("b.txt", "theirs\n")
+	r.answered()
+	if code, out, _ := r.gate(); code != 2 {
+		t.Fatalf("reviewer: %d %s", code, out)
+	}
+	if code, out := horde(t, "review", r.taskDir, "dev-review-gate", testkit.ReviewFile(t, "Verdict: ship\nno findings")); code != 0 {
+		t.Fatalf("review: %d %s", code, out)
+	}
+	code, out, last := r.gate()
+	if code != 3 || !strings.HasPrefix(last, devLead) || !strings.HasSuffix(last, "; base check: origin/main conflicts with the head in b.txt)") {
+		t.Fatalf("%d %s", code, out)
+	}
+	if names, _ := filepath.Glob(filepath.Join(r.taskDir, "fix-round-*.md")); len(names) != 0 {
+		t.Errorf("a round was written past the reviewer's findings: %v", names)
+	}
+}

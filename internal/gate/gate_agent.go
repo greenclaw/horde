@@ -374,8 +374,10 @@ func (g *gateRun) decide(kinds, files []string, delivered []sentRow, bad int) in
 			return 130
 		case err != nil:
 			why = "; base check: " + err.Error()
-		case len(paths) > 0:
+		case len(paths) > 0 && othersClean(kinds, files):
 			return g.mergeConflict(ref, paths, delivered, bad)
+		case len(paths) > 0: // another kind's findings go out through the lead with the dev-review-gate ones
+			why = fmt.Sprintf("; base check: %s conflicts with the head in %s", ref, pathList(paths))
 		}
 		return g.lead("the brief names dev-review-gate: its findings go back through you; " + g.devReviewCall() + why)
 	}
@@ -405,6 +407,21 @@ func (g *gateRun) decide(kinds, files []string, delivered []sentRow, bad int) in
 		return g.lead("Mode: subagent: send the findings to the executor with SendMessage yourself")
 	}
 	return g.fixRound(body.String(), k, delivered, bad, reviewRound, "")
+}
+
+// othersClean: every kind but dev-review-gate has a parsed report without findings, so a merge round sent now loses
+// none of them (a later run reviews only the change).
+func othersClean(kinds, files []string) bool {
+	for i, kind := range kinds {
+		if kind == "dev-review-gate" {
+			continue
+		}
+		data, err := os.ReadFile(files[i])
+		if p := parseReview(string(data)); err != nil || p.bad != "" || len(p.findings) > 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // reviewArgsName holds the args of the printed dev-review-gate call as JSON, in the task dir.
@@ -651,7 +668,7 @@ func (g *gateRun) fixRound(findings string, k int, delivered []sentRow, bad int,
 		}
 		// the unsent round is of the other kind: its findings are not this run's, and this run's would go nowhere
 		if roundKindOf(path, string(text)) != kind {
-			now := map[roundKind]string{reviewRound: "the reviews now have findings", mergeRound: "the reviews are now clean and the base conflicts",
+			now := map[roundKind]string{reviewRound: "the reviews now have findings", mergeRound: "the base now conflicts with the head",
 				leadRound: "a lead check failed"}[kind]
 			return g.lead(fmt.Sprintf("fix-round-%d.md was never delivered and %s: remove it, then run horde gate again", n, now))
 		}
