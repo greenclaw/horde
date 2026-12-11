@@ -235,6 +235,22 @@ func ReadReviewRows(taskDir string) ([]reviewRow, error) {
 	return rows, nil
 }
 
+// carriedOver reports whether a row recorded on an earlier head stands for head: every commit after it touches only the
+// profile's Post-accept paths (repo.PostAcceptOnly), read in the main checkout. A git or profile error is false.
+func carriedOver(taskDir string, rows []reviewRow, head string) bool {
+	common, err := repo.CommonDir(taskDir)
+	if err != nil {
+		return false
+	}
+	main := filepath.Dir(common)
+	profile, err := os.ReadFile(filepath.Join(main, ".horde", "profile.md"))
+	if err != nil {
+		return false
+	}
+	globs := repo.ParsePostAcceptPaths(profile)
+	return slices.ContainsFunc(rows, func(r reviewRow) bool { return repo.PostAcceptOnly(main, r.Head, head, globs) })
+}
+
 // ReviewGate returns why the task may not ship for want of a recorded review, or "". skipHead is the head rule's skip
 // case (no head, or a dirty tree at the stop check): then any record suffices for the accepted head.
 func ReviewGate(taskDir string, head string, skipHead bool) string {
@@ -255,7 +271,7 @@ func ReviewGate(taskDir string, head string, skipHead bool) string {
 			missing = append(missing, "no "+k+" review recorded")
 		}
 	}
-	if !skipHead && !slices.ContainsFunc(rows, func(r reviewRow) bool { return r.Head == head }) {
+	if !skipHead && !slices.ContainsFunc(rows, func(r reviewRow) bool { return r.Head == head }) && !carriedOver(taskDir, rows, head) {
 		missing = append(missing, "no review recorded on the accepted head "+head)
 	}
 	if len(missing) == 0 {

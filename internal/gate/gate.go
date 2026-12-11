@@ -58,6 +58,7 @@ type gateRun struct {
 	dir, tree, base, head, mode string
 	branch                      string // the brief's Base branch, "" when it names none
 	standard                    string
+	globs                       []string // the profile's Post-accept paths: a review whose later commits touch only these is carried over
 	allow, deny                 []string // the tool rules of every agent
 	stdout, stderr              io.Writer
 	ctx                         context.Context // cancelled by SIGINT, SIGTERM or SIGHUP: every agent's group is killed
@@ -163,6 +164,7 @@ func RunGate(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	g.allow, g.deny = toolRules(g.tree)
 	g.standard = profileStandard(profile)
+	g.globs = repo.ParsePostAcceptPaths(profile)
 
 	rows, bad, err := deliveredRows(dir)
 	if err != nil {
@@ -415,13 +417,17 @@ func (g *gateRun) reviewPhase(kinds []string, model string, delivered []sentRow,
 				prev = r // the nearest earlier review, whatever the file order
 			}
 		}
+		if onHead == nil && g.carries(kind, prev) {
+			onHead = prev
+			fmt.Fprintf(g.stdout, "review %s: carried over from %.7s (later commits touch only Post-accept paths)\n", kind, prev.Head)
+		}
 		var recorded string
 		again := false // the one record on the head asks for the re-run a failed or interrupted run did not finish
 		if onHead != nil {
 			recorded = filepath.Join(g.dir, "reviews", filepath.Base(onHead.File))
 			data, err := os.ReadFile(recorded)
 			again = kind != "dev-review-gate" && err == nil && parseReview(string(data)).prose != "" &&
-				len(slices.DeleteFunc(slices.Clone(rows), func(r reviewRow) bool { return r.Kind != kind || r.Head != g.head })) == 1
+				len(slices.DeleteFunc(slices.Clone(rows), func(r reviewRow) bool { return r.Kind != kind || r.Head != onHead.Head })) == 1
 		}
 		switch {
 		case onHead != nil && !again:
@@ -467,6 +473,21 @@ func (g *gateRun) reviewPhase(kinds []string, model string, delivered []sentRow,
 		return 2
 	}
 	return g.decide(kinds, files, delivered, bad)
+}
+
+// carries reports whether prev, the nearest earlier review of kind, stands for the head: every later commit touches
+// only Post-accept paths (repo.PostAcceptOnly). A review with findings or off the format is not carried (dev-review-gate
+// goes to the lead anyway): a docs commit may answer its findings, and the same findings must not go out again.
+func (g *gateRun) carries(kind string, prev *reviewRow) bool {
+	if prev == nil || !repo.PostAcceptOnly(g.tree, prev.Head, g.head, g.globs) {
+		return false
+	}
+	if kind == "dev-review-gate" {
+		return true
+	}
+	data, err := os.ReadFile(filepath.Join(g.dir, "reviews", filepath.Base(prev.File)))
+	p := parseReview(string(data))
+	return err == nil && p.bad == "" && len(p.findings) == 0
 }
 
 func (g *gateRun) say(line string) {
