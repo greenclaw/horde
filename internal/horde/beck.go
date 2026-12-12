@@ -16,7 +16,7 @@ import (
 	"horde/internal/report"
 )
 
-const beckUsage = "usage: horde beck [--name <part>] [--on|--off [--session <id> [--force]]|--settings-only] [dir] [-- agent-deck launch flags]\n       --name <part> ([a-z0-9-]+) titles the beck <repo>-<part>-beck; with --on/--off it switches that beck only (not with --session)\n       --session names a session whose title is not a beck title of the repository only together with --force"
+const beckUsage = "usage: horde beck [--name <part>] [--on|--off [--session <id> [--force]]|--settings-only] [dir] [-- agent-deck launch flags]\n       --name <part> ([a-z0-9-]+) titles the beck <repo>-<part>-beck; with --on/--off it switches that beck only (not with --session or --settings-only)\n       --session names a session whose title is not a beck title of the repository only together with --force"
 
 // ponytail: no leading dash, so "--name --on" never reads a flag as the part
 var beckPartRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
@@ -228,7 +228,7 @@ func beckPrepare(main string, forceOn bool) (beckPlan, error) {
 		"Work for another repository goes to that repository's beck: when none runs, start it with horde spawn <repo dir> --message-file <handover file>.\n"+
 		"Commands run outside the sandbox only when the command line starts with them: run horde gate, critique, review and model bare, with an absolute task path, never inside a cd subshell, after a variable assignment or with &.\n"+
 		"A line holding git -C, a backtick or $( stays sandboxed: run git fetch and git push in the tree itself, and give a profile value with a backtick or $( as horde profile set <key> --value-file <file under .horde/>.\n"+
-		"The owner switches this experiment off with horde beck --off.\n", filepath.Base(main), main, strings.Join(p.code, ", "))
+		"The owner switches this experiment off with horde beck --off (every beck of this repository; one beck with --name <part>).\n", filepath.Base(main), main, strings.Join(p.code, ", "))
 	return p, repo.WriteAtomic(p.role, []byte(role))
 }
 
@@ -445,7 +445,7 @@ func runBeck(args []string, stdout, stderr io.Writer) int {
 	if dir == "" {
 		dir = "."
 	}
-	if (session != "" || force) && (mode != "--on" && mode != "--off" || session == "") || part != "" && session != "" {
+	if (session != "" || force) && (mode != "--on" && mode != "--off" || session == "") || part != "" && (session != "" || mode == "--settings-only") {
 		fmt.Fprintln(stderr, beckUsage)
 		return 64
 	}
@@ -486,9 +486,9 @@ func beckStart(main, abs, title string, pass []string, settingsOnly bool, stdout
 		fmt.Fprintln(stdout, p.settings)
 		return 0
 	}
-	// agent-deck silently drops a launch whose title exists (any state)
+	// agent-deck silently drops a launch whose title exists (any state): a handover would be lost behind exit 0
 	if m := existingSession(title); m != "" {
-		return fail("%s", m)
+		return fail("%s; to hand work to a running beck, agent-deck session send %s instead", m, title)
 	}
 	launch := append([]string{"launch", "-c", "claude", "-t", title, "-g", filepath.Base(main),
 		"-model", "opus", "-effort", "high", "-no-parent", "-json", "-extra-arg", "--settings", "-extra-arg", p.settings,

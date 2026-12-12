@@ -80,12 +80,8 @@ func runSpawn(args []string, stdout, stderr io.Writer) int {
 	if err := beckConsented(main); err != nil {
 		return fail("%v", err)
 	}
-	// agent-deck silently drops a launch whose title exists (any state): the handover would be lost behind exit 0
-	title := beckTitle(main, part)
-	if m := existingSession(title); m != "" {
-		return fail("%s; to hand work to a running beck, agent-deck session send %s instead", m, title)
-	}
-	return beckStart(main, abs, title, []string{"-message-file", msg}, false, stdout, stderr, fail)
+	// beckStart refuses an existing session of the title (any state), naming agent-deck session send
+	return beckStart(main, abs, beckTitle(main, part), []string{"-message-file", msg}, false, stdout, stderr, fail)
 }
 
 // beckConsented is nil when the owner launched a beck in main or switched one on there before: a "launch" or "on" row for

@@ -45,7 +45,8 @@ func TestBeckNameLaunchesPartTitle(t *testing.T) {
 	// the same title again, in any state, is refused before a launch
 	testkit.Write(t, filepath.Join(f.dir, "rows.json"), `[{"id":"b2","title":"`+base+`-site-beck","status":"stopped"}]`)
 	out.Reset()
-	if code := run([]string{"beck", "--name=site", main}, &out, &errb); code != 1 || !strings.Contains(out.String(), "session "+base+"-site-beck exists (state stopped)") {
+	if code := run([]string{"beck", "--name=site", main}, &out, &errb); code != 1 || !strings.Contains(out.String(), "session "+base+"-site-beck exists (state stopped)") ||
+		!strings.Contains(out.String(), "agent-deck session send "+base+"-site-beck") {
 		t.Errorf("existing title: exit %d: %s", code, out.String())
 	}
 	if l := f.launches(); len(l) != 1 {
@@ -65,6 +66,9 @@ func TestBeckNameRefusesBadPart(t *testing.T) {
 	var out, errb bytes.Buffer
 	if code := run([]string{"beck", main, "--name"}, &out, &errb); code != 64 {
 		t.Errorf("--name without a value: exit %d", code)
+	}
+	if code := run([]string{"beck", "--settings-only", "--name", "site", main}, &out, &errb); code != 64 { // the settings have no name
+		t.Errorf("--name with --settings-only: exit %d", code)
 	}
 	if c := f.calls(); len(c) != 0 {
 		t.Errorf("agent-deck called: %q", c)
@@ -147,8 +151,11 @@ func TestTasksLeadFilter(t *testing.T) {
 	}
 	brief("A-open", "r-site-beck")
 	brief("B-reported", "r-beck")
+	// another field after Lead session, or none at all, still gives the bare title
+	testkit.Write(t, filepath.Join(repo, ".horde", "tasks", "C-blocked", "brief.md"), "# Task C\nLead session: r-site-beck     Ticket: none\n")
+	testkit.Write(t, filepath.Join(repo, ".horde", "tasks", "D-failed", "brief.md"), "# Task D\nTicket: none     Lead session: r-site-beck\n")
 	var out, errb bytes.Buffer
-	if code := run([]string{"tasks", "--lead", "r-site-beck", repo}, &out, &errb); code != 0 || out.String() == "" || strings.Count(out.String(), "\n") != 1 || !strings.HasPrefix(out.String(), "A-open  open") {
+	if code := run([]string{"tasks", "--lead", "r-site-beck", repo}, &out, &errb); code != 0 || strings.Count(out.String(), "\n") != 3 || !strings.HasPrefix(out.String(), "A-open  open") || !strings.Contains(out.String(), "C-blocked") || !strings.Contains(out.String(), "D-failed") {
 		t.Errorf("--lead r-site-beck: exit %d: %q %q", code, out.String(), errb.String())
 	}
 	out.Reset()

@@ -58,11 +58,11 @@ func TaskState(dir string) (state, detail, file string, finished bool) {
 
 var (
 	leadSessionRe = regexp.MustCompile(`(?m)Lead session:[ \t]*(.*)`)
-	nextFieldRe   = regexp.MustCompile(`\s+Base:`)
+	nextFieldRe   = regexp.MustCompile(`\s{2,}\S[^:]*:|\s+Base:`) // the next header field: two or more spaces, then a key
 )
 
 // briefLead is the Lead session field of a brief's header (the text before the first "## " section); "" when absent.
-// ponytail: same parse as internal/watch briefLeadSession; lift to internal/report if a third reader appears
+// ponytail: internal/watch briefLeadSession cuts only at Base:; lift one parser to internal/report when a third reader appears
 func briefLead(path string) string {
 	data, _ := os.ReadFile(path)
 	header, _, _ := strings.Cut(string(data), "\n## ")
