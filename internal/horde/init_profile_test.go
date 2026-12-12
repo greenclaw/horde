@@ -149,3 +149,53 @@ func TestInitAskWritesAnswers(t *testing.T) {
 		t.Errorf("answered lines must not stay marked:\n%s\n%q", got, actions)
 	}
 }
+
+func TestShipScriptPicksRunnableScript(t *testing.T) {
+	dir := t.TempDir()
+	write := func(rel string, mode os.FileMode) {
+		p := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("x\n"), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("scripts/ship.md", 0o644)
+	write("scripts/ship-lib.sh", 0o644)
+	if got, _ := shipScript(dir); got != "" {
+		t.Errorf("non-executable files chosen: %q", got)
+	}
+	write("scripts/ship.sh", 0o755)
+	if got, _ := shipScript(dir); got != "scripts/ship.sh {pr}" {
+		t.Errorf("executable script: %q", got)
+	}
+	write(".claude/scripts/ship-a.sh", 0o755)
+	write(".claude/scripts/ship-watch.sh", 0o755)
+	if got, _ := shipScript(dir); got != ".claude/scripts/ship-watch.sh {pr}" {
+		t.Errorf("ship-watch.sh must win over a script sorted before it: %q", got)
+	}
+}
+
+func TestTopLevelSplitBeforeFirstCommitSkipsIgnored(t *testing.T) {
+	dir := t.TempDir()
+	testkit.Git(t, dir, "init", "-q")
+	for _, p := range []string{".gitignore", "node_modules/m.js", "src/a.go", "README.md"} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, p)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		testkit.Write(t, filepath.Join(dir, p), "node_modules/\n")
+	}
+	code, open := topLevelSplit(dir)
+	if strings.Join(code, ",") != ".gitignore,src" || strings.Join(open, ",") != "README.md,.horde" {
+		t.Errorf("code %q open %q", code, open)
+	}
+}
+
+func TestAskProfileKeepsPartialLastLine(t *testing.T) {
+	lines := []derived{{"Setup", "uv sync", "uv.lock"}, {"Beck", "on", "new"}}
+	answers := askProfile(strings.NewReader("make setup"), &strings.Builder{}, profileMD, lines)
+	if answers[0].value != "make setup" || answers[1].value != "on" {
+		t.Errorf("answers = %v", answers)
+	}
+}

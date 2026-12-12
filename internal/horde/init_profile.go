@@ -62,22 +62,24 @@ func migrationDirs(tracked []string) []string {
 	return dirs
 }
 
-// shipScript is the ship command of a repository ship script (.claude/scripts/ship*, then scripts/ship*), or "";
+// shipScript is the ship command of a repository ship script, or "": .claude/scripts/ship-watch.sh, then
+// scripts/ship/main.go, then the first executable regular file matching .claude/scripts/ship* or scripts/ship*;
 // hasOrigin says whether the repository has an origin remote.
 func shipScript(root string) (ship string, hasOrigin bool) {
 	_, err := repo.GitOut("-C", root, "remote", "get-url", "origin")
 	hasOrigin = err == nil
+	switch {
+	case repo.FileExists(filepath.Join(root, ".claude", "scripts", "ship-watch.sh")):
+		return ".claude/scripts/ship-watch.sh {pr}", hasOrigin
+	case repo.FileExists(filepath.Join(root, "scripts", "ship", "main.go")):
+		return "make -s ship-bin && bin/horde-ship {pr}", hasOrigin
+	}
 	for _, pattern := range []string{".claude/scripts/ship*", "scripts/ship*"} {
 		matches, _ := filepath.Glob(filepath.Join(root, pattern))
 		sort.Strings(matches)
 		for _, m := range matches {
-			rel, _ := filepath.Rel(root, m)
-			st, err := os.Stat(m)
-			switch {
-			case err != nil:
-			case st.IsDir() && rel == filepath.Join("scripts", "ship") && repo.FileExists(filepath.Join(m, "main.go")):
-				return "make -s ship-bin && bin/horde-ship {pr}", hasOrigin
-			case st.Mode().IsRegular():
+			if st, err := os.Stat(m); err == nil && st.Mode().IsRegular() && st.Mode()&0o111 != 0 {
+				rel, _ := filepath.Rel(root, m)
 				return filepath.ToSlash(rel) + " {pr}", hasOrigin
 			}
 		}
@@ -94,20 +96,23 @@ func docsLike(name string) bool {
 	return strings.HasSuffix(name, ".md") || strings.HasPrefix(name, "LICENSE")
 }
 
-// topLevelSplit splits the tracked top-level entries (the entries on disk minus .git before the first commit) into
-// Code dirs and Open dirs; .horde is always open.
+// topLevelSplit splits the tracked top-level entries into Code dirs and Open dirs; before the first commit it takes
+// the entries on disk minus .git and what git ignores (node_modules, .venv). .horde is always open.
 func topLevelSplit(root string) (code, open []string) {
 	var names []string
 	if out, err := repo.GitOut("-c", "core.quotepath=off", "-C", root, "ls-tree", "--name-only", "HEAD"); err == nil {
 		if out != "" {
 			names = strings.Split(out, "\n")
 		}
-	} else if entries, err := os.ReadDir(root); err == nil {
-		for _, e := range entries {
-			if e.Name() != ".git" {
-				names = append(names, e.Name())
+	} else if out, err := repo.GitOut("-c", "core.quotepath=off", "-C", root, "ls-files", "-co", "--exclude-standard", "--directory"); err == nil {
+		seen := map[string]bool{}
+		for _, p := range strings.Split(out, "\n") {
+			if n, _, _ := strings.Cut(p, "/"); n != "" && !seen[n] {
+				seen[n] = true
+				names = append(names, n)
 			}
 		}
+		sort.Strings(names)
 	}
 	for _, n := range names {
 		if docsLike(n) {
