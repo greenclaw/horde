@@ -132,6 +132,7 @@ func TestProfileSetLineForms(t *testing.T) {
 		{"Foo (note: x): v\n", "Foo", "new", "Foo (note: x): new\n"},
 		{"Lint: a <!-- one --> <!-- two -->\n", "Lint", "b", "Lint: b <!-- one --> <!-- two -->\n"},
 		{"Post_accept: a\n", "Post_accept", "b", "Post_accept: b\n"},
+		{"Setup: uv sync <!-- derived: uv.lock --> <!-- tmpl -->\n", "Setup", "make setup", "Setup: make setup <!-- tmpl -->\n"},
 	} {
 		main, p := profileSetRepo(t, c.before)
 		if code, out := profileSet(main, c.key, c.value); code != 0 {
