@@ -95,6 +95,13 @@ func TestBeckSwitchTwoBecks(t *testing.T) {
 	if !strings.Contains(out.String(), "b-site ("+base+"-site-beck) unrestricted, restarted") {
 		t.Errorf("output: %s", out.String())
 	}
+	// one named beck off leaves the repository-wide Beck: on, so a plain start still passes the Beck check
+	if p := testkit.Read(t, filepath.Join(main, ".horde", "profile.md")); !strings.Contains(p, "Beck: on\n") {
+		t.Errorf("profile after --off --name:\n%s", p)
+	}
+	if _, err := beckPrepare(main, false); err != nil {
+		t.Errorf("a start after --off --name: %v", err)
+	}
 	out.Reset()
 	if code := run([]string{"beck", "--on", main}, &out, &errb); code != 0 {
 		t.Fatalf("--on: exit %d: %s%s", code, out.String(), errb.String())

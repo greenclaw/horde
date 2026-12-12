@@ -530,15 +530,18 @@ func beckSwitch(main string, on bool, id, part string, force bool, stdout io.Wri
 		fmt.Fprintf(stdout, "beck: no beck session matched %s in %s; pass a session id: horde beck --%s --session <id>\n", beckTitle(main, part), main, event)
 		return 1
 	}
-	profile := filepath.Join(main, ".horde", "profile.md")
-	data, err := os.ReadFile(profile)
-	if err != nil {
-		return fail("no %s: run horde init first", profile)
+	// Beck: is repository-wide: one named beck switched off must not refuse every later start, so --name leaves it as it is
+	if part == "" {
+		profile := filepath.Join(main, ".horde", "profile.md")
+		data, err := os.ReadFile(profile)
+		if err != nil {
+			return fail("no %s: run horde init first", profile)
+		}
+		if err := repo.WriteAtomic(profile, []byte(setProfileKey(string(data), "Beck", value))); err != nil {
+			return fail("%v", err)
+		}
+		fmt.Fprintf(stdout, "beck: Beck: %s in %s\n", value, profile)
 	}
-	if err := repo.WriteAtomic(profile, []byte(setProfileKey(string(data), "Beck", value))); err != nil {
-		return fail("%v", err)
-	}
-	fmt.Fprintf(stdout, "beck: Beck: %s in %s\n", value, profile)
 	for _, s := range sessions {
 		extra, instr := []string{"session", "set", s.ID, "extra-args", ""}, []string{"session", "set", s.ID, "instructions-file", ""}
 		if on {

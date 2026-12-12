@@ -1,4 +1,4 @@
-<!-- horde-version: 21 -->
+<!-- horde-version: 22 -->
 # Horde in this repository
 
 Horde is the delegation contract for this repo. Read this file before you hand work to another agent or session. Project specifics are in `profile.md` next to it. This file is managed by `horde init`: local edits survive, but then updates stop until you remove the edit.
@@ -22,7 +22,7 @@ Do not delegate judgement (unclear requirements, an architecture choice), a loca
 4. The launch message is: task id, a neutral verb, the absolute brief path. Nothing else: hooks read that message.
 
 ## Beck (experiment)
-A coordinator launched by `horde beck` is a beck: its sandbox and permission rules refuse writes to the profile's `Code dirs` in every tree of the repository, so all code goes to executors. A beck launches them only with `horde launch <task dir> --harness claude|kimi` (a child session in its own worktree; subagent mode is closed to it). `Beck:` in `profile.md` holds the state; the owner switches it with `horde beck --off` and `--on`.
+A coordinator launched by `horde beck` is a beck: its sandbox and permission rules refuse writes to the profile's `Code dirs` in every tree of the repository, so all code goes to executors. A beck launches them only with `horde launch <task dir> --harness claude|kimi` (a child session in its own worktree; subagent mode is closed to it). `Beck:` in `profile.md` holds the state; the owner switches it with `horde beck --off` and `--on` (every beck of the repository, or one with `--name <part>`).
 
 ## Who owns what
 - Lead (you): spec, plan critique (once, before launch), acceptance, the package reviewer, integration, the review gate on the integrated branch, push, PR, merge.
