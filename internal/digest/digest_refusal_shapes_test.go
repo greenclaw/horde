@@ -55,11 +55,24 @@ func TestDigestRefusalShapes(t *testing.T) {
 	}
 }
 
+// A command is shown as written: it was never escaped, so what looks like an entity in it is its own text.
 func TestDigestSampleFromREPLCode(t *testing.T) {
 	e := newDigestEnv(t)
 	ts := "2026-11-15T10:00:00Z"
-	e.transcript(t, "personal", "s1.jsonl", toolUse(ts, "A", "REPL", obj{"code": "cd &amp;&amp; ls", "description": "d"}), refusal(ts, "A", cdText))
-	if got := digestJSON(t, "personal").Groups[cdKey].Samples; !reflect.DeepEqual(got, []string{"cd && ls"}) {
+	const code = "curl 'x?a=1&copy=2' | grep '&amp;'"
+	e.transcript(t, "personal", "s1.jsonl", toolUse(ts, "A", "REPL", obj{"code": code, "description": "d"}), refusal(ts, "A", cdText))
+	if got := digestJSON(t, "personal").Groups[cdKey].Samples; !reflect.DeepEqual(got, []string{code}) {
 		t.Errorf("samples %q", got)
 	}
+}
+
+// A script result quoted in another script result is escaped twice.
+func TestDigestTwiceEscapedReason(t *testing.T) {
+	e := newDigestEnv(t)
+	ts := "2026-11-15T10:00:00Z"
+	text := func(log string) string {
+		return "Pre" + "ToolUse:Bash hook error: write " + log + " by an absolute path"
+	}
+	e.transcript(t, "personal", "s1.jsonl", refusal(ts, "A", text("<log>")), refusal(ts, "B", text("&amp;lt;log&amp;gt;")))
+	wantGroup(t, digestJSON(t, "personal"), "Bash: write <log> by an absolute path", 2, 2, 0, 0, 0)
 }

@@ -111,8 +111,10 @@ func rowEvents(row map[string]any, add func(rowEvent)) {
 		for i, m := range refusalRe.FindAllStringSubmatchIndex(text, -1) {
 			reason, _, _ := strings.Cut(text[m[1]:], "\n")
 			reason, _, _ = strings.Cut(reason, "</tool_use_error>")
-			// a script result carries the reason with HTML entities: one refusal, one label
-			reason = html.UnescapeString(reason)
+			// a script result carries the reason with HTML entities, one quoting another twice: one refusal, one label
+			for plain := html.UnescapeString(reason); plain != reason; plain = html.UnescapeString(reason) {
+				reason = plain
+			}
 			reason = strings.TrimRight(reason, `",.`) // the same refusal quoted in a script result (refused: "…." / message: "…",) gets the same label
 			id := repo.Str(item, "tool_use_id")
 			if i > 0 { // several refused calls in one script result: one event each

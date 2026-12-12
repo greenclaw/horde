@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"html"
 	"maps"
 	"regexp"
 	"slices"
@@ -205,7 +204,7 @@ func collectCommands(path string, buf []byte, wanted map[string]occurrence, cand
 						continue
 					}
 					added[o.key+"\x00"+command] = true
-					cands[o.key] = append(cands[o.key], newSample(o, id, html.UnescapeString(command)))
+					cands[o.key] = append(cands[o.key], newSample(o, id, command))
 				}
 				delete(refused, id)
 			}
