@@ -184,8 +184,12 @@ func collectCommands(path string, buf []byte, wanted map[string]occurrence, cand
 			switch rawString(item["type"]) {
 			case "tool_use":
 				id := rawString(item["id"])
-				if _, ok := refused[id]; ok || rawString(item["name"]) == "REPL" {
+				name := rawString(item["name"])
+				if _, ok := refused[id]; ok || name == "REPL" {
 					inputs[id] = commandOf(item["input"])
+					if name == "Poll" { // its input only says how to wait: the refused call ran in a script
+						inputs[id] = ""
+					}
 				}
 			case "tool_result":
 				id := rawString(item["tool_use_id"])

@@ -66,6 +66,20 @@ func TestDigestSampleFromREPLCode(t *testing.T) {
 	}
 }
 
+// A Poll's input is never the refused command, whatever it holds.
+func TestDigestPollWithInputSampledByScript(t *testing.T) {
+	e := newDigestEnv(t)
+	ts := "2026-11-15T10:00:00Z"
+	header := `<event kind="repl-eval" at="x" eval="4">` + "\n<refused>" + pdBash + "cd is blocked</refused>"
+	e.transcript(t, "personal", "s1.jsonl",
+		toolUse(ts, "R", "REPL", obj{"code": "the script"}), refusal(ts, "R", "(dispatched #4)"),
+		toolUse(ts, "P", "Poll", obj{"timeoutMs": 1000}), refusal(ts, "P", header))
+	got := digestJSON(t, "personal").Groups["Bash: cd is blocked"].Samples
+	if !reflect.DeepEqual(got, []string{"the script"}) {
+		t.Errorf("samples %q", got)
+	}
+}
+
 // A script result quoted in another script result is escaped twice.
 func TestDigestTwiceEscapedReason(t *testing.T) {
 	e := newDigestEnv(t)
