@@ -259,8 +259,8 @@ func TestBeckLaunchArgvAndLog(t *testing.T) {
 		"-model", "opus", "-effort", "high", "-no-parent", "-json",
 		"-extra-arg", "--settings", "-extra-arg", filepath.Join(repo.RealPath(data), beckID(main)+".json"),
 		"-instructions-file", filepath.Join(repo.RealPath(data), beckID(main)+".md"), "-model", "sonnet", main}
-	if got := f.calls(); len(got) != 1 || !reflect.DeepEqual(got[0], want) {
-		t.Errorf("calls = %q\nwant %q", got, want)
+	if got := f.launches(); len(got) != 1 || !reflect.DeepEqual(got[0], want) { // launches: the start lists sessions first
+		t.Errorf("launches = %q\nwant %q", got, want)
 	}
 	rows := strings.Split(strings.TrimSpace(testkit.Read(t, filepath.Join(data, "log.jsonl"))), "\n")
 	var row map[string]string

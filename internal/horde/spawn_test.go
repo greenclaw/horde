@@ -19,7 +19,7 @@ func spawnRepo(t *testing.T, profile string) (f *beckFake, main, msg string) {
 	main = beckRepo(t, profile)
 	msg = filepath.Join(t.TempDir(), "handover.md")
 	testkit.Write(t, msg, "update the docs\n")
-	if err := beckLog(main, "launch", "owner-1"); err != nil { // the owner launched this repository's beck once
+	if err := beckLog(main, "launch", "owner-1", ""); err != nil { // the owner launched this repository's beck once
 		t.Fatal(err)
 	}
 	t.Chdir(t.TempDir())
@@ -120,7 +120,7 @@ func TestSpawnRefusals(t *testing.T) {
 		}, "Beck is off"},
 		{"no profile", "", func(t *testing.T, _, msg string) []string {
 			other, _ := testkit.Repo(t)
-			if err := beckLog(repo.RealPath(other), "on", "owner-2"); err != nil {
+			if err := beckLog(repo.RealPath(other), "on", "owner-2", ""); err != nil {
 				t.Fatal(err)
 			}
 			return []string{other, "--message-file", msg}
