@@ -16,7 +16,49 @@ import (
 	"horde/internal/report"
 )
 
-const beckUsage = "usage: horde beck [--on|--off [--session <id> [--force]]|--settings-only] [dir] [-- agent-deck launch flags]\n       --session names a session whose title is not <repo>-beck only together with --force"
+const beckUsage = "usage: horde beck [--name <part>] [--on|--off [--session <id> [--force]]|--settings-only] [dir] [-- agent-deck launch flags]\n       --name <part> ([a-z0-9-]+) titles the beck <repo>-<part>-beck; with --on/--off it switches that beck only (not with --session or --settings-only)\n       --session names a session whose title is not a beck title of the repository only together with --force"
+
+// ponytail: no leading dash, so "--name --on" never reads a flag as the part
+var beckPartRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
+
+// beckTitle is the agent-deck title of main's beck: <repo>-beck, or <repo>-<part>-beck with a part name. The name changes the
+// title only: every beck of a repository has the same settings, role text and sandbox.
+func beckTitle(main, part string) string {
+	if part == "" {
+		return filepath.Base(main) + "-beck"
+	}
+	return filepath.Base(main) + "-" + part + "-beck"
+}
+
+// isBeckTitle tells whether title is one of main's beck titles.
+func isBeckTitle(main, title string) bool {
+	if title == beckTitle(main, "") {
+		return true
+	}
+	part, ok := strings.CutPrefix(title, filepath.Base(main)+"-")
+	part, ok2 := strings.CutSuffix(part, "-beck")
+	return ok && ok2 && beckPartRe.MatchString(part)
+}
+
+// beckName reads the value of --name at args[i] ("--name <part>" or "--name=<part>"): the part, the index of its last word,
+// and whether args[i] is the flag at all; a missing or bad part is "" with ok true.
+func beckName(args []string, i int) (part string, next int, ok bool) {
+	a := args[i]
+	switch {
+	case a == "--name" && i+1 < len(args):
+		part, next = args[i+1], i+1
+	case a == "--name":
+		return "", i, true
+	case strings.HasPrefix(a, "--name="):
+		part, next = strings.TrimPrefix(a, "--name="), i
+	default:
+		return "", i, false
+	}
+	if !beckPartRe.MatchString(part) {
+		return "", next, true
+	}
+	return part, next, true
+}
 
 // beckExcluded run outside the sandbox (they need the network, the keychain or agent-deck's state). Every entry is an exact
 // subcommand prefix: a generic "horde *", "agent-deck *" or "gh *" would let the beck switch its own restriction off, launch an
@@ -186,7 +228,7 @@ func beckPrepare(main string, forceOn bool) (beckPlan, error) {
 		"Work for another repository goes to that repository's beck: when none runs, start it with horde spawn <repo dir> --message-file <handover file>.\n"+
 		"Commands run outside the sandbox only when the command line starts with them: run horde gate, critique, review and model bare, with an absolute task path, never inside a cd subshell, after a variable assignment or with &.\n"+
 		"A line holding git -C, a backtick or $( stays sandboxed: run git fetch and git push in the tree itself, and give a profile value with a backtick or $( as horde profile set <key> --value-file <file under .horde/>.\n"+
-		"The owner switches this experiment off with horde beck --off.\n", filepath.Base(main), main, strings.Join(p.code, ", "))
+		"The owner switches this experiment off with horde beck --off (every beck of this repository; one beck with --name <part>).\n", filepath.Base(main), main, strings.Join(p.code, ", "))
 	return p, repo.WriteAtomic(p.role, []byte(role))
 }
 
@@ -308,7 +350,7 @@ func beckSettings(main, beckDir string, code []string) map[string]any {
 }
 
 // beckLog appends one row to <data dir>/beck/log.jsonl: when the restriction was launched, switched on or off.
-func beckLog(main, event, session string) error {
+func beckLog(main, event, session, title string) error {
 	data, err := repo.DataDir()
 	if err != nil {
 		return err
@@ -322,7 +364,8 @@ func beckLog(main, event, session string) error {
 		Repo    string `json:"repo"`
 		Event   string `json:"event"`
 		Session string `json:"session"`
-	}{time.Now().Format(time.RFC3339), main, event, session})
+		Title   string `json:"title"`
+	}{time.Now().Format(time.RFC3339), main, event, session, title})
 	return beckAppend(dir, row)
 }
 
@@ -336,9 +379,9 @@ func beckAppend(dir string, row []byte) error {
 	return errors.Join(err, f.Close())
 }
 
-// beckSessions are the repository's beck sessions: titled <repo>-beck (or, with id, that session), with a path in the main
-// checkout or under it.
-func beckSessions(main, id string, force bool) (*deck.Deck, []deck.DeckSession, error) {
+// beckSessions are the repository's beck sessions: every beck title (<repo>-beck and each <repo>-<part>-beck), or with part
+// only that beck's title, or with id that session; with a path in the main checkout or under it.
+func beckSessions(main, id, part string, force bool) (*deck.Deck, []deck.DeckSession, error) {
 	d, err := deck.ReadDeck()
 	if err != nil {
 		return nil, nil, err
@@ -346,9 +389,10 @@ func beckSessions(main, id string, force bool) (*deck.Deck, []deck.DeckSession, 
 	var out []deck.DeckSession
 	for _, s := range d.All {
 		p := repo.RealPath(s.Path)
-		if (id == "" && s.Title == filepath.Base(main)+"-beck" || id != "" && s.ID == id) && (p == main || strings.HasPrefix(p, main+string(filepath.Separator))) {
-			if id != "" && !force && s.Title != filepath.Base(main)+"-beck" { // an executor's id must not be switched by mistake
-				return nil, nil, fmt.Errorf("session %s is titled %q, not %s-beck: pass --force to switch it anyway", s.ID, s.Title, filepath.Base(main))
+		byTitle := part == "" && isBeckTitle(main, s.Title) || part != "" && s.Title == beckTitle(main, part)
+		if (id == "" && byTitle || id != "" && s.ID == id) && (p == main || strings.HasPrefix(p, main+string(filepath.Separator))) {
+			if id != "" && !force && !isBeckTitle(main, s.Title) { // an executor's id must not be switched by mistake
+				return nil, nil, fmt.Errorf("session %s is titled %q, not a beck title of %s: pass --force to switch it anyway", s.ID, s.Title, filepath.Base(main))
 			}
 			out = append(out, s)
 		}
@@ -365,10 +409,18 @@ func runBeck(args []string, stdout, stderr io.Writer) int {
 			break
 		}
 	}
-	var session string
+	var session, part string
 	var force bool
 	for i := 0; i < len(args); i++ {
 		a := args[i]
+		if p, next, ok := beckName(args, i); ok {
+			if p == "" || part != "" {
+				fmt.Fprintln(stderr, beckUsage)
+				return 64
+			}
+			part, i = p, next
+			continue
+		}
 		switch {
 		case a == "--session" && i+1 < len(args):
 			i++
@@ -393,7 +445,7 @@ func runBeck(args []string, stdout, stderr io.Writer) int {
 	if dir == "" {
 		dir = "."
 	}
-	if (session != "" || force) && (mode != "--on" && mode != "--off" || session == "") {
+	if (session != "" || force) && (mode != "--on" && mode != "--off" || session == "") || part != "" && (session != "" || mode == "--settings-only") {
 		fmt.Fprintln(stderr, beckUsage)
 		return 64
 	}
@@ -412,16 +464,16 @@ func runBeck(args []string, stdout, stderr io.Writer) int {
 	}
 	switch mode {
 	case "--off":
-		return beckSwitch(main, false, session, force, stdout, fail)
+		return beckSwitch(main, false, session, part, force, stdout, fail)
 	case "--on":
-		return beckSwitch(main, true, session, force, stdout, fail)
+		return beckSwitch(main, true, session, part, force, stdout, fail)
 	}
-	return beckStart(main, abs, pass, mode == "--settings-only", stdout, stderr, fail)
+	return beckStart(main, abs, beckTitle(main, part), pass, mode == "--settings-only", stdout, stderr, fail)
 }
 
-// beckStart checks the tree and the profile, writes the settings and launches the beck of main in abs with the extra
-// agent-deck flags pass (or only prints the settings path). Shared by horde beck and horde spawn.
-func beckStart(main, abs string, pass []string, settingsOnly bool, stdout, stderr io.Writer, fail func(string, ...any) int) int {
+// beckStart checks the tree and the profile, writes the settings and launches the beck of main titled title in abs with the
+// extra agent-deck flags pass (or only prints the settings path). Shared by horde beck and horde spawn.
+func beckStart(main, abs, title string, pass []string, settingsOnly bool, stdout, stderr io.Writer, fail func(string, ...any) int) int {
 	abs = repo.RealPath(abs)
 	if abs != main && !strings.HasPrefix(abs, filepath.Join(main, ".worktrees")+string(filepath.Separator)) {
 		return fail("a beck runs in the main checkout or a tree under %s/.worktrees, not in %s", main, abs)
@@ -434,7 +486,11 @@ func beckStart(main, abs string, pass []string, settingsOnly bool, stdout, stder
 		fmt.Fprintln(stdout, p.settings)
 		return 0
 	}
-	launch := append([]string{"launch", "-c", "claude", "-t", filepath.Base(main) + "-beck", "-g", filepath.Base(main),
+	// agent-deck silently drops a launch whose title exists (any state): a handover would be lost behind exit 0
+	if m := existingSession(title); m != "" {
+		return fail("%s; to hand work to a running beck, agent-deck session send %s instead", m, title)
+	}
+	launch := append([]string{"launch", "-c", "claude", "-t", title, "-g", filepath.Base(main),
 		"-model", "opus", "-effort", "high", "-no-parent", "-json", "-extra-arg", "--settings", "-extra-arg", p.settings,
 		"-instructions-file", p.role}, pass...)
 	out, err := repo.DoneRun(".", "agent-deck", append(launch, abs)...)
@@ -446,7 +502,7 @@ func beckStart(main, abs string, pass []string, settingsOnly bool, stdout, stder
 		ID string `json:"id"`
 	}
 	_ = json.Unmarshal([]byte(out), &row)
-	if err := beckLog(main, "launch", row.ID); err != nil {
+	if err := beckLog(main, "launch", row.ID, title); err != nil {
 		fmt.Fprintln(stderr, "horde beck: log:", err)
 	}
 	fmt.Fprintf(stdout, "beck: launched with %s\n", p.settings)
@@ -455,7 +511,7 @@ func beckStart(main, abs string, pass []string, settingsOnly bool, stdout, stder
 
 // beckSwitch flips "Beck:" in the profile and moves the repository's beck sessions: on sets --settings and the role text,
 // off clears both (agent-deck session set), then a live session restarts and its conversation continues.
-func beckSwitch(main string, on bool, id string, force bool, stdout io.Writer, fail func(string, ...any) int) int {
+func beckSwitch(main string, on bool, id, part string, force bool, stdout io.Writer, fail func(string, ...any) int) int {
 	event, value := "off", "off"
 	var p beckPlan
 	if on {
@@ -466,23 +522,26 @@ func beckSwitch(main string, on bool, id string, force bool, stdout io.Writer, f
 		}
 	}
 	// find the sessions first: a switch that reaches none must not flip the profile, or the owner believes a session is restricted
-	d, sessions, err := beckSessions(main, id, force)
+	d, sessions, err := beckSessions(main, id, part, force)
 	if err != nil {
 		return fail("beck sessions: %v", err)
 	}
 	if len(sessions) == 0 {
-		fmt.Fprintf(stdout, "beck: no beck session matched %s in %s; pass a session id: horde beck --%s --session <id>\n", filepath.Base(main)+"-beck", main, event)
+		fmt.Fprintf(stdout, "beck: no beck session matched %s in %s; pass a session id: horde beck --%s --session <id>\n", beckTitle(main, part), main, event)
 		return 1
 	}
-	profile := filepath.Join(main, ".horde", "profile.md")
-	data, err := os.ReadFile(profile)
-	if err != nil {
-		return fail("no %s: run horde init first", profile)
+	// Beck: is repository-wide: one named beck switched off must not refuse every later start, so --name leaves it as it is
+	if part == "" {
+		profile := filepath.Join(main, ".horde", "profile.md")
+		data, err := os.ReadFile(profile)
+		if err != nil {
+			return fail("no %s: run horde init first", profile)
+		}
+		if err := repo.WriteAtomic(profile, []byte(setProfileKey(string(data), "Beck", value))); err != nil {
+			return fail("%v", err)
+		}
+		fmt.Fprintf(stdout, "beck: Beck: %s in %s\n", value, profile)
 	}
-	if err := repo.WriteAtomic(profile, []byte(setProfileKey(string(data), "Beck", value))); err != nil {
-		return fail("%v", err)
-	}
-	fmt.Fprintf(stdout, "beck: Beck: %s in %s\n", value, profile)
 	for _, s := range sessions {
 		extra, instr := []string{"session", "set", s.ID, "extra-args", ""}, []string{"session", "set", s.ID, "instructions-file", ""}
 		if on {
@@ -497,7 +556,7 @@ func beckSwitch(main string, on bool, id string, force bool, stdout io.Writer, f
 			fmt.Fprintf(stdout, "beck: session %s (%s): %v; set extra-args and instructions-file and restart it by hand\n", s.ID, s.Title, err)
 			continue
 		}
-		beckLog(main, event, s.ID)
+		beckLog(main, event, s.ID, s.Title)
 		fmt.Fprintf(stdout, "beck: session %s (%s) %s", s.ID, s.Title, map[bool]string{true: "restricted", false: "unrestricted"}[on])
 		fmt.Fprintln(stdout, map[bool]string{true: ", restarted", false: ", not running: takes effect at its next start"}[live])
 	}

@@ -140,7 +140,7 @@ Then, in a Claude Code session in that repository:
 | Launch | `horde launch <task> --harness claude\|kimi` | starts the executor session from the brief |
 | | `horde adopt <task> <session>` | makes a fresh Claude session you started the executor; refuses an incomplete brief or a task that already has an executor |
 | Watch | `horde status <task>` | session state, last output, commits, report check, fix rounds |
-| | `horde tasks [--all]` | unfinished tasks, one line each |
+| | `horde tasks [--all] [--lead <title>]` | unfinished tasks, one line each (one lead's with `--lead`) |
 | | `horde send <task> <file>` | sends the executor a fix round or a message; prints its status first and refuses once if it committed since your last look |
 | | `horde model <task> opus\|sonnet\|haiku` | switches a running Claude executor's model |
 | Accept | `horde report new\|put\|check <task>` | report skeleton, hand-in, validation |

@@ -12,7 +12,7 @@ import (
 	"horde/internal/repo"
 )
 
-const spawnUsage = "usage: horde spawn <repo dir> --message-file <file>"
+const spawnUsage = "usage: horde spawn <repo dir> --message-file <file> [--name <part>]  (part: [a-z0-9-]+, title <repo>-<part>-beck)"
 
 // beckRepoEnv names the main checkout of the beck a command runs in; the beck's settings set it (beckSettings).
 const beckRepoEnv = "HORDE_BECK_REPO"
@@ -23,8 +23,16 @@ const beckRepoEnv = "HORDE_BECK_REPO"
 // unrestricted session. The own-repository check holds because the sandbox exemption matches only a command line that
 // starts with horde spawn: a prefix that unsets or overrides HORDE_BECK_REPO runs sandboxed, where agent-deck fails.
 func runSpawn(args []string, stdout, stderr io.Writer) int {
-	var dir, msg string
+	var dir, msg, part string
 	for i := 0; i < len(args); i++ {
+		if p, next, ok := beckName(args, i); ok {
+			if p == "" || part != "" {
+				fmt.Fprintln(stderr, spawnUsage)
+				return 64
+			}
+			part, i = p, next
+			continue
+		}
 		switch a := args[i]; {
 		case a == "--message-file" && i+1 < len(args):
 			i++
@@ -72,12 +80,8 @@ func runSpawn(args []string, stdout, stderr io.Writer) int {
 	if err := beckConsented(main); err != nil {
 		return fail("%v", err)
 	}
-	// agent-deck silently drops a launch whose title exists (any state): the handover would be lost behind exit 0
-	title := filepath.Base(main) + "-beck"
-	if m := existingSession(title); m != "" {
-		return fail("%s; to hand work to a running beck, agent-deck session send %s instead", m, title)
-	}
-	return beckStart(main, abs, []string{"-message-file", msg}, false, stdout, stderr, fail)
+	// beckStart refuses an existing session of the title (any state), naming agent-deck session send
+	return beckStart(main, abs, beckTitle(main, part), []string{"-message-file", msg}, false, stdout, stderr, fail)
 }
 
 // beckConsented is nil when the owner launched a beck in main or switched one on there before: a "launch" or "on" row for
