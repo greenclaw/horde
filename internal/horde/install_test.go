@@ -10,10 +10,19 @@ import (
 	"horde/internal/testkit"
 )
 
-func TestDeriveProfileEmptyRepoReturnsVerbatim(t *testing.T) {
+func TestDeriveProfileEmptyDirDefaults(t *testing.T) {
 	dir := t.TempDir()
-	if got := deriveProfile(dir, profileMD); got != profileMD {
-		t.Errorf("empty repo should return profileMD verbatim, got diff:\n%s", got)
+	got := deriveProfile(dir, profileMD)
+	for _, want := range []string{
+		"\nSetup: none <!-- derived: no lock file found -->\n",
+		"\nBeck: on <!-- derived: a new profile; the first beck launch is still the owner's -->\n",
+		"\nCode dirs: TODO\n",
+		"\nOpen dirs: .horde <!-- derived: docs-like top-level entries and .horde -->\n",
+		"pull request number): merge <!-- derived: no origin remote --> <!-- merge:",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("profile missing %q:\n%s", want, got)
+		}
 	}
 }
 
@@ -30,10 +39,10 @@ func TestDeriveProfileGoAndShipBin(t *testing.T) {
 	}
 	got := testkit.Read(t, filepath.Join(mainDir, ".horde", "profile.md"))
 	for _, want := range []string{
-		"\nTests: go test ./...\n",
-		"\nLint: go vet ./...\n",
-		"\nMigrations: none\n",
-		"Ship command (the lead runs it through `horde ship`; `{pr}` is the pull request number): make -s ship-bin && bin/horde-ship {pr}\n",
+		"\nTests: go test ./... <!-- derived: go.mod -->\n",
+		"\nLint: go vet ./... <!-- derived: go.mod -->\n",
+		"\nMigrations: none <!-- derived: no tracked migrations or alembic directory -->\n",
+		"Ship command (the lead runs it through `horde ship`; `{pr}` is the pull request number): make -s ship-bin && bin/horde-ship {pr} <!-- derived: repository ship script --> <!-- merge:",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("profile.md missing %q:\n%s", want, got)
@@ -46,7 +55,7 @@ func TestDeriveProfilePythonAndRuff(t *testing.T) {
 		dir := t.TempDir()
 		testkit.Write(t, filepath.Join(dir, "pyproject.toml"), "[project]\nname = \"demo\"\n")
 		got := deriveProfile(dir, profileMD)
-		if !strings.Contains(got, "\nTests: uv run pytest -q\n") {
+		if !strings.Contains(got, "\nTests: uv run pytest -q <!-- derived: pyproject.toml -->\n") {
 			t.Errorf("missing pytest:\n%s", got)
 		}
 		if !strings.Contains(got, "\nLint: TODO") {
@@ -58,10 +67,10 @@ func TestDeriveProfilePythonAndRuff(t *testing.T) {
 		dir := t.TempDir()
 		testkit.Write(t, filepath.Join(dir, "pyproject.toml"), "[tool.ruff]\nline-length = 100\n")
 		got := deriveProfile(dir, profileMD)
-		if !strings.Contains(got, "\nTests: uv run pytest -q\n") {
+		if !strings.Contains(got, "\nTests: uv run pytest -q <!-- derived: pyproject.toml -->\n") {
 			t.Errorf("missing pytest:\n%s", got)
 		}
-		if !strings.Contains(got, "\nLint: uv run ruff check .\n") {
+		if !strings.Contains(got, "\nLint: uv run ruff check . <!-- derived: ruff in pyproject.toml or CI -->\n") {
 			t.Errorf("missing ruff lint:\n%s", got)
 		}
 	})
@@ -75,7 +84,7 @@ func TestDeriveProfilePythonAndRuff(t *testing.T) {
 		}
 		testkit.Write(t, filepath.Join(wf, "ci.yml"), "run: uv run ruff check .\n")
 		got := deriveProfile(dir, profileMD)
-		if !strings.Contains(got, "\nLint: uv run ruff check .\n") {
+		if !strings.Contains(got, "\nLint: uv run ruff check . <!-- derived: ruff in pyproject.toml or CI -->\n") {
 			t.Errorf("missing ruff lint from workflow:\n%s", got)
 		}
 	})
@@ -91,9 +100,9 @@ func TestDeriveProfileNodeAndShipWatch(t *testing.T) {
 
 	got := deriveProfile(dir, profileMD)
 	for _, want := range []string{
-		"\nTests: pnpm test\n",
-		"\nLint: pnpm lint\n",
-		": .claude/scripts/ship-watch.sh {pr}\n",
+		"\nTests: pnpm test <!-- derived: package.json -->\n",
+		"\nLint: pnpm lint <!-- derived: package.json -->\n",
+		": .claude/scripts/ship-watch.sh {pr} <!-- derived: repository ship script --> <!-- merge:",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("profile missing %q:\n%s", want, got)

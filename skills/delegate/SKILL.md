@@ -9,7 +9,7 @@ Contract: `.horde/HORDE.md`. Project values: `.horde/profile.md`. Brief form: `.
 
 ## 1. Locate horde
 `MAIN=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")`. All `.horde/` files live in `$MAIN`, even from a worktree.
-- `$MAIN/.horde/` missing or `profile.md` still has `TODO` lines: run `horde init` (it auto-derives Checks/Ship from CI and repo files and appends any new template keys as `TODO`), then interview the user in one short question for the remaining `TODO` choices (delegation policy override if any, live smoke/ship owner, and lead-only shared files under Boundaries) and fill `profile.md`. Do not create the files by hand. `none` is a filled value.
+- `$MAIN/.horde/` missing or `profile.md` still has `TODO` or `derived:` lines: run `horde init` (a new profile gets every line it can derive from the repository, each marked `derived:`; an existing one gets any new template keys appended as `TODO`). A line marked `derived:` is a default: confirm Setup, Smoke, Ship command and Reviewer standard with the owner in one AskUserQuestion menu, then write the answers with `horde profile set` (code cannot ask the owner; the marker is what code leaves). Then interview the user in one short question for the remaining `TODO` choices (delegation policy override if any, live smoke/ship owner, and lead-only shared files under Boundaries) and fill `profile.md`. Do not create the files by hand. `none` is a filled value.
 - Read `HORDE.md` and `profile.md` now.
 
 ## 2. Delegate or not
