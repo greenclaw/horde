@@ -95,14 +95,18 @@ func hasRuffConfig(repoRoot string) bool {
 	return false
 }
 
-// derived is one profile line horde init fills from the repository: key is the template key's prefix.
-type derived struct{ key, value, why string }
+// derived is one profile line horde init fills from the repository: key is the template key's prefix; confirmed is
+// a person's answer at the terminal, written without the derived marker.
+type derived struct {
+	key, value, why string
+	confirmed       bool
+}
 
 // deriveLines derives every profile line init can fill from the files in repoRoot, each with its reason.
 func deriveLines(repoRoot string) []derived {
 	has := func(p ...string) bool { return repo.FileExists(filepath.Join(append([]string{repoRoot}, p...)...)) }
 	var out []derived
-	add := func(key, value, why string) { out = append(out, derived{key, value, why}) }
+	add := func(key, value, why string) { out = append(out, derived{key: key, value: value, why: why}) }
 	switch {
 	case has("go.mod"):
 		add("Tests", "go test ./...", "go.mod")
@@ -154,9 +158,9 @@ func deriveLines(repoRoot string) []derived {
 	code, open := topLevelSplit(repoRoot)
 	add("Beck", "on", "a new profile; the first beck launch is still the owner's")
 	if len(code) > 0 {
-		add("Code dirs", strings.Join(code, ", "), "every top-level entry that is not docs-like (fail closed)")
+		add("Code dirs", listValue(code), "every top-level entry that is not docs-like (fail closed)")
 	}
-	add("Open dirs", strings.Join(open, ", "), "docs-like top-level entries and .horde")
+	add("Open dirs", listValue(open), "docs-like top-level entries and .horde")
 	if std := reviewerStandard(repoRoot); std != "none" {
 		add("Reviewer standard", std, "first of .claude/*guide*.md, CLAUDE.md")
 	} else {
@@ -169,11 +173,11 @@ func deriveLines(repoRoot string) []derived {
 // deriveProfile fills tmpl with deriveLines: each line gets its value and a derived reason comment, the template's
 // comment kept; the Other line is deleted.
 func deriveProfile(repoRoot, tmpl string) string {
-	return applyDerived(tmpl, deriveLines(repoRoot), true)
+	return applyDerived(tmpl, deriveLines(repoRoot))
 }
 
-// applyDerived writes lines into tmpl; mark adds the "derived: <why>" comment a lead confirms later.
-func applyDerived(tmpl string, lines []derived, mark bool) string {
+// applyDerived writes lines into tmpl; an unconfirmed line gets the "derived: <why>" comment a lead confirms later.
+func applyDerived(tmpl string, lines []derived) string {
 	var out []string
 	for _, line := range strings.Split(tmpl, "\n") {
 		if strings.HasPrefix(line, "Other:") {
@@ -182,7 +186,7 @@ func applyDerived(tmpl string, lines []derived, mark bool) string {
 		if d, ok := derivedFor(line, lines); ok {
 			comment := repo.CommentRe.FindString(line)
 			line = line[:strings.IndexByte(line, ':')] + ": " + d.value
-			if mark {
+			if !d.confirmed {
 				line += " <!-- derived: " + d.why + " -->"
 			}
 			line += comment

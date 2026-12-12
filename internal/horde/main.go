@@ -231,12 +231,11 @@ func initRepoAsk(dir string, ask func(tmpl string, lines []derived) []derived) (
 	profile := filepath.Join(horde, "profile.md")
 	switch current, err := os.ReadFile(profile); {
 	case errors.Is(err, os.ErrNotExist):
-		var content string
+		lines := deriveLines(filepath.Dir(common))
 		if ask != nil {
-			content = applyDerived(profileMD, ask(profileMD, deriveLines(filepath.Dir(common))), false)
-		} else {
-			content = deriveProfile(filepath.Dir(common), profileMD)
+			lines = ask(profileMD, lines)
 		}
+		content := applyDerived(profileMD, lines)
 		if err := repo.WriteAtomic(profile, []byte(content)); err != nil {
 			return nil, err
 		}
@@ -245,7 +244,7 @@ func initRepoAsk(dir string, ask func(tmpl string, lines []derived) []derived) (
 			created += ": fill in the TODO lines"
 		}
 		actions = append(actions, created)
-		if ask == nil {
+		if strings.Contains(content, "<!-- derived:") {
 			actions = append(actions, "confirm the derived lines Setup, Smoke, Ship command and Reviewer standard of "+profile+" with the owner (horde profile set)")
 		}
 	case err != nil:
