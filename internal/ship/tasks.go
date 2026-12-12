@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -55,19 +56,50 @@ func TaskState(dir string) (state, detail, file string, finished bool) {
 	return "open", "", "brief.md", false
 }
 
-// RunTasks prints one line per unfinished task: ID, state, date of the deciding file, detail.
+var (
+	leadSessionRe = regexp.MustCompile(`(?m)Lead session:[ \t]*(.*)`)
+	nextFieldRe   = regexp.MustCompile(`\s{2,}\S[^:]*:|\s+Base:`) // the next header field: two or more spaces, then a key
+)
+
+// briefLead is the Lead session field of a brief's header (the text before the first "## " section); "" when absent.
+// ponytail: internal/watch briefLeadSession cuts only at Base:; lift one parser to internal/report when a third reader appears
+func briefLead(path string) string {
+	data, _ := os.ReadFile(path)
+	header, _, _ := strings.Cut(string(data), "\n## ")
+	m := leadSessionRe.FindStringSubmatch(header)
+	if m == nil {
+		return ""
+	}
+	val := m[1]
+	if loc := nextFieldRe.FindStringIndex(val); loc != nil {
+		val = val[:loc[0]]
+	}
+	return strings.TrimSpace(val)
+}
+
+// RunTasks prints one line per unfinished task: ID, state, date of the deciding file, detail. --lead keeps the tasks whose
+// brief names that Lead session.
 func RunTasks(args []string, stdout, stderr io.Writer) int {
-	all := false
-	if len(args) > 0 && args[0] == "--all" {
-		all, args = true, args[1:]
+	const usage = "usage: horde tasks [--all] [--lead <title>] [dir]"
+	all, lead, dir := false, "", ""
+	for i := 0; i < len(args); i++ {
+		switch a := args[i]; {
+		case a == "--all":
+			all = true
+		case a == "--lead" && i+1 < len(args) && args[i+1] != "" && !strings.HasPrefix(args[i+1], "-"):
+			i++
+			lead = args[i]
+		case strings.HasPrefix(a, "--lead=") && a != "--lead=" && !strings.HasPrefix(a, "--lead=-"):
+			lead = strings.TrimPrefix(a, "--lead=")
+		case strings.HasPrefix(a, "-") || dir != "":
+			fmt.Fprintln(stderr, usage)
+			return 64
+		default:
+			dir = a
+		}
 	}
-	if len(args) > 1 {
-		fmt.Fprintln(stderr, "usage: horde tasks [--all] [dir]")
-		return 64
-	}
-	dir := "."
-	if len(args) == 1 {
-		dir = args[0]
+	if dir == "" {
+		dir = "."
 	}
 	common, err := repo.CommonDir(dir)
 	if err != nil {
@@ -83,6 +115,9 @@ func RunTasks(args []string, stdout, stderr io.Writer) int {
 	for _, e := range entries {
 		td := filepath.Join(root, e.Name())
 		if fi, err := os.Stat(filepath.Join(td, "brief.md")); err != nil || fi.IsDir() {
+			continue
+		}
+		if lead != "" && briefLead(filepath.Join(td, "brief.md")) != lead {
 			continue
 		}
 		state, detail, file, finished := TaskState(td)
