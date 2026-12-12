@@ -142,14 +142,15 @@ func deriveLines(repoRoot string) []derived {
 	add("Docs", "none", "no docs check found")
 	add("Smoke skill or command", "none", "no smoke found")
 	add("Executor agent types", "none", "no default")
-	switch ship, hasOrigin := shipScript(repoRoot); {
-	case ship != "":
-		add("Ship command", ship, "repository ship script")
-	case hasOrigin:
-		add("Ship command", "none", "an origin remote, no ship script")
-	default:
-		add("Ship command", "merge", "no origin remote")
+	candidates, hasOrigin := shipCandidates(repoRoot)
+	ship, why := "merge", "no origin remote"
+	if hasOrigin {
+		ship, why = "none", "origin remote"
 	}
+	if len(candidates) > 0 {
+		why += "; candidates to confirm: " + strings.Join(candidates, ", ")
+	}
+	add("Ship command", ship, why)
 	code, open := topLevelSplit(repoRoot)
 	add("Beck", "on", "a new profile; the first beck launch is still the owner's")
 	if len(code) > 0 {

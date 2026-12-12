@@ -42,7 +42,7 @@ func TestDeriveProfileGoAndShipBin(t *testing.T) {
 		"\nTests: go test ./... <!-- derived: go.mod -->\n",
 		"\nLint: go vet ./... <!-- derived: go.mod -->\n",
 		"\nMigrations: none <!-- derived: no tracked migrations or alembic directory -->\n",
-		"Ship command (the lead runs it through `horde ship`; `{pr}` is the pull request number): make -s ship-bin && bin/horde-ship {pr} <!-- derived: repository ship script --> <!-- merge:",
+		"Ship command (the lead runs it through `horde ship`; `{pr}` is the pull request number): merge <!-- derived: no origin remote --> <!-- merge:",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("profile.md missing %q:\n%s", want, got)
@@ -97,12 +97,15 @@ func TestDeriveProfileNodeAndShipWatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	testkit.Write(t, filepath.Join(dir, ".claude", "scripts", "ship-watch.sh"), "#!/bin/sh\n")
+	if err := os.Chmod(filepath.Join(dir, ".claude", "scripts", "ship-watch.sh"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 
 	got := deriveProfile(dir, profileMD)
 	for _, want := range []string{
 		"\nTests: pnpm test <!-- derived: package.json -->\n",
 		"\nLint: pnpm lint <!-- derived: package.json -->\n",
-		": .claude/scripts/ship-watch.sh {pr} <!-- derived: repository ship script --> <!-- merge:",
+		"): merge <!-- derived: no origin remote; candidates to confirm: .claude/scripts/ship-watch.sh --> <!-- merge:",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("profile missing %q:\n%s", want, got)

@@ -62,29 +62,23 @@ func migrationDirs(tracked []string) []string {
 	return dirs
 }
 
-// shipScript is the ship command of a repository ship script, or "": .claude/scripts/ship-watch.sh, then
-// scripts/ship/main.go, then the first executable regular file matching .claude/scripts/ship* or scripts/ship*;
-// hasOrigin says whether the repository has an origin remote.
-func shipScript(root string) (ship string, hasOrigin bool) {
+// shipCandidates are the executable regular files matching .claude/scripts/ship* or scripts/ship*, which a person
+// may name as the ship command (never the derived value: a ship command is a full invocation); hasOrigin says whether
+// the repository has an origin remote.
+func shipCandidates(root string) (candidates []string, hasOrigin bool) {
 	_, err := repo.GitOut("-C", root, "remote", "get-url", "origin")
 	hasOrigin = err == nil
-	switch {
-	case repo.FileExists(filepath.Join(root, ".claude", "scripts", "ship-watch.sh")):
-		return ".claude/scripts/ship-watch.sh {pr}", hasOrigin
-	case repo.FileExists(filepath.Join(root, "scripts", "ship", "main.go")):
-		return "make -s ship-bin && bin/horde-ship {pr}", hasOrigin
-	}
 	for _, pattern := range []string{".claude/scripts/ship*", "scripts/ship*"} {
 		matches, _ := filepath.Glob(filepath.Join(root, pattern))
 		sort.Strings(matches)
 		for _, m := range matches {
 			if st, err := os.Stat(m); err == nil && st.Mode().IsRegular() && st.Mode()&0o111 != 0 {
 				rel, _ := filepath.Rel(root, m)
-				return filepath.ToSlash(rel) + " {pr}", hasOrigin
+				candidates = append(candidates, filepath.ToSlash(rel))
 			}
 		}
 	}
-	return "", hasOrigin
+	return candidates, hasOrigin
 }
 
 // docsLike says whether a top-level entry goes to Open dirs; every other entry is code (fail closed).

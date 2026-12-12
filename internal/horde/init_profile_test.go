@@ -69,6 +69,12 @@ func TestInitFillsProfileGoWithOrigin(t *testing.T) {
 	mainDir, _ := testkit.Repo(t)
 	commitPaths(t, mainDir, "go.mod", "CLAUDE.md", ".claude/review-guide.md", "app/migrations/0001.py", "LICENSE")
 	testkit.Git(t, mainDir, "remote", "add", "origin", filepath.Join(t.TempDir(), "remote.git"))
+	if err := os.MkdirAll(filepath.Join(mainDir, "scripts"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(mainDir, "scripts", "ship.sh"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := initRepo(mainDir); err != nil {
 		t.Fatal(err)
 	}
@@ -80,8 +86,8 @@ func TestInitFillsProfileGoWithOrigin(t *testing.T) {
 		"Open dirs: .claude, CLAUDE.md, LICENSE, .horde <!-- derived: docs-like top-level entries and .horde -->",
 		"Code dirs: a.txt, app, go.mod <!-- derived: every top-level entry that is not docs-like (fail closed) -->",
 	)
-	if !strings.Contains(got, "pull request number): none <!-- derived: an origin remote, no ship script --> <!-- merge:") {
-		t.Errorf("Ship command must be none with origin:\n%s", got)
+	if !strings.Contains(got, "pull request number): none <!-- derived: origin remote; candidates to confirm: scripts/ship.sh --> <!-- merge:") {
+		t.Errorf("Ship command must be none with origin, the script only named in the comment:\n%s", got)
 	}
 }
 
@@ -150,7 +156,7 @@ func TestInitAskWritesAnswers(t *testing.T) {
 	}
 }
 
-func TestShipScriptPicksRunnableScript(t *testing.T) {
+func TestShipCandidatesListExecutableScripts(t *testing.T) {
 	dir := t.TempDir()
 	write := func(rel string, mode os.FileMode) {
 		p := filepath.Join(dir, rel)
@@ -163,17 +169,18 @@ func TestShipScriptPicksRunnableScript(t *testing.T) {
 	}
 	write("scripts/ship.md", 0o644)
 	write("scripts/ship-lib.sh", 0o644)
-	if got, _ := shipScript(dir); got != "" {
-		t.Errorf("non-executable files chosen: %q", got)
+	write("scripts/ship/main.go", 0o644)
+	if got, _ := shipCandidates(dir); len(got) != 0 {
+		t.Errorf("non-executable files and directories listed: %q", got)
 	}
 	write("scripts/ship.sh", 0o755)
-	if got, _ := shipScript(dir); got != "scripts/ship.sh {pr}" {
-		t.Errorf("executable script: %q", got)
-	}
-	write(".claude/scripts/ship-a.sh", 0o755)
 	write(".claude/scripts/ship-watch.sh", 0o755)
-	if got, _ := shipScript(dir); got != ".claude/scripts/ship-watch.sh {pr}" {
-		t.Errorf("ship-watch.sh must win over a script sorted before it: %q", got)
+	if got, origin := shipCandidates(dir); strings.Join(got, ",") != ".claude/scripts/ship-watch.sh,scripts/ship.sh" || origin {
+		t.Errorf("candidates %q origin %v", got, origin)
+	}
+	got := deriveProfile(dir, profileMD)
+	if !strings.Contains(got, "pull request number): merge <!-- derived: no origin remote; candidates to confirm: .claude/scripts/ship-watch.sh, scripts/ship.sh --> <!-- merge:") {
+		t.Errorf("a candidate must never be the value:\n%s", got)
 	}
 }
 
