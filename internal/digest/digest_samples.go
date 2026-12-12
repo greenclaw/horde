@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"sort"
@@ -37,6 +38,7 @@ var (
 	// the heredoc rules of the cd hook (claude-managed-settings hooks/block-cd.py): "<<" or "<<-" with the whole token
 	// after it, and the only tokens understood: WORD, 'WORD', "WORD", \WORD
 	heredocOpenRe = regexp.MustCompile(`^<<-?\s*((?:'[^']*'|"[^"]*"|[^\s;&|<>()])+)`)
+	dispatchedRe  = regexp.MustCompile(`^\(dispatched #(\d+)\)`)
 	delimiterRe   = regexp.MustCompile(`^(?:'([\p{L}\p{N}_.-]+)'|"([\p{L}\p{N}_.-]+)"|\\?([\p{L}\p{N}_.-]+))$`)
 )
 
@@ -159,46 +161,85 @@ func rawString(data json.RawMessage) (s string) {
 	return s
 }
 
-// collectCommands reads the tool_use items of the wanted ids from the file their refusal was counted in. Only the
-// levels it needs are decoded, so an odd field elsewhere does not drop a row and the input keeps its key order.
-// It stops at the last wanted id, so it counts no skipped rows.
+// collectCommands reads the tool_use items of the wanted ids from the file their refusal was counted in. A call
+// without a command of its own (Poll) that delivered a script's refusal is sampled by that script, found through
+// the "(dispatched #N)" result of the script call. Only the levels it needs are decoded, so an odd field elsewhere
+// does not drop a row and the input keeps its key order. It stops at the last wanted id, so it counts no skipped rows.
 func collectCommands(path string, buf []byte, wanted map[string]occurrence, cands map[string][]sampleCand) error {
+	refused := map[string][]occurrence{} // tool_use id -> its refusals, several in one script result
+	for _, id := range slices.Sorted(maps.Keys(wanted)) {
+		use, _, _ := strings.Cut(id, "#")
+		refused[use] = append(refused[use], wanted[id])
+	}
+	inputs := map[string]string{}  // tool_use id -> command, of the wanted and the script calls
+	scripts := map[string]string{} // script number -> the latest script dispatched under it
 	return repo.EachLine(path, buf, func(line []byte) bool {
-		if !bytes.Contains(line, []byte(`"tool_use"`)) {
+		if !bytes.Contains(line, []byte(`"tool_use`)) { // tool_use and tool_result
 			return true
 		}
 		var content []json.RawMessage
 		_ = json.Unmarshal(rawObject(rawObject(line)["message"])["content"], &content)
 		for _, c := range content {
 			item := rawObject(c)
-			id := rawString(item["id"])
-			o, ok := wanted[id]
-			if rawString(item["type"]) != "tool_use" || !ok {
-				continue
+			switch rawString(item["type"]) {
+			case "tool_use":
+				id := rawString(item["id"])
+				name := rawString(item["name"])
+				if _, ok := refused[id]; ok || name == "REPL" {
+					inputs[id] = commandOf(item["input"])
+					if name == "Poll" { // its input only says how to wait: the refused call ran in a script
+						inputs[id] = ""
+					}
+				}
+			case "tool_result":
+				id := rawString(item["tool_use_id"])
+				var result any
+				_ = json.Unmarshal(item["content"], &result)
+				if m := dispatchedRe.FindStringSubmatch(strings.Join(partsText(result), "")); m != nil {
+					scripts[m[1]] = inputs[id]
+				}
+				added := map[string]bool{}
+				for _, o := range refused[id] {
+					command, used := inputs[id]
+					if command == "" {
+						command = scripts[o.eval]
+					}
+					if !used || command == "" || added[o.key+"\x00"+command] {
+						continue
+					}
+					added[o.key+"\x00"+command] = true
+					cands[o.key] = append(cands[o.key], newSample(o, id, command))
+				}
+				delete(refused, id)
 			}
-			delete(wanted, id)
-			command := commandOf(item["input"])
-			s := sampleCand{stratum: 2, at: o.at, id: id, command: command, trigger: o.trigger}
-			switch {
-			case slices.ContainsFunc(strings.Split(command, "\n"), heredocRe.MatchString):
-				s.stratum = 0
-			case !strings.Contains(strings.TrimRight(command, "\n"), "\n"):
-				s.stratum = 1
-			}
-			cands[o.key] = append(cands[o.key], s)
 		}
-		return len(wanted) > 0
+		return len(refused) > 0
 	})
 }
 
-// commandOf is input.command, else the whole input as compact JSON.
+func newSample(o occurrence, id, command string) sampleCand {
+	s := sampleCand{stratum: 2, at: o.at, id: id, command: command, trigger: o.trigger}
+	switch {
+	case slices.ContainsFunc(strings.Split(command, "\n"), heredocRe.MatchString):
+		s.stratum = 0
+	case !strings.Contains(strings.TrimRight(command, "\n"), "\n"):
+		s.stratum = 1
+	}
+	return s
+}
+
+// commandOf is input.command, else a script's input.code, else the whole input as compact JSON; "" for an input
+// that holds nothing.
 func commandOf(input json.RawMessage) string {
-	var command *string
-	if json.Unmarshal(rawObject(input)["command"], &command) == nil && command != nil {
-		return *command
+	fields := rawObject(input)
+	for _, name := range []string{"command", "code"} {
+		var command *string
+		if json.Unmarshal(fields[name], &command) == nil && command != nil {
+			return *command
+		}
 	}
 	var b bytes.Buffer
-	if json.Compact(&b, input) != nil {
+	if json.Compact(&b, input) != nil || b.String() == "{}" || b.String() == "null" {
 		return ""
 	}
 	return b.String()

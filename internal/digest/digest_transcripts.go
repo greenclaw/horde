@@ -7,6 +7,7 @@ package digest
 import (
 	"bytes"
 	"errors"
+	"html"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -48,12 +49,13 @@ type occurrence struct {
 	file    string
 	key     string
 	trigger string // refusals: what the sample must show
+	eval    string // refusals delivered as a script result: the script's number
 }
 
 // rowEvent is one event found in a row.
 type rowEvent struct {
-	id           eventID
-	key, trigger string
+	id                 eventID
+	key, trigger, eval string
 }
 
 var (
@@ -63,6 +65,8 @@ var (
 	// a diff or grep output, are not one (DIGEST-LABEL).
 	refusalRe  = regexp.MustCompile(`(?:\A|<tool_use_error>|Permission denied for [\w-]+: )PreToolUse:([\w-]+) hook error: `)
 	backtickRe = regexp.MustCompile("`([^`]*)`")
+	// the header of a script's result when another call (Poll) delivers it
+	evalRe = regexp.MustCompile(`<event [^>]*kind="repl-eval"[^>]* eval="(\d+)"`)
 )
 
 func refusalKey(tool, reason string) string {
@@ -97,19 +101,30 @@ func rowEvents(row map[string]any, add func(rowEvent)) {
 			continue
 		}
 		text := strings.Join(partsText(item["content"]), "")
+		full, skipped := text, 0 // skipped: what precedes text inside full
 		// A script result lists a refused call twice: in its <refused> block and again as "[error] …" in the output.
 		// With a block, only the block counts.
 		if i := strings.Index(text, "<refused>"); i >= 0 {
-			text, _, _ = strings.Cut(text[i+len("<refused>"):], "</refused>")
+			skipped = i + len("<refused>")
+			text, _, _ = strings.Cut(text[skipped:], "</refused>")
 		}
 		for i, m := range refusalRe.FindAllStringSubmatchIndex(text, -1) {
 			reason, _, _ := strings.Cut(text[m[1]:], "\n")
+			reason, _, _ = strings.Cut(reason, "</tool_use_error>")
+			// a script result carries the reason with HTML entities, one quoting another twice: one refusal, one label
+			for plain := html.UnescapeString(reason); plain != reason; plain = html.UnescapeString(reason) {
+				reason = plain
+			}
 			reason = strings.TrimRight(reason, `",.`) // the same refusal quoted in a script result (refused: "…." / message: "…",) gets the same label
 			id := repo.Str(item, "tool_use_id")
 			if i > 0 { // several refused calls in one script result: one event each
 				id += "#" + strconv.Itoa(i)
 			}
-			add(rowEvent{eventID{eventRefusal, id}, refusalKey(text[m[2]:m[3]], reason), triggerOf(reason)})
+			eval := ""
+			if all := evalRe.FindAllStringSubmatch(full[:skipped+m[0]], -1); all != nil {
+				eval = all[len(all)-1][1]
+			}
+			add(rowEvent{eventID{eventRefusal, id}, refusalKey(text[m[2]:m[3]], reason), triggerOf(reason), eval})
 		}
 	}
 	if row["type"] != "user" || row["isMeta"] != true {
@@ -235,7 +250,7 @@ func (d *digest) readEvents(path string, kind int, buf []byte, events map[eventI
 		for _, e := range found {
 			old, seen := events[e.id]
 			if e.id.id != "" && (!seen || at.Before(old.at) || at.Equal(old.at) && kind < old.kind) {
-				events[e.id] = occurrence{at: at, kind: kind, file: path, key: e.key, trigger: e.trigger}
+				events[e.id] = occurrence{at: at, kind: kind, file: path, key: e.key, trigger: e.trigger, eval: e.eval}
 			}
 		}
 		return true
