@@ -243,7 +243,7 @@
     ["Launch", "horde launch <task dir> --harness claude|kimi [--model m] [--effort e]", "starts the executor session from the brief, in its own worktree"],
     ["Launch", "horde adopt <task dir> <session id or title>", "makes a fresh Claude session you started the executor; refuses an incomplete brief or a task that already has an executor"],
     ["Watch", "horde status <task dir>", "session state, last output, commits, report check, fix rounds"],
-    ["Watch", "horde tasks [--all] [dir]", "unfinished tasks, one line each"],
+    ["Watch", "horde tasks [--all] [--lead <title>] [dir]", "unfinished tasks, one line each; --lead keeps one lead's tasks"],
     ["Watch", "horde send <task dir> <file> | --pause <task dir>", "sends the executor a fix round or a message; prints its status first and refuses once if it committed since your last look"],
     ["Watch", "horde model <task dir> opus|sonnet|haiku [reason...]", "switches a running Claude executor's model"],
     ["Accept", "horde report new|put|check <task> ...", "report skeleton, hand-in, validation; check --accept is the lead's acceptance"],
@@ -261,7 +261,7 @@
     ["Improve", "horde take <id> | --hold <id> | --done <id> | --release <id>", "claims a delivered notice, finishes it or gives it up"],
     ["Improve", "horde digest [--side work|personal] [--since T] [--until T] [--all] [--json] [--prompt]", "recurring problems and fix-round statistics from past sessions"],
     ["Improve", "horde digest --triage | --plist", "a daily triage run on the digest, or the LaunchAgent that runs it"],
-    ["Other", "horde beck [--on|--off|--settings-only] [dir] [-- agent-deck launch flags]", "launches an experimental coordinator that cannot write product code"],
+    ["Other", "horde beck [--name <part>] [--on|--off|--settings-only] [dir] [-- agent-deck launch flags]", "launches an experimental coordinator that cannot write product code; --name starts one more, for a part of the repository"],
     ["Other", "horde version", "the commit the binary was built from"],
     ["Other", "horde hook post-tool|stop|session-start", "called by Claude Code hooks, not by you"]
   ];

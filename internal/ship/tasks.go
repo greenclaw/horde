@@ -86,10 +86,10 @@ func RunTasks(args []string, stdout, stderr io.Writer) int {
 		switch a := args[i]; {
 		case a == "--all":
 			all = true
-		case a == "--lead" && i+1 < len(args) && args[i+1] != "":
+		case a == "--lead" && i+1 < len(args) && args[i+1] != "" && !strings.HasPrefix(args[i+1], "-"):
 			i++
 			lead = args[i]
-		case strings.HasPrefix(a, "--lead=") && a != "--lead=":
+		case strings.HasPrefix(a, "--lead=") && a != "--lead=" && !strings.HasPrefix(a, "--lead=-"):
 			lead = strings.TrimPrefix(a, "--lead=")
 		case strings.HasPrefix(a, "-") || dir != "":
 			fmt.Fprintln(stderr, usage)

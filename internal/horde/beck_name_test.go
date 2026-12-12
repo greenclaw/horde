@@ -173,7 +173,9 @@ func TestTasksLeadFilter(t *testing.T) {
 	if code := run([]string{"tasks", "--lead", "other", repo}, &out, &errb); code != 0 || out.String() != "" { // a Lead session line below the header does not count
 		t.Errorf("--lead other: %q", out.String())
 	}
-	if code := run([]string{"tasks", "--lead"}, &out, &errb); code != 64 {
-		t.Errorf("--lead without a value: exit %d", code)
+	for _, args := range [][]string{{"--lead"}, {"--lead", "--all", repo}, {"--lead=--all", repo}} { // a flag is never a title
+		if code := run(append([]string{"tasks"}, args...), &out, &errb); code != 64 {
+			t.Errorf("%q: exit %d", args, code)
+		}
 	}
 }
