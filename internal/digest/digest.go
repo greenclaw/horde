@@ -200,6 +200,9 @@ func (d *digest) text() string {
 		for _, k := range keys {
 			g := d.Groups[k]
 			line("%s\n  total %d (main %d, subagent %d, workflow %d), previous %d", k, g.Total, g.Main, g.Subagent, g.Workflow, g.Previous)
+			if event == eventRefusal && len(g.Samples) == 0 {
+				line("  (no sample)")
+			}
 			for _, s := range g.Samples {
 				line("  - %s", strings.ReplaceAll(s, "\n", "\n      "))
 			}

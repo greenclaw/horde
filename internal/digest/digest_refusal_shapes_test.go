@@ -1,0 +1,65 @@
+package digest
+
+import (
+	"encoding/json"
+	"os"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+// shapes loads transcript rows from testdata. {{P}} stands for the hook event name, so that a session reading the
+// file does not see a refusal in it.
+func shapes(t *testing.T, name string) []map[string]any {
+	t.Helper()
+	data, err := os.ReadFile("testdata/" + name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows []map[string]any
+	for _, line := range strings.Split(strings.TrimSpace(strings.ReplaceAll(string(data), "{{P}}", "Pre"+"ToolUse")), "\n") {
+		var row map[string]any
+		if err := json.Unmarshal([]byte(line), &row); err != nil {
+			t.Fatal(err)
+		}
+		rows = append(rows, row)
+	}
+	return rows
+}
+
+func TestDigestRefusalShapes(t *testing.T) {
+	e := newDigestEnv(t)
+	e.transcript(t, "personal", "s1.jsonl", shapes(t, "refusal-poll.jsonl")...)
+	e.transcript(t, "personal", "s2.jsonl", shapes(t, "refusal-plain.jsonl")...)
+	d := digestJSON(t, "personal")
+
+	// the escaped (script result) and the plain form of one refusal are one group; a Poll has no input, so its
+	// sample is the script the refused call ran in
+	const cd = "Bash: cd is blocked: write <log> by an absolute path"
+	wantGroup(t, d, cd, 2, 2, 0, 0, 0)
+	const script = "const r = await $`cd /srv/demo`;⏎r"
+	if got, want := d.Groups[cd].Samples, []string{"cd /srv/other", script}; !reflect.DeepEqual(got, want) {
+		t.Errorf("samples %q, want %q", got, want)
+	}
+	// the second refused call of one script result has the same script
+	if got := d.Groups["Bash: second call blocked too"].Samples; !reflect.DeepEqual(got, []string{script}) {
+		t.Errorf("second call: samples %q", got)
+	}
+	// a call with no command anywhere has no sample
+	if got := d.Groups["Write: note is not valid"].Samples; len(got) != 0 {
+		t.Errorf("no command: samples %q", got)
+	}
+	out, errs, code := digestRun(t, "--side", "personal", "--since", winSince, "--until", winUntil)
+	if code != 0 || !strings.Contains(out, "previous 0\n  (no sample)\n") || strings.Contains(out, "{}") || strings.Contains(out, "&lt;") {
+		t.Errorf("exit %d, stderr %q:\n%s", code, errs, out)
+	}
+}
+
+func TestDigestSampleFromREPLCode(t *testing.T) {
+	e := newDigestEnv(t)
+	ts := "2026-11-15T10:00:00Z"
+	e.transcript(t, "personal", "s1.jsonl", toolUse(ts, "A", "REPL", obj{"code": "cd &amp;&amp; ls", "description": "d"}), refusal(ts, "A", cdText))
+	if got := digestJSON(t, "personal").Groups[cdKey].Samples; !reflect.DeepEqual(got, []string{"cd && ls"}) {
+		t.Errorf("samples %q", got)
+	}
+}
