@@ -381,12 +381,18 @@ func (g *gateRun) riskPhase() int {
 			return failed(err.Error())
 		}
 		fmt.Fprintln(g.stdout, "risk list: asking opus")
-		answer, refused, err := g.claude("opus", "medium", riskTimeout, prompt, g.rangeStart())
+		run, err := g.claude("opus", "medium", riskTimeout, prompt, g.rangeStart())
 		if err == nil {
-			err = treeAt(g.tree, g.head)
+			if err = treeAt(g.tree, g.head); err != nil {
+				err = fmt.Errorf("%w during the risk list%s", err, run.trace())
+			}
+		}
+		if err == nil { // the run's trace, for the owner's audit (horde status); written first, so a list never lacks it
+			err = repo.WriteJSON(filepath.Join(g.dir, "risk.json"), map[string]string{
+				"ts": time.Now().UTC().Format(time.RFC3339), "head": g.head, "session_id": run.SessionID, "transcript": run.Transcript})
 		}
 		if err == nil {
-			err = repo.WriteAtomic(path, []byte(RiskHeader+answer+"\n"))
+			err = repo.WriteAtomic(path, []byte(RiskHeader+run.Answer+"\n"))
 		}
 		if errors.Is(err, errInterrupted) {
 			fmt.Fprintln(g.stdout, "risk list: not written\ninterrupted")
@@ -395,7 +401,7 @@ func (g *gateRun) riskPhase() int {
 		if err != nil {
 			return failed(err.Error())
 		}
-		fmt.Fprintln(g.stdout, "risk list: written to "+path+refusedCount(refused))
+		fmt.Fprintln(g.stdout, "risk list: written to "+path+refusedCount(run.Refused))
 	} else if err != nil {
 		return failed(err.Error())
 	}
@@ -534,6 +540,11 @@ func (g *gateRun) review(kind, model string, prev *reviewRow, delivered []sentRo
 	}
 	data := map[string]any{"Kind": kind, "Brief": filepath.Join(g.dir, "brief.md"), "From": g.rangeStart(), "Head": g.head, "Prev": "", "Risk": "",
 		"UserMD": userInstructions(), "Standard": g.standard, "Allowed": g.allowedText(), "Prose": prose}
+	briefData, err := os.ReadFile(filepath.Join(g.dir, "brief.md"))
+	if err != nil {
+		return "", "", err
+	}
+	data["Unverified"] = unverifiedDecisions(briefData)
 	if prev != nil {
 		sent, err := g.sentSince(prev.TS, delivered)
 		if err != nil {
@@ -562,17 +573,18 @@ func (g *gateRun) review(kind, model string, prev *reviewRow, delivered []sentRo
 		return "", "", err
 	}
 	g.say(fmt.Sprintf("review %s: started (%s, %.7s..%.7s)", kind, model, data["From"], g.head))
-	answer, err := withRefused(g.claude(model, "high", ReviewTimeout, prompt, data["From"].(string)))
+	run, err := g.claude(model, "high", ReviewTimeout, prompt, data["From"].(string))
+	answer, err := withRefused(run.Answer, run.Refused, err)
 	if err != nil {
 		return "", "", err
 	}
 	if why := verdictProblem(answer); why == "no Verdict line" {
-		return "", "", fmt.Errorf("the answer has no Verdict: line: %s", repo.OneLine(answer, 200))
+		return "", "", fmt.Errorf("the answer has no Verdict: line: %s%s", repo.OneLine(answer, 200), run.trace())
 	} else if why != "" {
-		return "", "", fmt.Errorf("%s: %s", why, repo.OneLine(answer, 200))
+		return "", "", fmt.Errorf("%s: %s%s", why, repo.OneLine(answer, 200), run.trace())
 	}
 	if err := treeAt(g.tree, g.head); err != nil {
-		return "", "", fmt.Errorf("%w during the review; it read another tree", err)
+		return "", "", fmt.Errorf("%w during the review; it read another tree%s", err, run.trace())
 	}
 	// The file gets its name only together with the record.
 	tmp := file + ".tmp"
@@ -582,7 +594,7 @@ func (g *gateRun) review(kind, model string, prev *reviewRow, delivered []sentRo
 	defer os.Remove(tmp) // no-op once renamed
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	name, err := RecordReview(g.dir, kind, tmp, g.head, g.stdout)
+	name, err := recordReview(g.dir, kind, tmp, g.head, run.SessionID, run.Transcript, g.stdout)
 	if err != nil {
 		return "", "", err
 	}

@@ -298,7 +298,14 @@ func (g *gateRun) allowedText() string {
 // run fails when its transcript shows no successful read of the change from..head.
 var errInterrupted = errors.New("interrupted")
 
-func (g *gateRun) claude(model, effort string, timeout time.Duration, prompt, from string) (answer string, refused []string, err error) {
+// agentRun is what one claude run gave: its answer, the refused calls and, for the owner's audit, its session id and
+// transcript path.
+type agentRun struct {
+	Answer, SessionID, Transcript string
+	Refused                       []string
+}
+
+func (g *gateRun) claude(model, effort string, timeout time.Duration, prompt, from string) (agentRun, error) {
 	allow, deny := g.allow, g.deny
 	args := []string{"-p", "--model", model, "--effort", effort, "--output-format", "json",
 		"--setting-sources", "", "--strict-mcp-config", "--permission-mode", "dontAsk", "--tools", "Read,Grep,Glob,Bash"}
@@ -314,17 +321,22 @@ func (g *gateRun) claude(model, effort string, timeout time.Duration, prompt, fr
 	// A group of its own: a timeout, or the end of the run, also stops the checks it started, which write in the tree.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
-	err = cmd.Run()
+	err := cmd.Run()
 	if cmd.Process != nil {
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) // ESRCH when nothing is left
 	}
 	switch {
 	case g.ctx.Err() != nil:
-		return "", nil, errInterrupted
+		return agentRun{}, errInterrupted
 	case ctx.Err() != nil:
-		return "", nil, fmt.Errorf("claude -p timed out after %s", timeout)
+		return agentRun{}, fmt.Errorf("claude -p timed out after %s", timeout)
 	case err != nil && !errors.Is(err, exec.ErrWaitDelay):
-		return "", nil, fmt.Errorf("claude -p failed: %v: %s %s", err, repo.StdoutReason(stdout.Bytes()), repo.OneLine(stderr.String(), 200))
+		// an error result (max turns, an API error) exits 1 and still prints the JSON with its session_id
+		var partial struct {
+			SessionID string `json:"session_id"`
+		}
+		_ = json.Unmarshal(stdout.Bytes(), &partial) // no JSON: no session to name
+		return agentRun{}, fmt.Errorf("claude -p failed: %v: %s %s%s", err, repo.StdoutReason(stdout.Bytes()), repo.OneLine(stderr.String(), 200), g.traced(partial.SessionID).trace())
 	}
 	var res struct {
 		Result    string `json:"result"`
@@ -337,13 +349,16 @@ func (g *gateRun) claude(model, effort string, timeout time.Duration, prompt, fr
 		} `json:"permission_denials"`
 	}
 	if err := json.Unmarshal(stdout.Bytes(), &res); err != nil {
-		return "", nil, fmt.Errorf("claude -p output is not JSON: %w", err)
+		return agentRun{}, fmt.Errorf("claude -p output is not JSON: %w", err)
 	}
+	// the run's trace, also named in a failure so that a failed run can be audited; an unusable id leaves the path empty
+	run := g.traced(res.SessionID)
+	failed := func(err error) (agentRun, error) { return agentRun{}, fmt.Errorf("%w%s", err, run.trace()) }
 	switch {
 	case res.IsError:
-		return "", nil, fmt.Errorf("claude -p reported an error: %s", repo.OneLine(res.Result, 200))
+		return failed(fmt.Errorf("claude -p reported an error: %s", repo.OneLine(res.Result, 200)))
 	case res.Subtype != "" && res.Subtype != "success":
-		return "", nil, fmt.Errorf("claude -p ended with %s", res.Subtype)
+		return failed(fmt.Errorf("claude -p ended with %s", res.Subtype))
 	}
 	for _, d := range res.Denials { // in dontAsk mode a refused call is no error
 		what := d.Tool
@@ -353,19 +368,38 @@ func (g *gateRun) claude(model, effort string, timeout time.Duration, prompt, fr
 				break
 			}
 		}
-		refused = append(refused, what)
+		run.Refused = append(run.Refused, what)
 	}
-	if answer = strings.TrimSpace(res.Result); answer == "" {
-		return "", nil, errors.New("claude -p returned an empty answer")
+	if run.Answer = strings.TrimSpace(res.Result); run.Answer == "" {
+		return failed(errors.New("claude -p returned an empty answer"))
 	}
 	// the answer may rest on guesswork when no call read the change
 	if err := readTheChange(g.tree, res.SessionID, from, g.head); err != nil {
-		if len(refused) > 0 {
-			err = fmt.Errorf("%w; %d tool call(s) refused: %s", err, len(refused), repo.OneLine(strings.Join(refused, "; "), 300))
+		if len(run.Refused) > 0 {
+			err = fmt.Errorf("%w; %d tool call(s) refused: %s", err, len(run.Refused), repo.OneLine(strings.Join(run.Refused, "; "), 300))
 		}
-		return "", nil, err
+		return failed(err)
 	}
-	return answer, refused, nil
+	return run, nil
+}
+
+// traced is a run of session id with its transcript path; an unusable id leaves the path empty.
+func (g *gateRun) traced(id string) agentRun {
+	run := agentRun{SessionID: id}
+	run.Transcript, _ = transcriptPath(g.tree, id)
+	return run
+}
+
+// trace names the run's session and transcript for a failure message; empty when the result named no session.
+func (r agentRun) trace() string {
+	if r.SessionID == "" {
+		return ""
+	}
+	t := r.Transcript
+	if t == "" {
+		t = "unknown"
+	}
+	return fmt.Sprintf(" (session %s, transcript %s)", r.SessionID, t)
 }
 
 const FixRoundHeader = "# Fix round %d: every finding of the reviews of %.7s, written by horde gate\n\n" +
