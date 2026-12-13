@@ -6,8 +6,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-
-	"horde/internal/testkit"
 )
 
 // A beck must record its premise check (BECK-PREMISE, 2026-12-13): the sandbox lets it write premise-check.json and
@@ -30,8 +28,29 @@ func TestBeckSettingsPremiseState(t *testing.T) {
 	if !reflect.DeepEqual(s.Sandbox.Filesystem.AllowWrite, want) {
 		t.Errorf("allowWrite = %q, want %q", s.Sandbox.Filesystem.AllowWrite, want)
 	}
-	// the file only: no other path under the directory anywhere in the settings
-	if n := strings.Count(testkit.Read(t, p.settings), dir); n != 1 {
-		t.Errorf("settings name %s %d times, want once (the premise-check.json entry)", dir, n)
+	// the file only: no other string under the directory anywhere in the parsed settings
+	var all any
+	readJSON(t, p.settings, &all)
+	var under []string
+	var walk func(v any)
+	walk = func(v any) {
+		switch v := v.(type) {
+		case string:
+			if strings.Contains(v, dir) {
+				under = append(under, v)
+			}
+		case []any:
+			for _, e := range v {
+				walk(e)
+			}
+		case map[string]any:
+			for _, e := range v {
+				walk(e)
+			}
+		}
+	}
+	walk(all)
+	if !reflect.DeepEqual(under, want) {
+		t.Errorf("settings strings under %s = %q, want only %q", dir, under, want)
 	}
 }
