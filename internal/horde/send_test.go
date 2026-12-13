@@ -32,7 +32,7 @@ func newSendRig(t *testing.T, tool string) *sendRig {
 printf '%s\n' "$*" >> "$FAKE/deck.log"
 if [ "$1" = "-p" ]; then shift 2; fi
 case "$1 $2" in
-"list --json") if [ "$3" = "-all" ]; then cat "$FAKE/all.json"; else cat "$FAKE/profile.json"; fi ;;
+` + testkit.DeckProfileCase + `"list --json") if [ "$3" = "-all" ]; then cat "$FAKE/all.json"; else cat "$FAKE/profile.json"; fi ;;
 "session output") echo ready ;;
 "session send") cat >> "$FAKE/sent.txt"; cat "$FAKE/send.json"; exit "$(cat "$FAKE/send.exit")" ;;
 "session send-status") cat "$FAKE/delivery.json" ;;
@@ -758,7 +758,7 @@ func TestLiveEscalation(t *testing.T) {
 	bin := t.TempDir()
 	// Only the session lookup is faked; the list row, the switch, the persist and the send are the real agent-deck.
 	shim := `#!/bin/sh
-if [ "$1 $2 $3" = "list --json -all" ]; then cat "$FAKE/all.json"; exit 0; fi
+case "$*" in *"list --json -all") cat "$FAKE/all.json"; exit 0 ;; esac
 HOME=` + home + ` PATH=` + origPath + ` exec ` + real + ` "$@"
 `
 	testkit.Write(t, filepath.Join(bin, "agent-deck"), shim)

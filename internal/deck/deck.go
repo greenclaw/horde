@@ -39,15 +39,47 @@ type DeckRow struct {
 
 func ReadDeck() (*Deck, error) {
 	d := &Deck{Profiles: map[string]DeckProfile{}}
-	out, err := repo.DoneRun(".", "agent-deck", "list", "--json", "-all")
-	if err != nil {
+	if err := ListAll(&d.All); err != nil {
 		return nil, err
-	}
-	if err := json.Unmarshal([]byte(out), &d.All); err != nil {
-		return nil, fmt.Errorf("agent-deck list --json -all: %w", err)
 	}
 	return d, nil
 }
+
+// ListAll reads `agent-deck list --json -all` into v: every session of every profile, each row naming its own profile
+// (probed 2026-12-13: the listing is the same whichever profile -p names). The call names agent-deck's default profile, or
+// the first one profile list names, and runs without AGENTDECK_PROFILE, so no unchecked name reaches agent-deck.
+func ListAll(v any) error {
+	names, def, err := profiles()
+	if err != nil {
+		return fmt.Errorf("agent-deck list --json -all: %w", err)
+	}
+	if !slices.Contains(names, def) {
+		if len(names) == 0 {
+			return errors.New("agent-deck list --json -all: agent-deck profile list names no profile")
+		}
+		def = names[0]
+	}
+	out, err := Run(".", "-p", def, "list", "--json", "-all")
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal([]byte(out), v); err != nil {
+		return fmt.Errorf("agent-deck list --json -all: %w", err)
+	}
+	return nil
+}
+
+// Run calls agent-deck with args, which must start with -p <profile>, without AGENTDECK_PROFILE in its environment:
+// every horde call names its profile (owner's rule 2026-12-13), and agent-deck reads the variable when -p is absent.
+func Run(dir string, args ...string) (string, error) {
+	if len(args) < 2 || args[0] != "-p" || args[1] == "" {
+		return "", fmt.Errorf("agent-deck %s: refused, the call names no profile", strings.Join(args, " "))
+	}
+	return repo.DoneRunEnv(unprofiledEnv(), dir, "agent-deck", args...)
+}
+
+// Env is the environment of an agent-deck process started by hand (exec.Cmd), as Run starts it.
+func Env() []string { return unprofiledEnv() }
 
 // CallerProfile is the agent-deck profile a horde command acts in, named on every call it makes with -p (owner's rule
 // 2026-12-13: never agent-deck's default by silence): flag (a --profile value), else the profile agent-deck's database
@@ -146,22 +178,34 @@ func unprofiledEnv() []string {
 // lists the profiles/<name> directories holding state.db under the data root agent-deck itself picks (legacy ~/.agent-deck
 // or the XDG one); probed 2026-12-13 against an empty HOME, it created nothing.
 func existingProfile(p string) error {
+	names, _, err := profiles()
+	if err != nil {
+		return fmt.Errorf("cannot list agent-deck profiles to check profile %s: %w", p, err)
+	}
+	if slices.Contains(names, p) {
+		return nil
+	}
+	return fmt.Errorf("agent-deck profile %s does not exist (existing: %s); horde never names a profile agent-deck would create: pass --profile <existing name>", p, strings.Join(names, ", "))
+}
+
+// profiles are the names agent-deck profile list --json gives and its default_profile.
+func profiles() ([]string, string, error) {
 	out, err := repo.DoneRunEnv(unprofiledEnv(), ".", "agent-deck", "profile", "list", "--json")
-	var l struct{ Profiles []struct{ Name string } }
+	var l struct {
+		Default  string `json:"default_profile"`
+		Profiles []struct{ Name string }
+	}
 	if err == nil {
 		err = json.Unmarshal([]byte(out), &l)
 	}
 	if err != nil {
-		return fmt.Errorf("cannot list agent-deck profiles to check profile %s: %w", p, err)
+		return nil, "", err
 	}
 	var names []string
 	for _, x := range l.Profiles {
-		if x.Name == p {
-			return nil
-		}
 		names = append(names, x.Name)
 	}
-	return fmt.Errorf("agent-deck profile %s does not exist (existing: %s); horde never names a profile agent-deck would create: pass --profile <existing name>", p, strings.Join(names, ", "))
+	return names, l.Default, nil
 }
 
 // DeckArgs puts the profile in front of an agent-deck command.
@@ -195,7 +239,7 @@ func (d *Deck) Live(s DeckSession) (bool, error) {
 }
 
 func readProfile(profile string) DeckProfile {
-	out, err := repo.DoneRun(".", "agent-deck", DeckArgs(profile, "list", "--json")...)
+	out, err := Run(".", DeckArgs(profile, "list", "--json")...)
 	if err != nil {
 		return DeckProfile{Err: err}
 	}
@@ -291,7 +335,11 @@ func SendQueued(s DeckSession, msg string) (string, error) {
 	args := DeckArgs(s.Profile, "session", "send", "--queue", "--json", "--message-file", "-", s.ID)
 	ctx, cancel := context.WithTimeout(context.Background(), repo.DoneTimeout)
 	defer cancel()
+	if s.Profile == "" {
+		return "", fmt.Errorf("agent-deck session %s: refused, its row names no profile", s.ID)
+	}
 	cmd := exec.CommandContext(ctx, "agent-deck", args...)
+	cmd.Env = unprofiledEnv()
 	var out, errOut bytes.Buffer
 	cmd.Stdin, cmd.Stdout, cmd.Stderr, cmd.WaitDelay = strings.NewReader(msg), &out, &errOut, 5*time.Second
 	// ErrWaitDelay: it exited 0 and something it started still holds an output pipe.
@@ -316,10 +364,7 @@ type DeckSession struct {
 
 // Run calls agent-deck in the session's own profile.
 func (s DeckSession) Run(dir string, args ...string) error {
-	if s.Profile != "" {
-		args = append([]string{"-p", s.Profile}, args...)
-	}
-	_, err := repo.DoneRun(dir, "agent-deck", args...)
+	_, err := Run(dir, DeckArgs(s.Profile, args...)...)
 	return err
 }
 
@@ -372,13 +417,9 @@ func WorktreeByTask(wts []WorktreeEntry, id string) (WorktreeEntry, error) {
 // The zero value means no session uses the tree.
 func ExecutorSession(tree, claude, id string, byBranch bool, treeDesc string) (DeckSession, error) {
 	var none DeckSession
-	out, err := repo.DoneRun(".", "agent-deck", "list", "--json", "-all")
-	if err != nil {
-		return none, err
-	}
 	var all, found []DeckSession
-	if err := json.Unmarshal([]byte(out), &all); err != nil {
-		return none, fmt.Errorf("agent-deck list --json: %w", err)
+	if err := ListAll(&all); err != nil {
+		return none, err
 	}
 	for _, s := range all {
 		if claude != "" && s.Claude == claude {
@@ -462,7 +503,7 @@ func SendStatus(profile, sendID string) (SendState, error) {
 	if sendID == "" {
 		return st, errors.New("agent-deck gave no send_id")
 	}
-	out, err := repo.DoneRun(".", "agent-deck", DeckArgs(profile, "session", "send-status", sendID, "--json")...)
+	out, err := Run(".", DeckArgs(profile, "session", "send-status", sendID, "--json")...)
 	if err != nil {
 		return st, err
 	}

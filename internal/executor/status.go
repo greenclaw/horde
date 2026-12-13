@@ -243,7 +243,7 @@ type StatusProfileRow struct {
 }
 
 func readStatusProfileRow(sess deck.DeckSession) (StatusProfileRow, error) {
-	out, err := repo.DoneRun(".", "agent-deck", deck.DeckArgs(sess.Profile, "list", "--json")...)
+	out, err := deck.Run(".", deck.DeckArgs(sess.Profile, "list", "--json")...)
 	if err != nil {
 		return StatusProfileRow{}, err
 	}
@@ -587,7 +587,7 @@ func agyActivityTime(convDir, convID string) (time.Time, error) {
 }
 
 func sessionOutputTail(sess deck.DeckSession, maxLines int) string {
-	out, err := repo.DoneRun(".", "agent-deck", deck.DeckArgs(sess.Profile, "session", "output", sess.ID)...)
+	out, err := deck.Run(".", deck.DeckArgs(sess.Profile, "session", "output", sess.ID)...)
 	if err != nil {
 		return fmt.Sprintf("unknown: %v", err)
 	}

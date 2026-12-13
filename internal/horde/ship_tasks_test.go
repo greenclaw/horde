@@ -63,7 +63,7 @@ func newQueueRig(t *testing.T, shipCmd string, extraProfile ...string) *queueRig
 	}
 	r.profile(shipCmd, extraProfile...)
 	bin := t.TempDir()
-	for name, script := range map[string]string{"gh": queueGH, "agent-deck": "echo '[]'\n", "tmux": "true\n"} {
+	for name, script := range map[string]string{"gh": queueGH, "agent-deck": "if [ \"$1 $2\" = \"profile list\" ]; then echo '" + testkit.DeckProfiles + "'; else echo '[]'; fi\n", "tmux": "true\n"} {
 		path := filepath.Join(bin, name)
 		testkit.Write(t, path, "#!/bin/sh\n"+script)
 		if err := os.Chmod(path, 0o755); err != nil {

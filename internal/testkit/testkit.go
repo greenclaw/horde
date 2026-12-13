@@ -388,3 +388,9 @@ func Binary(t *testing.T) string {
 	}
 	return binPath
 }
+
+// DeckProfiles is a fake agent-deck's answer to `profile list --json`: profiles default, personal and work.
+const DeckProfiles = `{"default_profile":"default","profiles":[{"name":"default"},{"name":"personal"},{"name":"work"}]}`
+
+// DeckProfileCase is the case arm a fake agent-deck script answers `profile list` with.
+const DeckProfileCase = "\"profile list\") echo '" + DeckProfiles + "' ;;\n"

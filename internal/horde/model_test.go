@@ -23,7 +23,7 @@ func newModelRig(t *testing.T, tool, wrapper, model string) *modelRig {
 printf '%s\n' "$*" >> "$FAKE/deck.log"
 if [ "$1" = "-p" ]; then shift 2; fi
 case "$1 $2" in
-"list --json") cat "$FAKE/all.json" ;;
+` + testkit.DeckProfileCase + `"list --json") cat "$FAKE/all.json" ;;
 "session show") cat "$FAKE/show.json" ;;
 "session command") cat "$FAKE/command.json"; exit "$(cat "$FAKE/command.exit")" ;;
 "session set") exit 0 ;;

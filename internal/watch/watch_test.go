@@ -33,10 +33,11 @@ func newDeckRig(t *testing.T) *deckRig {
 	mainDir, wt := testkit.Repo(t)
 	r := &deckRig{t: t, main: mainDir, wt: wt, home: testkit.FbHome(t), fake: t.TempDir(), bin: t.TempDir()}
 	script := `#!/bin/sh
-p=default
+p=NOP
 if [ "$1" = -p ]; then p=$2; shift 2; fi
-echo "$p $*" >> "$FAKE/log"
+echo "$p ${AGENTDECK_PROFILE:+ENV=$AGENTDECK_PROFILE }$*" >> "$FAKE/log"
 case "$1 $2" in
+"profile list") echo '{"default_profile":"default","profiles":[{"name":"default"},{"name":"personal"},{"name":"work"}]}' ;;
 "list --json") if [ "$3" = -all ]; then cat "$FAKE/all.json"; else cat "$FAKE/profile.$p.json"; fi ;;
 "session send") [ ! -e "$FAKE/fail.$7" ] || { cat >/dev/null; echo "target not running" >&2; exit 1; }
   cat >> "$FAKE/sent.$7"; printf '{"send_id":"s-%s-%s","state":"queued"}\n' "$7" "$(grep -c ' session send ' "$FAKE/log")" ;;
@@ -127,7 +128,20 @@ func (r *deckRig) tick() string {
 	if code != 0 {
 		r.t.Fatalf("watch exit %d: %s", code, out)
 	}
+	r.profiled()
 	return out
+}
+
+// profiled fails the test for an agent-deck call that named no profile or ran with AGENTDECK_PROFILE set; profile list,
+// the call that checks profile names, is the one call without -p.
+func (r *deckRig) profiled() {
+	r.t.Helper()
+	b, _ := os.ReadFile(filepath.Join(r.fake, "log"))
+	for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+		if strings.Contains(line, " ENV=") || strings.HasPrefix(line, "NOP ") && line != "NOP profile list --json" {
+			r.t.Errorf("agent-deck call without -p or with AGENTDECK_PROFILE: %q", line)
+		}
+	}
 }
 
 func (r *deckRig) sent(id string) string {
@@ -463,7 +477,7 @@ func TestWatchErrorsExitZeroAndBadFlagsExit64(t *testing.T) {
 	if err := os.Remove(filepath.Join(r.fake, "all.json")); err != nil {
 		t.Fatal(err)
 	}
-	if out := r.tick(); !strings.Contains(out, "agent-deck list --json -all") {
+	if out := r.tick(); !strings.Contains(out, "agent-deck -p default list --json -all") {
 		t.Errorf("%q", out)
 	}
 	if code, out := horde(t, "watch", "--repo", t.TempDir()); code != 0 || !strings.Contains(out, "git") {
@@ -1230,6 +1244,53 @@ func TestWatchExecLeadFallbackAndProfilePreference(t *testing.T) {
 	}
 }
 
+// A lead in profile default and its executor in personal (2026-12-13): the notice goes to the lead with -p default.
+func TestWatchExecLeadInAnotherProfile(t *testing.T) {
+	r := newDeckRig(t)
+	r.registerRepos(r.main)
+	r.tick() // seed the empty repo
+	wt := r.taskTree("feature/task/XP1", "XP1")
+	elsewhere := t.TempDir()
+	r.sessionsFull(
+		fakeFullSession{id: "lead-d", title: "far-lead", profile: "default", path: elsewhere, status: "waiting"},
+		fakeFullSession{id: "local", title: "local", profile: "personal", path: r.main, status: "waiting"},
+		fakeFullSession{id: "exec-p", title: "XP1", profile: "personal", path: wt, status: "running", claude: "cc-xp1"},
+	)
+	dir := r.writeBrief(r.main, "XP1", "far-lead")
+	sc := report.StopCheck{OK: true, Tree: wt, Session: "cc-xp1", ReportSHA256: "x1", Head: "h1"}
+	r.writeStopCheck(dir, sc)
+	out := r.tick()
+	id := claimedEventID(repo.Canon(dir), sc)
+	if r.received("lead-d", id) != 1 || strings.Contains(r.sent("lead-d"), "not found") || r.sent("local") != "" {
+		t.Fatalf("lead-d=%q local=%q\n%s", r.sent("lead-d"), r.sent("local"), out)
+	}
+	if log := testkit.Read(t, filepath.Join(r.fake, "log")); !strings.Contains(log, "default session send --queue --json --message-file - lead-d") {
+		t.Fatalf("no send with -p default:\n%s", log)
+	}
+}
+
+// A lead found but not live is named with its status, so a fallback shows its cause.
+func TestWatchExecLeadNotLiveWarns(t *testing.T) {
+	r := newDeckRig(t)
+	r.registerRepos(r.main)
+	r.tick()
+	wt := r.taskTree("feature/task/NL1", "NL1")
+	r.sessionsFull(
+		fakeFullSession{id: "lead-d", title: "far-lead", profile: "default", path: t.TempDir(), status: "error"},
+		fakeFullSession{id: "local", title: "local", profile: "personal", path: r.main, status: "waiting"},
+		fakeFullSession{id: "exec-p", title: "NL1", profile: "personal", path: wt, status: "running", claude: "cc-nl1"},
+	)
+	dir := r.writeBrief(r.main, "NL1", "far-lead")
+	r.writeStopCheck(dir, report.StopCheck{OK: true, Tree: wt, Session: "cc-nl1", ReportSHA256: "n1", Head: "h1"})
+	out := r.tick()
+	if !strings.Contains(out, "NL1: lead session far-lead (lead-d, profile default) is not live: status error (live)") {
+		t.Fatalf("no not-live warning:\n%s", out)
+	}
+	if !strings.Contains(r.sent("local"), "lead session far-lead not found") {
+		t.Fatalf("fallback changed: %q", r.sent("local"))
+	}
+}
+
 func TestWatchExecStalledAntigravity(t *testing.T) {
 	r := newDeckRig(t)
 	convDir := r.setupAgy()
@@ -1660,7 +1721,7 @@ func TestWatchExecDeckListFailureRetriesNextTick(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := r.tick()
-	if r.sends() != 0 || !strings.Contains(out, "agent-deck list --json -all") {
+	if r.sends() != 0 || !strings.Contains(out, "agent-deck -p default list --json -all") {
 		t.Fatalf("expected deck list failure and 0 sends: sends=%d out:\n%s", r.sends(), out)
 	}
 
@@ -1852,7 +1913,7 @@ func TestWatchClaimReadFailureLeavesNoticesUnclaimedAndOffersGoOn(t *testing.T) 
 	claims := filepath.Join(r.home, "claims")
 	t.Setenv("CLAIMS", claims)
 	path := filepath.Join(r.bin, "agent-deck")
-	testkit.Executable(t, path, strings.Replace(testkit.Read(t, path), "echo \"$p $*\"", "[ -f \"$CLAIMS\" ] || { rm -rf \"$CLAIMS\"; : > \"$CLAIMS\"; }\necho \"$p $*\"", 1))
+	testkit.Executable(t, path, strings.Replace(testkit.Read(t, path), "echo \"$p ", "[ -f \"$CLAIMS\" ] || { rm -rf \"$CLAIMS\"; : > \"$CLAIMS\"; }\necho \"$p ", 1))
 	code, out := horde(t, "watch", "--repo", r.main)
 	if code != 0 || strings.Count(out, "reading claims for executor and owner notices") != 1 {
 		t.Fatalf("want one warning and exit 0, got %d: %s", code, out)

@@ -44,7 +44,7 @@ func newMenuRigFor(t *testing.T, tool, model, substate, since string) *menuRig {
 printf '%s\n' "$*" >> "$FAKE/deck.log"
 if [ "$1" = "-p" ]; then shift 2; fi
 case "$1 $2" in
-"list --json") if [ "$3" = "-all" ]; then cat "$FAKE/all.json"; else cat "$FAKE/profile.json"; fi ;;
+` + testkit.DeckProfileCase + `"list --json") if [ "$3" = "-all" ]; then cat "$FAKE/all.json"; else cat "$FAKE/profile.json"; fi ;;
 "session output") echo ready ;;
 "session send") cat >> "$FAKE/sent.txt"; echo '{"send_id":"q-1","state":"queued"}' ;;
 "session send-status") echo '{"state":"landed"}' ;;
