@@ -107,3 +107,25 @@ func TestGateFailedRunNamesTranscript(t *testing.T) {
 		t.Fatalf("%d %s", code, out)
 	}
 }
+
+// fix round 2: a run that exits 1 with an error result, and a risk run whose tree moved, name session and transcript
+func TestGateFailedRunTraceOnExitAndMovedTree(t *testing.T) {
+	t.Run("exit 1 with an error result", func(t *testing.T) {
+		r := newGateRig(t, testkit.GateClean)
+		r.answered()
+		testkit.Executable(t, filepath.Join(r.bin, "claude"), "#!/bin/sh\ncat >/dev/null\n"+
+			`echo '{"type":"result","subtype":"error_max_turns","is_error":true,"session_id":"sid-x1"}'`+"\nexit 1\n")
+		code, out, _ := r.gate()
+		if code != 2 || !strings.Contains(out, "claude -p failed: ") || !strings.Contains(out, "(session sid-x1, transcript "+r.riskTranscriptDir()) {
+			t.Fatalf("%d %s", code, out)
+		}
+	})
+	t.Run("risk run, tree moved", func(t *testing.T) {
+		r := newGateRig(t, testkit.GateClean)
+		testkit.Write(t, filepath.Join(r.fake, "move-risk"), "")
+		code, out, _ := r.gate()
+		if code != 2 || !strings.Contains(out, "during the risk list (session ") || !strings.Contains(out, ", transcript "+r.riskTranscriptDir()) {
+			t.Fatalf("%d %s", code, out)
+		}
+	})
+}

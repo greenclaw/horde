@@ -383,7 +383,9 @@ func (g *gateRun) riskPhase() int {
 		fmt.Fprintln(g.stdout, "risk list: asking opus")
 		run, err := g.claude("opus", "medium", riskTimeout, prompt, g.rangeStart())
 		if err == nil {
-			err = treeAt(g.tree, g.head)
+			if err = treeAt(g.tree, g.head); err != nil {
+				err = fmt.Errorf("%w during the risk list%s", err, run.trace())
+			}
 		}
 		if err == nil { // the run's trace, for the owner's audit (horde status); written first, so a list never lacks it
 			err = repo.WriteJSON(filepath.Join(g.dir, "risk.json"), map[string]string{

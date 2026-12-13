@@ -331,7 +331,12 @@ func (g *gateRun) claude(model, effort string, timeout time.Duration, prompt, fr
 	case ctx.Err() != nil:
 		return agentRun{}, fmt.Errorf("claude -p timed out after %s", timeout)
 	case err != nil && !errors.Is(err, exec.ErrWaitDelay):
-		return agentRun{}, fmt.Errorf("claude -p failed: %v: %s %s", err, repo.StdoutReason(stdout.Bytes()), repo.OneLine(stderr.String(), 200))
+		// an error result (max turns, an API error) exits 1 and still prints the JSON with its session_id
+		var partial struct {
+			SessionID string `json:"session_id"`
+		}
+		_ = json.Unmarshal(stdout.Bytes(), &partial) // no JSON: no session to name
+		return agentRun{}, fmt.Errorf("claude -p failed: %v: %s %s%s", err, repo.StdoutReason(stdout.Bytes()), repo.OneLine(stderr.String(), 200), g.traced(partial.SessionID).trace())
 	}
 	var res struct {
 		Result    string `json:"result"`
@@ -347,8 +352,7 @@ func (g *gateRun) claude(model, effort string, timeout time.Duration, prompt, fr
 		return agentRun{}, fmt.Errorf("claude -p output is not JSON: %w", err)
 	}
 	// the run's trace, also named in a failure so that a failed run can be audited; an unusable id leaves the path empty
-	run := agentRun{SessionID: res.SessionID}
-	run.Transcript, _ = transcriptPath(g.tree, res.SessionID)
+	run := g.traced(res.SessionID)
 	failed := func(err error) (agentRun, error) { return agentRun{}, fmt.Errorf("%w%s", err, run.trace()) }
 	switch {
 	case res.IsError:
@@ -377,6 +381,13 @@ func (g *gateRun) claude(model, effort string, timeout time.Duration, prompt, fr
 		return failed(err)
 	}
 	return run, nil
+}
+
+// traced is a run of session id with its transcript path; an unusable id leaves the path empty.
+func (g *gateRun) traced(id string) agentRun {
+	run := agentRun{SessionID: id}
+	run.Transcript, _ = transcriptPath(g.tree, id)
+	return run
 }
 
 // trace names the run's session and transcript for a failure message; empty when the result named no session.
