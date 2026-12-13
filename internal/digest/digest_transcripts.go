@@ -58,9 +58,9 @@ type rowEvent struct {
 
 var (
 	// A tool name is word characters (MCP names add "-"), so a quoted "PreToolUse:<Tool> hook error" is not one.
-	// A refusal opens the refused call's own result, bare or after <tool_use_error> and "Permission denied for <Tool>: ".
-	// The same words anywhere later in a result are quoted text (a script's output, a file read, a report); a script's
-	// refused inner call has a row of its own (DIGEST-QUOTE).
+	// A refusal opens the refused call's own error result, bare or after <tool_use_error> and "Permission denied for <Tool>: ".
+	// The same words in a successful result, or later in any result, are quoted
+	// text (a script's output, a file read, a report); a script's refused inner call has a row of its own (DIGEST-QUOTE).
 	refusalRe  = regexp.MustCompile(`\A(?:<tool_use_error>)?(?:Permission denied for [\w-]+: )?PreToolUse:([\w-]+) hook error: `)
 	backtickRe = regexp.MustCompile("`([^`]*)`")
 )
@@ -93,7 +93,7 @@ func rowEvents(row map[string]any, add func(rowEvent)) {
 	blocks, _ := content.([]any)
 	for _, b := range blocks {
 		item, ok := b.(map[string]any)
-		if !ok || item["type"] != "tool_result" {
+		if !ok || item["type"] != "tool_result" || item["is_error"] != true {
 			continue
 		}
 		text := strings.Join(partsText(item["content"]), "")
