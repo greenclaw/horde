@@ -60,7 +60,7 @@ func beckName(args []string, i int) (part string, next int, ok bool) {
 	return part, next, true
 }
 
-// beckExcluded run outside the sandbox (they need the network, the keychain or agent-deck's state). Every entry is an exact
+// beckExcluded run outside the sandbox (they need the network, the keychain, agent-deck's state or, horde menu, the tmux socket). Every entry is an exact
 // subcommand prefix: a generic "horde *", "agent-deck *" or "gh *" would let the beck switch its own restriction off, launch an
 // unrestricted session or write code through gh. Never bare "git *": git apply, checkout and stash pop write tracked files.
 // "horde beck" is not listed, so inside the sandbox it cannot write the profile or the settings; "horde profile" writes the
@@ -74,7 +74,7 @@ func beckName(args []string, i int) (part string, next int, ok bool) {
 var beckExcluded = []string{
 	"horde report *", "horde ship *", "horde close *", "horde done *", "horde adopt *", "horde tasks *", "horde status *",
 	"horde send *", "horde take *", "horde feedback *", "horde remind *", "horde launch *", "horde spawn *", "horde digest *", "horde version",
-	"horde gate *", "horde critique *", "horde review *", "horde model *", "horde profile *",
+	"horde gate *", "horde critique *", "horde review *", "horde model *", "horde profile *", "horde menu *",
 	"agent-deck list *", "agent-deck session send *", "agent-deck session output *", "agent-deck session show *",
 	"agent-deck session children *", "agent-deck session current *", "agent-deck inbox drain *",
 	"gh pr create *", "gh pr view *", "gh pr list *", "gh pr checks *", "gh issue *", "gh run view *", "gh run list *",

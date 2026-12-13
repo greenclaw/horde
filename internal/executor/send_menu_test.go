@@ -110,11 +110,12 @@ func TestSendRefusedOnInteractiveMenu(t *testing.T) {
 				}
 				start := time.Now()
 				code, errOut := r.send(args...)
-				want := "the executor waits on a prompt since " + since + ": the owner must answer it in session MN-1; send again after"
+				want := "the executor waits on a prompt since " + since + " in session MN-1: read it: horde menu "
 				if since == "" {
-					want = "the executor waits on a prompt since an unknown time: the owner must answer it in session MN-1; send again after"
+					want = "the executor waits on a prompt since an unknown time in session MN-1: read it: horde menu "
 				}
-				if code == 0 || !strings.Contains(errOut, want) {
+				tail := filepath.Join(".horde", "tasks", "MN-1") + "; send again after it is answered"
+				if code == 0 || !strings.Contains(errOut, want) || !strings.Contains(errOut, tail) {
 					t.Fatalf("exit %d, stderr %q, want %q", code, errOut, want)
 				}
 				if time.Since(start) > 30*time.Second {
@@ -123,7 +124,7 @@ func TestSendRefusedOnInteractiveMenu(t *testing.T) {
 				if r.sent() {
 					t.Error("agent-deck received a send")
 				}
-				if row := r.lastRow(); row.Result != "refused: "+want {
+				if row := r.lastRow(); !strings.HasPrefix(row.Result, "refused: "+want) || !strings.HasSuffix(row.Result, tail) {
 					t.Errorf("row %+v", row)
 				}
 				if _, err := os.Stat(filepath.Join(r.taskDir, "status.json")); !os.IsNotExist(err) {

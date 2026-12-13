@@ -1,0 +1,221 @@
+package executor
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"horde/internal/testkit"
+)
+
+// newMenuCmdRig is the send menu rig with a fake tmux that serves pane.txt to capture-pane, logs every call to
+// tmux.log and, on send-keys, swaps in after-key.json as agent-deck's profile row when one exists.
+func newMenuCmdRig(t *testing.T, tool, substate, since string) *menuRig {
+	t.Helper()
+	r := newMenuRigFor(t, tool, "opus", substate, since)
+	testkit.Executable(t, filepath.Join(filepath.Dir(r.fake), "bin", "tmux"), `#!/bin/sh
+printf '%s\n' "$*" >> "$FAKE/tmux.log"
+[ "$1" = -u ] && shift
+case "$1" in
+has-session) exit 0 ;;
+capture-pane) cat "$FAKE/pane.txt" ;;
+send-keys) [ -f "$FAKE/after-key.json" ] && cp "$FAKE/after-key.json" "$FAKE/profile.json"; exit 0 ;;
+*) exit 2 ;;
+esac
+`)
+	testkit.Write(t, filepath.Join(r.fake, "pane.txt"), "How is Claude doing this session?\n  1: Bad\n  2: Fine\n  3: Good\n  0: Dismiss\n\n\n")
+	every, limit := MenuPollEvery, MenuPollLimit
+	MenuPollEvery, MenuPollLimit = time.Millisecond, 100*time.Millisecond
+	t.Cleanup(func() { MenuPollEvery, MenuPollLimit = every, limit })
+	return r
+}
+
+func (r *menuRig) menu(args ...string) (int, string, string) {
+	var out, errOut bytes.Buffer
+	code := RunMenu(args, &out, &errOut)
+	return code, out.String(), errOut.String()
+}
+
+func (r *menuRig) tmuxLog() string {
+	b, _ := os.ReadFile(filepath.Join(r.fake, "tmux.log"))
+	return string(b)
+}
+
+// afterKey makes the next send-keys leave agent-deck's row with this substate and waiting_since.
+func (r *menuRig) afterKey(substate, since string) {
+	row := testkit.Read(r.t, filepath.Join(r.fake, "profile.json"))
+	row = regexp.MustCompile(`"substate":"[^"]*"`).ReplaceAllLiteralString(row, fmt.Sprintf(`"substate":%q`, substate))
+	row = regexp.MustCompile(`"waiting_since":"[^"]*"`).ReplaceAllLiteralString(row, fmt.Sprintf(`"waiting_since":%q`, since))
+	testkit.Write(r.t, filepath.Join(r.fake, "after-key.json"), row)
+}
+
+func paneSum(s string) string {
+	h := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(h[:])
+}
+
+const menuSince = "2026-12-10T12:00:00Z"
+
+// Show prints the visible pane (last 40 lines) and waiting_since, types nothing and records a row.
+func TestMenuShow(t *testing.T) {
+	r := newMenuCmdRig(t, "claude", "interactive-menu", menuSince)
+	var long strings.Builder
+	for i := 1; i <= 50; i++ {
+		fmt.Fprintf(&long, "line %02d\n", i)
+	}
+	testkit.Write(t, filepath.Join(r.fake, "pane.txt"), long.String()+"\n\n")
+	code, out, errOut := r.menu(r.taskDir)
+	if code != 0 {
+		t.Fatalf("exit %d: %q", code, errOut)
+	}
+	if !strings.Contains(out, "line 11\n") || !strings.Contains(out, "line 50\n") || strings.Contains(out, "line 10\n") {
+		t.Errorf("not the last 40 lines: %q", out)
+	}
+	if !strings.Contains(out, "waiting since "+menuSince) {
+		t.Errorf("no waiting_since: %q", out)
+	}
+	if strings.Contains(r.tmuxLog(), "send-keys") {
+		t.Errorf("show typed a key: %q", r.tmuxLog())
+	}
+	if !strings.Contains(r.tmuxLog(), "capture-pane -p -t =tm-1:") {
+		t.Errorf("tmux calls %q", r.tmuxLog())
+	}
+	row := r.lastRow()
+	var shown strings.Builder
+	for i := 11; i <= 50; i++ {
+		fmt.Fprintf(&shown, "line %02d\n", i)
+	}
+	if row.Kind != "menu" || row.Key != "" || row.Result != "shown" || row.PaneSHA != paneSum(shown.String()) {
+		t.Errorf("row %+v", row)
+	}
+}
+
+// --pick 2 sends exactly the one key 2 and reports answered once the substate clears.
+func TestMenuPickAnswered(t *testing.T) {
+	r := newMenuCmdRig(t, "claude", "interactive-menu", menuSince)
+	r.afterKey("", "")
+	code, out, errOut := r.menu(r.taskDir, "--pick", "2")
+	if code != 0 || !strings.Contains(out, "menu: answered (2)") {
+		t.Fatalf("exit %d: %q %q", code, out, errOut)
+	}
+	if n := strings.Count(r.tmuxLog(), "send-keys"); n != 1 || !strings.Contains(r.tmuxLog(), "send-keys -t =tm-1: 2\n") {
+		t.Errorf("send-keys x%d: %q", n, r.tmuxLog())
+	}
+	if r.sent() {
+		t.Error("agent-deck received a send")
+	}
+	if row := r.lastRow(); row.Kind != "menu" || row.Key != "2" || row.Result != "answered" || row.PaneSHA == "" {
+		t.Errorf("row %+v", row)
+	}
+}
+
+// A changed waiting_since is a new wait: the menu that was shown is answered.
+func TestMenuPickNewWait(t *testing.T) {
+	r := newMenuCmdRig(t, "claude", "interactive-menu", menuSince)
+	r.afterKey("interactive-menu", "2026-12-10T12:09:00Z")
+	if code, out, errOut := r.menu(r.taskDir, "--pick", "1"); code != 0 || !strings.Contains(out, "menu: answered (1)") {
+		t.Fatalf("exit %d: %q %q", code, out, errOut)
+	}
+}
+
+// --escape sends Escape.
+func TestMenuEscape(t *testing.T) {
+	r := newMenuCmdRig(t, "claude", "interactive-menu", menuSince)
+	r.afterKey("", "")
+	if code, out, errOut := r.menu(r.taskDir, "--escape"); code != 0 || !strings.Contains(out, "menu: answered (Escape)") {
+		t.Fatalf("exit %d: %q %q", code, out, errOut)
+	}
+	if !strings.Contains(r.tmuxLog(), "send-keys -t =tm-1: Escape\n") || strings.Count(r.tmuxLog(), "send-keys") != 1 {
+		t.Errorf("tmux calls %q", r.tmuxLog())
+	}
+}
+
+// A menu still open after the key: exit 1 naming the pane's last line, and never a second key.
+func TestMenuStillOpen(t *testing.T) {
+	r := newMenuCmdRig(t, "claude", "interactive-menu", menuSince)
+	code, _, errOut := r.menu(r.taskDir, "--pick", "3")
+	if code != 1 || !strings.Contains(errOut, "menu: still open after 3") || !strings.Contains(errOut, "0: Dismiss") {
+		t.Fatalf("exit %d: %q", code, errOut)
+	}
+	if n := strings.Count(r.tmuxLog(), "send-keys"); n != 1 {
+		t.Errorf("send-keys x%d", n)
+	}
+	if row := r.lastRow(); row.Key != "3" || !strings.HasPrefix(row.Result, "still open") {
+		t.Errorf("row %+v", row)
+	}
+}
+
+// No open menu: refused before any tmux call that reads or types, with a row.
+func TestMenuNoMenu(t *testing.T) {
+	for _, args := range [][]string{{}, {"--pick", "1"}, {"--escape"}} {
+		r := newMenuCmdRig(t, "claude", "", "")
+		code, _, errOut := r.menu(append([]string{r.taskDir}, args...)...)
+		if code != 1 || !strings.Contains(errOut, "menu: no open menu in MN-1") {
+			t.Fatalf("%v: exit %d: %q", args, code, errOut)
+		}
+		if strings.Contains(r.tmuxLog(), "send-keys") || strings.Contains(r.tmuxLog(), "capture-pane") {
+			t.Errorf("%v: tmux calls %q", args, r.tmuxLog())
+		}
+		if row := r.lastRow(); row.Kind != "menu" || !strings.HasPrefix(row.Result, "refused") {
+			t.Errorf("%v: row %+v", args, row)
+		}
+	}
+}
+
+// Only the task's session-mode Claude executor is answered: never the caller's own session (a lead or the beck), a
+// subagent task's (the lead's) session or another harness.
+func TestMenuRefusesNonExecutor(t *testing.T) {
+	cases := map[string]func(r *menuRig){
+		"own session": func(r *menuRig) { t.Setenv("AGENTDECK_INSTANCE_ID", "sess-1") },
+		"subagent mode": func(r *menuRig) {
+			b := filepath.Join(r.taskDir, "brief.md")
+			testkit.Write(t, b, strings.Replace(testkit.Read(t, b), "Mode: session", "Mode: subagent", 1))
+		},
+	}
+	for name, setup := range cases {
+		t.Run(name, func(t *testing.T) {
+			r := newMenuCmdRig(t, "claude", "interactive-menu", menuSince)
+			setup(r)
+			code, _, errOut := r.menu(r.taskDir, "--pick", "1")
+			if code != 1 || !strings.Contains(errOut, "menu: refused") {
+				t.Fatalf("exit %d: %q", code, errOut)
+			}
+			if strings.Contains(r.tmuxLog(), "send-keys") {
+				t.Errorf("tmux calls %q", r.tmuxLog())
+			}
+			if row := r.lastRow(); row.Kind != "menu" || !strings.HasPrefix(row.Result, "refused") {
+				t.Errorf("row %+v", row)
+			}
+		})
+	}
+	t.Run("codex", func(t *testing.T) {
+		r := newMenuCmdRig(t, "codex", "interactive-menu", menuSince)
+		if code, _, errOut := r.menu(r.taskDir, "--pick", "1"); code != 1 || !strings.Contains(errOut, "not claude") {
+			t.Fatalf("exit %d: %q", code, errOut)
+		}
+		if strings.Contains(r.tmuxLog(), "send-keys") {
+			t.Errorf("tmux calls %q", r.tmuxLog())
+		}
+	})
+}
+
+// One digit 1-9 or Escape, nothing else.
+func TestMenuUsage(t *testing.T) {
+	r := newMenuCmdRig(t, "claude", "interactive-menu", menuSince)
+	for _, args := range [][]string{{}, {r.taskDir, "--pick"}, {r.taskDir, "--pick", "0"}, {r.taskDir, "--pick", "10"},
+		{r.taskDir, "--pick", "x"}, {r.taskDir, "--pick", "1", "--escape"}, {r.taskDir, "--enter"}, {"--escape"}} {
+		if code, _, _ := r.menu(args...); code != 64 {
+			t.Errorf("%q: exit %d", args, code)
+		}
+	}
+	if strings.Contains(r.tmuxLog(), "send-keys") {
+		t.Errorf("tmux calls %q", r.tmuxLog())
+	}
+}
