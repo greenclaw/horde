@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"os/user"
@@ -163,8 +164,8 @@ func planSettings(path string, want hooksSnippet) (settingsPlan, error) {
 		if err := dec.Decode(&v); err != nil {
 			return p, fmt.Errorf("does not parse as JSON: %v", err)
 		}
-		if dec.More() {
-			return p, errors.New("holds more than one JSON value")
+		if _, err := dec.Token(); err != io.EOF {
+			return p, errors.New("has text after its first JSON value")
 		}
 		obj, ok := v.(map[string]any)
 		if !ok {
@@ -184,10 +185,11 @@ func planSettings(path string, want hooksSnippet) (settingsPlan, error) {
 	return p, nil
 }
 
-// mergeHooks makes each hook of want run exactly once in a group of its matcher: the first entry there that runs
-// this binary's command, or another path's "horde hook <name>", is kept (an old path gets this binary's command and,
-// without one, the timeout); later such entries in groups of that matcher are removed (a group left empty with them);
-// none adds a group. Groups of another matcher are left as they are. It reports whether settings changed.
+// mergeHooks makes each hook of want run exactly once in a group of its matcher ("" and "*" alike): the first entry
+// there that is horde's own (isHordeHook) is kept, later ones removed (a group left empty with them dropped), none adds
+// a group. A horde entry under any matcher that runs another path gets this binary's command and, without one, the
+// timeout, so no stale path fails on every event; in a group of another matcher it stays and adds nothing (the hooks
+// are idempotent: post-tool keeps one ledger row per tool_use_id). It reports whether settings changed.
 func mergeHooks(settings map[string]any, want hooksSnippet) (bool, error) {
 	hooks := map[string]any{}
 	if h, ok := settings["hooks"]; ok {
@@ -221,29 +223,31 @@ func mergeHooks(settings map[string]any, want hooksSnippet) (bool, error) {
 			for _, g := range groups {
 				gm, _ := g.(map[string]any)
 				list, isList := gm["hooks"].([]any)
-				if m, _ := gm["matcher"].(string); gm == nil || !isList || m != wg.Matcher {
+				if gm == nil || !isList {
 					kept = append(kept, g)
 					continue
 				}
+				m, _ := gm["matcher"].(string)
+				same := m == wg.Matcher || (m == "*" || m == "") && wg.Matcher == ""
 				var keep []any
 				for _, h := range list {
 					hm, _ := h.(map[string]any)
 					c, _ := hm["command"].(string)
-					ours := c == wc.Command || c == "horde "+sub || strings.HasSuffix(c, "/horde "+sub) || strings.HasSuffix(c, "/horde' "+sub)
+					ours := c == wc.Command || isHordeHook(c, sub)
+					if ours && c != wc.Command {
+						hm["command"] = wc.Command
+						if _, ok := hm["timeout"]; !ok {
+							hm["timeout"] = wc.Timeout
+						}
+						changed = true
+					}
 					switch {
-					case !ours:
+					case !ours || !same:
 						keep = append(keep, h)
 					case found: // a second run of the same hook
 						changed = true
 					default:
 						found = true
-						if c != wc.Command {
-							hm["command"] = wc.Command
-							if _, ok := hm["timeout"]; !ok {
-								hm["timeout"] = wc.Timeout
-							}
-							changed = true
-						}
 						keep = append(keep, h)
 					}
 				}
@@ -270,6 +274,24 @@ func mergeHooks(settings map[string]any, want hooksSnippet) (bool, error) {
 		settings["hooks"] = hooks
 	}
 	return changed, nil
+}
+
+// isHordeHook reports whether command c is exactly one horde binary path, bare or single-quoted, and then sub
+// ("hook <name>"): "/old/horde hook stop" is, "timeout 5 /old/horde hook stop" or "X=1 /old/horde hook stop" is not.
+func isHordeHook(c, sub string) bool {
+	path, ok := strings.CutSuffix(c, " "+sub)
+	if !ok {
+		return false
+	}
+	if len(path) >= 2 && path[0] == '\'' && path[len(path)-1] == '\'' {
+		path = path[1 : len(path)-1]
+		if strings.Contains(path, "'") {
+			return false
+		}
+	} else if strings.ContainsAny(path, " \t\n;&|$`\"'<>()=\\") {
+		return false
+	}
+	return path == "horde" || strings.HasSuffix(path, "/horde")
 }
 
 // write backs the file up next to itself (settings.json.horde-backup-<UTC time>, same mode), then replaces it

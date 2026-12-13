@@ -213,7 +213,7 @@ func TestInstallUnreadableManagedStillWrites(t *testing.T) {
 }
 
 func TestInstallRefusesNonObjectSettings(t *testing.T) {
-	for _, body := range []string{"[1]", "{bad", `{"hooks": []}`, `{"hooks": {"Stop": {}}}`} {
+	for _, body := range []string{"[1]", "{bad", `{"hooks": []}`, `{"hooks": {"Stop": {}}}`, `{"model":"x"}},"permissions":{"deny":["Read(.env)"]}}`, `{"model":"x"}]`, `{"a":1} {"b":2}`} {
 		binDir, claudeDir, _ := installFixture(t)
 		settings := filepath.Join(claudeDir, "settings.json")
 		if err := os.MkdirAll(claudeDir, 0o755); err != nil {
@@ -361,5 +361,42 @@ func TestInstallManagedPlist(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(claudeDir, "settings.json")); !os.IsNotExist(err) {
 		t.Errorf("settings.json written under a managed plist with allowManagedHooksOnly")
+	}
+}
+
+func TestInstallRewritesStalePathUnderAnyMatcher(t *testing.T) {
+	binDir, claudeDir, _ := installFixture(t)
+	bin := filepath.Join(binDir, "horde")
+	settings := writeSettings(t, claudeDir, `{"hooks": {
+  "Stop": [{"matcher": "*", "hooks": [{"type": "command", "command": "/old/horde hook stop"}]}],
+  "SessionStart": [{"matcher": "startup", "hooks": [{"type": "command", "command": "/old/horde hook session-start", "timeout": 5}]}]
+}}`)
+	if code, out, errb := runInstallT(t, "--dir", binDir, "--claude-dir", claudeDir); code != 0 {
+		t.Fatalf("exit %d, stdout=%q stderr=%q", code, out, errb)
+	}
+	got := hookCommands(t, settings)
+	if s := strings.Join(got["Stop"], ","); s != "*|"+bin+" hook stop|60" {
+		t.Errorf("Stop = %s, want the * group rewritten and no group added (* is no matcher)", s)
+	}
+	if s := strings.Join(got["SessionStart"], ","); s != "startup|"+bin+" hook session-start|5,|"+bin+" hook session-start|10" {
+		t.Errorf("SessionStart = %s, want the stale path rewritten and the unmatched group added", s)
+	}
+}
+
+func TestInstallKeepsCompoundCommands(t *testing.T) {
+	binDir, claudeDir, _ := installFixture(t)
+	bin := filepath.Join(binDir, "horde")
+	compound := []string{"HORDE_HOME=/x /usr/local/bin/horde hook stop", "timeout 5 /old/horde hook stop", "/x/audit.sh && /old/horde hook stop"}
+	var entries []string
+	for _, c := range compound {
+		entries = append(entries, `{"type": "command", "command": "`+c+`"}`)
+	}
+	settings := writeSettings(t, claudeDir, `{"hooks": {"Stop": [{"hooks": [`+strings.Join(entries, ",")+`]}]}}`)
+	if code, out, errb := runInstallT(t, "--dir", binDir, "--claude-dir", claudeDir); code != 0 {
+		t.Fatalf("exit %d, stdout=%q stderr=%q", code, out, errb)
+	}
+	want := "|" + strings.Join(compound, "|0,|") + "|0,|" + bin + " hook stop|60"
+	if s := strings.Join(hookCommands(t, settings)["Stop"], ","); s != want {
+		t.Errorf("Stop = %s\nwant  %s", s, want)
 	}
 }
