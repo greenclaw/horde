@@ -484,3 +484,44 @@ func TestMenuUnregisteredRepo(t *testing.T) {
 		t.Fatalf("registered rig: exit %d: %q %q", code, out, errOut)
 	}
 }
+
+// security: git's worktree list is not trusted alone. A worktrees/<name>/gitdir rewritten to name another checkout,
+// or a worktree's .git file rewritten to another worktree's admin dir, is refused by the tree's own git answers
+// (common dir, HEAD), before any row.
+func TestMenuTreeDisagreesWithList(t *testing.T) {
+	setup := func(t *testing.T) (r *menuRig, mainDir, wt string) {
+		r = newMenuCmdRig(t, "claude", "interactive-menu", menuSince)
+		var rows []map[string]string
+		if err := json.Unmarshal([]byte(testkit.Read(t, filepath.Join(r.fake, "all.json"))), &rows); err != nil {
+			t.Fatal(err)
+		}
+		mainDir, _ = filepath.EvalSymlinks(filepath.Dir(filepath.Dir(filepath.Dir(r.taskDir))))
+		return r, mainDir, rows[0]["path"]
+	}
+	check := func(t *testing.T, r *menuRig, want string) {
+		t.Helper()
+		code, _, errOut := r.menu(r.taskDir, "--pick", "1")
+		if code != 1 || !strings.Contains(errOut, "menu: refused: ") || !strings.Contains(errOut, want) || strings.Contains(r.tmuxLog(), "send-keys") {
+			t.Fatalf("exit %d: %q (want %q) %q", code, errOut, want, r.tmuxLog())
+		}
+		if _, err := os.Stat(filepath.Join(r.taskDir, "sends.jsonl")); !os.IsNotExist(err) {
+			t.Errorf("a row was written: %v", err)
+		}
+	}
+	t.Run("gitdir names another checkout", func(t *testing.T) {
+		r, mainDir, wt := setup(t)
+		other := filepath.Join(t.TempDir(), "other")
+		testkit.Git(t, filepath.Dir(other), "init", "-q", "-b", "feature/task/MN-1", other)
+		other, _ = filepath.EvalSymlinks(other)
+		testkit.Write(t, filepath.Join(mainDir, ".git", "worktrees", filepath.Base(wt), "gitdir"), filepath.Join(other, ".git")+"\n")
+		testkit.Write(t, filepath.Join(r.fake, "all.json"), fmt.Sprintf(`[{"id":"sess-1","title":"MN-1","path":%q,"profile":"personal"}]`, other))
+		check(t, r, "not to the task's repository")
+	})
+	t.Run(".git file names another worktree", func(t *testing.T) {
+		r, mainDir, wt := setup(t)
+		wt2 := filepath.Join(t.TempDir(), "wt2")
+		testkit.Git(t, mainDir, "worktree", "add", "-q", "-b", "lead-branch", wt2, "HEAD")
+		testkit.Write(t, filepath.Join(wt, ".git"), "gitdir: "+filepath.Join(mainDir, ".git", "worktrees", "wt2")+"\n")
+		check(t, r, "has HEAD refs/heads/lead-branch, not refs/heads/feature/task/MN-1")
+	})
+}
