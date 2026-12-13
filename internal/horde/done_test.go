@@ -81,7 +81,7 @@ echo "{\"state\":\"$FAKE_STATE\"}"
 		"agent-deck": `echo "agent-deck $*" >> "$FAKE/log"
 [ "$1" != -p ] || shift 2
 case "$1 $2" in
-"list --json") [ "$3" = -all ] && [ -z "$FAKE_LIST_FAIL" ] || exit 1; cat "$FAKE/sessions.json" ;;
+` + testkit.DeckProfileCase + `"list --json") [ "$3" = -all ] && [ -z "$FAKE_LIST_FAIL" ] || exit 1; cat "$FAKE/sessions.json" ;;
 "session stop") [ -z "$FAKE_DIRTY_ON_STOP" ] || echo late > "$FAKE_TREE/late.txt"
   [ -z "$FAKE_STOP_FAIL" ] || { echo "Error: session 'T1' is not running" >&2; exit 1; } ;;
 "remove "*) [ -z "$FAKE_REMOVE_FAIL" ] || { echo "remove refused" >&2; exit 1; }
@@ -180,7 +180,7 @@ func TestDoneMergedPRRemovesEverything(t *testing.T) {
 		t.Errorf("tree %v branch %v\n%s", r.hasTree(), r.hasBranch(), out)
 	}
 	log := r.log()
-	for _, want := range []string{"agent-deck list --json -all", "agent-deck -p default session stop ad-1", "agent-deck -p default remove ad-1", "gh pr view 7 --json state", "worktree prune", "branch -D feature/task/T1"} {
+	for _, want := range []string{"agent-deck -p default list --json -all", "agent-deck -p default session stop ad-1", "agent-deck -p default remove ad-1", "gh pr view 7 --json state", "worktree prune", "branch -D feature/task/T1"} {
 		if !strings.Contains(log, want) {
 			t.Errorf("missing %q in\n%s", want, log)
 		}
@@ -448,7 +448,7 @@ func TestDoneRefusals(t *testing.T) {
 		"session lives elsewhere": {func(t *testing.T, r *doneRig) {
 			r.sessions(r.session("ad-1", "T1", filepath.Join(r.main, "..", "wt"), "claude-1", "default"))
 		}, "not in"},
-		"list fails": {func(t *testing.T, r *doneRig) { t.Setenv("FAKE_LIST_FAIL", "1") }, "agent-deck list"},
+		"list fails": {func(t *testing.T, r *doneRig) { t.Setenv("FAKE_LIST_FAIL", "1") }, "agent-deck -p default list --json -all"},
 		"unreadable stop check": {func(t *testing.T, r *doneRig) {
 			p := filepath.Join(r.task, "stop-check.json")
 			os.Remove(p)

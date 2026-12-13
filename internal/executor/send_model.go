@@ -136,6 +136,7 @@ func deckRun(sess deck.DeckSession, args ...string) (stdout, stderr string, err 
 	ctx, cancel := context.WithTimeout(context.Background(), switchTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "agent-deck", deck.DeckArgs(sess.Profile, args...)...)
+	cmd.Env = deck.Env()
 	var out, errOut bytes.Buffer
 	cmd.Stdout, cmd.Stderr, cmd.WaitDelay = &out, &errOut, 5*time.Second
 	err = cmd.Run()
