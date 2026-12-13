@@ -219,10 +219,10 @@ func TestMenuRefusesNonExecutor(t *testing.T) {
 	})
 }
 
-// One digit 1-9 or Escape, nothing else.
+// One digit 0-9 or Escape, nothing else.
 func TestMenuUsage(t *testing.T) {
 	r := newMenuCmdRig(t, "claude", "interactive-menu", menuSince)
-	for _, args := range [][]string{{}, {r.taskDir, "--pick"}, {r.taskDir, "--pick", "0"}, {r.taskDir, "--pick", "10"},
+	for _, args := range [][]string{{}, {r.taskDir, "--pick"}, {r.taskDir, "--pick", "-1"}, {r.taskDir, "--pick", "10"},
 		{r.taskDir, "--pick", "x"}, {r.taskDir, "--pick", "1", "--escape"}, {r.taskDir, "--enter"}, {"--escape"}} {
 		if code, _, _ := r.menu(args...); code != 64 {
 			t.Errorf("%q: exit %d", args, code)
@@ -285,10 +285,10 @@ func TestMenuNeedsLiveRow(t *testing.T) {
 // A usage error on a task that resolves is a row too.
 func TestMenuUsageRow(t *testing.T) {
 	r := newMenuCmdRig(t, "claude", "interactive-menu", menuSince)
-	if code, _, _ := r.menu(r.taskDir, "--pick", "0"); code != 64 {
+	if code, _, _ := r.menu(r.taskDir, "--pick", "10"); code != 64 {
 		t.Fatalf("exit %d", code)
 	}
-	if row := r.lastRow(); row.Kind != "menu" || row.Result != "refused: usage: --pick 0" {
+	if row := r.lastRow(); row.Kind != "menu" || row.Result != "refused: usage: --pick 10" {
 		t.Errorf("row %+v", row)
 	}
 }
@@ -317,7 +317,7 @@ func TestMenuForgedTaskDir(t *testing.T) {
 		t.Fatal(err)
 	}
 	testkit.Write(t, filepath.Join(forged, "brief.md"), testkit.Read(t, filepath.Join(r.taskDir, "brief.md")))
-	for _, args := range [][]string{{forged, "--pick", "1"}, {forged, "--pick", "0"}} {
+	for _, args := range [][]string{{forged, "--pick", "1"}, {forged, "--pick", "10"}} {
 		code, _, errOut := r.menu(args...)
 		if code == 0 || strings.Contains(r.tmuxLog(), "send-keys") {
 			t.Fatalf("%v: exit %d: %q", args, code, errOut)
@@ -357,5 +357,21 @@ func TestMenuSymlinkedSendsNotFollowed(t *testing.T) {
 	_, _, errOut := r.menu(r.taskDir)
 	if !strings.Contains(errOut, "sends.jsonl not written") || testkit.Read(t, target) != "package x\n" {
 		t.Fatalf("stderr %q, target %q", errOut, testkit.Read(t, target))
+	}
+}
+
+// --pick 0 (the feedback survey's Dismiss) is one key "0", like any other digit.
+func TestMenuPickZero(t *testing.T) {
+	r := newMenuCmdRig(t, "claude", "interactive-menu", menuSince)
+	r.afterKey("", "")
+	r.show()
+	if code, out, errOut := r.menu(r.taskDir, "--pick", "0"); code != 0 || !strings.Contains(out, "menu: answered (0)") {
+		t.Fatalf("exit %d: %q %q", code, out, errOut)
+	}
+	if n := strings.Count(r.tmuxLog(), "send-keys"); n != 1 || !strings.Contains(r.tmuxLog(), "send-keys -t =tm-1: 0\n") {
+		t.Errorf("send-keys x%d: %q", n, r.tmuxLog())
+	}
+	if row := r.lastRow(); row.Key != "0" || row.Result != "answered" {
+		t.Errorf("row %+v", row)
 	}
 }

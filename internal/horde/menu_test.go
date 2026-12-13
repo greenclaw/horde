@@ -12,7 +12,7 @@ func TestMenuDispatch(t *testing.T) {
 	if code := run([]string{"menu"}, &out, &errOut); code != 64 || !strings.Contains(errOut.String(), "usage: horde menu") {
 		t.Fatalf("exit %d: %q", code, errOut.String())
 	}
-	if !strings.Contains(cliUsage, "horde menu <task dir> [--pick <1-9> | --escape]") {
+	if !strings.Contains(cliUsage, "horde menu <task dir> [--pick <0-9> | --escape]") {
 		t.Errorf("usage lacks horde menu")
 	}
 }

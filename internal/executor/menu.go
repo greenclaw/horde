@@ -1,6 +1,6 @@
 package executor
 
-// horde menu <task dir> [--pick <1-9> | --escape]: shows the open interactive menu (a prompt or dialog agent-deck
+// horde menu <task dir> [--pick <0-9> | --escape]: shows the open interactive menu (a prompt or dialog agent-deck
 // reports as substate interactive-menu) of a task's session-mode Claude executor, or answers it with exactly one
 // keypress: a digit or Escape, never text, never Enter, never a second key, and only to the pane last shown. horde send refuses while such a menu is
 // open, and a beck's sandbox hides the tmux socket; this is the lead's (and the beck's) only path into tmux. Every
@@ -24,7 +24,7 @@ import (
 )
 
 const (
-	menuUsage = "usage: horde menu <task dir> [--pick <1-9> | --escape]"
+	menuUsage = "usage: horde menu <task dir> [--pick <0-9> | --escape]"
 	menuLines = 40
 )
 
@@ -90,7 +90,7 @@ func menuKey(args []string) (key string, ok bool) {
 		return "", true
 	case len(args) == 2 && args[1] == "--escape" && !strings.HasPrefix(args[0], "-"):
 		return "Escape", true
-	case len(args) == 3 && args[1] == "--pick" && !strings.HasPrefix(args[0], "-") && len(args[2]) == 1 && args[2][0] >= '1' && args[2][0] <= '9':
+	case len(args) == 3 && args[1] == "--pick" && !strings.HasPrefix(args[0], "-") && len(args[2]) == 1 && args[2][0] >= '0' && args[2][0] <= '9':
 		return args[2], true
 	}
 	return "", false
