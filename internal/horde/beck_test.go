@@ -597,16 +597,39 @@ func TestSyncedProfileKeepsBeckOff(t *testing.T) { // a profile made before the 
 }
 
 func TestBeckStripsAgentDeckProfileEnv(t *testing.T) {
-	f := newBeckFake(t)
-	main := beckRepo(t, beckOn)
-	testkit.Write(t, filepath.Join(f.dir, "current.json"), `{"id":"me-1","profile":"personal"}`)
-	t.Setenv("AGENTDECK_PROFILE", "ghost")
-	var out, errb bytes.Buffer
-	if code := run([]string{"beck", main}, &out, &errb); code != 0 {
-		t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
-	}
-	assertNoProfileEnv(t, filepath.Join(f.dir, "envlog"),
-		"-p personal list --json",
-		"-p personal launch ",
-	)
+	t.Run("start", func(t *testing.T) {
+		f := newBeckFake(t)
+		main := beckRepo(t, beckOn)
+		testkit.Write(t, filepath.Join(f.dir, "current.json"), `{"id":"me-1","profile":"personal"}`)
+		t.Setenv("AGENTDECK_PROFILE", "ghost")
+		var out, errb bytes.Buffer
+		if code := run([]string{"beck", main}, &out, &errb); code != 0 {
+			t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
+		}
+		assertNoProfileEnv(t, filepath.Join(f.dir, "envlog"),
+			"-p personal list --json",
+			"-p personal launch ",
+		)
+	})
+	t.Run("switch", func(t *testing.T) {
+		f := newBeckFake(t)
+		main := beckRepo(t, beckOn)
+		name := filepath.Base(main) + "-beck"
+		testkit.Write(t, filepath.Join(f.dir, "sessions.json"), fmt.Sprintf(`[{"id":"b-live","title":%q,"path":%q,"profile":"personal"}]`, name, main))
+		testkit.Write(t, filepath.Join(f.dir, "rows.json"), `[{"id":"b-live","status":"waiting","status_source":"live"}]`)
+		t.Setenv("AGENTDECK_PROFILE", "ghost")
+		for _, mode := range []string{"--off", "--on"} {
+			var out, errb bytes.Buffer
+			if code := run([]string{"beck", mode, main}, &out, &errb); code != 0 {
+				t.Fatalf("%s exit %d: %s%s", mode, code, out.String(), errb.String())
+			}
+		}
+		assertNoProfileEnv(t, filepath.Join(f.dir, "envlog"),
+			"list --json -all",
+			"-p personal list --json",
+			"-p personal session set b-live extra-args",
+			"-p personal session set b-live instructions-file",
+			"-p personal session restart --force b-live",
+		)
+	})
 }
