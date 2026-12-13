@@ -76,7 +76,7 @@ func (o *watchOffer) due() bool {
 
 // dueOneShot: never offered, or the last attempt failed/was uncertain and neither limit is reached.
 func (o *watchOffer) dueOneShot() bool {
-	return o == nil || o.Count < maxOffers && o.Failed < maxFailed && o.Retry
+	return o == nil || !o.LeftToDeck && o.Count < maxOffers && o.Failed < maxFailed && o.Retry
 }
 
 // queuedSend is one message in agent-deck's send queue.
@@ -315,10 +315,11 @@ func (s *watchState) prune(open []watchEvent, erroredTasks, erroredRepos map[str
 	})
 }
 
-// delivered reports whether one delivery of id has already been proven to any recipient.
+// delivered reports whether one delivery of id has already been proven to any recipient,
+// including a Claude child claim already seen by its parent through agent-deck (LeftToDeck).
 func (s *watchState) delivered(id string) bool {
 	for _, o := range s.Offers[id] {
-		if o != nil && o.Count > 0 && !o.Retry {
+		if o != nil && (o.LeftToDeck || o.Count > 0 && !o.Retry) {
 			return true
 		}
 	}
@@ -524,26 +525,28 @@ func offerAll(main string, open []watchEvent, claims map[string]takeClaim, execs
 		if note != "" {
 			ev.text = fmt.Sprintf("%s (%s)", ev.text, note)
 		}
-		for _, s := range recipients {
-			if state.inFlight(ev.id, s.ID) || !state.Offers[ev.id][s.ID].dueOneShot() {
-				continue
-			}
-			if ee.kind == "claimed" && ee.hasExec && isClaudeSession(ee.execSess) && ee.execSess.ParentSessionID == s.ID &&
-				!pendingFrom(peeks, s, ee.execSess.ID, warn) {
-				if !ee.claimAtOK {
-					taskByID[ev.id] = ee.taskDir // claim time unknown: cannot prove the lead saw it, offer
-					addFor(s, ev)
+		// If the executor's Claude parent is among the recipients and already saw the claim through agent-deck,
+		// skip every recipient this tick (and mark LeftToDeck once past recordGrace so later ticks hit state.delivered).
+		if ee.kind == "claimed" && ee.hasExec && isClaudeSession(ee.execSess) && ee.execSess.ParentSessionID != "" {
+			if i := slices.IndexFunc(recipients, func(s deck.DeckSession) bool { return ee.execSess.ParentSessionID == s.ID }); i >= 0 {
+				parent := recipients[i]
+				if !state.inFlight(ev.id, parent.ID) && state.Offers[ev.id][parent.ID].dueOneShot() &&
+					!pendingFrom(peeks, parent, ee.execSess.ID, warn) && ee.claimAtOK {
+					if time.Since(ee.claimAt) >= recordGrace {
+						// agent-deck's own record already reached the lead: leave it there, for good (#183, #16).
+						o := state.track(ev.id, parent.ID)
+						o.LeftToDeck, o.Retry = true, false
+						if state.ExecTasks == nil {
+							state.ExecTasks = map[string]string{}
+						}
+						state.ExecTasks[ev.id] = ee.taskDir
+					}
 					continue
 				}
-				if time.Since(ee.claimAt) < recordGrace {
-					continue // agent-deck may not have written its record yet: look again next tick, unmarked
-				}
-				// agent-deck's own record already reached the lead: leave it there, for good (#183).
-				state.track(ev.id, s.ID).LeftToDeck = true
-				if state.ExecTasks == nil {
-					state.ExecTasks = map[string]string{}
-				}
-				state.ExecTasks[ev.id] = ee.taskDir
+			}
+		}
+		for _, s := range recipients {
+			if state.inFlight(ev.id, s.ID) || !state.Offers[ev.id][s.ID].dueOneShot() {
 				continue
 			}
 			taskByID[ev.id] = ee.taskDir

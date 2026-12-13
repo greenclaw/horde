@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"horde/internal/repo"
 	"horde/internal/report"
 	"horde/internal/testkit"
 )
@@ -221,5 +222,122 @@ func TestWatchLeadUnownedRecordNotPending(t *testing.T) {
 	r.tick()
 	if r.sends() != 0 {
 		t.Fatalf("a stale unowned record counted as pending:\n%s", r.sent("lead-1"))
+	}
+}
+
+func TestWatchLeadLeftToDeckCountsAsDeliveredAcrossLeadsAndNewClaimOffers(t *testing.T) {
+	r, dir, wt := claudeChildRig(t, "claude")
+	sc1 := report.StopCheck{OK: true, Tree: wt, Session: "cc-sess-1", ReportSHA256: "s1", Head: "h1"}
+	id1 := claimedEventID(repo.Canon(dir), sc1)
+
+	// Tick 1: claim seen while Claude child is live and inbox is drained -> skipped via LeftToDeck.
+	r.tick()
+	if r.sends() != 0 {
+		t.Fatalf("expected skip while child is live, sent:\n%s", r.sent("lead-1"))
+	}
+	if o := r.offered()[id1]["lead-1"]; o == nil || !o.LeftToDeck {
+		t.Fatalf("expected LeftToDeck on %s for lead-1, got %+v", id1, r.offered())
+	}
+
+	// Remove executor session: same lead gets nothing.
+	r.sessionsFull(fakeFullSession{id: "lead-1", title: "my-lead", profile: "personal", path: r.main, status: "waiting"})
+	r.tick()
+	if r.sends() != 0 {
+		t.Fatalf("removed session re-offered to same lead:\n%s", r.sent("lead-1"))
+	}
+
+	// Replace lead session (e.g. restarted lead with new session ID) and add another live lead:
+	// LeftToDeck counts as delivered in watch state, so the same claim is still not offered.
+	r.sessionsFull(
+		fakeFullSession{id: "lead-2", title: "my-lead", profile: "personal", path: r.main, status: "waiting"},
+		fakeFullSession{id: "lead-3", title: "other-lead", profile: "personal", path: r.wt, status: "waiting"},
+	)
+	r.tick()
+	if r.sends() != 0 {
+		t.Fatalf("removed session re-offered after lead replacement: lead-2=%q lead-3=%q", r.sent("lead-2"), r.sent("lead-3"))
+	}
+
+	// A new claim (new stop-check) on the same task is offered, and the old LeftToDeck entry is pruned.
+	sc2 := report.StopCheck{
+		OK: true, Tree: wt, Session: "cc-sess-1", ReportSHA256: "s2", Head: "h2",
+		CheckedAt: time.Now().Format(time.RFC3339Nano),
+	}
+	r.writeStopCheck(dir, sc2)
+	id2 := claimedEventID(repo.Canon(dir), sc2)
+	r.tick()
+	if r.sends() != 1 || r.received("lead-2", id2) != 1 || r.sent("lead-3") != "" {
+		t.Fatalf("new claim not offered to lead-2: sends=%d lead-2=%q lead-3=%q", r.sends(), r.sent("lead-2"), r.sent("lead-3"))
+	}
+	if r.offered()[id1] != nil {
+		t.Fatalf("old LeftToDeck offer %s was not pruned after new claim: %+v", id1, r.offered())
+	}
+}
+
+func TestWatchLeadLeftToDeckClearsRetryAfterPriorFailure(t *testing.T) {
+	r, dir, wt := claudeChildRig(t, "claude")
+	id := claimedEventID(repo.Canon(dir), report.StopCheck{OK: true, Tree: wt, Session: "cc-sess-1", ReportSHA256: "s1", Head: "h1"})
+	r.pending("lead-1", "exec-cc")
+	testkit.Write(t, filepath.Join(r.fake, "fail.lead-1"), "")
+
+	// Tick 1: pending record + failed send leaves Retry=true on lead-1.
+	r.tick()
+	if r.sent("lead-1") != "" || !r.to(id, "lead-1").Retry {
+		t.Fatalf("expected failed send with Retry=true, sent=%q offer=%+v", r.sent("lead-1"), r.to(id, "lead-1"))
+	}
+
+	// Tick 2: lead drains inbox and sends work again -> watch marks LeftToDeck and clears Retry.
+	testkit.Write(t, filepath.Join(r.fake, "peek.lead-1"), "[]")
+	if err := os.Remove(filepath.Join(r.fake, "fail.lead-1")); err != nil {
+		t.Fatal(err)
+	}
+	r.tick()
+	if r.sent("lead-1") != "" {
+		t.Fatalf("expected LeftToDeck skip after inbox drained, got:\n%s", r.sent("lead-1"))
+	}
+
+	// Tick 3: executor session removed -> must not re-offer even though an earlier attempt had failed.
+	r.sessionsFull(fakeFullSession{id: "lead-1", title: "my-lead", profile: "personal", path: r.main, status: "waiting"})
+	r.tick()
+	if r.sent("lead-1") != "" {
+		t.Fatalf("stale Retry caused re-offer after LeftToDeck and session removal:\n%s", r.sent("lead-1"))
+	}
+}
+
+func TestWatchLeadClaimFirstSeenAfterSessionRemovedStillOffers(t *testing.T) {
+	r := newDeckRig(t)
+	r.peekFake()
+	r.registerRepos(r.main)
+	r.tick() // seed empty repo
+
+	wt := r.taskTree("feature/task/CC1", "CC1")
+	r.sessionsFull(fakeFullSession{id: "lead-1", title: "my-lead", profile: "personal", path: r.main, status: "waiting"})
+	dir := r.writeBrief(r.main, "CC1", "my-lead")
+	sc := report.StopCheck{
+		OK: true, Tree: wt, Session: "cc-sess-1", ReportSHA256: "s1", Head: "h1",
+		CheckedAt: time.Now().Add(-10 * time.Minute).Format(time.RFC3339Nano),
+	}
+	r.writeStopCheck(dir, sc)
+
+	r.tick()
+	if r.sends() != 1 || r.received("lead-1", claimedEventID(repo.Canon(dir), sc)) != 1 {
+		t.Fatalf("claim first seen after session removal was not offered: sends=%d msg=%q", r.sends(), r.sent("lead-1"))
+	}
+}
+
+func TestWatchLeadLeftToDeckSkipsOtherFallbackLeadsInSameTick(t *testing.T) {
+	r, dir, wt := claudeChildRig(t, "claude")
+	// Brief names a missing lead so resolveExecRecipients falls back to all live repo leads;
+	// put the non-parent lead first so it would be offered if LeftToDeck only skipped the parent inside the loop.
+	brief := filepath.Join(dir, "brief.md")
+	testkit.Write(t, brief, strings.Replace(testkit.Read(t, brief), "Lead session: my-lead", "Lead session: ghost", 1))
+	r.sessionsFull(
+		fakeFullSession{id: "lead-other", title: "other-lead", profile: "personal", path: r.wt, status: "waiting"},
+		fakeFullSession{id: "lead-1", title: "my-lead", profile: "personal", path: r.main, status: "waiting"},
+		fakeFullSession{id: "exec-cc", title: "CC1", profile: "personal", path: wt, status: "waiting", tool: "claude", parentID: "lead-1", claude: "cc-sess-1"},
+	)
+
+	r.tick()
+	if r.sends() != 0 {
+		t.Fatalf("fallback lead got claim already seen by parent: other=%q lead-1=%q", r.sent("lead-other"), r.sent("lead-1"))
 	}
 }
