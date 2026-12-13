@@ -119,12 +119,12 @@ func profileList(v string) []string {
 	return out
 }
 
-// setProfileKey rewrites the "Key:" line to "Key: value" (keeping a trailing comment) or appends it.
+// setProfileKey rewrites the "Key:" line to "Key: value" (keeping its comments but horde init's derived marker) or appends it.
 func setProfileKey(text, key, value string) string {
 	lines := strings.Split(text, "\n")
 	for i, line := range lines {
 		if k, _, ok := strings.Cut(line, ":"); ok && k == key {
-			lines[i] = key + ": " + value + repo.CommentRe.FindString(line)
+			lines[i] = key + ": " + value + keptComments(line)
 			return strings.Join(lines, "\n")
 		}
 	}

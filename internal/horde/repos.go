@@ -77,7 +77,11 @@ func runInit(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 1 {
 		dir = args[0]
 	}
-	actions, err := initRepo(dir)
+	var ask func(tmpl string, lines []derived) []derived
+	if f, ok := stdout.(*os.File); ok && isTerminal(f) && isTerminal(os.Stdin) {
+		ask = func(tmpl string, lines []derived) []derived { return askProfile(os.Stdin, stdout, tmpl, lines) }
+	}
+	actions, err := initRepoAsk(dir, ask)
 	if err != nil {
 		fmt.Fprintln(stderr, "horde:", err)
 		return 1

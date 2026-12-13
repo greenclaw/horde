@@ -95,55 +95,105 @@ func hasRuffConfig(repoRoot string) bool {
 	return false
 }
 
-// deriveProfile fills in Checks and Ship command lines of tmpl from project files in repoRoot.
-// When none of the recognised project files exist, tmpl is returned verbatim.
-func deriveProfile(repoRoot, tmpl string) string {
-	hasGo := repo.FileExists(filepath.Join(repoRoot, "go.mod"))
-	hasPy := repo.FileExists(filepath.Join(repoRoot, "pyproject.toml"))
-	hasNode := repo.FileExists(filepath.Join(repoRoot, "package.json"))
-	hasShipWatch := repo.FileExists(filepath.Join(repoRoot, ".claude", "scripts", "ship-watch.sh"))
-	hasShipGo := repo.FileExists(filepath.Join(repoRoot, "scripts", "ship", "main.go"))
-	if !hasGo && !hasPy && !hasNode && !hasShipWatch && !hasShipGo {
-		return tmpl
-	}
+// derived is one profile line horde init fills from the repository: key is the template key's prefix; confirmed is
+// a person's answer at the terminal, written without the derived marker.
+type derived struct {
+	key, value, why string
+	confirmed       bool
+}
 
-	var tests, lint, migrations, shipCmd string
+// deriveLines derives every profile line init can fill from the files in repoRoot, each with its reason.
+func deriveLines(repoRoot string) []derived {
+	has := func(p ...string) bool { return repo.FileExists(filepath.Join(append([]string{repoRoot}, p...)...)) }
+	var out []derived
+	add := func(key, value, why string) { out = append(out, derived{key: key, value: value, why: why}) }
 	switch {
-	case hasGo:
-		tests = "go test ./..."
-		lint = "go vet ./..."
-		migrations = "none"
-	case hasPy:
-		tests = "uv run pytest -q"
+	case has("go.mod"):
+		add("Tests", "go test ./...", "go.mod")
+		add("Lint", "go vet ./...", "go.mod")
+	case has("pyproject.toml"):
+		add("Tests", "uv run pytest -q", "pyproject.toml")
 		if hasRuffConfig(repoRoot) {
-			lint = "uv run ruff check ."
+			add("Lint", "uv run ruff check .", "ruff in pyproject.toml or CI")
 		}
-	case hasNode:
-		tests = "pnpm test"
-		lint = "pnpm lint"
+	case has("package.json"):
+		add("Tests", "pnpm test", "package.json")
+		add("Lint", "pnpm lint", "package.json")
 	}
 	switch {
-	case hasShipWatch:
-		shipCmd = ".claude/scripts/ship-watch.sh {pr}"
-	case hasShipGo:
-		shipCmd = "make -s ship-bin && bin/horde-ship {pr}"
+	case has("uv.lock"):
+		add("Setup", "uv sync", "uv.lock")
+	case has("pnpm-lock.yaml"):
+		add("Setup", "pnpm install", "pnpm-lock.yaml")
+	case has("package-lock.json"):
+		add("Setup", "npm ci", "package-lock.json")
+	case has("go.mod"):
+		add("Setup", "none", "go.mod alone: go fetches modules itself")
+	default:
+		add("Setup", "none", "no lock file found")
 	}
+	tracked := trackedFiles(repoRoot)
+	if len(tracked) > 2000 {
+		add("Repository size class", "large", fmt.Sprintf("%d tracked files, above 2000", len(tracked)))
+	} else {
+		add("Repository size class", "small", fmt.Sprintf("%d tracked files, 2000 or fewer", len(tracked)))
+	}
+	if dirs := migrationDirs(tracked); len(dirs) > 0 {
+		add("Migrations", dirs[0], fmt.Sprintf("first of %d tracked migrations or alembic directories", len(dirs)))
+	} else {
+		add("Migrations", "none", "no tracked migrations or alembic directory")
+	}
+	add("Docs", "none", "no docs check found")
+	add("Smoke skill or command", "none", "no smoke found")
+	add("Executor agent types", "none", "no default")
+	candidates, hasOrigin := shipCandidates(repoRoot)
+	ship, why := "merge", "no origin remote"
+	if hasOrigin {
+		ship, why = "none", "origin remote"
+	}
+	if len(candidates) > 0 {
+		why += "; candidates to confirm: " + strings.Join(candidates, ", ")
+	}
+	add("Ship command", ship, why)
+	code, open := topLevelSplit(repoRoot)
+	add("Beck", "on", "a new profile; the first beck launch is still the owner's")
+	if len(code) > 0 {
+		add("Code dirs", listValue(code), "every top-level entry that is not docs-like (fail closed)")
+	}
+	add("Open dirs", listValue(open), "docs-like top-level entries and .horde")
+	if std := reviewerStandard(repoRoot); std != "none" {
+		add("Reviewer standard", std, "first of .claude/*guide*.md, CLAUDE.md")
+	} else {
+		add("Reviewer standard", std, "no .claude/*guide*.md or CLAUDE.md")
+	}
+	add("Shared files only the lead edits", "none", "no default")
+	return out
+}
 
-	lines := strings.Split(tmpl, "\n")
-	for i, line := range lines {
-		switch {
-		case tests != "" && strings.HasPrefix(line, "Tests:"):
-			lines[i] = "Tests: " + tests
-		case lint != "" && strings.HasPrefix(line, "Lint:"):
-			lines[i] = "Lint: " + lint
-		case migrations != "" && strings.HasPrefix(line, "Migrations:"):
-			lines[i] = "Migrations: " + migrations
-		case shipCmd != "" && strings.HasPrefix(line, "Ship command") && strings.Contains(line, ":"):
-			idx := strings.IndexByte(line, ':')
-			lines[i] = line[:idx+1] + " " + shipCmd
+// deriveProfile fills tmpl with deriveLines: each line gets its value and a derived reason comment, the template's
+// comment kept; the Other line is deleted.
+func deriveProfile(repoRoot, tmpl string) string {
+	return applyDerived(tmpl, deriveLines(repoRoot))
+}
+
+// applyDerived writes lines into tmpl; an unconfirmed line gets the "derived: <why>" comment a lead confirms later.
+func applyDerived(tmpl string, lines []derived) string {
+	var out []string
+	for _, line := range strings.Split(tmpl, "\n") {
+		if strings.HasPrefix(line, "Other:") {
+			continue
 		}
+		if d, ok := derivedFor(line, lines); ok {
+			comment := repo.CommentRe.FindString(line)
+			line = line[:strings.IndexByte(line, ':')] + ": " + d.value
+			if !d.confirmed {
+				line += " <!-- derived: " + d.why + " -->"
+			}
+			line += comment
+		}
+		out = append(out, line)
 	}
-	return strings.Join(lines, "\n")
+	return strings.Join(out, "\n")
 }
 
 // writeAtomicExec writes data to path atomically with mode 0o755.

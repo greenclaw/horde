@@ -242,6 +242,9 @@ func TestProfileField(t *testing.T) {
 	if got := setProfileKey("Beck: TODO (default: off) <!-- n -->\nz\n", "Beck", "on"); got != "Beck: on <!-- n -->\nz\n" {
 		t.Errorf("setProfileKey = %q", got)
 	}
+	if got := setProfileKey("Beck: on <!-- derived: new --> <!-- n -->\n", "Beck", "off"); got != "Beck: off <!-- n -->\n" {
+		t.Errorf("setProfileKey on a derived line = %q", got)
+	}
 	if got := setProfileKey("z", "Beck", "on"); got != "z\nBeck: on\n" {
 		t.Errorf("setProfileKey append = %q", got)
 	}

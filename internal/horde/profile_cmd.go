@@ -77,8 +77,20 @@ func profileLineKey(body string) (string, bool) {
 	return "", false
 }
 
+// keptComments are the HTML comments of a profile line a rewrite keeps: all but horde init's derived marker, since
+// the new value is a person's decision.
+func keptComments(line string) string {
+	var kept []string
+	for _, c := range anyCommentRe.FindAllString(line, -1) {
+		if !strings.HasPrefix(strings.TrimSpace(c), "<!-- derived:") {
+			kept = append(kept, c)
+		}
+	}
+	return strings.Join(kept, "")
+}
+
 // profileSetText rewrites the value of the first line whose normalised key equals key's (after the indent and list
-// markers), keeping that prefix, its label and its comments, or appends "key: value". It returns the new text, the old
+// markers), keeping that prefix, its label and its comments except horde init's derived marker, or appends "key: value". It returns the new text, the old
 // value, the written line and the key a reader finds it by (the line's key without its label).
 func profileSetText(text, key, value string) (out, old, line, readKey string) {
 	lines := strings.Split(text, "\n")
@@ -89,7 +101,7 @@ func profileSetText(text, key, value string) (out, old, line, readKey string) {
 		if !ok || profileNorm(k) != profileNorm(key) {
 			continue
 		}
-		lines[i] = pre + k + ": " + value + strings.Join(anyCommentRe.FindAllString(body, -1), "")
+		lines[i] = pre + k + ": " + value + keptComments(body)
 		readKey, _, _ = strings.Cut(strings.TrimSpace(k), " (")
 		return strings.Join(lines, "\n"), profileFieldValue(body[len(k)+1:]), lines[i], readKey
 	}

@@ -182,7 +182,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 }
 
 // initRepo creates or updates .horde/ in the main checkout and returns one line per change it made or skipped.
-func initRepo(dir string) ([]string, error) {
+// initRepo installs .horde/ without asking: a new profile gets the derived defaults, marked for confirmation.
+func initRepo(dir string) ([]string, error) { return initRepoAsk(dir, nil) }
+
+// initRepoAsk is initRepo; a non-nil ask chooses the values of a new profile's derived lines (a person at a terminal).
+func initRepoAsk(dir string, ask func(tmpl string, lines []derived) []derived) ([]string, error) {
 	common, err := repo.CommonDir(dir)
 	if err != nil {
 		return nil, err
@@ -227,11 +231,22 @@ func initRepo(dir string) ([]string, error) {
 	profile := filepath.Join(horde, "profile.md")
 	switch current, err := os.ReadFile(profile); {
 	case errors.Is(err, os.ErrNotExist):
-		content := deriveProfile(filepath.Dir(common), profileMD)
+		lines := deriveLines(filepath.Dir(common))
+		if ask != nil {
+			lines = ask(profileMD, lines)
+		}
+		content := applyDerived(profileMD, lines)
 		if err := repo.WriteAtomic(profile, []byte(content)); err != nil {
 			return nil, err
 		}
-		actions = append(actions, "created "+profile+": fill in the TODO lines")
+		created := "created " + profile
+		if todoLineRe.MatchString(content) {
+			created += ": fill in the TODO lines"
+		}
+		actions = append(actions, created)
+		if strings.Contains(content, "<!-- derived:") {
+			actions = append(actions, "confirm the derived lines Setup, Smoke, Ship command and Reviewer standard of "+profile+" with the owner (horde profile set)")
+		}
 	case err != nil:
 		return nil, err
 	default:
