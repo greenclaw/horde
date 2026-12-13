@@ -157,8 +157,20 @@ func RunGate(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return refuse("%v", err)
 	}
 	// The agents run in process groups of their own, out of reach of the terminal's Ctrl-C: horde kills them itself.
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+	// A closed stdout/stderr pipe must not kill horde by SIGPIPE while agents run on: catching SIGPIPE via signal.Notify
+	// (never signal.Ignore, which child processes inherit across exec) makes Go's epipecheck return EPIPE instead of
+	// terminating, and pipeWriter cancels ctx on EPIPE from stdout/stderr alone so a child's broken stdin pipe never
+	// aborts the gate.
+	if !signal.Ignored(syscall.SIGPIPE) {
+		pipeSig := make(chan os.Signal, 1)
+		signal.Notify(pipeSig, syscall.SIGPIPE)
+		defer signal.Stop(pipeSig)
+	}
+	sigCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
+	ctx, cancel := context.WithCancel(sigCtx)
+	defer cancel()
+	stdout, stderr = pipeWriter{stdout, cancel}, pipeWriter{stderr, cancel}
 	g := &gateRun{dir: dir, tree: sc.Tree, base: brief.Base, head: sc.Head, claimed: sc.Head, regenTo: regenTo, stdout: stdout, stderr: stderr, ctx: ctx}
 	if regenTo != "" {
 		g.head = regenTo // every phase reads the tree, which is at the merge; the claimed head's reviews carry to it (carries)
@@ -221,6 +233,20 @@ func RunGate(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintf(stdout, "gate: phase review, head %.7s\n", g.head)
 	return g.reviewPhase(kinds, model, rows, bad)
+}
+
+// pipeWriter cancels the gate's context when a write to stdout or stderr hits a broken pipe (EPIPE).
+type pipeWriter struct {
+	w      io.Writer
+	cancel context.CancelFunc
+}
+
+func (p pipeWriter) Write(b []byte) (int, error) {
+	n, err := p.w.Write(b)
+	if errors.Is(err, syscall.EPIPE) {
+		p.cancel()
+	}
+	return n, err
 }
 
 // treeAt says why tree is not exactly head (committed, no tracked change, no untracked file), or nil. Every agent of a run reads the tree,
@@ -370,10 +396,18 @@ func (g *gateRun) riskPhase() int {
 		fmt.Fprintf(g.stdout, "risk list: failed (%s)\ngate: incomplete (risk list: %s)\n", why, why)
 		return 2
 	}
+	if g.ctx.Err() != nil {
+		fmt.Fprintln(g.stdout, "interrupted")
+		return 130
+	}
 	path := filepath.Join(g.dir, riskName)
 	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
 		files, err := g.changedFiles()
 		if err != nil {
+			if g.ctx.Err() != nil {
+				fmt.Fprintln(g.stdout, "risk list: not written\ninterrupted")
+				return 130
+			}
 			return failed(err.Error())
 		}
 		prompt, err := render(riskTmpl, map[string]any{"Brief": filepath.Join(g.dir, "brief.md"), "From": g.rangeStart(), "Head": g.head, "Files": files, "Allowed": g.allowedText()})
@@ -409,8 +443,16 @@ func (g *gateRun) riskPhase() int {
 		fmt.Fprintf(g.stdout, "send risk-check.md to the executor with SendMessage, then run horde gate --risk-delivered %s\n", g.dir)
 		return 2
 	}
+	if g.ctx.Err() != nil {
+		fmt.Fprintln(g.stdout, "interrupted")
+		return 130
+	}
 	var sendErr bytes.Buffer
 	if executor.RunSend([]string{g.dir, path}, g.stdout, io.MultiWriter(g.stderr, &sendErr)) != 0 {
+		if g.ctx.Err() != nil {
+			fmt.Fprintln(g.stdout, "interrupted")
+			return 130
+		}
 		return failed("not delivered: " + sendErr.String())
 	}
 	fmt.Fprintln(g.stdout, "risk list: sent\ngate: risk list sent")
@@ -419,6 +461,10 @@ func (g *gateRun) riskPhase() int {
 
 // reviewPhase runs, in parallel, every kind that has no record on the head, then prints the summary of all of them.
 func (g *gateRun) reviewPhase(kinds []string, model string, delivered []sentRow, bad int) int {
+	if g.ctx.Err() != nil {
+		fmt.Fprintln(g.stdout, "interrupted")
+		return 130
+	}
 	rows, err := ReadReviewRows(g.dir)
 	if err != nil {
 		fmt.Fprintln(g.stderr, "horde: gate:", err)
@@ -490,7 +536,7 @@ func (g *gateRun) reviewPhase(kinds []string, model string, delivered []sentRow,
 	}
 	wg.Wait()
 	fmt.Fprintln(g.stdout, "\nrisk list: sent\n"+strings.Join(lines, "\n"))
-	if g.ctx.Err() != nil { // an interrupted kind has no record; the next run repeats it
+	if g.ctx.Err() != nil { // an interrupted kind has no record (the next run repeats it), and decide must not start baseCheck, fixRound or ship after a signal
 		fmt.Fprintln(g.stdout, "interrupted")
 		return 130
 	}
@@ -599,8 +645,8 @@ func (g *gateRun) review(kind, model string, prev *reviewRow, delivered []sentRo
 		return "", "", err
 	}
 	if err := RenameFile(tmp, file); err != nil {
-		copy := filepath.Join(g.dir, "reviews", name)
-		return copy, fmt.Sprintf("review %s: recorded, but %s could not be written (%v); the report is in %s", kind, file, executor.FoldLines(err.Error()), copy), nil
+		recorded := filepath.Join(g.dir, "reviews", name)
+		return recorded, fmt.Sprintf("review %s: recorded, but %s could not be written (%v); the report is in %s", kind, file, executor.FoldLines(err.Error()), recorded), nil
 	}
 	return file, "", nil
 }
