@@ -346,13 +346,16 @@ func (g *gateRun) claude(model, effort string, timeout time.Duration, prompt, fr
 	if err := json.Unmarshal(stdout.Bytes(), &res); err != nil {
 		return agentRun{}, fmt.Errorf("claude -p output is not JSON: %w", err)
 	}
+	// the run's trace, also named in a failure so that a failed run can be audited; an unusable id leaves the path empty
+	run := agentRun{SessionID: res.SessionID}
+	run.Transcript, _ = transcriptPath(g.tree, res.SessionID)
+	failed := func(err error) (agentRun, error) { return agentRun{}, fmt.Errorf("%w%s", err, run.trace()) }
 	switch {
 	case res.IsError:
-		return agentRun{}, fmt.Errorf("claude -p reported an error: %s", repo.OneLine(res.Result, 200))
+		return failed(fmt.Errorf("claude -p reported an error: %s", repo.OneLine(res.Result, 200)))
 	case res.Subtype != "" && res.Subtype != "success":
-		return agentRun{}, fmt.Errorf("claude -p ended with %s", res.Subtype)
+		return failed(fmt.Errorf("claude -p ended with %s", res.Subtype))
 	}
-	var refused []string
 	for _, d := range res.Denials { // in dontAsk mode a refused call is no error
 		what := d.Tool
 		for _, k := range []string{"command", "file_path", "path", "pattern"} {
@@ -361,22 +364,31 @@ func (g *gateRun) claude(model, effort string, timeout time.Duration, prompt, fr
 				break
 			}
 		}
-		refused = append(refused, what)
+		run.Refused = append(run.Refused, what)
 	}
-	answer := strings.TrimSpace(res.Result)
-	if answer == "" {
-		return agentRun{}, errors.New("claude -p returned an empty answer")
+	if run.Answer = strings.TrimSpace(res.Result); run.Answer == "" {
+		return failed(errors.New("claude -p returned an empty answer"))
 	}
 	// the answer may rest on guesswork when no call read the change
 	if err := readTheChange(g.tree, res.SessionID, from, g.head); err != nil {
-		if len(refused) > 0 {
-			err = fmt.Errorf("%w; %d tool call(s) refused: %s", err, len(refused), repo.OneLine(strings.Join(refused, "; "), 300))
+		if len(run.Refused) > 0 {
+			err = fmt.Errorf("%w; %d tool call(s) refused: %s", err, len(run.Refused), repo.OneLine(strings.Join(run.Refused, "; "), 300))
 		}
-		return agentRun{}, err
+		return failed(err)
 	}
-	// readTheChange just read this path, so it resolves
-	transcript, _ := transcriptPath(g.tree, res.SessionID)
-	return agentRun{Answer: answer, SessionID: res.SessionID, Transcript: transcript, Refused: refused}, nil
+	return run, nil
+}
+
+// trace names the run's session and transcript for a failure message; empty when the result named no session.
+func (r agentRun) trace() string {
+	if r.SessionID == "" {
+		return ""
+	}
+	t := r.Transcript
+	if t == "" {
+		t = "unknown"
+	}
+	return fmt.Sprintf(" (session %s, transcript %s)", r.SessionID, t)
 }
 
 const FixRoundHeader = "# Fix round %d: every finding of the reviews of %.7s, written by horde gate\n\n" +

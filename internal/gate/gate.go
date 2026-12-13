@@ -577,12 +577,12 @@ func (g *gateRun) review(kind, model string, prev *reviewRow, delivered []sentRo
 		return "", "", err
 	}
 	if why := verdictProblem(answer); why == "no Verdict line" {
-		return "", "", fmt.Errorf("the answer has no Verdict: line: %s", repo.OneLine(answer, 200))
+		return "", "", fmt.Errorf("the answer has no Verdict: line: %s%s", repo.OneLine(answer, 200), run.trace())
 	} else if why != "" {
-		return "", "", fmt.Errorf("%s: %s", why, repo.OneLine(answer, 200))
+		return "", "", fmt.Errorf("%s: %s%s", why, repo.OneLine(answer, 200), run.trace())
 	}
 	if err := treeAt(g.tree, g.head); err != nil {
-		return "", "", fmt.Errorf("%w during the review; it read another tree", err)
+		return "", "", fmt.Errorf("%w during the review; it read another tree%s", err, run.trace())
 	}
 	// The file gets its name only together with the record.
 	tmp := file + ".tmp"

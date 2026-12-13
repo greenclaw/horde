@@ -95,3 +95,15 @@ func TestGateNoUnverifiedHeading(t *testing.T) {
 		t.Errorf("reviewer prompt: %s", p)
 	}
 }
+
+// a reviewer run that fails names its session and transcript, so the run can still be audited (fix round 1, F2)
+func TestGateFailedRunNamesTranscript(t *testing.T) {
+	r := newGateRig(t, testkit.GateClean)
+	r.answered()
+	testkit.Write(t, filepath.Join(r.fake, "notranscript-reviewer"), "")
+	code, out, _ := r.gate()
+	dir := r.riskTranscriptDir()
+	if code != 2 || !strings.Contains(out, "review reviewer: failed (") || !strings.Contains(out, ", transcript "+dir+string(filepath.Separator)) {
+		t.Fatalf("%d %s", code, out)
+	}
+}

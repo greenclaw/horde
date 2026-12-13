@@ -794,7 +794,7 @@ func listReviewTraces(dir string) string {
 		if latest[k].File != "" {
 			file = filepath.Join(dir, "reviews", filepath.Base(latest[k].File))
 		}
-		lines = append(lines, line(k, file, latest[k].Transcript))
+		lines = append(lines, line(fmt.Sprintf("%s (head %.7s)", k, latest[k].Head), file, latest[k].Transcript))
 	}
 	if len(lines) == 0 {
 		return "none"

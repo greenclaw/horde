@@ -14,15 +14,15 @@ func TestListReviewTraces(t *testing.T) {
 	}
 	os.WriteFile(filepath.Join(dir, "risk.json"), []byte(`{"head":"abcdef0123","session_id":"s","transcript":"/t/s.jsonl"}`), 0o644)
 	os.WriteFile(filepath.Join(dir, "reviews.jsonl"), []byte(`{"kind":"reviewer","file":"a","transcript":"/t/1.jsonl"}
-{"kind":"reviewer","file":"b","transcript":""}
+{"kind":"reviewer","head":"bbbbbbb999","file":"b","transcript":""}
 {"kind":"security","file":""}
 `), 0o644)
 	got := listReviewTraces(dir)
 	for _, want := range []string{
 		"risk (head abcdef0): " + filepath.Join(dir, "risk-check.md") + " (missing: ",
 		"transcript=/t/s.jsonl",
-		"reviewer: " + filepath.Join(dir, "reviews", "b") + " transcript=none",
-		"security: unknown (the row names no file) transcript=none",
+		"reviewer (head bbbbbbb): " + filepath.Join(dir, "reviews", "b") + " transcript=none",
+		"security (head ): unknown (the row names no file) transcript=none",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("lacks %q:\n%s", want, got)
