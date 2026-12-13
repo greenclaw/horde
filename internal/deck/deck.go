@@ -75,13 +75,17 @@ func resolveProfile(flag, main string, foreign bool) (string, error) {
 			return own, err
 		}
 	}
-	d, err := ReadDeck()
+	listed, err := repo.DoneRunEnv(unprofiledEnv(), ".", "agent-deck", "list", "--json", "-all")
+	var sessions []DeckSession
+	if err == nil {
+		err = json.Unmarshal([]byte(listed), &sessions)
+	}
 	if err != nil {
 		return "", fmt.Errorf("cannot find the agent-deck profile of %s: %w", main, err)
 	}
 	root := repo.RealPath(main)
 	var here, all []string
-	for _, s := range d.All {
+	for _, s := range sessions {
 		p := s.Profile
 		if p == "" { // agent-deck's empty profile is its default one; -p default names it explicitly
 			p = "default"
@@ -117,8 +121,8 @@ func resolveProfile(flag, main string, foreign bool) (string, error) {
 // a moved group's session is exactly what this call is there to overrule.
 func ownProfile() (string, error) {
 	env := os.Getenv("AGENTDECK_PROFILE")
-	// no -p: session current ignores it, and an unchecked name would create that profile
-	out, err := repo.DoneRun(".", "agent-deck", "session", "current", "--json")
+	// neither -p nor AGENTDECK_PROFILE: session current ignores -p, and an unchecked name must never reach agent-deck
+	out, err := repo.DoneRunEnv(unprofiledEnv(), ".", "agent-deck", "session", "current", "--json")
 	var s struct{ ID, Profile, Code string }
 	jerr := json.Unmarshal([]byte(out), &s)
 	switch {
@@ -132,11 +136,17 @@ func ownProfile() (string, error) {
 	return s.Profile, nil
 }
 
+// unprofiledEnv is this process's environment without AGENTDECK_PROFILE, for the resolver's calls that name no profile:
+// agent-deck reads the variable when -p is absent, and its value is unchecked until existingProfile has run.
+func unprofiledEnv() []string {
+	return slices.DeleteFunc(os.Environ(), func(v string) bool { return strings.HasPrefix(v, "AGENTDECK_PROFILE=") })
+}
+
 // existingProfile is nil when agent-deck profile list --json names p. That command only reads: agent-deck's ListProfiles
 // lists the profiles/<name> directories holding state.db under the data root agent-deck itself picks (legacy ~/.agent-deck
 // or the XDG one); probed 2026-12-13 against an empty HOME, it created nothing.
 func existingProfile(p string) error {
-	out, err := repo.DoneRun(".", "agent-deck", "profile", "list", "--json")
+	out, err := repo.DoneRunEnv(unprofiledEnv(), ".", "agent-deck", "profile", "list", "--json")
 	var l struct{ Profiles []struct{ Name string } }
 	if err == nil {
 		err = json.Unmarshal([]byte(out), &l)

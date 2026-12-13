@@ -158,6 +158,13 @@ func TestBeckRefusesAProfileThatDoesNotExist(t *testing.T) {
 					t.Errorf("a call named ghost: %q", call)
 				}
 			}
+			// nor did any call get it through AGENTDECK_PROFILE, which agent-deck reads when -p is absent
+			envlog, _ := os.ReadFile(filepath.Join(f.dir, "envlog"))
+			for _, line := range strings.Split(strings.TrimSpace(string(envlog)), "\n") {
+				if strings.HasPrefix(line, "ghost ") {
+					t.Errorf("a call saw AGENTDECK_PROFILE=ghost: %q", line)
+				}
+			}
 		})
 	}
 }

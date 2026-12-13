@@ -38,6 +38,7 @@ func newBeckFake(t *testing.T) *beckFake {
 	bin := filepath.Join(base, "bin", "agent-deck")
 	testkit.Executable(t, bin, "#!/bin/sh\n"+
 		"printf '%s\\037' \"$@\" >> \"$FAKE/log\"; printf '\\n' >> \"$FAKE/log\"\n"+
+		"printf '%s %s\\n' \"${AGENTDECK_PROFILE-<unset>}\" \"$*\" >> \"$FAKE/envlog\"\n"+
 		"[ \"$1\" = -p ] && shift 2\n"+
 		"case \"$1 $2 $3\" in\n"+
 		"\"list --json -all\") cat \"$FAKE/sessions.json\" ;;\n"+
