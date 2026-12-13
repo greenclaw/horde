@@ -1308,11 +1308,11 @@ func TestWatchExecLeadNotLiveWarns(t *testing.T) {
 	dir := r.writeBrief(r.main, "NL1", "far-lead")
 	r.writeStopCheck(dir, report.StopCheck{OK: true, Tree: wt, Session: "cc-nl1", ReportSHA256: "n1", Head: "h1"})
 	out := r.tick()
-	if !strings.Contains(out, "NL1: lead session far-lead (lead-d, profile default) is not live: status error (live)") {
+	if !strings.Contains(out, "NL1: lead session far-lead is not live: lead-d (profile default) status error (live)") {
 		t.Fatalf("no not-live warning:\n%s", out)
 	}
-	if !strings.Contains(r.sent("local"), "lead session far-lead not found") {
-		t.Fatalf("fallback changed: %q", r.sent("local"))
+	if got := r.sent("local"); !strings.Contains(got, "(lead session far-lead not live: lead-d (profile default) status error (live))") || strings.Contains(got, "not found") {
+		t.Fatalf("the fallback notice must say the lead is not live: %q", got)
 	}
 }
 

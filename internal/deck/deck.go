@@ -145,10 +145,7 @@ func resolveProfile(flag, main string, foreign bool) (string, error) {
 	root := repo.RealPath(main)
 	var here, all []string
 	for _, s := range sessions {
-		p := s.Profile
-		if p == "" { // agent-deck's empty profile is its default one; -p default names it explicitly
-			p = "default"
-		}
+		p := s.Profile // never empty: ListAll fills agent-deck's default_profile
 		all = append(all, p)
 		if sp := repo.RealPath(s.Path); s.Path != "" && (sp == root || strings.HasPrefix(sp, root+string(filepath.Separator))) {
 			here = append(here, p)

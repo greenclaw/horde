@@ -1133,6 +1133,7 @@ func resolveExecRecipients(ee execEvent, wd *watchDeck, warn func(string, ...any
 			other = append(other, s)
 		}
 	}
+	var notLive []string // found in a profile but not live: the note says so instead of "not found"
 	liveOf := func(cands []deck.DeckSession) ([]deck.DeckSession, error) {
 		var live []deck.DeckSession
 		for _, s := range cands {
@@ -1143,7 +1144,9 @@ func resolveExecRecipients(ee execEvent, wd *watchDeck, warn func(string, ...any
 			if ok {
 				live = append(live, s)
 			} else {
-				warn("%s: lead session %s (%s, profile %s) is not live: %s", taskID, leadTitle, s.ID, s.Profile, wd.statusNote(s))
+				note := fmt.Sprintf("%s (profile %s) %s", s.ID, s.Profile, wd.statusNote(s))
+				notLive = append(notLive, note)
+				warn("%s: lead session %s is not live: %s", taskID, leadTitle, note)
 			}
 		}
 		return live, nil
@@ -1169,6 +1172,9 @@ func resolveExecRecipients(ee execEvent, wd *watchDeck, warn func(string, ...any
 	}
 	if len(matches) > 1 {
 		return fallback(fmt.Sprintf("lead session %s ambiguous: %s", leadTitle, sessionsNamed(matches)))
+	}
+	if len(notLive) > 0 {
+		return fallback(fmt.Sprintf("lead session %s not live: %s", leadTitle, strings.Join(notLive, "; ")))
 	}
 	return fallback(fmt.Sprintf("lead session %s not found", leadTitle))
 }
