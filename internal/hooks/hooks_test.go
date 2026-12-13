@@ -2,6 +2,7 @@ package hooks
 
 import (
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"horde/internal/feedback"
+	"horde/internal/repo"
 	"horde/internal/report"
 	"horde/internal/testkit"
 )
@@ -230,4 +232,74 @@ func TestStopRefusesNothingCommitted(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestStopGaveUpRecordsTreeAndSession(t *testing.T) {
+	t.Run("worktree root and subdir", func(t *testing.T) {
+		for _, sub := range []string{"", filepath.Join("nested", "dir")} {
+			name := "root"
+			if sub != "" {
+				name = "subdir"
+			}
+			t.Run(name, func(t *testing.T) {
+				testkit.FbHome(t)
+				mainDir, taskDir := testkit.TaskFixture(t)
+				wt := filepath.Join(filepath.Dir(mainDir), "wt")
+				cwd := wt
+				if sub != "" {
+					cwd = filepath.Join(wt, sub)
+					if err := os.MkdirAll(cwd, 0o755); err != nil {
+						t.Fatal(err)
+					}
+				}
+				tr := testkit.ExecTranscript(t, mainDir)
+				ev := testkit.StopEvent(mainDir, tr, testkit.Claim, map[string]any{"cwd": cwd, "session_id": "S-giveup"})
+				for i := 0; i < maxBlocks; i++ {
+					_, out := hookRun(t, "stop", ev)
+					if !strings.Contains(out, `"decision":"block"`) {
+						t.Fatalf("attempt %d: want block, got %q", i+1, out)
+					}
+				}
+				_, out := hookRun(t, "stop", ev)
+				if out != "" {
+					t.Fatalf("give-up stop must pass through, got %q", out)
+				}
+				sc, ok := readStopCheck(t, taskDir)
+				if !ok {
+					t.Fatal("stop-check.json not written on give-up")
+				}
+				if sc.OK || !sc.GaveUp || sc.Head != "" || sc.Session != "S-giveup" || len(sc.Problems) == 0 {
+					t.Fatalf("unexpected give-up stop-check: %+v", sc)
+				}
+				if !filepath.IsAbs(sc.Tree) || !repo.SamePath(sc.Tree, wt) {
+					t.Fatalf("stop-check.json tree = %q, want worktree root %q", sc.Tree, wt)
+				}
+				// --accept must keep refusing a given-up stop check even when tree is recorded.
+				if _, probs := report.AcceptCheck(taskDir, io.Discard, true); len(probs) == 0 || !strings.Contains(probs[0], "gave up") {
+					t.Fatalf("AcceptCheck should still refuse give-up: %v", probs)
+				}
+			})
+		}
+	})
+
+	t.Run("fallback when git toplevel cannot answer", func(t *testing.T) {
+		testkit.FbHome(t)
+		mainDir, taskDir := testkit.TaskFixture(t)
+		gitSub := filepath.Join(mainDir, ".git", "hooks")
+		if err := os.MkdirAll(gitSub, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		tr := testkit.ExecTranscript(t, mainDir)
+		ev := testkit.StopEvent(mainDir, tr, testkit.Claim, map[string]any{"cwd": gitSub, "session_id": "S-gitdir"})
+		for i := 0; i <= maxBlocks; i++ {
+			hookRun(t, "stop", ev)
+		}
+		sc, ok := readStopCheck(t, taskDir)
+		if !ok || !sc.GaveUp {
+			t.Fatalf("expected give-up stop-check, got ok=%v sc=%+v", ok, sc)
+		}
+		if !filepath.IsAbs(sc.Tree) || !repo.SamePath(sc.Tree, mainDir) {
+			t.Fatalf("stop-check.json tree = %q, want fallback checkout root %q", sc.Tree, mainDir)
+		}
+	})
 }
