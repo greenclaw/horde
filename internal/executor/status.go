@@ -87,6 +87,7 @@ type statusView struct {
 	dirty         string
 	report        string
 	fixRounds     string
+	reviews       string
 	context       string
 	head          string
 	branch        string
@@ -226,6 +227,7 @@ func collectTaskStatus(dir string, brief report.BriefInfo) statusView {
 	}
 	v.report = taskReportStatus(dir, repTree, repErr, sc)
 	v.fixRounds = listFixRounds(dir)
+	v.reviews = listReviewTraces(dir)
 	return v
 }
 
@@ -737,6 +739,60 @@ func listFixRounds(dir string) string {
 	return strings.Join(names, ", ")
 }
 
+// listReviewTraces names the gate's risk list and the latest review of each kind with the transcript of the run that
+// wrote it (risk.json, reviews.jsonl), so the owner can audit what a reviewer read; none for a lead's own record.
+func listReviewTraces(dir string) string {
+	type trace struct {
+		Kind       string `json:"kind"`
+		File       string `json:"file"`
+		Transcript string `json:"transcript"`
+	}
+	line := func(kind, file, transcript string) string {
+		if transcript == "" {
+			transcript = "none"
+		}
+		return fmt.Sprintf("%s: %s transcript=%s", kind, file, transcript)
+	}
+	var lines []string
+	if data, err := os.ReadFile(filepath.Join(dir, "risk.json")); err == nil {
+		var r trace
+		if err := json.Unmarshal(data, &r); err != nil {
+			lines = append(lines, "risk: unknown: risk.json: "+err.Error())
+		} else {
+			lines = append(lines, line("risk", filepath.Join(dir, "risk-check.md"), r.Transcript))
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		lines = append(lines, "risk: unknown: "+err.Error())
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "reviews.jsonl"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		lines = append(lines, "reviews: unknown: "+err.Error())
+	}
+	var kinds []string
+	latest := map[string]trace{}
+	for i, l := range strings.Split(string(data), "\n") {
+		if strings.TrimSpace(l) == "" {
+			continue
+		}
+		var r trace
+		if err := json.Unmarshal([]byte(l), &r); err != nil {
+			lines = append(lines, fmt.Sprintf("reviews: unknown: reviews.jsonl line %d: %v", i+1, err))
+			continue
+		}
+		if _, ok := latest[r.Kind]; !ok {
+			kinds = append(kinds, r.Kind)
+		}
+		latest[r.Kind] = r
+	}
+	for _, k := range kinds {
+		lines = append(lines, line(k, filepath.Join(dir, "reviews", filepath.Base(latest[k].File)), latest[k].Transcript))
+	}
+	if len(lines) == 0 {
+		return "none"
+	}
+	return strings.Join(lines, "\n")
+}
+
 func sessionContext(sess deck.DeckSession, meta StatusProfileRow, rowErr error) string {
 	if rowErr != nil {
 		return fmt.Sprintf("unknown: %v", rowErr)
@@ -818,5 +874,8 @@ func writeStatusOutput(w io.Writer, v statusView) {
 	printField("dirty", v.dirty)
 	printField("report", v.report)
 	printField("fix-rounds", v.fixRounds)
+	if v.reviews != "none" { // no gate run and no review yet: the summary stays as before
+		printField("reviews", v.reviews)
+	}
 	printField("context", v.context)
 }

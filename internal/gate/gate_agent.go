@@ -298,7 +298,14 @@ func (g *gateRun) allowedText() string {
 // run fails when its transcript shows no successful read of the change from..head.
 var errInterrupted = errors.New("interrupted")
 
-func (g *gateRun) claude(model, effort string, timeout time.Duration, prompt, from string) (answer string, refused []string, err error) {
+// agentRun is what one claude run gave: its answer, the refused calls and, for the owner's audit, its session id and
+// transcript path.
+type agentRun struct {
+	Answer, SessionID, Transcript string
+	Refused                       []string
+}
+
+func (g *gateRun) claude(model, effort string, timeout time.Duration, prompt, from string) (agentRun, error) {
 	allow, deny := g.allow, g.deny
 	args := []string{"-p", "--model", model, "--effort", effort, "--output-format", "json",
 		"--setting-sources", "", "--strict-mcp-config", "--permission-mode", "dontAsk", "--tools", "Read,Grep,Glob,Bash"}
@@ -314,17 +321,17 @@ func (g *gateRun) claude(model, effort string, timeout time.Duration, prompt, fr
 	// A group of its own: a timeout, or the end of the run, also stops the checks it started, which write in the tree.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
-	err = cmd.Run()
+	err := cmd.Run()
 	if cmd.Process != nil {
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) // ESRCH when nothing is left
 	}
 	switch {
 	case g.ctx.Err() != nil:
-		return "", nil, errInterrupted
+		return agentRun{}, errInterrupted
 	case ctx.Err() != nil:
-		return "", nil, fmt.Errorf("claude -p timed out after %s", timeout)
+		return agentRun{}, fmt.Errorf("claude -p timed out after %s", timeout)
 	case err != nil && !errors.Is(err, exec.ErrWaitDelay):
-		return "", nil, fmt.Errorf("claude -p failed: %v: %s %s", err, repo.StdoutReason(stdout.Bytes()), repo.OneLine(stderr.String(), 200))
+		return agentRun{}, fmt.Errorf("claude -p failed: %v: %s %s", err, repo.StdoutReason(stdout.Bytes()), repo.OneLine(stderr.String(), 200))
 	}
 	var res struct {
 		Result    string `json:"result"`
@@ -337,14 +344,15 @@ func (g *gateRun) claude(model, effort string, timeout time.Duration, prompt, fr
 		} `json:"permission_denials"`
 	}
 	if err := json.Unmarshal(stdout.Bytes(), &res); err != nil {
-		return "", nil, fmt.Errorf("claude -p output is not JSON: %w", err)
+		return agentRun{}, fmt.Errorf("claude -p output is not JSON: %w", err)
 	}
 	switch {
 	case res.IsError:
-		return "", nil, fmt.Errorf("claude -p reported an error: %s", repo.OneLine(res.Result, 200))
+		return agentRun{}, fmt.Errorf("claude -p reported an error: %s", repo.OneLine(res.Result, 200))
 	case res.Subtype != "" && res.Subtype != "success":
-		return "", nil, fmt.Errorf("claude -p ended with %s", res.Subtype)
+		return agentRun{}, fmt.Errorf("claude -p ended with %s", res.Subtype)
 	}
+	var refused []string
 	for _, d := range res.Denials { // in dontAsk mode a refused call is no error
 		what := d.Tool
 		for _, k := range []string{"command", "file_path", "path", "pattern"} {
@@ -355,17 +363,20 @@ func (g *gateRun) claude(model, effort string, timeout time.Duration, prompt, fr
 		}
 		refused = append(refused, what)
 	}
-	if answer = strings.TrimSpace(res.Result); answer == "" {
-		return "", nil, errors.New("claude -p returned an empty answer")
+	answer := strings.TrimSpace(res.Result)
+	if answer == "" {
+		return agentRun{}, errors.New("claude -p returned an empty answer")
 	}
 	// the answer may rest on guesswork when no call read the change
 	if err := readTheChange(g.tree, res.SessionID, from, g.head); err != nil {
 		if len(refused) > 0 {
 			err = fmt.Errorf("%w; %d tool call(s) refused: %s", err, len(refused), repo.OneLine(strings.Join(refused, "; "), 300))
 		}
-		return "", nil, err
+		return agentRun{}, err
 	}
-	return answer, refused, nil
+	// readTheChange just read this path, so it resolves
+	transcript, _ := transcriptPath(g.tree, res.SessionID)
+	return agentRun{Answer: answer, SessionID: res.SessionID, Transcript: transcript, Refused: refused}, nil
 }
 
 const FixRoundHeader = "# Fix round %d: every finding of the reviews of %.7s, written by horde gate\n\n" +

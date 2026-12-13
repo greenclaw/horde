@@ -26,6 +26,7 @@ func proseRig(t *testing.T, mode string, answers ...string) (g *gateRun, out *st
 		t.Fatal(err)
 	}
 	testkit.Write(t, filepath.Join(dir, "report.json"), "{}")
+	testkit.Write(t, filepath.Join(dir, "brief.md"), "# Task T-1: test\n") // the reviewer reads its unverified decisions
 	fake, bin := t.TempDir(), t.TempDir()
 	testkit.Executable(t, filepath.Join(bin, "claude"), `#!/bin/sh
 n=$(( $(cat "$FAKE/n" 2>/dev/null || echo 0) + 1 ))
