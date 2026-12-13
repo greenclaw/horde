@@ -301,12 +301,11 @@ func TestDigestGroupKeyNormalisation(t *testing.T) {
 		// a file read showing test source: the prefix sits inside a Go string, the reason is a cut fragment
 		// the real DIGEST-LABEL line: a file read showing test source, is_error false, the prefix inside a Go string
 		notError(refusal(ts, "10", "\t\trefusal(ts, \"1\", \"PreToolUse:Bash hook error: rare\"),\n\t\tbashUse(ts, \"2\", \"cd /x\"), refusal(ts, \"2\", cdText),\n")),
-		// "Permission denied for <Tool>: " opens a refusal anywhere: bare, in a script result's <refused> block (two calls, two
-		// refusals), and in a message field
+		// "Permission denied for <Tool>: " opens a refusal at the start of a result; inside a script result's <refused>
+		// block, output or message field it is quoted text (the refused call has a row of its own): not counted
 		refusal(ts, "11", pdBash+"bare denied. tail"),
 		notError(refusal(ts, "12", "<refused>Tool calls that were refused while this script ran:\n- \"Bash\", refused: \""+pdBash+"nested one.\"\n- \"Bash\", refused: \""+pdBash+"nested two\"</refused>\n")),
 		notError(refusal(ts, "13", "{\n  message: \""+pdBash+"in a field\",\n}")),
-		// the same refused call twice, in the <refused> block and as [error] in the output: one refusal
 		notError(refusal(ts, "14", "<refused>- \"Bash\", refused: \""+pdBash+"listed once.\"</refused>\n<result>s2:\nFAIL exit 1: [error] "+pdBash+"listed once.\n</result>")),
 	)
 	d := digestJSON(t, "personal")
@@ -318,10 +317,6 @@ func TestDigestGroupKeyNormalisation(t *testing.T) {
 		"mcp__x__query-docs: nope":                                1,
 		"Bash: see `…` now":                                       1,
 		"Bash: bare denied":                                       1,
-		"Bash: nested one":                                        1,
-		"Bash: nested two":                                        1,
-		"Bash: in a field":                                        1,
-		"Bash: listed once":                                       1,
 	}
 	got := map[string]int{}
 	for k, g := range d.Groups {
