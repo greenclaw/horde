@@ -132,7 +132,7 @@ func resumeExecutor(taskID, taskDir, repoCanon string, sc report.StopCheck, hasS
 		errorAt, overloaded, err := lastOverload(row.TranscriptPath)
 		switch {
 		case err != nil:
-			return raise(fmt.Sprintf("the executor session is %s and its transcript is unreadable", row.Status))
+			return raise(fmt.Sprintf("the executor session is %s and its transcript is unreadable: %s", row.Status, executor.FoldLines(err.Error())))
 		case !overloaded: // it recovered (a resume landed or someone typed) before it stopped
 			rs.clearCandidate()
 			return
