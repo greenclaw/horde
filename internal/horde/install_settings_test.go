@@ -400,3 +400,36 @@ func TestInstallKeepsCompoundCommands(t *testing.T) {
 		t.Errorf("Stop = %s\nwant  %s", s, want)
 	}
 }
+
+func TestInstallRewritesHomeAndApostrophePaths(t *testing.T) {
+	binDir, claudeDir, _ := installFixture(t)
+	bin := filepath.Join(binDir, "horde")
+	doc := map[string]any{"hooks": map[string]any{
+		"Stop":         []any{map[string]any{"hooks": []any{map[string]any{"type": "command", "command": `'/x/o'\''b/horde' hook stop`}}}},
+		"SubagentStop": []any{map[string]any{"hooks": []any{map[string]any{"type": "command", "command": "$HOME/.local/bin/horde hook stop"}}}},
+		"SessionStart": []any{map[string]any{"hooks": []any{map[string]any{"type": "command", "command": "${HOME}/bin/horde hook session-start"}}}},
+	}}
+	body, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := writeSettings(t, claudeDir, string(body))
+	if code, out, errb := runInstallT(t, "--dir", binDir, "--claude-dir", claudeDir); code != 0 {
+		t.Fatalf("exit %d, stdout=%q stderr=%q", code, out, errb)
+	}
+	got := hookCommands(t, settings)
+	for ev, want := range map[string]string{
+		"Stop":         "|" + bin + " hook stop|60",
+		"SubagentStop": "|" + bin + " hook stop|60",
+		"SessionStart": "|" + bin + " hook session-start|10",
+	} {
+		if s := strings.Join(got[ev], ","); s != want {
+			t.Errorf("%s = %s, want %s", ev, s, want)
+		}
+	}
+	for _, c := range []string{"$(evil)/horde hook stop", "$HOME/x;y/horde hook stop", `'/a'b'/horde' hook stop`} {
+		if isHordeHook(c, "hook stop") {
+			t.Errorf("isHordeHook(%q) = true", c)
+		}
+	}
+}

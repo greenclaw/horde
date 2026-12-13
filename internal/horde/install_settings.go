@@ -276,20 +276,30 @@ func mergeHooks(settings map[string]any, want hooksSnippet) (bool, error) {
 	return changed, nil
 }
 
-// isHordeHook reports whether command c is exactly one horde binary path, bare or single-quoted, and then sub
-// ("hook <name>"): "/old/horde hook stop" is, "timeout 5 /old/horde hook stop" or "X=1 /old/horde hook stop" is not.
+// isHordeHook reports whether command c is exactly one horde binary path, bare or single-quoted (as hordeHooks
+// quotes it, '\” for an apostrophe), and then sub ("hook <name>"): "/old/horde hook stop" and
+// "$HOME/.local/bin/horde hook stop" are, "timeout 5 /old/horde hook stop" or "X=1 /old/horde hook stop" is not.
 func isHordeHook(c, sub string) bool {
 	path, ok := strings.CutSuffix(c, " "+sub)
 	if !ok {
 		return false
 	}
 	if len(path) >= 2 && path[0] == '\'' && path[len(path)-1] == '\'' {
-		path = path[1 : len(path)-1]
-		if strings.Contains(path, "'") {
+		inner := path[1 : len(path)-1]
+		if strings.Contains(strings.ReplaceAll(inner, `'\''`, ""), "'") {
 			return false
 		}
-	} else if strings.ContainsAny(path, " \t\n;&|$`\"'<>()=\\") {
-		return false
+		path = strings.ReplaceAll(inner, `'\''`, "'")
+	} else {
+		for _, home := range []string{"$HOME/", "${HOME}/"} {
+			if rest, ok := strings.CutPrefix(path, home); ok {
+				path = "/" + rest
+				break
+			}
+		}
+		if strings.ContainsAny(path, " \t\n;&|$`\"'<>()=\\") {
+			return false
+		}
 	}
 	return path == "horde" || strings.HasSuffix(path, "/horde")
 }
