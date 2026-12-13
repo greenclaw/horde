@@ -55,13 +55,11 @@ func RunMenu(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "menu: refused:", err)
 		return 1
 	}
-	ex, err := menuTree(dir)
-	if err != nil { // no row: a tree that fails these checks may not be the task's at all
-		fmt.Fprintln(stderr, "menu: refused:", err)
-		return 1
-	}
 	row := SendRow{Kind: "menu", Key: key}
-	code := menuRun(dir, ex, key, &row, stdout, stderr)
+	code, record := menuRun(dir, key, &row, stdout, stderr)
+	if !record {
+		return code
+	}
 	row.At = time.Now().UTC().Format(time.RFC3339)
 	if err := AppendSendRow(dir, row); err != nil {
 		fmt.Fprintln(stderr, "horde: sends.jsonl not written:", err)
@@ -115,13 +113,20 @@ func menuKey(args []string) (key string, ok bool) {
 	return "", false
 }
 
-func menuRun(dir string, ex sendExecutor, key string, row *SendRow, stdout, stderr io.Writer) int {
-	refuse := func(why string) int {
+// menuRun returns the exit code and whether the attempt is a row: a tree whose own git answers disagree with the
+// worktree list (treeError) may not be the task's at all, so nothing is written for it.
+func menuRun(dir, key string, row *SendRow, stdout, stderr io.Writer) (int, bool) {
+	refuse := func(why string) (int, bool) {
 		row.Result = "refused: " + FoldLines(why)
 		fmt.Fprintf(stderr, "menu: %s\n", row.Result)
-		return 1
+		return 1, true
 	}
-	sess, r, err := menuSession(dir, ex, row)
+	sess, r, err := menuSession(dir, row)
+	var te treeError
+	if errors.As(err, &te) {
+		fmt.Fprintf(stderr, "menu: refused: %s\n", FoldLines(err.Error()))
+		return 1, false
+	}
 	if err != nil {
 		return refuse(err.Error())
 	}
@@ -132,7 +137,7 @@ func menuRun(dir string, ex sendExecutor, key string, row *SendRow, stdout, stde
 	if r.Substate != "interactive-menu" {
 		row.Result = "refused: no open menu"
 		fmt.Fprintf(stderr, "menu: no open menu in %s\n", title)
-		return 1
+		return 1, true
 	}
 	if !menuLive(r) { // a cached row's substate may be stale: a stopped or reused session gets no key
 		return refuse(fmt.Sprintf("agent-deck's row for %s is not live (status %s, source %s)", title, r.Status, r.StatusSource))
@@ -154,19 +159,19 @@ func menuRun(dir string, ex sendExecutor, key string, row *SendRow, stdout, stde
 	fmt.Fprintf(stdout, "menu: %s (session %s) waiting since %s:\n%s", title, sess.ID, since, pane)
 	if key == "" {
 		row.Result = "shown"
-		return 0
+		return 0, true
 	}
 	// the key goes only to the menu the caller last saw: a pane that differs from the last shown one (or no show yet)
 	// is shown now instead, and the pick is repeated after reading it
 	if prev := lastShownPane(dir); prev != row.PaneSHA {
 		row.Result = "shown (pick refused: the pane differs from the last one shown)"
 		fmt.Fprintf(stderr, "menu: refused: the pane above differs from the last one shown by horde menu; read it, then pick again\n")
-		return 1
+		return 1, true
 	}
 	if err := deck.TmuxSendKey(r.TmuxSession, key); err != nil {
 		row.Result = "failed: " + FoldLines(err.Error())
 		fmt.Fprintf(stderr, "menu: key %s not proven sent: %s; read the menu again before another key\n", key, FoldLines(err.Error()))
-		return 1
+		return 1, true
 	}
 	var lastErr error
 	for deadline := time.Now().Add(MenuPollLimit); ; time.Sleep(MenuPollEvery) {
@@ -175,7 +180,7 @@ func menuRun(dir string, ex sendExecutor, key string, row *SendRow, stdout, stde
 		if err == nil && menuLive(now) && (now.Substate != "interactive-menu" || now.WaitingSince != r.WaitingSince) {
 			row.Result = "answered"
 			fmt.Fprintf(stdout, "menu: answered (%s)\n", key)
-			return 0
+			return 0, true
 		}
 		if !time.Now().Before(deadline) {
 			break
@@ -191,7 +196,7 @@ func menuRun(dir string, ex sendExecutor, key string, row *SendRow, stdout, stde
 	}
 	row.Result = "still open: " + last
 	fmt.Fprintf(stderr, "menu: still open after %s%s; the pane's last line: %s\n", key, why, last)
-	return 1
+	return 1, true
 }
 
 // menuLive: agent-deck's row reflects the session now (live status source) and the session is up.
@@ -212,68 +217,77 @@ func lastShownPane(dir string) string {
 	return sha
 }
 
-// menuTree is the task's executor tree, checked before any row or key: the task branch's worktree as git lists it
-// (never the main checkout, no symlink in its path, the stop check's tree that exact path), and the tree itself must
-// agree: its git common dir is the task dir's, its HEAD the task branch (a worktrees/<name>/gitdir or a .git file
-// rewritten to point elsewhere fails here). Its git processes run with repo.SafeGit: the tree is the executor's.
-func menuTree(dir string) (sendExecutor, error) {
-	ex, err := findSendExecutor(dir)
+// menuTree is the task's executor tree and branch: the task branch's worktree as git lists it (never the main checkout,
+// no symlink in its path, the stop check's tree that exact path).
+func menuTree(dir string) (ex sendExecutor, branch string, err error) {
+	ex, err = findSendExecutor(dir)
 	if err != nil {
-		return ex, fmt.Errorf("the executor's session cannot be found: %w", err)
+		return ex, "", fmt.Errorf("the executor's session cannot be found: %w", err)
 	}
 	// the tree must be the task branch's worktree (as horde commit requires), so a stop-check.json naming another tree
 	// (a lead's checkout) reaches no other session; dir is <main>/.horde/tasks/<ID> (menuTaskDir)
 	wts, err := deck.ListWorktrees(filepath.Dir(filepath.Dir(filepath.Dir(dir))))
 	if err != nil {
-		return ex, err
+		return ex, "", err
 	}
 	wt, err := deck.WorktreeByTask(wts, filepath.Base(dir))
 	if err != nil {
-		return ex, err
+		return ex, "", err
 	}
 	// task/<ID> checked out in the main checkout makes the leads' tree the "worktree": never answer there
 	if main := filepath.Dir(filepath.Dir(filepath.Dir(dir))); repo.SamePath(wt.Path, main) || len(wts) > 0 && repo.SamePath(wt.Path, wts[0].Path) {
-		return ex, fmt.Errorf("the task branch is checked out in the main checkout %s, not in a worktree of its own", wt.Path)
+		return ex, "", fmt.Errorf("the task branch is checked out in the main checkout %s, not in a worktree of its own", wt.Path)
 	}
 	// a symlink in the listed path (the worktree or a parent replaced by a link) could point anywhere: the path must be
 	// its own real path, and the stop check's tree that exact string, before SamePath is trusted anywhere
 	if real, err := filepath.EvalSymlinks(wt.Path); err != nil {
-		return ex, fmt.Errorf("the task worktree path %s is not its own real path: %w", wt.Path, err)
+		return ex, "", fmt.Errorf("the task worktree path %s is not its own real path: %w", wt.Path, err)
 	} else if real != wt.Path {
-		return ex, fmt.Errorf("the task worktree path %s is not its own real path (%s)", wt.Path, real)
+		return ex, "", fmt.Errorf("the task worktree path %s is not its own real path (%s)", wt.Path, real)
 	}
 	if ex.tree != wt.Path {
-		return ex, fmt.Errorf("the executor's tree %s is not the task branch's worktree %s", ex.tree, wt.Path)
+		return ex, "", fmt.Errorf("the executor's tree %s is not the task branch's worktree %s", ex.tree, wt.Path)
 	}
+	return ex, wt.Branch, nil
+}
+
+// treeError: the executor tree's own git answers disagree with the worktree list; refused without a row.
+type treeError struct{ error }
+
+func (e treeError) Unwrap() error { return e.error }
+
+// treeAgrees asks the tree itself, with repo.SafeGit (the tree is the executor's): its git common dir must be the task
+// dir's and its HEAD the task branch, so a worktrees/<name>/gitdir or a .git file rewritten to point elsewhere fails.
+func treeAgrees(dir string, ex sendExecutor, branch string) error {
 	env, err := repo.GitConfigEnv(os.Environ(), repo.SafeGit)
 	if err != nil {
-		return ex, err
+		return treeError{err}
 	}
 	git := func(args ...string) (string, error) { return repo.DoneRunEnv(env, ".", "git", args...) }
 	own, err := repo.CommonDirBy(git, ex.tree)
 	if err != nil {
-		return ex, fmt.Errorf("the executor's tree %s is not a git checkout: %w", ex.tree, err)
+		return treeError{fmt.Errorf("the executor's tree %s is not a git checkout: %w", ex.tree, err)}
 	}
 	common, err := repo.CommonDirBy(git, dir)
 	if err != nil {
-		return ex, fmt.Errorf("the task's repository cannot be read: %w", err)
+		return treeError{fmt.Errorf("the task's repository cannot be read: %w", err)}
 	}
 	if !repo.SamePath(own, common) {
-		return ex, fmt.Errorf("the executor's tree %s belongs to %s, not to the task's repository %s", ex.tree, own, common)
+		return treeError{fmt.Errorf("the executor's tree %s belongs to %s, not to the task's repository %s", ex.tree, own, common)}
 	}
 	head, err := git("-C", ex.tree, "symbolic-ref", "HEAD")
 	if err != nil {
-		return ex, fmt.Errorf("the executor's tree %s has no branch checked out: %w", ex.tree, err)
+		return treeError{fmt.Errorf("the executor's tree %s has no branch checked out: %w", ex.tree, err)}
 	}
-	if head != "refs/heads/"+wt.Branch {
-		return ex, fmt.Errorf("the executor's tree %s has HEAD %s, not refs/heads/%s", ex.tree, head, wt.Branch)
+	if head != "refs/heads/"+branch {
+		return treeError{fmt.Errorf("the executor's tree %s has HEAD %s, not refs/heads/%s", ex.tree, head, branch)}
 	}
-	return ex, nil
+	return nil
 }
 
 // menuSession is the task's executor session and its agent-deck row, or why it may not be touched: only a
 // session-mode task's Claude executor in its own worktree, never the caller's own session (a lead's or the beck's).
-func menuSession(dir string, ex sendExecutor, row *SendRow) (deck.DeckSession, StatusProfileRow, error) {
+func menuSession(dir string, row *SendRow) (deck.DeckSession, StatusProfileRow, error) {
 	var none deck.DeckSession
 	brief, err := os.ReadFile(filepath.Join(dir, "brief.md"))
 	if err != nil {
@@ -282,7 +296,14 @@ func menuSession(dir string, ex sendExecutor, row *SendRow) (deck.DeckSession, S
 	if m := report.ModeRe.FindSubmatch(brief); m == nil || string(m[1]) != "session" {
 		return none, StatusProfileRow{}, errors.New("the brief's Mode is not session: a subagent executor runs in the lead's own session")
 	}
+	ex, branch, err := menuTree(dir)
 	row.Head = ex.head
+	if err != nil {
+		return none, StatusProfileRow{}, err
+	}
+	if err := treeAgrees(dir, ex, branch); err != nil {
+		return none, StatusProfileRow{}, err
+	}
 	sess, err := deck.ExecutorSession(ex.tree, ex.claude, filepath.Base(dir), ex.byBranch, "the executor's tree "+ex.tree)
 	if err == nil && sess.ID == "" {
 		err = fmt.Errorf("no agent-deck session uses %s", ex.tree)

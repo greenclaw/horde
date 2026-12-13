@@ -360,6 +360,9 @@ func TestMenuTreeNotTaskWorktree(t *testing.T) {
 	if code != 1 || !strings.Contains(errOut, "not the task branch's worktree") || strings.Contains(r.tmuxLog(), "send-keys") {
 		t.Fatalf("exit %d: %q %q", code, errOut, r.tmuxLog())
 	}
+	if row := r.lastRow(); row.Kind != "menu" || !strings.HasPrefix(row.Result, "refused: ") || !strings.Contains(row.Result, "not the task branch's worktree") {
+		t.Errorf("row %+v", row)
+	}
 }
 
 // A symlinked sends.jsonl is not followed: its target stays as it was.
@@ -408,6 +411,9 @@ func TestMenuTaskBranchInMainCheckout(t *testing.T) {
 	if code != 1 || !strings.Contains(errOut, "checked out in the main checkout") || strings.Contains(r.tmuxLog(), "send-keys") {
 		t.Fatalf("exit %d: %q %q", code, errOut, r.tmuxLog())
 	}
+	if row := r.lastRow(); row.Kind != "menu" || !strings.HasPrefix(row.Result, "refused: ") || !strings.Contains(row.Result, "checked out in the main checkout") {
+		t.Errorf("row %+v", row)
+	}
 }
 
 // security: a worktree path that is a symlink (the directory moved and a link left in its place) is refused, and so
@@ -430,6 +436,9 @@ func TestMenuSymlinkedWorktree(t *testing.T) {
 		if code != 1 || !strings.Contains(errOut, "is not its own real path") || strings.Contains(r.tmuxLog(), "send-keys") {
 			t.Fatalf("exit %d: %q %q", code, errOut, r.tmuxLog())
 		}
+		if row := r.lastRow(); row.Kind != "menu" || !strings.HasPrefix(row.Result, "refused: ") || !strings.Contains(row.Result, "is not its own real path") {
+			t.Errorf("row %+v", row)
+		}
 	})
 	t.Run("stop-check tree by another spelling", func(t *testing.T) {
 		r := newMenuCmdRig(t, "claude", "interactive-menu", menuSince)
@@ -445,6 +454,9 @@ func TestMenuSymlinkedWorktree(t *testing.T) {
 		code, _, errOut := r.menu(r.taskDir, "--pick", "1")
 		if code != 1 || !strings.Contains(errOut, "is not the task branch's worktree") || strings.Contains(r.tmuxLog(), "send-keys") {
 			t.Fatalf("exit %d: %q %q", code, errOut, r.tmuxLog())
+		}
+		if row := r.lastRow(); row.Kind != "menu" || !strings.HasPrefix(row.Result, "refused: ") || !strings.Contains(row.Result, "is not the task branch's worktree") {
+			t.Errorf("row %+v", row)
 		}
 	})
 }
@@ -524,4 +536,54 @@ func TestMenuTreeDisagreesWithList(t *testing.T) {
 		testkit.Write(t, filepath.Join(wt, ".git"), "gitdir: "+filepath.Join(mainDir, ".git", "worktrees", "wt2")+"\n")
 		check(t, r, "has HEAD refs/heads/lead-branch, not refs/heads/feature/task/MN-1")
 	})
+}
+
+// The older refusals of the executor lookup are rows: no task worktree, a stop-check.json that cannot be read.
+func TestMenuLookupRefusalsAreRows(t *testing.T) {
+	t.Run("no task worktree", func(t *testing.T) {
+		r := newMenuCmdRig(t, "claude", "interactive-menu", menuSince)
+		removeTaskWorktree(t, r)
+		code, _, errOut := r.menu(r.taskDir, "--pick", "1")
+		if code != 1 || !strings.Contains(errOut, "menu: refused: ") || strings.Contains(r.tmuxLog(), "send-keys") {
+			t.Fatalf("exit %d: %q", code, errOut)
+		}
+		if row := r.lastRow(); row.Kind != "menu" || !strings.HasPrefix(row.Result, "refused: the executor's session cannot be found") {
+			t.Errorf("row %+v", row)
+		}
+	})
+	t.Run("bad stop-check.json", func(t *testing.T) {
+		r := newMenuCmdRig(t, "claude", "interactive-menu", menuSince)
+		testkit.Write(t, filepath.Join(r.taskDir, "stop-check.json"), "{")
+		code, _, errOut := r.menu(r.taskDir, "--pick", "1")
+		if code != 1 || !strings.Contains(errOut, "stop-check.json names no executor tree") || strings.Contains(r.tmuxLog(), "send-keys") {
+			t.Fatalf("exit %d: %q", code, errOut)
+		}
+		if row := r.lastRow(); row.Kind != "menu" || !strings.HasPrefix(row.Result, "refused: ") || !strings.Contains(row.Result, "stop-check.json names no executor tree") {
+			t.Errorf("row %+v", row)
+		}
+	})
+}
+
+// A subagent task has no task worktree: the Mode check comes first and is a row.
+func TestMenuSubagentWithoutWorktree(t *testing.T) {
+	r := newMenuCmdRig(t, "claude", "interactive-menu", menuSince)
+	removeTaskWorktree(t, r)
+	b := filepath.Join(r.taskDir, "brief.md")
+	testkit.Write(t, b, strings.Replace(testkit.Read(t, b), "Mode: session", "Mode: subagent", 1))
+	code, _, errOut := r.menu(r.taskDir, "--pick", "1")
+	if code != 1 || !strings.Contains(errOut, "the brief's Mode is not session") {
+		t.Fatalf("exit %d: %q", code, errOut)
+	}
+	if row := r.lastRow(); row.Kind != "menu" || !strings.HasPrefix(row.Result, "refused: ") || !strings.Contains(row.Result, "the brief's Mode is not session") {
+		t.Errorf("row %+v", row)
+	}
+}
+
+func removeTaskWorktree(t *testing.T, r *menuRig) {
+	t.Helper()
+	var rows []map[string]string
+	if err := json.Unmarshal([]byte(testkit.Read(t, filepath.Join(r.fake, "all.json"))), &rows); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Git(t, filepath.Dir(filepath.Dir(filepath.Dir(r.taskDir))), "worktree", "remove", "--force", rows[0]["path"])
 }
