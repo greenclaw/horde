@@ -89,7 +89,7 @@ type parsedReview struct {
 func parseReview(answer string) parsedReview {
 	var p parsedReview
 	none, verdict := false, ""
-	lines := strings.Split(answer, "\n")
+	lines := splitNone(strings.Split(answer, "\n"))
 	pre, at := leadIn(lines)
 	if pre != "" {
 		lines = lines[at:]
@@ -144,6 +144,28 @@ func parseReview(answer string) parsedReview {
 		p.bad = "no findings part before " + verdict
 	}
 	return p
+}
+
+// splitNone gives "No findings." its own line when a reviewer ran it into the text before it ("...writing the
+// review.No findings.", 2026-12-13), which then takes the prose rules. A Verdict line stays as written, as does every
+// line of an answer with an F line or a "No findings." line of its own: a second marker would send a report that
+// parsed before to the lead.
+func splitNone(lines []string) []string {
+	if slices.ContainsFunc(lines, func(l string) bool {
+		return fLineRe.MatchString(strings.TrimSpace(l)) || strings.TrimRight(l, " \t\r") == "No findings."
+	}) {
+		return lines
+	}
+	var out []string
+	for _, l := range lines {
+		head, ok := strings.CutSuffix(strings.TrimRight(l, " \t\r"), "No findings.")
+		if ok && strings.TrimSpace(head) != "" && !verdictLineRe.MatchString(l) {
+			out = append(out, strings.TrimRight(head, " \t"), "No findings.")
+			continue
+		}
+		out = append(out, l)
+	}
+	return out
 }
 
 // leadIn is the non-blank lines before the first F line, verbatim, and that line's index, when none of them is a

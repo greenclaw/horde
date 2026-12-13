@@ -176,3 +176,34 @@ func TestParseReviewTextAfterFindings(t *testing.T) {
 		t.Errorf("%+v", p)
 	}
 }
+
+// The "No findings." marker run into the status sentence takes the prose rules (REGEN-NONE, 2026-12-13).
+func TestParseReviewMarkerOnTheSentenceLine(t *testing.T) {
+	const live = "I read the diff and the tests, then writing the review."
+	if p := parseReview(live + "No findings.\nVerdict: ship\n"); p.prose != live {
+		t.Errorf("run-on marker: %+v, want the prose path", p)
+	}
+	if p := parseReview("Status: done. No findings.  \r\nVerdict: ship\n"); p.bad != "" || len(p.findings) != 0 {
+		t.Errorf("Status paragraph: %+v, want clean", p)
+	}
+	for _, answer := range []string{
+		"I saw No findings. in the old report.\nVerdict: ship",
+		"Status: ok. No findings.\nVerdict: fix first",
+		"Status: ok. No findings.\nVerdict: ship No findings.", // a Verdict line is never split
+	} {
+		if p := parseReview(answer); p.bad == "" || p.prose != "" {
+			t.Errorf("%q: %+v, want unparsed", answer, p)
+		}
+	}
+	// An answer with a marker line of its own is read as written: no second marker is made (risk list).
+	if p := parseReview("Status: A. No findings.\nI read B.\nNo findings.\nVerdict: ship"); p.prose != "Status: A. No findings.\nI read B." {
+		t.Errorf("run-on line in a Status paragraph: %+v, want the prose path", p)
+	}
+	if p := parseReview("Status ok. No findings.\nNo findings.\nVerdict: ship"); p.prose != "Status ok. No findings." {
+		t.Errorf("run-on line before a marker line: %+v, want the prose path", p)
+	}
+	p := parseReview("- F1 | minor | a.go:1 | the test prints No findings.\n  and again No findings.\nVerdict: fix first")
+	if p.bad != "" || len(p.findings) != 1 || !strings.HasSuffix(p.findings[0], "and again No findings.") {
+		t.Errorf("F line: %+v", p)
+	}
+}
