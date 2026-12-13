@@ -744,6 +744,7 @@ func listFixRounds(dir string) string {
 func listReviewTraces(dir string) string {
 	type trace struct {
 		Kind       string `json:"kind"`
+		Head       string `json:"head"`
 		File       string `json:"file"`
 		Transcript string `json:"transcript"`
 	}
@@ -759,7 +760,11 @@ func listReviewTraces(dir string) string {
 		if err := json.Unmarshal(data, &r); err != nil {
 			lines = append(lines, "risk: unknown: risk.json: "+err.Error())
 		} else {
-			lines = append(lines, line("risk", filepath.Join(dir, "risk-check.md"), r.Transcript))
+			list := filepath.Join(dir, "risk-check.md")
+			if _, err := os.Stat(list); err != nil { // the run's list was never written, or was removed for a new run
+				list += " (missing: " + err.Error() + ")"
+			}
+			lines = append(lines, line(fmt.Sprintf("risk (head %.7s)", r.Head), list, r.Transcript))
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		lines = append(lines, "risk: unknown: "+err.Error())
@@ -785,7 +790,11 @@ func listReviewTraces(dir string) string {
 		latest[r.Kind] = r
 	}
 	for _, k := range kinds {
-		lines = append(lines, line(k, filepath.Join(dir, "reviews", filepath.Base(latest[k].File)), latest[k].Transcript))
+		file := "unknown (the row names no file)"
+		if latest[k].File != "" {
+			file = filepath.Join(dir, "reviews", filepath.Base(latest[k].File))
+		}
+		lines = append(lines, line(k, file, latest[k].Transcript))
 	}
 	if len(lines) == 0 {
 		return "none"
