@@ -34,7 +34,10 @@ func mergeRefusal(main, task string) string {
 		task = "<task dir>"
 	}
 	why := "Ship command: merge ships a task without a pull request: run horde ship " + task
-	if origin, _ := hasOrigin(main); origin { // unknown: the merge itself refuses then
+	switch origin, err := hasOrigin(main); {
+	case err != nil:
+		why += fmt.Sprintf(" (whether there is an origin remote is unknown: %v)", err)
+	case origin:
 		why += mergeRemoteHint
 	}
 	return why

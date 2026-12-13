@@ -187,15 +187,37 @@ func TestShipMergePRFormRefuses(t *testing.T) {
 	r.unchanged("pr form", before, out)
 }
 
-// A repository that shipped with merge and then got a remote: both refusals name the profile line and the way out.
+// A repository that shipped with merge and then got a remote: every refusal names the profile line and the way out,
+// once, after its own text.
 func TestShipMergeWithOriginNamesTheProfileLine(t *testing.T) {
-	for name, extra := range map[string][]string{"one argument": nil, "pr form": {"7"}} {
+	const hint = "; the profile's `Ship command: merge` is for a repository without a remote: set it with `horde profile set \"Ship command\" none` (the project ships by its own procedure) or have the owner write a PR ship command\n"
+	for name, c := range map[string]struct {
+		args func(r *doneRig) []string
+		own  func(r *doneRig) string
+	}{
+		"one argument": {
+			func(r *doneRig) []string { return []string{r.task} },
+			func(r *doneRig) string { return "has one; ship through a pull request" },
+		},
+		"pr form": {
+			func(r *doneRig) []string { return []string{r.task, "7"} },
+			func(r *doneRig) string { return "run horde ship " + r.task },
+		},
+		"integration": {
+			func(r *doneRig) []string {
+				review := filepath.Join(r.t.TempDir(), "review.md")
+				testkit.Write(r.t, review, "No findings.\n")
+				return []string{"--tasks", r.task, "7", "--review", review, "--head", r.head}
+			},
+			func(r *doneRig) string { return "run horde ship <task dir>" },
+		},
+	} {
 		t.Run(name, func(t *testing.T) {
 			r := newDoneRig(t)
 			testkit.Git(t, r.main, "remote", "add", "origin", t.TempDir())
 			before := testkit.Git(t, r.main, "rev-parse", "HEAD")
-			code, out := r.shipLocal("merge", append([]string{r.task}, extra...)...)
-			if code != 1 || !strings.Contains(out, "`Ship command: merge`") || !strings.Contains(out, `horde profile set "Ship command" none`) {
+			code, out := r.shipLocal("merge", c.args(r)...)
+			if code != 1 || !strings.HasSuffix(out, c.own(r)+hint) || strings.Count(out, "horde profile set") != 1 {
 				t.Errorf("%d %s", code, out)
 			}
 			r.unchanged(name, before, out)
