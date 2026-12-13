@@ -327,7 +327,7 @@ func (g *gateRun) runRegen(top, command string) string {
 	ctx, cancel := context.WithTimeout(g.ctx, regenTimeout)
 	defer cancel()
 	out := &headTail{}
-	cmd := exec.CommandContext(ctx, "sh", "-c", command) // nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command -- the owner's profile command (profile set refuses Regenerable), as horde ship runs its Ship command
+	cmd := exec.CommandContext(ctx, "sh", "-c", command) // nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command -- a command value is the owner's (profile set accepts only none from anyone else), as horde ship runs its Ship command
 	cmd.Dir, cmd.Stdout, cmd.Stderr = top, out, out
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) }
