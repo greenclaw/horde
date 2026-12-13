@@ -174,10 +174,8 @@ func TestTakeHolderLivenessAsksTmux(t *testing.T) {
 func TestTakeDoneAndRelease(t *testing.T) {
 	r := newDeckRig(t)
 	id := r.note("a")
-	r.take(1, "not claimed", "--done", id)
 	r.take(1, "not claimed", "--release", id)
 	r.claimed(id, "other", -time.Hour, false)
-	r.take(1, "held by session other", "--done", id)
 	r.take(1, "held by session other", "--release", id)
 	r.take(0, "took over", id)
 	r.take(0, "released "+id, "--release", id)
@@ -198,6 +196,242 @@ func TestTakeDoneAndRelease(t *testing.T) {
 	}
 	t.Setenv("AGENTDECK_INSTANCE_ID", "second")
 	r.take(1, "already done", id)
+	r.take(1, "already done", "--done", id)
+	if c := r.claim(id); c.Session != "me" || c.DoneAt == nil || !c.DoneAt.Equal(*first) {
+		t.Errorf("second session changed done claim: %+v", c)
+	}
+}
+
+func TestTakeDoneClaimsUnclaimed(t *testing.T) {
+	r := newDeckRig(t)
+	// Feedback note: unclaimed -> claimed and finished in one command.
+	fbID := r.note("already handled")
+	r.take(0, "done "+fbID, "--done", fbID)
+	c := r.claim(fbID)
+	if c.ID != fbID || c.Session != "me" || c.Profile != "personal" || c.At.IsZero() || c.DoneAt == nil {
+		t.Fatalf("unexpected claim: %+v", c)
+	}
+	if d := c.LeaseUntil.Sub(c.At); d != 2*time.Hour {
+		t.Fatalf("lease %v", d)
+	}
+	r.take(0, "already done", "--done", fbID)
+
+	// Reminder: unclaimed -> claimed and finished in one command.
+	today := time.Now().Format("2006-01-02")
+	rmID, err := recordReminder(reminderRow{Due: today, Repo: r.main, Text: "check"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.take(0, "done "+rmID, "--done", rmID)
+	if c := r.claim(rmID); c.Session != "me" || c.DoneAt == nil {
+		t.Fatalf("reminder claim: %+v", c)
+	}
+
+	// Unclaimed ex- and ow- watch notices in watch.json -> claimed and finished.
+	exID, owID := "ex-bbbbbbbbbb", "ow-bbbbbbbbbb"
+	st := watchState{Offers: map[string]map[string]*watchOffer{
+		exID: {"lead": {}},
+		owID: {"lead": {}},
+	}}
+	b, err := json.Marshal(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, filepath.Join(r.home, "watch.json"), string(b))
+	r.take(0, "done "+exID, "--done", exID)
+	r.take(0, "done "+owID, "--done", owID)
+	if r.claim(exID).DoneAt == nil || r.claim(owID).DoneAt == nil {
+		t.Fatal("expected done_at on watch notices")
+	}
+
+	// Corrupt/truncated claim file for a known event -> overwritten and finished.
+	cut := r.note("cut")
+	testkit.Write(t, filepath.Join(r.home, "claims", cut+".json"), "")
+	r.take(0, "done "+cut, "--done", cut)
+	if c := r.claim(cut); c.Session != "me" || c.DoneAt == nil {
+		t.Fatalf("corrupt claim not finished: %+v", c)
+	}
+
+	// Already-claimed ex- notice later pruned from watch.json still finishes cleanly.
+	pruned := "ex-pruned0000"
+	r.claimed(pruned, "me", time.Hour, false)
+	r.take(0, "done "+pruned, "--done", pruned)
+	if r.claim(pruned).DoneAt == nil {
+		t.Fatal("expected done_at on already-claimed pruned notice")
+	}
+	r.take(0, "already done", "--done", pruned)
+
+	// Unknown / non-current events are refused without writing a claim.
+	r.take(1, "not a current event", "--done", "fb-0000000000")
+	r.take(1, "not a current event", "--done", "rm-0000000000")
+	r.take(1, "no longer in the watch state", "--done", "ex-unknown000")
+	r.take(1, "not a current event", "--done", "ow-unknown000")
+	for _, unknown := range []string{"fb-0000000000", "rm-0000000000", "ex-unknown000", "ow-unknown000"} {
+		if _, err := os.Stat(filepath.Join(r.home, "claims", unknown+".json")); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("unknown %s wrote a claim file", unknown)
+		}
+	}
+	// Corrupt claim file for an unknown event is refused and not overwritten.
+	testkit.Write(t, filepath.Join(r.home, "claims", "fb-0000000000.json"), "{bad")
+	r.take(1, "not a current event", "--done", "fb-0000000000")
+	if raw := testkit.Read(t, filepath.Join(r.home, "claims", "fb-0000000000.json")); raw != "{bad" {
+		t.Errorf("corrupt unknown claim changed: %q", raw)
+	}
+
+	// Non-note feedback row is refused.
+	if err := feedback.RecordFeedback(feedback.FeedbackRow{Kind: "stop-refused", Text: "refusal"}); err != nil {
+		t.Fatal(err)
+	}
+	var refusalID string
+	for _, row := range testkit.FbRows[feedback.FeedbackRow](t, r.home) {
+		if row.Kind == "stop-refused" {
+			refusalID = feedback.FeedbackID(row)
+		}
+	}
+	r.take(1, "not a current event", "--done", refusalID)
+
+	// Unreadable watch.json refuses an unclaimed ex- notice.
+	testkit.Write(t, filepath.Join(r.home, "watch.json"), "{not json")
+	r.take(1, "watch state", "--done", "ex-unreadable")
+}
+
+func TestTakeDoneLeaseAndLiveness(t *testing.T) {
+	r := newDeckRig(t)
+	r.sessions(
+		fakeSession{"live", "default", r.main, "waiting"},
+		fakeSession{"stopped", "default", r.main, "stopped"},
+		fakeSession{"errored", "default", r.main, "error"},
+		fakeSession{"cached", "default", r.main, "error@cached"},
+	)
+
+	// Another live session holding a valid lease refuses --done.
+	liveID := r.note("live holder")
+	r.claimed(liveID, "live", time.Hour, false)
+	r.take(1, "held by session live", "--done", liveID)
+	if c := r.claim(liveID); c.Session != "live" || c.DoneAt != nil {
+		t.Fatalf("live holder's claim changed: %+v", c)
+	}
+
+	// Expired lease (even on a live holder) and dead/missing holders are claimed and finished.
+	for _, tc := range []struct {
+		holder string
+		lease  time.Duration
+	}{
+		{"live", -time.Second},
+		{"stopped", time.Hour},
+		{"errored", time.Hour},
+		{"removed", time.Hour},
+	} {
+		id := r.note(tc.holder + fmt.Sprint(tc.lease))
+		r.claimed(id, tc.holder, tc.lease, false)
+		r.take(0, "done "+id, "--done", id)
+		if c := r.claim(id); c.Session != "me" || c.DoneAt == nil {
+			t.Errorf("%s (%v): claim not finished: %+v", tc.holder, tc.lease, c)
+		}
+	}
+
+	// Already done by another (even dead/expired) session stays done and refuses --done.
+	doneOther := r.note("done by other")
+	r.claimed(doneOther, "removed", -time.Hour, true)
+	origDone := r.claim(doneOther).DoneAt
+	r.take(1, "already done by session removed", "--done", doneOther)
+	if c := r.claim(doneOther); c.Session != "removed" || c.DoneAt == nil || !c.DoneAt.Equal(*origDone) {
+		t.Fatalf("done claim changed: %+v", c)
+	}
+
+	// Cached status asks tmux: live refuses, broken tmux refuses, dead tmux finishes.
+	cachedID := r.note("cached")
+	r.claimed(cachedID, "cached", time.Hour, false)
+	r.alive("cached")
+	r.take(1, "held by session cached", "--done", cachedID)
+	testkit.Write(t, filepath.Join(r.fake, "tmux.broken"), "")
+	r.take(1, "cannot check", "--done", cachedID)
+	for _, f := range []string{"tmux.broken", "alive.ad_cached"} {
+		if err := os.Remove(filepath.Join(r.fake, f)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.take(0, "done "+cachedID, "--done", cachedID)
+	if c := r.claim(cachedID); c.Session != "me" || c.DoneAt == nil {
+		t.Fatalf("dead cached claim not finished: %+v", c)
+	}
+
+	// Unreadable agent-deck state refuses --done on another session's active lease.
+	uncheckable := r.note("uncheckable")
+	r.claimed(uncheckable, "live", time.Hour, false)
+	if err := os.Remove(filepath.Join(r.fake, "profile.default.json")); err != nil {
+		t.Fatal(err)
+	}
+	r.take(1, "cannot check", "--done", uncheckable)
+	if err := os.Remove(filepath.Join(r.fake, "all.json")); err != nil {
+		t.Fatal(err)
+	}
+	r.take(1, "cannot check", "--done", uncheckable)
+	if c := r.claim(uncheckable); c.Session != "live" || c.DoneAt != nil {
+		t.Fatalf("uncheckable claim changed: %+v", c)
+	}
+}
+
+func TestTakeDoneConcurrentExactlyOneWinner(t *testing.T) {
+	const n = 8
+	r := newDeckRig(t)
+	bin := testkit.Binary(t)
+	var s []fakeSession
+	for i := range n {
+		s = append(s, fakeSession{fmt.Sprintf("racer-%d", i), "default", r.main, "running"})
+	}
+	r.sessions(s...)
+	for round := range 5 {
+		for _, kind := range []string{"fresh", "expired", "gone", "mixed"} {
+			id := r.note(fmt.Sprintf("done-%s %d", kind, round))
+			switch kind {
+			case "expired":
+				r.claimed(id, "old", -time.Minute, false)
+			case "gone":
+				r.claimed(id, "old", time.Hour, false)
+			}
+			var wg sync.WaitGroup
+			codes, outs := make([]int, n), make([]string, n)
+			for i := range n {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					args := []string{"take", "--done", id}
+					if kind == "mixed" && i%2 == 0 {
+						args = []string{"take", id}
+					}
+					cmd := exec.Command(bin, args...)
+					cmd.Env = append(os.Environ(), fmt.Sprintf("AGENTDECK_INSTANCE_ID=racer-%d", i))
+					out, err := cmd.CombinedOutput()
+					var ee *exec.ExitError
+					if errors.As(err, &ee) {
+						codes[i] = ee.ExitCode()
+					} else if err != nil {
+						codes[i] = -1
+					}
+					outs[i] = string(out)
+				}()
+			}
+			wg.Wait()
+			winners := []int{}
+			for i, c := range codes {
+				switch c {
+				case 0:
+					winners = append(winners, i)
+				case 1:
+				default:
+					t.Fatalf("%s: exit %d: %s", id, c, outs[i])
+				}
+			}
+			c := r.claim(id)
+			if len(winners) != 1 || c.Session != fmt.Sprintf("racer-%d", winners[0]) {
+				t.Fatalf("%s %s: winners %v, claim %+v\n%s", kind, id, winners, c, strings.Join(outs, ""))
+			}
+			if kind != "mixed" && c.DoneAt == nil {
+				t.Fatalf("%s %s: winner left done_at nil: %+v", kind, id, c)
+			}
+		}
+	}
 }
 
 func TestTakeRefusals(t *testing.T) {
@@ -209,6 +443,7 @@ func TestTakeRefusals(t *testing.T) {
 		r.take(1, "not an event id", id)
 	}
 	r.take(1, "not a current event", "fb-0000000000")
+	r.take(1, "not a current event", "--done", "fb-0000000000")
 	t.Setenv("AGENTDECK_INSTANCE_ID", "")
 	for _, args := range [][]string{{"fb-1"}, {"--done", "fb-1"}, {"--release", "fb-1"}} {
 		r.take(1, "AGENTDECK_INSTANCE_ID", args...)
