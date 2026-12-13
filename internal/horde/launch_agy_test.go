@@ -1,0 +1,161 @@
+package horde
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"horde/internal/executor"
+	"horde/internal/testkit"
+)
+
+// agyRepo is launchRepo for an Antigravity brief, with a fake agy that lists models, an Antigravity settings.json
+// holding settings (empty: none) and a delivered reply to the task line's send.
+func agyRepo(t *testing.T, settings string) (f *beckFake, main, task, settingsPath string) {
+	t.Helper()
+	f, main, task = launchRepo(t, "Model: sonnet          Effort: medium", "Model: gemini-4-neon-high")
+	testkit.Executable(t, filepath.Join(f.dir, "front", "agy"), "#!/bin/sh\n"+
+		"[ \"$1\" = models ] || exit 2\n"+
+		"echo 'Fetching available models...'\n"+
+		"printf 'gemini-4-neon-high\\tGemini 4 Neon (High)\\nclaude-opus-5-5-high\\tClaude Opus 5.5 (High)\\n'\n")
+	settingsPath = filepath.Join(f.home, ".gemini", "antigravity-cli", "settings.json")
+	if settings != "" {
+		if err := os.MkdirAll(filepath.Dir(settingsPath), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		testkit.Write(t, settingsPath, settings)
+	}
+	testkit.Write(t, filepath.Join(f.dir, "send.json"), agyReply)
+	testkit.Write(t, filepath.Join(f.dir, "send.exit"), "0")
+	return f, main, task, settingsPath
+}
+
+func agySettings(t *testing.T, path string) (keys map[string]json.RawMessage, trusted []string) {
+	t.Helper()
+	readJSON(t, path, &keys)
+	if err := json.Unmarshal(keys["trustedWorkspaces"], &trusted); err != nil {
+		t.Fatalf("trustedWorkspaces: %v", err)
+	}
+	return keys, trusted
+}
+
+func TestLaunchAgy(t *testing.T) {
+	const old = `{"model": "Gemini 4 Neon (High)", "statusLine": {"type": "command"}, "trustedWorkspaces": ["/somewhere", "/else"]}`
+	f, main, task, settingsPath := agyRepo(t, old)
+	var out, errb bytes.Buffer
+	if code := run([]string{"launch", task, "--harness", "agy"}, &out, &errb); code != 0 {
+		t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
+	}
+	wt := filepath.Join(main, ".worktrees", "feature-task-T1")
+	want := []string{"launch", "-c", "antigravity", "-t", "T1", "-w", "task/T1", "-location", "subdirectory",
+		"-wrapper", filepath.Join(f.home, ".local", "bin", "ctx-500k") + " {command} --dangerously-skip-permissions",
+		"-model", "gemini-4-neon-high", "-no-wait", "-json", main}
+	if calls := f.changes(); len(calls) == 0 || !reflect.DeepEqual(calls[0], want) {
+		t.Errorf("calls = %q\nwant %q first", calls, want)
+	}
+	keys, trusted := agySettings(t, settingsPath)
+	if string(keys["model"]) != `"Gemini 4 Neon (High)"` || !strings.Contains(string(keys["statusLine"]), `"command"`) {
+		t.Errorf("other keys changed: %s", testkit.Read(t, settingsPath))
+	}
+	if len(trusted) < 3 || trusted[0] != "/somewhere" || trusted[1] != "/else" || trusted[2] != wt {
+		t.Errorf("trustedWorkspaces = %q, want the old entries then %s", trusted, wt)
+	}
+	line := "Task T1: implement. Brief: " + filepath.Join(task, "brief.md")
+	if got := testkit.Read(t, filepath.Join(f.dir, "sent.txt")); strings.TrimSpace(got) != line {
+		t.Errorf("sent %q, want %q", got, line)
+	}
+	var row executor.SendRow
+	readJSON(t, filepath.Join(task, "sends.jsonl"), &row)
+	if row.Kind != "message" || row.File != filepath.Join(task, "launch.txt") || !strings.HasPrefix(row.Result, "delivered") {
+		t.Errorf("sends.jsonl row %+v", row)
+	}
+	if !strings.Contains(out.String(), "launch: ok (agy on gemini-4-neon-high") {
+		t.Errorf("stdout %q", out.String())
+	}
+}
+
+// A worktree already trusted is not added twice; a missing settings file is created with the entry.
+func TestLaunchAgyTrustOnce(t *testing.T) {
+	for name, settings := range map[string]string{"present": "TRUSTED", "no file": ""} {
+		t.Run(name, func(t *testing.T) {
+			_, main, task, settingsPath := agyRepo(t, "")
+			wt := filepath.Join(main, ".worktrees", "feature-task-T1")
+			if settings != "" {
+				if err := os.MkdirAll(filepath.Dir(settingsPath), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				testkit.Write(t, settingsPath, `{"trustedWorkspaces": ["/a", "`+wt+`"]}`)
+			}
+			var out, errb bytes.Buffer
+			if code := run([]string{"launch", task, "--harness", "agy"}, &out, &errb); code != 0 {
+				t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
+			}
+			_, trusted := agySettings(t, settingsPath)
+			n := 0
+			for _, w := range trusted {
+				if w == wt {
+					n++
+				}
+			}
+			if n != 1 {
+				t.Errorf("trustedWorkspaces = %q: %s %d times", trusted, wt, n)
+			}
+		})
+	}
+}
+
+func TestLaunchAgyRefusals(t *testing.T) {
+	cases := map[string]struct {
+		args     []string
+		settings string
+		want     string
+	}{
+		"effort":          {[]string{"--effort", "high"}, "", "--effort is not passed to agy"},
+		"unknown model":   {[]string{"--model", "opus"}, "", "agy has no model \"opus\""},
+		"bad settings":    {nil, "{not json", "settings.json"},
+		"bad trusted key": {nil, `{"trustedWorkspaces": "x"}`, "trustedWorkspaces"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			f, main, task, settingsPath := agyRepo(t, c.settings)
+			var out, errb bytes.Buffer
+			code := run(append([]string{"launch", task, "--harness", "agy"}, c.args...), &out, &errb)
+			if code != 1 || !strings.Contains(errb.String(), "launch: refused") || !strings.Contains(errb.String(), c.want) {
+				t.Fatalf("exit %d, want 1 and %q: %s%s", code, c.want, out.String(), errb.String())
+			}
+			if ch := f.changes(); len(ch) != 0 {
+				t.Errorf("agent-deck launched: %q", ch)
+			}
+			if c.settings != "" && testkit.Read(t, settingsPath) != c.settings {
+				t.Errorf("settings.json rewritten: %s", testkit.Read(t, settingsPath))
+			}
+			if _, err := os.Stat(filepath.Join(main, ".worktrees")); err == nil {
+				t.Error("a worktree was created")
+			}
+			if err := exec.Command("git", "-C", main, "rev-parse", "--verify", "--quiet", "refs/heads/feature/task/T1").Run(); err == nil {
+				t.Error("branch feature/task/T1 created")
+			}
+		})
+	}
+}
+
+// A task line whose delivery is not proven fails the launch and names the resend and the cleanup.
+func TestLaunchAgyUndelivered(t *testing.T) {
+	f, main, task, _ := agyRepo(t, "")
+	testkit.Write(t, filepath.Join(f.dir, "send.json"), strings.Replace(agyReply, `"delivery":"delivered"`, `"delivery":"unverified"`, 1))
+	var out, errb bytes.Buffer
+	if code := run([]string{"launch", task, "--harness", "agy"}, &out, &errb); code != 1 {
+		t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
+	}
+	for _, want := range []string{"horde send " + task + " launch.txt", "agent-deck session stop new-1", "agent-deck remove new-1",
+		"git -C " + main + " worktree remove " + filepath.Join(main, ".worktrees", "feature-task-T1"), "branch -D feature/task/T1"} {
+		if !strings.Contains(errb.String(), want) {
+			t.Errorf("stderr lacks %q: %s", want, errb.String())
+		}
+	}
+}

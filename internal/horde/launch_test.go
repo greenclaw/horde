@@ -48,7 +48,8 @@ func launchRepo(t *testing.T, replace ...string) (f *beckFake, main, task string
 	testkit.Write(t, filepath.Join(f.dir, "current.json"), `{"id":"beck-1","group":"g"}`)
 	// in front of the beck fake: a launch adds the worktree on the branch, as agent-deck does, and prints its JSON;
 	// FAKE_NOWT=1 creates no worktree; FAKE_LISTFAIL=1 fails agent-deck list; FAKE_QUEUED=1 adds status queued, FAKE_PENDING=1 message_pending true;
-	// FAKE_NOPATH=1 prints JSON with no worktree path; FAKE_ODD=1 prints a line before JSON with no id and a relative path; FAKE_MOVE=1 commits on the branch once the worktree is there
+	// FAKE_NOPATH=1 prints JSON with no worktree path; FAKE_ODD=1 prints a line before JSON with no id and a relative path; FAKE_MOVE=1 commits on the branch once the worktree is there;
+	// a "session send" keeps its stdin in sent.txt and answers send.json with exit send.exit; a launch of -c antigravity lists the session as agent-deck does
 	bin := filepath.Join(f.dir, "front")
 	if err := os.MkdirAll(bin, 0o755); err != nil {
 		t.Fatal(err)
@@ -59,10 +60,13 @@ func launchRepo(t *testing.T, replace ...string) (f *beckFake, main, task string
 	}
 	testkit.Executable(t, filepath.Join(bin, "agent-deck"), "#!/bin/sh\n"+
 		"[ \"$1\" = list ] && [ -n \"$FAKE_LISTFAIL\" ] && { echo 'list broke' >&2; exit 1; }\n"+
+		"case \" $* \" in *\" session send \"*) "+beck+" \"$@\" </dev/null >/dev/null; cat > \"$FAKE/sent.txt\"; cat \"$FAKE/send.json\"; exit \"$(cat \"$FAKE/send.exit\")\" ;; esac\n"+
 		"[ \"$1\" = launch ] && [ -z \"$FAKE_HANG\" ] || exec "+beck+" \"$@\"\n"+
 		beck+" \"$@\" >/dev/null || exit 1\n"+
 		"for a; do m=$a; done; wt=$m/.worktrees/feature-task-T1\n"+
 		"[ -n \"$FAKE_NOWT\" ] || git -C \"$m\" worktree add -q \"$wt\" feature/task/T1 || exit 1\n"+
+		"case \" $* \" in *\" -c antigravity \"*) printf '[{\"id\":\"new-1\",\"title\":\"T1\",\"path\":\"%s\",\"profile\":\"personal\"}]' \"$wt\" > \"$FAKE/sessions.json\"\n"+
+		"  echo '[{\"id\":\"new-1\",\"tool\":\"antigravity\",\"status\":\"waiting\",\"status_source\":\"live\",\"tmux_session\":\"tm-1\"}]' > \"$FAKE/rows.json\" ;; esac\n"+
 		"[ -z \"$FAKE_MOVE\" ] || git -C \"$wt\" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m moved || exit 1\n"+
 		"[ -z \"$FAKE_NOPATH\" ] || { echo '{\"id\":\"new-1\"}'; exit 0; }\n"+
 		"[ -z \"$FAKE_QUEUED$FAKE_PENDING\" ] || { printf '{\"id\":\"new-1\",\"status\":\"%s\",\"message_pending\":%s,\"worktree_branch\":\"feature/task/T1\",\"worktree_path\":\"%s\"}\\n' \"${FAKE_QUEUED:+queued}${FAKE_PENDING:+started}\" \"${FAKE_PENDING:+true}${FAKE_QUEUED:+false}\" \"$wt\"; exit 0; }\n"+
@@ -158,7 +162,7 @@ func TestLaunchRefusals(t *testing.T) {
 		{"no done when", []string{"## Done when", "## Checks"}, nil, "Done when", 1},
 		{"model alternatives", []string{"Model: sonnet          Effort: medium", "Model: sonnet | opus     Effort: low | high"}, nil, "no model", 1},
 		{"kimi other model", nil, []string{"--model", "opus", "--harness", "kimi"}, "k3-256k", 1},
-		{"agy", nil, []string{"--harness", "agy"}, "claude and kimi", 1},
+		{"unknown harness", nil, []string{"--harness", "codex"}, "launch: refused harness \"codex\": only claude, kimi and agy", 1},
 		{"no harness", nil, []string{"--model", "opus"}, "usage", 64},
 	}
 	for _, c := range cases {
