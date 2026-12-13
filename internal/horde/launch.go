@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"horde/internal/deck"
+	"horde/internal/executor"
 	"horde/internal/hooks"
 	"horde/internal/repo"
 	"horde/internal/report"
@@ -24,7 +25,7 @@ import (
 // launchTimeout bounds agent-deck launch, which waits for the session to be ready before it sends the message.
 var launchTimeout = adoptSendTimeout
 
-const launchUsage = "usage: horde launch <task dir> --harness claude|kimi [--model m] [--effort e] [--profile <agent-deck profile>]"
+const launchUsage = "usage: horde launch <task dir> --harness claude|kimi|agy [--model m] [--effort e] [--profile <agent-deck profile>]"
 
 var (
 	briefModelRe  = regexp.MustCompile(`(?m)^Model:[ \t]*(\S+)[ \t]*(?:Effort:[ \t]*(\S+))?[ \t]*$`)
@@ -46,7 +47,8 @@ func endedTask(dir string) string {
 
 // runLaunch starts an executor session for a task: the only way a beck launches one. It builds the agent-deck command
 // itself (always -w task/<ID>, -location subdirectory, the launch line as -message-file, the harness's wrapper and model),
-// so the beck cannot start an unbriefed or unconfined session through it.
+// so the beck cannot start an unbriefed or unconfined session through it. An agy executor gets its worktree trusted
+// beforehand, starts without a message (-no-wait) and is sent the launch line as horde send sends it (launch_agy.go).
 func runLaunch(args []string, stdout, stderr io.Writer) int {
 	var task, harness, model, effort, profileFlag string
 	for i := 0; i < len(args); i++ {
@@ -94,8 +96,12 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "launch: refused "+format+"\n", a...)
 		return 1
 	}
-	if harness != "claude" && harness != "kimi" {
-		return refuse("harness %q: only claude and kimi are launched here (agy stays an owner or lead launch)", harness)
+	agy := harness == "agy"
+	switch {
+	case harness != "claude" && harness != "kimi" && !agy:
+		return refuse("harness %q: only claude, kimi and agy are launched here (Codex stays a raw launch)", harness)
+	case agy && effort != "":
+		return refuse("--effort is not passed to agy: its model id names the effort (agy models)")
 	}
 	dir, err := report.ResolveTask(task)
 	if err != nil {
@@ -158,6 +164,11 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 	if model == "" {
 		return refuse("no model: the brief's Model line offers alternatives or is missing; pass --model")
 	}
+	if agy {
+		if msg := agyModelCheck(model); msg != "" {
+			return refuse("%s", msg)
+		}
+	}
 
 	// agent-deck reuses a branch of this name made beforehand (probed 2026-12-07); the post-launch check catches a change
 	prefix, err := worktreeBranchPrefix(home)
@@ -165,6 +176,9 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 		return refuse("%v", err)
 	}
 	branch := prefix + "task/" + id
+	if agy && branch != "feature/task/"+id && branch != "task/"+id { // the task line goes out through horde send's lookup
+		return refuse("agent-deck branch_prefix %q: horde send finds an executor tree only on feature/task/%s or task/%s (deck.WorktreeByTask), so agy's task line could not be sent", prefix, id, id)
+	}
 	profile, err := deck.CallerProfile(profileFlag, main, false)
 	if err != nil {
 		return refuse("%v", err)
@@ -181,6 +195,13 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 	if msg != "" {
 		return refuse("%s", msg)
 	}
+	if agy { // horde send refuses a head the last look did not see: an earlier executor's status.json would stop the task line
+		var seen struct{ Head string }
+		statusPath := filepath.Join(dir, "status.json")
+		if data, err := os.ReadFile(statusPath); err == nil && json.Unmarshal(data, &seen) == nil && seen.Head != "" && seen.Head != "unknown" && seen.Head != tip {
+			return refuse("status.json is an earlier executor's look at %.7s, not the new start %.7s, and horde send would refuse the task line on it: move it away (trash %s), then launch again", seen.Head, tip, statusPath)
+		}
+	}
 
 	launchPath := filepath.Join(dir, "launch.txt")
 	launch := fmt.Sprintf("Task %s: implement. Brief: %s", id, briefPath)
@@ -196,6 +217,11 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 		return refuse("cannot write launch.txt: %v", err)
 	}
 
+	if agy { // agy asks whether to trust a new folder, and a message typed into that prompt is lost (probed 2026-12-13)
+		if err := trustAgyWorkspace(home, agyTrustPaths(main, wtPath)...); err != nil {
+			return refuse("cannot trust the worktree for agy: %v", err)
+		}
+	}
 	cleanup := ""
 	if create {
 		if _, err := repo.GitOut("-C", main, "branch", branch, tip); err != nil {
@@ -206,6 +232,10 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 
 	argv := []string{"launch", "-c", "claude", "-t", id, "-w", "task/" + id, "-location", "subdirectory",
 		"-message-file", launchPath, "-wrapper", wrapper + " {command}", "-model", model, "-effort", effort, "-json"}
+	if agy { // agent-deck never sees agy's composer behind a wrapper: a -message-file launch waits out its timeout
+		argv = []string{"launch", "-c", "antigravity", "-t", id, "-w", "task/" + id, "-location", "subdirectory",
+			"-wrapper", wrapper + " {command} --dangerously-skip-permissions", "-model", model, "-no-wait", "-json"}
+	}
 	// one nesting level: a launch from a sub-session names that session's parent, else completion events reach nobody
 	if cur, err := repo.DoneRun(".", "agent-deck", deck.DeckArgs(profile, "session", "current", "--json")...); err == nil {
 		var s struct {
@@ -269,6 +299,9 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 			remove = fmt.Sprintf("git -C %s worktree list; git -C %s worktree remove <that worktree>", main, main)
 		}
 		state := "live with its message"
+		if agy { // its task line is sent only after this check
+			state = "live without its message"
+		}
 		if queued {
 			state = "queued without its message"
 		}
@@ -279,6 +312,16 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 	}
 	if queued { // the executor has no task yet: say so, never wait
 		fmt.Fprintf(stdout, "launch: queued; agent-deck starts it without its message: when it starts, run horde send %s launch.txt\n", dir)
+		return 0
+	}
+	if agy {
+		if executor.RunSend([]string{dir, launchPath}, stdout, stderr) != 0 {
+			fmt.Fprintf(stderr, "launch: session %s started, its task line is not proven delivered: look at it (agent-deck -p %s session output %s), "+
+				"then horde send %s launch.txt; or clean up: agent-deck -p %s session stop %s; agent-deck -p %s remove %s; git -C %s worktree remove %s%s\n",
+				out.ID, profile, out.ID, dir, profile, out.ID, profile, out.ID, main, out.Path, cleanup)
+			return 1
+		}
+		fmt.Fprintf(stdout, "launch: ok (agy on %s, task line delivered)\n", model)
 		return 0
 	}
 	fmt.Fprintf(stdout, "launch: ok (%s on %s, effort %s)\n", harness, model, effort)

@@ -240,7 +240,7 @@
   var CMDS = [
     ["Set up", "horde install [--dir <bin-dir>] [--claude-dir <claude-dir>]", "installs the binary and the delegate skill, prints the hooks snippet"],
     ["Set up", "horde init [dir] | --all", "installs or updates .horde/ in a repository; --all updates every repository initialised before"],
-    ["Launch", "horde launch <task dir> --harness claude|kimi [--model m] [--effort e]", "starts the executor session from the brief, in its own worktree"],
+    ["Launch", "horde launch <task dir> --harness claude|kimi|agy [--model m] [--effort e]", "starts the executor session from the brief, in its own worktree"],
     ["Launch", "horde adopt <task dir> <session id or title>", "makes a fresh Claude session you started the executor; refuses an incomplete brief or a task that already has an executor"],
     ["Watch", "horde status <task dir>", "session state, last output, commits, report check, fix rounds"],
     ["Watch", "horde tasks [--all] [--lead <title>] [dir]", "unfinished tasks, one line each; --lead keeps one lead's tasks"],
