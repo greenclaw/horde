@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"horde/internal/repo"
 	"horde/internal/ship"
 	"horde/internal/testkit"
 )
@@ -71,6 +72,27 @@ func TestProfileSetRegenerableNone(t *testing.T) {
 	}
 	if got := testkit.Read(t, p); got != "# p\nRegenerable: none<!-- kept -->\n" {
 		t.Errorf("profile:\n%s", got)
+	}
+}
+
+// an appended labelled key stays off for the gate's reader, and --value-file follows the same rule as the argument.
+func TestProfileSetRegenerableForms(t *testing.T) {
+	main, p := profileSetRepo(t, "# p\n")
+	v := filepath.Join(main, ".horde", "v")
+	testkit.Write(t, v, "a.txt -> sh x\n")
+	if code, out := profileSet(main, "Regenerable", "--value-file", v); code != 1 || !strings.Contains(out, "refused Regenerable") {
+		t.Errorf("command from a file: exit %d: %s", code, out)
+	}
+	testkit.Write(t, v, "none\n")
+	if code, out := profileSet(main, "Regenerable", "--value-file", v); code != 0 {
+		t.Fatalf("none from a file: exit %d: %s", code, out)
+	}
+	testkit.Write(t, p, "# p\n")
+	if code, out := profileSet(main, "Regenerable (x -> sh y)", "none"); code != 0 {
+		t.Fatalf("labelled: exit %d: %s", code, out)
+	}
+	if r, err := repo.ParseRegenerable([]byte(testkit.Read(t, p))); err != nil || r != (repo.Regenerable{}) {
+		t.Errorf("gate reads %+v, %v", r, err)
 	}
 }
 
