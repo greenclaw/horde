@@ -52,10 +52,11 @@ printf '%s\n' "$*" >> "$FAKE/log"
 [ "$1" = -p ] && shift 2
 case "$1 $2" in
 "session current")
-  [ -z "$FAKE_CURRENT_FAIL" ] || { echo "not inside agent-deck" >&2; exit 1; }
+  [ -z "$FAKE_CURRENT_FAIL" ] || { echo '{"code":"NOT_FOUND","error":"not in a tmux session","success":false}'; exit 1; }
   printf '%s\n' "$FAKE_CURRENT" ;;
 "list --json") [ "$3" = -all ] || exit 2; cat "$FAKE/sessions.json" ;;
 "session show") cat "$FAKE/show.json" ;;
+"profile list") echo '{"profiles":[{"name":"default"},{"name":"personal"},{"name":"work"}]}' ;;
 "session set-parent")
   [ -z "$FAKE_PARENT_FAIL" ] || { echo "set-parent failed" >&2; exit 1; } ;;
 "session send")

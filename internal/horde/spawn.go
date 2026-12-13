@@ -39,10 +39,10 @@ func runSpawn(args []string, stdout, stderr io.Writer) int {
 			msg = args[i]
 		case strings.HasPrefix(a, "--message-file="):
 			msg = strings.TrimPrefix(a, "--message-file=")
-		case a == "--profile" && i+1 < len(args) && args[i+1] != "":
+		case a == "--profile" && i+1 < len(args) && args[i+1] != "" && !strings.HasPrefix(args[i+1], "-"):
 			i++
 			profile = args[i]
-		case strings.HasPrefix(a, "--profile=") && a != "--profile=":
+		case strings.HasPrefix(a, "--profile=") && a != "--profile=" && !strings.HasPrefix(a, "--profile=-"):
 			profile = strings.TrimPrefix(a, "--profile=")
 		case strings.HasPrefix(a, "-") || dir != "":
 			fmt.Fprintln(stderr, spawnUsage)

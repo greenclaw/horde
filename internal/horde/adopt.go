@@ -48,10 +48,10 @@ func runAdopt(args []string, stdout, stderr io.Writer) int {
 	var pos []string
 	for i := 0; i < len(args); i++ {
 		switch a := args[i]; {
-		case a == "--profile" && i+1 < len(args) && args[i+1] != "":
+		case a == "--profile" && i+1 < len(args) && args[i+1] != "" && !strings.HasPrefix(args[i+1], "-"):
 			i++
 			profileFlag = args[i]
-		case strings.HasPrefix(a, "--profile=") && a != "--profile=":
+		case strings.HasPrefix(a, "--profile=") && a != "--profile=" && !strings.HasPrefix(a, "--profile=-"):
 			profileFlag = strings.TrimPrefix(a, "--profile=")
 		case strings.HasPrefix(a, "-"):
 			fmt.Fprintln(stderr, adoptUsage)
@@ -142,14 +142,14 @@ func runAdopt(args []string, stdout, stderr io.Writer) int {
 	for _, s := range all {
 		if s.ID == args[1] || s.Title == args[1] {
 			matches = append(matches, s)
-			if adoptProfile(s.Profile) == adoptProfile(lead.Profile) {
+			if adoptProfile(s.Profile) == profile { // --profile, else the lead's own profile (deck.CallerProfile)
 				sameProfile = append(sameProfile, s)
 			}
 		}
 	}
 	if len(sameProfile) == 0 {
 		if len(matches) > 0 {
-			return refuse("session %s is in another agent-deck profile", matches[0].ID)
+			return refuse("session %s is in another agent-deck profile (%s, not %s): pass --profile %s to adopt it there", matches[0].ID, adoptProfile(matches[0].Profile), profile, adoptProfile(matches[0].Profile))
 		}
 		return refuse("agent-deck session %q not found", args[1])
 	}
@@ -239,7 +239,7 @@ func adoptSend(profile, target, launch string) error {
 	if errors.As(err, &ee) && len(ee.Stderr) > 0 {
 		err = fmt.Errorf("%w: %s", err, strings.TrimSpace(string(ee.Stderr)))
 	}
-	return fmt.Errorf("agent-deck session send %s: %w", target, err)
+	return fmt.Errorf("agent-deck -p %s session send %s: %w", profile, target, err)
 }
 
 // adoptFresh matches executorTask's definition of a user message. A transcript that does not exist yet is fresh.

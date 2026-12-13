@@ -431,10 +431,10 @@ func runBeck(args []string, stdout, stderr io.Writer) int {
 			session = args[i]
 		case strings.HasPrefix(a, "--session="):
 			session = strings.TrimPrefix(a, "--session=")
-		case a == "--profile" && i+1 < len(args) && args[i+1] != "":
+		case a == "--profile" && i+1 < len(args) && args[i+1] != "" && !strings.HasPrefix(args[i+1], "-"):
 			i++
 			profile = args[i]
-		case strings.HasPrefix(a, "--profile=") && a != "--profile=":
+		case strings.HasPrefix(a, "--profile=") && a != "--profile=" && !strings.HasPrefix(a, "--profile=-"):
 			profile = strings.TrimPrefix(a, "--profile=")
 		case a == "--force":
 			force = true
@@ -496,13 +496,13 @@ func beckStart(main, abs, title, profileFlag string, foreign bool, pass []string
 		fmt.Fprintln(stdout, p.settings)
 		return 0
 	}
-	// agent-deck silently drops a launch whose title exists (any state): a handover would be lost behind exit 0
 	profile, err := deck.CallerProfile(profileFlag, main, foreign)
 	if err != nil {
 		return fail("%v", err)
 	}
+	// agent-deck silently drops a launch whose title exists (any state): a handover would be lost behind exit 0
 	if m := existingSession(profile, title); m != "" {
-		return fail("%s; to hand work to a running beck, agent-deck session send %s instead", m, title)
+		return fail("%s; to hand work to a running beck, agent-deck -p %s session send %s instead", m, profile, title)
 	}
 	launch := append([]string{"launch", "-c", "claude", "-t", title, "-g", filepath.Base(main),
 		"-model", "opus", "-effort", "high", "-no-parent", "-json", "-extra-arg", "--settings", "-extra-arg", p.settings,

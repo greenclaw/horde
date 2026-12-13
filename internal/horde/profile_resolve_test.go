@@ -23,14 +23,16 @@ func (f *beckFake) rawCalls() [][]string {
 	return out
 }
 
-// everyCallNames fails unless every logged agent-deck call starts with -p profile, and some call is a launch. The
-// resolver's own calls before it knows a profile (session current, list --json -all) are the ones without it.
+// everyCallNames fails unless every logged agent-deck call starts with -p profile, and some call is a launch. Only the
+// resolver's own calls, made before the first call that names the profile, may go without it: session current (with -p
+// AGENTDECK_PROFILE when set), list --json -all and profile list --json.
 func everyCallNames(t *testing.T, f *beckFake, profile string) {
 	t.Helper()
-	launched := false
+	launched, resolved := false, false
 	for _, c := range f.rawCalls() {
-		if j := strings.Join(c, " "); j == "list --json -all" || j == "session current --json" ||
-			j == "-p "+os.Getenv("AGENTDECK_PROFILE")+" session current --json" {
+		resolved = resolved || len(c) > 1 && c[0] == "-p" && c[1] == profile && strings.Join(c[2:], " ") != "session current --json"
+		if j := strings.Join(c, " "); !resolved && (j == "list --json -all" || j == "profile list --json" || j == "session current --json" ||
+			j == "-p "+os.Getenv("AGENTDECK_PROFILE")+" session current --json") {
 			continue
 		}
 		if len(c) < 3 || c[0] != "-p" || c[1] != profile {
@@ -121,6 +123,8 @@ func TestBeckProfileOnlyForAStart(t *testing.T) {
 	}
 	// a --profile without a value is a usage error, as a --session or --message-file without one is
 	for _, args := range [][]string{{"beck", main, "--profile"}, {"beck", "--profile", "", main}, {"beck", "--profile=", main},
+		{"beck", "--profile", "--settings-only", main}, {"beck", "--profile=-x", main}, {"spawn", main, "--profile", "--name", "x"},
+		{"adopt", "--profile", "--x", "t", "s"}, {"launch", "t", "--harness", "claude", "--profile", "--model"},
 		{"spawn", main, "--message-file", "m", "--profile"}, {"adopt", "--profile", "", "t", "s"}, {"launch", "t", "--harness", "claude", "--profile="}} {
 		var out, errb bytes.Buffer
 		if code := run(args, &out, &errb); code != 64 || !strings.Contains(errb.String(), "--profile") {
@@ -175,6 +179,9 @@ func TestLaunchNamesTheProfile(t *testing.T) {
 			f, main, task := launchRepo(t)
 			repoSessions(t, f, main, "personal")
 			t.Setenv("AGENTDECK_PROFILE", c.env)
+			if err := os.Remove(filepath.Join(f.dir, "current.json")); err != nil { // outside a session: NOT_FOUND
+				t.Fatal(err)
+			}
 			args := []string{"launch", task, "--harness", "claude"}
 			if c.flag != "" {
 				args = append(args, "--profile", c.flag)
@@ -192,6 +199,9 @@ func TestLaunchRefusesAnUnknownProfile(t *testing.T) {
 	f, main, task := launchRepo(t)
 	repoSessions(t, f, main, "personal", "work")
 	t.Setenv("AGENTDECK_PROFILE", "")
+	if err := os.Remove(filepath.Join(f.dir, "current.json")); err != nil {
+		t.Fatal(err)
+	}
 	var out, errb bytes.Buffer
 	if code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb); code != 1 ||
 		!strings.Contains(errb.String(), "personal") || !strings.Contains(errb.String(), "work") || len(f.changes()) != 0 {
@@ -210,8 +220,69 @@ func TestAdoptNamesTheProfile(t *testing.T) {
 		t.Fatalf("exit %d:\n%s", code, out)
 	}
 	for _, line := range strings.Split(strings.TrimSpace(r.log()), "\n") {
-		if !strings.HasPrefix(line, "-p personal ") {
+		if line != "profile list --json" && !strings.HasPrefix(line, "-p personal ") { // the check of the --profile value
 			t.Errorf("call without -p personal: %q", line)
+		}
+	}
+}
+
+// adopt --profile picks the target in that profile; without it, the lead's own profile decides
+func TestAdoptProfileSelectsTheTarget(t *testing.T) {
+	r := newAdoptRig(t)
+	r.session("ad-1", "claude", "work")
+	t.Setenv("FAKE_CURRENT", `{"id":"lead-1","profile":"personal"}`)
+	t.Setenv("AGENTDECK_PROFILE", "personal")
+	if code, out := horde(t, "adopt", r.task, "worker"); code != 1 || !strings.Contains(out, "in another agent-deck profile (work, not personal): pass --profile work") {
+		t.Fatalf("without --profile: exit %d:\n%s", code, out)
+	}
+	r.untouched()
+	code, out := horde(t, "adopt", "--profile", "work", r.task, "worker")
+	if code != 0 || lastOf(out) != "adopt: ok" {
+		t.Fatalf("--profile work: exit %d:\n%s", code, out)
+	}
+	for _, want := range []string{"-p work session show ad-1", "-p work session set-parent ad-1 lead-1", "-p work session send ad-1 "} {
+		if !strings.Contains(r.log(), want) {
+			t.Errorf("log lacks %q:\n%s", want, r.log())
+		}
+	}
+}
+
+// a session current that fails for any reason but NOT_FOUND, or answers without a profile, refuses: falling back to
+// AGENTDECK_PROFILE there would launch in the stale profile of a moved group's session
+func TestBeckRefusesAnUnreadableSessionCurrent(t *testing.T) {
+	for _, c := range []struct{ name, current, broken string }{
+		{"failed", "", "1"},
+		{"no profile", `{"id":"me-1"}`, ""},
+		{"not JSON", "oops", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newBeckFake(t)
+			main := beckRepo(t, beckOn)
+			repoSessions(t, f, main, "personal")
+			t.Setenv("FAKE_CURRENT_BROKEN", c.broken)
+			if c.current != "" {
+				testkit.Write(t, filepath.Join(f.dir, "current.json"), c.current)
+			}
+			var out, errb bytes.Buffer
+			if code := run([]string{"beck", main}, &out, &errb); code != 1 || !strings.Contains(out.String(), "pass --profile") || len(f.changes()) != 0 {
+				t.Errorf("exit %d, launches %q: %s%s", code, f.changes(), out.String(), errb.String())
+			}
+		})
+	}
+}
+
+// a --profile agent-deck does not know is refused before any call names it (agent-deck would create it)
+func TestBeckRefusesAnUnknownProfileFlag(t *testing.T) {
+	f := newBeckFake(t)
+	main := beckRepo(t, beckOn)
+	var out, errb bytes.Buffer
+	if code := run([]string{"beck", "--profile", "persnal", main}, &out, &errb); code != 1 ||
+		!strings.Contains(out.String(), "--profile persnal: no such agent-deck profile (profiles: default, personal, work, mine)") {
+		t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
+	}
+	for _, c := range f.rawCalls() {
+		if c[0] == "-p" {
+			t.Errorf("a call named a profile: %q", c)
 		}
 	}
 }

@@ -76,7 +76,7 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 		case "--effort":
 			effort = val
 		case "--profile":
-			if val == "" {
+			if val == "" || strings.HasPrefix(val, "-") {
 				fmt.Fprintln(stderr, launchUsage)
 				return 64
 			}
@@ -230,8 +230,8 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 				branch = out.Branch
 			}
 			return refuse("agent-deck launch timed out after %s; session %s and a worktree for branch %s (under %s/.worktrees) may remain.\n"+
-				"check agent-deck list --json -all, then: agent-deck session stop %s; agent-deck remove %s; git -C %s worktree list; git -C %s worktree remove <that worktree>%s",
-				launchTimeout, id, branch, main, id, id, main, main, cleanup)
+				"check agent-deck list --json -all, then: agent-deck -p %s session stop %s; agent-deck -p %s remove %s; git -C %s worktree list; git -C %s worktree remove <that worktree>%s",
+				launchTimeout, id, branch, main, profile, id, profile, id, main, main, cleanup)
 		}
 		if cleanup != "" {
 			cleanup = fmt.Sprintf("\nbranch %s may remain: git -C %s worktree list; remove any worktree on it%s", branch, main, cleanup)
@@ -273,8 +273,8 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 			state = "queued without its message"
 		}
 		fmt.Fprintf(stderr, "launch: MISMATCH: worktree %q of session %s is on branch %q at %s, not on %s at %s; the session is %s. "+
-			"Clean up: agent-deck session stop %s; agent-deck remove %s; %s%s\n",
-			out.Path, out.ID, out.Branch, head, branch, tip, state, out.ID, out.ID, remove, cleanup)
+			"Clean up: agent-deck -p %s session stop %s; agent-deck -p %s remove %s; %s%s\n",
+			out.Path, out.ID, out.Branch, head, branch, tip, state, profile, out.ID, profile, out.ID, remove, cleanup)
 		return 1
 	}
 	if queued { // the executor has no task yet: say so, never wait
@@ -369,7 +369,7 @@ func existingSession(profile, id string) string {
 	}
 	for _, r := range rows {
 		if r.Title == id {
-			return fmt.Sprintf("session %s exists (state %s): agent-deck session stop %s; agent-deck remove %s", id, r.Status, id, id)
+			return fmt.Sprintf("session %s exists (state %s): agent-deck -p %s session stop %s; agent-deck -p %s remove %s", id, r.Status, profile, id, profile, id)
 		}
 	}
 	return ""

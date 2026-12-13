@@ -57,12 +57,12 @@ func ReadDeck() (*Deck, error) {
 // profile keeps the old value until it restarts (2026-12-05). With foreign (horde spawn: main is another repository) the
 // repository's sessions come before the caller's own profile, which is only the fallback when main has no session.
 func CallerProfile(flag, main string, foreign bool) (string, error) {
-	if flag != "" {
-		return flag, nil
+	if flag != "" { // a typo must not reach -p: agent-deck creates a profile it does not know
+		return flag, knownProfile(flag)
 	}
 	if !foreign {
-		if p := ownProfile(); p != "" {
-			return p, nil
+		if own, err := ownProfile(); err != nil || own != "" {
+			return own, err
 		}
 	}
 	d, err := ReadDeck()
@@ -91,25 +91,54 @@ func CallerProfile(flag, main string, foreign bool) (string, error) {
 	case 1:
 		return here[0], nil
 	case 0:
-		if p := ownProfile(); foreign && p != "" {
-			return p, nil
+		if foreign {
+			if own, err := ownProfile(); err != nil || own != "" {
+				return own, err
+			}
 		}
 		return "", fmt.Errorf("no agent-deck session sits in %s or a tree under it, so its profile is unknown: pass --profile <name> or set AGENTDECK_PROFILE (profiles with sessions: %s; all: agent-deck profile list)", main, strings.Join(all, ", "))
 	}
 	return "", fmt.Errorf("the agent-deck sessions of %s are in several profiles (%s): pass --profile <name>", main, strings.Join(here, ", "))
 }
 
-// ownProfile is the calling session's profile: session current's answer, else AGENTDECK_PROFILE, else "".
-func ownProfile() string {
+// ownProfile is the calling session's profile: session current's answer, else (outside a session) AGENTDECK_PROFILE, else
+// "". session current finds the caller through tmux whatever -p says (probed 2026-12-13); outside a session it exits 1
+// with code NOT_FOUND. Any other failure, or an answer without id and profile, is an error: the stale AGENTDECK_PROFILE of
+// a moved group's session is exactly what this call is there to overrule.
+func ownProfile() (string, error) {
 	env := os.Getenv("AGENTDECK_PROFILE")
-	// session current finds the caller through tmux whatever -p says (probed 2026-12-13); outside a session it fails
-	if out, err := repo.DoneRun(".", "agent-deck", DeckArgs(env, "session", "current", "--json")...); err == nil {
-		var s struct{ ID, Profile string }
-		if json.Unmarshal([]byte(out), &s) == nil && s.ID != "" && s.Profile != "" {
-			return s.Profile
-		}
+	out, err := repo.DoneRun(".", "agent-deck", DeckArgs(env, "session", "current", "--json")...)
+	var s struct{ ID, Profile, Code string }
+	jerr := json.Unmarshal([]byte(out), &s)
+	switch {
+	case err != nil && jerr == nil && s.Code == "NOT_FOUND":
+		return env, nil
+	case err != nil:
+		return "", fmt.Errorf("cannot tell the calling session's agent-deck profile: %v: pass --profile <name>", err)
+	case jerr != nil || s.ID == "" || s.Profile == "":
+		return "", fmt.Errorf("agent-deck session current --json gave no session id and profile (%q): pass --profile <name>", repo.FirstRunes(out, 200))
 	}
-	return env
+	return s.Profile, nil
+}
+
+// knownProfile is nil when agent-deck profile list --json names p.
+func knownProfile(p string) error {
+	out, err := repo.DoneRun(".", "agent-deck", "profile", "list", "--json")
+	var l struct{ Profiles []struct{ Name string } }
+	if err == nil {
+		err = json.Unmarshal([]byte(out), &l)
+	}
+	if err != nil {
+		return fmt.Errorf("cannot list agent-deck profiles to check --profile %s: %w", p, err)
+	}
+	var names []string
+	for _, x := range l.Profiles {
+		if x.Name == p {
+			return nil
+		}
+		names = append(names, x.Name)
+	}
+	return fmt.Errorf("--profile %s: no such agent-deck profile (profiles: %s)", p, strings.Join(names, ", "))
 }
 
 // DeckArgs puts the profile in front of an agent-deck command.
