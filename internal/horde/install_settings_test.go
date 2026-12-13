@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -30,6 +31,9 @@ func installFixture(t *testing.T) (binDir, claudeDir, managed string) {
 	origManaged := managedSettingsDir
 	managedSettingsDir = func() string { return managed }
 	t.Cleanup(func() { managedSettingsDir = origManaged })
+	origPlists := managedPlists
+	managedPlists = func() []string { return nil }
+	t.Cleanup(func() { managedPlists = origPlists })
 	oldWD, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)
@@ -259,5 +263,103 @@ func TestInstallClaudeConfigDirDefault(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Join(cfg, "skills", "delegate")); err != nil {
 		t.Errorf("skill not linked under CLAUDE_CONFIG_DIR: %v", err)
+	}
+}
+
+func writeSettings(t *testing.T, claudeDir, body string) string {
+	t.Helper()
+	if err := os.MkdirAll(claudeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(claudeDir, "settings.json")
+	testkit.Write(t, p, body)
+	return p
+}
+
+func TestInstallHookUnderOtherMatcherStillAdded(t *testing.T) {
+	binDir, claudeDir, _ := installFixture(t)
+	bin := filepath.Join(binDir, "horde")
+	settings := writeSettings(t, claudeDir, `{"hooks": {"PostToolUse": [{"matcher": "Edit", "hooks": [{"type": "command", "command": "`+bin+` hook post-tool"}]}]}}`)
+	if code, out, errb := runInstallT(t, "--dir", binDir, "--claude-dir", claudeDir); code != 0 {
+		t.Fatalf("exit %d, stdout=%q stderr=%q", code, out, errb)
+	}
+	got := strings.Join(hookCommands(t, settings)["PostToolUse"], ",")
+	if want := "Edit|" + bin + " hook post-tool|0,Bash|" + bin + " hook post-tool|10"; got != want {
+		t.Errorf("PostToolUse = %s, want %s", got, want)
+	}
+}
+
+func TestInstallDeduplicatesAndTimesReplaced(t *testing.T) {
+	binDir, claudeDir, _ := installFixture(t)
+	bin := filepath.Join(binDir, "horde")
+	settings := writeSettings(t, claudeDir, `{"hooks": {
+  "Stop": [{"hooks": [{"type": "command", "command": "`+bin+` hook stop", "timeout": 60}]}, {"hooks": [{"type": "command", "command": "/old/horde hook stop"}, {"type": "command", "command": "/x/n"}]}],
+  "SubagentStop": [{"hooks": [{"type": "command", "command": "/old/horde hook stop"}]}, {"hooks": [{"type": "command", "command": "/older/horde hook stop"}]}]
+}}`)
+	if code, out, errb := runInstallT(t, "--dir", binDir, "--claude-dir", claudeDir); code != 0 {
+		t.Fatalf("exit %d, stdout=%q stderr=%q", code, out, errb)
+	}
+	got := hookCommands(t, settings)
+	if s := strings.Join(got["Stop"], ","); s != "|"+bin+" hook stop|60,|/x/n|0" {
+		t.Errorf("Stop = %s", s)
+	}
+	if s := strings.Join(got["SubagentStop"], ","); s != "|"+bin+" hook stop|60" {
+		t.Errorf("SubagentStop = %s (replaced entry needs the timeout, duplicate removed)", s)
+	}
+}
+
+func TestInstallQuotesBinaryPath(t *testing.T) {
+	_, claudeDir, _ := installFixture(t)
+	binDir := filepath.Join(t.TempDir(), "my bin")
+	code, out, errb := runInstallT(t, "--dir", binDir, "--claude-dir", claudeDir)
+	if code != 0 {
+		t.Fatalf("exit %d, stdout=%q stderr=%q", code, out, errb)
+	}
+	settings := filepath.Join(claudeDir, "settings.json")
+	want := "|'" + filepath.Join(binDir, "horde") + "' hook stop|60"
+	if s := strings.Join(hookCommands(t, settings)["Stop"], ","); s != want {
+		t.Errorf("Stop = %s, want %s", s, want)
+	}
+	before := testkit.Read(t, settings)
+	if code, _, _ := runInstallT(t, "--dir", binDir, "--claude-dir", claudeDir); code != 0 || testkit.Read(t, settings) != before {
+		t.Errorf("second install with a quoted path changed settings.json")
+	}
+}
+
+func TestInstallRefusesDanglingSymlink(t *testing.T) {
+	binDir, claudeDir, _ := installFixture(t)
+	if err := os.MkdirAll(claudeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	settings := filepath.Join(claudeDir, "settings.json")
+	if err := os.Symlink(filepath.Join(t.TempDir(), "gone", "settings.json"), settings); err != nil {
+		t.Fatal(err)
+	}
+	code, _, errb := runInstallT(t, "--dir", binDir, "--claude-dir", claudeDir)
+	if code != 1 || !strings.Contains(errb, "symlink") {
+		t.Errorf("exit %d, stderr=%q; want a refusal naming the symlink", code, errb)
+	}
+	if fi, err := os.Lstat(settings); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("symlink replaced: %v", err)
+	}
+}
+
+func TestInstallManagedPlist(t *testing.T) {
+	if _, err := exec.LookPath("plutil"); err != nil {
+		t.Skip("plutil (macOS) not found")
+	}
+	binDir, claudeDir, _ := installFixture(t)
+	plist := filepath.Join(t.TempDir(), "com.anthropic.claudecode.plist")
+	testkit.Write(t, plist, `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>allowManagedHooksOnly</key><true/></dict></plist>
+`)
+	managedPlists = func() []string { return []string{plist} }
+	code, out, errb := runInstallT(t, "--dir", binDir, "--claude-dir", claudeDir)
+	if code != 0 || !strings.Contains(out, plist) {
+		t.Fatalf("exit %d, stdout=%q stderr=%q; want the plist named", code, out, errb)
+	}
+	if _, err := os.Stat(filepath.Join(claudeDir, "settings.json")); !os.IsNotExist(err) {
+		t.Errorf("settings.json written under a managed plist with allowManagedHooksOnly")
 	}
 }

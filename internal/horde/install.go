@@ -242,6 +242,10 @@ type hooksSnippet struct {
 	} `json:"hooks"`
 }
 
+// remoteNotChecked names the managed source install cannot read: server-managed settings, cached at a path the docs
+// do not name.
+const remoteNotChecked = "not checked: settings an organisation pushes from the claude.ai admin console; if they set allowManagedHooksOnly, these hooks never run"
+
 func runInstall(args []string, stdout, stderr io.Writer) int {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -334,6 +338,11 @@ func runInstall(args []string, stdout, stderr io.Writer) int {
 	if !printOnly {
 		managedBy, unreadable = managedHooksOnly(managedSettingsDir())
 		if managedBy == "" {
+			var bad []string
+			managedBy, bad = plistHooksOnly(managedPlists())
+			unreadable = append(unreadable, bad...)
+		}
+		if managedBy == "" {
 			if plan, err = planSettings(settingsPath, snippet); err != nil {
 				fmt.Fprintf(stderr, "horde: %s %v; nothing installed, add the hooks below yourself\n", settingsPath, err)
 				fmt.Fprintf(stdout, "%s\n", snippetJSON)
@@ -388,6 +397,7 @@ func runInstall(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "\n%s sets allowManagedHooksOnly, so user hooks never run; %s not written.\nAsk the administrator to add these hooks to the managed settings:\n%s\n", managedBy, settingsPath, snippetJSON)
 	case plan.data == nil:
 		fmt.Fprintf(stdout, "hooks already in: %s\n", plan.path)
+		fmt.Fprintln(stdout, remoteNotChecked)
 	default:
 		backup, err := plan.write(time.Now())
 		if err != nil {
@@ -398,6 +408,7 @@ func runInstall(args []string, stdout, stderr io.Writer) int {
 		if backup != "" {
 			fmt.Fprintf(stdout, "backup:           %s\n", backup)
 		}
+		fmt.Fprintln(stdout, remoteNotChecked)
 	}
 	return 0
 }

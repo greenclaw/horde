@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
+	"os/user"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -22,6 +24,42 @@ var managedSettingsDir = func() string {
 		return "/Library/Application Support/ClaudeCode"
 	}
 	return "/etc/claude-code"
+}
+
+// managedPlists are the macOS configuration-profile copies of the com.anthropic.claudecode domain (the domain is in the
+// Claude Code docs; the /Library/Managed Preferences paths are macOS's own, not named there); tests override it.
+var managedPlists = func() []string {
+	if runtime.GOOS != "darwin" {
+		return nil
+	}
+	ps := []string{"/Library/Managed Preferences/com.anthropic.claudecode.plist"}
+	if u, err := user.Current(); err == nil {
+		ps = append(ps, filepath.Join("/Library/Managed Preferences", u.Username, "com.anthropic.claudecode.plist"))
+	}
+	return ps
+}
+
+// plistHooksOnly returns the first existing plist whose allowManagedHooksOnly is true (read with macOS plutil), plus
+// every existing one plutil cannot read. A plist without the key is not unreadable.
+func plistHooksOnly(paths []string) (string, []string) {
+	var unreadable []string
+	for _, p := range paths {
+		if _, err := os.Stat(p); errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		out, err := exec.Command("plutil", "-extract", "allowManagedHooksOnly", "raw", "-o", "-", p).Output()
+		v := strings.TrimSpace(string(out))
+		switch {
+		case err == nil && v == "true":
+			return p, unreadable
+		case err == nil:
+		default:
+			if exec.Command("plutil", "-lint", "-s", p).Run() != nil {
+				unreadable = append(unreadable, p)
+			}
+		}
+	}
+	return "", unreadable
 }
 
 // managedHooksOnly reads managed-settings.json, then every *.json in managed-settings.d in name order (Claude Code's
@@ -70,6 +108,11 @@ func managedHooksOnly(dir string) (string, []string) {
 
 // hordeHooks is the hook set horde needs, in the snippet's form, for the binary at bin.
 func hordeHooks(bin string) hooksSnippet {
+	if strings.ContainsFunc(bin, func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("/._-+", r))
+	}) {
+		bin = "'" + strings.ReplaceAll(bin, "'", `'\''`) + "'" // the command runs through a shell
+	}
 	cmd := func(name string, timeout int) []hookCmd {
 		return []hookCmd{{Type: "command", Command: bin + " hook " + name, Timeout: timeout}}
 	}
@@ -95,7 +138,11 @@ type settingsPlan struct {
 // whose hooks are not shaped as Claude Code reads them, is an error: install never writes it.
 func planSettings(path string, want hooksSnippet) (settingsPlan, error) {
 	p := settingsPlan{path: path, mode: 0o600}
-	if real, err := filepath.EvalSymlinks(path); err == nil {
+	if fi, err := os.Lstat(path); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		real, err := filepath.EvalSymlinks(path)
+		if err != nil {
+			return p, fmt.Errorf("is a symlink whose target cannot be resolved (%v)", err)
+		}
 		p.path = real
 	}
 	data, err := os.ReadFile(p.path)
@@ -137,8 +184,10 @@ func planSettings(path string, want hooksSnippet) (settingsPlan, error) {
 	return p, nil
 }
 
-// mergeHooks adds each hook of want to settings unless an entry already runs this binary's command; an entry running
-// another path's "horde hook <name>" gets this binary's command instead. It reports whether settings changed.
+// mergeHooks makes each hook of want run exactly once in a group of its matcher: the first entry there that runs
+// this binary's command, or another path's "horde hook <name>", is kept (an old path gets this binary's command and,
+// without one, the timeout); later such entries in groups of that matcher are removed (a group left empty with them);
+// none adds a group. Groups of another matcher are left as they are. It reports whether settings changed.
 func mergeHooks(settings map[string]any, want hooksSnippet) (bool, error) {
 	hooks := map[string]any{}
 	if h, ok := settings["hooks"]; ok {
@@ -166,23 +215,45 @@ func mergeHooks(settings map[string]any, want hooksSnippet) (bool, error) {
 		}
 		for _, wg := range ev.groups {
 			wc := wg.Hooks[0]
-			sub := strings.TrimPrefix(wc.Command[strings.LastIndex(wc.Command, " hook "):], " ")
+			sub := wc.Command[strings.LastIndex(wc.Command, " hook ")+1:] // "hook <name>"
 			found := false
+			var kept []any
 			for _, g := range groups {
 				gm, _ := g.(map[string]any)
-				list, _ := gm["hooks"].([]any)
+				list, isList := gm["hooks"].([]any)
+				if m, _ := gm["matcher"].(string); gm == nil || !isList || m != wg.Matcher {
+					kept = append(kept, g)
+					continue
+				}
+				var keep []any
 				for _, h := range list {
 					hm, _ := h.(map[string]any)
 					c, _ := hm["command"].(string)
+					ours := c == wc.Command || c == "horde "+sub || strings.HasSuffix(c, "/horde "+sub) || strings.HasSuffix(c, "/horde' "+sub)
 					switch {
-					case c == wc.Command:
+					case !ours:
+						keep = append(keep, h)
+					case found: // a second run of the same hook
+						changed = true
+					default:
 						found = true
-					case c == "horde "+sub || strings.HasSuffix(c, "/horde "+sub):
-						hm["command"] = wc.Command
-						found, changed = true, true
+						if c != wc.Command {
+							hm["command"] = wc.Command
+							if _, ok := hm["timeout"]; !ok {
+								hm["timeout"] = wc.Timeout
+							}
+							changed = true
+						}
+						keep = append(keep, h)
 					}
 				}
+				if len(keep) == 0 {
+					continue // only duplicates of our hook were in it
+				}
+				gm["hooks"] = keep
+				kept = append(kept, g)
 			}
+			groups = kept
 			if !found {
 				entry := map[string]any{"type": wc.Type, "command": wc.Command, "timeout": wc.Timeout}
 				group := map[string]any{"hooks": []any{entry}}
