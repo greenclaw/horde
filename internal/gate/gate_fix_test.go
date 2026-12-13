@@ -189,7 +189,7 @@ func TestParseReviewMarkerOnTheSentenceLine(t *testing.T) {
 	for _, answer := range []string{
 		"I saw No findings. in the old report.\nVerdict: ship",
 		"Status: ok. No findings.\nVerdict: fix first",
-		"No findings.\nVerdict: ship No findings.",
+		"Status: ok. No findings.\nVerdict: ship No findings.", // a Verdict line is never split
 	} {
 		if p := parseReview(answer); p.bad == "" || p.prose != "" {
 			t.Errorf("%q: %+v, want unparsed", answer, p)
