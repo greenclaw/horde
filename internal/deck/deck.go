@@ -49,6 +49,121 @@ func ReadDeck() (*Deck, error) {
 	return d, nil
 }
 
+// CallerProfile is the agent-deck profile a horde command acts in, named on every call it makes with -p (owner's rule
+// 2026-12-13: never agent-deck's default by silence): flag (a --profile value), else the profile agent-deck's database
+// gives the calling session (session current --json), else AGENTDECK_PROFILE, else the one profile of the sessions in main
+// or a tree under it (agent-deck list --json -all). Several such profiles, or none, is an error naming them, or the listed
+// profiles, and --profile. AGENTDECK_PROFILE comes after session current: a live session of a group moved to another
+// profile keeps the old value until it restarts (2026-12-05). With foreign (horde spawn: main is another repository) the
+// repository's sessions come before the caller's own profile, which is only the fallback when main has no session.
+// Whatever the source, a profile agent-deck does not hold is refused before any call names it: agent-deck creates every
+// profile -p names that it does not know (probed 2026-12-13), and profiles are created only by the owner (2026-12-13).
+func CallerProfile(flag, main string, foreign bool) (string, error) {
+	p, err := resolveProfile(flag, main, foreign)
+	if err != nil {
+		return "", err
+	}
+	return p, existingProfile(p)
+}
+
+func resolveProfile(flag, main string, foreign bool) (string, error) {
+	if flag != "" {
+		return flag, nil
+	}
+	if !foreign {
+		if own, err := ownProfile(); err != nil || own != "" {
+			return own, err
+		}
+	}
+	listed, err := repo.DoneRunEnv(unprofiledEnv(), ".", "agent-deck", "list", "--json", "-all")
+	var sessions []DeckSession
+	if err == nil {
+		err = json.Unmarshal([]byte(listed), &sessions)
+	}
+	if err != nil {
+		return "", fmt.Errorf("cannot find the agent-deck profile of %s: %w", main, err)
+	}
+	root := repo.RealPath(main)
+	var here, all []string
+	for _, s := range sessions {
+		p := s.Profile
+		if p == "" { // agent-deck's empty profile is its default one; -p default names it explicitly
+			p = "default"
+		}
+		all = append(all, p)
+		if sp := repo.RealPath(s.Path); s.Path != "" && (sp == root || strings.HasPrefix(sp, root+string(filepath.Separator))) {
+			here = append(here, p)
+		}
+	}
+	slices.Sort(here)
+	slices.Sort(all)
+	here, all = slices.Compact(here), slices.Compact(all)
+	if len(all) == 0 {
+		all = []string{"none"}
+	}
+	switch len(here) {
+	case 1:
+		return here[0], nil
+	case 0:
+		if foreign {
+			if own, err := ownProfile(); err != nil || own != "" {
+				return own, err
+			}
+		}
+		return "", fmt.Errorf("no agent-deck session sits in %s or a tree under it, so its profile is unknown: pass --profile <name> or set AGENTDECK_PROFILE (profiles with sessions: %s; all: agent-deck profile list)", main, strings.Join(all, ", "))
+	}
+	return "", fmt.Errorf("the agent-deck sessions of %s are in several profiles (%s): pass --profile <name>", main, strings.Join(here, ", "))
+}
+
+// ownProfile is the calling session's profile: session current's answer, else (outside a session) AGENTDECK_PROFILE, else
+// "". session current finds the caller through tmux whatever -p says (probed 2026-12-13); outside a session it exits 1
+// with code NOT_FOUND. Any other failure, or an answer without id and profile, is an error: the stale AGENTDECK_PROFILE of
+// a moved group's session is exactly what this call is there to overrule.
+func ownProfile() (string, error) {
+	env := os.Getenv("AGENTDECK_PROFILE")
+	// neither -p nor AGENTDECK_PROFILE: session current ignores -p, and an unchecked name must never reach agent-deck
+	out, err := repo.DoneRunEnv(unprofiledEnv(), ".", "agent-deck", "session", "current", "--json")
+	var s struct{ ID, Profile, Code string }
+	jerr := json.Unmarshal([]byte(out), &s)
+	switch {
+	case err != nil && jerr == nil && s.Code == "NOT_FOUND":
+		return env, nil
+	case err != nil:
+		return "", fmt.Errorf("cannot tell the calling session's agent-deck profile: %v: pass --profile <name>", err)
+	case jerr != nil || s.ID == "" || s.Profile == "":
+		return "", fmt.Errorf("agent-deck session current --json gave no session id and profile (%q): pass --profile <name>", repo.FirstRunes(out, 200))
+	}
+	return s.Profile, nil
+}
+
+// unprofiledEnv is this process's environment without AGENTDECK_PROFILE, for the resolver's calls that name no profile:
+// agent-deck reads the variable when -p is absent, and its value is unchecked until existingProfile has run.
+func unprofiledEnv() []string {
+	return slices.DeleteFunc(os.Environ(), func(v string) bool { return strings.HasPrefix(v, "AGENTDECK_PROFILE=") })
+}
+
+// existingProfile is nil when agent-deck profile list --json names p. That command only reads: agent-deck's ListProfiles
+// lists the profiles/<name> directories holding state.db under the data root agent-deck itself picks (legacy ~/.agent-deck
+// or the XDG one); probed 2026-12-13 against an empty HOME, it created nothing.
+func existingProfile(p string) error {
+	out, err := repo.DoneRunEnv(unprofiledEnv(), ".", "agent-deck", "profile", "list", "--json")
+	var l struct{ Profiles []struct{ Name string } }
+	if err == nil {
+		err = json.Unmarshal([]byte(out), &l)
+	}
+	if err != nil {
+		return fmt.Errorf("cannot list agent-deck profiles to check profile %s: %w", p, err)
+	}
+	var names []string
+	for _, x := range l.Profiles {
+		if x.Name == p {
+			return nil
+		}
+		names = append(names, x.Name)
+	}
+	return fmt.Errorf("agent-deck profile %s does not exist (existing: %s); horde never names a profile agent-deck would create: pass --profile <existing name>", p, strings.Join(names, ", "))
+}
+
 // DeckArgs puts the profile in front of an agent-deck command.
 func DeckArgs(profile string, args ...string) []string {
 	if profile == "" {
