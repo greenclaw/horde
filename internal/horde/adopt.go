@@ -13,12 +13,13 @@ import (
 	"strings"
 	"time"
 
+	"horde/internal/deck"
 	"horde/internal/hooks"
 	"horde/internal/repo"
 	"horde/internal/report"
 )
 
-const adoptUsage = "usage: horde adopt <task dir> <session id or title>"
+const adoptUsage = "usage: horde adopt [--profile <agent-deck profile>] <task dir> <session id or title>"
 
 // agent-deck session send may wait ten minutes for readiness; horde must not kill it first.
 var adoptSendTimeout = 11 * time.Minute
@@ -43,7 +44,23 @@ func adoptProfile(s string) string {
 
 // runAdopt makes a fresh, owner-started Claude session the executor of a task.
 func runAdopt(args []string, stdout, stderr io.Writer) int {
-	if len(args) != 2 {
+	var profileFlag string
+	var pos []string
+	for i := 0; i < len(args); i++ {
+		switch a := args[i]; {
+		case a == "--profile" && i+1 < len(args) && args[i+1] != "" && !strings.HasPrefix(args[i+1], "-"):
+			i++
+			profileFlag = args[i]
+		case strings.HasPrefix(a, "--profile=") && a != "--profile=" && !strings.HasPrefix(a, "--profile=-"):
+			profileFlag = strings.TrimPrefix(a, "--profile=")
+		case strings.HasPrefix(a, "-"):
+			fmt.Fprintln(stderr, adoptUsage)
+			return 64
+		default:
+			pos = append(pos, a)
+		}
+	}
+	if args = pos; len(args) != 2 {
 		fmt.Fprintln(stderr, adoptUsage)
 		return 64
 	}
@@ -101,7 +118,11 @@ func runAdopt(args []string, stdout, stderr io.Writer) int {
 		return refuse("%v", err)
 	}
 
-	current, err := repo.DoneRun(".", "agent-deck", "session", "current", "--json")
+	profile, err := deck.CallerProfile(profileFlag, main, false)
+	if err != nil {
+		return refuse("%v", err)
+	}
+	current, err := repo.DoneRun(".", "agent-deck", deck.DeckArgs(profile, "session", "current", "--json")...)
 	if err != nil {
 		return refuse("not inside an agent-deck session: %v", err)
 	}
@@ -109,7 +130,10 @@ func runAdopt(args []string, stdout, stderr io.Writer) int {
 	if err := json.Unmarshal([]byte(current), &lead); err != nil || lead.ID == "" {
 		return refuse("agent-deck session current returned no calling session")
 	}
-	list, err := repo.DoneRun(".", "agent-deck", "list", "--json", "-all")
+	if profileFlag != "" && profileFlag != adoptProfile(lead.Profile) {
+		return refuse("--profile %s is not the lead's agent-deck profile %s: adopt links the session to the lead, and cross-profile parents do not work", profileFlag, adoptProfile(lead.Profile))
+	}
+	list, err := repo.DoneRun(".", "agent-deck", deck.DeckArgs(profile, "list", "--json", "-all")...)
 	if err != nil {
 		return refuse("%v", err)
 	}
@@ -121,14 +145,14 @@ func runAdopt(args []string, stdout, stderr io.Writer) int {
 	for _, s := range all {
 		if s.ID == args[1] || s.Title == args[1] {
 			matches = append(matches, s)
-			if adoptProfile(s.Profile) == adoptProfile(lead.Profile) {
+			if adoptProfile(s.Profile) == adoptProfile(lead.Profile) { // cross-profile parents do not work (ADOPT-1)
 				sameProfile = append(sameProfile, s)
 			}
 		}
 	}
 	if len(sameProfile) == 0 {
 		if len(matches) > 0 {
-			return refuse("session %s is in another agent-deck profile", matches[0].ID)
+			return refuse("session %s is in another agent-deck profile (%s, not the lead's %s): cross-profile parents do not work", matches[0].ID, adoptProfile(matches[0].Profile), adoptProfile(lead.Profile))
 		}
 		return refuse("agent-deck session %q not found", args[1])
 	}
@@ -139,10 +163,12 @@ func runAdopt(args []string, stdout, stderr io.Writer) int {
 	if target.ID == lead.ID {
 		return refuse("session %s is the calling session", target.ID)
 	}
+	// the calls about the target name its own profile, as deck.DeckSession.Run does
+	tp := adoptProfile(target.Profile)
 	if target.Tool != "claude" {
 		return refuse("session %s is not claude (tool %q)", target.ID, target.Tool)
 	}
-	shown, err := repo.DoneRun(".", "agent-deck", "session", "show", target.ID, "--json")
+	shown, err := repo.DoneRun(".", "agent-deck", deck.DeckArgs(tp, "session", "show", target.ID, "--json")...)
 	if err != nil {
 		return refuse("%v", err)
 	}
@@ -186,7 +212,7 @@ func runAdopt(args []string, stdout, stderr io.Writer) int {
 	if lead.Parent != "" {
 		parent = lead.Parent
 	}
-	if _, err := repo.DoneRun(".", "agent-deck", "session", "set-parent", target.ID, parent); err != nil {
+	if _, err := repo.DoneRun(".", "agent-deck", deck.DeckArgs(tp, "session", "set-parent", target.ID, parent)...); err != nil {
 		return refuse("%v", err)
 	}
 	fmt.Fprintf(stdout, "adopt: parent set to %s\n", parent)
@@ -195,7 +221,7 @@ func runAdopt(args []string, stdout, stderr io.Writer) int {
 			return refuse("cannot write launch.txt: %v; parent is already set", err)
 		}
 	}
-	if err := adoptSend(target.ID, launch); err != nil {
+	if err := adoptSend(tp, target.ID, launch); err != nil {
 		return refuse("%v; parent is already set", err)
 	}
 	fmt.Fprintln(stdout, "adopt: launch sent")
@@ -203,10 +229,10 @@ func runAdopt(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func adoptSend(target, launch string) error {
+func adoptSend(profile, target, launch string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), adoptSendTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "agent-deck", "session", "send", target, launch)
+	cmd := exec.CommandContext(ctx, "agent-deck", deck.DeckArgs(profile, "session", "send", target, launch)...)
 	cmd.Dir, cmd.WaitDelay = ".", 5*time.Second
 	_, err := cmd.Output()
 	if err == nil {
@@ -216,7 +242,7 @@ func adoptSend(target, launch string) error {
 	if errors.As(err, &ee) && len(ee.Stderr) > 0 {
 		err = fmt.Errorf("%w: %s", err, strings.TrimSpace(string(ee.Stderr)))
 	}
-	return fmt.Errorf("agent-deck session send %s: %w", target, err)
+	return fmt.Errorf("agent-deck -p %s session send %s: %w", profile, target, err)
 }
 
 // adoptFresh matches executorTask's definition of a user message. A transcript that does not exist yet is fresh.

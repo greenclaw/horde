@@ -70,7 +70,7 @@ func TestSpawnTwiceRefusesTheSecond(t *testing.T) {
 		out.Reset()
 		code := run([]string{"spawn", main, "--message-file", msg}, &out, &errb)
 		if code != 1 || !strings.Contains(out.String(), "spawn: refused session "+filepath.Base(main)+"-beck exists (state "+state+")") ||
-			!strings.Contains(out.String(), "agent-deck session send "+filepath.Base(main)+"-beck") {
+			!strings.Contains(out.String(), "agent-deck -p personal session send "+filepath.Base(main)+"-beck") {
 			t.Errorf("%s: exit %d: %s", state, code, out.String())
 		}
 	}
