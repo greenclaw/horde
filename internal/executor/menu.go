@@ -15,6 +15,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -51,7 +52,7 @@ func RunMenu(args []string, stdout, stderr io.Writer) int {
 	}
 	dir, err := menuTaskDir(args[0])
 	if err != nil { // no row: this runs outside a beck's sandbox, so it writes only into a real task directory
-		fmt.Fprintln(stderr, "horde: menu refused:", err)
+		fmt.Fprintln(stderr, "menu: refused:", err)
 		return 1
 	}
 	row := SendRow{Kind: "menu", Key: key}
@@ -77,7 +78,20 @@ func menuTaskDir(task string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("%s is in no git repository: %w", dir, err)
 	}
-	if want := filepath.Join(filepath.Dir(common), ".horde", "tasks", filepath.Base(dir)); !repo.SamePath(dir, want) {
+	// only a repository the owner registered with horde init: a beck can git init a repository of its own, with a
+	// worktree entry naming any checkout
+	main := filepath.Dir(common)
+	if real, err := filepath.EvalSymlinks(main); err == nil {
+		main = real
+	}
+	repos, err := repo.ReadRepos()
+	if err != nil {
+		return "", fmt.Errorf("the horde init registry cannot be read: %w", err)
+	}
+	if !slices.ContainsFunc(repos, func(r string) bool { return repo.SamePath(r, main) }) {
+		return "", fmt.Errorf("%s is not a repository registered by horde init", main)
+	}
+	if want := filepath.Join(main, ".horde", "tasks", filepath.Base(dir)); !repo.SamePath(dir, want) {
 		return "", fmt.Errorf("%s is not a task directory of its main checkout (%s)", dir, want)
 	}
 	return dir, nil
@@ -225,8 +239,10 @@ func menuSession(dir string, row *SendRow) (deck.DeckSession, StatusProfileRow, 
 	}
 	// a symlink in the listed path (the worktree or a parent replaced by a link) could point anywhere: the path must be
 	// its own real path, and the stop check's tree that exact string, before SamePath is trusted anywhere
-	if real, err := filepath.EvalSymlinks(wt.Path); err != nil || real != wt.Path {
-		return none, StatusProfileRow{}, fmt.Errorf("the task worktree path %s is not its own real path (%s, %v)", wt.Path, real, err)
+	if real, err := filepath.EvalSymlinks(wt.Path); err != nil {
+		return none, StatusProfileRow{}, fmt.Errorf("the task worktree path %s is not its own real path: %w", wt.Path, err)
+	} else if real != wt.Path {
+		return none, StatusProfileRow{}, fmt.Errorf("the task worktree path %s is not its own real path (%s)", wt.Path, real)
 	}
 	if ex.tree != wt.Path {
 		return none, StatusProfileRow{}, fmt.Errorf("the executor's tree %s is not the task branch's worktree %s", ex.tree, wt.Path)

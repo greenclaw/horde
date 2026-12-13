@@ -32,6 +32,14 @@ send-keys) [ -f "$FAKE/after-key.json" ] && cp "$FAKE/after-key.json" "$FAKE/pro
 esac
 `)
 	testkit.Write(t, filepath.Join(r.fake, "pane.txt"), "How is Claude doing this session?\n  1: Bad\n  2: Fine\n  3: Good\n  0: Dismiss\n\n\n")
+	// the rig's main checkout is registered, as horde init does
+	mainDir, _ := filepath.EvalSymlinks(filepath.Dir(filepath.Dir(filepath.Dir(r.taskDir))))
+	home := filepath.Join(filepath.Dir(r.fake), "horde-home")
+	t.Setenv("HORDE_HOME", home)
+	if err := os.MkdirAll(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, filepath.Join(home, "repos"), mainDir+"\n")
 	every, limit := MenuPollEvery, MenuPollLimit
 	MenuPollEvery, MenuPollLimit = time.Millisecond, 100*time.Millisecond
 	t.Cleanup(func() { MenuPollEvery, MenuPollLimit = every, limit })
@@ -439,4 +447,40 @@ func TestMenuSymlinkedWorktree(t *testing.T) {
 			t.Fatalf("exit %d: %q %q", code, errOut, r.tmuxLog())
 		}
 	})
+}
+
+// security: a repository nobody registered (a beck can git init one) whose task worktree entry names another checkout
+// is refused by the registry, before every other check; the registered rig still answers.
+func TestMenuUnregisteredRepo(t *testing.T) {
+	r := newMenuCmdRig(t, "claude", "interactive-menu", menuSince)
+	x := filepath.Join(t.TempDir(), "x")
+	testkit.Git(t, filepath.Dir(x), "init", "-q", "-b", "main", x)
+	x, _ = filepath.EvalSymlinks(x)
+	testkit.Git(t, x, "-c", "user.email=a@b", "-c", "user.name=a", "commit", "-q", "--allow-empty", "-m", "init")
+	testkit.Git(t, x, "worktree", "add", "-q", "-b", "feature/task/MN-1", filepath.Join(filepath.Dir(x), "x-wt"), "HEAD")
+	other, _ := filepath.EvalSymlinks(t.TempDir()) // the checkout the forged entry names
+	testkit.Write(t, filepath.Join(x, ".git", "worktrees", "x-wt", "gitdir"), filepath.Join(other, ".git")+"\n")
+	task := filepath.Join(x, ".horde", "tasks", "MN-1")
+	if err := os.MkdirAll(task, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, filepath.Join(task, "brief.md"), testkit.Read(t, filepath.Join(r.taskDir, "brief.md")))
+	saved := testkit.Read(t, filepath.Join(r.fake, "all.json"))
+	testkit.Write(t, filepath.Join(r.fake, "all.json"), fmt.Sprintf(`[{"id":"sess-1","title":"MN-1","path":%q,"profile":"personal"}]`, other))
+	code, _, errOut := r.menu(task, "--pick", "1")
+	if want := "menu: refused: " + x + " is not a repository registered by horde init"; code != 1 || !strings.Contains(errOut, want) {
+		t.Fatalf("exit %d: %q, want %q", code, errOut, want)
+	}
+	if strings.Contains(r.tmuxLog(), "send-keys") {
+		t.Fatalf("tmux calls %q", r.tmuxLog())
+	}
+	if _, err := os.Stat(filepath.Join(task, "sends.jsonl")); !os.IsNotExist(err) {
+		t.Errorf("sends.jsonl written: %v", err)
+	}
+	testkit.Write(t, filepath.Join(r.fake, "all.json"), saved)
+	r.afterKey("", "")
+	r.show()
+	if code, out, errOut := r.menu(r.taskDir, "--pick", "1"); code != 0 || !strings.Contains(out, "menu: answered (1)") {
+		t.Fatalf("registered rig: exit %d: %q %q", code, out, errOut)
+	}
 }
