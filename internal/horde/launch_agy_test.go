@@ -210,7 +210,7 @@ func TestLaunchAgyUndelivered(t *testing.T) {
 	if code := run([]string{"launch", task, "--harness", "agy"}, &out, &errb); code != 1 {
 		t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
 	}
-	for _, want := range []string{"horde send " + task + " launch.txt", "agent-deck session stop new-1", "agent-deck remove new-1",
+	for _, want := range []string{"horde send " + task + " launch.txt", "agent-deck -p personal session stop new-1", "agent-deck -p personal remove new-1",
 		"git -C " + main + " worktree remove " + filepath.Join(main, ".worktrees", "feature-task-T1"), "branch -D feature/task/T1"} {
 		if !strings.Contains(errb.String(), want) {
 			t.Errorf("stderr lacks %q: %s", want, errb.String())

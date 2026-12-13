@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"horde/internal/deck"
 	"horde/internal/executor"
 	"horde/internal/hooks"
 	"horde/internal/repo"
@@ -24,7 +25,7 @@ import (
 // launchTimeout bounds agent-deck launch, which waits for the session to be ready before it sends the message.
 var launchTimeout = adoptSendTimeout
 
-const launchUsage = "usage: horde launch <task dir> --harness claude|kimi|agy [--model m] [--effort e]"
+const launchUsage = "usage: horde launch <task dir> --harness claude|kimi|agy [--model m] [--effort e] [--profile <agent-deck profile>]"
 
 var (
 	briefModelRe  = regexp.MustCompile(`(?m)^Model:[ \t]*(\S+)[ \t]*(?:Effort:[ \t]*(\S+))?[ \t]*$`)
@@ -49,7 +50,7 @@ func endedTask(dir string) string {
 // so the beck cannot start an unbriefed or unconfined session through it. An agy executor gets its worktree trusted
 // beforehand, starts without a message (-no-wait) and is sent the launch line as horde send sends it (launch_agy.go).
 func runLaunch(args []string, stdout, stderr io.Writer) int {
-	var task, harness, model, effort string
+	var task, harness, model, effort, profileFlag string
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		key, val, hasVal := strings.Cut(a, "=")
@@ -76,6 +77,12 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 			model = val
 		case "--effort":
 			effort = val
+		case "--profile":
+			if val == "" || strings.HasPrefix(val, "-") {
+				fmt.Fprintln(stderr, launchUsage)
+				return 64
+			}
+			profileFlag = val
 		default:
 			fmt.Fprintln(stderr, launchUsage)
 			return 64
@@ -172,8 +179,12 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 	if agy && branch != "feature/task/"+id && branch != "task/"+id { // the task line goes out through horde send's lookup
 		return refuse("agent-deck branch_prefix %q: horde send finds an executor tree only on feature/task/%s or task/%s (deck.WorktreeByTask), so agy's task line could not be sent", prefix, id, id)
 	}
+	profile, err := deck.CallerProfile(profileFlag, main, false)
+	if err != nil {
+		return refuse("%v", err)
+	}
 	// agent-deck silently drops a session whose title or worktree already exists (any state), so it never launches one
-	if msg := existingSession(id); msg != "" {
+	if msg := existingSession(profile, id); msg != "" {
 		return refuse("%s", msg)
 	}
 	wtPath := filepath.Join(main, ".worktrees", strings.ReplaceAll(branch, "/", "-"))
@@ -226,7 +237,7 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 			"-wrapper", wrapper + " {command} --dangerously-skip-permissions", "-model", model, "-no-wait", "-json"}
 	}
 	// one nesting level: a launch from a sub-session names that session's parent, else completion events reach nobody
-	if cur, err := repo.DoneRun(".", "agent-deck", "session", "current", "--json"); err == nil {
+	if cur, err := repo.DoneRun(".", "agent-deck", deck.DeckArgs(profile, "session", "current", "--json")...); err == nil {
 		var s struct {
 			Parent string `json:"parent_session_id"`
 		}
@@ -236,7 +247,7 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), launchTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "agent-deck", append(argv, main)...)
+	cmd := exec.CommandContext(ctx, "agent-deck", deck.DeckArgs(profile, append(argv, main)...)...)
 	var seen bytes.Buffer
 	cmd.Dir, cmd.Stdout, cmd.Stderr, cmd.WaitDelay = ".", io.MultiWriter(stdout, &seen), stderr, 5*time.Second
 	if err := cmd.Run(); err != nil {
@@ -249,8 +260,8 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 				branch = out.Branch
 			}
 			return refuse("agent-deck launch timed out after %s; session %s and a worktree for branch %s (under %s/.worktrees) may remain.\n"+
-				"check agent-deck list --json -all, then: agent-deck session stop %s; agent-deck remove %s; git -C %s worktree list; git -C %s worktree remove <that worktree>%s",
-				launchTimeout, id, branch, main, id, id, main, main, cleanup)
+				"check agent-deck list --json -all, then: agent-deck -p %s session stop %s; agent-deck -p %s remove %s; git -C %s worktree list; git -C %s worktree remove <that worktree>%s",
+				launchTimeout, id, branch, main, profile, id, profile, id, main, main, cleanup)
 		}
 		if cleanup != "" {
 			cleanup = fmt.Sprintf("\nbranch %s may remain: git -C %s worktree list; remove any worktree on it%s", branch, main, cleanup)
@@ -295,8 +306,8 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 			state = "queued without its message"
 		}
 		fmt.Fprintf(stderr, "launch: MISMATCH: worktree %q of session %s is on branch %q at %s, not on %s at %s; the session is %s. "+
-			"Clean up: agent-deck session stop %s; agent-deck remove %s; %s%s\n",
-			out.Path, out.ID, out.Branch, head, branch, tip, state, out.ID, out.ID, remove, cleanup)
+			"Clean up: agent-deck -p %s session stop %s; agent-deck -p %s remove %s; %s%s\n",
+			out.Path, out.ID, out.Branch, head, branch, tip, state, profile, out.ID, profile, out.ID, remove, cleanup)
 		return 1
 	}
 	if queued { // the executor has no task yet: say so, never wait
@@ -305,9 +316,9 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 	}
 	if agy {
 		if executor.RunSend([]string{dir, launchPath}, stdout, stderr) != 0 {
-			fmt.Fprintf(stderr, "launch: session %s started, its task line is not proven delivered: look at it (agent-deck session output %s), "+
-				"then horde send %s launch.txt; or clean up: agent-deck session stop %s; agent-deck remove %s; git -C %s worktree remove %s%s\n",
-				out.ID, out.ID, dir, out.ID, out.ID, main, out.Path, cleanup)
+			fmt.Fprintf(stderr, "launch: session %s started, its task line is not proven delivered: look at it (agent-deck -p %s session output %s), "+
+				"then horde send %s launch.txt; or clean up: agent-deck -p %s session stop %s; agent-deck -p %s remove %s; git -C %s worktree remove %s%s\n",
+				out.ID, profile, out.ID, dir, profile, out.ID, profile, out.ID, main, out.Path, cleanup)
 			return 1
 		}
 		fmt.Fprintf(stdout, "launch: ok (agy on %s, task line delivered)\n", model)
@@ -388,10 +399,10 @@ func worktreeBranchPrefix(home string) (string, error) {
 	return "feature/", nil
 }
 
-// existingSession is the refusal for a session titled id in agent-deck's list (the default profile, as the launch uses),
+// existingSession is the refusal for a session titled id in profile's agent-deck list (the profile the launch names),
 // in any state; a list that cannot be read is a refusal too, never a pass.
-func existingSession(id string) string {
-	data, err := repo.DoneRun(".", "agent-deck", "list", "--json")
+func existingSession(profile, id string) string {
+	data, err := repo.DoneRun(".", "agent-deck", deck.DeckArgs(profile, "list", "--json")...)
 	var rows []struct{ Title, Status string }
 	if err == nil {
 		err = json.Unmarshal([]byte(data), &rows)
@@ -401,7 +412,7 @@ func existingSession(id string) string {
 	}
 	for _, r := range rows {
 		if r.Title == id {
-			return fmt.Sprintf("session %s exists (state %s): agent-deck session stop %s; agent-deck remove %s", id, r.Status, id, id)
+			return fmt.Sprintf("session %s exists (state %s): agent-deck -p %s session stop %s; agent-deck -p %s remove %s", id, r.Status, profile, id, profile, id)
 		}
 	}
 	return ""

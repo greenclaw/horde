@@ -45,7 +45,7 @@ func launchRepo(t *testing.T, replace ...string) (f *beckFake, main, task string
 		brief = strings.Replace(brief, replace[i], replace[i+1], 1)
 	}
 	testkit.Write(t, filepath.Join(task, "brief.md"), brief)
-	testkit.Write(t, filepath.Join(f.dir, "current.json"), `{"id":"beck-1","group":"g"}`)
+	testkit.Write(t, filepath.Join(f.dir, "current.json"), `{"id":"beck-1","group":"g","profile":"personal"}`)
 	// in front of the beck fake: a launch adds the worktree on the branch, as agent-deck does, and prints its JSON;
 	// FAKE_NOWT=1 creates no worktree; FAKE_LISTFAIL=1 fails agent-deck list; FAKE_QUEUED=1 adds status queued, FAKE_PENDING=1 message_pending true;
 	// FAKE_NOPATH=1 prints JSON with no worktree path; FAKE_ODD=1 prints a line before JSON with no id and a relative path; FAKE_MOVE=1 commits on the branch once the worktree is there;
@@ -59,9 +59,10 @@ func launchRepo(t *testing.T, replace ...string) (f *beckFake, main, task string
 		t.Fatal(err)
 	}
 	testkit.Executable(t, filepath.Join(bin, "agent-deck"), "#!/bin/sh\n"+
-		"[ \"$1\" = list ] && [ -n \"$FAKE_LISTFAIL\" ] && { echo 'list broke' >&2; exit 1; }\n"+
+		"c=$1; [ \"$1\" = -p ] && c=$3\n"+
+		"[ \"$c\" = list ] && [ -n \"$FAKE_LISTFAIL\" ] && { echo 'list broke' >&2; exit 1; }\n"+
 		"case \" $* \" in *\" session send \"*) "+beck+" \"$@\" </dev/null >/dev/null; cat > \"$FAKE/sent.txt\"; cat \"$FAKE/send.json\"; exit \"$(cat \"$FAKE/send.exit\")\" ;; esac\n"+
-		"[ \"$1\" = launch ] && [ -z \"$FAKE_HANG\" ] || exec "+beck+" \"$@\"\n"+
+		"[ \"$c\" = launch ] && [ -z \"$FAKE_HANG\" ] || exec "+beck+" \"$@\"\n"+
 		beck+" \"$@\" >/dev/null || exit 1\n"+
 		"for a; do m=$a; done; wt=$m/.worktrees/feature-task-T1\n"+
 		"[ -n \"$FAKE_NOWT\" ] || git -C \"$m\" worktree add -q \"$wt\" feature/task/T1 || exit 1\n"+
@@ -123,7 +124,7 @@ func TestLaunchTimeoutNamesWhatMayRemain(t *testing.T) {
 			var out, errb bytes.Buffer
 			code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb)
 			// the refusal path: stderr and exit 1, like every other launch error
-			for _, want := range []string{"launch: refused", "timed out", "session T1", "branch " + c.branch, "agent-deck remove T1", "git -C " + main + " worktree remove", "git -C " + main + " branch -D feature/task/T1"} {
+			for _, want := range []string{"launch: refused", "timed out", "session T1", "branch " + c.branch, "agent-deck -p personal remove T1", "git -C " + main + " worktree remove", "git -C " + main + " branch -D feature/task/T1"} {
 				if !strings.Contains(errb.String(), want) {
 					t.Errorf("stderr lacks %q:\n%s", want, errb.String())
 				}
@@ -137,7 +138,7 @@ func TestLaunchTimeoutNamesWhatMayRemain(t *testing.T) {
 
 func TestLaunchNamesTheParentOfASubSession(t *testing.T) {
 	f, main, task := launchRepo(t)
-	testkit.Write(t, filepath.Join(f.dir, "current.json"), `{"id":"beck-1","parent_session_id":"top-1"}`)
+	testkit.Write(t, filepath.Join(f.dir, "current.json"), `{"id":"beck-1","parent_session_id":"top-1","profile":"personal"}`)
 	var out, errb bytes.Buffer
 	if code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb); code != 0 {
 		t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
@@ -346,7 +347,7 @@ func TestLaunchHeadMismatchIsLoud(t *testing.T) {
 	t.Setenv("FAKE_MOVE", "1")
 	var out, errb bytes.Buffer
 	code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb)
-	for _, want := range []string{"MISMATCH", "session new-1", "agent-deck remove new-1", "worktree remove " + filepath.Join(main, ".worktrees", "feature-task-T1"), "branch -D feature/task/T1"} {
+	for _, want := range []string{"MISMATCH", "session new-1", "agent-deck -p personal remove new-1", "worktree remove " + filepath.Join(main, ".worktrees", "feature-task-T1"), "branch -D feature/task/T1"} {
 		if !strings.Contains(errb.String(), want) {
 			t.Errorf("stderr lacks %q:\n%s", want, errb.String())
 		}
@@ -368,7 +369,7 @@ func TestLaunchReadsOddLaunchOutput(t *testing.T) {
 	t.Setenv("FAKE_MOVE", "1")
 	errb.Reset()
 	t.Setenv("FAKE_ODD", "1")
-	if code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb); code != 1 || !strings.Contains(errb.String(), "agent-deck remove T1;") {
+	if code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb); code != 1 || !strings.Contains(errb.String(), "agent-deck -p personal remove T1;") {
 		t.Errorf("no id in the JSON: the cleanup must name the title; exit %d: %s", code, errb.String())
 	}
 }
@@ -424,7 +425,7 @@ func TestLaunchWithoutWorktreePathNamesTheList(t *testing.T) {
 	t.Setenv("FAKE_NOPATH", "1")
 	var out, errb bytes.Buffer
 	code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb)
-	for _, want := range []string{"MISMATCH", "agent-deck remove new-1", "git -C " + main + " worktree list; git -C " + main + " worktree remove <that worktree>", "branch -D feature/task/T1"} {
+	for _, want := range []string{"MISMATCH", "agent-deck -p personal remove new-1", "git -C " + main + " worktree list; git -C " + main + " worktree remove <that worktree>", "branch -D feature/task/T1"} {
 		if !strings.Contains(errb.String(), want) {
 			t.Errorf("stderr lacks %q:\n%s", want, errb.String())
 		}
@@ -440,7 +441,7 @@ func TestLaunchRefusesAnExistingSessionTitle(t *testing.T) {
 			f, main, task := launchRepo(t)
 			testkit.Write(t, filepath.Join(f.dir, "rows.json"), `[{"id":"x-1","title":"T10","status":"idle"},{"id":"x-2","title":"T1","status":"`+state+`"}]`)
 			var out, errb bytes.Buffer
-			want := "launch: refused session T1 exists (state " + state + "): agent-deck session stop T1; agent-deck remove T1"
+			want := "launch: refused session T1 exists (state " + state + "): agent-deck -p personal session stop T1; agent-deck -p personal remove T1"
 			if code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb); code != 1 || !strings.Contains(errb.String(), want) {
 				t.Errorf("exit %d: %s%s", code, out.String(), errb.String())
 			}
