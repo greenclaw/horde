@@ -58,8 +58,9 @@ func launchRepo(t *testing.T, replace ...string) (f *beckFake, main, task string
 		t.Fatal(err)
 	}
 	testkit.Executable(t, filepath.Join(bin, "agent-deck"), "#!/bin/sh\n"+
-		"[ \"$1\" = list ] && [ -n \"$FAKE_LISTFAIL\" ] && { echo 'list broke' >&2; exit 1; }\n"+
-		"[ \"$1\" = launch ] && [ -z \"$FAKE_HANG\" ] || exec "+beck+" \"$@\"\n"+
+		"c=$1; [ \"$1\" = -p ] && c=$3\n"+
+		"[ \"$c\" = list ] && [ -n \"$FAKE_LISTFAIL\" ] && { echo 'list broke' >&2; exit 1; }\n"+
+		"[ \"$c\" = launch ] && [ -z \"$FAKE_HANG\" ] || exec "+beck+" \"$@\"\n"+
 		beck+" \"$@\" >/dev/null || exit 1\n"+
 		"for a; do m=$a; done; wt=$m/.worktrees/feature-task-T1\n"+
 		"[ -n \"$FAKE_NOWT\" ] || git -C \"$m\" worktree add -q \"$wt\" feature/task/T1 || exit 1\n"+

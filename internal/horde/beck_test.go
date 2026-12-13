@@ -48,6 +48,7 @@ func newBeckFake(t *testing.T) *beckFake {
 	t.Setenv("HOME", f.home)
 	t.Setenv("HORDE_HOME", filepath.Join(base, "data"))
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	t.Setenv("AGENTDECK_PROFILE", "personal") // the profile every call names unless a test sets another
 	return f
 }
 

@@ -49,6 +49,7 @@ func newAdoptRig(t *testing.T) *adoptRig {
 	fake := filepath.Join(base, "bin", "agent-deck")
 	testkit.Executable(t, fake, `#!/bin/sh
 printf '%s\n' "$*" >> "$FAKE/log"
+[ "$1" = -p ] && shift 2
 case "$1 $2" in
 "session current")
   [ -z "$FAKE_CURRENT_FAIL" ] || { echo "not inside agent-deck" >&2; exit 1; }
@@ -67,6 +68,7 @@ esac
 	t.Setenv("HOME", r.home)
 	t.Setenv("FAKE", r.fake)
 	t.Setenv("FAKE_CURRENT", `{"id":"lead-1","profile":"default"}`)
+	t.Setenv("AGENTDECK_PROFILE", "default")
 	for _, key := range []string{"FAKE_CURRENT_FAIL", "FAKE_PARENT_FAIL", "FAKE_SEND_FAIL", "FAKE_SEND_BLOCK"} {
 		t.Setenv(key, "")
 	}

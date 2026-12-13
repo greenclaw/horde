@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"horde/internal/deck"
 	"horde/internal/hooks"
 	"horde/internal/repo"
 	"horde/internal/report"
@@ -23,7 +24,7 @@ import (
 // launchTimeout bounds agent-deck launch, which waits for the session to be ready before it sends the message.
 var launchTimeout = adoptSendTimeout
 
-const launchUsage = "usage: horde launch <task dir> --harness claude|kimi [--model m] [--effort e]"
+const launchUsage = "usage: horde launch <task dir> --harness claude|kimi [--model m] [--effort e] [--profile <agent-deck profile>]"
 
 var (
 	briefModelRe  = regexp.MustCompile(`(?m)^Model:[ \t]*(\S+)[ \t]*(?:Effort:[ \t]*(\S+))?[ \t]*$`)
@@ -47,7 +48,7 @@ func endedTask(dir string) string {
 // itself (always -w task/<ID>, -location subdirectory, the launch line as -message-file, the harness's wrapper and model),
 // so the beck cannot start an unbriefed or unconfined session through it.
 func runLaunch(args []string, stdout, stderr io.Writer) int {
-	var task, harness, model, effort string
+	var task, harness, model, effort, profileFlag string
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		key, val, hasVal := strings.Cut(a, "=")
@@ -74,6 +75,12 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 			model = val
 		case "--effort":
 			effort = val
+		case "--profile":
+			if val == "" {
+				fmt.Fprintln(stderr, launchUsage)
+				return 64
+			}
+			profileFlag = val
 		default:
 			fmt.Fprintln(stderr, launchUsage)
 			return 64
@@ -158,8 +165,12 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 		return refuse("%v", err)
 	}
 	branch := prefix + "task/" + id
+	profile, err := deck.CallerProfile(profileFlag, main)
+	if err != nil {
+		return refuse("%v", err)
+	}
 	// agent-deck silently drops a session whose title or worktree already exists (any state), so it never launches one
-	if msg := existingSession(id); msg != "" {
+	if msg := existingSession(profile, id); msg != "" {
 		return refuse("%s", msg)
 	}
 	wtPath := filepath.Join(main, ".worktrees", strings.ReplaceAll(branch, "/", "-"))
@@ -196,7 +207,7 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 	argv := []string{"launch", "-c", "claude", "-t", id, "-w", "task/" + id, "-location", "subdirectory",
 		"-message-file", launchPath, "-wrapper", wrapper + " {command}", "-model", model, "-effort", effort, "-json"}
 	// one nesting level: a launch from a sub-session names that session's parent, else completion events reach nobody
-	if cur, err := repo.DoneRun(".", "agent-deck", "session", "current", "--json"); err == nil {
+	if cur, err := repo.DoneRun(".", "agent-deck", deck.DeckArgs(profile, "session", "current", "--json")...); err == nil {
 		var s struct {
 			Parent string `json:"parent_session_id"`
 		}
@@ -206,7 +217,7 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), launchTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "agent-deck", append(argv, main)...)
+	cmd := exec.CommandContext(ctx, "agent-deck", deck.DeckArgs(profile, append(argv, main)...)...)
 	var seen bytes.Buffer
 	cmd.Dir, cmd.Stdout, cmd.Stderr, cmd.WaitDelay = ".", io.MultiWriter(stdout, &seen), stderr, 5*time.Second
 	if err := cmd.Run(); err != nil {
@@ -345,10 +356,10 @@ func worktreeBranchPrefix(home string) (string, error) {
 	return "feature/", nil
 }
 
-// existingSession is the refusal for a session titled id in agent-deck's list (the default profile, as the launch uses),
+// existingSession is the refusal for a session titled id in profile's agent-deck list (the profile the launch names),
 // in any state; a list that cannot be read is a refusal too, never a pass.
-func existingSession(id string) string {
-	data, err := repo.DoneRun(".", "agent-deck", "list", "--json")
+func existingSession(profile, id string) string {
+	data, err := repo.DoneRun(".", "agent-deck", deck.DeckArgs(profile, "list", "--json")...)
 	var rows []struct{ Title, Status string }
 	if err == nil {
 		err = json.Unmarshal([]byte(data), &rows)

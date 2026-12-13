@@ -16,7 +16,7 @@ import (
 	"horde/internal/report"
 )
 
-const beckUsage = "usage: horde beck [--name <part>] [--on|--off [--session <id> [--force]]|--settings-only] [dir] [-- agent-deck launch flags]\n       --name <part> ([a-z0-9-]+) titles the beck <repo>-<part>-beck; with --on/--off it switches that beck only (not with --session or --settings-only)\n       --session names a session whose title is not a beck title of the repository only together with --force"
+const beckUsage = "usage: horde beck [--name <part>] [--on|--off [--session <id> [--force]]|--settings-only|--profile <agent-deck profile>] [dir] [-- agent-deck launch flags]\n       --name <part> ([a-z0-9-]+) titles the beck <repo>-<part>-beck; with --on/--off it switches that beck only (not with --session or --settings-only)\n       --session names a session whose title is not a beck title of the repository only together with --force"
 
 // ponytail: no leading dash, so "--name --on" never reads a flag as the part
 var beckPartRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
@@ -409,7 +409,7 @@ func runBeck(args []string, stdout, stderr io.Writer) int {
 			break
 		}
 	}
-	var session, part string
+	var session, part, profile string
 	var force bool
 	for i := 0; i < len(args); i++ {
 		a := args[i]
@@ -427,6 +427,11 @@ func runBeck(args []string, stdout, stderr io.Writer) int {
 			session = args[i]
 		case strings.HasPrefix(a, "--session="):
 			session = strings.TrimPrefix(a, "--session=")
+		case a == "--profile" && i+1 < len(args) && args[i+1] != "":
+			i++
+			profile = args[i]
+		case strings.HasPrefix(a, "--profile=") && a != "--profile=":
+			profile = strings.TrimPrefix(a, "--profile=")
 		case a == "--force":
 			force = true
 		case a == "--on" || a == "--off" || a == "--settings-only":
@@ -445,7 +450,7 @@ func runBeck(args []string, stdout, stderr io.Writer) int {
 	if dir == "" {
 		dir = "."
 	}
-	if (session != "" || force) && (mode != "--on" && mode != "--off" || session == "") || part != "" && (session != "" || mode == "--settings-only") {
+	if (session != "" || force) && (mode != "--on" && mode != "--off" || session == "") || part != "" && (session != "" || mode == "--settings-only") || profile != "" && mode != "" {
 		fmt.Fprintln(stderr, beckUsage)
 		return 64
 	}
@@ -468,12 +473,13 @@ func runBeck(args []string, stdout, stderr io.Writer) int {
 	case "--on":
 		return beckSwitch(main, true, session, part, force, stdout, fail)
 	}
-	return beckStart(main, abs, beckTitle(main, part), pass, mode == "--settings-only", stdout, stderr, fail)
+	return beckStart(main, abs, beckTitle(main, part), profile, pass, mode == "--settings-only", stdout, stderr, fail)
 }
 
 // beckStart checks the tree and the profile, writes the settings and launches the beck of main titled title in abs with the
-// extra agent-deck flags pass (or only prints the settings path). Shared by horde beck and horde spawn.
-func beckStart(main, abs, title string, pass []string, settingsOnly bool, stdout, stderr io.Writer, fail func(string, ...any) int) int {
+// extra agent-deck flags pass (or only prints the settings path), in the agent-deck profile deck.CallerProfile resolves
+// from profileFlag. Shared by horde beck and horde spawn.
+func beckStart(main, abs, title, profileFlag string, pass []string, settingsOnly bool, stdout, stderr io.Writer, fail func(string, ...any) int) int {
 	abs = repo.RealPath(abs)
 	if abs != main && !strings.HasPrefix(abs, filepath.Join(main, ".worktrees")+string(filepath.Separator)) {
 		return fail("a beck runs in the main checkout or a tree under %s/.worktrees, not in %s", main, abs)
@@ -487,13 +493,17 @@ func beckStart(main, abs, title string, pass []string, settingsOnly bool, stdout
 		return 0
 	}
 	// agent-deck silently drops a launch whose title exists (any state): a handover would be lost behind exit 0
-	if m := existingSession(title); m != "" {
+	profile, err := deck.CallerProfile(profileFlag, main)
+	if err != nil {
+		return fail("%v", err)
+	}
+	if m := existingSession(profile, title); m != "" {
 		return fail("%s; to hand work to a running beck, agent-deck session send %s instead", m, title)
 	}
 	launch := append([]string{"launch", "-c", "claude", "-t", title, "-g", filepath.Base(main),
 		"-model", "opus", "-effort", "high", "-no-parent", "-json", "-extra-arg", "--settings", "-extra-arg", p.settings,
 		"-instructions-file", p.role}, pass...)
-	out, err := repo.DoneRun(".", "agent-deck", append(launch, abs)...)
+	out, err := repo.DoneRun(".", "agent-deck", deck.DeckArgs(profile, append(launch, abs)...)...)
 	if err != nil {
 		return fail("%v", err)
 	}

@@ -49,6 +49,58 @@ func ReadDeck() (*Deck, error) {
 	return d, nil
 }
 
+// CallerProfile is the agent-deck profile a horde command acts in, named on every call it makes with -p (owner's rule
+// 2026-12-13: never agent-deck's default by silence): flag (a --profile value), else the profile agent-deck's database
+// gives the calling session (session current --json), else AGENTDECK_PROFILE, else the one profile of the sessions in main
+// or a tree under it (agent-deck list --json -all). Several such profiles, or none, is an error naming them, or the listed
+// profiles, and --profile. AGENTDECK_PROFILE comes after session current: a live session of a group moved to another
+// profile keeps the old value until it restarts (2026-12-05).
+func CallerProfile(flag, main string) (string, error) {
+	if flag != "" {
+		return flag, nil
+	}
+	env := os.Getenv("AGENTDECK_PROFILE")
+	// session current finds the caller through tmux whatever -p says (probed 2026-12-13); outside a session it fails
+	if out, err := repo.DoneRun(".", "agent-deck", DeckArgs(env, "session", "current", "--json")...); err == nil {
+		var s struct{ ID, Profile string }
+		if json.Unmarshal([]byte(out), &s) == nil && s.ID != "" && s.Profile != "" {
+			return s.Profile, nil
+		}
+	}
+	if env != "" {
+		return env, nil
+	}
+	d, err := ReadDeck()
+	if err != nil {
+		return "", fmt.Errorf("cannot find the agent-deck profile of %s: %w", main, err)
+	}
+	root := repo.RealPath(main)
+	var here, all []string
+	for _, s := range d.All {
+		p := s.Profile
+		if p == "" {
+			p = "default"
+		}
+		all = append(all, p)
+		if sp := repo.RealPath(s.Path); s.Path != "" && (sp == root || strings.HasPrefix(sp, root+string(filepath.Separator))) {
+			here = append(here, p)
+		}
+	}
+	slices.Sort(here)
+	slices.Sort(all)
+	here, all = slices.Compact(here), slices.Compact(all)
+	if len(all) == 0 {
+		all = []string{"none"}
+	}
+	switch len(here) {
+	case 1:
+		return here[0], nil
+	case 0:
+		return "", fmt.Errorf("no agent-deck session sits in %s or a tree under it, so its profile is unknown: pass --profile <name> or set AGENTDECK_PROFILE (profiles with sessions: %s; all: agent-deck profile list)", main, strings.Join(all, ", "))
+	}
+	return "", fmt.Errorf("the agent-deck sessions of %s are in several profiles (%s): pass --profile <name>", main, strings.Join(here, ", "))
+}
+
 // DeckArgs puts the profile in front of an agent-deck command.
 func DeckArgs(profile string, args ...string) []string {
 	if profile == "" {
