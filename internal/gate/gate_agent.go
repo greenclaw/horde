@@ -147,10 +147,13 @@ func parseReview(answer string) parsedReview {
 }
 
 // splitNone gives "No findings." its own line when a reviewer ran it into the text before it ("...writing the
-// review.No findings.", 2026-12-13), which then takes the prose rules. A Verdict line, and every line of an answer with
-// an F line, stay as written.
+// review.No findings.", 2026-12-13), which then takes the prose rules. A Verdict line stays as written, as does every
+// line of an answer with an F line or a "No findings." line of its own: a second marker would send a report that
+// parsed before to the lead.
 func splitNone(lines []string) []string {
-	if slices.ContainsFunc(lines, func(l string) bool { return fLineRe.MatchString(strings.TrimSpace(l)) }) {
+	if slices.ContainsFunc(lines, func(l string) bool {
+		return fLineRe.MatchString(strings.TrimSpace(l)) || strings.TrimRight(l, " \t\r") == "No findings."
+	}) {
 		return lines
 	}
 	var out []string
