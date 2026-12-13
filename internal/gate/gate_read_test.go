@@ -255,6 +255,9 @@ func TestReadTheChangeGraphAndColour(t *testing.T) {
 	graphMerge := testkit.Git(t, tree, "log", "--graph", "-p", from+".."+head)
 	graphMergeM := testkit.Git(t, tree, "log", "--graph", "-p", "-m", from+".."+head)
 	graphSingle := testkit.Git(t, tree, "log", "--graph", "-p", from+".."+one)
+	if !strings.Contains(graphSingle, "\n  diff --git ") || strings.Contains(graphSingle, "\n|") {
+		t.Fatalf("unexpected single-commit graph output: %q", graphSingle)
+	}
 	graphColour := testkit.Git(t, tree, "log", "--graph", "--color=always", "-p", from+".."+head)
 	diffColour := testkit.Git(t, tree, "diff", "--color=always", from+".."+head)
 	showColour := testkit.Git(t, tree, "show", "--color=always", one)
@@ -325,6 +328,53 @@ func TestReadTheChangeGraphAndColour(t *testing.T) {
 			calls: []readCall{{"Bash", "git log --graph -p " + from[:7] + ".." + head,
 				"\x1b[35m|\x1b[m \x1b[36m|\x1b[m \x1b[38;2;255;0;0mdiff --git a/b.txt b/b.txt\x1b[m\x1b[K\n", ""}},
 			read: true,
+		},
+		"isolated single pipe column header": {
+			calls: []readCall{{"Bash", "git -C " + tree + " log --graph -p " + from[:7] + ".." + head,
+				"| diff --git a/b.txt b/b.txt\n", ""}},
+			read: true,
+		},
+		"isolated three pipe columns header": {
+			calls: []readCall{{"Bash", "git log --graph -p " + from[:7] + ".." + head,
+				"| | | diff --git a/b.txt b/b.txt\n", ""}},
+			read: true,
+		},
+		"isolated pipe column with boundary padding": {
+			calls: []readCall{{"Bash", "git log --graph -p " + from[:7] + ".." + head,
+				"| |   diff --git a/b.txt b/b.txt\n", ""}},
+			read: true,
+		},
+		"OSC 8 BEL-terminated hyperlink exact": {
+			calls: []readCall{{"Bash", "git diff " + from[:7] + ".." + head,
+				"\x1b]8;;file:///a/b.txt\x07\x1b[1mdiff --git a/b.txt b/b.txt\x1b[m\x1b]8;;\x07\n", ""}},
+			read: true,
+		},
+		"OSC 8 ST-terminated hyperlink wide": {
+			calls: []readCall{{"Bash", "git diff " + head + "^2 " + head,
+				"\x1b[1mdiff --git \x1b]8;;file:///a/b.txt\x1b\\a/b.txt\x1b]8;;\x1b\\ \x1b]8;;file:///b/b.txt\x1b\\b/b.txt\x1b]8;;\x1b\\\x1b[m\n", ""}},
+			read: true,
+		},
+		"non-graph diff context line with two leading spaces": {
+			calls: []readCall{{"Bash", "git diff " + from[:7] + ".." + head,
+				"@@ -1 +1 @@\n  diff --git a/b.txt b/b.txt\n", ""}},
+			read: false,
+		},
+		"saved non-graph diff read mid-hunk with two leading spaces": {
+			calls: []readCall{
+				{"Bash", "git diff " + from[:7] + ".." + head, "<persisted-output>\nPreview (first 2KB):\n", saved},
+				{"Read", saved, numberedRead("@@ -10,3 +10,3 @@\n  diff --git a/b.txt b/b.txt\n"), ""},
+			},
+			read: false,
+		},
+		"non-graph log with --graph after -- path separator": {
+			calls: []readCall{{"Bash", "git log " + from[:7] + ".." + head + " -- --graph",
+				"| diff --git a/b.txt b/b.txt\n", ""}},
+			read: false,
+		},
+		"unrelated OSC-wrapped text": {
+			calls: []readCall{{"Bash", "git diff " + from[:7] + ".." + head,
+				"\x1b]8;;https://example.test\x07hello\x1b]8;;\x07\n", ""}},
+			read: false,
 		},
 		"unrelated coloured text": {
 			calls: []readCall{{"Bash", "git diff " + from[:7] + ".." + head, "\x1b[32mhello world\x1b[m\n", ""}},
