@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"horde/internal/repo"
 )
@@ -223,6 +224,7 @@ func findDelegateSkill(cwd string) (string, bool) {
 type hookCmd struct {
 	Type    string `json:"type"`
 	Command string `json:"command"`
+	Timeout int    `json:"timeout,omitempty"`
 }
 
 type hookMatcher struct {
@@ -247,7 +249,12 @@ func runInstall(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	binDir := filepath.Join(home, ".local", "bin")
-	claudeDir := filepath.Join(home, ".claude")
+	claudeDir, err := repo.ClaudeConfigDir()
+	if err != nil {
+		fmt.Fprintln(stderr, "horde:", err)
+		return 1
+	}
+	printOnly := false
 
 	for i := 0; i < len(args); i++ {
 		a := args[i]
@@ -270,6 +277,8 @@ func runInstall(args []string, stdout, stderr io.Writer) int {
 			claudeDir = args[i]
 		case strings.HasPrefix(a, "--claude-dir="):
 			claudeDir = strings.TrimPrefix(a, "--claude-dir=")
+		case a == "--print-only":
+			printOnly = true
 		default:
 			fmt.Fprintln(stderr, cliUsage)
 			return 64
@@ -312,6 +321,27 @@ func runInstall(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
+	binDst := filepath.Join(binDir, "horde")
+	snippet := hordeHooks(binDst)
+	snippetJSON, err := json.MarshalIndent(snippet, "", "  ")
+	if err != nil {
+		fmt.Fprintln(stderr, "horde:", err)
+		return 1
+	}
+	settingsPath := filepath.Join(claudeDir, "settings.json")
+	managedBy, unreadable := "", []string(nil)
+	var plan settingsPlan
+	if !printOnly {
+		managedBy, unreadable = managedHooksOnly(managedSettingsDir())
+		if managedBy == "" {
+			if plan, err = planSettings(settingsPath, snippet); err != nil {
+				fmt.Fprintf(stderr, "horde: %s %v; nothing installed, add the hooks below yourself\n", settingsPath, err)
+				fmt.Fprintf(stdout, "%s\n", snippetJSON)
+				return 1
+			}
+		}
+	}
+
 	exe, err := executablePath()
 	if err != nil {
 		fmt.Fprintln(stderr, "horde:", err)
@@ -326,7 +356,6 @@ func runInstall(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "horde:", err)
 		return 1
 	}
-	binDst := filepath.Join(binDir, "horde")
 	if err := writeAtomicExec(binDst, binData); err != nil {
 		fmt.Fprintln(stderr, "horde:", err)
 		return 1
@@ -347,20 +376,28 @@ func runInstall(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	var snippet hooksSnippet
-	snippet.Hooks.SessionStart = []hookMatcher{{Hooks: []hookCmd{{Type: "command", Command: binDst + " hook session-start"}}}}
-	snippet.Hooks.PostToolUse = []hookMatcher{{Matcher: "Bash", Hooks: []hookCmd{{Type: "command", Command: binDst + " hook post-tool"}}}}
-	snippet.Hooks.PostToolUseFailure = []hookMatcher{{Matcher: "Bash", Hooks: []hookCmd{{Type: "command", Command: binDst + " hook post-tool"}}}}
-	snippet.Hooks.Stop = []hookMatcher{{Hooks: []hookCmd{{Type: "command", Command: binDst + " hook stop"}}}}
-	snippet.Hooks.SubagentStop = []hookMatcher{{Hooks: []hookCmd{{Type: "command", Command: binDst + " hook stop"}}}}
-	snippetJSON, err := json.MarshalIndent(snippet, "", "  ")
-	if err != nil {
-		fmt.Fprintln(stderr, "horde:", err)
-		return 1
-	}
-
 	fmt.Fprintf(stdout, "installed binary: %s\n", binDst)
 	fmt.Fprintf(stdout, "installed skill:  %s -> %s\n", skillDst, skillSrc)
-	fmt.Fprintf(stdout, "\nAdd these hooks to your Claude Code settings:\n%s\n", snippetJSON)
+	for _, f := range unreadable {
+		fmt.Fprintf(stdout, "managed settings %s cannot be read, so whether it allows user hooks is unknown\n", f)
+	}
+	switch {
+	case printOnly:
+		fmt.Fprintf(stdout, "\nAdd these hooks to your Claude Code settings:\n%s\n", snippetJSON)
+	case managedBy != "":
+		fmt.Fprintf(stdout, "\n%s sets allowManagedHooksOnly, so user hooks never run; %s not written.\nAsk the administrator to add these hooks to the managed settings:\n%s\n", managedBy, settingsPath, snippetJSON)
+	case plan.data == nil:
+		fmt.Fprintf(stdout, "hooks already in: %s\n", plan.path)
+	default:
+		backup, err := plan.write(time.Now())
+		if err != nil {
+			fmt.Fprintf(stderr, "horde: %s: %v\n", plan.path, err)
+			return 1
+		}
+		fmt.Fprintf(stdout, "hooks written:    %s\n", plan.path)
+		if backup != "" {
+			fmt.Fprintf(stdout, "backup:           %s\n", backup)
+		}
+	}
 	return 0
 }

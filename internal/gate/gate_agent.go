@@ -34,7 +34,7 @@ var (
 
 // userInstructions is the owner's own CLAUDE.md, which a run without user settings does not load; "" when there is none.
 func userInstructions() string {
-	dir, err := claudeConfigDir()
+	dir, err := repo.ClaudeConfigDir()
 	if err != nil {
 		return ""
 	}

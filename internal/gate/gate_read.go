@@ -28,15 +28,6 @@ var (
 
 const refusedHead = "Refused calls:"
 
-// claudeConfigDir is CLAUDE_CONFIG_DIR, else ~/.claude.
-func claudeConfigDir() (string, error) {
-	if dir := os.Getenv("CLAUDE_CONFIG_DIR"); dir != "" {
-		return dir, nil
-	}
-	home, err := os.UserHomeDir()
-	return filepath.Join(home, ".claude"), err
-}
-
 // transcriptPath is where claude keeps the transcript of session id run in dir: <config dir>/projects/<dir with symlinks
 // resolved, each character but a letter or a digit made '-'>/<id>.jsonl (seen on a real run, 2026-12-07), else the one
 // <id>.jsonl under any project directory (claude hashes a name longer than 200 characters).
@@ -48,7 +39,7 @@ func transcriptPath(dir, id string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	config, err := claudeConfigDir()
+	config, err := repo.ClaudeConfigDir()
 	if err != nil {
 		return "", err
 	}
