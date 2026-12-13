@@ -19,7 +19,7 @@ import (
 )
 
 // critique.go: `horde critique` records the plan critique a brief claims (`Plan critique: lead-done (...)`)
-// and `horde ship` refuses a lead-done brief whose task dir holds no such record.
+// and `horde launch`, `horde adopt` and `horde ship` refuse a lead-done brief whose task dir holds no such record.
 
 const critiqueUsage = "usage: horde critique <task dir> <pgate-agy result.json | workflow run id wf_...> [--stats <file>]"
 
@@ -234,7 +234,7 @@ func containsToken(s, run string) bool {
 	}
 }
 
-// CritiqueRefusal is ship's one call: "" when the brief needs no recorded critique or the record matches its
+// CritiqueRefusal is the one check of launch, adopt and ship: "" when the brief needs no recorded critique or the record matches its
 // `Plan critique:` line, else the refusal reason.
 func CritiqueRefusal(taskDir string) string {
 	data, err := os.ReadFile(filepath.Join(taskDir, "brief.md"))
