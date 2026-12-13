@@ -33,16 +33,14 @@ func TestDigestRefusalShapes(t *testing.T) {
 	e.transcript(t, "personal", "s2.jsonl", shapes(t, "refusal-plain.jsonl")...)
 	d := digestJSON(t, "personal")
 
-	// the escaped (script result) and the plain form of one refusal are one group; a Poll has no input, so its
-	// sample is the script the refused call ran in
+	// a script's inner call and a direct call are one group, each sampled by its own command; the same refusals
+	// listed again in the Poll and script results are not counted
 	const cd = "Bash: cd is blocked: write <log> by an absolute path"
 	wantGroup(t, d, cd, 2, 2, 0, 0, 0)
-	const script = "const r = await $`cd /srv/demo`;⏎r"
-	if got, want := d.Groups[cd].Samples, []string{"cd /srv/other", script}; !reflect.DeepEqual(got, want) {
+	if got, want := d.Groups[cd].Samples, []string{"cd /srv/other", "cd /srv/demo"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("samples %q, want %q", got, want)
 	}
-	// the second refused call of one script result has the same script
-	if got := d.Groups["Bash: second call blocked too"].Samples; !reflect.DeepEqual(got, []string{script}) {
+	if got := d.Groups["Bash: second call blocked too"].Samples; !reflect.DeepEqual(got, []string{"cd /srv/second"}) {
 		t.Errorf("second call: samples %q", got)
 	}
 	// a call with no command anywhere has no sample
@@ -52,6 +50,24 @@ func TestDigestRefusalShapes(t *testing.T) {
 	out, errs, code := digestRun(t, "--side", "personal", "--since", winSince, "--until", winUntil)
 	if code != 0 || !strings.Contains(out, "previous 0\n  (no sample)\n") || strings.Contains(out, "{}") || strings.Contains(out, "&lt;") {
 		t.Errorf("exit %d, stderr %q:\n%s", code, errs, out)
+	}
+}
+
+// A refusal counts only on the row of the refused call: the same words printed by a command, or listed again in the
+// outer result of the script that made the call, are not one.
+func TestDigestQuotedRefusalNotCounted(t *testing.T) {
+	e := newDigestEnv(t)
+	e.transcript(t, "personal", "s1.jsonl", shapes(t, "refusal-quoted.jsonl")...)
+	d := digestJSON(t, "personal")
+	if d.Totals["refusals"] != 2 {
+		t.Errorf("refusals %d, want 2: %v", d.Totals["refusals"], d.Groups)
+	}
+	wantGroup(t, d, "Bash: rm refused: use trash", 1, 1, 0, 0, 0)
+	wantGroup(t, d, "Bash: cd is blocked", 1, 1, 0, 0, 0)
+	for key, cmd := range map[string]string{"Bash: rm refused: use trash": "rm -rf /srv/demo", "Bash: cd is blocked": "cd /srv/other"} {
+		if g := d.Groups[key]; !reflect.DeepEqual(g.Samples, []string{cmd}) {
+			t.Errorf("%s: samples %q", key, g.Samples)
+		}
 	}
 }
 
@@ -66,21 +82,7 @@ func TestDigestSampleFromREPLCode(t *testing.T) {
 	}
 }
 
-// A Poll's input is never the refused command, whatever it holds.
-func TestDigestPollWithInputSampledByScript(t *testing.T) {
-	e := newDigestEnv(t)
-	ts := "2026-11-15T10:00:00Z"
-	header := `<event kind="repl-eval" at="x" eval="4">` + "\n<refused>" + pdBash + "cd is blocked</refused>"
-	e.transcript(t, "personal", "s1.jsonl",
-		toolUse(ts, "R", "REPL", obj{"code": "the script"}), refusal(ts, "R", "(dispatched #4)"),
-		toolUse(ts, "P", "Poll", obj{"timeoutMs": 1000}), refusal(ts, "P", header))
-	got := digestJSON(t, "personal").Groups["Bash: cd is blocked"].Samples
-	if !reflect.DeepEqual(got, []string{"the script"}) {
-		t.Errorf("samples %q", got)
-	}
-}
-
-// A script result quoted in another script result is escaped twice.
+// A reason can arrive escaped twice.
 func TestDigestTwiceEscapedReason(t *testing.T) {
 	e := newDigestEnv(t)
 	ts := "2026-11-15T10:00:00Z"
