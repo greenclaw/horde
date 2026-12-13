@@ -18,7 +18,7 @@ import (
 // beckFake puts a fake agent-deck on PATH that logs every call (one line, arguments joined by \x1f) and answers from
 // files in its directory: sessions.json (list --json -all), rows.json (list --json), current.json (session current; without
 // it, agent-deck's NOT_FOUND answer outside a session; FAKE_CURRENT_BROKEN=1 fails it otherwise); profile list knows
-// default, personal, work and mine.
+// default, personal, work, mine, moved and caller.
 type beckFake struct {
 	t         *testing.T
 	dir, home string
@@ -45,7 +45,7 @@ func newBeckFake(t *testing.T) *beckFake {
 		"\"session current --json\") [ -z \"$FAKE_CURRENT_BROKEN\" ] || { echo 'database is locked' >&2; exit 1; }\n"+
 		"  [ -f \"$FAKE/current.json\" ] || { echo '{\"code\":\"NOT_FOUND\",\"error\":\"not in a tmux session\",\"success\":false}'; exit 1; }\n"+
 		"  cat \"$FAKE/current.json\" ;;\n"+
-		"\"profile list --json\") echo '{\"profiles\":[{\"name\":\"default\"},{\"name\":\"personal\"},{\"name\":\"work\"},{\"name\":\"mine\"}]}' ;;\n"+
+		"\"profile list --json\") echo '{\"profiles\":[{\"name\":\"default\"},{\"name\":\"personal\"},{\"name\":\"work\"},{\"name\":\"mine\"},{\"name\":\"moved\"},{\"name\":\"caller\"}]}' ;;\n"+
 		"launch*) [ -z \"$FAKE_HANG\" ] || { [ \"$FAKE_HANG\" != json ] || echo '{\"worktree_branch\":\"prefix/task/T1\"}'; exec sleep 30; }; echo '{\"id\":\"new-1\"}' ;;\n"+
 		"esac\n")
 	t.Setenv("PATH", filepath.Dir(bin)+":"+os.Getenv("PATH"))

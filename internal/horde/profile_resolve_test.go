@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -24,15 +25,14 @@ func (f *beckFake) rawCalls() [][]string {
 }
 
 // everyCallNames fails unless every logged agent-deck call starts with -p profile, and some call is a launch. Only the
-// resolver's own calls, made before the first call that names the profile, may go without it: session current (with -p
-// AGENTDECK_PROFILE when set), list --json -all and profile list --json.
+// resolver's own calls, made before the first call that names the profile, may go without it: session current,
+// list --json -all and profile list --json.
 func everyCallNames(t *testing.T, f *beckFake, profile string) {
 	t.Helper()
 	launched, resolved := false, false
 	for _, c := range f.rawCalls() {
 		resolved = resolved || len(c) > 1 && c[0] == "-p" && c[1] == profile && strings.Join(c[2:], " ") != "session current --json"
-		if j := strings.Join(c, " "); !resolved && (j == "list --json -all" || j == "profile list --json" || j == "session current --json" ||
-			j == "-p "+os.Getenv("AGENTDECK_PROFILE")+" session current --json") {
+		if j := strings.Join(c, " "); !resolved && (j == "list --json -all" || j == "profile list --json" || j == "session current --json") {
 			continue
 		}
 		if len(c) < 3 || c[0] != "-p" || c[1] != profile {
@@ -130,6 +130,35 @@ func TestBeckProfileOnlyForAStart(t *testing.T) {
 		if code := run(args, &out, &errb); code != 64 || !strings.Contains(errb.String(), "--profile") {
 			t.Errorf("%q: exit %d: %s", args, code, errb.String())
 		}
+	}
+}
+
+// a profile from AGENTDECK_PROFILE, the session current answer or the repository's sessions that agent-deck does not
+// hold is refused like a --profile typo, and no call ever names it (Lead note 2, owner 2026-12-13)
+func TestBeckRefusesAProfileThatDoesNotExist(t *testing.T) {
+	for _, c := range []struct{ name, env, current, session string }{
+		{"AGENTDECK_PROFILE", "ghost", "", "personal"},
+		{"session current", "personal", "ghost", "personal"},
+		{"the repository's sessions", "", "", "ghost"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newBeckFake(t)
+			main := beckRepo(t, beckOn)
+			repoSessions(t, f, main, c.session)
+			t.Setenv("AGENTDECK_PROFILE", c.env)
+			if c.current != "" {
+				testkit.Write(t, filepath.Join(f.dir, "current.json"), fmt.Sprintf(`{"id":"me-1","profile":%q}`, c.current))
+			}
+			var out, errb bytes.Buffer
+			if code := run([]string{"beck", main}, &out, &errb); code != 1 || !strings.Contains(out.String(), "agent-deck profile ghost does not exist (existing: default, personal") {
+				t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
+			}
+			for _, call := range f.rawCalls() {
+				if slices.Contains(call, "ghost") {
+					t.Errorf("a call named ghost: %q", call)
+				}
+			}
+		})
 	}
 }
 
@@ -271,13 +300,13 @@ func TestBeckRefusesAnUnreadableSessionCurrent(t *testing.T) {
 	}
 }
 
-// a --profile agent-deck does not know is refused before any call names it (agent-deck would create it)
+// a --profile agent-deck does not know is refused before any call names it (agent-deck would create it; Lead note 2)
 func TestBeckRefusesAnUnknownProfileFlag(t *testing.T) {
 	f := newBeckFake(t)
 	main := beckRepo(t, beckOn)
 	var out, errb bytes.Buffer
 	if code := run([]string{"beck", "--profile", "persnal", main}, &out, &errb); code != 1 ||
-		!strings.Contains(out.String(), "--profile persnal: no such agent-deck profile (profiles: default, personal, work, mine)") {
+		!strings.Contains(out.String(), "agent-deck profile persnal does not exist (existing: default, personal, work, mine, moved, caller)") {
 		t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
 	}
 	for _, c := range f.rawCalls() {

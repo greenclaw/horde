@@ -56,9 +56,19 @@ func ReadDeck() (*Deck, error) {
 // profiles, and --profile. AGENTDECK_PROFILE comes after session current: a live session of a group moved to another
 // profile keeps the old value until it restarts (2026-12-05). With foreign (horde spawn: main is another repository) the
 // repository's sessions come before the caller's own profile, which is only the fallback when main has no session.
+// Whatever the source, a profile agent-deck does not hold is refused before any call names it: agent-deck creates every
+// profile -p names that it does not know (probed 2026-12-13), and profiles are created only by the owner (2026-12-13).
 func CallerProfile(flag, main string, foreign bool) (string, error) {
-	if flag != "" { // a typo must not reach -p: agent-deck creates a profile it does not know
-		return flag, knownProfile(flag)
+	p, err := resolveProfile(flag, main, foreign)
+	if err != nil {
+		return "", err
+	}
+	return p, existingProfile(p)
+}
+
+func resolveProfile(flag, main string, foreign bool) (string, error) {
+	if flag != "" {
+		return flag, nil
 	}
 	if !foreign {
 		if own, err := ownProfile(); err != nil || own != "" {
@@ -107,7 +117,8 @@ func CallerProfile(flag, main string, foreign bool) (string, error) {
 // a moved group's session is exactly what this call is there to overrule.
 func ownProfile() (string, error) {
 	env := os.Getenv("AGENTDECK_PROFILE")
-	out, err := repo.DoneRun(".", "agent-deck", DeckArgs(env, "session", "current", "--json")...)
+	// no -p: session current ignores it, and an unchecked name would create that profile
+	out, err := repo.DoneRun(".", "agent-deck", "session", "current", "--json")
 	var s struct{ ID, Profile, Code string }
 	jerr := json.Unmarshal([]byte(out), &s)
 	switch {
@@ -121,15 +132,17 @@ func ownProfile() (string, error) {
 	return s.Profile, nil
 }
 
-// knownProfile is nil when agent-deck profile list --json names p.
-func knownProfile(p string) error {
+// existingProfile is nil when agent-deck profile list --json names p. That command only reads: agent-deck's ListProfiles
+// lists the profiles/<name> directories holding state.db under the data root agent-deck itself picks (legacy ~/.agent-deck
+// or the XDG one); probed 2026-12-13 against an empty HOME, it created nothing.
+func existingProfile(p string) error {
 	out, err := repo.DoneRun(".", "agent-deck", "profile", "list", "--json")
 	var l struct{ Profiles []struct{ Name string } }
 	if err == nil {
 		err = json.Unmarshal([]byte(out), &l)
 	}
 	if err != nil {
-		return fmt.Errorf("cannot list agent-deck profiles to check --profile %s: %w", p, err)
+		return fmt.Errorf("cannot list agent-deck profiles to check profile %s: %w", p, err)
 	}
 	var names []string
 	for _, x := range l.Profiles {
@@ -138,7 +151,7 @@ func knownProfile(p string) error {
 		}
 		names = append(names, x.Name)
 	}
-	return fmt.Errorf("--profile %s: no such agent-deck profile (profiles: %s)", p, strings.Join(names, ", "))
+	return fmt.Errorf("agent-deck profile %s does not exist (existing: %s); horde never names a profile agent-deck would create: pass --profile <existing name>", p, strings.Join(names, ", "))
 }
 
 // DeckArgs puts the profile in front of an agent-deck command.
