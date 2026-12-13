@@ -12,6 +12,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"horde/internal/repo"
 )
@@ -33,11 +35,16 @@ func derivedFor(line string, lines []derived) (derived, bool) {
 	return derived{}, false
 }
 
-// safeName says whether a name read from disk may go into a profile value, comment or prompt: no control character
-// (a newline would start a profile line of its own) and no HTML comment delimiter.
+// safeName says whether a name read from disk may go into a profile value, comment or prompt: valid UTF-8 with no
+// control character, C1 included (a newline would start a profile line of its own, U+009B starts a terminal
+// sequence), no HTML comment delimiter, and none of the list separator and glob characters , * ? [ (a list item
+// must name only itself).
 func safeName(s string) bool {
+	if !utf8.ValidString(s) || strings.ContainsAny(s, ",*?[") {
+		return false
+	}
 	for _, r := range s {
-		if r < 0x20 || r == 0x7f {
+		if unicode.IsControl(r) {
 			return false
 		}
 	}

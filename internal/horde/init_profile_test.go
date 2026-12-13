@@ -301,3 +301,39 @@ func TestInitOpensOnlyFilesByName(t *testing.T) {
 		t.Errorf("code %q open %q", code, open)
 	}
 }
+
+func TestSafeNameRefusesC1AndListCharacters(t *testing.T) {
+	for _, n := range []string{"a\u009bb", "a,*,b.md", "x*", "x?", "x[1]", "a\nb", "a-->b", "a<!--b", "\xff"} {
+		if safeName(n) {
+			t.Errorf("safeName(%q) = true", n)
+		}
+	}
+	for _, n := range []string{"src", "README.md", "LICENSE-2.0", "docs", ".horde", "ünï"} {
+		if !safeName(n) {
+			t.Errorf("safeName(%q) = false", n)
+		}
+	}
+}
+
+func TestInitLeavesGlobAndC1NamesOut(t *testing.T) {
+	mainDir, _ := testkit.Repo(t)
+	for _, p := range []string{".claude/x\u009bguide.md", ".claude/a,*guide.md"} {
+		full := filepath.Join(mainDir, p)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		testkit.Write(t, full, "x\n")
+	}
+	commitPaths(t, mainDir, "a,*,b.md", "c\u009bd", "src/")
+	if _, err := initRepo(mainDir); err != nil {
+		t.Fatal(err)
+	}
+	got := testkit.Read(t, filepath.Join(mainDir, ".horde", "profile.md"))
+	wantLines(t, got,
+		"Code dirs: a.txt, src <!-- derived: every top-level entry that is not docs-like (fail closed) -->",
+		"Open dirs: .horde <!-- derived: docs-like top-level entries and .horde -->",
+		"Reviewer standard (what counts as a defect here): none <!-- derived: no .claude/*guide*.md or CLAUDE.md -->")
+	if strings.Contains(got, "\u009b") || strings.Contains(got, "a,*") {
+		t.Errorf("an unsafe name reached the profile:\n%s", got)
+	}
+}
