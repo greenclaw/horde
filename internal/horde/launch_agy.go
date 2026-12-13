@@ -32,6 +32,9 @@ func agyModelCheck(model string) string {
 	if slices.Contains(ids, model) {
 		return ""
 	}
+	if len(ids) == 0 { // a changed output format must not read as "no such model"
+		return fmt.Sprintf("agy models printed no model ids (lines of id, tab, name expected): %q", repo.FirstRunes(strings.TrimSpace(out), 200))
+	}
 	return fmt.Sprintf("agy has no model %q (its model id names the effort); agy models lists: %s", model, strings.Join(ids, ", "))
 }
 

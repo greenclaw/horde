@@ -119,10 +119,14 @@ func TestLaunchAgyRefusals(t *testing.T) {
 		"unknown model":   {[]string{"--model", "opus"}, "", "agy has no model \"opus\""},
 		"bad settings":    {nil, "{not json", "settings.json"},
 		"bad trusted key": {nil, `{"trustedWorkspaces": "x"}`, "trustedWorkspaces"},
+		"models unparsed": {[]string{"--model", "spaces"}, "", "agy models printed no model ids"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
 			f, main, task, settingsPath := agyRepo(t, c.settings)
+			if name == "models unparsed" { // a format without tabs
+				testkit.Executable(t, filepath.Join(f.dir, "front", "agy"), "#!/bin/sh\necho 'spaces  Gemini 4 Neon (High)'\n")
+			}
 			var out, errb bytes.Buffer
 			code := run(append([]string{"launch", task, "--harness", "agy"}, c.args...), &out, &errb)
 			if code != 1 || !strings.Contains(errb.String(), "launch: refused") || !strings.Contains(errb.String(), c.want) {
