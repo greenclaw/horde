@@ -310,3 +310,24 @@ func TestAdoptSendTimeoutDoesNotRetry(t *testing.T) {
 		t.Errorf("send was retried:\n%s", r.log())
 	}
 }
+
+func TestAdoptChecksThePlanCritiqueRecord(t *testing.T) {
+	for _, record := range []string{"", critiqueRecord} {
+		r := newAdoptRig(t)
+		testkit.Write(t, filepath.Join(r.task, "brief.md"), strings.Replace(adoptBrief, "Implement: executor", "Implement: executor\n"+critiqueLine, 1))
+		if record != "" {
+			testkit.Write(t, filepath.Join(r.task, "plan-critique.json"), record)
+		}
+		code, out := horde(t, "adopt", r.task, "worker")
+		if record != "" {
+			if code != 0 {
+				t.Errorf("with the record: exit %d:\n%s", code, out)
+			}
+			continue
+		}
+		if code != 1 || !strings.Contains(out, "adopt: refused") || !strings.Contains(out, "plan-critique.json is missing") || !strings.Contains(out, "horde critique "+r.task) {
+			t.Errorf("exit %d:\n%s", code, out)
+		}
+		r.untouched()
+	}
+}
