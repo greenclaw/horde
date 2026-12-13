@@ -39,13 +39,16 @@ var (
 )
 
 // reviewRow is one line of reviews.jsonl. head is the reviewed commit: the stop check's head at record time for
-// `horde review`, the head of its run for `horde gate`.
+// `horde review`, the head of its run for `horde gate`. session_id and transcript name the gate's reviewer run
+// (empty for `horde review` and in rows older than them).
 type reviewRow struct {
-	TS     string `json:"ts"`
-	Kind   string `json:"kind"`
-	Head   string `json:"head"`
-	File   string `json:"file"`
-	SHA256 string `json:"sha256"`
+	TS         string `json:"ts"`
+	Kind       string `json:"kind"`
+	Head       string `json:"head"`
+	File       string `json:"file"`
+	SHA256     string `json:"sha256"`
+	SessionID  string `json:"session_id"`
+	Transcript string `json:"transcript"`
 }
 
 func RunReview(args []string, stdout, stderr io.Writer) int {
@@ -119,6 +122,11 @@ func reviewHead(dir string) (string, error) {
 
 // RecordReview copies src into <dir>/reviews/ and adds its row; it returns the copy's file name.
 func RecordReview(dir, kind, src, head string, stdout io.Writer) (string, error) {
+	return recordReview(dir, kind, src, head, "", "", stdout)
+}
+
+// recordReview is RecordReview with the reviewer run's session id and transcript path.
+func recordReview(dir, kind, src, head, sessionID, transcript string, stdout io.Writer) (string, error) {
 	if !slices.Contains(reviewKinds, kind) {
 		return "", fmt.Errorf("unknown kind %q; use one of %s", kind, strings.Join(reviewKinds, ", "))
 	}
@@ -138,7 +146,8 @@ func RecordReview(dir, kind, src, head string, stdout io.Writer) (string, error)
 		return "", fmt.Errorf("cannot write the copy: %w", err)
 	}
 	sum := sha256.Sum256(content)
-	row, err := json.Marshal(reviewRow{TS: now.Format(time.RFC3339), Kind: kind, Head: head, File: name, SHA256: hex.EncodeToString(sum[:])})
+	row, err := json.Marshal(reviewRow{TS: now.Format(time.RFC3339), Kind: kind, Head: head, File: name, SHA256: hex.EncodeToString(sum[:]),
+		SessionID: sessionID, Transcript: transcript})
 	if err == nil {
 		err = repo.AppendLine(filepath.Join(dir, "reviews.jsonl"), append(row, '\n'))
 	}
@@ -278,4 +287,21 @@ func ReviewGate(taskDir string, head string, skipHead bool) string {
 		return ""
 	}
 	return strings.Join(missing, "; ") + "; record it with horde review " + taskDir + " <kind> <file>"
+}
+
+// unverifiedDecisions are the lines of the brief's "Decisions already made" section that contain "unverified" (any
+// case): premises the executor was told to check, which every reviewer checks too.
+func unverifiedDecisions(brief []byte) []string {
+	var lines []string
+	in := false
+	for _, line := range strings.Split(string(brief), "\n") {
+		if strings.HasPrefix(line, "## ") {
+			in = strings.HasPrefix(line, "## Decisions already made")
+			continue
+		}
+		if in && strings.Contains(strings.ToLower(line), "unverified") {
+			lines = append(lines, strings.TrimSpace(line))
+		}
+	}
+	return lines
 }
