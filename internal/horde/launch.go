@@ -165,7 +165,7 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 		return refuse("%v", err)
 	}
 	branch := prefix + "task/" + id
-	profile, err := deck.CallerProfile(profileFlag, main)
+	profile, err := deck.CallerProfile(profileFlag, main, false)
 	if err != nil {
 		return refuse("%v", err)
 	}

@@ -473,13 +473,13 @@ func runBeck(args []string, stdout, stderr io.Writer) int {
 	case "--on":
 		return beckSwitch(main, true, session, part, force, stdout, fail)
 	}
-	return beckStart(main, abs, beckTitle(main, part), profile, pass, mode == "--settings-only", stdout, stderr, fail)
+	return beckStart(main, abs, beckTitle(main, part), profile, false, pass, mode == "--settings-only", stdout, stderr, fail)
 }
 
 // beckStart checks the tree and the profile, writes the settings and launches the beck of main titled title in abs with the
 // extra agent-deck flags pass (or only prints the settings path), in the agent-deck profile deck.CallerProfile resolves
-// from profileFlag. Shared by horde beck and horde spawn.
-func beckStart(main, abs, title, profileFlag string, pass []string, settingsOnly bool, stdout, stderr io.Writer, fail func(string, ...any) int) int {
+// from profileFlag (foreign: main is another repository, horde spawn). Shared by horde beck and horde spawn.
+func beckStart(main, abs, title, profileFlag string, foreign bool, pass []string, settingsOnly bool, stdout, stderr io.Writer, fail func(string, ...any) int) int {
 	abs = repo.RealPath(abs)
 	if abs != main && !strings.HasPrefix(abs, filepath.Join(main, ".worktrees")+string(filepath.Separator)) {
 		return fail("a beck runs in the main checkout or a tree under %s/.worktrees, not in %s", main, abs)
@@ -493,7 +493,7 @@ func beckStart(main, abs, title, profileFlag string, pass []string, settingsOnly
 		return 0
 	}
 	// agent-deck silently drops a launch whose title exists (any state): a handover would be lost behind exit 0
-	profile, err := deck.CallerProfile(profileFlag, main)
+	profile, err := deck.CallerProfile(profileFlag, main, foreign)
 	if err != nil {
 		return fail("%v", err)
 	}

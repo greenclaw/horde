@@ -54,21 +54,16 @@ func ReadDeck() (*Deck, error) {
 // gives the calling session (session current --json), else AGENTDECK_PROFILE, else the one profile of the sessions in main
 // or a tree under it (agent-deck list --json -all). Several such profiles, or none, is an error naming them, or the listed
 // profiles, and --profile. AGENTDECK_PROFILE comes after session current: a live session of a group moved to another
-// profile keeps the old value until it restarts (2026-12-05).
-func CallerProfile(flag, main string) (string, error) {
+// profile keeps the old value until it restarts (2026-12-05). With foreign (horde spawn: main is another repository) the
+// repository's sessions come before the caller's own profile, which is only the fallback when main has no session.
+func CallerProfile(flag, main string, foreign bool) (string, error) {
 	if flag != "" {
 		return flag, nil
 	}
-	env := os.Getenv("AGENTDECK_PROFILE")
-	// session current finds the caller through tmux whatever -p says (probed 2026-12-13); outside a session it fails
-	if out, err := repo.DoneRun(".", "agent-deck", DeckArgs(env, "session", "current", "--json")...); err == nil {
-		var s struct{ ID, Profile string }
-		if json.Unmarshal([]byte(out), &s) == nil && s.ID != "" && s.Profile != "" {
-			return s.Profile, nil
+	if !foreign {
+		if p := ownProfile(); p != "" {
+			return p, nil
 		}
-	}
-	if env != "" {
-		return env, nil
 	}
 	d, err := ReadDeck()
 	if err != nil {
@@ -78,7 +73,7 @@ func CallerProfile(flag, main string) (string, error) {
 	var here, all []string
 	for _, s := range d.All {
 		p := s.Profile
-		if p == "" {
+		if p == "" { // agent-deck's empty profile is its default one; -p default names it explicitly
 			p = "default"
 		}
 		all = append(all, p)
@@ -96,9 +91,25 @@ func CallerProfile(flag, main string) (string, error) {
 	case 1:
 		return here[0], nil
 	case 0:
+		if p := ownProfile(); foreign && p != "" {
+			return p, nil
+		}
 		return "", fmt.Errorf("no agent-deck session sits in %s or a tree under it, so its profile is unknown: pass --profile <name> or set AGENTDECK_PROFILE (profiles with sessions: %s; all: agent-deck profile list)", main, strings.Join(all, ", "))
 	}
 	return "", fmt.Errorf("the agent-deck sessions of %s are in several profiles (%s): pass --profile <name>", main, strings.Join(here, ", "))
+}
+
+// ownProfile is the calling session's profile: session current's answer, else AGENTDECK_PROFILE, else "".
+func ownProfile() string {
+	env := os.Getenv("AGENTDECK_PROFILE")
+	// session current finds the caller through tmux whatever -p says (probed 2026-12-13); outside a session it fails
+	if out, err := repo.DoneRun(".", "agent-deck", DeckArgs(env, "session", "current", "--json")...); err == nil {
+		var s struct{ ID, Profile string }
+		if json.Unmarshal([]byte(out), &s) == nil && s.ID != "" && s.Profile != "" {
+			return s.Profile
+		}
+	}
+	return env
 }
 
 // DeckArgs puts the profile in front of an agent-deck command.

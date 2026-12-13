@@ -119,6 +119,14 @@ func TestBeckProfileOnlyForAStart(t *testing.T) {
 			t.Errorf("%s --profile: exit %d", mode, code)
 		}
 	}
+	// a --profile without a value is a usage error, as a --session or --message-file without one is
+	for _, args := range [][]string{{"beck", main, "--profile"}, {"beck", "--profile", "", main}, {"beck", "--profile=", main},
+		{"spawn", main, "--message-file", "m", "--profile"}, {"adopt", "--profile", "", "t", "s"}, {"launch", "t", "--harness", "claude", "--profile="}} {
+		var out, errb bytes.Buffer
+		if code := run(args, &out, &errb); code != 64 || !strings.Contains(errb.String(), "--profile") {
+			t.Errorf("%q: exit %d: %s", args, code, errb.String())
+		}
+	}
 }
 
 func TestSpawnNamesTheProfile(t *testing.T) {
@@ -130,6 +138,31 @@ func TestSpawnNamesTheProfile(t *testing.T) {
 		t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
 	}
 	everyCallNames(t, f, "personal")
+}
+
+// spawn starts another repository's beck in the profile of that repository's sessions, not in the calling beck's own
+// profile; the caller's profile is the fallback only when the repository has no session
+func TestSpawnTakesTheTargetRepositorysProfile(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		sessions []string
+		want     string
+	}{
+		{"target sessions", []string{"personal"}, "personal"},
+		{"no target session", nil, "caller"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f, main, msg := spawnRepo(t, beckOn)
+			repoSessions(t, f, main, c.sessions...)
+			t.Setenv("AGENTDECK_PROFILE", "stale")
+			testkit.Write(t, filepath.Join(f.dir, "current.json"), `{"id":"caller-beck","profile":"caller"}`)
+			var out, errb bytes.Buffer
+			if code := run([]string{"spawn", main, "--message-file", msg}, &out, &errb); code != 0 {
+				t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
+			}
+			everyCallNames(t, f, c.want)
+		})
+	}
 }
 
 func TestLaunchNamesTheProfile(t *testing.T) {

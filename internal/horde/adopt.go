@@ -118,7 +118,7 @@ func runAdopt(args []string, stdout, stderr io.Writer) int {
 		return refuse("%v", err)
 	}
 
-	profile, err := deck.CallerProfile(profileFlag, main)
+	profile, err := deck.CallerProfile(profileFlag, main, false)
 	if err != nil {
 		return refuse("%v", err)
 	}

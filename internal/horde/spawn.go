@@ -86,7 +86,7 @@ func runSpawn(args []string, stdout, stderr io.Writer) int {
 		return fail("%v", err)
 	}
 	// beckStart refuses an existing session of the title (any state), naming agent-deck session send
-	return beckStart(main, abs, beckTitle(main, part), profile, []string{"-message-file", msg}, false, stdout, stderr, fail)
+	return beckStart(main, abs, beckTitle(main, part), profile, true, []string{"-message-file", msg}, false, stdout, stderr, fail)
 }
 
 // beckConsented is nil when the owner launched a beck in main or switched one on there before: a "launch" or "on" row for
