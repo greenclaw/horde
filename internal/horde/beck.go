@@ -331,6 +331,10 @@ func beckSettings(main, beckDir string, code []string) map[string]any {
 	// git over ssh finds its keys and config. The other credential directories stay hidden: never credentials preset none.
 	if home, err := os.UserHomeDir(); err == nil {
 		fs["allowRead"] = []string{filepath.Join(home, ".ssh")}
+		// the premise check's record (claude-managed-settings' SessionStart hook asks until it exists; BECK-PREMISE,
+		// 2026-12-13): that one file, never its directory, which also holds pipe-guard.jsonl. A single-file entry also
+		// lets the write create the file (probed on Claude Code 2.1.346).
+		fs["allowWrite"] = []string{filepath.Join(home, ".local", "share", "claude-managed-settings", "premise-check.json")}
 	}
 	return map[string]any{
 		"sandbox": map[string]any{
