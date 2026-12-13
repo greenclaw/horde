@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -56,6 +57,14 @@ func (r *menuRig) afterKey(substate, since string) {
 	testkit.Write(r.t, filepath.Join(r.fake, "after-key.json"), row)
 }
 
+// show runs horde menu without an option, as a lead does before a pick.
+func (r *menuRig) show() {
+	r.t.Helper()
+	if code, _, errOut := r.menu(r.taskDir); code != 0 {
+		r.t.Fatalf("show: exit %d: %q", code, errOut)
+	}
+}
+
 func paneSum(s string) string {
 	h := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(h[:])
@@ -101,6 +110,7 @@ func TestMenuShow(t *testing.T) {
 func TestMenuPickAnswered(t *testing.T) {
 	r := newMenuCmdRig(t, "claude", "interactive-menu", menuSince)
 	r.afterKey("", "")
+	r.show()
 	code, out, errOut := r.menu(r.taskDir, "--pick", "2")
 	if code != 0 || !strings.Contains(out, "menu: answered (2)") {
 		t.Fatalf("exit %d: %q %q", code, out, errOut)
@@ -120,6 +130,7 @@ func TestMenuPickAnswered(t *testing.T) {
 func TestMenuPickNewWait(t *testing.T) {
 	r := newMenuCmdRig(t, "claude", "interactive-menu", menuSince)
 	r.afterKey("interactive-menu", "2026-12-10T12:09:00Z")
+	r.show()
 	if code, out, errOut := r.menu(r.taskDir, "--pick", "1"); code != 0 || !strings.Contains(out, "menu: answered (1)") {
 		t.Fatalf("exit %d: %q %q", code, out, errOut)
 	}
@@ -129,6 +140,7 @@ func TestMenuPickNewWait(t *testing.T) {
 func TestMenuEscape(t *testing.T) {
 	r := newMenuCmdRig(t, "claude", "interactive-menu", menuSince)
 	r.afterKey("", "")
+	r.show()
 	if code, out, errOut := r.menu(r.taskDir, "--escape"); code != 0 || !strings.Contains(out, "menu: answered (Escape)") {
 		t.Fatalf("exit %d: %q %q", code, out, errOut)
 	}
@@ -140,6 +152,7 @@ func TestMenuEscape(t *testing.T) {
 // A menu still open after the key: exit 1 naming the pane's last line, and never a second key.
 func TestMenuStillOpen(t *testing.T) {
 	r := newMenuCmdRig(t, "claude", "interactive-menu", menuSince)
+	r.show()
 	code, _, errOut := r.menu(r.taskDir, "--pick", "3")
 	if code != 1 || !strings.Contains(errOut, "menu: still open after 3") || !strings.Contains(errOut, "0: Dismiss") {
 		t.Fatalf("exit %d: %q", code, errOut)
@@ -217,5 +230,81 @@ func TestMenuUsage(t *testing.T) {
 	}
 	if strings.Contains(r.tmuxLog(), "send-keys") {
 		t.Errorf("tmux calls %q", r.tmuxLog())
+	}
+}
+
+// A pick goes only to the pane last shown: no show yet, or a pane that changed since, is shown instead and refused
+// without a key; the pick after that show lands.
+func TestMenuPickNeedsTheShownPane(t *testing.T) {
+	r := newMenuCmdRig(t, "claude", "interactive-menu", menuSince)
+	r.afterKey("", "")
+	code, out, errOut := r.menu(r.taskDir, "--pick", "1")
+	if code != 1 || !strings.Contains(out, "2: Fine") || !strings.Contains(errOut, "differs from the last one shown") {
+		t.Fatalf("no show: exit %d: %q %q", code, out, errOut)
+	}
+	if strings.Contains(r.tmuxLog(), "send-keys") {
+		t.Fatalf("a key without a show: %q", r.tmuxLog())
+	}
+	if row := r.lastRow(); row.Key != "1" || !strings.HasPrefix(row.Result, "shown (pick refused") || row.PaneSHA == "" {
+		t.Errorf("row %+v", row)
+	}
+	testkit.Write(t, filepath.Join(r.fake, "pane.txt"), "Allow this command?\n  1: Yes\n  2: No\n")
+	if code, _, errOut := r.menu(r.taskDir, "--pick", "1"); code != 1 || !strings.Contains(errOut, "differs") || strings.Contains(r.tmuxLog(), "send-keys") {
+		t.Fatalf("changed pane: exit %d: %q %q", code, errOut, r.tmuxLog())
+	}
+	if code, out, errOut := r.menu(r.taskDir, "--pick", "1"); code != 0 || !strings.Contains(out, "menu: answered (1)") {
+		t.Fatalf("pick after its show: exit %d: %q %q", code, out, errOut)
+	}
+}
+
+// A cached (not live) or stopped row is not trusted: no key goes to it, and a cached row after the key proves nothing.
+func TestMenuNeedsLiveRow(t *testing.T) {
+	for name, repl := range map[string][2]string{"cached": {`"status_source":"live"`, `"status_source":"cached"`}, "stopped": {`"status":"waiting"`, `"status":"stopped"`}} {
+		t.Run(name, func(t *testing.T) {
+			r := newMenuCmdRig(t, "claude", "interactive-menu", menuSince)
+			p := filepath.Join(r.fake, "profile.json")
+			testkit.Write(t, p, strings.Replace(testkit.Read(t, p), repl[0], repl[1], 1))
+			code, _, errOut := r.menu(r.taskDir, "--pick", "1")
+			if code != 1 || !strings.Contains(errOut, "is not live") || strings.Contains(r.tmuxLog(), "send-keys") {
+				t.Fatalf("exit %d: %q %q", code, errOut, r.tmuxLog())
+			}
+		})
+	}
+	t.Run("cached after the key", func(t *testing.T) {
+		r := newMenuCmdRig(t, "claude", "interactive-menu", menuSince)
+		r.afterKey("", "")
+		a := filepath.Join(r.fake, "after-key.json")
+		testkit.Write(t, a, strings.Replace(testkit.Read(t, a), `"status_source":"live"`, `"status_source":"cached"`, 1))
+		r.show()
+		if code, _, errOut := r.menu(r.taskDir, "--pick", "1"); code != 1 || !strings.Contains(errOut, "still open after 1") {
+			t.Fatalf("exit %d: %q", code, errOut)
+		}
+	})
+}
+
+// A usage error on a task that resolves is a row too.
+func TestMenuUsageRow(t *testing.T) {
+	r := newMenuCmdRig(t, "claude", "interactive-menu", menuSince)
+	if code, _, _ := r.menu(r.taskDir, "--pick", "0"); code != 64 {
+		t.Fatalf("exit %d", code)
+	}
+	if row := r.lastRow(); row.Kind != "menu" || row.Result != "refused: usage: --pick 0" {
+		t.Errorf("row %+v", row)
+	}
+}
+
+// The caller's own session in the executor's tree (a lead or beck working there) is never the one answered.
+func TestMenuCallerInExecutorTree(t *testing.T) {
+	r := newMenuCmdRig(t, "claude", "interactive-menu", menuSince)
+	all := filepath.Join(r.fake, "all.json")
+	var rows []map[string]string
+	if err := json.Unmarshal([]byte(testkit.Read(t, all)), &rows); err != nil {
+		t.Fatal(err)
+	}
+	rows = append(rows, map[string]string{"id": "lead-session", "title": "lead", "path": rows[0]["path"], "profile": "personal"})
+	b, _ := json.Marshal(rows)
+	testkit.Write(t, all, string(b))
+	if code, _, errOut := r.menu(r.taskDir, "--pick", "1"); code != 1 || !strings.Contains(errOut, "menu: refused") || strings.Contains(r.tmuxLog(), "send-keys") {
+		t.Fatalf("exit %d: %q %q", code, errOut, r.tmuxLog())
 	}
 }

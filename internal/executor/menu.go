@@ -2,13 +2,14 @@ package executor
 
 // horde menu <task dir> [--pick <1-9> | --escape]: shows the open interactive menu (a prompt or dialog agent-deck
 // reports as substate interactive-menu) of a task's session-mode Claude executor, or answers it with exactly one
-// keypress: a digit or Escape, never text, never Enter, never a second key. horde send refuses while such a menu is
+// keypress: a digit or Escape, never text, never Enter, never a second key, and only to the pane last shown. horde send refuses while such a menu is
 // open, and a beck's sandbox hides the tmux socket; this is the lead's (and the beck's) only path into tmux. Every
 // attempt is a kind=menu row in sends.jsonl with the key and the sha256 of the pane text shown.
 
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -37,6 +38,15 @@ func RunMenu(args []string, stdout, stderr io.Writer) int {
 	key, ok := menuKey(args)
 	if !ok {
 		fmt.Fprintln(stderr, menuUsage)
+		// a usage error names a task when its first argument resolves to one: that attempt is a row too
+		if len(args) > 0 {
+			if dir, err := report.ResolveTask(args[0]); err == nil {
+				row := SendRow{Kind: "menu", Result: "refused: usage: " + FoldLines(strings.Join(args[1:], " ")), At: time.Now().UTC().Format(time.RFC3339)}
+				if err := AppendSendRow(dir, row); err != nil {
+					fmt.Fprintln(stderr, "horde: sends.jsonl not written:", err)
+				}
+			}
+		}
 		return 64
 	}
 	dir, err := report.ResolveTask(args[0])
@@ -88,6 +98,9 @@ func menuRun(dir, key string, row *SendRow, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "menu: no open menu in %s\n", title)
 		return 1
 	}
+	if !menuLive(r) { // a cached row's substate may be stale: a stopped or reused session gets no key
+		return refuse(fmt.Sprintf("agent-deck's row for %s is not live (status %s, source %s)", title, r.Status, r.StatusSource))
+	}
 	if r.TmuxSession == "" {
 		return refuse(fmt.Sprintf("agent-deck names no tmux session for %s", title))
 	}
@@ -107,6 +120,13 @@ func menuRun(dir, key string, row *SendRow, stdout, stderr io.Writer) int {
 		row.Result = "shown"
 		return 0
 	}
+	// the key goes only to the menu the caller last saw: a pane that differs from the last shown one (or no show yet)
+	// is shown now instead, and the pick is repeated after reading it
+	if prev := lastShownPane(dir); prev != row.PaneSHA {
+		row.Result = "shown (pick refused: the pane differs from the last one shown)"
+		fmt.Fprintf(stderr, "menu: refused: the pane above differs from the last one shown by horde menu; read it, then pick again\n")
+		return 1
+	}
 	if err := deck.TmuxSendKey(r.TmuxSession, key); err != nil {
 		row.Result = "failed: " + FoldLines(err.Error())
 		fmt.Fprintf(stderr, "menu: key %s not proven sent: %s; read the menu again before another key\n", key, FoldLines(err.Error()))
@@ -116,7 +136,7 @@ func menuRun(dir, key string, row *SendRow, stdout, stderr io.Writer) int {
 	for deadline := time.Now().Add(MenuPollLimit); ; time.Sleep(MenuPollEvery) {
 		now, err := readStatusProfileRow(sess)
 		lastErr = err
-		if err == nil && (now.Substate != "interactive-menu" || now.WaitingSince != r.WaitingSince) {
+		if err == nil && menuLive(now) && (now.Substate != "interactive-menu" || now.WaitingSince != r.WaitingSince) {
 			row.Result = "answered"
 			fmt.Fprintf(stdout, "menu: answered (%s)\n", key)
 			return 0
@@ -136,6 +156,24 @@ func menuRun(dir, key string, row *SendRow, stdout, stderr io.Writer) int {
 	row.Result = "still open: " + last
 	fmt.Fprintf(stderr, "menu: still open after %s%s; the pane's last line: %s\n", key, why, last)
 	return 1
+}
+
+// menuLive: agent-deck's row reflects the session now (live status source) and the session is up.
+func menuLive(r StatusProfileRow) bool {
+	return r.StatusSource == "live" && (r.Status == "running" || r.Status == "waiting" || r.Status == "idle")
+}
+
+// lastShownPane is the pane sha of the last kind=menu row that showed a pane to the caller ("" when none).
+func lastShownPane(dir string) string {
+	data, _ := os.ReadFile(filepath.Join(dir, "sends.jsonl")) // no file: no show yet, so the pick is refused
+	sha := ""
+	for _, line := range strings.Split(string(data), "\n") {
+		var r SendRow
+		if json.Unmarshal([]byte(line), &r) == nil && r.Kind == "menu" && strings.HasPrefix(r.Result, "shown") {
+			sha = r.PaneSHA
+		}
+	}
+	return sha
 }
 
 // menuSession is the task's executor session and its agent-deck row, or why it may not be touched: only a
