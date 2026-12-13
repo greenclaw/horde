@@ -219,7 +219,16 @@ func menuSession(dir string, row *SendRow) (deck.DeckSession, StatusProfileRow, 
 	if err != nil {
 		return none, StatusProfileRow{}, err
 	}
-	if !repo.SamePath(ex.tree, wt.Path) {
+	// task/<ID> checked out in the main checkout makes the leads' tree the "worktree": never answer there
+	if main := filepath.Dir(filepath.Dir(filepath.Dir(dir))); repo.SamePath(wt.Path, main) || len(wts) > 0 && repo.SamePath(wt.Path, wts[0].Path) {
+		return none, StatusProfileRow{}, fmt.Errorf("the task branch is checked out in the main checkout %s, not in a worktree of its own", wt.Path)
+	}
+	// a symlink in the listed path (the worktree or a parent replaced by a link) could point anywhere: the path must be
+	// its own real path, and the stop check's tree that exact string, before SamePath is trusted anywhere
+	if real, err := filepath.EvalSymlinks(wt.Path); err != nil || real != wt.Path {
+		return none, StatusProfileRow{}, fmt.Errorf("the task worktree path %s is not its own real path (%s, %v)", wt.Path, real, err)
+	}
+	if ex.tree != wt.Path {
 		return none, StatusProfileRow{}, fmt.Errorf("the executor's tree %s is not the task branch's worktree %s", ex.tree, wt.Path)
 	}
 	sess, err := deck.ExecutorSession(ex.tree, ex.claude, filepath.Base(dir), ex.byBranch, "the executor's tree "+ex.tree)

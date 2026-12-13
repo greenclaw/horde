@@ -302,32 +302,40 @@ func TestMenuCallerInExecutorTree(t *testing.T) {
 		t.Fatal(err)
 	}
 	rows = append(rows, map[string]string{"id": "lead-session", "title": "lead", "path": rows[0]["path"], "profile": "personal"})
+	// a stop check naming the tree, so the executor is found by title and the shared-tree guard itself refuses
+	testkit.Write(t, filepath.Join(r.taskDir, "stop-check.json"), fmt.Sprintf(`{"ok":true,"tree":%q,"session":""}`, rows[0]["path"]))
 	b, _ := json.Marshal(rows)
 	testkit.Write(t, all, string(b))
-	if code, _, errOut := r.menu(r.taskDir, "--pick", "1"); code != 1 || !strings.Contains(errOut, "menu: refused") || strings.Contains(r.tmuxLog(), "send-keys") {
-		t.Fatalf("exit %d: %q %q", code, errOut, r.tmuxLog())
+	for _, args := range [][]string{{r.taskDir}, {r.taskDir, "--pick", "1"}} { // show first, then the pick
+		code, _, errOut := r.menu(args...)
+		if code != 1 || !strings.Contains(errOut, "lead-session (lead) also uses") || strings.Contains(r.tmuxLog(), "send-keys") {
+			t.Fatalf("%v: exit %d: %q %q", args, code, errOut, r.tmuxLog())
+		}
+		if row := r.lastRow(); !strings.HasPrefix(row.Result, "refused: ") || !strings.Contains(row.Result, "also uses") {
+			t.Errorf("%v: row %+v", args, row)
+		}
 	}
 }
 
-// A brief copied outside <main>/.horde/tasks is no task: refused, and no row is written there, a usage error included.
+// A brief copied into the main checkout outside .horde/tasks is no task: refused as such, and no row is written there,
+// a usage error included.
 func TestMenuForgedTaskDir(t *testing.T) {
 	r := newMenuCmdRig(t, "claude", "interactive-menu", menuSince)
-	forged := filepath.Join(t.TempDir(), "MN-1")
+	mainDir := filepath.Dir(filepath.Dir(filepath.Dir(r.taskDir)))
+	forged := filepath.Join(mainDir, "docs", "MN-1")
 	if err := os.MkdirAll(forged, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	testkit.Write(t, filepath.Join(forged, "brief.md"), testkit.Read(t, filepath.Join(r.taskDir, "brief.md")))
-	for _, args := range [][]string{{forged, "--pick", "1"}, {forged, "--pick", "10"}} {
-		code, _, errOut := r.menu(args...)
-		if code == 0 || strings.Contains(r.tmuxLog(), "send-keys") {
-			t.Fatalf("%v: exit %d: %q", args, code, errOut)
-		}
-		if code == 1 && !strings.Contains(errOut, "not a task directory") && !strings.Contains(errOut, "in no git repository") {
-			t.Errorf("%v: %q", args, errOut)
-		}
-		if _, err := os.Stat(filepath.Join(forged, "sends.jsonl")); !os.IsNotExist(err) {
-			t.Errorf("%v: sends.jsonl written: %v", args, err)
-		}
+	code, _, errOut := r.menu(forged, "--pick", "1")
+	if code != 1 || !strings.Contains(errOut, "not a task directory") || strings.Contains(r.tmuxLog(), "send-keys") {
+		t.Fatalf("exit %d: %q %q", code, errOut, r.tmuxLog())
+	}
+	if code, _, _ := r.menu(forged, "--pick", "10"); code != 64 {
+		t.Fatalf("usage: exit %d", code)
+	}
+	if _, err := os.Stat(filepath.Join(forged, "sends.jsonl")); !os.IsNotExist(err) {
+		t.Errorf("sends.jsonl written: %v", err)
 	}
 }
 
@@ -374,4 +382,61 @@ func TestMenuPickZero(t *testing.T) {
 	if row := r.lastRow(); row.Key != "0" || row.Result != "answered" {
 		t.Errorf("row %+v", row)
 	}
+}
+
+// security: task/<ID> checked out in the main checkout (where the leads sit) is refused.
+func TestMenuTaskBranchInMainCheckout(t *testing.T) {
+	r := newMenuCmdRig(t, "claude", "interactive-menu", menuSince)
+	mainDir := filepath.Dir(filepath.Dir(filepath.Dir(r.taskDir)))
+	var rows []map[string]string
+	if err := json.Unmarshal([]byte(testkit.Read(t, filepath.Join(r.fake, "all.json"))), &rows); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Git(t, mainDir, "worktree", "remove", "--force", rows[0]["path"])
+	testkit.Git(t, mainDir, "checkout", "-q", "feature/task/MN-1")
+	realMain, _ := filepath.EvalSymlinks(mainDir)
+	testkit.Write(t, filepath.Join(r.fake, "all.json"), fmt.Sprintf(`[{"id":"sess-1","title":"MN-1","path":%q,"profile":"personal"}]`, realMain))
+	code, _, errOut := r.menu(r.taskDir, "--pick", "1")
+	if code != 1 || !strings.Contains(errOut, "checked out in the main checkout") || strings.Contains(r.tmuxLog(), "send-keys") {
+		t.Fatalf("exit %d: %q %q", code, errOut, r.tmuxLog())
+	}
+}
+
+// security: a worktree path that is a symlink (the directory moved and a link left in its place) is refused, and so
+// is a stop-check.json tree that names the worktree by another spelling.
+func TestMenuSymlinkedWorktree(t *testing.T) {
+	t.Run("symlinked worktree", func(t *testing.T) {
+		r := newMenuCmdRig(t, "claude", "interactive-menu", menuSince)
+		var rows []map[string]string
+		if err := json.Unmarshal([]byte(testkit.Read(t, filepath.Join(r.fake, "all.json"))), &rows); err != nil {
+			t.Fatal(err)
+		}
+		wt := rows[0]["path"]
+		if err := os.Rename(wt, wt+"-real"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(wt+"-real", wt); err != nil {
+			t.Fatal(err)
+		}
+		code, _, errOut := r.menu(r.taskDir, "--pick", "1")
+		if code != 1 || !strings.Contains(errOut, "is not its own real path") || strings.Contains(r.tmuxLog(), "send-keys") {
+			t.Fatalf("exit %d: %q %q", code, errOut, r.tmuxLog())
+		}
+	})
+	t.Run("stop-check tree by another spelling", func(t *testing.T) {
+		r := newMenuCmdRig(t, "claude", "interactive-menu", menuSince)
+		var rows []map[string]string
+		if err := json.Unmarshal([]byte(testkit.Read(t, filepath.Join(r.fake, "all.json"))), &rows); err != nil {
+			t.Fatal(err)
+		}
+		link := filepath.Join(t.TempDir(), "link")
+		if err := os.Symlink(rows[0]["path"], link); err != nil {
+			t.Fatal(err)
+		}
+		testkit.Write(t, filepath.Join(r.taskDir, "stop-check.json"), fmt.Sprintf(`{"ok":true,"tree":%q,"session":""}`, link))
+		code, _, errOut := r.menu(r.taskDir, "--pick", "1")
+		if code != 1 || !strings.Contains(errOut, "is not the task branch's worktree") || strings.Contains(r.tmuxLog(), "send-keys") {
+			t.Fatalf("exit %d: %q %q", code, errOut, r.tmuxLog())
+		}
+	})
 }
