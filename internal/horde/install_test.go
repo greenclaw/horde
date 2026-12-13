@@ -141,7 +141,7 @@ func TestInstallBinarySkillAndHooksJSON(t *testing.T) {
 	claudeDir := filepath.Join(tmp, "claude")
 
 	var out, errb strings.Builder
-	code := run([]string{"install", "--dir", binDir, "--claude-dir", claudeDir}, &out, &errb)
+	code := run([]string{"install", "--print-only", "--dir", binDir, "--claude-dir", claudeDir}, &out, &errb)
 	if code != 0 {
 		t.Fatalf("exit %d, stderr=%q, stdout=%q", code, errb.String(), out.String())
 	}
@@ -304,7 +304,7 @@ func TestInstallRejectsBadArgsAndMissingSkill(t *testing.T) {
 		}
 
 		var out, errb strings.Builder
-		code := run([]string{"install", "--dir", "rel-bin", "--claude-dir", "rel-claude"}, &out, &errb)
+		code := run([]string{"install", "--print-only", "--dir", "rel-bin", "--claude-dir", "rel-claude"}, &out, &errb)
 		if code != 0 {
 			t.Fatalf("exit %d, stderr=%q", code, errb.String())
 		}

@@ -90,7 +90,9 @@ make install        # runs go test, builds bin/horde, copies it to ~/.local/bin/
 horde install       # run inside the clone
 ```
 
-`horde install` copies the running binary to `~/.local/bin` (or `--dir`), links `skills/delegate` into `~/.claude/skills/delegate` (or under `--claude-dir`), and prints a hooks snippet. Horde does not edit your settings: add the snippet to your Claude Code settings yourself (`~/.claude/settings.json`, or your managed settings if only managed hooks are allowed).
+`horde install` copies the running binary to `~/.local/bin` (or `--dir`), links `skills/delegate` into `<claude dir>/skills/delegate` and merges the five hooks below into `<claude dir>/settings.json`, where `<claude dir>` is `--claude-dir`, else `$CLAUDE_CONFIG_DIR`, else `~/.claude`. Your other settings and hooks stay; a changed file is backed up next to it first (`settings.json.horde-backup-<UTC time>`), and a second run changes nothing. A settings file that is not a JSON object is left alone (the snippet is printed, exit 1). When your managed settings (the managed settings files, or on macOS a configuration profile) set `allowManagedHooksOnly`, nothing is written and the snippet is printed for your administrator. `--print-only` prints the snippet and leaves the settings alone.
+
+What `horde install` does not give you: the maintainer's separate guard hook that requires a model on `Agent` calls and raw `agent-deck launch` lines and checks the brief of a subagent-mode executor; `horde launch` still checks the brief of a session executor.
 
 <details>
 <summary>The five hooks it registers</summary>
@@ -135,7 +137,7 @@ Then, in a Claude Code session in that repository:
 
 | Stage | Command | What it does |
 |---|---|---|
-| Set up | `horde install` | installs the binary and the `delegate` skill, prints the hooks snippet |
+| Set up | `horde install` | installs the binary and the `delegate` skill, writes the hooks into the Claude Code user settings |
 | | `horde init [dir]`, `horde init --all` | installs or updates `.horde/` in a repository |
 | Launch | `horde launch <task> --harness claude\|kimi` | starts the executor session from the brief |
 | | `horde adopt <task> <session>` | makes a fresh Claude session you started the executor; refuses an incomplete brief or a task that already has an executor |
