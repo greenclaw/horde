@@ -157,8 +157,9 @@ func TestSendMenuEveryTool(t *testing.T) {
 		t.Run(tool, func(t *testing.T) {
 			r := newMenuRigFor(t, tool, "", "interactive-menu", "2026-12-10T12:00:00Z")
 			for _, args := range [][]string{{r.taskDir, r.msg}, {"--pause", r.taskDir}} {
-				if code, errOut := r.send(args...); code == 0 || !strings.Contains(errOut, "waits on a prompt since 2026-12-10T12:00:00Z") {
-					t.Fatalf("%v: exit %d: %q", args, code, errOut)
+				if code, errOut := r.send(args...); code == 0 || !strings.Contains(errOut, "waits on a prompt since 2026-12-10T12:00:00Z") ||
+					!strings.Contains(errOut, "the owner must answer it") || strings.Contains(errOut, "read it: horde menu") {
+					t.Fatalf("%v: exit %d: %q", args, code, errOut) // horde menu answers Claude sessions only
 				}
 			}
 			if r.sent() {

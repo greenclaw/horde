@@ -308,3 +308,54 @@ func TestMenuCallerInExecutorTree(t *testing.T) {
 		t.Fatalf("exit %d: %q %q", code, errOut, r.tmuxLog())
 	}
 }
+
+// A brief copied outside <main>/.horde/tasks is no task: refused, and no row is written there, a usage error included.
+func TestMenuForgedTaskDir(t *testing.T) {
+	r := newMenuCmdRig(t, "claude", "interactive-menu", menuSince)
+	forged := filepath.Join(t.TempDir(), "MN-1")
+	if err := os.MkdirAll(forged, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, filepath.Join(forged, "brief.md"), testkit.Read(t, filepath.Join(r.taskDir, "brief.md")))
+	for _, args := range [][]string{{forged, "--pick", "1"}, {forged, "--pick", "0"}} {
+		code, _, errOut := r.menu(args...)
+		if code == 0 || strings.Contains(r.tmuxLog(), "send-keys") {
+			t.Fatalf("%v: exit %d: %q", args, code, errOut)
+		}
+		if code == 1 && !strings.Contains(errOut, "not a task directory") && !strings.Contains(errOut, "in no git repository") {
+			t.Errorf("%v: %q", args, errOut)
+		}
+		if _, err := os.Stat(filepath.Join(forged, "sends.jsonl")); !os.IsNotExist(err) {
+			t.Errorf("%v: sends.jsonl written: %v", args, err)
+		}
+	}
+}
+
+// A stop-check.json naming a tree other than the task branch's worktree (a lead's checkout) reaches no session there.
+func TestMenuTreeNotTaskWorktree(t *testing.T) {
+	r := newMenuCmdRig(t, "claude", "interactive-menu", menuSince)
+	mainDir := filepath.Dir(filepath.Dir(filepath.Dir(r.taskDir)))
+	other := filepath.Join(t.TempDir(), "other")
+	testkit.Git(t, mainDir, "worktree", "add", "-b", "lead-branch", other, "HEAD")
+	other, _ = filepath.EvalSymlinks(other)
+	testkit.Write(t, filepath.Join(r.fake, "all.json"), fmt.Sprintf(`[{"id":"sess-1","title":"MN-1","path":%q,"profile":"personal"}]`, other))
+	testkit.Write(t, filepath.Join(r.taskDir, "stop-check.json"), fmt.Sprintf(`{"ok":true,"tree":%q,"session":""}`, other))
+	code, _, errOut := r.menu(r.taskDir, "--pick", "1")
+	if code != 1 || !strings.Contains(errOut, "not the task branch's worktree") || strings.Contains(r.tmuxLog(), "send-keys") {
+		t.Fatalf("exit %d: %q %q", code, errOut, r.tmuxLog())
+	}
+}
+
+// A symlinked sends.jsonl is not followed: its target stays as it was.
+func TestMenuSymlinkedSendsNotFollowed(t *testing.T) {
+	r := newMenuCmdRig(t, "claude", "interactive-menu", menuSince)
+	target := filepath.Join(r.fake, "code.go")
+	testkit.Write(t, target, "package x\n")
+	if err := os.Symlink(target, filepath.Join(r.taskDir, "sends.jsonl")); err != nil {
+		t.Fatal(err)
+	}
+	_, _, errOut := r.menu(r.taskDir)
+	if !strings.Contains(errOut, "sends.jsonl not written") || testkit.Read(t, target) != "package x\n" {
+		t.Fatalf("stderr %q, target %q", errOut, testkit.Read(t, target))
+	}
+}

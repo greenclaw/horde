@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"horde/internal/deck"
@@ -309,6 +310,9 @@ func menuOpen(dir string, sess deck.DeckSession, r StatusProfileRow) error {
 	if title == "" {
 		title = sess.ID
 	}
+	if r.Tool != "claude" { // horde menu answers Claude sessions only
+		return fmt.Errorf("the executor waits on a prompt since %s in session %s: the owner must answer it (horde menu reads Claude sessions only); send again after it is answered", since, title)
+	}
 	return fmt.Errorf("the executor waits on a prompt since %s in session %s: read it: horde menu %s; send again after it is answered", since, title, dir)
 }
 
@@ -429,13 +433,14 @@ func sendDirect(s deck.DeckSession, msg string) (result string, proven bool) {
 // FoldLines folds any text, such as another program's stderr, into one line.
 func FoldLines(s string) string { return strings.Join(strings.Fields(s), " ") }
 
-// AppendSendRow adds one line with a single O_APPEND write, so concurrent sends do not interleave.
+// AppendSendRow adds one line with a single O_APPEND write, so concurrent sends do not interleave. A symlinked
+// sends.jsonl is refused (O_NOFOLLOW): horde send and horde menu run outside a beck's sandbox.
 func AppendSendRow(dir string, row SendRow) error {
 	data, err := json.Marshal(row)
 	if err != nil {
 		return err
 	}
-	f, err := os.OpenFile(filepath.Join(dir, "sends.jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	f, err := os.OpenFile(filepath.Join(dir, "sends.jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return err
 	}

@@ -40,7 +40,7 @@ func RunMenu(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, menuUsage)
 		// a usage error names a task when its first argument resolves to one: that attempt is a row too
 		if len(args) > 0 {
-			if dir, err := report.ResolveTask(args[0]); err == nil {
+			if dir, err := menuTaskDir(args[0]); err == nil {
 				row := SendRow{Kind: "menu", Result: "refused: usage: " + FoldLines(strings.Join(args[1:], " ")), At: time.Now().UTC().Format(time.RFC3339)}
 				if err := AppendSendRow(dir, row); err != nil {
 					fmt.Fprintln(stderr, "horde: sends.jsonl not written:", err)
@@ -49,13 +49,10 @@ func RunMenu(args []string, stdout, stderr io.Writer) int {
 		}
 		return 64
 	}
-	dir, err := report.ResolveTask(args[0])
-	if err != nil {
-		fmt.Fprintln(stderr, "horde:", err)
+	dir, err := menuTaskDir(args[0])
+	if err != nil { // no row: this runs outside a beck's sandbox, so it writes only into a real task directory
+		fmt.Fprintln(stderr, "horde: menu refused:", err)
 		return 1
-	}
-	if real, err := filepath.EvalSymlinks(dir); err == nil {
-		dir = real
 	}
 	row := SendRow{Kind: "menu", Key: key}
 	code := menuRun(dir, key, &row, stdout, stderr)
@@ -64,6 +61,26 @@ func RunMenu(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "horde: sends.jsonl not written:", err)
 	}
 	return code
+}
+
+// menuTaskDir resolves a task argument to <main checkout>/.horde/tasks/<ID> of the repository it sits in (symlinks
+// resolved), or says why it is not one: a row or a key goes nowhere else.
+func menuTaskDir(task string) (string, error) {
+	dir, err := report.ResolveTask(task)
+	if err != nil {
+		return "", err
+	}
+	if real, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = real
+	}
+	common, err := repo.CommonDirBy(func(args ...string) (string, error) { return repo.DoneRun(".", "git", args...) }, dir)
+	if err != nil {
+		return "", fmt.Errorf("%s is in no git repository: %w", dir, err)
+	}
+	if want := filepath.Join(filepath.Dir(common), ".horde", "tasks", filepath.Base(dir)); !repo.SamePath(dir, want) {
+		return "", fmt.Errorf("%s is not a task directory of its main checkout (%s)", dir, want)
+	}
+	return dir, nil
 }
 
 // menuKey is the tmux key name the arguments ask for ("" to show only); ok false for anything else.
@@ -192,9 +209,18 @@ func menuSession(dir string, row *SendRow) (deck.DeckSession, StatusProfileRow, 
 	if err != nil {
 		return none, StatusProfileRow{}, fmt.Errorf("the executor's session cannot be found: %w", err)
 	}
-	// <main>/.horde/tasks/<ID>: the main checkout holds the leads, never an executor
-	if main := filepath.Dir(filepath.Dir(filepath.Dir(dir))); repo.SamePath(ex.tree, main) {
-		return none, StatusProfileRow{}, fmt.Errorf("the executor's tree %s is the main checkout", ex.tree)
+	// the tree must be the task branch's worktree (as horde commit requires), so a stop-check.json naming another tree
+	// (a lead's checkout) reaches no other session; dir is <main>/.horde/tasks/<ID> (menuTaskDir)
+	wts, err := deck.ListWorktrees(filepath.Dir(filepath.Dir(filepath.Dir(dir))))
+	if err != nil {
+		return none, StatusProfileRow{}, err
+	}
+	wt, err := deck.WorktreeByTask(wts, filepath.Base(dir))
+	if err != nil {
+		return none, StatusProfileRow{}, err
+	}
+	if !repo.SamePath(ex.tree, wt.Path) {
+		return none, StatusProfileRow{}, fmt.Errorf("the executor's tree %s is not the task branch's worktree %s", ex.tree, wt.Path)
 	}
 	sess, err := deck.ExecutorSession(ex.tree, ex.claude, filepath.Base(dir), ex.byBranch, "the executor's tree "+ex.tree)
 	if err == nil && sess.ID == "" {
