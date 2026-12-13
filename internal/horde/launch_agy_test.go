@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -76,6 +77,59 @@ func TestLaunchAgy(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "launch: ok (agy on gemini-4-neon-high") {
 		t.Errorf("stdout %q", out.String())
+	}
+	// the fake copied settings.json when agent-deck launch ran: the worktree was trusted before it
+	if _, atLaunch := agySettings(t, filepath.Join(f.dir, "settings-at-launch.json")); !slices.Contains(atLaunch, wt) {
+		t.Errorf("trustedWorkspaces at the launch = %q, want %s in it", atLaunch, wt)
+	}
+}
+
+// A branch prefix horde send cannot find, or a status.json of an earlier executor at another head, would start an agy
+// session whose task line is then refused: both refuse before anything is created.
+func TestLaunchAgyRefusesWhatTheSendWouldRefuse(t *testing.T) {
+	want := map[string]string{"branch prefix": "agent-deck branch_prefix \"me/\"", "stale status.json": "status.json is an earlier executor's look at 0123456"}
+	for name, setup := range map[string]func(f *beckFake, task string){
+		"branch prefix": func(f *beckFake, task string) {
+			if err := os.MkdirAll(filepath.Join(f.home, ".agent-deck"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			testkit.Write(t, filepath.Join(f.home, ".agent-deck", "config.toml"), "[worktree]\nbranch_prefix = \"me/\"\n")
+		},
+		"stale status.json": func(f *beckFake, task string) {
+			testkit.Write(t, filepath.Join(task, "status.json"), `{"at":"2026-12-01T00:00:00Z","head":"0123456789abcdef0123456789abcdef01234567"}`)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, main, task, _ := agyRepo(t, "")
+			setup(f, task)
+			var out, errb bytes.Buffer
+			code := run([]string{"launch", task, "--harness", "agy"}, &out, &errb)
+			if code != 1 || !strings.Contains(errb.String(), "launch: refused "+want[name]) {
+				t.Fatalf("exit %d, want %q: %s%s", code, want[name], out.String(), errb.String())
+			}
+			if ch := f.changes(); len(ch) != 0 {
+				t.Errorf("agent-deck launched: %q", ch)
+			}
+			if _, err := os.Stat(filepath.Join(f.home, ".gemini", "antigravity-cli", "settings.json")); err == nil {
+				t.Error("the worktree was trusted")
+			}
+			for _, b := range []string{"me/task/T1", "feature/task/T1"} {
+				if exec.Command("git", "-C", main, "rev-parse", "--verify", "--quiet", "refs/heads/"+b).Run() == nil {
+					t.Errorf("branch %s created", b)
+				}
+			}
+		})
+	}
+}
+
+// A HEAD mismatch of an agy launch says the session has no task line yet: horde sends it only after the check.
+func TestLaunchAgyMismatchSaysWithoutItsMessage(t *testing.T) {
+	_, _, task, _ := agyRepo(t, "")
+	t.Setenv("FAKE_MOVE", "1")
+	var out, errb bytes.Buffer
+	if code := run([]string{"launch", task, "--harness", "agy"}, &out, &errb); code != 1 || !strings.Contains(errb.String(), "MISMATCH") ||
+		!strings.Contains(errb.String(), "the session is live without its message") {
+		t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
 	}
 }
 

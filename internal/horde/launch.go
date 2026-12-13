@@ -169,6 +169,9 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 		return refuse("%v", err)
 	}
 	branch := prefix + "task/" + id
+	if agy && branch != "feature/task/"+id && branch != "task/"+id { // the task line goes out through horde send's lookup
+		return refuse("agent-deck branch_prefix %q: horde send finds an executor tree only on feature/task/%s or task/%s (deck.WorktreeByTask), so agy's task line could not be sent", prefix, id, id)
+	}
 	// agent-deck silently drops a session whose title or worktree already exists (any state), so it never launches one
 	if msg := existingSession(id); msg != "" {
 		return refuse("%s", msg)
@@ -180,6 +183,13 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 	tip, create, msg := launchBranch(main, brief.Base, branch, stderr)
 	if msg != "" {
 		return refuse("%s", msg)
+	}
+	if agy { // horde send refuses a head the last look did not see: an earlier executor's status.json would stop the task line
+		var seen struct{ Head string }
+		statusPath := filepath.Join(dir, "status.json")
+		if data, err := os.ReadFile(statusPath); err == nil && json.Unmarshal(data, &seen) == nil && seen.Head != "" && seen.Head != "unknown" && seen.Head != tip {
+			return refuse("status.json is an earlier executor's look at %.7s, not the new start %.7s, and horde send would refuse the task line on it: move it away (trash %s), then launch again", seen.Head, tip, statusPath)
+		}
 	}
 
 	launchPath := filepath.Join(dir, "launch.txt")
@@ -278,6 +288,9 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 			remove = fmt.Sprintf("git -C %s worktree list; git -C %s worktree remove <that worktree>", main, main)
 		}
 		state := "live with its message"
+		if agy { // its task line is sent only after this check
+			state = "live without its message"
+		}
 		if queued {
 			state = "queued without its message"
 		}

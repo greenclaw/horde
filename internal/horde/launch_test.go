@@ -65,7 +65,7 @@ func launchRepo(t *testing.T, replace ...string) (f *beckFake, main, task string
 		beck+" \"$@\" >/dev/null || exit 1\n"+
 		"for a; do m=$a; done; wt=$m/.worktrees/feature-task-T1\n"+
 		"[ -n \"$FAKE_NOWT\" ] || git -C \"$m\" worktree add -q \"$wt\" feature/task/T1 || exit 1\n"+
-		"case \" $* \" in *\" -c antigravity \"*) printf '[{\"id\":\"new-1\",\"title\":\"T1\",\"path\":\"%s\",\"profile\":\"personal\"}]' \"$wt\" > \"$FAKE/sessions.json\"\n"+
+		"case \" $* \" in *\" -c antigravity \"*) cp \"$HOME/.gemini/antigravity-cli/settings.json\" \"$FAKE/settings-at-launch.json\"; printf '[{\"id\":\"new-1\",\"title\":\"T1\",\"path\":\"%s\",\"profile\":\"personal\"}]' \"$wt\" > \"$FAKE/sessions.json\"\n"+
 		"  echo '[{\"id\":\"new-1\",\"tool\":\"antigravity\",\"status\":\"waiting\",\"status_source\":\"live\",\"tmux_session\":\"tm-1\"}]' > \"$FAKE/rows.json\" ;; esac\n"+
 		"[ -z \"$FAKE_MOVE\" ] || git -C \"$wt\" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m moved || exit 1\n"+
 		"[ -z \"$FAKE_NOPATH\" ] || { echo '{\"id\":\"new-1\"}'; exit 0; }\n"+
