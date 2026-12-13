@@ -588,7 +588,7 @@ func RunShip(args []string, stdout, stderr io.Writer) int {
 		return fail(1, "this project has no ship command: set the Ship command line in %s", profilePath)
 	}
 	if command == mergeCommand {
-		return fail(1, "%s", mergeRefusal(taskDir))
+		return fail(1, "%s", mergeRefusal(main, taskDir))
 	}
 	head, waited, refuse, err := readPRHead(main, pr, stderr)
 	if err != nil {

@@ -20,12 +20,24 @@ import (
 // mergeCommand is the reserved Ship command value; every other value is a shell command.
 const mergeCommand = "merge"
 
+// mergeRemoteHint ends both refusals of a repository with an origin remote: the profile line is what has to change.
+const mergeRemoteHint = "; the profile's `Ship command: merge` is for a repository without a remote: set it with `horde profile set \"Ship command\" none` (the project ships by its own procedure) or have the owner write a PR ship command"
+
+func hasOrigin(main string) (bool, error) {
+	remotes, err := repo.GitOut("-C", main, "remote")
+	return slices.Contains(strings.Fields(remotes), "origin"), err
+}
+
 // mergeRefusal is the PR forms' refusal of Ship command: merge.
-func mergeRefusal(task string) string {
+func mergeRefusal(main, task string) string {
 	if task == "" {
 		task = "<task dir>"
 	}
-	return "Ship command: merge ships a task without a pull request: run horde ship " + task
+	why := "Ship command: merge ships a task without a pull request: run horde ship " + task
+	if origin, _ := hasOrigin(main); origin { // unknown: the merge itself refuses then
+		why += mergeRemoteHint
+	}
+	return why
 }
 
 // mergeMode: the profile of arg's repository says Ship command: merge. A task that cannot be resolved is gateTask's
@@ -46,12 +58,11 @@ func mergeMode(arg string) bool {
 // and clean in the main checkout with no merge in progress, and a clean executor tree; "" when all hold.
 func mergeReady(t shipTask, stderr io.Writer) string {
 	// with an origin, horde done proves the merge against origin/<base>, which a local merge never reaches
-	remotes, err := repo.GitOut("-C", t.main, "remote")
-	if err != nil {
+	switch origin, err := hasOrigin(t.main); {
+	case err != nil:
 		return fmt.Sprintf("%v", err)
-	}
-	if slices.Contains(strings.Fields(remotes), "origin") {
-		return fmt.Sprintf("Ship command merge is for a repository without an origin remote, and %s has one; ship through a pull request", t.main)
+	case origin:
+		return fmt.Sprintf("Ship command merge is for a repository without an origin remote, and %s has one; ship through a pull request%s", t.main, mergeRemoteHint)
 	}
 	branch, err := repo.GitOut("-C", t.main, "symbolic-ref", "--quiet", "--short", "HEAD")
 	switch {

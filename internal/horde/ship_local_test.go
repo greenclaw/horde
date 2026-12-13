@@ -181,10 +181,26 @@ func TestShipMergePRFormRefuses(t *testing.T) {
 	r := newDoneRig(t)
 	before := testkit.Git(t, r.main, "rev-parse", "HEAD")
 	code, out := r.shipLocal("merge", r.task, "7")
-	if code != 1 || !strings.Contains(out, "horde ship "+r.task) || strings.Contains(r.log(), "gh ") {
+	if code != 1 || !strings.HasSuffix(out, "Ship command: merge ships a task without a pull request: run horde ship "+r.task+"\n") || strings.Contains(r.log(), "gh ") {
 		t.Errorf("%d %s", code, out)
 	}
 	r.unchanged("pr form", before, out)
+}
+
+// A repository that shipped with merge and then got a remote: both refusals name the profile line and the way out.
+func TestShipMergeWithOriginNamesTheProfileLine(t *testing.T) {
+	for name, extra := range map[string][]string{"one argument": nil, "pr form": {"7"}} {
+		t.Run(name, func(t *testing.T) {
+			r := newDoneRig(t)
+			testkit.Git(t, r.main, "remote", "add", "origin", t.TempDir())
+			before := testkit.Git(t, r.main, "rev-parse", "HEAD")
+			code, out := r.shipLocal("merge", append([]string{r.task}, extra...)...)
+			if code != 1 || !strings.Contains(out, "`Ship command: merge`") || !strings.Contains(out, `horde profile set "Ship command" none`) {
+				t.Errorf("%d %s", code, out)
+			}
+			r.unchanged(name, before, out)
+		})
+	}
 }
 
 func TestShipOneArgumentWithoutShipCommandIsUnchanged(t *testing.T) {
