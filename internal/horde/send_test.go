@@ -29,10 +29,10 @@ func newSendRig(t *testing.T, tool string) *sendRig {
 	t.Helper()
 	r := &sendRig{statusRig: newStatusRig(t, "SD-1", "feature/task/SD-1")}
 	testkit.Executable(t, filepath.Join(r.bin, "agent-deck"), `#!/bin/sh
-printf '%s\n' "$*" >> "$FAKE/deck.log"
+printf '%s%s\n' "${AGENTDECK_PROFILE:+ENV=$AGENTDECK_PROFILE }" "$*" >> "$FAKE/deck.log"
 if [ "$1" = "-p" ]; then shift 2; fi
 case "$1 $2" in
-` + testkit.DeckProfileCase + `"list --json") if [ "$3" = "-all" ]; then cat "$FAKE/all.json"; else cat "$FAKE/profile.json"; fi ;;
+`+testkit.DeckProfileCase+`"list --json") if [ "$3" = "-all" ]; then cat "$FAKE/all.json"; else cat "$FAKE/profile.json"; fi ;;
 "session output") echo ready ;;
 "session send") cat >> "$FAKE/sent.txt"; cat "$FAKE/send.json"; exit "$(cat "$FAKE/send.exit")" ;;
 "session send-status") cat "$FAKE/delivery.json" ;;
@@ -627,6 +627,20 @@ func TestSendEscalatesToOpus(t *testing.T) {
 	if len(rows) != 2 || rows[0].Kind != "model" || rows[0].Model != "opus" || rows[0].Result != "switched" ||
 		rows[0].File == "" || rows[1].Kind != "message" || rows[1].Result != "landed" {
 		t.Fatalf("rows %+v", rows)
+	}
+}
+
+// The model switch runs without the caller's AGENTDECK_PROFILE, like every send call (DECK-PROFILES).
+func TestSendSwitchWithoutAgentdeckProfile(t *testing.T) {
+	r := newSendRig(t, "claude")
+	t.Setenv("AGENTDECK_PROFILE", "work")
+	r.looked(0)
+	if code, out, errOut := r.send(r.taskDir, r.fixRound(2, executionRound)); code != 0 {
+		t.Fatalf("exit %d: %s%s", code, out, errOut)
+	}
+	log := r.deckLog()
+	if !strings.Contains(log, "-p personal session command sess-1 /model opus") || strings.Contains(log, "ENV=") {
+		t.Fatalf("an agent-deck call kept AGENTDECK_PROFILE or the switch is missing:\n%s", log)
 	}
 }
 
