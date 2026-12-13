@@ -159,6 +159,10 @@ func TestBeckSettingsContent(t *testing.T) {
 	if !reflect.DeepEqual(s.Sandbox.ExcludedCommands, beckExcluded) {
 		t.Errorf("excludedCommands = %q", s.Sandbox.ExcludedCommands)
 	}
+	// horde menu is the beck's only way into tmux (an executor's open menu); tmux itself stays sandboxed
+	if !slices.Contains(beckExcluded, "horde menu *") || slices.ContainsFunc(beckExcluded, func(c string) bool { return strings.HasPrefix(c, "tmux") }) {
+		t.Errorf("beckExcluded = %q", beckExcluded)
+	}
 	// exact subcommand prefixes only: a generic entry, or one that changes sessions or lifts the restriction, is a way out
 	for _, c := range s.Sandbox.ExcludedCommands {
 		for _, bad := range []string{"horde *", "horde beck", "agent-deck *", "gh *", "git *", "agent-deck launch", "agent-deck session set",

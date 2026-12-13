@@ -110,11 +110,12 @@ func TestSendRefusedOnInteractiveMenu(t *testing.T) {
 				}
 				start := time.Now()
 				code, errOut := r.send(args...)
-				want := "the executor waits on a prompt since " + since + ": the owner must answer it in session MN-1; send again after"
+				want := "the executor waits on a prompt since " + since + " in session MN-1: read it: horde menu "
 				if since == "" {
-					want = "the executor waits on a prompt since an unknown time: the owner must answer it in session MN-1; send again after"
+					want = "the executor waits on a prompt since an unknown time in session MN-1: read it: horde menu "
 				}
-				if code == 0 || !strings.Contains(errOut, want) {
+				tail := filepath.Join(".horde", "tasks", "MN-1") + "; send again after it is answered"
+				if code == 0 || !strings.Contains(errOut, want) || !strings.Contains(errOut, tail) {
 					t.Fatalf("exit %d, stderr %q, want %q", code, errOut, want)
 				}
 				if time.Since(start) > 30*time.Second {
@@ -123,7 +124,7 @@ func TestSendRefusedOnInteractiveMenu(t *testing.T) {
 				if r.sent() {
 					t.Error("agent-deck received a send")
 				}
-				if row := r.lastRow(); row.Result != "refused: "+want {
+				if row := r.lastRow(); !strings.HasPrefix(row.Result, "refused: "+want) || !strings.HasSuffix(row.Result, tail) {
 					t.Errorf("row %+v", row)
 				}
 				if _, err := os.Stat(filepath.Join(r.taskDir, "status.json")); !os.IsNotExist(err) {
@@ -156,8 +157,9 @@ func TestSendMenuEveryTool(t *testing.T) {
 		t.Run(tool, func(t *testing.T) {
 			r := newMenuRigFor(t, tool, "", "interactive-menu", "2026-12-10T12:00:00Z")
 			for _, args := range [][]string{{r.taskDir, r.msg}, {"--pause", r.taskDir}} {
-				if code, errOut := r.send(args...); code == 0 || !strings.Contains(errOut, "waits on a prompt since 2026-12-10T12:00:00Z") {
-					t.Fatalf("%v: exit %d: %q", args, code, errOut)
+				if code, errOut := r.send(args...); code == 0 || !strings.Contains(errOut, "waits on a prompt since 2026-12-10T12:00:00Z") ||
+					!strings.Contains(errOut, "the owner must answer it") || strings.Contains(errOut, "read it: horde menu") {
+					t.Fatalf("%v: exit %d: %q", args, code, errOut) // horde menu answers Claude sessions only
 				}
 			}
 			if r.sent() {

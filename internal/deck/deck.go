@@ -100,8 +100,7 @@ func TmuxHasSession(name string) (bool, error) {
 	if name == "" {
 		return false, nil
 	}
-	env := slices.DeleteFunc(os.Environ(), func(v string) bool { return strings.HasPrefix(v, "TMUX=") })
-	_, err := repo.DoneRunEnv(env, ".", "tmux", "-u", "has-session", "-t", "="+name)
+	_, err := repo.DoneRunEnv(tmuxEnv(), ".", "tmux", "-u", "has-session", "-t", "="+name)
 	switch {
 	case err == nil:
 		return true, nil
@@ -111,6 +110,22 @@ func TmuxHasSession(name string) (bool, error) {
 		return false, nil
 	}
 	return false, err
+}
+
+// tmuxEnv is this process's environment without TMUX, so tmux asks the server agent-deck uses.
+func tmuxEnv() []string {
+	return slices.DeleteFunc(os.Environ(), func(v string) bool { return strings.HasPrefix(v, "TMUX=") })
+}
+
+// TmuxCapture returns the visible text of the session's active pane (tmux capture-pane -p) on agent-deck's server.
+func TmuxCapture(name string) (string, error) {
+	return repo.DoneRunEnv(tmuxEnv(), ".", "tmux", "-u", "capture-pane", "-p", "-t", "="+name+":")
+}
+
+// TmuxSendKey sends exactly one key (a tmux key name such as 2 or Escape) to the session's active pane.
+func TmuxSendKey(name, key string) error {
+	_, err := repo.DoneRunEnv(tmuxEnv(), ".", "tmux", "-u", "send-keys", "-t", "="+name+":", key)
+	return err
 }
 
 // SessionLive is Live for a session known by id alone; a session agent-deck no longer lists is not live.
