@@ -382,6 +382,7 @@ func TestMigrationDirsChecksPerComponent(t *testing.T) {
 		{"top-level migrations with comma file", []string{"migrations/a,b.py"}, "migrations"},
 		{"backslash parent refused", []string{`bad\dir/migrations/0001.py`}, ""},
 		{"glob parent refused", []string{"bad[1]/migrations/0001.py"}, ""},
+		{"unsafe ancestor before deeper migrations refused", []string{"bad[1]/app/migrations/0001.py"}, ""},
 		{"comment parent refused", []string{"a-->b/alembic/0001.py"}, ""},
 		{"mixed safe and unsafe parents", []string{`bad\dir/migrations/0001.py`, "ok/migrations/bad[1].py"}, "ok/migrations"},
 	}
@@ -595,6 +596,78 @@ func TestInitDerivesEveryCIRunCommand(t *testing.T) {
 		got2 := deriveProfile(dir2, profileMD)
 		wantLines(t, got2,
 			"Lint: go vet ./... <!-- derived: go.mod; .github/workflows/ci.yml job lint omitted: vet (working-directory) -->",
+		)
+	})
+
+	t.Run("shell state, compound shell, env, continue-on-error, job if, and windows runner", func(t *testing.T) {
+		dir := t.TempDir()
+		writeWorkflow(t, dir, "ci.yml", strings.Join([]string{
+			"jobs:",
+			"  lint:",
+			"    runs-on: ubuntu-latest",
+			"    steps:",
+			"      - name: cd step",
+			"        run: cd tools && ruff check .",
+			"      - name: export step",
+			"        run: export FOO=1 && ruff check .",
+			"      - name: source step",
+			"        run: source .venv/bin/activate && ruff check .",
+			"      - name: semicolon step",
+			"        run: ruff check .; mypy .",
+			"      - name: bg step",
+			"        run: ruff check . &",
+			"      - name: env step",
+			"        env:",
+			"          RUFF_CACHE_DIR: /tmp/ruff",
+			"        run: ruff check .",
+			"      - name: tolerant step",
+			"        continue-on-error: true",
+			"        run: mypy .",
+			"      - name: strict step",
+			"        continue-on-error: false",
+			"        env: {}",
+			"        run: CGO_ENABLED=0 go vet ./... 2>&1",
+			"      - name: subshell cd",
+			"        run: (cd tools && go vet ./...)",
+			"  test:",
+			"    runs-on: windows-latest",
+			"    steps:",
+			"      - name: pwsh default",
+			"        run: pytest -q",
+			"      - name: explicit bash",
+			"        shell: bash",
+			"        run: go test ./...",
+			"",
+		}, "\n"))
+		got := deriveProfile(dir, profileMD)
+		wantLines(t, got,
+			"Lint: CGO_ENABLED=0 go vet ./... 2>&1 && (cd tools && go vet ./...) <!-- derived: .github/workflows/ci.yml job lint; omitted: cd step (shell state), export step (shell state), source step (shell state), semicolon step (compound shell), bg step (compound shell), env step (env), tolerant step (continue-on-error) -->",
+			"Tests: go test ./... <!-- derived: .github/workflows/ci.yml job test; omitted: pwsh default (shell) -->",
+		)
+
+		dir2 := t.TempDir()
+		testkit.Write(t, filepath.Join(dir2, "go.mod"), "module example\n")
+		writeWorkflow(t, dir2, "ci.yml", strings.Join([]string{
+			"jobs:",
+			"  lint:",
+			"    if: github.event_name == 'schedule'",
+			"    runs-on: ubuntu-latest",
+			"    steps:",
+			"      - name: nightly lint",
+			"        run: golangci-lint run",
+			"  test:",
+			"    runs-on:",
+			"      - self-hosted",
+			"      - windows",
+			"    steps:",
+			"      - name: win test",
+			"        run: go test ./...",
+			"",
+		}, "\n"))
+		got2 := deriveProfile(dir2, profileMD)
+		wantLines(t, got2,
+			"Lint: go vet ./... <!-- derived: go.mod; .github/workflows/ci.yml job lint omitted: nightly lint (conditional) -->",
+			"Tests: go test ./... <!-- derived: go.mod; .github/workflows/ci.yml job test omitted: win test (shell) -->",
 		)
 	})
 }

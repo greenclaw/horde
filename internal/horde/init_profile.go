@@ -94,7 +94,7 @@ func migrationDirs(tracked []string) []string {
 			if parts[i] != "migrations" && parts[i] != "alembic" {
 				continue
 			}
-			if d := strings.Join(parts[:i+1], "/"); !seen[d] {
+			if d := strings.Join(parts[:i+1], "/"); !seen[d] && safeName(d) {
 				seen[d] = true
 				dirs = append(dirs, d)
 			}
@@ -256,17 +256,18 @@ type ciCheck struct {
 }
 
 type ciStep struct {
-	index             int
-	name, run         string
-	hasRun, multiLine bool
-	hasCond           bool
-	workDir, shell    string
+	index                          int
+	name, run                      string
+	hasRun, multiLine              bool
+	hasCond, hasEnv, continueOnErr bool
+	workDir, shell                 string
 }
 
 type ciJob struct {
-	file, id, name string
-	workDir, shell string
-	steps          []ciStep
+	file, id, name                 string
+	workDir, shell                 string
+	hasCond, continueOnErr, winRun bool
+	steps                          []ciStep
 }
 
 // deriveCIChecks reads .github/workflows/*.yml and *.yaml (ci.yml/ci.yaml first, then by name) and derives Tests and
@@ -297,6 +298,15 @@ func deriveCIChecks(repoRoot string) (tests, lint ciCheck) {
 		return names[i] < names[j]
 	})
 	bestTest, bestLint := 99, 99
+	better := func(tier int, res ciCheck, bestTier int, best ciCheck) bool {
+		if tier < 0 {
+			return false
+		}
+		if (res.cmd != "") != (best.cmd != "") {
+			return res.cmd != ""
+		}
+		return tier < bestTier
+	}
 	for _, name := range names {
 		data, err := os.ReadFile(filepath.Join(wfDir, name))
 		if err != nil {
@@ -310,10 +320,10 @@ func deriveCIChecks(repoRoot string) (tests, lint ciCheck) {
 			if res.cmd == "" && res.omitted == "" {
 				continue
 			}
-			if tier := ciJobTier(job, "test"); tier >= 0 && tier < bestTest {
+			if tier := ciJobTier(job, "test"); better(tier, res, bestTest, tests) {
 				bestTest, tests = tier, res
 			}
-			if tier := ciJobTier(job, "lint"); tier >= 0 && tier < bestLint {
+			if tier := ciJobTier(job, "lint"); better(tier, res, bestLint, lint) {
 				bestLint, lint = tier, res
 			}
 		}
@@ -360,27 +370,151 @@ func isPosixShell(sh string) bool {
 	return b == "sh" || b == "bash" || b == "zsh"
 }
 
-// hasShellComment reports whether cmd has an unquoted '#' comment, which would comment out commands joined with &&.
-func hasShellComment(cmd string) bool {
+var shellAssignWordRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
+
+// shellStepIssue reports why a single-line run command cannot safely be joined with && across steps:
+// "comment" for an unquoted '#' comment, "compound shell" for top-level ';' or background '&', or
+// "shell state" for a top-level shell-state builtin (cd, pushd, popd, export, unset, source, ., set, shopt)
+// or bare variable assignment that would leak into following steps.
+func shellStepIssue(cmd string) string {
 	var quote byte
-	for i := 0; i < len(cmd); i++ {
-		c := cmd[i]
-		switch {
-		case quote != 0:
-			if quote == '"' && c == '\\' && i+1 < len(cmd) {
-				i++
-			} else if c == quote {
-				quote = 0
-			}
-		case c == '\\' && i+1 < len(cmd):
-			i++
-		case c == '\'' || c == '"':
-			quote = c
-		case c == '#' && (i == 0 || cmd[i-1] == ' ' || cmd[i-1] == '\t'):
-			return true
+	depth := 0
+	var words []string
+	var cur strings.Builder
+	inWord := false
+	flushWord := func() {
+		if inWord {
+			words = append(words, cur.String())
+			cur.Reset()
+			inWord = false
 		}
 	}
-	return false
+	checkSegment := func() bool {
+		flushWord()
+		if len(words) == 0 {
+			return false
+		}
+		i := 0
+		for i < len(words) && shellAssignWordRe.MatchString(words[i]) {
+			i++
+		}
+		if i == len(words) {
+			words = nil
+			return true // bare VAR=val sets shell state
+		}
+		for i < len(words) && (words[i] == "builtin" || words[i] == "command") {
+			i++
+			for i < len(words) && strings.HasPrefix(words[i], "-") {
+				i++
+			}
+		}
+		bad := false
+		if i < len(words) {
+			switch words[i] {
+			case "cd", "pushd", "popd", "export", "unset", "source", ".", "set", "shopt":
+				bad = true
+			}
+		}
+		words = nil
+		return bad
+	}
+	for i := 0; i < len(cmd); i++ {
+		c := cmd[i]
+		if quote != 0 {
+			if quote == '"' && c == '\\' && i+1 < len(cmd) {
+				i++
+				if depth == 0 {
+					cur.WriteByte(cmd[i])
+					inWord = true
+				}
+				continue
+			}
+			if c == quote {
+				quote = 0
+			} else if depth == 0 {
+				cur.WriteByte(c)
+				inWord = true
+			}
+			continue
+		}
+		if c == '\\' && i+1 < len(cmd) {
+			i++
+			if depth == 0 {
+				cur.WriteByte(cmd[i])
+				inWord = true
+			}
+			continue
+		}
+		if c == '\'' || c == '"' {
+			quote = c
+			if depth == 0 {
+				inWord = true
+			}
+			continue
+		}
+		if c == '#' && !inWord {
+			return "comment"
+		}
+		if c == '(' {
+			depth++
+			continue
+		}
+		if c == ')' {
+			if depth > 0 {
+				depth--
+			}
+			continue
+		}
+		if depth > 0 {
+			continue
+		}
+		switch c {
+		case ' ', '\t':
+			flushWord()
+		case ';':
+			return "compound shell"
+		case '&':
+			if i+1 < len(cmd) && cmd[i+1] == '&' {
+				if checkSegment() {
+					return "shell state"
+				}
+				i++
+				continue
+			}
+			prevRedir := i > 0 && (cmd[i-1] == '>' || cmd[i-1] == '<')
+			nextRedir := i+1 < len(cmd) && cmd[i+1] == '>'
+			if !prevRedir && !nextRedir {
+				return "compound shell"
+			}
+			cur.WriteByte(c)
+			inWord = true
+		case '|':
+			if checkSegment() {
+				return "shell state"
+			}
+			if i+1 < len(cmd) && cmd[i+1] == '|' {
+				i++
+			}
+		case '{':
+			if !inWord {
+				continue
+			}
+			cur.WriteByte(c)
+			inWord = true
+		default:
+			cur.WriteByte(c)
+			inWord = true
+		}
+	}
+	if depth == 0 && checkSegment() {
+		return "shell state"
+	}
+	return ""
+}
+
+func isTruthyOrExpr(v string) bool {
+	v = strings.TrimSpace(v)
+	return strings.EqualFold(v, "true") || strings.Contains(v, "${{")
 }
 
 func formatCIJob(job ciJob) ciCheck {
@@ -392,6 +526,14 @@ func formatCIJob(job ciJob) ciCheck {
 		label := fmt.Sprintf("step %d", s.index)
 		if s.name != "" && safeProfileText(s.name) {
 			label = s.name
+		}
+		if job.hasCond {
+			omitted = append(omitted, label+" (conditional)")
+			continue
+		}
+		if job.continueOnErr || s.continueOnErr {
+			omitted = append(omitted, label+" (continue-on-error)")
+			continue
 		}
 		if s.multiLine {
 			omitted = append(omitted, label+" (multi-line)")
@@ -411,20 +553,24 @@ func formatCIJob(job ciJob) ciCheck {
 		switch {
 		case !safeProfileText(cmd):
 			omitted = append(omitted, label+" (unsafe)")
-		case hasShellComment(cmd):
-			omitted = append(omitted, label+" (comment)")
 		case strings.Contains(cmd, "${{"):
 			omitted = append(omitted, label+" (CI expression)")
+		case s.hasEnv:
+			omitted = append(omitted, label+" (env)")
 		case workDir != "" && workDir != "." && workDir != "./":
 			omitted = append(omitted, label+" (working-directory)")
-		case sh != "" && !isPosixShell(sh):
+		case (sh != "" && !isPosixShell(sh)) || (sh == "" && job.winRun):
 			omitted = append(omitted, label+" (shell)")
 		case s.hasCond:
 			omitted = append(omitted, label+" (conditional)")
 		case strings.HasPrefix(cmd, "TODO") || strings.EqualFold(cmd, "none"):
 			omitted = append(omitted, label+" (placeholder)")
 		default:
-			included = append(included, cmd)
+			if issue := shellStepIssue(cmd); issue != "" {
+				omitted = append(omitted, label+" ("+issue+")")
+			} else {
+				included = append(included, cmd)
+			}
 		}
 	}
 	if len(included) == 0 {
@@ -464,9 +610,59 @@ func parseCIJobs(relPath, content string) []ciJob {
 			*runIndent = -1
 		}
 	}
+	hasIndentedBody := func(i *int, keyIndent int, rest string) bool {
+		t := yamlTrimComment(rest)
+		if t != "" {
+			return t != "{}" && t != "[]" && !strings.EqualFold(t, "null") && t != "~"
+		}
+		found := false
+		for *i+1 < len(lines) {
+			next := strings.TrimSuffix(lines[*i+1], "\r")
+			nt := strings.TrimSpace(next)
+			if nt == "" || strings.HasPrefix(nt, "#") {
+				*i++
+				continue
+			}
+			if ni, ok := spaceIndent(next); !ok || ni <= keyIndent {
+				break
+			}
+			found = true
+			*i++
+		}
+		return found
+	}
+	hasWindowsRunner := func(i *int, keyIndent int, rest string) bool {
+		if t := yamlTrimComment(rest); t != "" {
+			v, _ := readYAMLFieldValue(lines, i, keyIndent, rest)
+			return strings.Contains(strings.ToLower(t), "windows") || strings.Contains(strings.ToLower(v), "windows")
+		}
+		win := false
+		for *i+1 < len(lines) {
+			next := strings.TrimSuffix(lines[*i+1], "\r")
+			nt := strings.TrimSpace(next)
+			if nt == "" || strings.HasPrefix(nt, "#") {
+				*i++
+				continue
+			}
+			ni, ok := spaceIndent(next)
+			if !ok || ni < keyIndent || (ni == keyIndent && !strings.HasPrefix(nt, "- ") && nt != "-") {
+				break
+			}
+			if strings.Contains(strings.ToLower(yamlTrimComment(nt)), "windows") {
+				win = true
+			}
+			*i++
+		}
+		return win
+	}
 	applyStep := func(step *ciStep, k, rest string, indent int, i *int) {
 		switch k {
-		case "name", "run", "if", "working-directory", "shell":
+		case "env":
+			if hasIndentedBody(i, indent, rest) {
+				step.hasEnv = true
+			}
+			return
+		case "name", "run", "if", "working-directory", "shell", "continue-on-error":
 		default:
 			if _, _, ok := parseBlockIndicator(rest); ok {
 				readYAMLFieldValue(lines, i, indent, rest)
@@ -483,6 +679,8 @@ func parseCIJobs(relPath, content string) []ciJob {
 			step.hasRun, step.run, step.multiLine = true, val, multi
 		case "if":
 			step.hasCond = step.hasCond || val != "" || multi
+		case "continue-on-error":
+			step.continueOnErr = step.continueOnErr || multi || isTruthyOrExpr(val)
 		case "working-directory":
 			if !multi {
 				step.workDir = val
@@ -554,6 +752,18 @@ func parseCIJobs(relPath, content string) []ciJob {
 				case k == "name":
 					if v, multi := readYAMLFieldValue(lines, &i, indent, rest); !multi {
 						cur.name = v
+					}
+				case k == "if":
+					if v, multi := readYAMLFieldValue(lines, &i, indent, rest); v != "" || multi {
+						cur.hasCond = true
+					}
+				case k == "continue-on-error":
+					if v, multi := readYAMLFieldValue(lines, &i, indent, rest); multi || isTruthyOrExpr(v) {
+						cur.continueOnErr = true
+					}
+				case k == "runs-on":
+					if hasWindowsRunner(&i, indent, rest) {
+						cur.winRun = true
 					}
 				case k == "steps" && yamlTrimComment(rest) == "":
 					jobSub = 2
