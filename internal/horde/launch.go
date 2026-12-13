@@ -16,6 +16,7 @@ import (
 
 	"horde/internal/deck"
 	"horde/internal/executor"
+	"horde/internal/gate"
 	"horde/internal/hooks"
 	"horde/internal/repo"
 	"horde/internal/report"
@@ -137,6 +138,9 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 		if _, err := os.Lstat(filepath.Join(dir, name)); err == nil {
 			return refuse("task already has %s", name)
 		}
+	}
+	if why := gate.CritiqueRefusal(dir); why != "" {
+		return refuse("%s", why)
 	}
 	flagModel := model
 	if m := briefModelRe.FindStringSubmatch(string(text)); m != nil {
