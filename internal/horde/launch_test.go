@@ -603,3 +603,33 @@ func TestLaunchRefusesWhenWorktreesCannotBeListed(t *testing.T) {
 		t.Errorf("agent-deck launched: %q", ch)
 	}
 }
+
+const (
+	critiqueLine   = "Plan critique: lead-done (plan-review-gate run wf_x)"
+	critiqueRecord = `{"kind": "workflow", "task": "T1", "run": "wf_x", "verdict": "proceed", "proven": true}`
+)
+
+func TestLaunchChecksThePlanCritiqueRecord(t *testing.T) {
+	for _, record := range []string{"", critiqueRecord} {
+		f, _, task := launchRepo(t, "Implement: executor", "Implement: executor\n"+critiqueLine)
+		if record != "" {
+			testkit.Write(t, filepath.Join(task, "plan-critique.json"), record)
+		}
+		var out, errb bytes.Buffer
+		code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb)
+		if record != "" {
+			if code != 0 || len(f.changes()) != 1 {
+				t.Errorf("with the record: exit %d: %s%s", code, out.String(), errb.String())
+			}
+			continue
+		}
+		for _, want := range []string{"launch: refused", "plan-critique.json is missing", "horde critique " + task} {
+			if !strings.Contains(errb.String(), want) {
+				t.Errorf("stderr lacks %q:\n%s", want, errb.String())
+			}
+		}
+		if _, err := os.Lstat(filepath.Join(task, "launch.txt")); code != 1 || len(f.changes()) != 0 || !os.IsNotExist(err) {
+			t.Errorf("exit %d, calls %q, launch.txt %v", code, f.changes(), err)
+		}
+	}
+}
