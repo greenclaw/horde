@@ -51,7 +51,7 @@ func shipIntegration(args []string, pr int, review, reviewed string, keep bool, 
 		return fail(1, "this project has no ship command: set the Ship command line in %s", profile)
 	}
 	if command == mergeCommand {
-		return fail(1, "%s", mergeRefusal(""))
+		return fail(1, "%s", mergeRefusal(main, ""))
 	}
 	head, waited, refuse, err := readPRHead(main, pr, stderr)
 	if err != nil {
