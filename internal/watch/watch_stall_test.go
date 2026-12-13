@@ -142,7 +142,7 @@ func TestWatchStallMenuNoticeOncePerEpisode(t *testing.T) {
 	r.menu(tr, "interactive-menu", since)
 	r.tick()
 	lead := r.sent("lead-1")
-	if strings.Count(lead, stallText) != 1 || !strings.Contains(lead, "executor CC1 waits on a prompt for 6 min "+menuText+"; open its session and answer, or send it a note when it is free") {
+	if strings.Count(lead, stallText) != 1 || !strings.Contains(lead, "executor CC1 waits on a prompt for 6 min "+menuText+"; read it: horde menu ") || !strings.Contains(lead, filepath.Join(".horde", "tasks", "CC1")) {
 		t.Fatalf("want one menu notice, lead got:\n%s", lead)
 	}
 	r.tick()

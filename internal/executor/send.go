@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"horde/internal/deck"
@@ -40,15 +41,17 @@ var (
 // it was made on (for a pause: the last one there was); either is empty when unknown.
 type SendRow struct {
 	At       string `json:"at"`
-	Kind     string `json:"kind"` // message, pause, model or fix-round
+	Kind     string `json:"kind"` // message, pause, model, fix-round or menu
 	File     string `json:"file"`
 	Head     string `json:"head"`
 	StatusAt string `json:"status_at"`
 	Result   string `json:"result"`
 	SendID   string `json:"send_id"`
-	Model    string `json:"model,omitempty"`  // kind model: the model switched to
-	Reason   string `json:"reason,omitempty"` // kind model: the lead's reason
-	By       string `json:"by,omitempty"`     // kind fix-round: who wrote the round (gate)
+	Model    string `json:"model,omitempty"`       // kind model: the model switched to
+	Reason   string `json:"reason,omitempty"`      // kind model: the lead's reason
+	By       string `json:"by,omitempty"`          // kind fix-round: who wrote the round (gate)
+	Key      string `json:"key,omitempty"`         // kind menu: the key sent (a digit or Escape); empty when the menu was only shown
+	PaneSHA  string `json:"pane_sha256,omitempty"` // kind menu: sha256 of the pane text shown
 }
 
 func RunSend(args []string, stdout, stderr io.Writer) int {
@@ -113,7 +116,7 @@ func RunSend(args []string, stdout, stderr io.Writer) int {
 		// leave a picker or prompt open.
 		v, lookErr := freshStatus(dir)
 		if lookErr == nil && v.head == row.Head {
-			if err := menuOpen(sess, v.row); err != nil {
+			if err := menuOpen(dir, sess, v.row); err != nil {
 				row.Result = "refused: " + FoldLines(err.Error())
 				fmt.Fprintf(stderr, "horde: send %s\n", row.Result)
 				row.At = time.Now().UTC().Format(time.RFC3339)
@@ -254,7 +257,7 @@ func prepareSend(dir string, row *SendRow, stdout io.Writer) (sess deck.DeckSess
 	case !live:
 		return sess, meta, fmt.Errorf("the executor's session %s is not live (status %s, source %s)", sess.ID, r.Status, r.StatusSource)
 	}
-	if err := menuOpen(sess, r); err != nil {
+	if err := menuOpen(dir, sess, r); err != nil {
 		return sess, meta, err
 	}
 	if err := recordStatus(dir, v, row); err != nil {
@@ -288,15 +291,15 @@ func preparePause(dir string, row *SendRow) (sess deck.DeckSession, meta StatusP
 	if err != nil {
 		return notFound(err)
 	}
-	if err := menuOpen(sess, r); err != nil { // text typed into an open menu can pick an option
+	if err := menuOpen(dir, sess, r); err != nil { // text typed into an open menu can pick an option
 		return sess, meta, err
 	}
 	return sess, r, nil
 }
 
 // menuOpen refuses a send while agent-deck reports a prompt or dialog open in the session (any tool): a queued
-// message would wait behind it until SendPollLimit and never be proven.
-func menuOpen(sess deck.DeckSession, r StatusProfileRow) error {
+// message would wait behind it until SendPollLimit and never be proven. The refusal names horde menu, which shows it.
+func menuOpen(dir string, sess deck.DeckSession, r StatusProfileRow) error {
 	if r.Substate != "interactive-menu" {
 		return nil
 	}
@@ -307,7 +310,10 @@ func menuOpen(sess deck.DeckSession, r StatusProfileRow) error {
 	if title == "" {
 		title = sess.ID
 	}
-	return fmt.Errorf("the executor waits on a prompt since %s: the owner must answer it in session %s; send again after", since, title)
+	if r.Tool != "claude" { // horde menu answers Claude sessions only
+		return fmt.Errorf("the executor waits on a prompt since %s in session %s: the owner must answer it (horde menu reads Claude sessions only); send again after it is answered", since, title)
+	}
+	return fmt.Errorf("the executor waits on a prompt since %s in session %s: read it: horde menu %s; send again after it is answered", since, title, dir)
 }
 
 type sendExecutor struct {
@@ -427,13 +433,14 @@ func sendDirect(s deck.DeckSession, msg string) (result string, proven bool) {
 // FoldLines folds any text, such as another program's stderr, into one line.
 func FoldLines(s string) string { return strings.Join(strings.Fields(s), " ") }
 
-// AppendSendRow adds one line with a single O_APPEND write, so concurrent sends do not interleave.
+// AppendSendRow adds one line with a single O_APPEND write, so concurrent sends do not interleave. A symlinked
+// sends.jsonl is refused (O_NOFOLLOW): horde send and horde menu run outside a beck's sandbox.
 func AppendSendRow(dir string, row SendRow) error {
 	data, err := json.Marshal(row)
 	if err != nil {
 		return err
 	}
-	f, err := os.OpenFile(filepath.Join(dir, "sends.jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	f, err := os.OpenFile(filepath.Join(dir, "sends.jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return err
 	}
