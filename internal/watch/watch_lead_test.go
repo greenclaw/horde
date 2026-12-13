@@ -341,3 +341,35 @@ func TestWatchLeadLeftToDeckSkipsOtherFallbackLeadsInSameTick(t *testing.T) {
 		t.Fatalf("fallback lead got claim already seen by parent: other=%q lead-1=%q", r.sent("lead-other"), r.sent("lead-1"))
 	}
 }
+
+func TestWatchLeadGraceSkipLeavesClaimUnmarkedIfParentDisappears(t *testing.T) {
+	r, dir, wt := claudeChildRig(t, "claude")
+	brief := filepath.Join(dir, "brief.md")
+	testkit.Write(t, brief, strings.Replace(testkit.Read(t, brief), "Lead session: my-lead", "Lead session: ghost", 1))
+	sc := report.StopCheck{
+		OK: true, Tree: wt, Session: "cc-sess-1", ReportSHA256: "s1", Head: "h1",
+		CheckedAt: time.Now().Format(time.RFC3339Nano), // younger than recordGrace
+	}
+	r.writeStopCheck(dir, sc)
+	r.sessionsFull(
+		fakeFullSession{id: "lead-other", title: "other-lead", profile: "personal", path: r.wt, status: "waiting"},
+		fakeFullSession{id: "lead-1", title: "my-lead", profile: "personal", path: r.main, status: "waiting"},
+		fakeFullSession{id: "exec-cc", title: "CC1", profile: "personal", path: wt, status: "waiting", tool: "claude", parentID: "lead-1", claude: "cc-sess-1"},
+	)
+
+	// Tick 1: inside recordGrace, neither lead gets the claim and LeftToDeck is NOT marked.
+	r.tick()
+	if r.sends() != 0 || len(r.offered()) != 0 {
+		t.Fatalf("grace tick sent or marked: sends=%d offers=%+v", r.sends(), r.offered())
+	}
+
+	// Parent disappears before grace finishes: Tick 2 offers the claim to the remaining fallback lead.
+	r.sessionsFull(
+		fakeFullSession{id: "lead-other", title: "other-lead", profile: "personal", path: r.wt, status: "waiting"},
+		fakeFullSession{id: "exec-cc", title: "CC1", profile: "personal", path: wt, status: "waiting", tool: "claude", parentID: "lead-1", claude: "cc-sess-1"},
+	)
+	r.tick()
+	if r.received("lead-other", claimedEventID(repo.Canon(dir), sc)) != 1 {
+		t.Fatalf("fallback lead did not receive claim after parent disappeared: %q", r.sent("lead-other"))
+	}
+}
