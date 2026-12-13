@@ -1212,7 +1212,7 @@ func TestWatchExecLeadFallbackAndProfilePreference(t *testing.T) {
 	r.writeStopCheck(tAmb, scAmb)
 	r.tick()
 	ambID := claimedEventID(repo.Canon(tAmb), scAmb)
-	if !strings.Contains(r.sent("lead-repo"), "lead session dup-lead ambiguous") || r.received("lead-repo", ambID) != 1 {
+	if !strings.Contains(r.sent("lead-repo"), "lead session dup-lead ambiguous: lead-dup-1 (profile personal), lead-dup-2 (profile personal)") && !strings.Contains(r.sent("lead-repo"), "lead session dup-lead ambiguous: lead-dup-2 (profile personal), lead-dup-1 (profile personal)") || r.received("lead-repo", ambID) != 1 {
 		t.Fatalf("ambiguous fallback failed:\n%s", r.sent("lead-repo"))
 	}
 	r.tick() // settle
@@ -1263,6 +1263,31 @@ func TestWatchExecLeadInAnotherProfile(t *testing.T) {
 	id := claimedEventID(repo.Canon(dir), sc)
 	if r.received("lead-d", id) != 1 || strings.Contains(r.sent("lead-d"), "not found") || r.sent("local") != "" {
 		t.Fatalf("lead-d=%q local=%q\n%s", r.sent("lead-d"), r.sent("local"), out)
+	}
+	if log := testkit.Read(t, filepath.Join(r.fake, "log")); !strings.Contains(log, "default session send --queue --json --message-file - lead-d") {
+		t.Fatalf("no send with -p default:\n%s", log)
+	}
+}
+
+// A row of the default profile without a profile name (agent-deck's empty profile) gets agent-deck's default_profile,
+// so the notice still goes with -p default.
+func TestWatchExecLeadWithEmptyProfile(t *testing.T) {
+	r := newDeckRig(t)
+	r.registerRepos(r.main)
+	r.tick()
+	wt := r.taskTree("feature/task/EP1", "EP1")
+	r.sessionsFull(
+		fakeFullSession{id: "lead-d", title: "far-lead", profile: "default", path: t.TempDir(), status: "waiting"},
+		fakeFullSession{id: "exec-p", title: "EP1", profile: "personal", path: wt, status: "running", claude: "cc-ep1"},
+	)
+	all := filepath.Join(r.fake, "all.json")
+	testkit.Write(t, all, strings.Replace(testkit.Read(t, all), `"profile":"default"`, `"profile":""`, 1))
+	dir := r.writeBrief(r.main, "EP1", "far-lead")
+	sc := report.StopCheck{OK: true, Tree: wt, Session: "cc-ep1", ReportSHA256: "e1", Head: "h1"}
+	r.writeStopCheck(dir, sc)
+	out := r.tick()
+	if r.received("lead-d", claimedEventID(repo.Canon(dir), sc)) != 1 {
+		t.Fatalf("lead-d=%q\n%s", r.sent("lead-d"), out)
 	}
 	if log := testkit.Read(t, filepath.Join(r.fake, "log")); !strings.Contains(log, "default session send --queue --json --message-file - lead-d") {
 		t.Fatalf("no send with -p default:\n%s", log)

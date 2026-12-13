@@ -48,25 +48,56 @@ func ReadDeck() (*Deck, error) {
 // ListAll reads `agent-deck list --json -all` into v: every session of every profile, each row naming its own profile
 // (probed 2026-12-13: the listing is the same whichever profile -p names). The call names agent-deck's default profile, or
 // the first one profile list names, and runs without AGENTDECK_PROFILE, so no unchecked name reaches agent-deck.
+// A row without a profile is in agent-deck's default one (its default_profile), which ListAll writes into it, so every
+// later call about that session names it.
 func ListAll(v any) error {
-	names, def, err := profiles()
+	p, def, err := listProfile()
 	if err != nil {
 		return fmt.Errorf("agent-deck list --json -all: %w", err)
 	}
-	if !slices.Contains(names, def) {
-		if len(names) == 0 {
-			return errors.New("agent-deck list --json -all: agent-deck profile list names no profile")
-		}
-		def = names[0]
-	}
-	out, err := Run(".", "-p", def, "list", "--json", "-all")
+	out, err := Run(".", "-p", p, "list", "--json", "-all")
 	if err != nil {
 		return err
 	}
-	if err := json.Unmarshal([]byte(out), v); err != nil {
+	var rows []map[string]any
+	if err := json.Unmarshal([]byte(out), &rows); err != nil {
+		return fmt.Errorf("agent-deck list --json -all: %w", err)
+	}
+	for _, r := range rows {
+		if s, _ := r["profile"].(string); s == "" {
+			if def == "" {
+				return fmt.Errorf("agent-deck list --json -all: session %v names no profile and agent-deck names no default profile", r["id"])
+			}
+			r["profile"] = def
+		}
+	}
+	filled, err := json.Marshal(rows)
+	if err == nil {
+		err = json.Unmarshal(filled, v)
+	}
+	if err != nil {
 		return fmt.Errorf("agent-deck list --json -all: %w", err)
 	}
 	return nil
+}
+
+// listProfile is the existing profile a call that only needs one names: agent-deck's default_profile when profile list
+// names it, else the first listed; def is the default_profile as listed ("" when profile list names none it lists).
+func listProfile() (p, def string, err error) {
+	names, def, err := profiles()
+	if err != nil {
+		return "", "", err
+	}
+	if !slices.Contains(names, def) {
+		def = ""
+	}
+	switch {
+	case def != "":
+		return def, def, nil
+	case len(names) > 0:
+		return names[0], "", nil
+	}
+	return "", "", errors.New("agent-deck profile list names no profile")
 }
 
 // Run calls agent-deck with args, which must start with -p <profile>, without AGENTDECK_PROFILE in its environment:
@@ -107,12 +138,8 @@ func resolveProfile(flag, main string, foreign bool) (string, error) {
 			return own, err
 		}
 	}
-	listed, err := repo.DoneRunEnv(unprofiledEnv(), ".", "agent-deck", "list", "--json", "-all")
 	var sessions []DeckSession
-	if err == nil {
-		err = json.Unmarshal([]byte(listed), &sessions)
-	}
-	if err != nil {
+	if err := ListAll(&sessions); err != nil {
 		return "", fmt.Errorf("cannot find the agent-deck profile of %s: %w", main, err)
 	}
 	root := repo.RealPath(main)
@@ -153,8 +180,12 @@ func resolveProfile(flag, main string, foreign bool) (string, error) {
 // a moved group's session is exactly what this call is there to overrule.
 func ownProfile() (string, error) {
 	env := os.Getenv("AGENTDECK_PROFILE")
-	// neither -p nor AGENTDECK_PROFILE: session current ignores -p, and an unchecked name must never reach agent-deck
-	out, err := repo.DoneRunEnv(unprofiledEnv(), ".", "agent-deck", "session", "current", "--json")
+	// session current ignores -p, so any existing profile does; AGENTDECK_PROFILE is unchecked and must never reach agent-deck
+	p, _, err := listProfile()
+	if err != nil {
+		return "", fmt.Errorf("cannot tell the calling session's agent-deck profile: %v: pass --profile <name>", err)
+	}
+	out, err := Run(".", "-p", p, "session", "current", "--json")
 	var s struct{ ID, Profile, Code string }
 	jerr := json.Unmarshal([]byte(out), &s)
 	switch {
@@ -332,12 +363,12 @@ func executorBranch(main, branch string) bool {
 // SendQueued hands msg to agent-deck's send queue on stdin, so neither its length nor its text meets a command line,
 // and returns the id to ask about its delivery.
 func SendQueued(s DeckSession, msg string) (string, error) {
-	args := DeckArgs(s.Profile, "session", "send", "--queue", "--json", "--message-file", "-", s.ID)
-	ctx, cancel := context.WithTimeout(context.Background(), repo.DoneTimeout)
-	defer cancel()
 	if s.Profile == "" {
 		return "", fmt.Errorf("agent-deck session %s: refused, its row names no profile", s.ID)
 	}
+	args := DeckArgs(s.Profile, "session", "send", "--queue", "--json", "--message-file", "-", s.ID)
+	ctx, cancel := context.WithTimeout(context.Background(), repo.DoneTimeout)
+	defer cancel()
 	cmd := exec.CommandContext(ctx, "agent-deck", args...)
 	cmd.Env = unprofiledEnv()
 	var out, errOut bytes.Buffer

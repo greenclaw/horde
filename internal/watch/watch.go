@@ -702,9 +702,22 @@ func (wd *watchDeck) loadProfile(profile string) watchStatusProfile {
 	return p
 }
 
+// sessionsNamed lists sessions as "<id> (profile <p>)".
+func sessionsNamed(ss []deck.DeckSession) string {
+	var parts []string
+	for _, s := range ss {
+		parts = append(parts, s.ID+" (profile "+s.Profile+")")
+	}
+	return strings.Join(parts, ", ")
+}
+
 // statusNote is what the profile's listing says of s, for a warning that names why it is not live.
 func (wd *watchDeck) statusNote(s deck.DeckSession) string {
-	r, ok := wd.loadProfile(s.Profile).rows[s.ID]
+	p := wd.loadProfile(s.Profile)
+	if p.err != nil {
+		return fmt.Sprintf("statuses of profile %s unreadable: %v", s.Profile, p.err)
+	}
+	r, ok := p.rows[s.ID]
 	if !ok {
 		return "not listed in its profile"
 	}
@@ -1144,7 +1157,7 @@ func resolveExecRecipients(ee execEvent, wd *watchDeck, warn func(string, ...any
 		return matches, "", true
 	}
 	if len(matches) > 1 {
-		return fallback(fmt.Sprintf("lead session %s ambiguous", leadTitle))
+		return fallback(fmt.Sprintf("lead session %s ambiguous: %s", leadTitle, sessionsNamed(matches)))
 	}
 	matches, err = liveOf(other)
 	if err != nil {
@@ -1155,7 +1168,7 @@ func resolveExecRecipients(ee execEvent, wd *watchDeck, warn func(string, ...any
 		return matches, "", true
 	}
 	if len(matches) > 1 {
-		return fallback(fmt.Sprintf("lead session %s ambiguous", leadTitle))
+		return fallback(fmt.Sprintf("lead session %s ambiguous: %s", leadTitle, sessionsNamed(matches)))
 	}
 	return fallback(fmt.Sprintf("lead session %s not found", leadTitle))
 }

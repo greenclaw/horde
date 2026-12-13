@@ -25,14 +25,19 @@ func (f *beckFake) rawCalls() [][]string {
 }
 
 // everyCallNames fails unless every logged agent-deck call starts with -p profile, and some call is a launch. Only the
-// resolver's own calls, made before the first call that names the profile, may go without it: session current,
-// list --json -all and profile list --json.
+// resolver's own calls, made before the first call that names the profile, may name another profile: session current
+// and list --json -all with -p <an existing profile>, and profile list --json without -p.
 func everyCallNames(t *testing.T, f *beckFake, profile string) {
 	t.Helper()
 	launched, resolved := false, false
 	for _, c := range f.rawCalls() {
-		resolved = resolved || len(c) > 1 && c[0] == "-p" && c[1] == profile && strings.Join(c[2:], " ") != "session current --json"
-		if j := strings.Join(c, " "); !resolved && (j == "list --json -all" || j == "profile list --json" || j == "session current --json") {
+		tail := c
+		if len(c) > 1 && c[0] == "-p" {
+			tail = c[2:]
+		}
+		j := strings.Join(tail, " ")
+		resolved = resolved || len(c) > 1 && c[0] == "-p" && c[1] == profile && j != "session current --json" && j != "list --json -all"
+		if !resolved && (j == "list --json -all" && len(c) > len(tail) || strings.Join(c, " ") == "profile list --json" || j == "session current --json" && len(c) > len(tail)) {
 			continue
 		}
 		if len(c) < 3 || c[0] != "-p" || c[1] != profile {
