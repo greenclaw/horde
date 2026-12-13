@@ -196,8 +196,8 @@ func TestParseReviewMarkerOnTheSentenceLine(t *testing.T) {
 		}
 	}
 	// An answer with a marker line of its own is read as written: no second marker is made (risk list).
-	if p := parseReview("Status: A. No findings.\nI read B.\nNo findings.\nVerdict: ship"); p.bad != "" {
-		t.Errorf("two-line Status paragraph: %+v, want clean", p)
+	if p := parseReview("Status: A. No findings.\nI read B.\nNo findings.\nVerdict: ship"); p.prose != "Status: A. No findings.\nI read B." {
+		t.Errorf("run-on line in a Status paragraph: %+v, want the prose path", p)
 	}
 	if p := parseReview("Status ok. No findings.\nNo findings.\nVerdict: ship"); p.prose != "Status ok. No findings." {
 		t.Errorf("run-on line before a marker line: %+v, want the prose path", p)
