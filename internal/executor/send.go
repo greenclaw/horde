@@ -401,7 +401,11 @@ func sendAndProve(s deck.DeckSession, msg string) (result, sendID string, proven
 func sendDirect(s deck.DeckSession, msg string) (result string, proven bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), repo.DoneTimeout)
 	defer cancel()
+	if s.Profile == "" {
+		return fmt.Sprintf("refused: agent-deck session %s names no profile", s.ID), false
+	}
 	cmd := exec.CommandContext(ctx, "agent-deck", deck.DeckArgs(s.Profile, "session", "send", "--no-wait", "--json", "--message-file", "-", s.ID)...)
+	cmd.Env = deck.Env()
 	var out, errOut bytes.Buffer
 	cmd.Stdin, cmd.Stdout, cmd.Stderr, cmd.WaitDelay = strings.NewReader(msg), &out, &errOut, 5*time.Second
 	err := cmd.Run()

@@ -13,7 +13,6 @@ import (
 	"strings"
 
 	"horde/internal/deck"
-	"horde/internal/repo"
 	"horde/internal/report"
 )
 
@@ -48,7 +47,7 @@ func RunModel(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return refuse("the executor's session cannot be found: %v", err)
 	}
-	shown, err := repo.DoneRun(".", "agent-deck", deck.DeckArgs(sess.Profile, "session", "show", sess.ID, "--json")...)
+	shown, err := deck.Run(".", deck.DeckArgs(sess.Profile, "session", "show", sess.ID, "--json")...)
 	var d struct {
 		Tool    string `json:"tool"`
 		Wrapper string `json:"wrapper"`

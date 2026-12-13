@@ -52,7 +52,7 @@ if [ "$1" = "-p" ]; then
   shift 2
 fi
 case "$1 $2" in
-"list --json")
+`+testkit.DeckProfileCase+`"list --json")
   if [ "$3" = "-all" ]; then
     [ -z "$FAKE_ALL_FAIL" ] || { echo "agent-deck failed" >&2; exit 1; }
     cat "$FAKE/all.json"

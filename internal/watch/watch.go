@@ -410,7 +410,7 @@ func inboxChildren(cache map[string]peekResult, key, what string, s deck.DeckSes
 		return r
 	}
 	r := peekResult{from: map[string]bool{}}
-	out, err := repo.DoneRun(".", "agent-deck", deck.DeckArgs(s.Profile, args...)...)
+	out, err := deck.Run(".", deck.DeckArgs(s.Profile, args...)...)
 	var recs []struct {
 		Child string `json:"child_session_id"`
 		Kind  string `json:"target_kind"`
@@ -656,13 +656,9 @@ func (wd *watchDeck) leadSessions(main string, warn func(string, ...any)) ([]dec
 }
 
 func readWatchDeck() (*watchDeck, error) {
-	out, err := repo.DoneRun(".", "agent-deck", "list", "--json", "-all")
-	if err != nil {
-		return nil, err
-	}
 	var sessions []watchSession
-	if err := json.Unmarshal([]byte(out), &sessions); err != nil {
-		return nil, fmt.Errorf("agent-deck list --json -all: %w", err)
+	if err := deck.ListAll(&sessions); err != nil {
+		return nil, err
 	}
 	all := make([]deck.DeckSession, len(sessions))
 	for i, s := range sessions {
@@ -680,7 +676,7 @@ func (wd *watchDeck) loadProfile(profile string) watchStatusProfile {
 	if p, ok := wd.statusProfs[profile]; ok {
 		return p
 	}
-	out, err := repo.DoneRun(".", "agent-deck", deck.DeckArgs(profile, "list", "--json")...)
+	out, err := deck.Run(".", deck.DeckArgs(profile, "list", "--json")...)
 	if err != nil {
 		p := watchStatusProfile{err: err}
 		wd.statusProfs[profile] = p
@@ -704,6 +700,32 @@ func (wd *watchDeck) loadProfile(profile string) watchStatusProfile {
 	wd.statusProfs[profile] = p
 	wd.Deck.Profiles[profile] = deck.DeckProfile{Rows: dByID}
 	return p
+}
+
+// sessionsNamed lists sessions as "<id> (profile <p>)".
+func sessionsNamed(ss []deck.DeckSession) string {
+	var parts []string
+	for _, s := range ss {
+		parts = append(parts, s.ID+" (profile "+s.Profile+")")
+	}
+	return strings.Join(parts, ", ")
+}
+
+// statusNote is what the profile's listing says of s, for a warning that names why it is not live.
+func (wd *watchDeck) statusNote(s deck.DeckSession) string {
+	p := wd.loadProfile(s.Profile)
+	if p.err != nil {
+		return fmt.Sprintf("statuses of profile %s unreadable: %v", s.Profile, p.err)
+	}
+	r, ok := p.rows[s.ID]
+	if !ok {
+		return "not listed in its profile"
+	}
+	note := fmt.Sprintf("status %s (%s)", r.Status, r.StatusSource)
+	if r.StatusSource != "live" {
+		note += ", no tmux session " + r.TmuxSession
+	}
+	return note
 }
 
 func (wd *watchDeck) live(s deck.DeckSession) (bool, error) {
@@ -1111,6 +1133,7 @@ func resolveExecRecipients(ee execEvent, wd *watchDeck, warn func(string, ...any
 			other = append(other, s)
 		}
 	}
+	var notLive []string // found in a profile but not live: the note says so instead of "not found"
 	liveOf := func(cands []deck.DeckSession) ([]deck.DeckSession, error) {
 		var live []deck.DeckSession
 		for _, s := range cands {
@@ -1120,6 +1143,10 @@ func resolveExecRecipients(ee execEvent, wd *watchDeck, warn func(string, ...any
 			}
 			if ok {
 				live = append(live, s)
+			} else {
+				note := fmt.Sprintf("%s (profile %s) %s", s.ID, s.Profile, wd.statusNote(s))
+				notLive = append(notLive, note)
+				warn("%s: lead session %s is not live: %s", taskID, leadTitle, note)
 			}
 		}
 		return live, nil
@@ -1133,7 +1160,7 @@ func resolveExecRecipients(ee execEvent, wd *watchDeck, warn func(string, ...any
 		return matches, "", true
 	}
 	if len(matches) > 1 {
-		return fallback(fmt.Sprintf("lead session %s ambiguous", leadTitle))
+		return fallback(fmt.Sprintf("lead session %s ambiguous: %s", leadTitle, sessionsNamed(matches)))
 	}
 	matches, err = liveOf(other)
 	if err != nil {
@@ -1144,7 +1171,10 @@ func resolveExecRecipients(ee execEvent, wd *watchDeck, warn func(string, ...any
 		return matches, "", true
 	}
 	if len(matches) > 1 {
-		return fallback(fmt.Sprintf("lead session %s ambiguous", leadTitle))
+		return fallback(fmt.Sprintf("lead session %s ambiguous: %s", leadTitle, sessionsNamed(matches)))
+	}
+	if len(notLive) > 0 {
+		return fallback(fmt.Sprintf("lead session %s not live: %s", leadTitle, strings.Join(notLive, "; ")))
 	}
 	return fallback(fmt.Sprintf("lead session %s not found", leadTitle))
 }
