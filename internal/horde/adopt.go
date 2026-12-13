@@ -130,6 +130,9 @@ func runAdopt(args []string, stdout, stderr io.Writer) int {
 	if err := json.Unmarshal([]byte(current), &lead); err != nil || lead.ID == "" {
 		return refuse("agent-deck session current returned no calling session")
 	}
+	if profileFlag != "" && profileFlag != adoptProfile(lead.Profile) {
+		return refuse("--profile %s is not the lead's agent-deck profile %s: adopt links the session to the lead, and cross-profile parents do not work", profileFlag, adoptProfile(lead.Profile))
+	}
 	list, err := repo.DoneRun(".", "agent-deck", deck.DeckArgs(profile, "list", "--json", "-all")...)
 	if err != nil {
 		return refuse("%v", err)
@@ -142,14 +145,14 @@ func runAdopt(args []string, stdout, stderr io.Writer) int {
 	for _, s := range all {
 		if s.ID == args[1] || s.Title == args[1] {
 			matches = append(matches, s)
-			if adoptProfile(s.Profile) == profile { // --profile, else the lead's own profile (deck.CallerProfile)
+			if adoptProfile(s.Profile) == adoptProfile(lead.Profile) { // cross-profile parents do not work (ADOPT-1)
 				sameProfile = append(sameProfile, s)
 			}
 		}
 	}
 	if len(sameProfile) == 0 {
 		if len(matches) > 0 {
-			return refuse("session %s is in another agent-deck profile (%s, not %s): pass --profile %s to adopt it there", matches[0].ID, adoptProfile(matches[0].Profile), profile, adoptProfile(matches[0].Profile))
+			return refuse("session %s is in another agent-deck profile (%s, not the lead's %s): cross-profile parents do not work", matches[0].ID, adoptProfile(matches[0].Profile), adoptProfile(lead.Profile))
 		}
 		return refuse("agent-deck session %q not found", args[1])
 	}

@@ -226,24 +226,24 @@ func TestAdoptNamesTheProfile(t *testing.T) {
 	}
 }
 
-// adopt --profile picks the target in that profile; without it, the lead's own profile decides
-func TestAdoptProfileSelectsTheTarget(t *testing.T) {
+// adopt never crosses profiles (ADOPT-1: cross-profile parents do not work): a target outside the lead's profile is
+// refused, and so is a --profile other than the lead's, before any session changes
+func TestAdoptStaysInTheLeadsProfile(t *testing.T) {
 	r := newAdoptRig(t)
 	r.session("ad-1", "claude", "work")
 	t.Setenv("FAKE_CURRENT", `{"id":"lead-1","profile":"personal"}`)
 	t.Setenv("AGENTDECK_PROFILE", "personal")
-	if code, out := horde(t, "adopt", r.task, "worker"); code != 1 || !strings.Contains(out, "in another agent-deck profile (work, not personal): pass --profile work") {
-		t.Fatalf("without --profile: exit %d:\n%s", code, out)
-	}
-	r.untouched()
-	code, out := horde(t, "adopt", "--profile", "work", r.task, "worker")
-	if code != 0 || lastOf(out) != "adopt: ok" {
-		t.Fatalf("--profile work: exit %d:\n%s", code, out)
-	}
-	for _, want := range []string{"-p work session show ad-1", "-p work session set-parent ad-1 lead-1", "-p work session send ad-1 "} {
-		if !strings.Contains(r.log(), want) {
-			t.Errorf("log lacks %q:\n%s", want, r.log())
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"adopt", r.task, "worker"}, "in another agent-deck profile (work, not the lead's personal): cross-profile parents do not work"},
+		{[]string{"adopt", "--profile", "work", r.task, "worker"}, "--profile work is not the lead's agent-deck profile personal"},
+	} {
+		if code, out := horde(t, c.args...); code != 1 || !strings.Contains(out, c.want) || strings.Contains(out, "pass --profile") {
+			t.Errorf("%q: exit %d:\n%s", c.args, code, out)
 		}
+		r.untouched()
 	}
 }
 
