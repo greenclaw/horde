@@ -282,11 +282,11 @@ func TestStopGaveUpRecordsTreeAndSession(t *testing.T) {
 		}
 	})
 
-	t.Run("fallback when git toplevel cannot answer", func(t *testing.T) {
+	t.Run("cwd inside git dir leaves tree empty", func(t *testing.T) {
 		testkit.FbHome(t)
 		mainDir, taskDir := testkit.TaskFixture(t)
-		gitSub := filepath.Join(mainDir, ".git", "hooks")
-		if err := os.MkdirAll(gitSub, 0o755); err != nil {
+		gitSub := filepath.Join(mainDir, ".git", "worktrees", "wt")
+		if _, err := os.Stat(gitSub); err != nil {
 			t.Fatal(err)
 		}
 		tr := testkit.ExecTranscript(t, mainDir)
@@ -298,8 +298,8 @@ func TestStopGaveUpRecordsTreeAndSession(t *testing.T) {
 		if !ok || !sc.GaveUp {
 			t.Fatalf("expected give-up stop-check, got ok=%v sc=%+v", ok, sc)
 		}
-		if !filepath.IsAbs(sc.Tree) || !repo.SamePath(sc.Tree, mainDir) {
-			t.Fatalf("stop-check.json tree = %q, want fallback checkout root %q", sc.Tree, mainDir)
+		if sc.Tree != "" {
+			t.Fatalf("stop-check.json tree = %q, want empty when cwd is inside .git", sc.Tree)
 		}
 	})
 }

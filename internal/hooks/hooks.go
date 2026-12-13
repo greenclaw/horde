@@ -474,7 +474,7 @@ func stopHook(ev map[string]any) string {
 	guardPath := filepath.Join(sessions, key+".guard.json")
 	if len(problems) == 0 {
 		sc.OK, sc.ReportSHA256, sc.Head = true, report.FileSum(filepath.Join(taskDir, "report.json")), head
-		sc.Tree = stopTree(cwd)
+		sc.Tree, _ = repo.GitOut("-C", cwd, "rev-parse", "--show-toplevel")
 		// Untracked files count (ignored ones do not): a new file never added is work the head does not hold.
 		st, err := repo.GitOut("-C", cwd, "status", "--porcelain", "--untracked-files=normal")
 		sc.Dirty = err != nil || st != ""
@@ -489,7 +489,8 @@ func stopHook(ev map[string]any) string {
 		g.Count, g.Gave = old.Count, old.Gave
 	}
 	if g.Count >= maxBlocks {
-		sc.GaveUp, sc.Problems, sc.Tree = true, problems, stopTree(cwd)
+		sc.GaveUp, sc.Problems = true, problems
+		sc.Tree, _ = repo.GitOut("-C", cwd, "rev-parse", "--show-toplevel")
 		_ = repo.WriteJSONMode(filepath.Join(taskDir, "stop-check.json"), sc, 0o600)
 		if !g.Gave { // one row at the moment of giving up, none for later stops
 			g.Gave = true
@@ -509,14 +510,6 @@ func stopHook(ev map[string]any) string {
 	feedback.RecordRefusal(main, sessionID, repo.Str(ev, "agent_id"), taskDir, problems, false)
 	out, _ := json.Marshal(map[string]string{"decision": "block", "reason": reason})
 	return string(out)
-}
-
-// stopTree returns the checkout root holding cwd: git's own toplevel, else TreeRoot when git cannot answer.
-func stopTree(cwd string) string {
-	if top, err := repo.GitOut("-C", cwd, "rev-parse", "--show-toplevel"); err == nil && filepath.IsAbs(top) {
-		return top
-	}
-	return report.TreeRoot(cwd)
 }
 
 // nothingCommitted refuses a session-mode claim whose head is still the brief's Base while the report lists changed
