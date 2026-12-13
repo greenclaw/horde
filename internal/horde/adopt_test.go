@@ -320,8 +320,8 @@ func TestAdoptChecksThePlanCritiqueRecord(t *testing.T) {
 		}
 		code, out := horde(t, "adopt", r.task, "worker")
 		if record != "" {
-			if code != 0 {
-				t.Errorf("with the record: exit %d:\n%s", code, out)
+			if code != 0 || !strings.Contains(r.log(), "session send ad-1 Task T1: ") {
+				t.Errorf("with the record: exit %d:\n%s\n%s", code, out, r.log())
 			}
 			continue
 		}
