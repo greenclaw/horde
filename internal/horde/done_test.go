@@ -731,12 +731,22 @@ func TestShipKeepSkipsCleanupAndDoneCleansLater(t *testing.T) {
 	if rec := readShip(t, filepath.Join(r.task, "ship.json")); rec["pr"] != float64(7) || rec["pr_head"] != r.head {
 		t.Errorf("ship.json: %v", rec)
 	}
+	wantTail := "  #7, cleanup pending: horde done " + r.task + "\n"
+	if code, listed := horde(t, "tasks", r.main); code != 0 || !strings.Contains(listed, "shipped") || !strings.HasSuffix(listed, wantTail) {
+		t.Errorf("tasks after ship --keep: %d %q", code, listed)
+	}
 	code, out = horde(t, "done", r.task)
 	if !strings.Contains(r.log(), "gh pr view 7 --json state") {
 		t.Errorf("the merge was not proven through the pull request:\n%s", r.log())
 	}
 	if code != 0 || lastOf(out) != "done: ok" || r.hasTree() || r.hasBranch() || !strings.Contains(r.log(), "remove ad-1") {
 		t.Errorf("%d tree %v branch %v\n%s", code, r.hasTree(), r.hasBranch(), out)
+	}
+	if code, listed := horde(t, "tasks", r.main); code != 0 || strings.Contains(listed, "T1") {
+		t.Errorf("tasks after done: %d %q", code, listed)
+	}
+	if code, all := horde(t, "tasks", "--all", r.main); code != 0 || !strings.Contains(all, "shipped") || !strings.HasSuffix(all, "  #7\n") {
+		t.Errorf("tasks --all after done: %d %q", code, all)
 	}
 }
 

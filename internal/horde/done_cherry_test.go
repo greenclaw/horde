@@ -303,11 +303,23 @@ func TestDoneRecordsAProvenMerge(t *testing.T) {
 				t.Errorf("%+v", rec)
 			}
 			wantMode(t, filepath.Join(r.task, "ship.json"), 0o600)
-			if _, listed := horde(t, "tasks", r.main); strings.Contains(listed, "T1") {
-				t.Errorf("still listed: %s", listed)
-			}
-			if _, all := horde(t, "tasks", "--all", r.main); !strings.Contains(all, "shipped") || !strings.HasSuffix(all, "  main\n") {
-				t.Errorf("%s", all)
+			_, listed := horde(t, "tasks", r.main)
+			_, all := horde(t, "tasks", "--all", r.main)
+			if c.code == 0 {
+				if strings.Contains(listed, "T1") {
+					t.Errorf("still listed: %s", listed)
+				}
+				if !strings.Contains(all, "shipped") || !strings.HasSuffix(all, "  main\n") {
+					t.Errorf("%s", all)
+				}
+			} else {
+				wantTail := "  main, cleanup pending: horde done " + r.task + "\n"
+				if !strings.Contains(listed, "shipped") || !strings.HasSuffix(listed, wantTail) {
+					t.Errorf("tasks: %q, want tail %q", listed, wantTail)
+				}
+				if all != listed {
+					t.Errorf("tasks --all: %q, want %q", all, listed)
+				}
 			}
 		})
 	}
