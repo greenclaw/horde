@@ -12,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 
@@ -49,24 +48,21 @@ type occurrence struct {
 	file    string
 	key     string
 	trigger string // refusals: what the sample must show
-	eval    string // refusals delivered as a script result: the script's number
 }
 
 // rowEvent is one event found in a row.
 type rowEvent struct {
-	id                 eventID
-	key, trigger, eval string
+	id           eventID
+	key, trigger string
 }
 
 var (
 	// A tool name is word characters (MCP names add "-"), so a quoted "PreToolUse:<Tool> hook error" is not one.
-	// A refusal is the prefix opening the result, right after <tool_use_error>, or right after "Permission denied for <Tool>: "
-	// (also inside a script result's <refused> block or message field); the same words mid-text, in a file a tool read,
-	// a diff or grep output, are not one (DIGEST-LABEL).
-	refusalRe  = regexp.MustCompile(`(?:\A|<tool_use_error>|Permission denied for [\w-]+: )PreToolUse:([\w-]+) hook error: `)
+	// A refusal opens the refused call's own error result, bare or after <tool_use_error> and "Permission denied for <Tool>: ".
+	// The same words in a successful result, or later in any result, are quoted
+	// text (a script's output, a file read, a report); a script's refused inner call has a row of its own (DIGEST-QUOTE).
+	refusalRe  = regexp.MustCompile(`\A(?:<tool_use_error>)?(?:Permission denied for [\w-]+: )?PreToolUse:([\w-]+) hook error: `)
 	backtickRe = regexp.MustCompile("`([^`]*)`")
-	// the header of a script's result when another call (Poll) delivers it
-	evalRe = regexp.MustCompile(`<event [^>]*kind="repl-eval"[^>]* eval="(\d+)"`)
 )
 
 func refusalKey(tool, reason string) string {
@@ -97,35 +93,22 @@ func rowEvents(row map[string]any, add func(rowEvent)) {
 	blocks, _ := content.([]any)
 	for _, b := range blocks {
 		item, ok := b.(map[string]any)
-		if !ok || item["type"] != "tool_result" {
+		if !ok || item["type"] != "tool_result" || item["is_error"] != true {
 			continue
 		}
 		text := strings.Join(partsText(item["content"]), "")
-		full, skipped := text, 0 // skipped: what precedes text inside full
-		// A script result lists a refused call twice: in its <refused> block and again as "[error] …" in the output.
-		// With a block, only the block counts.
-		if i := strings.Index(text, "<refused>"); i >= 0 {
-			skipped = i + len("<refused>")
-			text, _, _ = strings.Cut(text[skipped:], "</refused>")
+		m := refusalRe.FindStringSubmatchIndex(text)
+		if m == nil {
+			continue
 		}
-		for i, m := range refusalRe.FindAllStringSubmatchIndex(text, -1) {
-			reason, _, _ := strings.Cut(text[m[1]:], "\n")
-			reason, _, _ = strings.Cut(reason, "</tool_use_error>")
-			// a script result carries the reason with HTML entities, one quoting another twice: one refusal, one label
-			for plain := html.UnescapeString(reason); plain != reason; plain = html.UnescapeString(reason) {
-				reason = plain
-			}
-			reason = strings.TrimRight(reason, `",.`) // the same refusal quoted in a script result (refused: "…." / message: "…",) gets the same label
-			id := repo.Str(item, "tool_use_id")
-			if i > 0 { // several refused calls in one script result: one event each
-				id += "#" + strconv.Itoa(i)
-			}
-			eval := ""
-			if all := evalRe.FindAllStringSubmatch(full[:skipped+m[0]], -1); all != nil {
-				eval = all[len(all)-1][1]
-			}
-			add(rowEvent{eventID{eventRefusal, id}, refusalKey(text[m[2]:m[3]], reason), triggerOf(reason), eval})
+		reason, _, _ := strings.Cut(text[m[1]:], "\n")
+		reason, _, _ = strings.Cut(reason, "</tool_use_error>")
+		// a reason can carry HTML entities, one quoting another twice: one refusal, one label
+		for plain := html.UnescapeString(reason); plain != reason; plain = html.UnescapeString(reason) {
+			reason = plain
 		}
+		reason = strings.TrimRight(reason, `",.`)
+		add(rowEvent{eventID{eventRefusal, repo.Str(item, "tool_use_id")}, refusalKey(text[m[2]:m[3]], reason), triggerOf(reason)})
 	}
 	if row["type"] != "user" || row["isMeta"] != true {
 		return
@@ -250,7 +233,7 @@ func (d *digest) readEvents(path string, kind int, buf []byte, events map[eventI
 		for _, e := range found {
 			old, seen := events[e.id]
 			if e.id.id != "" && (!seen || at.Before(old.at) || at.Equal(old.at) && kind < old.kind) {
-				events[e.id] = occurrence{at: at, kind: kind, file: path, key: e.key, trigger: e.trigger, eval: e.eval}
+				events[e.id] = occurrence{at: at, kind: kind, file: path, key: e.key, trigger: e.trigger}
 			}
 		}
 		return true
