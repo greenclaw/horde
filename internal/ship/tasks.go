@@ -98,23 +98,18 @@ func listLocalBranches(main string) (map[string]bool, error) {
 }
 
 // cleanupPending reports whether a shipped session-mode task still has a linked worktree or a task branch waiting for
-// horde done. Subagent tasks have nothing for horde done to clean. Unreadable brief.md or stop-check.json files are
-// warned on stderr instead of silently treated as absent.
+// horde done. Subagent tasks and tasks whose tree is the main checkout are skipped (horde done does not clean them).
+// Unreadable brief.md or stop-check.json files are warned on stderr instead of silently treated as absent.
 func cleanupPending(main, td, id string, wts []deck.WorktreeEntry, branches map[string]bool, stderr io.Writer) bool {
 	brief, err := os.ReadFile(filepath.Join(td, "brief.md"))
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return false
+		if !errors.Is(err, os.ErrNotExist) {
+			fmt.Fprintf(stderr, "horde: warning: %s: brief.md: %v\n", id, err)
 		}
-		fmt.Fprintf(stderr, "horde: warning: %s: brief.md: %v\n", id, err)
-	} else if m := report.ModeRe.FindSubmatch(brief); m == nil || string(m[1]) != "session" {
 		return false
 	}
-	wantBranches := taskBranches(id)
-	for _, b := range wantBranches {
-		if branches[b] {
-			return true
-		}
+	if m := report.ModeRe.FindSubmatch(brief); m == nil || string(m[1]) != "session" {
+		return false
 	}
 	var scTree string
 	switch sc, err := report.ReadStopCheck(td); {
@@ -123,20 +118,31 @@ func cleanupPending(main, td, id string, wts []deck.WorktreeEntry, branches map[
 		case sc.Tree == "":
 		case !filepath.IsAbs(sc.Tree):
 			fmt.Fprintf(stderr, "horde: warning: %s: stop-check.json tree %q is not an absolute path\n", id, sc.Tree)
-		case !repo.SamePath(sc.Tree, main):
+		case repo.SamePath(sc.Tree, main):
+			return false
+		default:
 			scTree = sc.Tree
 		}
 	case !errors.Is(err, os.ErrNotExist):
 		fmt.Fprintf(stderr, "horde: warning: %s: stop-check.json: %v\n", id, err)
 	}
+	wantBranches := taskBranches(id)
 	for _, wt := range wts {
 		if repo.SamePath(wt.Path, main) {
+			if scTree == "" && slices.Contains(wantBranches, wt.Branch) {
+				return false
+			}
 			continue
 		}
 		if scTree != "" && repo.SamePath(wt.Path, scTree) {
 			return true
 		}
 		if slices.Contains(wantBranches, wt.Branch) {
+			return true
+		}
+	}
+	for _, b := range wantBranches {
+		if branches[b] {
 			return true
 		}
 	}

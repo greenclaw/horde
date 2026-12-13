@@ -195,11 +195,20 @@ func TestTasksShippedCleanupNotPendingCases(t *testing.T) {
 		"stop-check.json": r.stopCheckJSON(r.main),
 	})
 
-	// Session task whose stop-check points to main checkout (main is never a pending linked worktree).
+	// Session task whose stop-check points to main checkout, even with a branch matching the task's name:
+	// horde done refuses the main checkout, so it must not be flagged pending.
+	testkit.Git(t, r.main, "branch", "task/B-MAIN")
 	r.writeTask("B-MAIN", map[string]string{
 		"brief.md":        "# Task B-MAIN\nMode: session\n",
 		"ship.json":       `{"ok":true,"pr":11}`,
 		"stop-check.json": r.stopCheckJSON(r.main),
+	})
+
+	// Session task without stop-check.json whose task branch is checked out in main: horde done refuses main.
+	testkit.Git(t, r.main, "checkout", "-q", "-b", "task/B-MAIN-BRANCH")
+	r.writeTask("B-MAIN-BRANCH", map[string]string{
+		"brief.md":  "# Task B-MAIN-BRANCH\nMode: session\n",
+		"ship.json": `{"ok":true,"pr":13}`,
 	})
 
 	// Closed task with a branch still present (horde close intentionally keeps branches).
@@ -223,6 +232,7 @@ func TestTasksShippedCleanupNotPendingCases(t *testing.T) {
 	wantAll := "" +
 		"A-SUB  shipped  2026-12-10  #10\n" +
 		"B-MAIN  shipped  2026-12-10  #11\n" +
+		"B-MAIN-BRANCH  shipped  2026-12-10  #13\n" +
 		"C-CLOSED  closed  2026-12-10  superseded\n" +
 		"T-1  shipped  2026-12-10  #12\n"
 	if code, out, errOut := r.runTasks("--all", r.main); code != 0 || errOut != "" || out != wantAll {
@@ -231,6 +241,33 @@ func TestTasksShippedCleanupNotPendingCases(t *testing.T) {
 }
 
 func TestTasksShippedCleanupErrorsAreNotSilent(t *testing.T) {
+	t.Run("unreadable brief.md warns on stderr and does not assume session mode", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root ignores chmod 000")
+		}
+		r := newKeptRig(t)
+		testkit.Git(t, r.main, "branch", "task/A-UNREAD")
+		td := r.writeTask("A-UNREAD", map[string]string{
+			"brief.md":  "# Task A-UNREAD\nMode: subagent\n",
+			"ship.json": `{"ok":true,"pr":16}`,
+		})
+		briefPath := filepath.Join(td, "brief.md")
+		if err := os.Chmod(briefPath, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(briefPath, 0o644) })
+		code, out, errOut := r.runTasks(r.main)
+		if code != 0 {
+			t.Fatalf("code=%d err=%q", code, errOut)
+		}
+		if !strings.Contains(errOut, "A-UNREAD") || !strings.Contains(errOut, "brief.md") {
+			t.Errorf("expected warning for unreadable brief.md, got stderr=%q", errOut)
+		}
+		if out != "" {
+			t.Errorf("unreadable brief.md should not assume Mode: session, got out=%q", out)
+		}
+	})
+
 	t.Run("corrupt stop-check warns on stderr", func(t *testing.T) {
 		r := newKeptRig(t)
 		r.writeTask("A-CORRUPT", map[string]string{
