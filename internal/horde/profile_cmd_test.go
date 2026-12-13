@@ -63,6 +63,17 @@ func TestProfileSetLabelledShipCommand(t *testing.T) {
 	}
 }
 
+// none only switches horde gate's regeneration off, so a beck may set it; every command value stays refused.
+func TestProfileSetRegenerableNone(t *testing.T) {
+	main, p := profileSetRepo(t, "# p\nRegenerable: TODO (default: none) <!-- derived: x --><!-- kept -->\n")
+	if code, out := profileSet(main, "Regenerable", "none"); code != 0 {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+	if got := testkit.Read(t, p); got != "# p\nRegenerable: none<!-- kept -->\n" {
+		t.Errorf("profile:\n%s", got)
+	}
+}
+
 func TestProfileSetAppendsMissingKey(t *testing.T) {
 	main, p := profileSetRepo(t, profileMD)
 	if code, out := profileSet(main, "Lint", "make lint", "semgrep"); code != 0 {
@@ -85,6 +96,7 @@ func TestProfileSetRefusals(t *testing.T) {
 		{"Ship command (the lead runs it through `horde ship`; `{pr}` is the pull request number)", "make ship"},
 		{"Post-accept paths", "**"}, {"- post-accept paths", "docs/**"},
 		{"- Ship command", "make ship"}, {"- - Ship command", "x"}, {"* Code dirs", "none"}, {"  + Beck", "on"},
+		{"Regenerable", "a.txt -> sh x"}, {"Regenerable", "None"}, {"Regenerablex", "none"},
 		{"Lint\nBeck", "on"}, {"", "x"}, {"a:b", "x"}, {"a <!-- c", "x"}, {"Lint", ""}, {"Lint", "a\nBeck: on"},
 	} {
 		if code, out := profileSet(main, args...); code != 1 || !strings.Contains(out, "refused") {
