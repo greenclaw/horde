@@ -49,6 +49,7 @@ func newAdoptRig(t *testing.T) *adoptRig {
 	fake := filepath.Join(base, "bin", "agent-deck")
 	testkit.Executable(t, fake, `#!/bin/sh
 printf '%s\n' "$*" >> "$FAKE/log"
+printf '%s %s\n' "${AGENTDECK_PROFILE-<unset>}" "$*" >> "$FAKE/envlog"
 [ "$1" = -p ] && shift 2
 case "$1 $2" in
 "session current")
@@ -330,4 +331,20 @@ func TestAdoptChecksThePlanCritiqueRecord(t *testing.T) {
 		}
 		r.untouched()
 	}
+}
+
+func TestAdoptStripsAgentDeckProfileEnv(t *testing.T) {
+	r := newAdoptRig(t)
+	t.Setenv("AGENTDECK_PROFILE", "ghost")
+	code, out := horde(t, "adopt", r.task, "worker")
+	if code != 0 || lastOf(out) != "adopt: ok" {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+	assertNoProfileEnv(t, filepath.Join(r.fake, "envlog"),
+		"-p default session current --json",
+		"-p default list --json -all",
+		"-p default session show ad-1 --json",
+		"-p default session set-parent ad-1 lead-1",
+		"-p default session send ad-1 ",
+	)
 }

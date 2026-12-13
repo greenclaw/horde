@@ -127,7 +127,7 @@ func runAdopt(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return refuse("%v", err)
 	}
-	current, err := repo.DoneRun(".", "agent-deck", deck.DeckArgs(profile, "session", "current", "--json")...)
+	current, err := deck.Run(".", deck.DeckArgs(profile, "session", "current", "--json")...)
 	if err != nil {
 		return refuse("not inside an agent-deck session: %v", err)
 	}
@@ -138,7 +138,7 @@ func runAdopt(args []string, stdout, stderr io.Writer) int {
 	if profileFlag != "" && profileFlag != adoptProfile(lead.Profile) {
 		return refuse("--profile %s is not the lead's agent-deck profile %s: adopt links the session to the lead, and cross-profile parents do not work", profileFlag, adoptProfile(lead.Profile))
 	}
-	list, err := repo.DoneRun(".", "agent-deck", deck.DeckArgs(profile, "list", "--json", "-all")...)
+	list, err := deck.Run(".", deck.DeckArgs(profile, "list", "--json", "-all")...)
 	if err != nil {
 		return refuse("%v", err)
 	}
@@ -173,7 +173,7 @@ func runAdopt(args []string, stdout, stderr io.Writer) int {
 	if target.Tool != "claude" {
 		return refuse("session %s is not claude (tool %q)", target.ID, target.Tool)
 	}
-	shown, err := repo.DoneRun(".", "agent-deck", deck.DeckArgs(tp, "session", "show", target.ID, "--json")...)
+	shown, err := deck.Run(".", deck.DeckArgs(tp, "session", "show", target.ID, "--json")...)
 	if err != nil {
 		return refuse("%v", err)
 	}
@@ -217,7 +217,7 @@ func runAdopt(args []string, stdout, stderr io.Writer) int {
 	if lead.Parent != "" {
 		parent = lead.Parent
 	}
-	if _, err := repo.DoneRun(".", "agent-deck", deck.DeckArgs(tp, "session", "set-parent", target.ID, parent)...); err != nil {
+	if _, err := deck.Run(".", deck.DeckArgs(tp, "session", "set-parent", target.ID, parent)...); err != nil {
 		return refuse("%v", err)
 	}
 	fmt.Fprintf(stdout, "adopt: parent set to %s\n", parent)
@@ -238,7 +238,7 @@ func adoptSend(profile, target, launch string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), adoptSendTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "agent-deck", deck.DeckArgs(profile, "session", "send", target, launch)...)
-	cmd.Dir, cmd.WaitDelay = ".", 5*time.Second
+	cmd.Dir, cmd.Env, cmd.WaitDelay = ".", deck.Env(), 5*time.Second
 	_, err := cmd.Output()
 	if err == nil {
 		return nil
