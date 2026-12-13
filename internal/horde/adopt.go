@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"horde/internal/deck"
+	"horde/internal/gate"
 	"horde/internal/hooks"
 	"horde/internal/repo"
 	"horde/internal/report"
@@ -101,6 +102,10 @@ func runAdopt(args []string, stdout, stderr io.Writer) int {
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return refuse("%v", err)
 		}
+	}
+
+	if why := gate.CritiqueRefusal(task); why != "" {
+		return refuse("%s", why)
 	}
 
 	launchPath := filepath.Join(task, "launch.txt")
