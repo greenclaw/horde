@@ -64,30 +64,54 @@ func TestEffectiveBase(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			main, a := stackedOrigin(t, c.commits, c.mode, c.del)
-			if base, note := EffectiveBase(context.Background(), main, "A", a); base != c.base || note != c.note {
-				t.Errorf("got %q, %q; want %q, %q", base, note, c.base, c.note)
+			b := EffectiveBase(context.Background(), main, "A", a)
+			if b.Name != c.base || b.Note != c.note || b.Gone != c.del || b.Unproven != (c.note == unproven) || b.Err != nil {
+				t.Errorf("got %+v; want %q, %q", b, c.base, c.note)
 			}
 		})
 	}
 }
 
-// A failing ls-remote is a network error, not a deleted branch; no origin remote or an unusable name keeps the branch.
+// The origin/ prefix is dropped for the lookup, as ship and done drop it: a live origin/A is not gone, and the name
+// stays as written.
+func TestEffectiveBaseOriginPrefix(t *testing.T) {
+	main, a := stackedOrigin(t, 1, "merge", false)
+	if b := EffectiveBase(context.Background(), main, "origin/A", a); b.Name != "origin/A" || b.Note != "" || b.Gone {
+		t.Errorf("live origin/A: %+v", b)
+	}
+	main, a = stackedOrigin(t, 1, "merge", true)
+	if b := EffectiveBase(context.Background(), main, "origin/A", a); b.Name != "main" || b.Unproven {
+		t.Errorf("gone origin/A: %+v", b)
+	}
+}
+
+// No Base commit is not proven; a git failure inside the proof (an unknown commit) is named in the note, not called a
+// squash; both hold the ship for the lead.
+func TestEffectiveBaseUnprovenNotes(t *testing.T) {
+	main, _ := stackedOrigin(t, 1, "merge", true)
+	if b := EffectiveBase(context.Background(), main, "A", ""); b.Name != "main" || !b.Unproven || !strings.Contains(b.Note, "not proven (a squash?)") {
+		t.Errorf("no Base commit: %+v", b)
+	}
+	if b := EffectiveBase(context.Background(), main, "A", "deadbeef"); b.Name != "main" || !b.Unproven || !strings.Contains(b.Note, "merge into main not checked (") {
+		t.Errorf("unknown commit: %+v", b)
+	}
+}
+
+// A failing ls-remote is a network error, not a deleted branch: the branch as written, the error named; no origin
+// remote or an unusable name keeps the branch silently.
 func TestEffectiveBaseKeepsTheBranch(t *testing.T) {
 	main, a := stackedOrigin(t, 1, "merge", true)
-	if base, note := EffectiveBase(context.Background(), main, "A", ""); base != "main" || !strings.Contains(note, "not proven") {
-		t.Errorf("no Base commit: got %q, %q; want main, not proven", base, note)
-	}
-	for name, c := range map[string]struct{ branch, sha string }{"option": {"-A", a}, "refspec": {"A:x", a}} {
-		if base, note := EffectiveBase(context.Background(), main, c.branch, c.sha); base != c.branch || note != "" {
-			t.Errorf("%s: got %q, %q", name, base, note)
+	for name, branch := range map[string]string{"option": "-A", "refspec": "A:x"} {
+		if b := EffectiveBase(context.Background(), main, branch, a); b.Name != branch || b.Note != "" || b.Err != nil {
+			t.Errorf("%s: %+v", name, b)
 		}
 	}
 	testkit.Git(t, main, "remote", "set-url", "origin", filepath.Join(t.TempDir(), "gone.git"))
-	if base, note := EffectiveBase(context.Background(), main, "A", a); base != "A" || note != "" {
-		t.Errorf("ls-remote failing: got %q, %q", base, note)
+	if b := EffectiveBase(context.Background(), main, "A", a); b.Name != "A" || b.Note != "" || b.Gone || b.Err == nil || !strings.Contains(b.Err.Error(), "git ls-remote --heads origin refs/heads/A") {
+		t.Errorf("ls-remote failing: %+v", b)
 	}
 	testkit.Git(t, main, "remote", "remove", "origin")
-	if base, note := EffectiveBase(context.Background(), main, "A", a); base != "A" || note != "" {
-		t.Errorf("no origin: got %q, %q", base, note)
+	if b := EffectiveBase(context.Background(), main, "A", a); b.Name != "A" || b.Note != "" || b.Err != nil {
+		t.Errorf("no origin: %+v", b)
 	}
 }

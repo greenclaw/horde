@@ -415,11 +415,16 @@ func effectiveBase(main, header string, w io.Writer) string {
 	if s := report.BaseRe.FindStringSubmatch(header); s != nil {
 		sha = s[1]
 	}
-	base, note := repo.EffectiveBase(context.Background(), main, strings.TrimPrefix(m[1], "origin/"), sha)
-	if note != "" && w != nil {
-		fmt.Fprintln(w, note)
+	branch := strings.TrimPrefix(m[1], "origin/")
+	b := repo.EffectiveBase(context.Background(), main, branch, sha)
+	switch {
+	case w == nil:
+	case b.Note != "":
+		fmt.Fprintln(w, b.Note)
+	case b.Gone && b.Err != nil:
+		fmt.Fprintf(w, "warning: base: %s is gone from origin, but origin's default branch could not be read (%s); using %s\n", branch, repo.OneLine(b.Err.Error(), 200), branch)
 	}
-	return base
+	return b.Name
 }
 
 // lastLine remembers the last non-empty line written through it.

@@ -138,7 +138,7 @@ func RunGate(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	var regenTo string
 	if err := treeAt(sc.Tree, sc.Head); err != nil {
 		// a regeneration moved the tree to its merge; the claim stands for it (regen.json, repo.RegenMerged)
-		to, rerr := regenHead(dir, sc, eff.get)
+		to, rerr := regenHead(dir, sc, eff.resolve)
 		switch {
 		case rerr != nil:
 			return refuse("%v (regen.json: %s); the executor must claim completion again", err, repo.OneLine(rerr.Error(), 200))
@@ -376,7 +376,7 @@ type effBase struct {
 	ctx               context.Context
 	say               func(string)
 	main, branch, sha string
-	got               string
+	res               repo.Base
 }
 
 // newEffBase is the resolver of the task in dir, from the header of its brief; say prints the note.
@@ -391,41 +391,51 @@ func newEffBase(dir string, say func(string)) *effBase {
 			b.sha = m[1]
 		}
 	}
-	b.got = b.branch
+	b.res.Name = b.branch
 	if common, err := repo.CommonDir(dir); err == nil {
 		b.main = filepath.Dir(common)
 	}
 	return b
 }
 
-// get is the effective base branch: the brief's, or origin's default branch for one merged and deleted.
-func (b *effBase) get() string {
+// resolve is the effective base (repo.EffectiveBase): the brief's branch, or origin's default branch for one gone from
+// origin. It prints the note once, or a warning when the branch is gone but the default branch could not be read.
+func (b *effBase) resolve() repo.Base {
 	b.once.Do(func() {
 		if b.main == "" || !usableRef(b.branch) {
 			return
 		}
-		var note string
-		b.got, note = repo.EffectiveBase(b.ctx, b.main, b.branch, b.sha)
-		if note != "" && b.say != nil {
-			b.say(note)
+		b.res = repo.EffectiveBase(b.ctx, b.main, b.branch, b.sha)
+		switch {
+		case b.say == nil:
+		case b.res.Note != "":
+			b.say(b.res.Note)
+		case b.res.Gone && b.res.Err != nil:
+			b.say(fmt.Sprintf("warning: base: %s is gone from origin, but origin's default branch could not be read (%s); using %s", b.branch, repo.OneLine(b.res.Err.Error(), 200), b.branch))
 		}
 	})
-	return b.got
+	return b.res
 }
+
+// get is resolve's branch.
+func (b *effBase) get() string { return b.resolve().Name }
 
 // baseBranch is the brief's Base branch as origin holds it (effBase), resolved once per run under the run's context
 // and printed through say; a gateRun built without one resolves its own branch and Base.
-func (g *gateRun) baseBranch() string {
+func (g *gateRun) baseBranch() string { return g.effective().Name }
+
+// effective is the run's effective base (effBase.resolve).
+func (g *gateRun) effective() repo.Base {
 	g.effOnce.Do(func() {
 		if g.eff == nil {
-			g.eff = &effBase{branch: g.branch, sha: g.base, got: g.branch}
+			g.eff = &effBase{branch: g.branch, sha: g.base, res: repo.Base{Name: g.branch}}
 			if common, err := repo.CommonDir(g.dir); err == nil {
 				g.eff.main = filepath.Dir(common)
 			}
 		}
 		g.eff.ctx, g.eff.say = g.ctx, g.say
 	})
-	return g.eff.get()
+	return g.eff.resolve()
 }
 
 // isAncestor: a is b or an ancestor of b in tree.

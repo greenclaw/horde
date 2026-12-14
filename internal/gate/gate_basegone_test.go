@@ -83,6 +83,23 @@ func TestGateBaseGoneUsesTheDefaultBranch(t *testing.T) {
 	}
 }
 
+// Reviewer F2 of 855aae2: a Base line written origin/<branch> names a live branch; it is not gone, and the gate keeps
+// the name as written (no note, no default branch).
+func TestGateBaseOriginPrefixIsNotGone(t *testing.T) {
+	g, out, _ := proseRig(t, "session")
+	main := filepath.Dir(filepath.Dir(filepath.Dir(g.dir)))
+	bare := filepath.Join(t.TempDir(), "origin.git")
+	testkit.Git(t, main, "clone", "-q", "--bare", main, bare)
+	testkit.Git(t, main, "remote", "add", "origin", bare)
+	g.branch = "origin/main"
+	if b := g.effective(); b.Name != "origin/main" || b.Gone || b.Note != "" {
+		t.Errorf("effective base %+v", b)
+	}
+	if strings.Contains(out.String(), "base: ") {
+		t.Errorf("a note for a live branch:\n%s", out)
+	}
+}
+
 // An ls-remote that fails is a network error, not a deleted branch: today's fetch failure, warning and fallback to the
 // brief's Base, no note.
 func TestGateBaseGoneOtherwiseKeepsTheBranch(t *testing.T) {

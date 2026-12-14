@@ -80,6 +80,16 @@ func TestGateRegenOnAGoneBase(t *testing.T) {
 			if rec, ok := r.regenJSON(); !ok || rec.Ref != "origin/main" || rec.From != claimed || rec.To != head {
 				t.Errorf("regen.json: %+v", rec)
 			}
+			// silent-failure F2 of 855aae2: an origin that cannot be read is named, not taken for a bad regen.json
+			url := testkit.Git(t, r.mainDir, "remote", "get-url", "origin")
+			testkit.Git(t, r.mainDir, "remote", "set-url", "origin", filepath.Join(t.TempDir(), "gone.git"))
+			if code, out, _ := r.gate(); code != 1 || !strings.Contains(out, "the Base branch could not be resolved on origin (git ls-remote") {
+				t.Fatalf("unreadable origin: %d %s", code, out)
+			}
+			if code, out := r.record("smoke", "pass", "ok\n"); code != 1 || !strings.Contains(out, "(regen.json: it merged \"origin/main\", not origin/A, and the Base branch could not be resolved") {
+				t.Fatalf("record, unreadable origin: %d %s", code, out)
+			}
+			testkit.Git(t, r.mainDir, "remote", "set-url", "origin", url)
 			if code, out := r.record("smoke", "pass", "ok\n"); code != 0 || !strings.Contains(out, "gate: recorded smoke pass on "+claimed[:7]) {
 				t.Fatalf("record: %d %s", code, out)
 			}
@@ -103,6 +113,29 @@ func TestShipTasksOnAGoneBase(t *testing.T) {
 	}
 	if got := testkit.Read(t, filepath.Join(r.fake, "pr7.base")); got != "main" {
 		t.Errorf("integration pull request into %q, want main", got)
+	}
+}
+
+// Reviewer F1 and silent-failure F1 of 855aae2: a Base branch absent from origin whose merge is not proven (a squash,
+// or a branch never pushed) holds the gate's ship for the lead, with the note as the reason.
+func TestGateUnprovenGoneBaseStopsForTheLead(t *testing.T) {
+	r := newShipGateRig(t, shipOn)
+	bare := filepath.Join(t.TempDir(), "origin.git")
+	testkit.Git(t, r.mainDir, "clone", "-q", "--bare", r.mainDir, bare)
+	testkit.Git(t, r.mainDir, "remote", "add", "origin", bare)
+	clone, a := stackOn(t, r.mainDir, bare)
+	testkit.Git(t, r.worktree, "reset", "-q", "--hard", a)
+	r.commitInWorktree("b.txt", "b\n", "feat: b")
+	brief := filepath.Join(r.taskDir, "brief.md")
+	testkit.Write(t, brief, strings.Replace(testkit.Read(t, brief), "Base: main @ "+r.baseSHA, "Base: A @ "+a, 1))
+	r.baseSHA = a
+	r.claim(0)
+	landA(t, r.mainDir, clone, "none", nil)
+	r.answered()
+	code, out, last := r.gate()
+	want := "gate: lead decides (" + strings.TrimSuffix(unprovenNote, "\n") + "; nothing ships on an unproven base: check that A reached main, then run horde ship " + r.taskDir + " yourself)"
+	if code != 3 || last != want || r.shipLog() != "" {
+		t.Fatalf("%d %s\nwant %s", code, out, want)
 	}
 }
 

@@ -70,6 +70,11 @@ func (g *gateRun) afterBase(delivered []sentRow, bad int) int {
 	if code, stop := g.preship(delivered, bad); stop {
 		return code
 	}
+	// a Base branch absent from origin may have shipped (a squash proves nothing) or never been pushed: the gate neither
+	// ships nor says clean on it; the lead checks, then runs horde ship
+	if b := g.effective(); b.Unproven {
+		return g.lead(fmt.Sprintf("%s; nothing ships on an unproven base: check that %s reached %s, then run horde ship %s yourself", b.Note, g.branch, b.Name, g.dir))
+	}
 	return g.shipByGate()
 }
 
@@ -432,9 +437,9 @@ func zPaths(out string) []string {
 
 // regenHead is the head an earlier run's regeneration moved the claimed head sc.Head to (regen.json): "" when there is
 // none for this claim; else the head, once the executor's tree is exactly at it and repo.RegenMerged holds for the
-// profile's Regenerable path and Post-accept paths; err says why not. base is the effective base branch (effBase.get),
+// profile's Regenerable path and Post-accept paths; err says why not. base is the effective base (effBase.resolve),
 // asked only when the record names another ref than origin's branch of the brief's Base line.
-func regenHead(dir string, sc report.StopCheck, base func() string) (string, error) {
+func regenHead(dir string, sc report.StopCheck, base func() repo.Base) (string, error) {
 	data, err := os.ReadFile(filepath.Join(dir, "regen.json"))
 	if errors.Is(err, os.ErrNotExist) {
 		return "", nil
@@ -470,8 +475,16 @@ func regenHead(dir string, sc report.StopCheck, base func() string) (string, err
 	}
 	header, _, _ := strings.Cut(string(brief), "\n## ") // only the header names the branch, as in RunGate
 	m := report.BaseBranchRe.FindStringSubmatch(header)
-	if m == nil || !usableRef(m[1]) || rec.Ref != "origin/"+m[1] && rec.Ref != "origin/"+base() {
-		return "", fmt.Errorf("it merged %q, not origin's branch of the brief's Base line", rec.Ref)
+	if m == nil || !usableRef(m[1]) {
+		return "", fmt.Errorf("it merged %q, and the brief's Base line names no branch", rec.Ref)
+	}
+	if rec.Ref != "origin/"+m[1] {
+		if b := base(); rec.Ref != "origin/"+b.Name {
+			if b.Err != nil { // a network failure is not a bad record
+				return "", fmt.Errorf("it merged %q, not origin/%s, and the Base branch could not be resolved on origin (%s)", rec.Ref, m[1], repo.OneLine(b.Err.Error(), 200))
+			}
+			return "", fmt.Errorf("it merged %q, not origin's branch of the brief's Base line", rec.Ref)
+		}
 	}
 	// treeAt runs git status (filters) and RegenMerged git merge-tree (merge drivers) in the executor's tree
 	if key, err := repo.RepoDriver(sc.Tree); err != nil {

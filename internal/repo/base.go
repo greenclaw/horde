@@ -22,38 +22,65 @@ func (v NotIn) Error() string { return string(v) }
 // commitRe is a commit id as a Base line writes it; anything else never goes to git.
 var commitRe = regexp.MustCompile(`^[0-9a-f]{7,40}$`)
 
+// Base is EffectiveBase's answer.
+type Base struct {
+	Name     string // the branch to read on origin: the brief's as written, or origin's default branch
+	Note     string // the line to print once when Name is the default branch, else ""
+	Gone     bool   // git ls-remote succeeded and origin has no such branch
+	Unproven bool   // Name is the default branch, but the Base commit is not proven in it: nothing ships unattended on it
+	Err      error  // a git call that failed; Name is then the brief's branch
+}
+
 // EffectiveBase is the branch horde reads on origin for a brief whose Base line is branch @ baseSHA: origin's default
-// branch (git ls-remote --symref origin HEAD, then fetched) when branch is gone from origin (git ls-remote --heads
-// succeeds and lists no refs/heads/<branch>), as after a ship merged the stacked-on task and deleted its branch,
-// whether or not that merge can be proven (a squash of several commits cannot, lead 2026-12-14); else branch itself,
-// whatever failed (no origin remote, a network error), so the caller's own fetch and warnings stay as they were. note
-// is the one line to print when the default branch is used, else ""; it says whether baseSHA is proven in the default
-// branch by ancestry or patch equivalence (Contains). Each git call is bounded by DoneTimeout and stops with ctx.
-func EffectiveBase(ctx context.Context, main, branch, baseSHA string) (base, note string) {
+// branch (git ls-remote --symref origin HEAD, then fetched) when branch, its origin/ prefix dropped as ship and done
+// drop it, is gone from origin (git ls-remote --heads succeeds and lists no refs/heads/<branch>), as after a ship
+// merged the stacked-on task and deleted its branch, whether or not that merge can be proven (a squash of several
+// commits cannot, lead 2026-12-14; Unproven then holds the gate's ship for the lead, since a branch never pushed is gone
+// too); else branch as written, so the caller's own fetch and warnings stay as they were (Err names a failed git call).
+// The proof is ancestry or patch equivalence (Contains); a git failure inside it is named in the note. Each git call is
+// bounded by DoneTimeout and stops with ctx.
+func EffectiveBase(ctx context.Context, main, branch, baseSHA string) Base {
+	b := Base{Name: branch}
 	if !usableBranch(branch) {
-		return branch, ""
+		return b
 	}
 	git := func(args ...string) (string, error) {
 		ctx, cancel := context.WithTimeout(ctx, DoneTimeout)
 		defer cancel()
 		out, err := exec.CommandContext(ctx, "git", append([]string{"-C", main}, args...)...).Output()
+		if ee := (*exec.ExitError)(nil); errors.As(err, &ee) && len(ee.Stderr) > 0 {
+			line, _, _ := strings.Cut(strings.TrimSpace(string(ee.Stderr)), "\n")
+			err = fmt.Errorf("%w: %s", err, line)
+		}
+		if err != nil {
+			err = fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
+		}
 		return strings.TrimRight(string(out), "\n"), err
 	}
-	if remotes, err := git("remote"); err != nil || !slices.Contains(strings.Fields(remotes), "origin") {
-		return branch, ""
+	remotes, err := git("remote")
+	if err != nil {
+		b.Err = err
+		return b
 	}
-	heads, err := git("ls-remote", "--heads", "origin", "refs/heads/"+branch)
+	if !slices.Contains(strings.Fields(remotes), "origin") {
+		return b
+	}
+	name := strings.TrimPrefix(branch, "origin/")
+	heads, err := git("ls-remote", "--heads", "origin", "refs/heads/"+name)
 	if err != nil { // a network error is not a deleted branch
-		return branch, ""
+		b.Err = err
+		return b
 	}
 	for _, line := range strings.Split(heads, "\n") {
-		if _, ref, _ := strings.Cut(line, "\t"); ref == "refs/heads/"+branch {
-			return branch, ""
+		if _, ref, _ := strings.Cut(line, "\t"); ref == "refs/heads/"+name {
+			return b
 		}
 	}
+	b.Gone = true
 	sym, err := git("ls-remote", "--symref", "origin", "HEAD")
 	if err != nil {
-		return branch, ""
+		b.Err = err
+		return b
 	}
 	def := ""
 	for _, line := range strings.Split(sym, "\n") {
@@ -62,19 +89,30 @@ func EffectiveBase(ctx context.Context, main, branch, baseSHA string) (base, not
 			break
 		}
 	}
-	if !usableBranch(def) || def == branch {
-		return branch, ""
+	if !usableBranch(def) || def == name {
+		b.Err = fmt.Errorf("origin names no usable default branch (%q)", def)
+		return b
 	}
 	// an explicit refspec: a single-branch clone or a custom fetch refspec would leave origin/<default> stale
 	if _, err := git("fetch", "-q", "origin", "+refs/heads/"+def+":refs/remotes/origin/"+def); err != nil {
-		return branch, ""
+		b.Err = err
+		return b
 	}
-	if !commitRe.MatchString(baseSHA) {
-		return def, fmt.Sprintf("base: %s is gone from origin; merge into %s not proven (a squash?): using %s", branch, def, def)
-	} else if _, err := Contains(main, "refs/remotes/origin/"+def, baseSHA); err != nil {
-		return def, fmt.Sprintf("base: %s is gone from origin; merge into %s not proven (a squash?): using %s", branch, def, def)
+	b.Name, b.Unproven = def, true
+	var notIn NotIn
+	err = NotIn("no Base commit")
+	if commitRe.MatchString(baseSHA) { // anything else never goes to git
+		_, err = Contains(main, "refs/remotes/origin/"+def, baseSHA)
 	}
-	return def, fmt.Sprintf("base: %s is gone from origin and merged into %s: using %s", branch, def, def)
+	switch {
+	case errors.As(err, &notIn):
+		b.Note = fmt.Sprintf("base: %s is gone from origin; merge into %s not proven (a squash?): using %s", branch, def, def)
+	case err != nil:
+		b.Note = fmt.Sprintf("base: %s is gone from origin; merge into %s not checked (%s): using %s", branch, def, OneLine(err.Error(), 200), def)
+	default: // proven
+		b.Note, b.Unproven = fmt.Sprintf("base: %s is gone from origin and merged into %s: using %s", branch, def, def), false
+	}
+	return b
 }
 
 // usableBranch: a name goes to git as an argument and must not read as an option or a refspec.
