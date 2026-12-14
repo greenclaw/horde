@@ -462,11 +462,13 @@ var (
 )
 
 // MergeOnly: the file has a [merge] line and no other finding, labelled or not: no other list item or label, and from
-// the first [merge] line on nothing but [merge] lines (a header may come before it). An unreadable file is not.
+// the first [merge] line on nothing but [merge] lines and their indented continuations (a header may come before it).
+// An unreadable file is not.
 func MergeOnly(file string) bool { return onlyLabel(file, mergeLine) }
 
 // OwnerOnly: the file has an [owner] line and no other finding, labelled or not: no other list item or label, and from
-// the first [owner] line on nothing but [owner] lines (a header may come before it). An unreadable file is not.
+// the first [owner] line on nothing but [owner] lines and their indented continuations (a header may come before it).
+// An unreadable file is not.
 func OwnerOnly(file string) bool { return onlyLabel(file, ownerLine) }
 
 func onlyLabel(file string, lineRe *regexp.Regexp) bool {
@@ -483,7 +485,9 @@ func onlyLabelText(text string, lineRe *regexp.Regexp) bool {
 		switch {
 		case lineRe.MatchString(line):
 			n++
-		case findingLine.MatchString(line), n > 0 && strings.TrimSpace(line) != "":
+		case findingLine.MatchString(line):
+			return false
+		case n > 0 && strings.TrimSpace(line) != "" && line[0] != ' ' && line[0] != '\t':
 			return false
 		}
 	}

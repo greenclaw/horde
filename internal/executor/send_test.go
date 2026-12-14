@@ -63,6 +63,11 @@ func TestDecisionNoteOwnerOnly(t *testing.T) {
 		owner + "- [owner] rename heading\n":                       false,
 		owner + "\n* [owner] drop third paragraph\n1. [owner] x\n": false,
 		"  [owner] bare label\n":                                   false,
+		"- [owner] shorten section 2 and\n  move the table up\n":   false,
+		"- [owner] shorten section 2 and\n\tmove the table up\n":   false,
+		owner + "  - [review] F1 | minor | a.go | x\n":             true,
+		owner + "  [review] F1 | minor | a.go | x\n":               true,
+		owner + "  - nested unlabelled finding\n":                  true,
 		owner + "- [review] F1 | minor | a.go | x\n":               true,
 		owner + "- [fix] the lead's own\n":                         true,
 		owner + "- [execution] missed spec\n":                      true,
@@ -88,7 +93,7 @@ func TestDecisionNoteOwnerOnly(t *testing.T) {
 func TestDecisionNoteOwnerDoesNotCountTowardRoundThree(t *testing.T) {
 	t.Run("one prior owner round shifts threshold to round 4", func(t *testing.T) {
 		dir := t.TempDir()
-		testkit.Write(t, filepath.Join(dir, "fix-round-1.md"), "# Owner\n\n- [owner] shorten intro\n")
+		testkit.Write(t, filepath.Join(dir, "fix-round-1.md"), "# Owner\n\n- [owner] shorten intro and\n  move the table up\n")
 		testkit.Write(t, filepath.Join(dir, "fix-round-2.md"), "- [review] F1 | minor | a.go | x\n")
 		r3 := filepath.Join(dir, "fix-round-3.md")
 		// Before fix-round-3.md exists (horde gate checks before writing it)
@@ -288,8 +293,14 @@ func TestSkillLabelMatchesTrigger(t *testing.T) {
 	if !strings.Contains(skill, "- [execution]") {
 		t.Fatal("skills/delegate/SKILL.md no longer states the label format `- [execution]`")
 	}
+	if !strings.Contains(skill, "- [owner]") {
+		t.Fatal("skills/delegate/SKILL.md no longer states the label format `- [owner]`")
+	}
 	if !escalates("fix-round-2.md", "- [execution] text\n", StatusProfileRow{Tool: "claude", Model: "sonnet"}) {
 		t.Error("the label format the skill states does not trigger the escalation")
+	}
+	if !onlyLabelText("- [owner] text\n  continued\n", ownerLine) {
+		t.Error("the [owner] label format the skill states is not accepted by OwnerOnly")
 	}
 }
 
