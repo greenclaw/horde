@@ -12,7 +12,10 @@ import (
 // A task stacked on another task's branch A whose ship merged A into origin's main and deleted it (2026-12-14): gate
 // and ship read origin's main as the base, and say so once per run.
 
-const goneNote = "base: A is gone from origin and merged into main: using main\n"
+const (
+	goneNote     = "base: A is gone from origin and merged into main: using main\n"
+	unprovenNote = "base: A is gone from origin; merge into main not proven (a squash?): using main\n"
+)
 
 // stackOn pushes branch A to origin, one commit writing stack.txt on origin's main, fetches it into main and returns
 // the clone that made it and A's tip.
@@ -104,26 +107,23 @@ func TestShipTasksOnAGoneBase(t *testing.T) {
 }
 
 // horde ship opens the pull request into origin's main and, on the next run, takes that open pull request as targeting
-// the base; a Base branch deleted but not merged keeps today's target.
+// the base; a Base branch deleted without a proven merge goes to main too, with the other note.
 func TestShipOnAGoneBase(t *testing.T) {
-	for name, c := range map[string]struct{ mode, base string }{"merge": {"merge", "main"}, "squash": {"squash", "main"}, "not merged": {"none", "A"}} {
+	for name, c := range map[string]struct{ mode, note string }{"merge": {"merge", goneNote}, "squash": {"squash", goneNote}, "not merged": {"none", unprovenNote}} {
 		t.Run(name, func(t *testing.T) {
 			r := newQueueRig(t, "echo BOOM; exit 2")
 			clone, a := stackOn(t, r.main, r.origin)
 			q := r.taskOn("B", "b.txt", "b\n", "A", a)
 			landA(t, r.main, clone, c.mode, nil)
 			code, out := horde(t, "ship", q.dir)
-			if code != 2 || strings.Contains(out, goneNote) != (c.base == "main") {
+			if code != 2 || strings.Count(out, c.note) != 1 {
 				t.Fatalf("%d %s", code, out)
 			}
-			if got := testkit.Read(t, filepath.Join(r.fake, "pr7.base")); got != c.base {
-				t.Errorf("pull request into %q, want %q", got, c.base)
-			}
-			if c.base != "main" {
-				return
+			if got := testkit.Read(t, filepath.Join(r.fake, "pr7.base")); got != "main" {
+				t.Errorf("pull request into %q, want main", got)
 			}
 			r.profile(queueShip)
-			if code, out = horde(t, "ship", q.dir); code != 0 || !strings.Contains(out, "\nDONE\n") || r.ran() != 1 || strings.Count(out, goneNote) != 1 {
+			if code, out = horde(t, "ship", q.dir); code != 0 || !strings.Contains(out, "\nDONE\n") || r.ran() != 1 || strings.Count(out, c.note) != 1 {
 				t.Fatalf("rerun: %d %s", code, out)
 			}
 			if _, err := os.Stat(filepath.Join(r.fake, "pr8.branch")); err == nil {

@@ -24,13 +24,13 @@ var commitRe = regexp.MustCompile(`^[0-9a-f]{7,40}$`)
 
 // EffectiveBase is the branch horde reads on origin for a brief whose Base line is branch @ baseSHA: origin's default
 // branch (git ls-remote --symref origin HEAD, then fetched) when branch is gone from origin (git ls-remote --heads
-// succeeds and lists no refs/heads/<branch>) and baseSHA is in the default branch by ancestry or patch equivalence
-// (Contains), as after a ship merged the stacked-on task and deleted its branch; else branch itself, whatever failed
-// (no origin remote, a network error, a Base commit not merged), so the caller's own fetch and warnings stay as they
-// were. note is the one line to print when the default branch is used, else "". Each git call is bounded by
-// DoneTimeout and stops with ctx.
+// succeeds and lists no refs/heads/<branch>), as after a ship merged the stacked-on task and deleted its branch,
+// whether or not that merge can be proven (a squash of several commits cannot, lead 2026-12-14); else branch itself,
+// whatever failed (no origin remote, a network error), so the caller's own fetch and warnings stay as they were. note
+// is the one line to print when the default branch is used, else ""; it says whether baseSHA is proven in the default
+// branch by ancestry or patch equivalence (Contains). Each git call is bounded by DoneTimeout and stops with ctx.
 func EffectiveBase(ctx context.Context, main, branch, baseSHA string) (base, note string) {
-	if !usableBranch(branch) || !commitRe.MatchString(baseSHA) {
+	if !usableBranch(branch) {
 		return branch, ""
 	}
 	git := func(args ...string) (string, error) {
@@ -69,8 +69,10 @@ func EffectiveBase(ctx context.Context, main, branch, baseSHA string) (base, not
 	if _, err := git("fetch", "-q", "origin", "+refs/heads/"+def+":refs/remotes/origin/"+def); err != nil {
 		return branch, ""
 	}
-	if _, err := Contains(main, "refs/remotes/origin/"+def, baseSHA); err != nil {
-		return branch, ""
+	if !commitRe.MatchString(baseSHA) {
+		return def, fmt.Sprintf("base: %s is gone from origin; merge into %s not proven (a squash?): using %s", branch, def, def)
+	} else if _, err := Contains(main, "refs/remotes/origin/"+def, baseSHA); err != nil {
+		return def, fmt.Sprintf("base: %s is gone from origin; merge into %s not proven (a squash?): using %s", branch, def, def)
 	}
 	return def, fmt.Sprintf("base: %s is gone from origin and merged into %s: using %s", branch, def, def)
 }

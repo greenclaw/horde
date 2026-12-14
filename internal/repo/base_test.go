@@ -3,6 +3,7 @@ package repo
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"horde/internal/testkit"
@@ -48,6 +49,7 @@ func stackedOrigin(t *testing.T, commits int, mode string, del bool) (main, a st
 
 func TestEffectiveBase(t *testing.T) {
 	const note = "base: A is gone from origin and merged into main: using main"
+	const unproven = "base: A is gone from origin; merge into main not proven (a squash?): using main"
 	for name, c := range map[string]struct {
 		commits    int
 		mode       string
@@ -56,9 +58,9 @@ func TestEffectiveBase(t *testing.T) {
 	}{
 		"merged and deleted":            {1, "merge", true, "main", note},
 		"squashed and deleted":          {1, "squash", true, "main", note},
-		"deleted, not merged":           {1, "none", true, "A", ""},
+		"deleted, not merged":           {1, "none", true, "main", unproven},
 		"merged, still on origin":       {1, "merge", false, "A", ""},
-		"two commits squashed, deleted": {2, "squash", true, "A", ""}, // ponytail: git cherry proves no multi-commit squash; such a task keeps today's behaviour
+		"two commits squashed, deleted": {2, "squash", true, "main", unproven}, // git cherry proves no multi-commit squash: the default branch all the same
 	} {
 		t.Run(name, func(t *testing.T) {
 			main, a := stackedOrigin(t, c.commits, c.mode, c.del)
@@ -69,10 +71,13 @@ func TestEffectiveBase(t *testing.T) {
 	}
 }
 
-// A failing ls-remote is a network error, not a deleted branch; no origin remote or no Base commit keeps the branch.
+// A failing ls-remote is a network error, not a deleted branch; no origin remote or an unusable name keeps the branch.
 func TestEffectiveBaseKeepsTheBranch(t *testing.T) {
 	main, a := stackedOrigin(t, 1, "merge", true)
-	for name, c := range map[string]struct{ branch, sha string }{"no commit": {"A", ""}, "option": {"-A", a}, "refspec": {"A:x", a}} {
+	if base, note := EffectiveBase(context.Background(), main, "A", ""); base != "main" || !strings.Contains(note, "not proven") {
+		t.Errorf("no Base commit: got %q, %q; want main, not proven", base, note)
+	}
+	for name, c := range map[string]struct{ branch, sha string }{"option": {"-A", a}, "refspec": {"A:x", a}} {
 		if base, note := EffectiveBase(context.Background(), main, c.branch, c.sha); base != c.branch || note != "" {
 			t.Errorf("%s: got %q, %q", name, base, note)
 		}

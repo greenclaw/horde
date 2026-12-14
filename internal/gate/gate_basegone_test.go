@@ -8,7 +8,10 @@ import (
 	"horde/internal/testkit"
 )
 
-const goneNote = "base: A is gone from origin and merged into main: using main\n"
+const (
+	goneNote     = "base: A is gone from origin and merged into main: using main\n"
+	unprovenNote = "base: A is gone from origin; merge into main not proven (a squash?): using main\n"
+)
 
 // goneRig is proseRig stacked on another task's branch A (2026-12-14): the brief's Base is A @ <A's tip> and the
 // executor's tree restarts there; then origin lands A on main as mode says (merge: a merge commit; squash: one squashed
@@ -53,40 +56,41 @@ func goneRig(t *testing.T, mode string) (g *gateRun, out *strings.Builder) {
 	return g, out
 }
 
-// A Base branch merged into origin's default branch and deleted: the task's range starts at the merge-base with
-// origin/main, so the base's own files are not the task's, the base check merges with origin/main, and one note says so.
+// A Base branch deleted on origin: the task's range starts at the merge-base with origin/main, so the base's own files
+// are not the task's, the base check merges with origin/main, and one note says whether the merge is proven.
 func TestGateBaseGoneUsesTheDefaultBranch(t *testing.T) {
-	for _, mode := range []string{"merge", "squash"} {
+	for mode, c := range map[string]struct{ note, files string }{
+		"merge": {goneNote, "b.txt"}, "squash": {goneNote, "b.txt"},
+		"none": {unprovenNote, "b.txt\nstack.txt"}, // A's own file is not in main: a pull request into main carries it
+	} {
 		t.Run(mode, func(t *testing.T) {
 			g, out := goneRig(t, mode)
 			main := filepath.Dir(filepath.Dir(filepath.Dir(g.dir)))
 			if want := testkit.Git(t, main, "merge-base", g.head, "refs/remotes/origin/main"); g.rangeStart() != want {
 				t.Errorf("range starts at %s, want the merge-base with origin/main %s\n%s", g.rangeStart(), want, out)
 			}
-			if files, err := g.changedFiles(); err != nil || files != "b.txt" {
-				t.Errorf("changed files %q, %v; want b.txt only", files, err)
+			if files, err := g.changedFiles(); err != nil || files != c.files {
+				t.Errorf("changed files %q, %v; want %q", files, err, c.files)
 			}
 			ref, paths, err := g.baseCheck()
 			if err != nil || ref != "origin/main" || len(paths) != 0 {
 				t.Errorf("base check: %q %v %v", ref, paths, err)
 			}
-			if strings.Count(out.String(), goneNote) != 1 || strings.Contains(out.String(), "warning:") {
+			if strings.Count(out.String(), c.note) != 1 || strings.Count(out.String(), "base: ") != 1 || strings.Contains(out.String(), "warning:") {
 				t.Errorf("want one note and no warning:\n%s", out)
 			}
 		})
 	}
 }
 
-// A Base branch deleted but never merged, or an ls-remote that fails: today's fetch failure, warning and fallback to the
+// An ls-remote that fails is a network error, not a deleted branch: today's fetch failure, warning and fallback to the
 // brief's Base, no note.
 func TestGateBaseGoneOtherwiseKeepsTheBranch(t *testing.T) {
-	for name, c := range map[string]struct{ mode, url string }{"not merged": {"none", ""}, "ls-remote failing": {"merge", "gone"}} {
-		t.Run(name, func(t *testing.T) {
-			g, out := goneRig(t, c.mode)
-			if c.url != "" {
-				main := filepath.Dir(filepath.Dir(filepath.Dir(g.dir)))
-				testkit.Git(t, main, "remote", "set-url", "origin", filepath.Join(t.TempDir(), c.url+".git"))
-			}
+	for _, mode := range []string{"merge", "none"} {
+		t.Run(mode, func(t *testing.T) {
+			g, out := goneRig(t, mode)
+			main := filepath.Dir(filepath.Dir(filepath.Dir(g.dir)))
+			testkit.Git(t, main, "remote", "set-url", "origin", filepath.Join(t.TempDir(), "gone.git"))
 			if got := g.rangeStart(); got != g.base {
 				t.Errorf("range starts at %s, want the brief's Base %s", got, g.base)
 			}
