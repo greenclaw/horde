@@ -166,3 +166,60 @@ func TestWatchQueuedLaunchSessionRemoved(t *testing.T) {
 		t.Fatal("sent to a removed session")
 	}
 }
+
+// An unknown send status may hide a landed send: the retry reuses the key, so agent-deck replays it instead of typing.
+func TestWatchQueuedLaunchUnknownStatusKeepsTheKey(t *testing.T) {
+	r, dir, _ := launchRig(t, "idle", true)
+	r.status("exec-lq", "unknown")
+	for range 8 {
+		r.tick()
+	}
+	log := testkit.Read(t, filepath.Join(r.fake, "log"))
+	if strings.Contains(log, "-1 exec-lq") || !strings.Contains(log, "-0 exec-lq") {
+		t.Fatalf("the key changed after an unknown status:\n%s", log)
+	}
+	if m, _ := lqMarker(t, dir); m.KeyGen != 0 {
+		t.Fatalf("key_gen = %d", m.KeyGen)
+	}
+}
+
+// A session still queued is in the -all listing but not in its profile's: no warning, no held offers, no send.
+func TestWatchQueuedLaunchNotYetListed(t *testing.T) {
+	r, dir, _ := launchRig(t, "idle", true)
+	testkit.Write(t, filepath.Join(r.fake, "profile.personal.json"), `[{"id":"lead-1","path":"`+r.main+`","status":"waiting","status_source":"live","tmux_session":"ad_lead-1"}]`)
+	r.tick()
+	errOut := r.tick()
+	if strings.Contains(errOut, "queued launch") || lqSends(r) != 0 { // the resume and stall checks warn on their own
+		t.Fatalf("warned or sent: %s", errOut)
+	}
+	if _, ok := lqMarker(t, dir); !ok {
+		t.Fatal("marker removed")
+	}
+}
+
+func TestWatchQueuedLaunchFinishedTaskDropsMarker(t *testing.T) {
+	r, dir, _ := launchRig(t, "idle", true)
+	testkit.Write(t, filepath.Join(dir, "closed.json"), `{}`)
+	r.tick()
+	if _, ok := lqMarker(t, dir); ok || lqSends(r) != 0 {
+		t.Fatal("a finished task kept its marker or got a send")
+	}
+}
+
+// Without a transcript path a line agent-deck delivered cannot be seen: no send, one notice after launchBlindTicks.
+func TestWatchQueuedLaunchNoTranscriptNeverSends(t *testing.T) {
+	r, dir, _ := launchRig(t, "idle", true)
+	testkit.Write(t, filepath.Join(r.fake, "profile.personal.json"), `[{"id":"lead-1","path":"`+r.main+`","status":"waiting","status_source":"live","tmux_session":"ad_lead-1"},{"id":"exec-lq","path":"`+filepath.Join(filepath.Dir(r.main), "feature-task-LQ1")+`","status":"idle","status_source":"live","tmux_session":"ad_exec-lq","tool":"claude"}]`)
+	for range launchBlindTicks + 3 {
+		r.tick()
+	}
+	if lqSends(r) != 0 {
+		t.Fatal("sent without a transcript")
+	}
+	if got := strings.Count(r.sent("lead-1"), "names no transcript"); got != 1 {
+		t.Fatalf("lead notices = %d:\n%s", got, r.sent("lead-1"))
+	}
+	if _, ok := lqMarker(t, dir); !ok {
+		t.Fatal("marker removed")
+	}
+}

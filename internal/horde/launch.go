@@ -314,6 +314,10 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 			out.Path, out.ID, out.Branch, head, branch, tip, state, profile, out.ID, profile, out.ID, remove, cleanup)
 		return 1
 	}
+	if queued && agy { // unchanged: agy gets its line from horde send only (its transcript is not Claude's)
+		fmt.Fprintf(stdout, "launch: queued; agent-deck starts it without its message: when it starts, run horde send %s launch.txt\n", dir)
+		return 0
+	}
 	if queued { // the executor has no task yet: horde watch delivers it (internal/watch/watch_launch.go), never wait
 		marker := map[string]string{"session": out.ID, "title": id, "profile": profile, "ts": time.Now().UTC().Format(time.RFC3339)}
 		if err := repo.WriteJSON(filepath.Join(dir, "launch-queued.json"), marker); err != nil {

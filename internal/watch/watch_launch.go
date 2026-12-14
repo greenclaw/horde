@@ -26,7 +26,19 @@ const (
 	launchMarkerFile = "launch-queued.json"
 	launchIdleTicks  = 2 // agent-deck's own pending message may land late
 	launchMaxFailed  = 3
+	launchBlindTicks = 6 // idle ticks without a transcript path before the lead is told (about 30 minutes)
 )
+
+// dropLaunchMarker removes a finished task's launch-queued.json: the lead ended the task, nothing is left to send.
+func dropLaunchMarker(taskID, taskDir string, say, warn func(string, ...any)) {
+	err := os.Remove(filepath.Join(taskDir, launchMarkerFile))
+	switch {
+	case err == nil:
+		say("%s: task finished, %s removed", taskID, launchMarkerFile)
+	case !errors.Is(err, os.ErrNotExist):
+		warn("%s: %s not removed: %v", taskID, launchMarkerFile, err)
+	}
+}
 
 // launchMarker: the first four fields are horde launch's, the rest the watch's progress.
 type launchMarker struct {
@@ -39,7 +51,7 @@ type launchMarker struct {
 	SentAt    time.Time `json:"sent_at,omitzero"`
 	Failed    int       `json:"failed,omitempty"`  // attempts that did not land
 	KeyGen    int       `json:"key_gen,omitempty"` // raised after a send agent-deck ended unlanded: its key would replay it
-	Notice    string    `json:"notice,omitempty"`  // "failed" or "gone": its ex- notice is raised until delivered
+	Notice    string    `json:"notice,omitempty"`  // "failed", "blind" or "gone": its ex- notice is raised until delivered
 }
 
 // launchQueued runs the queued-launch rule for one open task and returns the executor notice to raise, if any.
@@ -93,6 +105,10 @@ func launchQueued(taskID, taskDir, repoCanon string, wts []deck.WorktreeEntry, w
 		id := "ex-" + repo.Sum(fmt.Sprintf("%s\nlaunch-queued\n%s\n%s\n%s", taskDir, m.TS, m.Session, m.Notice))[:10]
 		text := fmt.Sprintf("%s: the queued executor session %s (profile %s) did not get its task line after %d attempts; send it: horde send %s launch.txt",
 			taskID, m.Session, m.Profile, m.Failed, taskDir)
+		if m.Notice == "blind" {
+			text = fmt.Sprintf("%s: the queued executor session %s (profile %s) is idle and agent-deck names no transcript, so horde cannot tell whether it has its task line; look (agent-deck -p %s session output %s), then horde send %s launch.txt if it has none",
+				taskID, m.Session, m.Profile, m.Profile, m.Session, taskDir)
+		}
 		if m.Notice == "gone" {
 			if state.delivered(id) {
 				remove("the lead was told the session is gone")
@@ -121,6 +137,13 @@ func launchQueued(taskID, taskDir, repoCanon string, wts []deck.WorktreeEntry, w
 		return execEvent{}, false, true
 	}
 	task := strings.TrimSpace(string(line))
+	if p := wd.loadProfile(sess.Profile); p.err == nil {
+		if _, listed := p.rows[sess.ID]; !listed { // still queued: its profile lists it once it starts
+			m.IdleTicks = 0
+			save()
+			return notice()
+		}
+	}
 	row, err := wd.statusRow(sess)
 	if err != nil {
 		warn("%s: queued launch: executor status: %v", taskID, err)
@@ -143,23 +166,23 @@ func launchQueued(taskID, taskDir, repoCanon string, wts []deck.WorktreeEntry, w
 		dead := ""
 		switch {
 		case err != nil && (m.SendID == "" || errors.As(err, &exit) && exit.ExitCode() == 2 || age > reofferAfter):
-			dead = fmt.Sprintf("status unknown: %v", err)
+			dead = fmt.Sprintf("status unknown: %v", err) // it may have landed: the same key replays it, never types it twice
 		case err != nil:
 			warn("%s: queued launch: send %s: status unreadable, asking again next tick: %v", taskID, m.SendID, err)
 			return notice()
 		case st.State == "landed":
 			remove(fmt.Sprintf("send %s landed", m.SendID))
 			return execEvent{}, false, false
-		case st.State == "failed":
+		case st.State == "failed": // nothing landed: a new key, since the old one would replay this failed send
 			dead = "failed: " + st.Reason
-		case age > deliveryWindow:
+			m.KeyGen++
+		case age > deliveryWindow: // uncertain or typed: it may have landed, so the same key
 			dead = fmt.Sprintf("%s after %s: %s", st.State, deliveryWindow, st.Reason)
 		default:
 			return notice() // inside agent-deck's delivery window: never sent again
 		}
 		warn("%s: queued launch: send %s to %s did not land (%s)", taskID, m.SendID, m.Session, dead)
 		m.Failed++
-		m.KeyGen++
 		m.SendID, m.SentAt = "", time.Time{}
 	}
 	if m.Failed >= launchMaxFailed { // no more sends; a line the lead sends still settles the marker
@@ -176,7 +199,16 @@ func launchQueued(taskID, taskDir, repoCanon string, wts []deck.WorktreeEntry, w
 		m.IdleTicks = 0
 		return notice()
 	}
-	if m.IdleTicks++; m.IdleTicks < launchIdleTicks {
+	if m.Notice == "blind" && row.TranscriptPath != "" {
+		m.Notice = ""
+	}
+	if m.IdleTicks++; row.TranscriptPath == "" { // a line agent-deck may deliver could not be seen: never send blind
+		if m.IdleTicks >= launchBlindTicks {
+			setNotice("blind", fmt.Sprintf("agent-deck names no transcript for %s, so the task line cannot be checked", m.Session))
+		}
+		return notice()
+	}
+	if m.IdleTicks < launchIdleTicks {
 		return notice()
 	}
 	m.IdleTicks = 0

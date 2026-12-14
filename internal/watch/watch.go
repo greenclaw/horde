@@ -882,6 +882,7 @@ func scanOpenTasks(repos []string, state *watchState, say, warn func(string, ...
 			taskID := entry.Name()
 			taskDir := filepath.Join(tasksDir, taskID)
 			if repo.FileExists(filepath.Join(taskDir, "ship.json")) || repo.FileExists(filepath.Join(taskDir, "closed.json")) {
+				dropLaunchMarker(taskID, taskDir, say, warn)
 				continue
 			}
 			openIDs = append(openIDs, taskID)
