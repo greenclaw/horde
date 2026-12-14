@@ -159,7 +159,7 @@ func TestHookWrappedCommandThroughReportCheck(t *testing.T) {
 			t.Errorf("stale=%v: wrapped %d %q, plain %d %q", stale, wc, wo, pc, po)
 		}
 	}
-	if code, out := check("(cd /x && go test ./...)", false); code != 1 || !strings.Contains(out, "never ran") {
+	if code, out := check("(cd /x && go test ./...)", false); code != 1 || !strings.Contains(out, "never ran") || !strings.Contains(out, "whose directory is not this tree") {
 		t.Errorf("one-line subshell outside the tree: %d %s", code, out)
 	}
 }

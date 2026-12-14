@@ -310,6 +310,7 @@ type proof struct {
 	otherTree                      string // a tree other than the checked one where the check ran (set only when nothing counted)
 	failedExit                     *int   // exit of the newest deciding failure; nil means no exit was recorded
 	closest                        string // closest normalised command recorded in the checked tree
+	wrapper                        string // a row of the checked tree whose directory wrapper hid the check from it (set only when nothing counted)
 }
 
 // TreeRoot is the root of the checkout (main or worktree) that holds dir: the nearest ancestor with a .git entry,
@@ -382,7 +383,7 @@ func proofOf(entries []Entry, check, tree string, expected int, waiveTree bool, 
 	wantTokens := shellWords(want)
 	var p proof
 	failedIDs := map[string]bool{} // a failing line cancels every passing line of the same call, wherever it sits
-	var other string
+	var other, wrapper string
 	for _, e := range entries {
 		if !runPassed(e, expected) && e.ID != "" && !(e.BG && e.OK && e.Exit == nil) {
 			failedIDs[e.ID] = true
@@ -426,9 +427,12 @@ func proofOf(entries []Entry, check, tree string, expected int, waiveTree bool, 
 		for i, s := range segs {
 			ev := evals[i].asWritten(want)
 			if !ev.inTree {
+				if bare := bareCommand(s.text); !s.piped && sameTree(e.Tree, tree) && (bare == want || isAlias(bare, alias)) {
+					wrapper = hookUnwrap(e.Cmd)
+				}
 				continue
 			}
-			if alias != "" && expected == 0 && len(segs) == 1 && !s.piped && (unquoteBranch(ev.cmd) == alias || unquoteBranch(ev.cmd) == strings.Replace(alias, " -u ", " --set-upstream ", 1)) {
+			if alias != "" && expected == 0 && aloneAfterDirChanges(segs, i) && isAlias(ev.cmd, alias) {
 				ev.cmd = want
 			}
 			switch {
@@ -485,6 +489,7 @@ func proofOf(entries []Entry, check, tree string, expected int, waiveTree bool, 
 	if p.passedAt.IsZero() {
 		p.otherTree = other
 		p.closest = bestClosest
+		p.wrapper = wrapper
 	}
 	return p
 }
@@ -524,10 +529,10 @@ func proofProblem(pr proof, i int, check string, expected int) string {
 		why = "ran only in another tree, " + pr.otherTree + "; run it in the tree you are checking"
 		noExactRun = true
 	case pr.closest != "" && sameCommand(check, pr.closest):
-		why = "ran in this tree with different arguments; run it as written after your last change"
+		why = "ran in this tree with different arguments" + wrapperNote(pr.wrapper) + "; run it as written after your last change"
 		noExactRun = true
 	default:
-		why = "never ran in the recorded session; run it as its own command after your last change"
+		why = "never ran in the recorded session" + wrapperNote(pr.wrapper) + "; run it as its own command after your last change"
 		noExactRun = true
 	}
 	if noExactRun && pr.closest != "" {
@@ -567,6 +572,39 @@ func pushAlias(check, tree string) string {
 		return ""
 	}
 	return normalise("git push -u origin " + branch)
+}
+
+// isAlias: cmd is the push alias in its -u or --set-upstream form, the branch word read as the shell reads it.
+func isAlias(cmd, alias string) bool {
+	if alias == "" {
+		return false
+	}
+	c := unquoteBranch(cmd)
+	return c == alias || c == strings.Replace(alias, " -u ", " --set-upstream ", 1)
+}
+
+// aloneAfterDirChanges: segment i is the row's last and every segment before it is a cd or pushd, none piped or
+// after ||: the push alone, or behind the directory wrappers evalSegments judges ((cd <dir> && ...), cd <dir> && ...).
+func aloneAfterDirChanges(segs []segment, i int) bool {
+	if i != len(segs)-1 {
+		return false
+	}
+	for j, s := range segs {
+		if s.piped || s.or {
+			return false
+		}
+		if j == i {
+			break
+		}
+		dir, ok := parseSubshellCD(s.text)
+		if !ok {
+			dir, ok = parseDirChange(s.text)
+		}
+		if !ok || dir == "" {
+			return false
+		}
+	}
+	return true
 }
 
 // unquoteBranch: cmd with its last word unquoted as the shell reads a branch word; only pushAlias comparisons use it.

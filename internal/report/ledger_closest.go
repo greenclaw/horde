@@ -1,6 +1,9 @@
 package report
 
-import "strings"
+import (
+	"fmt"
+	"strings"
+)
 
 func commonPrefixLen(a, b []string) int {
 	n := min(len(a), len(b))
@@ -76,4 +79,22 @@ func tokenDiff(want, got []string) string {
 		return ""
 	}
 	return "(" + strings.Join(parts, "; ") + ")"
+}
+
+// bareCommand: a segment without its closing subshell ")" and its go|make|git -C <dir> form, whatever the directory.
+func bareCommand(text string) string {
+	cmd, _ := stripClosingParen(text)
+	if unwrapped, isFlag, _ := unwrapFlagDir(cmd, "", true, true); isFlag {
+		return unwrapped
+	}
+	return cmd
+}
+
+// wrapperNote: " (recorded as <row>, whose directory is not this tree)" for a check that ran only behind a directory
+// wrapper not proven to be the tree; "" without one.
+func wrapperNote(row string) string {
+	if row == "" {
+		return ""
+	}
+	return fmt.Sprintf(" (recorded as %q, whose directory is not this tree)", singleLineToken(row))
 }
