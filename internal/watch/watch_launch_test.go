@@ -1,0 +1,168 @@
+package watch
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"horde/internal/repo"
+	"horde/internal/testkit"
+)
+
+const lqLine = "Task LQ1: implement. Brief: /x/.horde/tasks/LQ1/brief.md"
+
+// launchRig: a lead and a queued Claude executor exec-lq of task LQ1 whose worktree exists (wt "" leaves it out) and
+// whose agent-deck status is status; horde launch left launch-queued.json. The transcript is empty until written.
+func launchRig(t *testing.T, status string, withTree bool) (r *deckRig, dir, tr string) {
+	t.Helper()
+	r = newDeckRig(t)
+	r.registerRepos(r.main)
+	r.tick() // seed the empty repo
+	wt := filepath.Join(filepath.Dir(r.main), "feature-task-LQ1")
+	if withTree {
+		wt = r.taskTree("feature/task/LQ1", "LQ1")
+	}
+	r.sessionsFull(
+		fakeFullSession{id: "lead-1", title: "my-lead", profile: "personal", path: r.main, status: "waiting"},
+		fakeFullSession{id: "exec-lq", title: "LQ1", profile: "personal", path: wt, status: status, tool: "claude"},
+	)
+	tr = filepath.Join(t.TempDir(), "lq.jsonl")
+	rows := []map[string]string{
+		{"id": "lead-1", "path": r.main, "status": "waiting", "status_source": "live", "tmux_session": "ad_lead-1"},
+		{"id": "exec-lq", "path": wt, "status": status, "status_source": "live", "tmux_session": "ad_exec-lq", "tool": "claude", "transcript_path": tr},
+	}
+	b, _ := json.Marshal(rows)
+	testkit.Write(t, filepath.Join(r.fake, "profile.personal.json"), string(b))
+	dir = r.writeBrief(r.main, "LQ1", "my-lead")
+	testkit.Write(t, filepath.Join(dir, "launch.txt"), lqLine+"\n")
+	testkit.Write(t, filepath.Join(dir, launchMarkerFile), `{"session":"exec-lq","title":"LQ1","profile":"personal","ts":"2026-12-14T08:00:00Z"}`)
+	return r, dir, tr
+}
+
+func lqSends(r *deckRig) int { return strings.Count(r.sent("exec-lq"), lqLine) }
+
+func lqMarker(t *testing.T, dir string) (launchMarker, bool) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(dir, launchMarkerFile))
+	if err != nil {
+		return launchMarker{}, false
+	}
+	var m launchMarker
+	if err := json.Unmarshal(data, &m); err != nil {
+		t.Fatal(err)
+	}
+	return m, true
+}
+
+func TestWatchQueuedLaunchSendsAfterTwoIdleTicks(t *testing.T) {
+	r, dir, _ := launchRig(t, "idle", true)
+	r.status("exec-lq", `{"state":"queued"}`)
+	r.tick()
+	if lqSends(r) != 0 {
+		t.Fatal("sent on the first idle tick")
+	}
+	r.tick()
+	r.tick() // the send is pending: never sent again
+	if lqSends(r) != 1 {
+		t.Fatalf("sends = %d, want 1", lqSends(r))
+	}
+	log := testkit.Read(t, filepath.Join(r.fake, "log"))
+	if !strings.Contains(log, "--idempotency-key horde-launch-LQ1-"+repo.Sum(lqLine)[:12]+"-0 exec-lq") {
+		t.Fatalf("no idempotency key:\n%s", log)
+	}
+	if rows := testkit.Read(t, filepath.Join(dir, "sends.jsonl")); !strings.Contains(rows, `"kind":"message"`) || !strings.Contains(rows, `"result":"queued","send_id":"s-exec-lq-`) {
+		t.Fatalf("no message row:\n%s", rows)
+	}
+	if repo.FileExists(filepath.Join(dir, "status.json")) {
+		t.Fatal("the watch wrote status.json")
+	}
+	if m, ok := lqMarker(t, dir); !ok || m.SendID == "" {
+		t.Fatalf("marker = %+v %v, want the send id", m, ok)
+	}
+	r.status("exec-lq", `{"state":"landed"}`)
+	r.tick()
+	if _, ok := lqMarker(t, dir); ok {
+		t.Fatal("a landed send left the marker")
+	}
+	if lqSends(r) != 1 {
+		t.Fatalf("sends = %d after landing", lqSends(r))
+	}
+}
+
+func TestWatchQueuedLaunchLineAlreadyInTranscript(t *testing.T) {
+	r, dir, tr := launchRig(t, "idle", true)
+	testkit.Write(t, tr, `{"type":"user","isSidechain":false,"message":{"role":"user","content":[{"type":"text","text":"[agent-deck from:x] `+lqLine+`\n\nsentinel"}]}}`+"\n")
+	r.tick()
+	r.tick()
+	if lqSends(r) != 0 {
+		t.Fatal("sent although the line is in the transcript")
+	}
+	if _, ok := lqMarker(t, dir); ok {
+		t.Fatal("marker kept")
+	}
+}
+
+func TestWatchQueuedLaunchWaits(t *testing.T) {
+	cases := map[string]func(t *testing.T) *deckRig{
+		"no worktree yet": func(t *testing.T) *deckRig { r, _, _ := launchRig(t, "idle", false); return r },
+		"running":         func(t *testing.T) *deckRig { r, _, _ := launchRig(t, "running", true); return r },
+		"stopped":         func(t *testing.T) *deckRig { r, _, _ := launchRig(t, "stopped", true); return r },
+	}
+	for name, mk := range cases {
+		t.Run(name, func(t *testing.T) {
+			r := mk(t)
+			r.tick()
+			r.tick()
+			r.tick()
+			if lqSends(r) != 0 {
+				t.Fatalf("sent %d", lqSends(r))
+			}
+		})
+	}
+}
+
+func TestWatchQueuedLaunchThreeFailuresOneNotice(t *testing.T) {
+	r, dir, _ := launchRig(t, "idle", true)
+	r.status("exec-lq", `{"state":"failed","reason":"composer blocked"}`)
+	for range 12 {
+		r.tick()
+	}
+	m, ok := lqMarker(t, dir)
+	if !ok || m.Failed != launchMaxFailed || m.Notice != "failed" {
+		t.Fatalf("marker = %+v %v", m, ok)
+	}
+	if lqSends(r) != launchMaxFailed {
+		t.Fatalf("sends = %d, want %d", lqSends(r), launchMaxFailed)
+	}
+	log := testkit.Read(t, filepath.Join(r.fake, "log"))
+	for gen := range launchMaxFailed { // a failed send's key would replay it: each retry has its own
+		if !strings.Contains(log, "-"+string(rune('0'+gen))+" exec-lq") {
+			t.Fatalf("no key generation %d:\n%s", gen, log)
+		}
+	}
+	if got := strings.Count(r.sent("lead-1"), "did not get its task line"); got != 1 {
+		t.Fatalf("lead notices = %d:\n%s", got, r.sent("lead-1"))
+	}
+	if !strings.Contains(r.sent("lead-1"), "horde send "+dir+" launch.txt") {
+		t.Fatalf("no manual command:\n%s", r.sent("lead-1"))
+	}
+}
+
+func TestWatchQueuedLaunchSessionRemoved(t *testing.T) {
+	r, dir, _ := launchRig(t, "idle", true)
+	r.sessionsFull(fakeFullSession{id: "lead-1", title: "my-lead", profile: "personal", path: r.main, status: "waiting"})
+	r.tick() // notice queued
+	r.tick() // delivered: marker removed
+	r.tick()
+	if got := strings.Count(r.sent("lead-1"), "is gone before its task line landed"); got != 1 {
+		t.Fatalf("lead notices = %d:\n%s", got, r.sent("lead-1"))
+	}
+	if _, ok := lqMarker(t, dir); ok {
+		t.Fatal("marker kept after the notice landed")
+	}
+	if lqSends(r) != 0 {
+		t.Fatal("sent to a removed session")
+	}
+}

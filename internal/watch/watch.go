@@ -984,6 +984,12 @@ func collectExecutorEvents(repoTasks map[string][]string, wd *watchDeck, state *
 			} else if failed {
 				resumeErrored[taskDir] = true // keeps the task's offers, but never defers its seeding
 			}
+			// a queued launch's task line (watch_launch.go); its notices are never seeded either
+			if ee, ok, keep := launchQueued(taskID, taskDir, repoCanon, wts, wd, state, say, warn); ok {
+				resumeEvents = append(resumeEvents, ee)
+			} else if keep {
+				resumeErrored[taskDir] = true
+			}
 			// a stall is live when first seen too: never seeded either (watch_stall.go)
 			if ee, ok, keep := stallExecutor(taskID, taskDir, repoCanon, execSess, hasExec && execErr == nil, wd, warn); ok {
 				resumeEvents = append(resumeEvents, ee)

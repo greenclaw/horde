@@ -2,6 +2,7 @@ package horde
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -524,9 +525,14 @@ func TestLaunchSaysQueuedOrPending(t *testing.T) {
 			t.Setenv(env, "1")
 			var out, errb bytes.Buffer
 			code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb)
-			want := "launch: queued; agent-deck starts it without its message: when it starts, run horde send " + task + " launch.txt\n"
+			want := "launch: queued; horde watch sends the task line when the session starts (or run horde send " + task + " launch.txt yourself)\n"
 			if code != 0 || !strings.HasSuffix(out.String(), want) || strings.Contains(out.String(), "launch: ok") {
 				t.Errorf("exit %d: %s%s", code, out.String(), errb.String())
+			}
+			var m map[string]string
+			if err := json.Unmarshal([]byte(testkit.Read(t, filepath.Join(task, "launch-queued.json"))), &m); err != nil ||
+				m["session"] != "new-1" || m["title"] != "T1" || m["profile"] == "" || m["ts"] == "" {
+				t.Errorf("launch-queued.json = %v (%v)", m, err)
 			}
 			if len(f.changes()) != 1 {
 				t.Errorf("calls = %q", f.changes())

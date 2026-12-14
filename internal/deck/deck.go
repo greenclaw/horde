@@ -359,11 +359,19 @@ func executorBranch(main, branch string) bool {
 
 // SendQueued hands msg to agent-deck's send queue on stdin, so neither its length nor its text meets a command line,
 // and returns the id to ask about its delivery.
-func SendQueued(s DeckSession, msg string) (string, error) {
+func SendQueued(s DeckSession, msg string) (string, error) { return SendQueuedKey(s, msg, "") }
+
+// SendQueuedKey is SendQueued with agent-deck's --idempotency-key when key is not empty: a repeat with the same key
+// and text returns the first send_id and types nothing (for 7 days after that send ends, a failed one included).
+func SendQueuedKey(s DeckSession, msg, key string) (string, error) {
 	if s.Profile == "" {
 		return "", fmt.Errorf("agent-deck session %s: refused, its row names no profile", s.ID)
 	}
-	args := DeckArgs(s.Profile, "session", "send", "--queue", "--json", "--message-file", "-", s.ID)
+	args := DeckArgs(s.Profile, "session", "send", "--queue", "--json", "--message-file", "-")
+	if key != "" {
+		args = append(args, "--idempotency-key", key)
+	}
+	args = append(args, s.ID)
 	ctx, cancel := context.WithTimeout(context.Background(), repo.DoneTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "agent-deck", args...)
