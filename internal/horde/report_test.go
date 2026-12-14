@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -428,4 +429,120 @@ func TestAcceptSaysTheStatusAndRefusesBlockedOrFailed(t *testing.T) {
 			t.Errorf("%s: the default mode is unchanged: %d %q", c.status, code, out)
 		}
 	}
+}
+
+// A lead's edit of a Post-accept path after the stop check does not void it; any other edit still does.
+func TestAcceptExemptsPostAcceptPathsFromTheClock(t *testing.T) {
+	mainDir, taskDir := testkit.TaskFixture(t)
+	start := time.Now().Add(-time.Hour)
+	checked := start.Add(10 * time.Minute)
+	later := start.Add(20 * time.Minute)
+	put := func(rel, content string, at time.Time) {
+		t.Helper()
+		p := filepath.Join(mainDir, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		testkit.Write(t, p, content)
+		if err := os.Chtimes(p, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("main.go", "package main\n", start)
+	put("old.go", "package main\n", start)
+	put("docs/x.md", "x\n", start)
+	put("docs/y.md", "y\n", start)
+	testkit.Git(t, mainDir, "add", "-A")
+	testkit.Git(t, mainDir, "commit", "-q", "-m", "files")
+	brief := filepath.Join(taskDir, "brief.md")
+	testkit.Write(t, brief, "Base: main @ "+strings.TrimSpace(testkit.Git(t, mainDir, "rev-parse", "HEAD"))+"\n"+testkit.Read(t, brief))
+	// The task deleted a code file before its claim and lists it: that does not switch the exemption off.
+	testkit.Git(t, mainDir, "rm", "-q", "old.go")
+	testkit.Git(t, mainDir, "commit", "-q", "-m", "delete old.go")
+	r := goodReport()
+	r["changed_files"] = []any{"old.go (deleted)", "main.go"}
+	stopCheck := func(r map[string]any) {
+		t.Helper()
+		writeReport(t, taskDir, r)
+		head := strings.TrimSpace(testkit.Git(t, mainDir, "rev-parse", "HEAD"))
+		sc := map[string]any{"ok": true, "checked_at": checked.Format(time.RFC3339Nano), "head": head,
+			"report_sha256": report.FileSum(filepath.Join(taskDir, "report.json")), "tree": mainDir}
+		data, _ := json.Marshal(sc)
+		testkit.Write(t, filepath.Join(taskDir, "stop-check.json"), string(data))
+	}
+	stopCheck(r)
+	profile := filepath.Join(mainDir, ".horde", "profile.md")
+	acc := func() (int, string, string) {
+		t.Helper()
+		var out, errb strings.Builder
+		code := run([]string{"report", "check", "--accept", taskDir}, &out, &errb)
+		return code, out.String(), errb.String()
+	}
+	refused := func(label, name, why string) {
+		t.Helper()
+		code, out, errb := acc()
+		// why follows the stop check's time directly, so an empty why proves today's text, with no clause.
+		want := regexp.MustCompile(regexp.QuoteMeta(name) + ` changed at \S+, after the stop check at \S+` + regexp.QuoteMeta(why) + "; the executor must claim completion again")
+		if code != 1 || !want.MatchString(out+errb) {
+			t.Errorf("%s: want a refusal naming %s%s: %d %s%s", label, name, why, code, out, errb)
+		}
+	}
+
+	put("docs/x.md", "changed\n", later)
+	put("docs/y.md", "changed\n", later.Add(time.Second))
+	refused("no Post-accept paths key", "docs/y.md", "")
+	testkit.Write(t, profile, "Post-accept paths: none\n")
+	refused("Post-accept paths none", "docs/y.md", "")
+	testkit.Write(t, profile, "Post-accept paths: docs/** <!-- c -->\n")
+	if code, out, errb := acc(); code != 0 || strings.Contains(out, "exempt") ||
+		!strings.Contains(errb, "note: changed after the stop check, exempt as Post-accept paths: ") || !strings.Contains(errb, "docs/x.md") || !strings.Contains(errb, "docs/y.md") {
+		t.Errorf("docs-only edit: want acceptance with a stderr note naming both files: %d stdout=%q stderr=%q", code, out, errb)
+	}
+
+	// A symlink outside the globs is code even when it points into the docs.
+	if err := os.Symlink("docs/x.md", filepath.Join(mainDir, "link.go")); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Git(t, mainDir, "add", "link.go")
+	refused("code symlink into docs", "docs/x.md", "")
+	testkit.Git(t, mainDir, "rm", "-q", "-f", "link.go")
+
+	// A code file deleted after the stop check switches the exemption off.
+	testkit.Git(t, mainDir, "rm", "-q", "main.go")
+	refused("a code deletion after the stop check", "docs/y.md", " (Post-accept paths exemption off: main.go is gone)")
+	testkit.Git(t, mainDir, "checkout", "-q", "HEAD", "--", "main.go")
+	if err := os.Chtimes(filepath.Join(mainDir, "main.go"), start, start); err != nil {
+		t.Fatal(err)
+	}
+
+	put("main.go", "package main // 2\n", later.Add(-time.Minute))
+	refused("code and docs edits", "main.go", "")
+	testkit.Git(t, mainDir, "checkout", "-q", "docs")
+	refused("code edit", "main.go", "")
+	testkit.Git(t, mainDir, "checkout", "-q", "main.go")
+	if err := os.Chtimes(filepath.Join(mainDir, "main.go"), start, start); err != nil {
+		t.Fatal(err)
+	}
+
+	// Listed code removed after the claim by an amend, or left untracked and removed: the exemption is off.
+	put("new.go", "package main\n", start)
+	testkit.Git(t, mainDir, "add", "new.go")
+	testkit.Git(t, mainDir, "commit", "-q", "-m", "new.go")
+	r3 := goodReport()
+	r3["changed_files"] = []any{"old.go (deleted)", "main.go", "new.go"}
+	stopCheck(r3)
+	testkit.Git(t, mainDir, "rm", "-q", "new.go")
+	testkit.Git(t, mainDir, "commit", "-q", "--amend", "--allow-empty", "-m", "amended")
+	put("docs/x.md", "changed\n", later)
+	refused("listed code removed by an amend", "docs/x.md", " (Post-accept paths exemption off: new.go is gone)")
+	testkit.Git(t, mainDir, "checkout", "-q", "docs")
+	testkit.Git(t, mainDir, "reset", "-q", "--soft", "HEAD~1")
+	put("main.go", "package main\n", start)
+	put("new.go", "package main\n", start) // untracked
+	stopCheck(r3)
+	if err := os.Remove(filepath.Join(mainDir, "new.go")); err != nil {
+		t.Fatal(err)
+	}
+	put("docs/x.md", "changed\n", later)
+	refused("listed untracked code removed", "docs/x.md", " (Post-accept paths exemption off: new.go is gone)")
 }
