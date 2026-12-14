@@ -224,7 +224,7 @@ func PostAcceptRefusal(main, taskDir, acceptedHead, head string, globs []string)
 // one of globs. Without merges on prHead's first-parent line every commit must be a non-merge; with them (the lead
 // merged base, the brief's Base branch), the changes are read against a clean merge of base into acceptedHead.
 // lead is true when the refusal names the lead's own next step (no new claim from the executor).
-// pr names the pull request in a refusal; 0 when there is none yet. regen is the profile's Regenerable path, "" when off.
+// pr names the pull request in a refusal; 0 when there is none yet or when prHead is a task tip rather than the PR head. regen is the profile's Regenerable path, "" when off.
 func checkPostAccept(main, base, acceptedHead, prHead string, pr int, globs []string, regen string) (rec *postAcceptRecord, reason string, lead bool) {
 	if _, err := repo.GitOut("-C", main, "cat-file", "-e", prHead+"^{commit}"); err != nil {
 		return nil, fmt.Sprintf("PR head %s not found locally; git fetch first", prHead), true

@@ -91,7 +91,8 @@ func gateTask(arg string, pr int, exact, command bool, stderr io.Writer) (t ship
 		}
 		var reason string
 		var lead bool
-		if t.postAccept, reason, lead = checkPostAccept(t.main, t.base, sc.Head, t.tip, pr, globs, regen); lead {
+		// 0: t.tip is the task's branch tip, never the head of integration PR pr
+		if t.postAccept, reason, lead = checkPostAccept(t.main, t.base, sc.Head, t.tip, 0, globs, regen); lead {
 			return fail("%s", reason)
 		} else if reason != "" {
 			return fail("%s", refused+" ("+reason+")"+again)
@@ -248,7 +249,7 @@ func openPR(main, branch, base string) (int, error) {
 var errStopped = errors.New("stopped after the push")
 
 // pushAndOpen pushes branch, never forced, and returns its open pull request, opening one when there is none. stop, when
-// given, is asked after the push.
+// given, is asked after the push and after a failed gh pr create.
 func pushAndOpen(main, branch, base, title, body string, stop func() bool) (int, error) {
 	pr, err := openPR(main, branch, base) // before the push: a pull request into another branch refuses it
 	if err != nil {
@@ -271,6 +272,9 @@ func pushAndOpen(main, branch, base, title, body string, stop func() bool) (int,
 		return pr, nil
 	}
 	if _, err := repo.DoneRun(main, "gh", "pr", "create", "--base", base, "--head", branch, "--title", title, "--body", body); err != nil {
+		if stop != nil && stop() { // Ctrl-C also kills gh, and its error is not the cause
+			return 0, errStopped
+		}
 		return 0, fmt.Errorf("%s is pushed but the pull request was not opened: %w", branch, err)
 	}
 	if pr, err = openPR(main, branch, base); err == nil && pr == 0 {
@@ -427,16 +431,21 @@ func shipBuild(args []string, stdout, stderr io.Writer) int {
 	// the pushed branch lives on origin; the local one has served. Only what exists is removed, so every failure counts.
 	defer func() {
 		left := func(err error) { fmt.Fprintf(stderr, "horde: left behind: %v\n", err) }
+		keepDir := ""
 		switch wts, err := deck.ListWorktrees(main); {
 		case err != nil:
 			left(err)
+			keepDir = "could not list worktrees"
 		case slices.ContainsFunc(wts, func(w deck.WorktreeEntry) bool { return repo.SamePath(w.Path, tree) }):
 			// --force unregisters it even when its directory is gone; never prune, which drops every stale entry
 			if _, err := repo.DoneRun(main, "git", "worktree", "remove", "--force", tree); err != nil {
 				left(err)
+				keepDir = "worktree remove failed"
 			}
 		}
-		if err := os.RemoveAll(scratch); err != nil {
+		if keepDir != "" {
+			fmt.Fprintf(stderr, "horde: left behind: directory %s kept (%s)\n", scratch, keepDir)
+		} else if err := os.RemoveAll(scratch); err != nil {
 			left(err)
 		}
 		if tip, err := l.branchTip(branch); err != nil {

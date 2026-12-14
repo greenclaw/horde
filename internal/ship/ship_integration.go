@@ -24,7 +24,8 @@ import (
 var reviewedHeadRe = regexp.MustCompile(`^[0-9a-f]{7,40}$`)
 
 // shipIntegration ships an integration pull request, however it was built. Nothing here needs the pull request open or
-// its branch present, so a re-run after any failure works.
+// its branch present, so a re-run after a failure works unless a task has a post-accept base merge and its tip is
+// already in base (checkBaseMerge then refuses because it can no longer tell base commits from side branches).
 func shipIntegration(args []string, pr int, review, reviewed string, keep bool, stdout, stderr io.Writer) int {
 	fail := func(code int, format string, a ...any) int {
 		fmt.Fprintf(stderr, "horde: "+format+"\n", a...)
