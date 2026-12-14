@@ -373,3 +373,77 @@ func TestWatchLeadGraceSkipLeavesClaimUnmarkedIfParentDisappears(t *testing.T) {
 		t.Fatalf("fallback lead did not receive claim after parent disappeared: %q", r.sent("lead-other"))
 	}
 }
+
+func TestWatchLeadGraceSkipThenChildRemovedOffersNothing(t *testing.T) {
+	r, dir, wt := claudeChildRig(t, "claude")
+	sc1 := report.StopCheck{
+		OK: true, Tree: wt, Session: "cc-sess-1", ReportSHA256: "s1", Head: "h1",
+		CheckedAt: time.Now().Format(time.RFC3339Nano), // younger than recordGrace
+	}
+	r.writeStopCheck(dir, sc1)
+	id1 := claimedEventID(repo.Canon(dir), sc1)
+
+	// Tick 1: young claim, live Claude child, clean inbox -> skipped in grace (not in Offers yet).
+	r.tick()
+	if r.sends() != 0 || len(r.offered()) != 0 {
+		t.Fatalf("grace tick sent or marked Offers: sends=%d offers=%+v", r.sends(), r.offered())
+	}
+
+	// Lead accepts and removes the executor before the next tick: parent must not be re-offered.
+	r.sessionsFull(fakeFullSession{id: "lead-1", title: "my-lead", profile: "personal", path: r.main, status: "waiting"})
+	r.tick()
+	if r.sends() != 0 {
+		t.Fatalf("child removed after grace skip re-offered to parent:\n%s", r.sent("lead-1"))
+	}
+	if o := r.offered()[id1]["lead-1"]; o == nil || !o.LeftToDeck {
+		t.Fatalf("expected promotion to LeftToDeck after child removal, offers=%+v", r.offered())
+	}
+	if r.state().GraceSkipped[id1] != "" {
+		t.Fatalf("GraceSkipped not cleared after promotion: %+v", r.state().GraceSkipped)
+	}
+
+	// Lead replaced later: still delivered, nothing offered; a new stop-check IS offered.
+	r.sessionsFull(fakeFullSession{id: "lead-2", title: "my-lead", profile: "personal", path: r.main, status: "waiting"})
+	r.tick()
+	if r.sends() != 0 {
+		t.Fatalf("re-offered after lead replacement: %q", r.sent("lead-2"))
+	}
+	sc2 := report.StopCheck{
+		OK: true, Tree: wt, Session: "cc-sess-1", ReportSHA256: "s2", Head: "h2",
+		CheckedAt: time.Now().Format(time.RFC3339Nano),
+	}
+	r.writeStopCheck(dir, sc2)
+	r.tick()
+	if r.sends() != 1 || r.received("lead-2", claimedEventID(repo.Canon(dir), sc2)) != 1 {
+		t.Fatalf("new stop-check not offered: sends=%d msg=%q", r.sends(), r.sent("lead-2"))
+	}
+}
+
+func TestWatchLeadGraceSkipThenBothParentAndChildRemovedOffersFallback(t *testing.T) {
+	r, dir, wt := claudeChildRig(t, "claude")
+	brief := filepath.Join(dir, "brief.md")
+	testkit.Write(t, brief, strings.Replace(testkit.Read(t, brief), "Lead session: my-lead", "Lead session: ghost", 1))
+	sc := report.StopCheck{
+		OK: true, Tree: wt, Session: "cc-sess-1", ReportSHA256: "s1", Head: "h1",
+		CheckedAt: time.Now().Format(time.RFC3339Nano),
+	}
+	r.writeStopCheck(dir, sc)
+	r.sessionsFull(
+		fakeFullSession{id: "lead-other", title: "other-lead", profile: "personal", path: r.wt, status: "waiting"},
+		fakeFullSession{id: "lead-1", title: "my-lead", profile: "personal", path: r.main, status: "waiting"},
+		fakeFullSession{id: "exec-cc", title: "CC1", profile: "personal", path: wt, status: "waiting", tool: "claude", parentID: "lead-1", claude: "cc-sess-1"},
+	)
+
+	// Tick 1: skipped in grace for lead-1.
+	r.tick()
+	if r.sends() != 0 {
+		t.Fatalf("grace tick sent: %d", r.sends())
+	}
+
+	// Both parent and child vanish before Tick 2: fallback lead must still get the claim.
+	r.sessionsFull(fakeFullSession{id: "lead-other", title: "other-lead", profile: "personal", path: r.wt, status: "waiting"})
+	r.tick()
+	if r.received("lead-other", claimedEventID(repo.Canon(dir), sc)) != 1 {
+		t.Fatalf("fallback lead did not get claim after parent and child vanished: %q", r.sent("lead-other"))
+	}
+}
