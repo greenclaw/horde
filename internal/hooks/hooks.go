@@ -490,6 +490,7 @@ func stopHook(ev map[string]any) string {
 	}
 	if g.Count >= maxBlocks {
 		sc.GaveUp, sc.Problems = true, problems
+		sc.Tree, _ = repo.GitOut("-C", cwd, "rev-parse", "--show-toplevel")
 		_ = repo.WriteJSONMode(filepath.Join(taskDir, "stop-check.json"), sc, 0o600)
 		if !g.Gave { // one row at the moment of giving up, none for later stops
 			g.Gave = true
