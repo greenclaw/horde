@@ -337,3 +337,468 @@ func TestInitLeavesGlobAndC1NamesOut(t *testing.T) {
 		t.Errorf("an unsafe name reached the profile:\n%s", got)
 	}
 }
+
+func TestSafeNameRefusesBackslashAndInitSkipsIt(t *testing.T) {
+	for _, n := range []string{`s\rc`, `\`, `a\b.md`, `scripts/ship\x`} {
+		if safeName(n) {
+			t.Errorf("safeName(%q) = true, want false", n)
+		}
+	}
+	mainDir, _ := testkit.Repo(t)
+	for _, p := range []string{`scripts/ship\x`, `.claude/a\guide.md`} {
+		full := filepath.Join(mainDir, p)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	commitPaths(t, mainDir, `s\rc/`, `s\rc.md`, "src/")
+	if _, err := initRepo(mainDir); err != nil {
+		t.Fatal(err)
+	}
+	got := testkit.Read(t, filepath.Join(mainDir, ".horde", "profile.md"))
+	wantLines(t, got,
+		"Code dirs: a.txt, src <!-- derived: every top-level entry that is not docs-like (fail closed) -->",
+		"Open dirs: .horde <!-- derived: docs-like top-level entries and .horde -->",
+		"Reviewer standard (what counts as a defect here): none <!-- derived: no .claude/*guide*.md or CLAUDE.md -->",
+	)
+	if strings.Contains(got, `\`) {
+		t.Errorf("a backslash name reached the profile:\n%s", got)
+	}
+}
+
+func TestMigrationDirsChecksPerComponent(t *testing.T) {
+	cases := []struct {
+		name    string
+		tracked []string
+		want    string
+	}{
+		{"unsafe file below migrations", []string{"app/migrations/bad[1].py"}, "app/migrations"},
+		{"backslash file below migrations", []string{`app/migrations/bad\file.py`}, "app/migrations"},
+		{"unsafe subdir below migrations", []string{"app/migrations/sub\ndir/0001.py"}, "app/migrations"},
+		{"unsafe file below alembic", []string{"app/alembic/a-->b.py"}, "app/alembic"},
+		{"top-level migrations with comma file", []string{"migrations/a,b.py"}, "migrations"},
+		{"backslash parent refused", []string{`bad\dir/migrations/0001.py`}, ""},
+		{"glob parent refused", []string{"bad[1]/migrations/0001.py"}, ""},
+		{"unsafe ancestor before deeper migrations refused", []string{"bad[1]/app/migrations/0001.py"}, ""},
+		{"comment parent refused", []string{"a-->b/alembic/0001.py"}, ""},
+		{"mixed safe and unsafe parents", []string{`bad\dir/migrations/0001.py`, "ok/migrations/bad[1].py"}, "ok/migrations"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := strings.Join(migrationDirs(tc.tracked), ","); got != tc.want {
+				t.Errorf("migrationDirs(%q) = %q, want %q", tc.tracked, got, tc.want)
+			}
+		})
+	}
+
+	mainDir, _ := testkit.Repo(t)
+	commitPaths(t, mainDir, "app/migrations/bad[1].py")
+	if _, err := initRepo(mainDir); err != nil {
+		t.Fatal(err)
+	}
+	got := testkit.Read(t, filepath.Join(mainDir, ".horde", "profile.md"))
+	wantLines(t, got, "Migrations: app/migrations <!-- derived: first of 1 tracked migrations or alembic directories -->")
+}
+
+func TestInitDerivesEveryCIRunCommand(t *testing.T) {
+	writeWorkflow := func(t *testing.T, dir, name, body string) {
+		t.Helper()
+		wf := filepath.Join(dir, ".github", "workflows", name)
+		if err := os.MkdirAll(filepath.Dir(wf), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		testkit.Write(t, wf, body)
+	}
+
+	t.Run("lint and test jobs with multiple run commands", func(t *testing.T) {
+		mainDir, _ := testkit.Repo(t)
+		writeWorkflow(t, mainDir, "ci.yml", strings.Join([]string{
+			"name: CI",
+			"on: [push]",
+			"jobs:",
+			"  lint:",
+			"    runs-on: ubuntu-latest",
+			"    steps:",
+			"      - uses: actions/checkout@v4",
+			"      - name: Ruff check",
+			"        run: uv run ruff check .",
+			"      - name: Ruff format",
+			"        run: uv run ruff format --check .",
+			"  test:",
+			"    runs-on: ubuntu-latest",
+			"    steps:",
+			"      - uses: actions/checkout@v4",
+			"      - run: uv run pytest unit",
+			"      - run: uv run pytest integration",
+			"",
+		}, "\n"))
+		if _, err := initRepo(mainDir); err != nil {
+			t.Fatal(err)
+		}
+		got := testkit.Read(t, filepath.Join(mainDir, ".horde", "profile.md"))
+		wantLines(t, got,
+			"Lint: uv run ruff check . && uv run ruff format --check . <!-- derived: .github/workflows/ci.yml job lint -->",
+			"Tests: uv run pytest unit && uv run pytest integration <!-- derived: .github/workflows/ci.yml job test -->",
+		)
+	})
+
+	t.Run("omitted multi-line and special steps named in derived marker", func(t *testing.T) {
+		dir := t.TempDir()
+		writeWorkflow(t, dir, "ci.yml", strings.Join([]string{
+			"jobs:",
+			"  test:",
+			"    runs-on: ubuntu-latest",
+			"    steps:",
+			"      - uses: actions/checkout@v4",
+			"        with:",
+			"          run: not-a-step-run",
+			"      - name: gofmt",
+			"        run: |",
+			"          out=$(gofmt -l .)",
+			"          test -z \"$out\" || { echo \"$out\"; exit 1; }",
+			"      - name: go vet",
+			"        run: go vet ./...",
+			"      - name: go test",
+			"        run: go test ./...",
+			"      - name: upload on failure",
+			"        if: failure()",
+			"        run: ./upload.sh",
+			"      - name: matrix shard",
+			"        run: go test -run ${{ matrix.suite }}",
+			"      - name: subdir check",
+			"        working-directory: tools",
+			"        run: go test ./...",
+			"      - name: python script",
+			"        shell: python",
+			"        run: print('ok')",
+			"",
+		}, "\n"))
+		got := deriveProfile(dir, profileMD)
+		wantLines(t, got,
+			"Tests: go vet ./... && go test ./... <!-- derived: .github/workflows/ci.yml job test; omitted: gofmt (multi-line), upload on failure (conditional), matrix shard (CI expression), subdir check (working-directory), python script (shell) -->",
+		)
+	})
+
+	t.Run("flush steps, quoted scalars, single-line block, folded block, and fallback for missing job", func(t *testing.T) {
+		dir := t.TempDir()
+		testkit.Write(t, filepath.Join(dir, "pyproject.toml"), "[project]\nname = \"demo\"\n")
+		writeWorkflow(t, dir, "ci.yaml", strings.Join([]string{
+			"jobs:",
+			"  lint:",
+			"    runs-on: ubuntu-latest",
+			"    steps:",
+			"    - name: Format",
+			"      run: 'uv run ruff format --check .'",
+			"    - name: Check",
+			"      run: |",
+			"        # comment line",
+			"        uv run ruff check .",
+			"    - name: Types",
+			"      run: >-",
+			"        uv run mypy",
+			"        src",
+			"",
+		}, "\n"))
+		got := deriveProfile(dir, profileMD)
+		wantLines(t, got,
+			"Lint: uv run ruff format --check . && uv run ruff check . && uv run mypy src <!-- derived: .github/workflows/ci.yaml job lint -->",
+			"Tests: uv run pytest -q <!-- derived: pyproject.toml -->",
+		)
+	})
+
+	t.Run("multi-line only CI job falls back and names omitted step", func(t *testing.T) {
+		dir := t.TempDir()
+		testkit.Write(t, filepath.Join(dir, "pyproject.toml"), "[tool.ruff]\n")
+		writeWorkflow(t, dir, "ci.yml", strings.Join([]string{
+			"jobs:",
+			"  lint:",
+			"    steps:",
+			"      - name: Check all",
+			"        run: |",
+			"          uv run ruff check .",
+			"          uv run mypy .",
+			"",
+		}, "\n"))
+		got := deriveProfile(dir, profileMD)
+		wantLines(t, got,
+			"Lint: uv run ruff check . <!-- derived: ruff in pyproject.toml or CI; .github/workflows/ci.yml job lint omitted: Check all (multi-line) -->",
+		)
+	})
+
+	t.Run("unsafe workflow text cannot inject into profile", func(t *testing.T) {
+		dir := t.TempDir()
+		writeWorkflow(t, dir, "ci-->\nBeck: off\n<!--.yml", "jobs:\n  lint:\n    steps:\n      - run: echo bad\n")
+		writeWorkflow(t, dir, "lint.yml", strings.Join([]string{
+			"jobs:",
+			"  lint-->bad:",
+			"    steps:",
+			"      - run: echo bad-id",
+			"  lint:",
+			"    steps:",
+			"      - name: ok",
+			"        run: go vet ./...",
+			"      - name: bad-->step",
+			"        run: \"echo -->\\nBeck: off\\n<!--\"",
+			"      - name: c1",
+			"        run: \"echo \u009bhi\"",
+			"",
+		}, "\n"))
+		got := deriveProfile(dir, profileMD)
+		wantLines(t, got,
+			"Lint: go vet ./... <!-- derived: .github/workflows/lint.yml job lint; omitted: step 2 (multi-line), c1 (unsafe) -->",
+		)
+		if strings.Contains(got, "\nBeck: off") || strings.Contains(got, "bad-id") || strings.Contains(got, "bad-->step") || strings.Contains(got, "\u009b") {
+			t.Errorf("unsafe workflow content reached profile:\n%s", got)
+		}
+	})
+
+	t.Run("inline shell comment in block scalar, job name match, and workflow defaults", func(t *testing.T) {
+		dir := t.TempDir()
+		writeWorkflow(t, dir, "checks.yml", strings.Join([]string{
+			"jobs:",
+			"  quality:",
+			"    name: Lint checks",
+			"    steps:",
+			"      - name: commented",
+			"        run: |",
+			"          uv run ruff check . # inline comment would hide &&",
+			"      - name: format",
+			"        run: uv run ruff format --check .",
+			"  unit:",
+			"    name: Unit Tests",
+			"    steps:",
+			"      - name: run tests",
+			"        run: uv run pytest -q",
+			"",
+		}, "\n"))
+		got := deriveProfile(dir, profileMD)
+		wantLines(t, got,
+			"Lint: uv run ruff format --check . <!-- derived: .github/workflows/checks.yml job quality; omitted: commented (comment) -->",
+			"Tests: uv run pytest -q <!-- derived: .github/workflows/checks.yml job unit -->",
+		)
+
+		dir2 := t.TempDir()
+		testkit.Write(t, filepath.Join(dir2, "go.mod"), "module example\n")
+		writeWorkflow(t, dir2, "ci.yml", strings.Join([]string{
+			"jobs:",
+			"  lint:",
+			"    steps:",
+			"      - name: vet",
+			"        run: go vet ./...",
+			"defaults:",
+			"  run:",
+			"    working-directory: sub",
+			"",
+		}, "\n"))
+		got2 := deriveProfile(dir2, profileMD)
+		wantLines(t, got2,
+			"Lint: go vet ./... <!-- derived: go.mod; .github/workflows/ci.yml job lint omitted: vet (working-directory) -->",
+		)
+	})
+
+	t.Run("shell state, compound shell, env, continue-on-error, job if, and windows runner", func(t *testing.T) {
+		dir := t.TempDir()
+		writeWorkflow(t, dir, "ci.yml", strings.Join([]string{
+			"jobs:",
+			"  lint:",
+			"    runs-on: ubuntu-latest",
+			"    steps:",
+			"      - name: cd step",
+			"        run: cd tools && ruff check .",
+			"      - name: export step",
+			"        run: export FOO=1 && ruff check .",
+			"      - name: source step",
+			"        run: source .venv/bin/activate && ruff check .",
+			"      - name: semicolon step",
+			"        run: ruff check .; mypy .",
+			"      - name: bg step",
+			"        run: ruff check . &",
+			"      - name: env step",
+			"        env:",
+			"          RUFF_CACHE_DIR: /tmp/ruff",
+			"        run: ruff check .",
+			"      - name: tolerant step",
+			"        continue-on-error: true",
+			"        run: mypy .",
+			"      - name: strict step",
+			"        continue-on-error: false",
+			"        env: {}",
+			"        run: CGO_ENABLED=0 go vet ./... 2>&1",
+			"      - name: subshell cd",
+			"        run: (cd tools && go vet ./...)",
+			"  test:",
+			"    runs-on: windows-latest",
+			"    steps:",
+			"      - name: pwsh default",
+			"        run: pytest -q",
+			"      - name: explicit bash",
+			"        shell: bash",
+			"        run: go test ./...",
+			"",
+		}, "\n"))
+		got := deriveProfile(dir, profileMD)
+		wantLines(t, got,
+			"Lint: CGO_ENABLED=0 go vet ./... 2>&1 && (cd tools && go vet ./...) <!-- derived: .github/workflows/ci.yml job lint; omitted: cd step (shell state), export step (shell state), source step (shell state), semicolon step (compound shell), bg step (compound shell), env step (env), tolerant step (continue-on-error) -->",
+			"Tests: go test ./... <!-- derived: .github/workflows/ci.yml job test; omitted: pwsh default (shell) -->",
+		)
+
+		dir2 := t.TempDir()
+		testkit.Write(t, filepath.Join(dir2, "go.mod"), "module example\n")
+		writeWorkflow(t, dir2, "ci.yml", strings.Join([]string{
+			"jobs:",
+			"  lint:",
+			"    if: github.event_name == 'schedule'",
+			"    runs-on: ubuntu-latest",
+			"    steps:",
+			"      - name: nightly lint",
+			"        run: golangci-lint run",
+			"  test:",
+			"    runs-on:",
+			"      - self-hosted",
+			"      - windows",
+			"    steps:",
+			"      - name: win test",
+			"        run: go test ./...",
+			"",
+		}, "\n"))
+		got2 := deriveProfile(dir2, profileMD)
+		wantLines(t, got2,
+			"Lint: go vet ./... <!-- derived: go.mod; .github/workflows/ci.yml job lint omitted: nightly lint (conditional) -->",
+			"Tests: go test ./... <!-- derived: go.mod; .github/workflows/ci.yml job test omitted: win test (shell) -->",
+		)
+	})
+
+	t.Run("or-chain, exit/exec/eval/trap, less-indented block line, bidi, publish-testpypi, symlinks, and omitted without fallback", func(t *testing.T) {
+		// Top-level || and exit/exec/eval/trap omitted; less-indented '#' line in block scalar does not panic; bidi refused.
+		dir := t.TempDir()
+		writeWorkflow(t, dir, "ci.yml", strings.Join([]string{
+			"jobs:",
+			"  test:",
+			"    runs-on: ubuntu-latest",
+			"    steps:",
+			"      - name: vet",
+			"        run: go vet ./...",
+			"      - name: or-true",
+			"        run: golangci-lint run || true",
+			"      - name: early-exit",
+			"        run: exit 0",
+			"      - name: exec-step",
+			"        run: exec go test ./...",
+			"      - name: eval-step",
+			"        run: eval \"cd sub\"",
+			"      - name: trap-step",
+			"        run: trap 'echo bye' EXIT",
+			"      - name: short-hash-block",
+			"        run: |",
+			"          echo ok",
+			"         #",
+			"      - name: bidi\u202ename",
+			"        run: echo \u2066hi",
+			"      - name: tests",
+			"        run: go test ./...",
+			"",
+		}, "\n"))
+		got := deriveProfile(dir, profileMD)
+		wantLines(t, got,
+			"Tests: go vet ./... && go test ./... <!-- derived: .github/workflows/ci.yml job test; omitted: or-true (compound shell), early-exit (shell state), exec-step (shell state), eval-step (shell state), trap-step (shell state), short-hash-block (multi-line), step 8 (unsafe) -->",
+		)
+		if strings.Contains(got, "\u202e") || strings.Contains(got, "\u2066") {
+			t.Errorf("bidi control reached profile:\n%s", got)
+		}
+		for _, r := range []string{"\u061c", "\u200e", "\u200f", "\u202a", "\u202e", "\u2066", "\u2069"} {
+			if safeName("a"+r+"b") || safeProfileText("a"+r+"b") {
+				t.Errorf("bidi/format %q must be refused", r)
+			}
+		}
+
+		// publish-testpypi, testflight, and deploy-test do not match Tests.
+		dirPub := t.TempDir()
+		writeWorkflow(t, dirPub, "release.yml", strings.Join([]string{
+			"jobs:",
+			"  publish-testpypi:",
+			"    steps:",
+			"      - run: twine upload --repository testpypi dist/*",
+			"  testflight:",
+			"    steps:",
+			"      - run: fastlane pilot upload",
+			"  deploy-test:",
+			"    steps:",
+			"      - run: ./deploy.sh",
+			"",
+		}, "\n"))
+		gotPub := deriveProfile(dirPub, profileMD)
+		if strings.Contains(gotPub, "twine upload") || strings.Contains(gotPub, "fastlane") || strings.Contains(gotPub, "./deploy.sh") {
+			t.Errorf("publish/deploy job matched Tests:\n%s", gotPub)
+		}
+
+		// Every run step omitted with no manifest fallback still names omitted steps on TODO; exact lint job not overridden by weaker lint-docs.
+		dirOmit := t.TempDir()
+		writeWorkflow(t, dirOmit, "ci.yml", strings.Join([]string{
+			"jobs:",
+			"  lint:",
+			"    steps:",
+			"      - name: Check all",
+			"        run: |",
+			"          ruff check .",
+			"          mypy .",
+			"  lint-docs:",
+			"    steps:",
+			"      - name: Docs",
+			"        run: markdownlint .",
+			"",
+		}, "\n"))
+		gotOmit := deriveProfile(dirOmit, profileMD)
+		wantLines(t, gotOmit,
+			"Lint: TODO <!-- derived: .github/workflows/ci.yml job lint omitted: Check all (multi-line) -->",
+		)
+
+		// At equal tier, a job with a usable command beats an earlier job whose steps were all omitted.
+		dirEqTier := t.TempDir()
+		writeWorkflow(t, dirEqTier, "ci.yml", strings.Join([]string{
+			"jobs:",
+			"  test-windows:",
+			"    runs-on: windows-latest",
+			"    steps:",
+			"      - name: Win test",
+			"        run: make test",
+			"  test-linux:",
+			"    runs-on: ubuntu-latest",
+			"    steps:",
+			"      - name: Linux test",
+			"        run: make test",
+			"",
+		}, "\n"))
+		gotEqTier := deriveProfile(dirEqTier, profileMD)
+		wantLines(t, gotEqTier,
+			"Tests: make test <!-- derived: .github/workflows/ci.yml job test-linux -->",
+		)
+
+		// Symlinked .github or .github/workflows is not followed (neither by deriveCIChecks nor by hasRuffConfig).
+		outside := t.TempDir()
+		writeWorkflow(t, outside, "ci.yml", "jobs:\n  lint:\n    steps:\n      - run: uv run ruff check . && outside-linter\n")
+
+		dirSymGH := t.TempDir()
+		testkit.Write(t, filepath.Join(dirSymGH, "pyproject.toml"), "[project]\nname = \"demo\"\n")
+		if err := os.Symlink(filepath.Join(outside, ".github"), filepath.Join(dirSymGH, ".github")); err != nil {
+			t.Fatal(err)
+		}
+		if gotSym := deriveProfile(dirSymGH, profileMD); !strings.Contains(gotSym, "\nLint: TODO, CI's exact command") || strings.Contains(gotSym, "outside-linter") {
+			t.Errorf("symlinked .github was followed:\n%s", gotSym)
+		}
+
+		dirSymWF := t.TempDir()
+		testkit.Write(t, filepath.Join(dirSymWF, "pyproject.toml"), "[project]\nname = \"demo\"\n")
+		if err := os.MkdirAll(filepath.Join(dirSymWF, ".github"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(outside, ".github", "workflows"), filepath.Join(dirSymWF, ".github", "workflows")); err != nil {
+			t.Fatal(err)
+		}
+		if gotSym := deriveProfile(dirSymWF, profileMD); !strings.Contains(gotSym, "\nLint: TODO, CI's exact command") || strings.Contains(gotSym, "outside-linter") {
+			t.Errorf("symlinked .github/workflows was followed:\n%s", gotSym)
+		}
+	})
+}

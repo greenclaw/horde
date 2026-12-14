@@ -78,7 +78,10 @@ func hasRuffConfig(repoRoot string) bool {
 			return true
 		}
 	}
-	wfDir := filepath.Join(repoRoot, ".github", "workflows")
+	wfDir, ok := workflowsDir(repoRoot)
+	if !ok {
+		return false
+	}
 	entries, err := os.ReadDir(wfDir)
 	if err != nil {
 		return false
@@ -87,7 +90,11 @@ func hasRuffConfig(repoRoot string) bool {
 		if e.IsDir() {
 			continue
 		}
-		if data, err := os.ReadFile(filepath.Join(wfDir, e.Name())); err == nil {
+		full := filepath.Join(wfDir, e.Name())
+		if st, err := os.Lstat(full); err != nil || !st.Mode().IsRegular() || st.Size() > 1<<20 {
+			continue
+		}
+		if data, err := os.ReadFile(full); err == nil {
 			if strings.Contains(strings.ToLower(string(data)), "ruff") {
 				return true
 			}
@@ -108,19 +115,37 @@ func deriveLines(repoRoot string) []derived {
 	has := func(p ...string) bool { return repo.FileExists(filepath.Join(append([]string{repoRoot}, p...)...)) }
 	var out []derived
 	add := func(key, value, why string) { out = append(out, derived{key: key, value: value, why: why}) }
+	var fbTests, fbLint derived
 	switch {
 	case has("go.mod"):
-		add("Tests", "go test ./...", "go.mod")
-		add("Lint", "go vet ./...", "go.mod")
+		fbTests = derived{key: "Tests", value: "go test ./...", why: "go.mod"}
+		fbLint = derived{key: "Lint", value: "go vet ./...", why: "go.mod"}
 	case has("pyproject.toml"):
-		add("Tests", "uv run pytest -q", "pyproject.toml")
+		fbTests = derived{key: "Tests", value: "uv run pytest -q", why: "pyproject.toml"}
 		if hasRuffConfig(repoRoot) {
-			add("Lint", "uv run ruff check .", "ruff in pyproject.toml or CI")
+			fbLint = derived{key: "Lint", value: "uv run ruff check .", why: "ruff in pyproject.toml or CI"}
 		}
 	case has("package.json"):
-		add("Tests", "pnpm test", "package.json")
-		add("Lint", "pnpm lint", "package.json")
+		fbTests = derived{key: "Tests", value: "pnpm test", why: "package.json"}
+		fbLint = derived{key: "Lint", value: "pnpm lint", why: "package.json"}
 	}
+	ciTests, ciLint := deriveCIChecks(repoRoot)
+	addCheck := func(key string, ci ciCheck, fb derived) {
+		switch {
+		case ci.cmd != "":
+			add(key, ci.cmd, ci.why)
+		case fb.value != "":
+			why := fb.why
+			if ci.omitted != "" {
+				why += "; " + ci.omitted
+			}
+			add(key, fb.value, why)
+		case ci.omitted != "":
+			add(key, "TODO", ci.omitted)
+		}
+	}
+	addCheck("Tests", ciTests, fbTests)
+	addCheck("Lint", ciLint, fbLint)
 	switch {
 	case has("uv.lock"):
 		add("Setup", "uv sync", "uv.lock")
