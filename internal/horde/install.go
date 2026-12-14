@@ -131,6 +131,39 @@ func hasRuffConfig(repoRoot string) bool {
 	return false
 }
 
+var tomlTableRe = regexp.MustCompile(`^\s*\[\[?\s*([^\[\]]+?)\s*\]\]?\s*(?:#.*)?$`)
+
+var tomlKeyRe = regexp.MustCompile(`^\s*([A-Za-z0-9_.\-]+)\s*=`)
+
+// ruffDepRe matches a quoted requirement naming ruff at the start of a line or array item of pyproject.toml.
+var ruffDepRe = regexp.MustCompile(`(?im)(?:^|[\[,])[ \t]*(?:"ruff(?:[^\w.\-"\n][^"\n]*)?"|'ruff(?:[^\w.\-'\n][^'\n]*)?')`)
+
+// hasRuffDependency reports ruff in what `uv run` installs by default: project dependencies and the dev
+// group. Another group, an extra or a "ruff" string elsewhere leaves it missing from the project env.
+// ponytail: line scan, not a TOML parser (stdlib has none); a form it misses gets uvx, which still runs.
+func hasRuffDependency(repoRoot string) bool {
+	data, err := os.ReadFile(filepath.Join(repoRoot, "pyproject.toml"))
+	if err != nil {
+		return false
+	}
+	table, key := "", ""
+	for _, line := range strings.Split(string(data), "\n") {
+		if m := tomlTableRe.FindStringSubmatch(line); m != nil {
+			table, key = m[1], ""
+			continue
+		}
+		if m := tomlKeyRe.FindStringSubmatch(line); m != nil {
+			key = m[1]
+		}
+		deps := table == "dependency-groups" && key == "dev" ||
+			table == "project" && key == "dependencies" || table == "tool.uv" && key == "dev-dependencies"
+		if deps && ruffDepRe.MatchString(line) {
+			return true
+		}
+	}
+	return false
+}
+
 // derived is one profile line horde init fills from the repository: key is the template key's prefix; confirmed is
 // a person's answer at the terminal, written without the derived marker.
 type derived struct {
@@ -150,8 +183,12 @@ func deriveLines(repoRoot string) []derived {
 		fbLint = derived{key: "Lint", value: "go vet ./...", why: "go.mod"}
 	case has("pyproject.toml"):
 		fbTests = derived{key: "Tests", value: "uv run pytest -q", why: "pyproject.toml"}
-		if hasRuffConfig(repoRoot) {
-			fbLint = derived{key: "Lint", value: "uv run ruff check .", why: "ruff in pyproject.toml or CI"}
+		// uv run finds ruff only when the project env installs it; CI may run it through an action instead.
+		switch {
+		case hasRuffDependency(repoRoot):
+			fbLint = derived{key: "Lint", value: "uv run ruff check .", why: "ruff dependency in pyproject.toml"}
+		case hasRuffConfig(repoRoot):
+			fbLint = derived{key: "Lint", value: "uvx ruff check .", why: "ruff in pyproject.toml or CI, not a dependency"}
 		}
 	case has("package.json"):
 		fbTests = derived{key: "Tests", value: "pnpm test", why: "package.json"}
