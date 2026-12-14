@@ -670,4 +670,114 @@ func TestInitDerivesEveryCIRunCommand(t *testing.T) {
 			"Tests: go test ./... <!-- derived: go.mod; .github/workflows/ci.yml job test omitted: win test (shell) -->",
 		)
 	})
+
+	t.Run("or-chain, exit/exec/eval/trap, less-indented block line, bidi, publish-testpypi, symlinks, and omitted without fallback", func(t *testing.T) {
+		// Top-level || and exit/exec/eval/trap omitted; less-indented '#' line in block scalar does not panic; bidi refused.
+		dir := t.TempDir()
+		writeWorkflow(t, dir, "ci.yml", strings.Join([]string{
+			"jobs:",
+			"  test:",
+			"    runs-on: ubuntu-latest",
+			"    steps:",
+			"      - name: vet",
+			"        run: go vet ./...",
+			"      - name: or-true",
+			"        run: golangci-lint run || true",
+			"      - name: early-exit",
+			"        run: exit 0",
+			"      - name: exec-step",
+			"        run: exec go test ./...",
+			"      - name: eval-step",
+			"        run: eval \"cd sub\"",
+			"      - name: trap-step",
+			"        run: trap 'echo bye' EXIT",
+			"      - name: short-hash-block",
+			"        run: |",
+			"          echo ok",
+			"         #",
+			"      - name: bidi\u202ename",
+			"        run: echo \u2066hi",
+			"      - name: tests",
+			"        run: go test ./...",
+			"",
+		}, "\n"))
+		got := deriveProfile(dir, profileMD)
+		wantLines(t, got,
+			"Tests: go vet ./... && go test ./... <!-- derived: .github/workflows/ci.yml job test; omitted: or-true (compound shell), early-exit (shell state), exec-step (shell state), eval-step (shell state), trap-step (shell state), short-hash-block (multi-line), step 8 (unsafe) -->",
+		)
+		if strings.Contains(got, "\u202e") || strings.Contains(got, "\u2066") {
+			t.Errorf("bidi control reached profile:\n%s", got)
+		}
+		for _, r := range []string{"\u061c", "\u200e", "\u200f", "\u202a", "\u202e", "\u2066", "\u2069"} {
+			if safeName("a"+r+"b") || safeProfileText("a"+r+"b") {
+				t.Errorf("bidi/format %q must be refused", r)
+			}
+		}
+
+		// publish-testpypi, testflight, and deploy-test do not match Tests.
+		dirPub := t.TempDir()
+		writeWorkflow(t, dirPub, "release.yml", strings.Join([]string{
+			"jobs:",
+			"  publish-testpypi:",
+			"    steps:",
+			"      - run: twine upload --repository testpypi dist/*",
+			"  testflight:",
+			"    steps:",
+			"      - run: fastlane pilot upload",
+			"  deploy-test:",
+			"    steps:",
+			"      - run: ./deploy.sh",
+			"",
+		}, "\n"))
+		gotPub := deriveProfile(dirPub, profileMD)
+		if strings.Contains(gotPub, "twine upload") || strings.Contains(gotPub, "fastlane") || strings.Contains(gotPub, "./deploy.sh") {
+			t.Errorf("publish/deploy job matched Tests:\n%s", gotPub)
+		}
+
+		// Every run step omitted with no manifest fallback still names omitted steps on TODO; exact lint job not overridden by weaker lint-docs.
+		dirOmit := t.TempDir()
+		writeWorkflow(t, dirOmit, "ci.yml", strings.Join([]string{
+			"jobs:",
+			"  lint:",
+			"    steps:",
+			"      - name: Check all",
+			"        run: |",
+			"          ruff check .",
+			"          mypy .",
+			"  lint-docs:",
+			"    steps:",
+			"      - name: Docs",
+			"        run: markdownlint .",
+			"",
+		}, "\n"))
+		gotOmit := deriveProfile(dirOmit, profileMD)
+		wantLines(t, gotOmit,
+			"Lint: TODO <!-- derived: .github/workflows/ci.yml job lint omitted: Check all (multi-line) -->",
+		)
+
+		// Symlinked .github or .github/workflows is not followed (neither by deriveCIChecks nor by hasRuffConfig).
+		outside := t.TempDir()
+		writeWorkflow(t, outside, "ci.yml", "jobs:\n  lint:\n    steps:\n      - run: uv run ruff check . && outside-linter\n")
+
+		dirSymGH := t.TempDir()
+		testkit.Write(t, filepath.Join(dirSymGH, "pyproject.toml"), "[project]\nname = \"demo\"\n")
+		if err := os.Symlink(filepath.Join(outside, ".github"), filepath.Join(dirSymGH, ".github")); err != nil {
+			t.Fatal(err)
+		}
+		if gotSym := deriveProfile(dirSymGH, profileMD); !strings.Contains(gotSym, "\nLint: TODO, CI's exact command") || strings.Contains(gotSym, "outside-linter") {
+			t.Errorf("symlinked .github was followed:\n%s", gotSym)
+		}
+
+		dirSymWF := t.TempDir()
+		testkit.Write(t, filepath.Join(dirSymWF, "pyproject.toml"), "[project]\nname = \"demo\"\n")
+		if err := os.MkdirAll(filepath.Join(dirSymWF, ".github"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(outside, ".github", "workflows"), filepath.Join(dirSymWF, ".github", "workflows")); err != nil {
+			t.Fatal(err)
+		}
+		if gotSym := deriveProfile(dirSymWF, profileMD); !strings.Contains(gotSym, "\nLint: TODO, CI's exact command") || strings.Contains(gotSym, "outside-linter") {
+			t.Errorf("symlinked .github/workflows was followed:\n%s", gotSym)
+		}
+	})
 }

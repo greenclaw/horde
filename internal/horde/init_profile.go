@@ -37,14 +37,15 @@ func derivedFor(line string, lines []derived) (derived, bool) {
 }
 
 // safeProfileText says whether text read from disk may go into a profile value, comment or prompt: valid UTF-8 with no
-// control character, C1 included (a newline would start a profile line of its own, U+009B starts a terminal
-// sequence), and no HTML comment delimiter.
+// control character (C1 included: a newline would start a profile line of its own, U+009B starts a terminal sequence),
+// no Unicode format/bidi control character (Cf, such as U+202E/U+2066 that reorders text visually), and no HTML
+// comment delimiter.
 func safeProfileText(s string) bool {
 	if !utf8.ValidString(s) {
 		return false
 	}
 	for _, r := range s {
-		if unicode.IsControl(r) {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
 			return false
 		}
 	}
@@ -270,10 +271,27 @@ type ciJob struct {
 	steps                          []ciStep
 }
 
+// workflowsDir returns <repoRoot>/.github/workflows when both .github and .github/workflows are real directories
+// (neither is a symlink).
+func workflowsDir(repoRoot string) (string, bool) {
+	gh := filepath.Join(repoRoot, ".github")
+	if st, err := os.Lstat(gh); err != nil || st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
+		return "", false
+	}
+	wf := filepath.Join(gh, "workflows")
+	if st, err := os.Lstat(wf); err != nil || st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
+		return "", false
+	}
+	return wf, true
+}
+
 // deriveCIChecks reads .github/workflows/*.yml and *.yaml (ci.yml/ci.yaml first, then by name) and derives Tests and
 // Lint from the matching job's run: commands joined with &&, naming any omitted run: steps in the derived reason.
 func deriveCIChecks(repoRoot string) (tests, lint ciCheck) {
-	wfDir := filepath.Join(repoRoot, ".github", "workflows")
+	wfDir, ok := workflowsDir(repoRoot)
+	if !ok {
+		return ciCheck{}, ciCheck{}
+	}
 	entries, err := os.ReadDir(wfDir)
 	if err != nil {
 		return ciCheck{}, ciCheck{}
@@ -298,15 +316,6 @@ func deriveCIChecks(repoRoot string) (tests, lint ciCheck) {
 		return names[i] < names[j]
 	})
 	bestTest, bestLint := 99, 99
-	better := func(tier int, res ciCheck, bestTier int, best ciCheck) bool {
-		if tier < 0 {
-			return false
-		}
-		if (res.cmd != "") != (best.cmd != "") {
-			return res.cmd != ""
-		}
-		return tier < bestTier
-	}
 	for _, name := range names {
 		data, err := os.ReadFile(filepath.Join(wfDir, name))
 		if err != nil {
@@ -320,10 +329,10 @@ func deriveCIChecks(repoRoot string) (tests, lint ciCheck) {
 			if res.cmd == "" && res.omitted == "" {
 				continue
 			}
-			if tier := ciJobTier(job, "test"); better(tier, res, bestTest, tests) {
+			if tier := ciJobTier(job, "test"); tier >= 0 && tier < bestTest {
 				bestTest, tests = tier, res
 			}
-			if tier := ciJobTier(job, "lint"); better(tier, res, bestLint, lint) {
+			if tier := ciJobTier(job, "lint"); tier >= 0 && tier < bestLint {
 				bestLint, lint = tier, res
 			}
 		}
@@ -340,10 +349,12 @@ func ciJobTier(job ciJob, role string) int {
 	match := func(s string) (hit, any bool) {
 		isTest, isLint := false, false
 		for _, tok := range strings.FieldsFunc(strings.ToLower(s), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }) {
-			switch {
-			case strings.HasPrefix(tok, "lint"):
+			switch tok {
+			case "publish", "deploy", "release", "upload":
+				return false, true
+			case "lint", "lints", "linter", "linting":
 				isLint = true
-			case strings.HasPrefix(tok, "test"), tok == "pytest", tok == "unittest", tok == "unittests", tok == "vitest", tok == "jest":
+			case "test", "tests", "testing", "pytest", "unittest", "unittests", "vitest", "jest":
 				isTest = true
 			}
 		}
@@ -373,9 +384,9 @@ func isPosixShell(sh string) bool {
 var shellAssignWordRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
 
 // shellStepIssue reports why a single-line run command cannot safely be joined with && across steps:
-// "comment" for an unquoted '#' comment, "compound shell" for top-level ';' or background '&', or
-// "shell state" for a top-level shell-state builtin (cd, pushd, popd, export, unset, source, ., set, shopt)
-// or bare variable assignment that would leak into following steps.
+// "comment" for an unquoted '#' comment, "compound shell" for top-level ';', '||' or background '&', or
+// "shell state" for a top-level shell-state builtin (cd, pushd, popd, export, unset, source, ., set, shopt,
+// exit, exec, eval, trap, return) or bare variable assignment that would leak into or short-circuit following steps.
 func shellStepIssue(cmd string) string {
 	var quote byte
 	depth := 0
@@ -411,7 +422,7 @@ func shellStepIssue(cmd string) string {
 		bad := false
 		if i < len(words) {
 			switch words[i] {
-			case "cd", "pushd", "popd", "export", "unset", "source", ".", "set", "shopt":
+			case "cd", "pushd", "popd", "export", "unset", "source", ".", "set", "shopt", "exit", "exec", "eval", "trap", "return":
 				bad = true
 			}
 		}
@@ -489,11 +500,11 @@ func shellStepIssue(cmd string) string {
 			cur.WriteByte(c)
 			inWord = true
 		case '|':
+			if i+1 < len(cmd) && cmd[i+1] == '|' {
+				return "compound shell"
+			}
 			if checkSegment() {
 				return "shell state"
-			}
-			if i+1 < len(cmd) && cmd[i+1] == '|' {
-				i++
 			}
 		case '{':
 			if !inWord {
@@ -981,12 +992,12 @@ func readYAMLBlock(lines []string, idx *int, keyIndent int, style byte, explicit
 			canFold = false
 			continue
 		}
-		if len(l) < contentIndent {
+		if ni, ok := spaceIndent(l); !ok || ni < contentIndent || len(l) < contentIndent {
 			return "", true
 		}
 		s := l[contentIndent:]
 		t := strings.TrimSpace(s)
-		if s[0] == ' ' || s[0] == '\t' || strings.HasPrefix(t, "#") {
+		if len(s) == 0 || s[0] == ' ' || s[0] == '\t' || strings.HasPrefix(t, "#") {
 			canFold = false
 		}
 		if t != "" && !strings.HasPrefix(t, "#") {

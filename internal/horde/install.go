@@ -78,7 +78,10 @@ func hasRuffConfig(repoRoot string) bool {
 			return true
 		}
 	}
-	wfDir := filepath.Join(repoRoot, ".github", "workflows")
+	wfDir, ok := workflowsDir(repoRoot)
+	if !ok {
+		return false
+	}
 	entries, err := os.ReadDir(wfDir)
 	if err != nil {
 		return false
@@ -87,7 +90,11 @@ func hasRuffConfig(repoRoot string) bool {
 		if e.IsDir() {
 			continue
 		}
-		if data, err := os.ReadFile(filepath.Join(wfDir, e.Name())); err == nil {
+		full := filepath.Join(wfDir, e.Name())
+		if st, err := os.Lstat(full); err != nil || !st.Mode().IsRegular() || st.Size() > 1<<20 {
+			continue
+		}
+		if data, err := os.ReadFile(full); err == nil {
 			if strings.Contains(strings.ToLower(string(data)), "ruff") {
 				return true
 			}
@@ -133,6 +140,8 @@ func deriveLines(repoRoot string) []derived {
 				why += "; " + ci.omitted
 			}
 			add(key, fb.value, why)
+		case ci.omitted != "":
+			add(key, "TODO", ci.omitted)
 		}
 	}
 	addCheck("Tests", ciTests, fbTests)
