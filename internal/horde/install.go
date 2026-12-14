@@ -138,8 +138,8 @@ var tomlKeyRe = regexp.MustCompile(`^\s*([A-Za-z0-9_.\-]+)\s*=`)
 // ruffDepRe matches a quoted requirement naming ruff at the start of a line or array item of pyproject.toml.
 var ruffDepRe = regexp.MustCompile(`(?im)(?:^|[\[,])[ \t]*(?:"ruff(?:[^\w.\-"\n][^"\n]*)?"|'ruff(?:[^\w.\-'\n][^'\n]*)?')`)
 
-// hasRuffDependency reports ruff in a dependency list or group; a "ruff" string elsewhere (isort's
-// known-first-party, build-system requires) installs nothing in the project env.
+// hasRuffDependency reports ruff in what `uv run` installs by default: project dependencies and the dev
+// group. Another group, an extra or a "ruff" string elsewhere leaves it missing from the project env.
 // ponytail: line scan, not a TOML parser (stdlib has none); a form it misses gets uvx, which still runs.
 func hasRuffDependency(repoRoot string) bool {
 	data, err := os.ReadFile(filepath.Join(repoRoot, "pyproject.toml"))
@@ -155,7 +155,7 @@ func hasRuffDependency(repoRoot string) bool {
 		if m := tomlKeyRe.FindStringSubmatch(line); m != nil {
 			key = m[1]
 		}
-		deps := table == "dependency-groups" || table == "project.optional-dependencies" ||
+		deps := table == "dependency-groups" && key == "dev" ||
 			table == "project" && key == "dependencies" || table == "tool.uv" && key == "dev-dependencies"
 		if deps && ruffDepRe.MatchString(line) {
 			return true
