@@ -137,8 +137,7 @@ func TestStatusAntigravityLimitMatchedByWorkspace(t *testing.T) {
 		"Resets in 4h58m26s",
 		wantReset,
 		"Gemini",
-		"/model <id>",
-		"horde send",
+		"horde model <task dir> <id>",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("status output missing %q:\n%s", want, got)
@@ -176,8 +175,7 @@ func TestStatusAntigravityLimitAmbiguousWorkspace(t *testing.T) {
 		"limit: an agy session on this machine hit ",
 		"RESOURCE_EXHAUSTED (code 429)",
 		"Resets in 4h58m26s",
-		"/model <id>",
-		"horde send",
+		"horde model <task dir> <id>",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("status output missing %q:\n%s", want, got)
@@ -309,7 +307,7 @@ func TestStatusAntigravityLimitIndividualQuota(t *testing.T) {
 			t.Errorf("status output missing %q:\n%s", want, got)
 		}
 	}
-	for _, unwanted := range []string{"Gemini", "/model <id>"} {
+	for _, unwanted := range []string{"Gemini", "horde model"} {
 		if strings.Contains(got, unwanted) {
 			t.Errorf("individual quota limit should not suggest %q:\n%s", unwanted, got)
 		}

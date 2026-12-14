@@ -7,36 +7,9 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
-	"time"
 
 	"horde/internal/repo"
 )
-
-// agyModelsTimeout bounds `agy models`, which fetches the list over the network.
-var agyModelsTimeout = time.Minute
-
-// agyModelCheck is the refusal for a model agy does not list, else "". agy runs its default model in place of a name it
-// does not know and only warns in its pane (probed on agy 1.5.22, 2026-12-13), so an unknown name never reaches it.
-func agyModelCheck(model string) string {
-	out, err := repo.DoneRunFor(agyModelsTimeout, nil, ".", "agy", "models")
-	if err != nil {
-		return fmt.Sprintf("cannot list agy's models to check %q: %v", model, err)
-	}
-	var ids []string
-	for _, line := range strings.Split(out, "\n") {
-		if id, _, ok := strings.Cut(line, "\t"); ok && id != "" {
-			ids = append(ids, strings.TrimSpace(id))
-		}
-	}
-	if slices.Contains(ids, model) {
-		return ""
-	}
-	if len(ids) == 0 { // a changed output format must not read as "no such model"
-		return fmt.Sprintf("agy models printed no model ids (lines of id, tab, name expected): %q", repo.FirstRunes(strings.TrimSpace(out), 200))
-	}
-	return fmt.Sprintf("agy has no model %q (its model id names the effort); agy models lists: %s", model, strings.Join(ids, ", "))
-}
 
 // trustAgyWorkspace adds the paths to Antigravity's trustedWorkspaces, keeping every other key and entry, so agy opens
 // the new worktree without its trust prompt; an entry already there is not added again. A settings file it cannot read

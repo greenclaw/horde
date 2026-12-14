@@ -144,7 +144,7 @@ Then, in a Claude Code session in that repository:
 | Watch | `horde status <task>` | session state, last output, commits, report check, fix rounds |
 | | `horde tasks [--all] [--lead <title>]` | unfinished tasks, one line each (one lead's with `--lead`) |
 | | `horde send <task> <file>` | sends the executor a fix round or a message; prints its status first and refuses once if it committed since your last look |
-| | `horde model <task> opus\|sonnet\|haiku` | switches a running Claude executor's model |
+| | `horde model <task> opus\|sonnet\|haiku\|<agy model id>` | switches a running Claude or Antigravity executor's model |
 | Accept | `horde report new\|put\|check <task>` | report skeleton, hand-in, validation |
 | | `horde gate <task>` | acceptance, risk list, reviewers, fix rounds |
 | | `horde review <task> <kind> <file>` | records a review the lead ran itself |

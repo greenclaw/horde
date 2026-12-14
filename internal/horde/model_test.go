@@ -83,7 +83,7 @@ func TestModelRefusedVerdictRecordsRefusedRow(t *testing.T) {
 
 func TestModelRefusedBeforeAnySwitch(t *testing.T) {
 	for name, c := range map[string]struct{ tool, wrapper, model string }{
-		"antigravity":         {"antigravity", "", "sonnet"},
+		"other tool":          {"codex", "", "sonnet"},
 		"kimi-env":            {"claude", "/u/kimi-env {command}", "sonnet"},
 		"kimi-k3-env":         {"claude", "/u/kimi-k3-env {command}", "sonnet"},
 		"same model":          {"claude", "", "opus"},
@@ -162,8 +162,21 @@ func TestModelUnreadableSendsRefuses(t *testing.T) {
 
 func TestModelUsage(t *testing.T) {
 	var out, errOut bytes.Buffer
-	if code := run([]string{"model", "dir", "gpt"}, &out, &errOut); code != 64 || !strings.Contains(errOut.String(), "usage:") {
-		t.Errorf("code %d %q", code, errOut.String())
+	for _, args := range [][]string{{"model", "dir"}, {"model", "dir", "--x"}} {
+		out.Reset()
+		errOut.Reset()
+		if code := run(args, &out, &errOut); code != 64 || !strings.Contains(errOut.String(), "usage:") {
+			t.Errorf("%v: code %d %q", args, code, errOut.String())
+		}
+	}
+}
+
+// A Claude session takes opus, sonnet or haiku only: an agy model id is refused before any switch.
+func TestModelClaudeRefusesOtherNames(t *testing.T) {
+	r := newModelRig(t, "claude", "", "sonnet")
+	code, _, errOut := r.model("gemini-4-neon-high")
+	if code != 1 || !strings.Contains(errOut, "opus, sonnet or haiku") || r.sends() != "" || strings.Contains(testkit.Read(t, filepath.Join(r.fake, "deck.log")), "session command") {
+		t.Errorf("code %d err %q sends %q", code, errOut, r.sends())
 	}
 }
 
