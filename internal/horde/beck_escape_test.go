@@ -129,6 +129,28 @@ func TestBeckEscapeCommandChecks(t *testing.T) {
 	}
 }
 
+func TestBeckEscapeImplicitAndWorktreeTokens(t *testing.T) {
+	newBeckFake(t)
+	// make reads the Makefile without naming it: an Open Makefile refuses
+	main := escapeRepo(t, "Beck: on\nCode dirs: backend, *.go\nOpen dirs: docs, .horde, Makefile\nShip command (x): make -s ship\n", "Makefile")
+	if _, err := beckPrepare(main, false); err == nil || !strings.Contains(err.Error(), "Makefile") {
+		t.Fatalf("err = %v", err)
+	}
+	main = escapeRepo(t, "Beck: on\nCode dirs: backend, *.go, Makefile\nOpen dirs: docs, .horde\nShip command (x): make -s ship\n", "Makefile")
+	if _, err := beckPrepare(main, false); err != nil { // a closed Makefile passes, also on a case-insensitive file system
+		t.Fatal(err)
+	}
+	// a path in an executor's tree is closed by the .worktrees/* form of the same entry
+	main = escapeRepo(t, beckOn+"Ship command (x): .worktrees/x/backend/s.sh {pr}\n", ".worktrees/x/backend/s.sh")
+	if _, err := beckPrepare(main, false); err != nil {
+		t.Fatal(err)
+	}
+	main = escapeRepo(t, beckOn+"Ship command (x): .worktrees/x/docs/s.sh {pr}\n", ".worktrees/x/docs/s.sh")
+	if _, err := beckPrepare(main, false); err == nil || !strings.Contains(err.Error(), "docs/s.sh") {
+		t.Fatalf("an open path in a worktree: err = %v", err)
+	}
+}
+
 func TestBeckEscapeHooksPath(t *testing.T) {
 	newBeckFake(t)
 	main := escapeRepo(t, "Beck: on\nCode dirs: backend, *.go\nOpen dirs: docs, .horde, hooks\n", "hooks/pre-push")
@@ -163,7 +185,7 @@ func TestBeckEscapeTrackedUnlistedRefuses(t *testing.T) {
 }
 
 func TestBeckEscapeBadEntries(t *testing.T) {
-	for _, e := range []string{"../x", "/abs", "a//b", "a/", ".claude/*", "a/../b"} {
+	for _, e := range []string{"../x", "/abs", "a//b", "a/", ".claude/*", "a/../b", "."} {
 		t.Run(e, func(t *testing.T) {
 			newBeckFake(t)
 			main := escapeRepo(t, "Beck: on\nCode dirs: backend, *.go\nOpen dirs: docs, .horde, "+e+"\n")

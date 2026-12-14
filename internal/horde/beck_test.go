@@ -168,7 +168,7 @@ func TestBeckSettingsContent(t *testing.T) {
 	wantDeny := []string{
 		main + "/backend", main + "/*.go", main + "/.claude/settings*.json",
 		main + "/.worktrees/*/backend", main + "/.worktrees/*/*.go", main + "/.worktrees/*/.claude/settings*.json",
-		home + "/.claude/settings*.json", main + "/.git/hooks", main + "/.git/config", main + "/.horde/profile.md", beck,
+		home + "/.claude/settings*.json", main + "/.git/hooks", main + "/.git/config", main + "/.git/config.worktree", main + "/.git/worktrees/*/config.worktree", main + "/.horde/profile.md", beck,
 	}
 	if !reflect.DeepEqual(s.Sandbox.Filesystem.DenyWrite, wantDeny) {
 		t.Errorf("denyWrite = %q, want %q", s.Sandbox.Filesystem.DenyWrite, wantDeny)
@@ -180,6 +180,8 @@ func TestBeckSettingsContent(t *testing.T) {
 		"Edit(/" + main + "/.worktrees/*/*.go)", "Edit(/" + main + "/.worktrees/*/*.go/**)",
 		"Edit(/" + main + "/.worktrees/*/.claude/settings*.json)", "Edit(/" + home + "/.claude/settings*.json)",
 		"Edit(/" + main + "/.git/hooks)", "Edit(/" + main + "/.git/hooks/**)", "Edit(/" + main + "/.git/config)", "Edit(/" + main + "/.git/config/**)",
+		"Edit(/" + main + "/.git/config.worktree)", "Edit(/" + main + "/.git/config.worktree/**)",
+		"Edit(/" + main + "/.git/worktrees/*/config.worktree)", "Edit(/" + main + "/.git/worktrees/*/config.worktree/**)",
 		"Edit(/" + main + "/.horde/profile.md)", "Edit(/" + beck + "/**)",
 	}
 	if !reflect.DeepEqual(s.Permissions.Deny, wantEdit) {

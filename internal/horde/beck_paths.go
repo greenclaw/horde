@@ -16,7 +16,8 @@ import (
 
 // beckGitDenies are written to the main checkout's .git only (a worktree's .git is a file): git push and git fetch run
 // unsandboxed for the beck (beckExcluded) and run the hooks and the programs .git/config names.
-var beckGitDenies = []string{".git/hooks", ".git/config"}
+// config.worktree is read when extensions.worktreeConfig is on, in the main checkout and per linked worktree.
+var beckGitDenies = []string{".git/hooks", ".git/config", ".git/config.worktree", ".git/worktrees/*/config.worktree"}
 
 // beckSkip are the top-level entries never closed by default: git's own, the trees of executors and horde's state.
 var beckSkip = []string{".git", ".worktrees", ".horde"}
@@ -27,7 +28,7 @@ func beckEntryCheck(e string) error {
 	switch {
 	case !safeProfileText(e):
 		return fmt.Errorf("%q in Code dirs or Open dirs holds a control character or a comment delimiter", e)
-	case filepath.IsAbs(e) || path.Clean(e) != e || slices.Contains(strings.Split(e, "/"), ".."):
+	case e == "." || filepath.IsAbs(e) || path.Clean(e) != e || slices.Contains(strings.Split(e, "/"), ".."):
 		return fmt.Errorf("%q in Code dirs or Open dirs is not a clean path relative to the repository root (no leading /, no .., no empty part)", e)
 	case strings.Contains(e, "/") && strings.ContainsAny(e, "*?[\\"):
 		return fmt.Errorf("%q in Code dirs or Open dirs: a sub-path names one path, without glob characters", e)
@@ -172,12 +173,18 @@ func beckHolds(d string, paths []string) bool {
 	return false
 }
 
-// beckCovered tells whether rel (slash-separated, relative to a tree root) is rel or under a path deny names.
+// beckCovered tells whether rel (slash-separated, relative to the main checkout) is or lies under a path the settings
+// deny: a tree-relative entry of deny in the main checkout or, for .worktrees/<x>/..., in that tree; beckGitDenies in
+// the main checkout only.
 func beckCovered(rel string, deny []string) bool {
+	all := append(append([]string{}, deny...), beckGitDenies...)
+	if parts := strings.SplitN(rel, "/", 3); len(parts) == 3 && parts[0] == ".worktrees" {
+		rel, all = parts[2], deny
+	}
 	parts := strings.Split(rel, "/")
 	for i := range parts {
 		prefix := strings.Join(parts[:i+1], "/")
-		for _, d := range append(append([]string{}, deny...), beckGitDenies...) {
+		for _, d := range all {
 			if ok, _ := path.Match(d, prefix); ok || d == prefix {
 				return true
 			}
@@ -225,6 +232,12 @@ func beckTokens(cmd string) []string {
 	return out
 }
 
+// beckImplicit are the files a runner reads from its working directory without the command naming them.
+var beckImplicit = map[string][]string{
+	"make": {"GNUmakefile", "makefile", "Makefile"}, "just": {"justfile", "Justfile", ".justfile"},
+	"npm": {"package.json"}, "pnpm": {"package.json"}, "yarn": {"package.json"}, "bun": {"package.json"},
+}
+
 // beckCommandCheck refuses a start when a program horde runs outside the beck's sandbox lives where the beck can write:
 // every token of the Ship command and the Regenerable command, and core.hooksPath, that names a path inside main must
 // be denied, the path and the directory holding it.
@@ -239,10 +252,23 @@ func beckCommandCheck(main, profile string, data []byte, deny []string) error {
 	if hooks, err := repo.GitOut("-C", main, "config", "--get", "core.hooksPath"); err == nil && hooks != "" {
 		cmds = append(cmds, cmd{"core.hooksPath", "git config core.hooksPath", hooks})
 	}
+	rootNames, err := os.ReadDir(main)
+	if err != nil {
+		return err
+	}
 	for _, c := range cmds {
 		toks := beckTokens(c.text)
 		if c.key == "core.hooksPath" {
 			toks = []string{c.text}
+		}
+		// ponytail: the files the common runners read unnamed, by their exact name on disk (a case-insensitive file
+		// system would find Makefile as makefile, which no Code dirs entry names); another runner's file needs its name
+		for _, tok := range slices.Clone(toks) {
+			for _, f := range beckImplicit[path.Base(tok)] {
+				if slices.ContainsFunc(rootNames, func(e os.DirEntry) bool { return e.Name() == f }) {
+					toks = append(toks, f)
+				}
+			}
 		}
 		for _, tok := range toks {
 			for _, rel := range beckInside(main, tok) {
