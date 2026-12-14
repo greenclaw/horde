@@ -433,47 +433,97 @@ func TestAcceptSaysTheStatusAndRefusesBlockedOrFailed(t *testing.T) {
 // A lead's edit of a Post-accept path after the stop check does not void it; any other edit still does.
 func TestAcceptExemptsPostAcceptPathsFromTheClock(t *testing.T) {
 	mainDir, taskDir := testkit.TaskFixture(t)
-	writeReport(t, taskDir, goodReport())
 	start := time.Now().Add(-time.Hour)
+	checked := start.Add(10 * time.Minute)
 	later := start.Add(20 * time.Minute)
 	put := func(rel, content string, at time.Time) {
 		t.Helper()
 		p := filepath.Join(mainDir, rel)
-		os.MkdirAll(filepath.Dir(p), 0o755)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
 		testkit.Write(t, p, content)
-		os.Chtimes(p, at, at)
+		if err := os.Chtimes(p, at, at); err != nil {
+			t.Fatal(err)
+		}
 	}
 	put("main.go", "package main\n", start)
+	put("old.go", "package main\n", start)
 	put("docs/x.md", "x\n", start)
 	put("docs/y.md", "y\n", start)
 	testkit.Git(t, mainDir, "add", "-A")
 	testkit.Git(t, mainDir, "commit", "-q", "-m", "files")
-	sc := map[string]any{"ok": true, "checked_at": start.Add(10 * time.Minute).Format(time.RFC3339Nano),
-		"report_sha256": report.FileSum(filepath.Join(taskDir, "report.json")), "tree": mainDir}
-	data, _ := json.Marshal(sc)
-	testkit.Write(t, filepath.Join(taskDir, "stop-check.json"), string(data))
+	brief := filepath.Join(taskDir, "brief.md")
+	testkit.Write(t, brief, "Base: main @ "+strings.TrimSpace(testkit.Git(t, mainDir, "rev-parse", "HEAD"))+"\n"+testkit.Read(t, brief))
+	// The task deleted a code file before its claim and lists it: that does not switch the exemption off.
+	testkit.Git(t, mainDir, "rm", "-q", "old.go")
+	testkit.Git(t, mainDir, "commit", "-q", "-m", "delete old.go")
+	r := goodReport()
+	r["changed_files"] = []any{"old.go (deleted)", "main.go"}
+	stopCheck := func(r map[string]any) {
+		t.Helper()
+		writeReport(t, taskDir, r)
+		head := strings.TrimSpace(testkit.Git(t, mainDir, "rev-parse", "HEAD"))
+		sc := map[string]any{"ok": true, "checked_at": checked.Format(time.RFC3339Nano), "head": head,
+			"report_sha256": report.FileSum(filepath.Join(taskDir, "report.json")), "tree": mainDir}
+		data, _ := json.Marshal(sc)
+		testkit.Write(t, filepath.Join(taskDir, "stop-check.json"), string(data))
+	}
+	stopCheck(r)
 	profile := filepath.Join(mainDir, ".horde", "profile.md")
-	acc := func() (int, string) { return horde(t, "report", "check", "--accept", taskDir) }
+	acc := func() (int, string, string) {
+		t.Helper()
+		var out, errb strings.Builder
+		code := run([]string{"report", "check", "--accept", taskDir}, &out, &errb)
+		return code, out.String(), errb.String()
+	}
+	refused := func(label, name, why string) {
+		t.Helper()
+		code, out, errb := acc()
+		if code != 1 || !strings.Contains(out+errb, name+" changed at") || !strings.Contains(out+errb, why+"; the executor must claim completion again") {
+			t.Errorf("%s: want a refusal naming %s%s: %d %s%s", label, name, why, code, out, errb)
+		}
+	}
 
 	put("docs/x.md", "changed\n", later)
 	put("docs/y.md", "changed\n", later.Add(time.Second))
-	if code, out := acc(); code != 1 || !strings.Contains(out, "docs/y.md changed at") || !strings.Contains(out, "claim completion again") {
-		t.Errorf("no Post-accept paths key: want today's refusal: %d %s", code, out)
-	}
+	refused("no Post-accept paths key", "docs/y.md", "")
 	testkit.Write(t, profile, "Post-accept paths: none\n")
-	if code, out := acc(); code != 1 || !strings.Contains(out, "docs/y.md changed at") {
-		t.Errorf("Post-accept paths none: want today's refusal: %d %s", code, out)
-	}
+	refused("Post-accept paths none", "docs/y.md", "")
 	testkit.Write(t, profile, "Post-accept paths: docs/** <!-- c -->\n")
-	if code, out := acc(); code != 0 || !strings.Contains(out, "docs/x.md") || !strings.Contains(out, "docs/y.md") || !strings.Contains(out, "Post-accept paths") {
-		t.Errorf("docs-only edit: want acceptance with a note naming both files: %d %s", code, out)
+	if code, out, errb := acc(); code != 0 || strings.Contains(out, "exempt") ||
+		!strings.Contains(errb, "note: changed after the stop check, exempt as Post-accept paths: ") || !strings.Contains(errb, "docs/x.md") || !strings.Contains(errb, "docs/y.md") {
+		t.Errorf("docs-only edit: want acceptance with a stderr note naming both files: %d stdout=%q stderr=%q", code, out, errb)
 	}
+
+	// The Docs check reads the exempt files, so their change voids it.
+	testkit.Write(t, profile, "Post-accept paths: docs/**\nDocs: make docs\n")
+	r2 := goodReport()
+	r2["changed_files"] = r["changed_files"]
+	r2["done_when"] = append(r2["done_when"].([]any), map[string]any{"check": "make docs", "kind": "command", "result": "pass", "evidence": "ok"})
+	stopCheck(r2)
+	refused("the Docs check reads them", "docs/y.md", " (Post-accept paths exemption off: the Docs check make docs reads them)")
+	stopCheck(r)
+	testkit.Write(t, profile, "Post-accept paths: docs/**\n")
+
+	// A symlink outside the globs is code even when it points into the docs.
+	if err := os.Symlink("docs/x.md", filepath.Join(mainDir, "link.go")); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Git(t, mainDir, "add", "link.go")
+	refused("code symlink into docs", "docs/x.md", "")
+	testkit.Git(t, mainDir, "rm", "-q", "-f", "link.go")
+
+	// A code file deleted after the stop check switches the exemption off.
+	testkit.Git(t, mainDir, "rm", "-q", "main.go")
+	refused("a code deletion after the stop check", "docs/y.md", " (Post-accept paths exemption off: main.go is gone)")
+	testkit.Git(t, mainDir, "checkout", "-q", "HEAD", "--", "main.go")
+	if err := os.Chtimes(filepath.Join(mainDir, "main.go"), start, start); err != nil {
+		t.Fatal(err)
+	}
+
 	put("main.go", "package main // 2\n", later.Add(-time.Minute))
-	if code, out := acc(); code != 1 || !strings.Contains(out, "main.go changed at") || !strings.Contains(out, "claim completion again") {
-		t.Errorf("code and docs edits: want a refusal naming main.go: %d %s", code, out)
-	}
+	refused("code and docs edits", "main.go", "")
 	testkit.Git(t, mainDir, "checkout", "-q", "docs")
-	if code, out := acc(); code != 1 || !strings.Contains(out, "main.go changed at") {
-		t.Errorf("code edit: want a refusal naming main.go: %d %s", code, out)
-	}
+	refused("code edit", "main.go", "")
 }

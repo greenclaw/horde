@@ -242,20 +242,22 @@ func newestChange(dir string, changed []string, base string) (time.Time, string,
 func newestOutside(dir string, changed []string, base string, docs []string) (newest time.Time, name, gone string, err error) {
 	files, gone, err := datedOutside(dir, changed, base, docs)
 	for _, f := range files {
-		if f.mod.After(newest) {
+		if !f.docs && f.mod.After(newest) {
 			newest, name = f.mod, f.rel
 		}
 	}
 	return newest, name, gone, err
 }
 
-// datedFile is a changed file, relative to the tree's top, with the time newestOutside dates it by.
+// datedFile is a changed file, relative to the tree's top, with the time newestOutside dates it by; docs marks a
+// file that matches the docs globs, which newestOutside leaves out.
 type datedFile struct {
-	rel string
-	mod time.Time
+	rel  string
+	mod  time.Time
+	docs bool
 }
 
-// datedOutside is every file newestOutside weighs, each with its date.
+// datedOutside is every changed file newestOutside sees, each with its date; the ones it leaves out are marked docs.
 func datedOutside(dir string, changed []string, base string, docs []string) (files []datedFile, gone string, err error) {
 	top, err := repo.GitOut("-C", dir, "rev-parse", "--show-toplevel")
 	if err != nil {
@@ -286,6 +288,7 @@ func datedOutside(dir string, changed []string, base string, docs []string) (fil
 		rel  string
 		mod  time.Time
 		link bool // listed as a symlink: its own state is not its target's, so it keeps the target's mtime
+		docs bool
 	}
 	var cands []seen
 	see := func(f string) {
@@ -320,11 +323,8 @@ func datedOutside(dir string, changed []string, base string, docs []string) (fil
 		if rel == ".horde" || strings.HasPrefix(rel, ".horde"+string(filepath.Separator)) {
 			return
 		}
-		if listedDocs && isDocs(docs, rel) {
-			return
-		}
 		li, err := os.Lstat(expanded)
-		cands = append(cands, seen{rel, fi.ModTime(), err != nil || li.Mode()&os.ModeSymlink != 0})
+		cands = append(cands, seen{rel, fi.ModTime(), err != nil || li.Mode()&os.ModeSymlink != 0, listedDocs && isDocs(docs, rel)})
 	}
 	for _, f := range strings.Split(out, "\n") {
 		see(f)
@@ -347,7 +347,7 @@ func datedOutside(dir string, changed []string, base string, docs []string) (fil
 		if h, ok := head[c.rel]; ok && !c.link && h.Before(mod) {
 			mod = h
 		}
-		files = append(files, datedFile{c.rel, mod})
+		files = append(files, datedFile{c.rel, mod, c.docs})
 	}
 	return files, gone, nil
 }

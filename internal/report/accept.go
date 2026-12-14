@@ -6,11 +6,14 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"time"
+
+	"horde/internal/repo"
 )
 
 // ReportStatus reads the executor's status and summary from report.json.
@@ -126,28 +129,43 @@ func acceptProblems(dir string, stderr io.Writer, clock bool, out *StopCheck) []
 	if len(rule.globs) == 0 {
 		return refuse(name, newest, "")
 	}
-	code, codeName, gone, err := newestOutside(sc.Tree, files, brief.Base, rule.globs)
+	for _, c := range commandChecks(dir) {
+		if rule.readsDocs(c) {
+			return refuse(name, newest, " (Post-accept paths exemption off: the Docs check "+c+" reads them)")
+		}
+	}
+	// Only a deletion after the stop check turns the exemption off: since its head, when HEAD descends from it.
+	since := brief.Base
+	if sc.Head != "" && exec.Command("git", "-C", sc.Tree, "merge-base", "--is-ancestor", sc.Head, "HEAD").Run() == nil {
+		since = sc.Head
+	}
+	dated, gone, err := datedOutside(sc.Tree, presentFiles(sc.Tree, files), since, rule.globs)
 	if err != nil {
 		return refuse(name, newest, " (Post-accept paths not applied: "+FirstLine(err.Error())+")")
 	}
-	if code.After(at) {
+	var code datedFile
+	var exempt []string
+	for _, f := range dated {
+		switch {
+		case !f.mod.After(at):
+		case f.docs:
+			if !slices.Contains(exempt, f.rel) {
+				exempt = append(exempt, f.rel)
+			}
+		case f.mod.After(code.mod):
+			code = f
+		}
+	}
+	if code.rel != "" {
 		why := ""
-		if gone != "" && isDocs(rule.globs, codeName) {
+		if gone != "" && isDocs(rule.globs, code.rel) {
 			why = " (Post-accept paths exemption off: " + gone + " is gone)"
 		}
-		return refuse(codeName, code, why)
+		return refuse(code.rel, code.mod, why)
 	}
-	all, _, err := datedOutside(sc.Tree, files, brief.Base, nil)
-	if err != nil {
-		return refuse(name, newest, " (Post-accept paths not applied: "+FirstLine(err.Error())+")")
+	if len(exempt) > 0 {
+		fmt.Fprintf(stderr, "note: changed after the stop check, exempt as Post-accept paths: %s\n", strings.Join(exempt, ", "))
 	}
-	var exempt []string
-	for _, f := range all {
-		if f.mod.After(at) && !slices.Contains(exempt, f.rel) {
-			exempt = append(exempt, f.rel)
-		}
-	}
-	fmt.Fprintf(stderr, "note: changed after the stop check, exempt as Post-accept paths: %s\n", strings.Join(exempt, ", "))
 	return nil
 }
 
@@ -162,4 +180,48 @@ type StopCheck struct {
 	Dirty        bool     `json:"dirty"`          // tracked files of that tree had uncommitted changes
 	Key          string   `json:"key"`
 	Session      string   `json:"session"`
+}
+
+// commandChecks is the command checks of the task's report.json.
+func commandChecks(dir string) []string {
+	var r struct {
+		DoneWhen []struct{ Check, Kind string } `json:"done_when"`
+	}
+	data, _ := os.ReadFile(filepath.Join(dir, "report.json"))
+	_ = json.Unmarshal(data, &r) // the schema check already refused a broken report
+	var out []string
+	for _, d := range r.DoneWhen {
+		if d.Kind == "command" {
+			out = append(out, d.Check)
+		}
+	}
+	return out
+}
+
+// presentFiles drops the listed changed files that are not on disk: a deletion the stop check already saw must not
+// turn the exemption off; one after it shows in git's diff since the stop check's head.
+func presentFiles(tree string, changed []string) []string {
+	top, err := repo.GitOut("-C", tree, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return changed // datedOutside reports the same failure
+	}
+	exists := func(f string) bool {
+		p, ok := expandHomePath(strings.TrimSpace(f))
+		if !ok {
+			return true // let datedOutside judge it
+		}
+		if !filepath.IsAbs(p) {
+			p = filepath.Join(top, p)
+		}
+		_, err := os.Lstat(p)
+		return err == nil
+	}
+	var out []string
+	for _, f := range changed {
+		first, _, _ := strings.Cut(strings.TrimSpace(f), " ") // "main.go (what changed)"
+		if exists(f) || exists(first) {
+			out = append(out, f)
+		}
+	}
+	return out
 }
