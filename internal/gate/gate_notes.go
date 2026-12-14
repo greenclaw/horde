@@ -15,7 +15,8 @@ import (
 // paths, and that the profile's Tests did not run when no Done-when command check of the brief is that command. Notes
 // never change the verdict; a profile or brief that cannot be read prints nothing for its note.
 func (g *gateRun) cleanNotes(profile []byte) {
-	if paths := profileKey(profile, "Post-accept paths"); paths != "" {
+	// Ship command merge ships only the accepted head, so a post-accept commit would be refused (ship.shipOne).
+	if paths := profileKey(profile, "Post-accept paths"); paths != "" && profileKey(profile, "Ship command") != "merge" {
 		if dir, err := filepath.Abs(g.dir); err == nil { // a command the lead can run from anywhere
 			fmt.Fprintf(g.stdout, "gate: note: docs edits after acceptance (%s) go in with horde commit %s -m <message>\n", paths, repo.Canon(dir))
 		}
@@ -36,15 +37,19 @@ var (
 	noteLabelRe = regexp.MustCompile(`^[A-Za-z][A-Za-z-]*(?: [A-Za-z-]+)?:\s+`)
 	behaviourRe = regexp.MustCompile(`(?i)^behaviou?r:`)
 	exitsRe     = regexp.MustCompile(`^\s*exits\s+([0-9]+)\b`)
+	noteSmokeRe = regexp.MustCompile(`(?i)^smoke:\s`)
 )
 
 // briefRuns says whether a Done-when bullet runs cmd and expects it to pass, reading the bullet as report.bulletChecks
 // does: after an optional label, its leading backtick spans joined by and, then, a comma or &&. A span equal to cmd
-// counts, and so does an && segment of it when no segment before it changes the directory (cd, pushd). A bullet with
-// a pipe or ; in a span (a behaviour check there), a Behaviour bullet and a lone span followed by "exits N" with N
-// other than 0 never count.
-// ponytail: a lighter copy of report.bulletChecks; quotes are not parsed, so a quoted | or ; only adds a note.
+// counts, and so does an && segment of it when no segment or span before it in the bullet changes the directory (cd,
+// pushd). A bullet with an unquoted pipe or ; in a span (a behaviour check there), a Behaviour bullet, a lone span
+// followed by "exits N" with N other than 0 and a Smoke bullet whose Live smoke owner is not the executor (report
+// moves it to leadSmoke) never count.
+// ponytail: a lighter copy of report.bulletChecks; && is split without reading quotes.
 func briefRuns(brief []byte, cmd string) bool {
+	owner, _ := briefSmoke(brief)
+	smokeOurs := strings.HasPrefix(owner, "executor")
 	section := ""
 	for _, line := range strings.Split(string(brief), "\n") {
 		if h, ok := strings.CutPrefix(line, "## "); ok {
@@ -52,7 +57,7 @@ func briefRuns(brief []byte, cmd string) bool {
 			continue
 		}
 		text, bullet := strings.CutPrefix(strings.TrimSpace(line), "- ")
-		if section != "Done when" || !bullet || behaviourRe.MatchString(text) {
+		if section != "Done when" || !bullet || behaviourRe.MatchString(text) || !smokeOurs && noteSmokeRe.MatchString(text) {
 			continue
 		}
 		if bulletRuns(strings.TrimSpace(noteLabelRe.ReplaceAllString(text, "")), cmd) {
@@ -69,7 +74,7 @@ func bulletRuns(full, cmd string) bool {
 		if m == nil {
 			break
 		}
-		if strings.ContainsAny(m[1], "|;") {
+		if unquotedPipe(m[1]) {
 			return false
 		}
 		spans = append(spans, m[1])
@@ -87,7 +92,7 @@ func bulletRuns(full, cmd string) bool {
 			}
 		}
 	}
-	for _, span := range spans {
+	for _, span := range spans { // the spans run in order: after a cd nothing runs where the profile's Tests would
 		if strings.TrimSpace(span) == cmd {
 			return true
 		}
@@ -97,8 +102,31 @@ func bulletRuns(full, cmd string) bool {
 				return true
 			}
 			if w := strings.Fields(seg); len(w) > 0 && (w[0] == "cd" || w[0] == "pushd") {
-				break
+				return false
 			}
+		}
+	}
+	return false
+}
+
+// unquotedPipe says whether s holds a | or ; outside single and double quotes.
+func unquotedPipe(s string) bool {
+	var quote rune
+	escaped := false
+	for _, c := range s {
+		switch {
+		case escaped:
+			escaped = false
+		case c == '\\' && quote != '\'':
+			escaped = true
+		case quote != 0:
+			if c == quote {
+				quote = 0
+			}
+		case c == '\'' || c == '"':
+			quote = c
+		case c == '|' || c == ';':
+			return true
 		}
 	}
 	return false
