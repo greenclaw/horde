@@ -169,7 +169,7 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 		return refuse("no model: the brief's Model line offers alternatives or is missing; pass --model")
 	}
 	if agy {
-		if msg := agyModelCheck(model); msg != "" {
+		if msg := executor.AgyModelCheck(model); msg != "" {
 			return refuse("%s", msg)
 		}
 	}

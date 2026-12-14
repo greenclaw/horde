@@ -245,7 +245,7 @@
     ["Watch", "horde status <task dir>", "session state, last output, commits, report check, fix rounds"],
     ["Watch", "horde tasks [--all] [--lead <title>] [dir]", "unfinished tasks, one line each; --lead keeps one lead's tasks"],
     ["Watch", "horde send <task dir> <file> | --pause <task dir>", "sends the executor a fix round or a message; prints its status first and refuses once if it committed since your last look"],
-    ["Watch", "horde model <task dir> opus|sonnet|haiku [reason...]", "switches a running Claude executor's model"],
+    ["Watch", "horde model <task dir> opus|sonnet|haiku|<agy model id> [reason...]", "switches a running Claude or Antigravity executor's model"],
     ["Accept", "horde report new|put|check <task> ...", "report skeleton, hand-in, validation; check --accept is the lead's acceptance"],
     ["Accept", "horde gate [--reviewer-model sonnet|opus] <task dir> | --risk-delivered <task dir>", "acceptance, risk list, reviewers, fix rounds"],
     ["Accept", "horde review <task dir> <kind> <file>", "records a review the lead ran itself"],

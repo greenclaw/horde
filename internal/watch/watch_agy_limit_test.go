@@ -44,8 +44,7 @@ func TestWatchStalledAntigravityIncludesLimitLine(t *testing.T) {
 		"WSL1: Antigravity executor idle since " + oldTime.Format(time.RFC3339),
 		"RESOURCE_EXHAUSTED (code 429): 5-hour third-party usage limit reached.",
 		wantReset,
-		"/model <id>",
-		"horde send",
+		"horde model <task dir> <id>",
 	} {
 		if !strings.Contains(msg, want) {
 			t.Errorf("stalled notice missing %q:\n%s\nout:\n%s", want, msg, out)
