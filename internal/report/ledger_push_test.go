@@ -2,6 +2,7 @@ package report
 
 import (
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -232,8 +233,23 @@ func TestPushThroughCdWrapper(t *testing.T) {
 			t.Errorf("got %s", p)
 		}
 	})
-	for _, cmd := range []string{"(cd {main} && git push -u origin wt)", hookWrap("cd {main} && git push -u origin wt")} {
-		t.Run("refusal names the wrapper: "+cmd, func(t *testing.T) {
+	for n, cmd := range []string{"(cd {wt} && git push -u origin wt && echo ok)", "(cd {wt} && git add -A && git push -u origin wt)", "git add -A && git push -u origin wt"} {
+		t.Run(fmt.Sprintf("compound row names the reason %d", n), func(t *testing.T) {
+			p := strings.Join(pushProblems(t, ph, row("", cmd)), "\n")
+			if !strings.Contains(p, "which runs other commands besides the push") || strings.Contains(p, "different arguments") {
+				t.Errorf("got %s", p)
+			}
+		})
+	}
+	t.Run("hidden wrapper beside another closest row", func(t *testing.T) {
+		p := strings.Join(pushProblems(t, ph, row("", "git push -u origin other"), row("", "(cd /x && git push -u origin wt)")), "\n")
+		if !strings.Contains(p, "different arguments; run it as written after your last change; also as \"(cd /x") ||
+			strings.Contains(p, "recorded only") || !strings.Contains(p, `closest recorded: "git push -u origin other"`) {
+			t.Errorf("got %s", p)
+		}
+	})
+	for n, cmd := range []string{"(cd {main} && git push -u origin wt)", hookWrap("cd {main} && git push -u origin wt")} {
+		t.Run(fmt.Sprintf("refusal names the wrapper %d", n), func(t *testing.T) {
 			p := strings.Join(pushProblems(t, ph, row("", cmd)), "\n")
 			if !strings.Contains(p, "whose directory is not proven to be this tree") || !strings.Contains(p, "/main && git push -u origin wt") || strings.Contains(p, "different arguments") {
 				t.Errorf("got %s", p)

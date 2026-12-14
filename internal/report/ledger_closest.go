@@ -99,3 +99,8 @@ func wrapperNote(row string) string {
 	}
 	return fmt.Sprintf(" (recorded only as %q, whose directory is not proven to be this tree)", singleLineToken(row))
 }
+
+// compoundNote: the push alias ran in this tree, but beside commands other than a cd or pushd before it.
+func compoundNote(row string) string {
+	return fmt.Sprintf("ran in this tree only as part of %q, which runs other commands besides the push; run the push alone (a cd into this tree before it is fine)", singleLineToken(row))
+}

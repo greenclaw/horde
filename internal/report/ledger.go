@@ -311,6 +311,7 @@ type proof struct {
 	failedExit                     *int   // exit of the newest deciding failure; nil means no exit was recorded
 	closest                        string // closest normalised command recorded in the checked tree
 	wrapper                        string // a row of the checked tree whose directory wrapper hid the check from it (set only when nothing counted)
+	compound                       string // a row of the checked tree holding the push alias beside other commands (set only when nothing counted)
 }
 
 // TreeRoot is the root of the checkout (main or worktree) that holds dir: the nearest ancestor with a .git entry,
@@ -385,6 +386,8 @@ func proofOf(entries []Entry, check, tree string, expected int, waiveTree bool, 
 	failedIDs := map[string]bool{} // a failing line cancels every passing line of the same call, wherever it sits
 	var other, wrapper string
 	var wrapperTS time.Time // the newest row whose directory wrapper hid the check
+	var compound string     // the newest row of the checked tree holding the push alias beside other commands
+	var compoundTS time.Time
 	for _, e := range entries {
 		if !runPassed(e, expected) && e.ID != "" && !(e.BG && e.OK && e.Exit == nil) {
 			failedIDs[e.ID] = true
@@ -433,8 +436,12 @@ func proofOf(entries []Entry, check, tree string, expected int, waiveTree bool, 
 				}
 				continue
 			}
-			if alias != "" && expected == 0 && aloneAfterDirChanges(segs, i) && isAlias(ev.cmd, alias) {
-				ev.cmd = want
+			if alias != "" && expected == 0 && isAlias(ev.cmd, alias) {
+				if aloneAfterDirChanges(segs, i) {
+					ev.cmd = want
+				} else if !s.piped && !e.TS.Before(compoundTS) {
+					compound, compoundTS = hookUnwrap(e.Cmd), e.TS
+				}
 			}
 			switch {
 			case expected != 0 && s.or:
@@ -491,6 +498,7 @@ func proofOf(entries []Entry, check, tree string, expected int, waiveTree bool, 
 		p.otherTree = other
 		p.closest = bestClosest
 		p.wrapper = wrapper
+		p.compound = compound
 	}
 	return p
 }
@@ -523,6 +531,9 @@ func proofProblem(pr proof, i int, check string, expected int) string {
 		why = "ran, but a later command in the same call hides its exit code; run it as its own command"
 	case pr.piped:
 		why = "ran only inside a pipe, which hides the exit code; run the check as its own command without a pipe"
+	case pr.compound != "":
+		why = compoundNote(pr.compound)
+		noExactRun = true
 	case pr.otherTree != "" && pr.closest != "" && sameCommand(check, pr.closest):
 		why = "ran in this tree with different arguments (as written only in another tree, " + pr.otherTree + "); run it as written in the tree you are checking"
 		noExactRun = true
@@ -530,7 +541,11 @@ func proofProblem(pr proof, i int, check string, expected int) string {
 		why = "ran only in another tree, " + pr.otherTree + "; run it in the tree you are checking"
 		noExactRun = true
 	case pr.closest != "" && sameCommand(check, pr.closest):
-		why = "ran in this tree with different arguments" + wrapperNote(pr.wrapper) + "; run it as written after your last change"
+		why = "ran in this tree with different arguments; run it as written after your last change"
+		if pr.wrapper != "" {
+			why += "; also" + strings.TrimPrefix(wrapperNote(pr.wrapper), " (recorded only")
+			why = strings.TrimSuffix(why, ")")
+		}
 		noExactRun = true
 	default:
 		why = "never ran in the recorded session; run it as its own command after your last change"
