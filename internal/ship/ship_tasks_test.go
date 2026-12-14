@@ -13,13 +13,6 @@ import (
 	"horde/internal/testkit"
 )
 
-func TestMain(m *testing.M) {
-	root := testkit.Setup()
-	code := m.Run()
-	os.RemoveAll(root)
-	os.Exit(code)
-}
-
 type shipTasksRig struct {
 	t                  *testing.T
 	main, origin, fake string
