@@ -134,12 +134,21 @@ func TestTasksShippedCleanupPendingLifecycle(t *testing.T) {
 func TestTasksShippedCleanupPendingVariants(t *testing.T) {
 	r := newKeptRig(t)
 
-	// Branch-only task/<ID> without stop-check.json.
+	// Branch-only task/<ID> after worktree removal (stop-check.json records the removed worktree path, so horde done can delete the branch).
 	testkit.Git(t, r.main, "branch", "task/A-BRANCH")
 	tdBranch := r.writeTask("A-BRANCH", map[string]string{
-		"brief.md":  "# Task A-BRANCH\nMode: session\n",
-		"ship.json": `{"ok":true,"pr":7}`,
+		"brief.md":        "# Task A-BRANCH\nMode: session\n",
+		"ship.json":       `{"ok":true,"pr":7}`,
+		"stop-check.json": r.stopCheckJSON(filepath.Join(r.main, ".worktrees", "A-BRANCH-removed")),
 	})
+
+	// Worktree on task/<ID> without stop-check.json (horde done finds it via WorktreeByTask).
+	wtNoStop := r.addWorktree("nostop", "task/A-NOSTOP")
+	tdNoStop := r.writeTask("A-NOSTOP", map[string]string{
+		"brief.md":  "# Task A-NOSTOP\nMode: session\n",
+		"ship.json": `{"ok":true,"pr":6}`,
+	})
+	_ = wtNoStop
 
 	// Worktree on a custom branch (detected via stop-check.json tree, not branch name).
 	wtCustom := r.addWorktree("custom", "my-custom-branch")
@@ -167,6 +176,7 @@ func TestTasksShippedCleanupPendingVariants(t *testing.T) {
 
 	want := "" +
 		"A-BRANCH  shipped  2026-12-10  #7, cleanup pending: horde done " + tdBranch + "\n" +
+		"A-NOSTOP  shipped  2026-12-10  #6, cleanup pending: horde done " + tdNoStop + "\n" +
 		"B-CUSTOM  shipped  2026-12-10  #8, cleanup pending: horde done " + tdCustom + "\n" +
 		"C-DETACHED  shipped  2026-12-10  #9, cleanup pending: horde done " + tdDetached + "\n" +
 		"D-PROOF  shipped  2026-12-10  main, cleanup pending: horde done " + tdProof + "\n"
@@ -218,6 +228,13 @@ func TestTasksShippedCleanupNotPendingCases(t *testing.T) {
 		"closed.json": `{"reason":"superseded"}`,
 	})
 
+	// Branch-only task/<ID> without stop-check.json: horde done refuses with "no worktree for branch ..." so it cannot clear it.
+	testkit.Git(t, r.main, "branch", "task/D-NOSTOP-BRANCH")
+	r.writeTask("D-NOSTOP-BRANCH", map[string]string{
+		"brief.md":  "# Task D-NOSTOP-BRANCH\nMode: session\n",
+		"ship.json": `{"ok":true,"pr":14}`,
+	})
+
 	// Prefix collision: task T-1 is cleaned up while branches task/T-10 and task/T-1/extra exist.
 	testkit.Git(t, r.main, "branch", "task/T-10")
 	testkit.Git(t, r.main, "branch", "task/T-1/extra")
@@ -234,6 +251,7 @@ func TestTasksShippedCleanupNotPendingCases(t *testing.T) {
 		"B-MAIN  shipped  2026-12-10  #11\n" +
 		"B-MAIN-BRANCH  shipped  2026-12-10  #13\n" +
 		"C-CLOSED  closed  2026-12-10  superseded\n" +
+		"D-NOSTOP-BRANCH  shipped  2026-12-10  #14\n" +
 		"T-1  shipped  2026-12-10  #12\n"
 	if code, out, errOut := r.runTasks("--all", r.main); code != 0 || errOut != "" || out != wantAll {
 		t.Errorf("--all:\ncode=%d err=%q\ngot:\n%s\nwant:\n%s", code, errOut, out, wantAll)

@@ -141,9 +141,13 @@ func cleanupPending(main, td, id string, wts []deck.WorktreeEntry, branches map[
 			return true
 		}
 	}
-	for _, b := range wantBranches {
-		if branches[b] {
-			return true
+	// A branch without a worktree can only be cleared by horde done when stop-check.json recorded an executor tree
+	// (otherwise findLeftover falls back to WorktreeByTask and refuses when no worktree exists).
+	if scTree != "" {
+		for _, b := range wantBranches {
+			if branches[b] {
+				return true
+			}
 		}
 	}
 	return false
