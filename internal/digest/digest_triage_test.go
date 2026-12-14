@@ -331,3 +331,21 @@ func TestTriageRunHasNoTools(t *testing.T) {
 		t.Errorf("argv adds MCP servers: %s", argv)
 	}
 }
+
+// A triage run started inside an agent-deck session must not carry its AGENTDECK_ variables: the run's Stop hook
+// would drain that session's inbox (2026-12-13).
+func TestTriageRunHasNoAgentDeckEnv(t *testing.T) {
+	r := newTriageRig(t, "ok", goodAnswer)
+	t.Setenv("AGENTDECK_INSTANCE_ID", "lead-1")
+	t.Setenv("AGENTDECK_PROFILE", "personal")
+	path := filepath.Join(r.fake, "claude")
+	testkit.Executable(t, path, strings.Replace(testkit.Read(t, path), "\n", "\nenv > \"$FAKE/env\"\n", 1))
+	if out, code := r.triage(); code != 0 {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+	for _, l := range strings.Split(testkit.Read(t, filepath.Join(r.fake, "env")), "\n") {
+		if strings.HasPrefix(l, "AGENTDECK_") {
+			t.Errorf("claude -p saw %s", l)
+		}
+	}
+}
