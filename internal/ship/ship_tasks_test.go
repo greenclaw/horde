@@ -209,8 +209,8 @@ func TestShipTasksSignalDuringPRCreateFailureExits130AndDeletesBranch(t *testing
 	if code != 130 {
 		t.Errorf("exit = %d, want 130\nstdout: %s\nstderr: %s", code, stdout, stderr)
 	}
-	if !strings.Contains(stderr, "interrupted") || !strings.Contains(stderr, "was pushed and deleted again; no pull request was opened") {
-		t.Errorf("stderr = %q, want interrupted + deleted message", stderr)
+	if !strings.Contains(stderr, "interrupted") || !strings.Contains(stderr, "was pushed and deleted again; no pull request was listed") {
+		t.Errorf("stderr = %q, want interrupted + deleted + none listed message", stderr)
 	}
 	if strings.Contains(stderr, "is pushed but the pull request was not opened") {
 		t.Errorf("stderr should not report exit-1 push error on signal: %q", stderr)
@@ -366,16 +366,18 @@ func TestShipTasksSignalDuringPRCreateUnknownPRStatusKeepsBranchAndExits130(t *t
 	if !strings.Contains(stderr, "interrupted") || !strings.Contains(stderr, "whether a pull request was opened is unknown") {
 		t.Errorf("stderr = %q, want unknown PR status message", stderr)
 	}
-	if strings.Contains(stderr, "no pull request was opened") {
-		t.Errorf("stderr should not claim no pull request was opened when openPR failed: %q", stderr)
+	if strings.Contains(stderr, "no pull request was opened") || strings.Contains(stderr, "no pull request was listed") {
+		t.Errorf("stderr should not claim no pull request existed when openPR failed: %q", stderr)
 	}
 	if got := r.originRef("refs/heads/integration/*"); got == "" {
 		t.Error("integration branch was deleted even though PR status was unknown")
 	}
 }
 
-// Risk item 4: checkPostAccept uses "tip" rather than "PR head" when pr == 0, while keeping "PR head" when pr > 0.
+// Risk item 4 & reviewer F1: checkPostAccept/checkBaseMerge use "tip" rather than "PR head"/"pull request" across
+// all three refusal texts when pr == 0, while keeping the PR wording when pr > 0.
 func TestCheckPostAcceptZeroPRNamesTip(t *testing.T) {
+	// 1. Missing local commit.
 	mainDir, _ := testkit.Repo(t)
 	accepted := testkit.Git(t, mainDir, "rev-parse", "HEAD")
 	missing := "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
@@ -383,12 +385,51 @@ func TestCheckPostAcceptZeroPRNamesTip(t *testing.T) {
 	_, reason0, lead0 := checkPostAccept(mainDir, "main", accepted, missing, 0, []string{"docs/**"}, "")
 	want0 := "tip " + missing + " not found locally; git fetch first"
 	if !lead0 || reason0 != want0 {
-		t.Errorf("pr=0: got (%q, %v), want (%q, true)", reason0, lead0, want0)
+		t.Errorf("missing pr=0: got (%q, %v), want (%q, true)", reason0, lead0, want0)
 	}
-
 	_, reason7, lead7 := checkPostAccept(mainDir, "main", accepted, missing, 7, []string{"docs/**"}, "")
 	want7 := "PR head " + missing + " not found locally; git fetch first"
 	if !lead7 || reason7 != want7 {
-		t.Errorf("pr=7: got (%q, %v), want (%q, true)", reason7, lead7, want7)
+		t.Errorf("missing pr=7: got (%q, %v), want (%q, true)", reason7, lead7, want7)
+	}
+
+	// 2. Accepted head off first-parent line (task branch merged into another branch).
+	testkit.Git(t, mainDir, "branch", "side", accepted)
+	testkit.Write(t, filepath.Join(mainDir, "task.txt"), "task\n")
+	testkit.Git(t, mainDir, "add", "task.txt")
+	testkit.Git(t, mainDir, "commit", "-qm", "task work")
+	taskAccepted := testkit.Git(t, mainDir, "rev-parse", "HEAD")
+	testkit.Git(t, mainDir, "checkout", "-q", "side")
+	testkit.Write(t, filepath.Join(mainDir, "side.txt"), "side\n")
+	testkit.Git(t, mainDir, "add", "side.txt")
+	testkit.Git(t, mainDir, "commit", "-qm", "side work")
+	testkit.Git(t, mainDir, "merge", "--no-ff", "-m", "merge task into side", taskAccepted)
+	offFirstParent := testkit.Git(t, mainDir, "rev-parse", "HEAD")
+
+	_, reason0, lead0 = checkPostAccept(mainDir, "main", taskAccepted, offFirstParent, 0, []string{"docs/**"}, "")
+	want0 = "merge commit " + offFirstParent + ", and the accepted head is not on the tip's first-parent line"
+	if lead0 || reason0 != want0 {
+		t.Errorf("first-parent pr=0: got (%q, %v), want (%q, false)", reason0, lead0, want0)
+	}
+	_, reason7, lead7 = checkPostAccept(mainDir, "main", taskAccepted, offFirstParent, 7, []string{"docs/**"}, "")
+	want7 = "merge commit " + offFirstParent + ", and the accepted head is not on the pull request head's first-parent line"
+	if lead7 || reason7 != want7 {
+		t.Errorf("first-parent pr=7: got (%q, %v), want (%q, false)", reason7, lead7, want7)
+	}
+
+	// 3. Merge on first-parent line when brief's Base names no branch (base == "").
+	testkit.Git(t, mainDir, "checkout", "-q", "main")
+	testkit.Git(t, mainDir, "merge", "--no-ff", "-m", "merge side into main", "side~1")
+	mergeOnFirst := testkit.Git(t, mainDir, "rev-parse", "HEAD")
+
+	_, reason0, lead0 = checkPostAccept(mainDir, "", taskAccepted, mergeOnFirst, 0, []string{"docs/**"}, "")
+	want0 = baseMergeStep + "merge commit " + mergeOnFirst + " in the tip, but the brief's Base line names no branch; write it as Base: <branch> @ <sha> and run horde ship again"
+	if !lead0 || reason0 != want0 {
+		t.Errorf("no-base pr=0: got (%q, %v), want (%q, true)", reason0, lead0, want0)
+	}
+	_, reason7, lead7 = checkPostAccept(mainDir, "", taskAccepted, mergeOnFirst, 7, []string{"docs/**"}, "")
+	want7 = baseMergeStep + "merge commit " + mergeOnFirst + " in the pull request, but the brief's Base line names no branch; write it as Base: <branch> @ <sha> and run horde ship again"
+	if !lead7 || reason7 != want7 {
+		t.Errorf("no-base pr=7: got (%q, %v), want (%q, true)", reason7, lead7, want7)
 	}
 }

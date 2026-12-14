@@ -245,8 +245,11 @@ func openPR(main, branch, base string) (int, error) {
 	return 0, nil
 }
 
-// errStopped: a signal arrived after the push and before a pull request was opened.
+// errStopped: a signal arrived after the push and before gh pr create ran.
 var errStopped = errors.New("stopped after the push")
+
+// errStoppedNoneListed: a signal arrived during gh pr create and openPR listed no pull request.
+var errStoppedNoneListed = errors.New("stopped during pr create; no pull request listed")
 
 // errStoppedAfterCreate: a signal arrived during gh pr create and openPR could not tell whether a pull request exists.
 type errStoppedAfterCreate struct{ err error }
@@ -285,7 +288,7 @@ func pushAndOpen(main, branch, base, title, body string, stop func(wait bool) bo
 			case pr > 0:
 				return pr, nil // GitHub already opened the pull request before the signal
 			default:
-				return 0, errStopped
+				return 0, errStoppedNoneListed
 			}
 		}
 		return 0, fmt.Errorf("%s is pushed but the pull request was not opened: %w", branch, err)
@@ -514,7 +517,7 @@ func shipBuild(args []string, stdout, stderr io.Writer) int {
 	if errors.As(err, &afterCreate) {
 		return interrupted(fmt.Sprintf("%s is on origin and whether a pull request was opened is unknown: %v", branch, afterCreate.err))
 	}
-	if errors.Is(err, errStopped) { // the push may have reached origin, whatever its exit code
+	if errors.Is(err, errStopped) || errors.Is(err, errStoppedNoneListed) { // the push may have reached origin, whatever its exit code
 		ref := "refs/heads/" + branch
 		switch on, err := repo.DoneRunFor(shipCallTimeout, nil, main, "git", "ls-remote", "origin", ref); {
 		case err != nil:
@@ -524,6 +527,9 @@ func shipBuild(args []string, stdout, stderr io.Writer) int {
 		}
 		if _, err := repo.DoneRunFor(NetTimeout, nil, main, "git", "push", "origin", "--delete", ref); err != nil {
 			return interrupted(fmt.Sprintf("%s is left on origin: %v", branch, err))
+		}
+		if errors.Is(err, errStoppedNoneListed) {
+			return interrupted(branch + " was pushed and deleted again; no pull request was listed")
 		}
 		return interrupted(branch + " was pushed and deleted again; no pull request was opened")
 	}
