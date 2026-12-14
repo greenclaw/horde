@@ -2,7 +2,8 @@
 // (not `go run`: it turns every non-zero exit of the program into 1, and the exit code carries failure 2 versus unknown 3)
 //
 // Waits for the checks of a pull request, merges it, installs origin/main from a clean scratch worktree and proves that the
-// installed binary is that commit. The last line is DONE on success. Exit codes: 0 done, 2 a real failure, 3 nothing
+// installed binary is that commit. A ship tags nothing: bin/horde-ship --release [--notes-file <file>] [vX.Y.Z] tags
+// origin/main and creates one GitHub release for everything merged since the highest v* tag. The last line is DONE on success. Exit codes: 0 done, 2 a real failure, 3 nothing
 // merged (GitHub unreachable, no checks, timeout, a PR that conflicts with its base). It changes the main checkout only by a clean --ff-only fast-forward of main to the shipped commit.
 package main
 
@@ -84,11 +85,16 @@ func ship(args []string, out io.Writer) int {
 	return code
 }
 
+const usage = "usage: horde-ship <pr> | horde-ship --release [--notes-file <file>] [vX.Y.Z]"
+
 func shipRun(args []string, out io.Writer) (code int) {
 	say := func(format string, a ...any) { fmt.Fprintf(out, "ship: "+format+"\n", a...) }
 	fail := func(msg string, c int) int { fmt.Fprintln(out, msg); return c }
+	if len(args) > 0 && args[0] == "--release" {
+		return release(args[1:], out)
+	}
 	if len(args) != 1 || strings.Trim(args[0], "0123456789") != "" || args[0] == "" {
-		return fail("usage: horde-ship <pr>", 64)
+		return fail(usage, 64)
 	}
 	pr := args[0]
 	// gh asks until an answer holds a line re matches, retrying a failed call and an answer without that line alike.
@@ -109,21 +115,9 @@ func shipRun(args []string, out io.Writer) (code int) {
 	}
 	unreachable := func() int { return fail("GH UNREACHABLE", 3) }
 
-	common, _, c := run("git", "rev-parse", "--path-format=absolute", "--git-common-dir")
+	root, repo, c := rootAndRepo(out)
 	if c != 0 {
-		return fail("NOT A REPOSITORY", 2)
-	}
-	root := filepath.Dir(strings.TrimSpace(common))
-	// gh's answers are read by the line they must hold; an answer without it is named, never read as an empty value
-	repoArgs := []string{"repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"}
-	o, _, c := run("gh", repoArgs...)
-	if c != 0 {
-		return unreachable()
-	}
-	repo := ghLine(o, slugRe)
-	if repo == "" {
-		fmt.Fprintln(out, unusable(repoArgs, o))
-		return unreachable()
+		return c
 	}
 	stateArgs := []string{"pr", "view", pr, "-R", repo, "--json", "state", "-q", ".state"}
 	state, o, answered := gh(stateRe, stateArgs...)
@@ -148,7 +142,8 @@ func shipRun(args []string, out io.Writer) (code int) {
 		}
 	}
 	say("checking that the merge is in origin/main")
-	if _, _, c := run("git", "-C", root, "fetch", "-q", "--tags", "origin"); c != 0 {
+	if _, e, c := run("git", "-C", root, "fetch", "--tags", "origin"); c != 0 {
+		fmt.Fprint(out, e)
 		return fail("FETCH FAILED", 3)
 	}
 	shaArgs := []string{"pr", "view", pr, "-R", repo, "--json", "mergeCommit", "-q", ".mergeCommit.oid"}
@@ -160,38 +155,13 @@ func shipRun(args []string, out io.Writer) (code int) {
 		fmt.Fprintln(out, unusable(shaArgs, o))
 		return fail("MERGE NOT IN MAIN", 2)
 	}
-	// Resolved once: the release, the build and the version check are about this commit, wherever origin/main goes next.
-	head, gitErr, c := run("git", "-C", root, "rev-parse", "--verify", "origin/main^{commit}")
-	if head = strings.TrimSpace(head); c != 0 || head == "" {
-		fmt.Fprint(out, gitErr)
-		return fail("CANNOT RESOLVE ORIGIN/MAIN", 2)
+	// Resolved once: the build and the version check are about this commit, wherever origin/main goes next.
+	head, c := originMain(root, out)
+	if c != 0 {
+		return c
 	}
 	if _, _, c := run("git", "-C", root, "merge-base", "--is-ancestor", sha, head); c != 0 {
 		return fail("MERGE NOT IN MAIN", 2)
-	}
-	// A failed tag lookup reads as "no tag": it would release the same commit twice.
-	pointsAt, gitErr, c := run("git", "-C", root, "tag", "--points-at", head)
-	if c != 0 {
-		fmt.Fprint(out, gitErr)
-		return fail("CANNOT LIST TAGS", 2)
-	}
-	releaseTag := existingSemverTag(pointsAt)
-	if releaseTag == "" {
-		allTags, gitErr, c := run("git", "-C", root, "tag", "-l", "v*")
-		if c != 0 {
-			fmt.Fprint(out, gitErr)
-			return fail("CANNOT LIST TAGS", 2)
-		}
-		nextTag := nextSemverTag(allTags)
-		say("creating release %s", nextTag)
-		if o, e, c := run("gh", "release", "create", nextTag, "-R", repo, "--target", head, "--title", nextTag, "--generate-notes"); c != 0 {
-			fmt.Fprint(out, o, e)
-			return fail("RELEASE FAILED", 2)
-		}
-		if _, _, c := run("git", "-C", root, "fetch", "-q", "--tags", "origin"); c != 0 {
-			return fail("FETCH FAILED", 3)
-		}
-		releaseTag = nextTag
 	}
 	wt, err := os.MkdirTemp("", "horde-ship-")
 	if err != nil {
@@ -215,7 +185,7 @@ func shipRun(args []string, out io.Writer) (code int) {
 	want, _, _ := run("git", "-C", root, "rev-parse", "--short", head)
 	ver = strings.TrimSpace(ver)
 	want = strings.TrimSpace(want)
-	if want == "" || (ver != want && !(strings.HasPrefix(ver, releaseTag+" ") && strings.HasSuffix(ver, " ("+want+")"))) {
+	if want == "" || (ver != want && !describesHead(root, head, ver, want)) {
 		return fail("INSTALLED BINARY IS NOT MAIN", 2)
 	}
 	say("updating .horde in the main checkout")
@@ -232,8 +202,195 @@ func shipRun(args []string, out io.Writer) (code int) {
 	return 0
 }
 
+var describeRe = regexp.MustCompile(`^\S+-\d+-g([0-9a-f]{4,40})$`)
+
+// describesHead says whether ver, as `horde version` prints it for a build with a describe name ("<describe> (<short>)",
+// the describe part from `git describe --tags --always`: a tag, or <tag>-N-g<abbrev> on an untagged commit), names head.
+// The -g form is matched as a prefix of head without git, so an abbreviation that has become ambiguous since the build
+// still passes; a bare tag must resolve, as refs/tags/<tag>, to head.
+func describesHead(root, head, ver, short string) bool {
+	desc, ok := strings.CutSuffix(ver, " ("+short+")")
+	if !ok || desc == "" || strings.ContainsAny(desc, " \t\n") {
+		return false
+	}
+	if m := describeRe.FindStringSubmatch(desc); m != nil {
+		return strings.HasPrefix(head, m[1])
+	}
+	got, _, c := run("git", "-C", root, "rev-parse", "--verify", "-q", "refs/tags/"+desc+"^{commit}")
+	return c == 0 && strings.TrimSpace(got) == head
+}
+
+// remoteTags maps each vX.Y.Z tag of `git ls-remote --tags` output to the commit it names (an annotated tag's peeled ^{} line wins).
+func remoteTags(lsRemote string) map[string]string {
+	m := map[string]string{}
+	for _, line := range strings.Split(lsRemote, "\n") {
+		f := strings.Fields(line)
+		if len(f) != 2 {
+			continue
+		}
+		name, ok := strings.CutPrefix(f[1], "refs/tags/")
+		if !ok {
+			continue
+		}
+		name, peeled := strings.CutSuffix(name, "^{}")
+		if !semverRe.MatchString(name) {
+			continue
+		}
+		if _, seen := m[name]; peeled || !seen {
+			m[name] = f[0]
+		}
+	}
+	return m
+}
+
+// rootAndRepo finds the main checkout and the GitHub repository; a non-zero code has its line printed.
+func rootAndRepo(out io.Writer) (root, repo string, code int) {
+	common, _, c := run("git", "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if c != 0 {
+		fmt.Fprintln(out, "NOT A REPOSITORY")
+		return "", "", 2
+	}
+	root = filepath.Dir(strings.TrimSpace(common))
+	// gh's answers are read by the line they must hold; an answer without it is named, never read as an empty value
+	repoArgs := []string{"repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"}
+	o, _, c := run("gh", repoArgs...)
+	if c == 0 {
+		if repo = ghLine(o, slugRe); repo == "" {
+			fmt.Fprintln(out, unusable(repoArgs, o))
+		}
+	}
+	if repo == "" {
+		fmt.Fprintln(out, "GH UNREACHABLE")
+		return "", "", 3
+	}
+	return root, repo, 0
+}
+
+// originMain resolves origin/main to a full commit id; a non-zero code has its lines printed.
+func originMain(root string, out io.Writer) (string, int) {
+	head, gitErr, c := run("git", "-C", root, "rev-parse", "--verify", "origin/main^{commit}")
+	if head = strings.TrimSpace(head); c != 0 || head == "" {
+		fmt.Fprint(out, gitErr)
+		fmt.Fprintln(out, "CANNOT RESOLVE ORIGIN/MAIN")
+		return "", 2
+	}
+	return head, 0
+}
+
+// release tags origin/main and creates one GitHub release for everything merged since the highest v* tag.
+// It installs nothing: the installed binary already carries the commit, and its describe name updates at the next install.
+func release(args []string, out io.Writer) int {
+	fail := func(msg string, c int) int { fmt.Fprintln(out, msg); return c }
+	notes, version, notesSet := "", "", false
+	for i := 0; i < len(args); i++ {
+		switch a := args[i]; {
+		case a == "--notes-file" && i+1 < len(args) && args[i+1] != "" && !notesSet: // an empty path (an unset variable) is never "no notes"
+			notes, notesSet = args[i+1], true
+			i++
+		case semverRe.MatchString(a) && version == "":
+			version = a
+		default:
+			return fail(usage, 64)
+		}
+	}
+	if notes != "" {
+		if st, err := os.Stat(notes); err != nil || !st.Mode().IsRegular() {
+			fmt.Fprintf(out, "release: notes file %s is not a readable file\n", notes)
+			return fail(usage, 64)
+		}
+	}
+	root, repo, c := rootAndRepo(out)
+	if c != 0 {
+		return c
+	}
+	// git's reason is shown: a local v* tag naming another commit than origin's ("would clobber existing tag") fails here.
+	// No -q on any fetch: at negative verbosity git prints no ref status line, so a rejection would name no tag (output is shown only on failure).
+	if _, e, c := run("git", "-C", root, "fetch", "--tags", "origin"); c != 0 {
+		fmt.Fprint(out, e)
+		return fail("FETCH FAILED", 3)
+	}
+	head, c := originMain(root, out)
+	if c != 0 {
+		return c
+	}
+	shortOut, _, _ := run("git", "-C", root, "rev-parse", "--short", head)
+	short := strings.TrimSpace(shortOut)
+	if short == "" {
+		short = head
+	}
+	// A failed lookup never reads as "no tag" or "new commits": it would release the same commit twice.
+	git := func(a ...string) (string, bool) {
+		o, e, c := run("git", append([]string{"-C", root}, a...)...)
+		if c != 0 {
+			fmt.Fprint(out, e)
+		}
+		return o, c == 0
+	}
+	// origin's tags, not the local ones: a local tag missing on origin (or deleted there) would skew every step below
+	ls, ok := git("ls-remote", "--tags", "origin", "refs/tags/v*")
+	if !ok {
+		return fail("CANNOT LIST TAGS", 2)
+	}
+	tags := remoteTags(ls)
+	var all, at []string
+	for name, commit := range tags {
+		all = append(all, name)
+		if commit == head {
+			at = append(at, name)
+		}
+	}
+	if t := existingSemverTag(strings.Join(at, "\n")); t != "" {
+		return fail(fmt.Sprintf("already released %s at %s", t, short), 0)
+	}
+	allTags := strings.Join(all, "\n")
+	highest := existingSemverTag(allTags)
+	if highest != "" {
+		n, ok := git("rev-list", "--count", tags[highest]+".."+head)
+		if !ok {
+			return fail("CANNOT LIST TAGS", 2)
+		}
+		if strings.TrimSpace(n) == "0" { // a no-op like "already released": nothing failed
+			fmt.Fprintf(out, "release: origin/main %s has no commit since %s\n", short, highest)
+			return fail("NOTHING TO RELEASE", 0)
+		}
+	}
+	tag := nextSemverTag(allTags)
+	if version != "" {
+		if hv, _ := parseSemver(highest); highest != "" {
+			if v, _ := parseSemver(version); !v.greater(hv) {
+				return fail("VERSION NOT ABOVE "+highest, 2)
+			}
+		}
+		tag = version
+	}
+	// a local tag of that name (not on origin, or it would not be above the highest) breaks the fetch after the release
+	if o, _, c := run("git", "-C", root, "rev-parse", "--verify", "-q", "refs/tags/"+tag+"^{commit}"); c == 0 {
+		fmt.Fprintf(out, "release: tag %s exists in the local repository (%s) but not on origin; delete it or name another version\n", tag, strings.TrimSpace(o))
+		return fail("LOCAL TAG EXISTS", 2)
+	}
+	fmt.Fprintf(out, "release: creating %s at %s\n", tag, short)
+	ra := []string{"release", "create", tag, "-R", repo, "--target", head, "--title", tag}
+	if notes != "" {
+		ra = append(ra, "--notes-file", notes)
+	} else {
+		ra = append(ra, "--generate-notes")
+	}
+	if o, e, c := run("gh", ra...); c != 0 {
+		fmt.Fprint(out, o, e)
+		return fail("RELEASE FAILED", 2)
+	}
+	fmt.Fprintf(out, "released %s at %s\n", tag, short)
+	// the release exists whatever the fetch does: a failed fetch only leaves the local tag missing, so it is a note
+	if _, e, c := run("git", "-C", root, "fetch", "--tags", "origin"); c != 0 {
+		fmt.Fprint(out, e)
+		fmt.Fprintf(out, "NOTE: %s is released on GitHub, but fetching its tag failed; run git fetch --tags origin\n", tag)
+	}
+	fmt.Fprintln(out, "DONE")
+	return 0
+}
+
 // pullMain fast-forwards the main checkout to the shipped commit when that is safe; otherwise it prints the NOTE.
-// It never fails the ship: the release and the install are done. Nothing is stashed, reset, checked out or forced.
+// It never fails the ship: the merge and the install are done. Nothing is stashed, reset, checked out or forced.
 func pullMain(root, head, short string, out io.Writer) {
 	if _, _, c := run("git", "-C", root, "merge-base", "--is-ancestor", head, "main"); c == 0 {
 		return
