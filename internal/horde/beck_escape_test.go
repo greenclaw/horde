@@ -158,6 +158,28 @@ func TestBeckEscapeHooksPath(t *testing.T) {
 	if _, err := beckPrepare(main, false); err == nil || !strings.Contains(err.Error(), "core.hooksPath") {
 		t.Fatalf("err = %v", err)
 	}
+	// the default hooks dir, relative or absolute: beckGitDenies closes it, .git itself stays open
+	for _, hooks := range []string{".git/hooks", filepath.Join(main, ".git", "hooks")} {
+		testkit.Git(t, main, "config", "core.hooksPath", hooks)
+		if _, err := beckPrepare(main, false); err != nil {
+			t.Fatalf("core.hooksPath %s: %v", hooks, err)
+		}
+	}
+	// absent at start: the beck could create it before git push runs it
+	testkit.Git(t, main, "config", "core.hooksPath", ".githooks")
+	if _, err := beckPrepare(main, false); err == nil || !strings.Contains(err.Error(), ".githooks") {
+		t.Fatalf("an absent hooks dir: err = %v", err)
+	}
+	escapeShip := "Beck: on\nCode dirs: backend, *.go\nOpen dirs: docs, .horde, hooks\nShip command (x): docs/ship.sh {pr} https://example.org/x\n"
+	testkit.Write(t, filepath.Join(main, ".horde", "profile.md"), escapeShip)
+	testkit.Git(t, main, "config", "--unset", "core.hooksPath")
+	if _, err := beckPrepare(main, false); err == nil || !strings.Contains(err.Error(), "docs/ship.sh") {
+		t.Fatalf("an absent Ship command file in an open dir: err = %v", err)
+	}
+	testkit.Write(t, filepath.Join(main, ".horde", "profile.md"), "Beck: on\nCode dirs: backend, *.go, .githooks\nOpen dirs: docs, .horde, hooks\n")
+	if _, err := beckPrepare(main, false); err != nil { // listed, absent: denied by name
+		t.Fatal(err)
+	}
 	testkit.Git(t, main, "config", "core.hooksPath", ".githooks") // untracked, unlisted: closed by default
 	if err := os.MkdirAll(filepath.Join(main, ".githooks"), 0o755); err != nil {
 		t.Fatal(err)

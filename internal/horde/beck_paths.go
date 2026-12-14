@@ -194,8 +194,9 @@ func beckCovered(rel string, deny []string) bool {
 }
 
 // beckInside are the paths inside main (relative, slash-separated) a command token names: the token as written and,
-// symlinks resolved, what it points to (a writable link could be pointed elsewhere, a writable target rewritten).
-func beckInside(main, tok string) []string {
+// symlinks resolved, what it points to (a writable link could be pointed elsewhere, a writable target rewritten). A
+// missing path counts as written when path says the token is one (the beck could create it before horde runs it).
+func beckInside(main, tok string, isPath bool) []string {
 	p := tok
 	if strings.HasPrefix(p, "~/") {
 		if home, err := os.UserHomeDir(); err == nil {
@@ -205,11 +206,15 @@ func beckInside(main, tok string) []string {
 	if !filepath.IsAbs(p) {
 		p = filepath.Join(main, p)
 	}
+	cands := []string{filepath.Clean(p), repo.RealPath(p)}
 	if _, err := os.Lstat(p); err != nil {
-		return nil
+		if !isPath || !errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		cands = cands[:1]
 	}
 	var out []string
-	for _, c := range []string{filepath.Clean(p), repo.RealPath(p)} {
+	for _, c := range cands {
 		rel, err := filepath.Rel(main, c)
 		if err == nil && rel != "." && !strings.HasPrefix(rel, "..") && !slices.Contains(out, filepath.ToSlash(rel)) {
 			out = append(out, filepath.ToSlash(rel))
@@ -271,8 +276,12 @@ func beckCommandCheck(main, profile string, data []byte, deny []string) error {
 			}
 		}
 		for _, tok := range toks {
-			for _, rel := range beckInside(main, tok) {
-				if dir := path.Dir(rel); !beckCovered(rel, deny) || dir != "." && !beckCovered(dir, deny) {
+			// ponytail: a missing word counts as a path when it holds a slash (no URL, variable or flag); a missing bare
+			// name (ship, {pr}) is taken for an argument
+			isPath := c.key == "core.hooksPath" || strings.Contains(tok, "/") && !strings.ContainsAny(tok, "$:") && !strings.HasPrefix(tok, "-")
+			for _, rel := range beckInside(main, tok, isPath) {
+				// the git dir is never closed whole: a path beckGitDenies closes needs no closed directory
+				if dir := path.Dir(rel); !beckCovered(rel, deny) || dir != "." && !strings.HasPrefix(rel, ".git/") && !beckCovered(dir, deny) {
 					return fmt.Errorf("%s names %q (%s), which a beck could write, it or the directory holding it: horde runs it outside the sandbox; close it in Code dirs or change %s", c.key, tok, rel, c.change)
 				}
 			}
