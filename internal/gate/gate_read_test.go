@@ -184,17 +184,19 @@ func writeReadTranscript(t *testing.T, tree, id string, calls ...readCall) {
 	testkit.Write(t, p, b.String())
 }
 
+// numberedRead formats s as a Read tool output ("<n>\t" before each line).
+func numberedRead(s string) string {
+	lines := strings.Split(strings.TrimSuffix(s, "\n"), "\n")
+	for i := range lines {
+		lines[i] = fmt.Sprintf("%6d\t%s", i+1, lines[i])
+	}
+	return strings.Join(lines, "\n")
+}
+
 // Feedback 2026-12-10 (fb-21e8af7305): a reviewer that printed the merge's patch with git diff <merge>^2 <merge>, or a
 // touched file's patch against another base, read the change; a diff to the head whose patch names no touched file did not.
 func TestReadTheChangeWiderDiffToHead(t *testing.T) {
 	tree, from, head := readRig(t)
-	numbered := func(s string) string { // a Read of a saved output: "<n>\t" before each line
-		lines := strings.Split(strings.TrimSuffix(s, "\n"), "\n")
-		for i := range lines {
-			lines[i] = fmt.Sprintf("%6d\t%s", i+1, lines[i])
-		}
-		return strings.Join(lines, "\n")
-	}
 	mergeSide := testkit.Git(t, tree, "diff", head+"^2", head)         // b.txt and ü.txt, as the merge brought them
 	bOnly := testkit.Git(t, tree, "diff", from, "HEAD", "--", "b.txt") // b.txt only
 	uOnly := testkit.Git(t, tree, "-c", "core.quotePath=true", "diff", from, "HEAD", "--", "ü.txt")
@@ -224,9 +226,9 @@ func TestReadTheChangeWiderDiffToHead(t *testing.T) {
 		"wide diff cut by a pipe":             {[]readCall{{"Bash", "git diff HEAD^2 HEAD | head", mergeSide, ""}}, false},
 		"wide diff of another tree":           {[]readCall{{"Bash", "git -C /elsewhere diff HEAD^2 HEAD", mergeSide, ""}}, false},
 		"saved wide diff, file read": {[]readCall{{"Bash", "git diff HEAD^2 HEAD", "<persisted-output>\nPreview (first 2KB):\n", saved},
-			{"Read", saved, numbered(mergeSide), ""}}, true},
+			{"Read", saved, numberedRead(mergeSide), ""}}, true},
 		"saved wide diff, file shows no touched file": {[]readCall{{"Bash", "git diff HEAD^2 HEAD", "<persisted-output>\nPreview (first 2KB):\n" + bOnly, saved},
-			{"Read", saved, numbered(untouched), ""}}, false},
+			{"Read", saved, numberedRead(untouched), ""}}, false},
 		"saved wide diff, never read":            {[]readCall{{"Bash", "git diff HEAD^2 HEAD", "<persisted-output>\nPreview (first 2KB):\n" + bOnly, saved}}, false},
 		"exact range, any patch counts as today": {[]readCall{{"Bash", "git diff " + from[:7] + ".." + head, untouched, ""}}, true},
 	} {
@@ -238,6 +240,215 @@ func TestReadTheChangeWiderDiffToHead(t *testing.T) {
 				t.Errorf("not read: %v", err)
 			}
 			want := "the run did not read the change: no successful git diff, show or log of " + from[:7] + ".." + head[:7]
+			if !tc.read && (err == nil || !strings.HasPrefix(err.Error(), want)) {
+				t.Errorf("got %v, want %q...", err, want)
+			}
+		})
+	}
+}
+
+// Issue #47: a transcript whose only read is git log --graph -p of the range, or a patch with ANSI colour codes,
+// counts as reading the change; commit messages, stats and unrelated text still fail.
+func TestReadTheChangeGraphAndColour(t *testing.T) {
+	tree, from, head := readRig(t)
+	one := testkit.Git(t, tree, "rev-parse", head+"^1") // single-commit range from..one
+	graphMerge := testkit.Git(t, tree, "log", "--graph", "-p", from+".."+head)
+	graphMergeM := testkit.Git(t, tree, "log", "--graph", "-p", "-m", from+".."+head)
+	graphSingle := testkit.Git(t, tree, "log", "--graph", "-p", from+".."+one)
+	if !strings.Contains(graphSingle, "\n  diff --git ") || strings.Contains(graphSingle, "\n|") {
+		t.Fatalf("unexpected single-commit graph output: %q", graphSingle)
+	}
+	graphColour := testkit.Git(t, tree, "log", "--graph", "--color=always", "-p", from+".."+head)
+	diffColour := testkit.Git(t, tree, "diff", "--color=always", from+".."+head)
+	showColour := testkit.Git(t, tree, "show", "--color=always", one)
+	wideColour := testkit.Git(t, tree, "diff", "--color=always", head+"^2", head)
+	wideQuotedColour := testkit.Git(t, tree, "-c", "core.quotePath=true", "diff", "--color=always", from, "HEAD", "--", "ü.txt")
+	wideRenamedColour := testkit.Git(t, tree, "diff", "--color=always", "-M", from, "HEAD", "--", "a.txt", "r.txt")
+	statColour := testkit.Git(t, tree, "diff", "--stat", "--color=always", from+".."+head)
+	saved := "/c/tool-results/gc.txt"
+
+	for name, tc := range map[string]struct {
+		target string // defaults to head
+		calls  []readCall
+		read   bool
+	}{
+		"log --graph -p merge range": {
+			calls: []readCall{{"Bash", "git log --graph -p " + from[:7] + ".." + head, graphMerge, ""}},
+			read:  true,
+		},
+		"log --graph -p -m multi-column": {
+			calls: []readCall{{"Bash", "git log --graph -p -m " + from[:7] + ".." + head, graphMergeM, ""}},
+			read:  true,
+		},
+		"log --graph -p single commit": {
+			target: one,
+			calls:  []readCall{{"Bash", "git log --graph -p " + from[:7] + ".." + one, graphSingle, ""}},
+			read:   true,
+		},
+		"log --graph --color=always -p": {
+			calls: []readCall{{"Bash", "git log --graph --color=always -p " + from[:7] + ".." + head, graphColour, ""}},
+			read:  true,
+		},
+		"diff --color=always exact": {
+			calls: []readCall{{"Bash", "git diff --color=always " + from[:7] + ".." + head, diffColour, ""}},
+			read:  true,
+		},
+		"show --color=always exact": {
+			target: one,
+			calls:  []readCall{{"Bash", "git show --color=always " + one[:7], showColour, ""}},
+			read:   true,
+		},
+		"diff --color=always wide": {
+			calls: []readCall{{"Bash", "git diff --color=always " + head + "^2 " + head, wideColour, ""}},
+			read:  true,
+		},
+		"diff --color=always wide quoted non-ASCII": {
+			calls: []readCall{{"Bash", "git diff --color=always HEAD~1 HEAD", wideQuotedColour, ""}},
+			read:  true,
+		},
+		"diff --color=always wide renamed": {
+			calls: []readCall{{"Bash", "git diff --color=always HEAD~1 HEAD -- a.txt r.txt", wideRenamedColour, ""}},
+			read:  true,
+		},
+		"saved log --graph --color=always -p read": {
+			calls: []readCall{
+				{"Bash", "git log --graph --color=always -p " + from[:7] + ".." + head, "<persisted-output>\nPreview (first 2KB):\n", saved},
+				{"Read", saved, numberedRead(graphColour), ""},
+			},
+			read: true,
+		},
+		"saved wide diff --color=always read": {
+			calls: []readCall{
+				{"Bash", "git diff --color=always HEAD^2 HEAD", "<persisted-output>\nPreview (first 2KB):\n", saved},
+				{"Read", saved, numberedRead(wideColour), ""},
+			},
+			read: true,
+		},
+		"multi-column graph with truecolour and CSI K": {
+			calls: []readCall{{"Bash", "git log --graph -p " + from[:7] + ".." + head,
+				"\x1b[35m|\x1b[m \x1b[36m|\x1b[m \x1b[38;2;255;0;0mdiff --git a/b.txt b/b.txt\x1b[m\x1b[K\n", ""}},
+			read: true,
+		},
+		"isolated single pipe column header": {
+			calls: []readCall{{"Bash", "git -C " + tree + " log --graph -p " + from[:7] + ".." + head,
+				"| diff --git a/b.txt b/b.txt\n", ""}},
+			read: true,
+		},
+		"isolated three pipe columns header": {
+			calls: []readCall{{"Bash", "git log --graph -p " + from[:7] + ".." + head,
+				"| | | diff --git a/b.txt b/b.txt\n", ""}},
+			read: true,
+		},
+		"isolated pipe column with boundary padding": {
+			calls: []readCall{{"Bash", "git log --graph -p " + from[:7] + ".." + head,
+				"| |   diff --git a/b.txt b/b.txt\n", ""}},
+			read: true,
+		},
+		"OSC 8 BEL-terminated hyperlink exact": {
+			calls: []readCall{{"Bash", "git diff " + from[:7] + ".." + head,
+				"\x1b]8;;file:///a/b.txt\x07\x1b[1mdiff --git a/b.txt b/b.txt\x1b[m\x1b]8;;\x07\n", ""}},
+			read: true,
+		},
+		"OSC 8 ST-terminated hyperlink wide": {
+			calls: []readCall{{"Bash", "git diff " + head + "^2 " + head,
+				"\x1b[1mdiff --git \x1b]8;;file:///a/b.txt\x1b\\a/b.txt\x1b]8;;\x1b\\ \x1b]8;;file:///b/b.txt\x1b\\b/b.txt\x1b]8;;\x1b\\\x1b[m\n", ""}},
+			read: true,
+		},
+		"non-graph diff context line with two leading spaces": {
+			calls: []readCall{{"Bash", "git diff " + from[:7] + ".." + head,
+				"@@ -1 +1 @@\n  diff --git a/b.txt b/b.txt\n", ""}},
+			read: false,
+		},
+		"saved non-graph diff read mid-hunk with two leading spaces": {
+			calls: []readCall{
+				{"Bash", "git diff " + from[:7] + ".." + head, "<persisted-output>\nPreview (first 2KB):\n", saved},
+				{"Read", saved, numberedRead("@@ -10,3 +10,3 @@\n  diff --git a/b.txt b/b.txt\n"), ""},
+			},
+			read: false,
+		},
+		"non-graph log with --graph after -- path separator": {
+			calls: []readCall{{"Bash", "git log " + from[:7] + ".." + head + " -- --graph",
+				"| diff --git a/b.txt b/b.txt\n", ""}},
+			read: false,
+		},
+		"unrelated OSC-wrapped text": {
+			calls: []readCall{{"Bash", "git diff " + from[:7] + ".." + head,
+				"\x1b]8;;https://example.test\x07hello\x1b]8;;\x07\n", ""}},
+			read: false,
+		},
+		"unrelated coloured text": {
+			calls: []readCall{{"Bash", "git diff " + from[:7] + ".." + head, "\x1b[32mhello world\x1b[m\n", ""}},
+			read:  false,
+		},
+		"diff --stat --color=always": {
+			calls: []readCall{{"Bash", "git diff --stat --color=always " + from[:7] + ".." + head, statColour, ""}},
+			read:  false,
+		},
+		"log --graph commit message without -p": {
+			calls: []readCall{{"Bash", "git log --graph " + from[:7] + ".." + head,
+				"* commit 1234567\n|     diff --git a/b.txt b/b.txt\n", ""}},
+			read: false,
+		},
+		"log --graph boundary commit message col 1": {
+			calls: []readCall{{"Bash", "git log --graph " + from[:7] + ".." + head,
+				"| * commit 1234567\n|       diff --git a/b.txt b/b.txt\n", ""}},
+			read: false,
+		},
+		"log --graph boundary commit message col 0": {
+			calls: []readCall{{"Bash", "git log --graph " + from[:7] + ".." + head,
+				"* commit 1234567\n      diff --git a/b.txt b/b.txt\n", ""}},
+			read: false,
+		},
+		"log --graph coloured commit message": {
+			calls: []readCall{{"Bash", "git log --graph --color=always " + from[:7] + ".." + head,
+				"\x1b[35m|\x1b[m     \x1b[1mdiff --git a/b.txt b/b.txt\x1b[m\n", ""}},
+			read: false,
+		},
+		"plain log coloured commit message": {
+			calls: []readCall{{"Bash", "git log --color=always " + from[:7] + ".." + head,
+				"    \x1b[1mdiff --git a/b.txt b/b.txt\x1b[m\n", ""}},
+			read: false,
+		},
+		"graph-prefixed hunk context line": {
+			calls: []readCall{{"Bash", "git log --graph " + from[:7] + ".." + head,
+				"|  diff --git a/b.txt b/b.txt\n", ""}},
+			read: false,
+		},
+		"graph-prefixed added line": {
+			calls: []readCall{{"Bash", "git log --graph " + from[:7] + ".." + head,
+				"| +diff --git a/b.txt b/b.txt\n", ""}},
+			read: false,
+		},
+		"wide diff --color=always untouched file": {
+			calls: []readCall{{"Bash", "git diff --color=always " + head + "^2 " + head,
+				"\x1b[1mdiff --git a/z.txt b/z.txt\x1b[m\n--- a/z.txt\n+++ b/z.txt\n", ""}},
+			read: false,
+		},
+		"wide diff context line with two leading spaces": {
+			calls: []readCall{{"Bash", "git diff HEAD~1 HEAD",
+				"diff --git a/z.txt b/z.txt\n  diff --git a/b.txt b/b.txt\n", ""}},
+			read: false,
+		},
+		"saved log --graph commit message only": {
+			calls: []readCall{
+				{"Bash", "git log --graph " + from[:7] + ".." + head, "<persisted-output>\nPreview (first 2KB):\n", saved},
+				{"Read", saved, numberedRead("* commit 1234567\n|     diff --git a/b.txt b/b.txt\n"), ""},
+			},
+			read: false,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			target := tc.target
+			if target == "" {
+				target = head
+			}
+			id := "gc-" + strings.NewReplacer(" ", "-", "=", "", ",", "", "^", "", ".", "", "-", "").Replace(name)
+			writeReadTranscript(t, tree, id, tc.calls...)
+			err := readTheChange(tree, id, from, target)
+			if tc.read && err != nil {
+				t.Errorf("not read: %v", err)
+			}
+			want := "the run did not read the change: no successful git diff, show or log of " + from[:7] + ".." + target[:7]
 			if !tc.read && (err == nil || !strings.HasPrefix(err.Error(), want)) {
 				t.Errorf("got %v, want %q...", err, want)
 			}

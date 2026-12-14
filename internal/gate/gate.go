@@ -170,7 +170,8 @@ func RunGate(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	defer stop()
 	ctx, cancel := context.WithCancel(sigCtx)
 	defer cancel()
-	stdout, stderr = pipeWriter{stdout, cancel}, pipeWriter{stderr, cancel}
+	ps := &pipeState{cancel: cancel, stderr: stderr}
+	stdout, stderr = pipeWriter{w: stdout, state: ps}, pipeWriter{w: stderr, state: ps, lock: true}
 	g := &gateRun{dir: dir, tree: sc.Tree, base: brief.Base, head: sc.Head, claimed: sc.Head, regenTo: regenTo, stdout: stdout, stderr: stderr, ctx: ctx}
 	if regenTo != "" {
 		g.head = regenTo // every phase reads the tree, which is at the merge; the claimed head's reviews carry to it (carries)
@@ -235,16 +236,42 @@ func RunGate(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	return g.reviewPhase(kinds, model, rows, bad)
 }
 
-// pipeWriter cancels the gate's context when a write to stdout or stderr hits a broken pipe (EPIPE).
-type pipeWriter struct {
-	w      io.Writer
+// pipeState cancels the gate's context and prints one notice to unwrapped stderr on the first EPIPE from stdout/stderr.
+type pipeState struct {
 	cancel context.CancelFunc
+	once   sync.Once
+	mu     sync.Mutex
+	stderr io.Writer
+}
+
+func (s *pipeState) onPipe() {
+	s.once.Do(func() {
+		if s.stderr != nil {
+			s.mu.Lock()
+			_, _ = fmt.Fprintln(s.stderr, "horde: gate: output pipe closed, stopping")
+			s.mu.Unlock()
+		}
+		s.cancel()
+	})
+}
+
+// pipeWriter wraps stdout or stderr so an EPIPE triggers pipeState.onPipe.
+type pipeWriter struct {
+	w     io.Writer
+	state *pipeState
+	lock  bool // true for stderr, which shares state.stderr
 }
 
 func (p pipeWriter) Write(b []byte) (int, error) {
+	if p.lock {
+		p.state.mu.Lock()
+	}
 	n, err := p.w.Write(b)
+	if p.lock {
+		p.state.mu.Unlock()
+	}
 	if errors.Is(err, syscall.EPIPE) {
-		p.cancel()
+		p.state.onPipe()
 	}
 	return n, err
 }

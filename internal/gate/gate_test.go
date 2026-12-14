@@ -2,7 +2,6 @@ package gate
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -228,7 +227,7 @@ esac
 	}
 	pw.Close()
 
-	// Drain stdout asynchronously until we close the reader so the child never blocks on a full pipe.
+	// Wait until reviewer's claude is running, then close stdout as `| head` does.
 	waitForFile(t, filepath.Join(r.fake, "started-reviewer"), 5*time.Second)
 	pr.Close()
 	testkit.Write(t, filepath.Join(r.fake, "pipe-closed"), "")
@@ -246,41 +245,13 @@ esac
 	if !errors.As(waitErr, &ee) || ee.ExitCode() != 130 {
 		t.Errorf("exit err=%v (code=%d), want exit 130 (not SIGPIPE); stderr: %s", waitErr, cmd.ProcessState.ExitCode(), stderr.String())
 	}
+	const wantNotice = "horde: gate: output pipe closed, stopping"
+	if n := strings.Count(stderr.String(), wantNotice); n != 1 {
+		t.Errorf("stderr has %d %q line(s), want 1; stderr: %q", n, wantNotice, stderr.String())
+	}
 	time.Sleep(2500 * time.Millisecond)
 	if _, err := os.Stat(filepath.Join(r.fake, "late-reviewer")); err == nil {
 		t.Fatal("a child of the agent kept running after stdout pipe closed")
-	}
-}
-
-// Done-when behaviour: `horde gate <task> | head -1` stops its agents and leaves no orphan child.
-func TestGatePipeHeadOneStopsAgents(t *testing.T) {
-	bin := testkit.Binary(t)
-	r := newMinorRig(t, testkit.PkgSpecS)
-	r.markRiskDelivered(t)
-	testkit.Executable(t, filepath.Join(r.bin, "claude"), `#!/bin/sh
-(sleep 2; touch "$FAKE/late-agent") &
-exec sleep 30
-`)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "sh", "-c", `"$HORDE" gate "$TASK" | head -1`)
-	cmd.Env = append(os.Environ(),
-		"HORDE="+bin,
-		"TASK="+r.taskDir,
-		"FAKE="+r.fake,
-		"CLAUDE_CONFIG_DIR="+t.TempDir(),
-		"PATH="+r.bin+string(os.PathListSeparator)+os.Getenv("PATH"),
-	)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("pipeline failed: %v\n%s", err, out)
-	}
-	if !strings.Contains(string(out), "ok, status: success") {
-		t.Fatalf("unexpected head -1 output: %q", out)
-	}
-	time.Sleep(2500 * time.Millisecond)
-	if _, err := os.Stat(filepath.Join(r.fake, "late-agent")); err == nil {
-		t.Fatal("an agent kept running under | head -1")
 	}
 }
 
