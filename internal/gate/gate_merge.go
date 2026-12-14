@@ -73,10 +73,11 @@ func (g *gateRun) afterBase(delivered []sentRow, bad int) int {
 	return g.shipByGate()
 }
 
-// baseCheck merges the head with the base in memory: the base ref and the conflicted paths (none: it merges), or why
-// the check could not run, on one line.
+// baseCheck merges the head with the base (baseBranch: origin's default branch for a Base branch merged and deleted)
+// in memory: the base ref and the conflicted paths (none: it merges), or why the check could not run, on one line.
 func (g *gateRun) baseCheck() (string, []string, error) {
-	if !usableRef(g.branch) {
+	branch := g.baseBranch()
+	if !usableRef(branch) {
 		return "", nil, errors.New("the brief's Base line names no branch; write it as Base: <branch> @ <sha>")
 	}
 	common, err := repo.CommonDir(g.dir)
@@ -84,7 +85,7 @@ func (g *gateRun) baseCheck() (string, []string, error) {
 		return "", nil, errors.New(repo.OneLine(err.Error(), 200))
 	}
 	main := filepath.Dir(common)
-	ref, err := baseRef(g.ctx, main, g.branch)
+	ref, err := baseRef(g.ctx, main, branch)
 	var paths []string
 	if err == nil {
 		paths, err = baseConflict(g.ctx, main, ref, g.head)
@@ -431,8 +432,9 @@ func zPaths(out string) []string {
 
 // regenHead is the head an earlier run's regeneration moved the claimed head sc.Head to (regen.json): "" when there is
 // none for this claim; else the head, once the executor's tree is exactly at it and repo.RegenMerged holds for the
-// profile's Regenerable path and Post-accept paths; err says why not.
-func regenHead(dir string, sc report.StopCheck) (string, error) {
+// profile's Regenerable path and Post-accept paths; err says why not. base is the effective base branch (effBase.get),
+// asked only when the record names another ref than origin's branch of the brief's Base line.
+func regenHead(dir string, sc report.StopCheck, base func() string) (string, error) {
 	data, err := os.ReadFile(filepath.Join(dir, "regen.json"))
 	if errors.Is(err, os.ErrNotExist) {
 		return "", nil
@@ -468,7 +470,7 @@ func regenHead(dir string, sc report.StopCheck) (string, error) {
 	}
 	header, _, _ := strings.Cut(string(brief), "\n## ") // only the header names the branch, as in RunGate
 	m := report.BaseBranchRe.FindStringSubmatch(header)
-	if m == nil || !usableRef(m[1]) || rec.Ref != "origin/"+m[1] {
+	if m == nil || !usableRef(m[1]) || rec.Ref != "origin/"+m[1] && rec.Ref != "origin/"+base() {
 		return "", fmt.Errorf("it merged %q, not origin's branch of the brief's Base line", rec.Ref)
 	}
 	// treeAt runs git status (filters) and RegenMerged git merge-tree (merge drivers) in the executor's tree

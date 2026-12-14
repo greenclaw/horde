@@ -314,10 +314,8 @@ type proofError struct {
 
 func (e proofError) Error() string { return e.msg }
 
-// verdict is cherried's "not there", as opposed to a git command that failed.
-type verdict string
-
-func (v verdict) Error() string { return string(v) }
+// verdict is repo.Contains's "not there", as opposed to a git command that failed.
+type verdict = repo.NotIn
 
 // bothIn proves the stop-check head and the tip are in ref; patch is true when a cherry proof was needed.
 func (l leftover) bothIn(ref, tip string) (patch bool, err error) {
@@ -333,63 +331,7 @@ func (l leftover) bothIn(ref, tip string) (patch bool, err error) {
 	return patch || p, err
 }
 
-// contains proves commit is in ref: by ancestry, else by patch equivalence.
+// contains proves commit is in ref: by ancestry, else by patch equivalence (repo.Contains).
 func (l leftover) contains(ref, commit string) (patch bool, err error) {
-	ancErr := l.ancestor(commit, ref)
-	if ancErr == nil {
-		return false, nil
-	}
-	if err := l.cherried(ref, commit); err != nil {
-		return false, fmt.Errorf("%v; patch equivalence: %w", ancErr, err)
-	}
-	return true, nil
-}
-
-// cherried proves every commit of ref..commit has a patch-equivalent in ref. git cherry skips merge commits, so a
-// range with one is never proven; an empty output is no proof either.
-func (l leftover) cherried(ref, commit string) error {
-	merges, err := repo.DoneRun(l.main, "git", "rev-list", "--merges", ref+".."+commit)
-	if err != nil {
-		return err
-	}
-	if merges != "" {
-		return verdict("the branch has a merge commit")
-	}
-	out, err := repo.DoneRun(l.main, "git", "cherry", ref, commit)
-	if err != nil {
-		return err
-	}
-	if out == "" {
-		return verdict("git cherry listed no commits")
-	}
-	missing := 0
-	for _, line := range strings.Split(out, "\n") {
-		if !strings.HasPrefix(line, "-") {
-			missing++
-		}
-	}
-	if missing > 0 {
-		return verdict(fmt.Sprintf("%d commit(s) are not in %s (+ in git cherry)", missing, ref))
-	}
-	// Patch ids do not see a pick that was reverted later (or a commit a later one undid): the files the branch changed
-	// must read the same in ref. A later legitimate edit of one of them refuses wrongly, which keeps the branch.
-	base, err := repo.DoneRun(l.main, "git", "merge-base", ref, commit)
-	if err != nil {
-		return err
-	}
-	names, err := repo.DoneRun(l.main, "git", "diff", "--no-renames", "--name-only", "-z", base, commit)
-	if err != nil {
-		return err
-	}
-	if files := strings.Split(strings.TrimRight(names, "\x00"), "\x00"); names != "" {
-		_, err := repo.DoneRun(l.main, "git", append([]string{"--literal-pathspecs", "diff", "--quiet", ref, commit, "--"}, files...)...)
-		var ee *exec.ExitError
-		if errors.As(err, &ee) && ee.ExitCode() == 1 {
-			return verdict("the files the branch changed differ in " + ref + " (a pick reverted or edited later?)")
-		}
-		if err != nil {
-			return err
-		}
-	}
-	return nil
+	return repo.Contains(l.main, ref, commit)
 }

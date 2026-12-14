@@ -65,10 +65,12 @@ type gateRun struct {
 	mu                          sync.Mutex      // reviewers print and record from their own goroutines
 	startOnce                   sync.Once
 	start                       string // the start of every task range, rangeStart's
-	sentNote                    string // appended to the "sent" line of a delivered round: what the lead still owns
-	claimed                     string // the stop check's head; head moves off it only to a regeneration's merge
-	regenTo                     string // the merge an earlier run's regeneration made from the claimed head (regen.json), "" when none
-	mergeNote                   string // put before a merge round's line: why the gate's regeneration failed
+	effOnce                     sync.Once
+	eff                         *effBase // the brief's Base branch as origin holds it, baseBranch's
+	sentNote                    string   // appended to the "sent" line of a delivered round: what the lead still owns
+	claimed                     string   // the stop check's head; head moves off it only to a regeneration's merge
+	regenTo                     string   // the merge an earlier run's regeneration made from the claimed head (regen.json), "" when none
+	mergeNote                   string   // put before a merge round's line: why the gate's regeneration failed
 }
 
 func RunGate(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -132,10 +134,11 @@ func RunGate(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	case sc.Head == "" || sc.Tree == "":
 		return refuse("stop-check.json names no head or no tree; the executor must claim completion again")
 	}
+	eff := newEffBase(dir, func(line string) { fmt.Fprintln(stdout, line) })
 	var regenTo string
 	if err := treeAt(sc.Tree, sc.Head); err != nil {
 		// a regeneration moved the tree to its merge; the claim stands for it (regen.json, repo.RegenMerged)
-		to, rerr := regenHead(dir, sc)
+		to, rerr := regenHead(dir, sc, eff.get)
 		switch {
 		case rerr != nil:
 			return refuse("%v (regen.json: %s); the executor must claim completion again", err, repo.OneLine(rerr.Error(), 200))
@@ -172,7 +175,7 @@ func RunGate(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	defer cancel()
 	ps := &pipeState{cancel: cancel, stderr: stderr}
 	stdout, stderr = pipeWriter{w: stdout, state: ps}, pipeWriter{w: stderr, state: ps, lock: true}
-	g := &gateRun{dir: dir, tree: sc.Tree, base: brief.Base, head: sc.Head, claimed: sc.Head, regenTo: regenTo, stdout: stdout, stderr: stderr, ctx: ctx}
+	g := &gateRun{dir: dir, tree: sc.Tree, base: brief.Base, head: sc.Head, claimed: sc.Head, regenTo: regenTo, stdout: stdout, stderr: stderr, ctx: ctx, eff: eff}
 	if regenTo != "" {
 		g.head = regenTo // every phase reads the tree, which is at the merge; the claimed head's reviews carry to it (carries)
 	}
@@ -310,22 +313,24 @@ var rangeFetchTimeout = time.Minute
 // fetched as the base check fetches it, so a newer base the executor merged in is not read as the task's change
 // (feedback 2026-12-10). Without that (no origin remote, a failed fetch, no merge-base) the merge-base with the local
 // base branch, else the brief's Base commit, with one warning line naming what was used; it never fails the gate. A
-// merge-base older than the brief's Base (base commits not yet on origin) gives way to the Base. An interrupted run
-// warns nothing: its next agent call ends it.
+// merge-base older than the brief's Base (base commits not yet on origin) gives way to the Base. The branch is
+// baseBranch's: origin's default branch for a Base branch merged and deleted. An interrupted run warns nothing: its
+// next agent call ends it.
 func (g *gateRun) rangeStart() string {
 	g.startOnce.Do(func() {
 		var why string
 		var refs []string
-		if !usableRef(g.branch) {
+		branch := g.baseBranch()
+		if !usableRef(branch) {
 			why = "the brief's Base line names no branch"
 		} else {
 			var ref string
 			common, err := repo.CommonDir(g.dir)
 			if err == nil {
 				ctx, cancel := context.WithTimeout(g.ctx, rangeFetchTimeout)
-				ref, err = baseRef(ctx, filepath.Dir(common), g.branch)
+				ref, err = baseRef(ctx, filepath.Dir(common), branch)
 				if g.ctx.Err() == nil && errors.Is(ctx.Err(), context.DeadlineExceeded) { // gitIn names its own, longer limit
-					err = fmt.Errorf("git fetch origin %s timed out after %s", g.branch, rangeFetchTimeout)
+					err = fmt.Errorf("git fetch origin %s timed out after %s", branch, rangeFetchTimeout)
 				}
 				cancel()
 			}
@@ -335,12 +340,12 @@ func (g *gateRun) rangeStart() string {
 				return
 			case err != nil:
 				why = repo.OneLine(err.Error(), 200)
-			case ref == g.branch:
+			case ref == branch:
 				why = "no origin remote"
 			default:
 				refs = append(refs, "refs/remotes/"+ref)
 			}
-			refs = append(refs, "refs/heads/"+g.branch)
+			refs = append(refs, "refs/heads/"+branch)
 		}
 		for _, ref := range refs {
 			mb, err := repo.GitOut("-C", g.tree, "merge-base", g.head, ref)
@@ -355,7 +360,7 @@ func (g *gateRun) rangeStart() string {
 				g.start = g.base // the head's base is newer than that ref
 			}
 			if why != "" {
-				g.say(fmt.Sprintf("warning: %s; the task's range starts at %.7s, from the local %s", why, g.start, g.branch))
+				g.say(fmt.Sprintf("warning: %s; the task's range starts at %.7s, from the local %s", why, g.start, branch))
 			}
 			return
 		}
@@ -363,6 +368,64 @@ func (g *gateRun) rangeStart() string {
 		g.say(fmt.Sprintf("warning: %s; the task's range starts at the brief's Base %.7s", why, g.base))
 	})
 	return g.start
+}
+
+// effBase resolves the brief's Base branch once per invocation (repo.EffectiveBase) and prints its note once.
+type effBase struct {
+	once              sync.Once
+	ctx               context.Context
+	say               func(string)
+	main, branch, sha string
+	got               string
+}
+
+// newEffBase is the resolver of the task in dir, from the header of its brief; say prints the note.
+func newEffBase(dir string, say func(string)) *effBase {
+	b := &effBase{ctx: context.Background(), say: say}
+	if brief, err := os.ReadFile(filepath.Join(dir, "brief.md")); err == nil {
+		header, _, _ := strings.Cut(string(brief), "\n## ") // only the header names the branch, as in RunGate
+		if m := report.BaseBranchRe.FindStringSubmatch(header); m != nil {
+			b.branch = m[1]
+		}
+		if m := report.BaseRe.FindStringSubmatch(header); m != nil {
+			b.sha = m[1]
+		}
+	}
+	b.got = b.branch
+	if common, err := repo.CommonDir(dir); err == nil {
+		b.main = filepath.Dir(common)
+	}
+	return b
+}
+
+// get is the effective base branch: the brief's, or origin's default branch for one merged and deleted.
+func (b *effBase) get() string {
+	b.once.Do(func() {
+		if b.main == "" || !usableRef(b.branch) {
+			return
+		}
+		var note string
+		b.got, note = repo.EffectiveBase(b.ctx, b.main, b.branch, b.sha)
+		if note != "" && b.say != nil {
+			b.say(note)
+		}
+	})
+	return b.got
+}
+
+// baseBranch is the brief's Base branch as origin holds it (effBase), resolved once per run under the run's context
+// and printed through say; a gateRun built without one resolves its own branch and Base.
+func (g *gateRun) baseBranch() string {
+	g.effOnce.Do(func() {
+		if g.eff == nil {
+			g.eff = &effBase{branch: g.branch, sha: g.base, got: g.branch}
+			if common, err := repo.CommonDir(g.dir); err == nil {
+				g.eff.main = filepath.Dir(common)
+			}
+		}
+		g.eff.ctx, g.eff.say = g.ctx, g.say
+	})
+	return g.eff.get()
 }
 
 // isAncestor: a is b or an ancestor of b in tree.

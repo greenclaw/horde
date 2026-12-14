@@ -229,7 +229,7 @@ func runRecord(args []string, stdout, stderr io.Writer) int {
 	at, err := repo.GitOut("-C", sc.Tree, "rev-parse", "HEAD")
 	moved := err != nil || at != sc.Head
 	if moved && err == nil {
-		if to, rerr := regenHead(dir, sc); rerr == nil && to == at {
+		if to, rerr := regenHead(dir, sc, newEffBase(dir, func(line string) { fmt.Fprintln(stdout, line) }).get); rerr == nil && to == at {
 			moved = false
 		}
 	}

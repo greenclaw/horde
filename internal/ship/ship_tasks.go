@@ -59,9 +59,7 @@ func gateTask(arg string, pr int, exact, command bool, stderr io.Writer) (t ship
 		return fail("%w", err)
 	}
 	header, _, _ := strings.Cut(string(brief), "\n## ")
-	if m := report.BaseBranchRe.FindStringSubmatch(header); m != nil {
-		t.base = strings.TrimPrefix(m[1], "origin/")
-	}
+	t.base = effectiveBase(t.main, header, stderr) // a Base branch merged and deleted: origin's default branch
 	if !usableRef(t.base) {
 		return fail("the brief's Base line names no branch")
 	}

@@ -107,13 +107,19 @@ type queueTask struct{ id, dir, tree, head string }
 // task is an accepted task with one commit on task/<id> that writes file.
 func (r *queueRig) task(id, file, content string) queueTask {
 	r.t.Helper()
+	return r.taskOn(id, file, content, "main", r.start)
+}
+
+// taskOn is task with the brief's Base line "Base: <base> @ <sha>", the task branch starting at sha.
+func (r *queueRig) taskOn(id, file, content, base, sha string) queueTask {
+	r.t.Helper()
 	q := queueTask{id: id, dir: filepath.Join(r.main, ".horde", "tasks", id), tree: filepath.Join(r.main, ".worktrees", id)}
-	testkit.Git(r.t, r.main, "worktree", "add", "-q", q.tree, "-b", "task/"+id, r.start)
+	testkit.Git(r.t, r.main, "worktree", "add", "-q", q.tree, "-b", "task/"+id, sha)
 	q.head = commitFiles(r.t, q.tree, map[string]string{file: content}, "work "+id)
 	if err := os.MkdirAll(q.dir, 0o755); err != nil {
 		r.t.Fatal(err)
 	}
-	brief := strings.NewReplacer("`", "\x60", "@BASE@", "main", "@SHA@", r.start, "@MODE@", "session", "# Task T1: x", "# Task "+id+": title of "+id).Replace(doneBrief)
+	brief := strings.NewReplacer("`", "\x60", "@BASE@", base, "@SHA@", sha, "@MODE@", "session", "# Task T1: x", "# Task "+id+": title of "+id).Replace(doneBrief)
 	testkit.Write(r.t, filepath.Join(q.dir, "brief.md"), brief)
 	rep := goodReport()
 	rep["task_id"], rep["summary"] = id, "summary of "+id
@@ -415,6 +421,7 @@ func TestShipTasksRefusals(t *testing.T) {
 	}
 	brief := testkit.Read(t, filepath.Join(b.dir, "brief.md"))
 	testkit.Write(t, filepath.Join(b.dir, "brief.md"), strings.Replace(brief, "Base: main", "Base: dev", 1))
+	testkit.Git(t, r.main, "push", "-q", "origin", r.start+":refs/heads/dev") // a dev gone from origin and merged would be main
 	if code, out := horde(t, "ship", "--tasks", a.dir, b.dir); code != 1 || !strings.Contains(out, "task B: its base is dev") {
 		t.Errorf("%d %s", code, out)
 	}
