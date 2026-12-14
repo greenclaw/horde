@@ -765,15 +765,23 @@ func TestLiveEscalation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	origPath := os.Getenv("PATH")
-	home := os.Getenv("HOME") // the rig points HOME at a scratch dir and puts a fake tmux on PATH; the real agent-deck needs its own
+	// testkit.Setup and the rig isolate HOME, CLAUDE_CONFIG_DIR, the XDG dirs, git and HORDE_HOME and put a fake tmux
+	// on PATH; the real agent-deck runs with the environment as the test run found it, nothing else.
+	realEnv, hasHome := "", false
+	for _, kv := range testkit.RealEnv {
+		hasHome = hasHome || strings.HasPrefix(kv, "HOME=") && kv != "HOME="
+		realEnv += " " + shQuote(kv)
+	}
+	if !hasHome {
+		t.Fatal("HOME was unset or empty when the tests started; the real agent-deck needs it")
+	}
 	r := newSendRig(t, "claude")
 	r.looked(0)
 	bin := t.TempDir()
 	// Only the session lookup is faked; the list row, the switch, the persist and the send are the real agent-deck.
 	shim := `#!/bin/sh
 case "$*" in *"list --json -all") cat "$FAKE/all.json"; exit 0 ;; esac
-HOME=` + home + ` PATH=` + origPath + ` exec ` + real + ` "$@"
+exec env -i` + realEnv + ` ` + shQuote(real) + ` "$@"
 `
 	testkit.Write(t, filepath.Join(bin, "agent-deck"), shim)
 	if err := os.Chmod(filepath.Join(bin, "agent-deck"), 0o755); err != nil {
@@ -889,3 +897,6 @@ func (r *sendRig) deckLogOrEmpty() string {
 	b, _ := os.ReadFile(filepath.Join(r.fake, "deck.log"))
 	return string(b)
 }
+
+// shQuote quotes s as one sh word.
+func shQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }

@@ -19,11 +19,16 @@ import (
 // TestRoot holds what Setup and the helpers build once per run.
 var TestRoot string
 
+// RealEnv is the whole environment as Setup found it, before it isolated HOME, CLAUDE_CONFIG_DIR, the XDG dirs,
+// git and HORDE_HOME. Only opt-in live tests (HORDE_LIVE_*), which drive the owner's real agent-deck, may use it.
+var RealEnv []string
+
 // Setup is the start of every TestMain: a temporary HORDE_HOME (no test may write the real data dir), a temporary
 // HOME and CLAUDE_CONFIG_DIR (no test may read or write the real home or Claude config: on 2026-12-13 a test run
 // linked the real ~/.claude/skills/delegate into a temp dir), hermetic git and the repository template Repo copies.
 // The caller removes the returned root after m.Run.
 func Setup() (root string) {
+	RealEnv = os.Environ()
 	root, err := os.MkdirTemp("", "horde-test-")
 	if err != nil {
 		panic(err)
