@@ -240,17 +240,36 @@ func newestChange(dir string, changed []string, base string) (time.Time, string,
 // newestOutside is newestChange without the files that match the docs globs, unless a listed code file is gone;
 // gone names that file.
 func newestOutside(dir string, changed []string, base string, docs []string) (newest time.Time, name, gone string, err error) {
+	files, gone, err := datedOutside(dir, changed, base, docs)
+	for _, f := range files {
+		if !f.docs && f.mod.After(newest) {
+			newest, name = f.mod, f.rel
+		}
+	}
+	return newest, name, gone, err
+}
+
+// datedFile is a changed file, relative to the tree's top, with the time newestOutside dates it by; docs marks a
+// file that matches the docs globs, which newestOutside leaves out.
+type datedFile struct {
+	rel  string
+	mod  time.Time
+	docs bool
+}
+
+// datedOutside is every changed file newestOutside sees, each with its date; the ones it leaves out are marked docs.
+func datedOutside(dir string, changed []string, base string, docs []string) (files []datedFile, gone string, err error) {
 	top, err := repo.GitOut("-C", dir, "rev-parse", "--show-toplevel")
 	if err != nil {
-		return time.Time{}, "", "", err
+		return nil, "", err
 	}
 	topResolved, err := evalPath(top)
 	if err != nil {
-		return time.Time{}, "", "", err
+		return nil, "", err
 	}
 	out, err := repo.GitOut("-C", top, "-c", "core.quotePath=false", "diff", "--name-only", "--no-renames", "HEAD")
 	if err != nil {
-		return time.Time{}, "", "", err
+		return nil, "", err
 	}
 	dirty := map[string]bool{}
 	for _, f := range strings.Split(out, "\n") {
@@ -269,6 +288,7 @@ func newestOutside(dir string, changed []string, base string, docs []string) (ne
 		rel  string
 		mod  time.Time
 		link bool // listed as a symlink: its own state is not its target's, so it keeps the target's mtime
+		docs bool
 	}
 	var cands []seen
 	see := func(f string) {
@@ -303,11 +323,8 @@ func newestOutside(dir string, changed []string, base string, docs []string) (ne
 		if rel == ".horde" || strings.HasPrefix(rel, ".horde"+string(filepath.Separator)) {
 			return
 		}
-		if listedDocs && isDocs(docs, rel) {
-			return
-		}
 		li, err := os.Lstat(expanded)
-		cands = append(cands, seen{rel, fi.ModTime(), err != nil || li.Mode()&os.ModeSymlink != 0})
+		cands = append(cands, seen{rel, fi.ModTime(), err != nil || li.Mode()&os.ModeSymlink != 0, listedDocs && isDocs(docs, rel)})
 	}
 	for _, f := range strings.Split(out, "\n") {
 		see(f)
@@ -330,11 +347,9 @@ func newestOutside(dir string, changed []string, base string, docs []string) (ne
 		if h, ok := head[c.rel]; ok && !c.link && h.Before(mod) {
 			mod = h
 		}
-		if mod.After(newest) {
-			newest, name = mod, c.rel
-		}
+		files = append(files, datedFile{c.rel, mod, c.docs})
 	}
-	return newest, name, gone, nil
+	return files, gone, nil
 }
 
 // reflogLimit bounds the HEAD reflog walk of headTimes when Base is not met first.

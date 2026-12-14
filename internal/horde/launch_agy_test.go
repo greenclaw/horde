@@ -217,3 +217,18 @@ func TestLaunchAgyUndelivered(t *testing.T) {
 		}
 	}
 }
+
+func TestLaunchAgyStripsAgentDeckProfileEnv(t *testing.T) {
+	f, _, task, _ := agyRepo(t, "")
+	t.Setenv("AGENTDECK_PROFILE", "ghost")
+	var out, errb bytes.Buffer
+	if code := run([]string{"launch", task, "--harness", "agy"}, &out, &errb); code != 0 {
+		t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
+	}
+	assertNoProfileEnv(t, filepath.Join(f.dir, "envlog"),
+		"-p personal list --json",
+		"-p personal session current --json",
+		"-p personal launch -c antigravity ",
+		"-p personal session send ",
+	)
+}
