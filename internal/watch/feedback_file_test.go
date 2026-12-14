@@ -66,6 +66,7 @@ func TestFeedbackFileRefusals(t *testing.T) {
 		{empty, "text is empty"},
 		{filepath.Join(main, ".env"), "secret file"},
 		{filepath.Join(main, ".git", "config"), "secret file"},
+		{filepath.Join(main, ".GIT", "config"), "config"}, // case-insensitive volume: the secret refusal; case-sensitive: no such file
 	} {
 		code, out := horde(t, "feedback", "--file", c.path)
 		if code != 1 || !strings.Contains(out, c.want) || strings.Contains(out, "s3cr3t") {

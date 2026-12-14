@@ -26,3 +26,16 @@ func TestOpenCheckedRefusesFinalSymlink(t *testing.T) {
 	}
 	f.Close()
 }
+
+func TestSecretPath(t *testing.T) {
+	for _, p := range []string{".git/config", ".GIT/config", "sub/.Git/HEAD", ".env", ".ENV", ".env.local", "Credentials.json", "gateway.env"} {
+		if !secretPath(filepath.FromSlash(p)) {
+			t.Errorf("%s not refused", p)
+		}
+	}
+	for _, p := range []string{".horde/note.md", ".gitignore", "env.md", "docs/git/x"} {
+		if secretPath(filepath.FromSlash(p)) {
+			t.Errorf("%s refused", p)
+		}
+	}
+}

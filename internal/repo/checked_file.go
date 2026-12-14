@@ -53,8 +53,9 @@ func ReadCheckedFile(main, path, flag string) (string, error) {
 // checkout the sandbox hides nothing, and the secret guard hooks do not see a file named as a flag value.
 // ponytail: a fixed name list, not a content scan; widen it when another secret file name turns up.
 func secretPath(rel string) bool {
-	parts := strings.Split(rel, string(filepath.Separator))
-	base := strings.ToLower(parts[len(parts)-1])
+	// lower case throughout: the default macOS volume is case-insensitive and EvalSymlinks keeps the typed case (.GIT/config)
+	parts := strings.Split(strings.ToLower(rel), string(filepath.Separator))
+	base := parts[len(parts)-1]
 	return slices.Contains(parts, ".git") || base == ".env" || strings.HasPrefix(base, ".env.") ||
 		strings.HasPrefix(base, "credentials") || base == "gateway.env"
 }
