@@ -241,7 +241,7 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 			"-wrapper", wrapper + " {command} --dangerously-skip-permissions", "-model", model, "-no-wait", "-json"}
 	}
 	// one nesting level: a launch from a sub-session names that session's parent, else completion events reach nobody
-	if cur, err := repo.DoneRun(".", "agent-deck", deck.DeckArgs(profile, "session", "current", "--json")...); err == nil {
+	if cur, err := deck.Run(".", deck.DeckArgs(profile, "session", "current", "--json")...); err == nil {
 		var s struct {
 			Parent string `json:"parent_session_id"`
 		}
@@ -253,7 +253,7 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "agent-deck", deck.DeckArgs(profile, append(argv, main)...)...)
 	var seen bytes.Buffer
-	cmd.Dir, cmd.Stdout, cmd.Stderr, cmd.WaitDelay = ".", io.MultiWriter(stdout, &seen), stderr, 5*time.Second
+	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr, cmd.WaitDelay = ".", deck.Env(), io.MultiWriter(stdout, &seen), stderr, 5*time.Second
 	if err := cmd.Run(); err != nil {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) { // the kill can leave the session and its worktree behind
 			branch := branch // its JSON names the real one when it printed it
@@ -406,7 +406,7 @@ func worktreeBranchPrefix(home string) (string, error) {
 // existingSession is the refusal for a session titled id in profile's agent-deck list (the profile the launch names),
 // in any state; a list that cannot be read is a refusal too, never a pass.
 func existingSession(profile, id string) string {
-	data, err := repo.DoneRun(".", "agent-deck", deck.DeckArgs(profile, "list", "--json")...)
+	data, err := deck.Run(".", deck.DeckArgs(profile, "list", "--json")...)
 	var rows []struct{ Title, Status string }
 	if err == nil {
 		err = json.Unmarshal([]byte(data), &rows)
