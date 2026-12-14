@@ -1,0 +1,61 @@
+package gate
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestBriefRuns(t *testing.T) {
+	head := "# T\n\n## Done when\n"
+	for brief, want := range map[string]bool{
+		head + "- `go test ./...` passes\n":                              true,
+		head + "- Tests: `go test ./...`\n":                              true,
+		head + "- `go vet ./...` and `go test ./...`\n":                  true,
+		head + "- `go vet ./... && go test ./...`\n":                     true,
+		head + "- `go test ./internal/gate/` passes\n":                   false,
+		head + "- Behaviour: `go test ./...` runs\n":                     false, // a label then prose: no leading span
+		head + "- `go vet ./...` passes; `go test ./...` too\n":          false, // not joined: prose after the spans
+		"# T\n\n## Context\n- `go test ./...`\n\n## Done when\n- none\n": false,
+	} {
+		if got := briefRuns([]byte(brief), "go test ./..."); got != want {
+			t.Errorf("%q: %v, want %v", brief, got, want)
+		}
+	}
+}
+
+func TestCleanNotes(t *testing.T) {
+	dir := t.TempDir()
+	note := func(profile string) string {
+		var out strings.Builder
+		g := &gateRun{dir: dir, head: "0123456789abcdef", stdout: &out}
+		g.cleanNotes([]byte(profile))
+		return out.String()
+	}
+	// no brief: nothing for the Tests note; none and TODO: no note at all
+	if got := note("Tests: go test ./...\nPost-accept paths: none\n"); got != "" {
+		t.Fatalf("unreadable brief: %q", got)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "brief.md"), []byte("## Done when\n- `go test ./x`\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"Tests: none\n", "Tests: TODO, e.g. uv run pytest <path> -q\n", "Tests:\n", ""} {
+		if got := note(p); got != "" {
+			t.Errorf("%q: %q", p, got)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "brief.md"), []byte("## Done when\n- Tests: `go test ./...` passes\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := note("Tests: go test ./...\n"); got != "" {
+		t.Errorf("full Tests: %q", got)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "brief.md"), []byte("## Done when\n- `go test ./x`\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	want := "gate: note: the brief narrows Tests; the profile's full command (go test ./...) did not run on 0123456\n"
+	if got := note("Tests: go test ./... <!-- c -->\n"); got != want {
+		t.Errorf("narrowed: %q", got)
+	}
+}
