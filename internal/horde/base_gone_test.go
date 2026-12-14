@@ -88,6 +88,21 @@ func TestGateRegenOnAGoneBase(t *testing.T) {
 	}
 }
 
+// --tasks with two tasks on the same gone Base resolves it once: one note, one integration pull request into main.
+func TestShipTasksOnAGoneBase(t *testing.T) {
+	r := newQueueRig(t, queueShip)
+	clone, a := stackOn(t, r.main, r.origin)
+	c, d := r.taskOn("C", "c1.txt", "c\n", "A", a), r.taskOn("D", "d1.txt", "d\n", "A", a)
+	landA(t, r.main, clone, "merge", nil)
+	code, out := horde(t, "ship", "--tasks", c.dir, d.dir)
+	if code != 0 || strings.Count(out, goneNote) != 1 {
+		t.Fatalf("%d %s", code, out)
+	}
+	if got := testkit.Read(t, filepath.Join(r.fake, "pr7.base")); got != "main" {
+		t.Errorf("integration pull request into %q, want main", got)
+	}
+}
+
 // horde ship opens the pull request into origin's main and, on the next run, takes that open pull request as targeting
 // the base; a Base branch deleted but not merged keeps today's target.
 func TestShipOnAGoneBase(t *testing.T) {

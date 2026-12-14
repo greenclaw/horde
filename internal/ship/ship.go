@@ -390,6 +390,20 @@ func briefBase(main, taskDir string, w io.Writer) string {
 	return effectiveBase(main, header, w)
 }
 
+// baseCache is the effective base of each Base line (main checkout, branch and commit) a run already resolved.
+type baseCache map[string]string
+
+// base is effectiveBase, resolved and noted once per Base line in the run.
+func (c baseCache) base(main, header string, w io.Writer) string {
+	key := main + "\x00" + report.BaseBranchRe.FindString(header)
+	if b, ok := c[key]; ok {
+		return b
+	}
+	b := effectiveBase(main, header, w)
+	c[key] = b
+	return b
+}
+
 // effectiveBase is the branch of a brief header's Base line, "" when it names none, as horde reads it on origin:
 // origin's default branch for a branch merged into it and deleted (repo.EffectiveBase), with its note printed on w.
 func effectiveBase(main, header string, w io.Writer) string {

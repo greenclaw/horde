@@ -46,7 +46,8 @@ type integrationShip struct {
 // pr is the integration pull request being shipped, 0 when there is none yet. exact (Ship command: merge) holds the tip
 // to the committed accepted head: no dirty or headless stop check, no post-accept commits, so never a fetch.
 // command adds the check that the profile names a ship command.
-func gateTask(arg string, pr int, exact, command bool, stderr io.Writer) (t shipTask, err error) {
+// bases holds the effective bases this run already resolved (one note per Base line, however many tasks share it).
+func gateTask(arg string, pr int, exact, command bool, bases baseCache, stderr io.Writer) (t shipTask, err error) {
 	t, sc, err := gateChecks(arg, command, stderr)
 	if err != nil {
 		return t, err
@@ -59,7 +60,7 @@ func gateTask(arg string, pr int, exact, command bool, stderr io.Writer) (t ship
 		return fail("%w", err)
 	}
 	header, _, _ := strings.Cut(string(brief), "\n## ")
-	t.base = effectiveBase(t.main, header, stderr) // a Base branch merged and deleted: origin's default branch
+	t.base = bases.base(t.main, header, stderr) // a Base branch merged and deleted: origin's default branch
 	if !usableRef(t.base) {
 		return fail("the brief's Base line names no branch")
 	}
@@ -126,7 +127,7 @@ func gateChecks(arg string, command bool, stderr io.Writer) (t shipTask, sc repo
 // nothing else: no push, no pull request, no ship command, no merge, no ship.json. The count is preShip's list.
 func shipCheck(arg string, stdout, stderr io.Writer) int {
 	merge := mergeMode(arg)
-	t, err := gateTask(arg, 0, merge, true, stderr)
+	t, err := gateTask(arg, 0, merge, true, baseCache{}, stderr)
 	if err != nil {
 		return notAccepted(stdout, err)
 	}
@@ -171,8 +172,9 @@ func taskTip(t shipTask, pr int) (branch, tip string, err error) {
 // gateTasks gates every task and requires one repository and one base branch.
 func gateTasks(args []string, pr int, stderr io.Writer) ([]shipTask, error) {
 	var tasks []shipTask
+	bases := baseCache{}
 	for _, arg := range args {
-		t, err := gateTask(arg, pr, false, false, stderr)
+		t, err := gateTask(arg, pr, false, false, bases, stderr)
 		if err != nil {
 			return nil, err
 		}
@@ -308,7 +310,7 @@ func shipOpen(arg string, keep bool, stdout, stderr io.Writer) int {
 		return 64
 	}
 	merge := mergeMode(arg)
-	t, err := gateTask(arg, 0, merge, true, stderr)
+	t, err := gateTask(arg, 0, merge, true, baseCache{}, stderr)
 	if err != nil {
 		return notAccepted(stdout, err)
 	}
