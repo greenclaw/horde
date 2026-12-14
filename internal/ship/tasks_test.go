@@ -13,11 +13,6 @@ import (
 	"horde/internal/testkit"
 )
 
-func TestMain(m *testing.M) {
-	testkit.Setup()
-	os.Exit(m.Run())
-}
-
 // keptRig builds a repo with a real commit so linked worktrees and branches can be created.
 type keptRig struct {
 	t    *testing.T
