@@ -46,7 +46,8 @@ const fakeGit = `#!/bin/sh
 echo "git $*" >> "$FAKE_LOG"
 [ "$1" = -C ] && shift 2
 case "$1" in
-rev-parse) case "$*" in *git-common-dir*) echo "$FAKE_ROOT/.git";; *--short*) echo "$FAKE_SHORT";; *"origin/main^{commit}"*) [ -n "$FAKE_RESOLVE_ERR" ] && { echo "$FAKE_RESOLVE_ERR" >&2; exit 128; }; echo "$FAKE_MAIN";; esac;;
+rev-parse) case "$*" in *git-common-dir*) echo "$FAKE_ROOT/.git";; *--short*) echo "$FAKE_SHORT";; *"origin/main^{commit}"*) [ -n "$FAKE_RESOLVE_ERR" ] && { echo "$FAKE_RESOLVE_ERR" >&2; exit 128; }; echo "$FAKE_MAIN";; *--verify*) echo "${FAKE_DESCRIBED:-$FAKE_MAIN}";; esac;;
+rev-list) [ -n "$FAKE_REVLIST_FAIL" ] && { echo "fatal: bad revision" >&2; exit 128; }; echo "${FAKE_NEW:-3}";;
 fetch) exit ${FAKE_FETCH_RC:-0};;
 merge-base) case "$*" in *"is-ancestor main "*) exit ${FAKE_FF_RC:-0};; *" main") exit ${FAKE_BEHIND_RC:-0};; *) exit ${FAKE_INMAIN_RC:-0};; esac;;
 symbolic-ref) echo "${FAKE_BRANCH:-main}";;
@@ -143,16 +144,25 @@ func (r *rig) count(prefix string) (n int) {
 // removed, and nothing that touches the main checkout's tree or branch.
 func (r *rig) do(wantCode int, wantLast string) string {
 	r.t.Helper()
+	return r.doArgs([]string{"7"}, wantCode, wantLast)
+}
+
+// doArgs is do with the program's arguments given.
+func (r *rig) doArgs(args []string, wantCode int, wantLast string) string {
+	r.t.Helper()
 	var out strings.Builder
-	code := ship([]string{"7"}, &out)
+	code := ship(args, &out)
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
 	if code != wantCode || lines[len(lines)-1] != wantLast {
 		r.t.Errorf("want %d %q, got %d:\n%s", wantCode, wantLast, code, out.String())
 	}
-	allowed := map[string]bool{"rev-parse": true, "fetch": true, "merge-base": true, "worktree": true, "diff": true, "tag": true, "symbolic-ref": true, "status": true, "merge": true}
+	allowed := map[string]bool{"rev-parse": true, "fetch": true, "merge-base": true, "worktree": true, "diff": true, "tag": true, "rev-list": true, "symbolic-ref": true, "status": true, "merge": true}
 	wt := ""
 	for _, l := range r.calls() {
 		f := strings.Fields(l)
+		if len(f) == 0 { // no call logged at all
+			continue
+		}
 		if f[0] == "git" {
 			if f[1] == "-C" {
 				f = append(f[:1], f[3:]...)
@@ -501,84 +511,169 @@ func TestSignalRemovesScratchWorktree(t *testing.T) {
 	}
 }
 
-func TestFirstReleaseCreatesV010(t *testing.T) {
+// A ship tags nothing: no tag lookup, no release; the installed describe name of an untagged commit is accepted.
+func TestShipCreatesNoRelease(t *testing.T) {
 	r := newRig(t)
-	t.Setenv("FAKE_TAGS", "")
-	t.Setenv("FAKE_VERSION", "v0.1.0 (9f8e7d6)")
+	t.Setenv("FAKE_TAGS", "v0.2.8")
+	t.Setenv("FAKE_VERSION", "v0.2.8-3-g9f8e7d6 (9f8e7d6)")
 	r.do(0, "DONE")
-	want := "gh release create v0.1.0 -R o/r --target 9f8e7d6000 --title v0.1.0 --generate-notes"
-	if r.count(want) != 1 {
-		t.Errorf("want %q once, calls:\n%s", want, strings.Join(r.calls(), "\n"))
+	root := "git -C " + filepath.Join(r.dir, "root") + " "
+	if r.count("gh release") != 0 || r.count(root+"tag") != 0 {
+		t.Errorf("a ship tagged or released:\n%s", strings.Join(r.calls(), "\n"))
+	}
+	if r.count(root+"rev-parse --verify -q v0.2.8-3-g9f8e7d6^{commit}") != 1 {
+		t.Errorf("the describe part was not resolved:\n%s", strings.Join(r.calls(), "\n"))
 	}
 }
 
-func TestSemverBumpNumeric(t *testing.T) {
+// The version must name the shipped commit both in its parentheses and in its describe part.
+func TestInstalledVersionOfAnotherCommitFails(t *testing.T) {
+	for name, c := range map[string][2]string{
+		"describe of another commit": {"v0.2.7 (9f8e7d6)", "1111111000"},
+		"another short":              {"v0.2.8-3-g9f8e7d6 (1234567)", ""},
+		"option-like describe":       {"--all (9f8e7d6)", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t)
+			t.Setenv("FAKE_VERSION", c[0])
+			t.Setenv("FAKE_DESCRIBED", c[1])
+			r.do(2, "INSTALLED BINARY IS NOT MAIN")
+			if r.count("horde init") != 0 {
+				t.Error("init ran")
+			}
+		})
+	}
+}
+
+func TestReleaseTagsNextPatchAtOriginMain(t *testing.T) {
 	r := newRig(t)
 	t.Setenv("FAKE_TAGS", "v0.1.0\nv0.1.9\nv0.1.10")
-	t.Setenv("FAKE_VERSION", "v0.1.11 (9f8e7d6)")
-	r.do(0, "DONE")
+	out := r.doArgs([]string{"--release"}, 0, "DONE")
 	want := "gh release create v0.1.11 -R o/r --target 9f8e7d6000 --title v0.1.11 --generate-notes"
-	if r.count(want) != 1 {
+	if r.count(want) != 1 || r.count("gh release create") != 1 {
 		t.Errorf("want %q once, calls:\n%s", want, strings.Join(r.calls(), "\n"))
+	}
+	if !strings.Contains(out, "released v0.1.11 at 9f8e7d6") || r.count("make") != 0 || r.count("horde ") != 0 {
+		t.Errorf("%s\ncalls:\n%s", out, strings.Join(r.calls(), "\n"))
+	}
+	root := "git -C " + filepath.Join(r.dir, "root") + " "
+	if r.count(root+"fetch -q --tags origin") != 2 || r.count(root+"rev-list --count v0.1.10..9f8e7d6000") != 1 {
+		t.Errorf("fetches or new-commit count:\n%s", strings.Join(r.calls(), "\n"))
 	}
 }
 
-func TestAlreadyTaggedOriginMainSkipsRelease(t *testing.T) {
+func TestFirstReleaseIsV010(t *testing.T) {
+	r := newRig(t)
+	t.Setenv("FAKE_TAGS", "")
+	r.doArgs([]string{"--release"}, 0, "DONE")
+	if r.count("gh release create v0.1.0 -R o/r --target 9f8e7d6000 --title v0.1.0 --generate-notes") != 1 {
+		t.Errorf("calls:\n%s", strings.Join(r.calls(), "\n"))
+	}
+}
+
+func TestReleaseWithVersionAndNotesFile(t *testing.T) {
+	r := newRig(t)
+	t.Setenv("FAKE_TAGS", "v0.2.8")
+	notes := filepath.Join(r.dir, "notes.md")
+	os.WriteFile(notes, []byte("group notes\n"), 0o644)
+	for _, args := range [][]string{{"--release", "--notes-file", notes, "v0.3.0"}, {"--release", "v0.3.0", "--notes-file", notes}} {
+		os.Remove(r.log)
+		os.Remove(filepath.Join(r.dir, "released")) // the fake tag of the previous form
+		out := r.doArgs(args, 0, "DONE")
+		want := "gh release create v0.3.0 -R o/r --target 9f8e7d6000 --title v0.3.0 --notes-file " + notes
+		if r.count(want) != 1 || r.count("gh release create") != 1 || !strings.Contains(out, "released v0.3.0 at 9f8e7d6") {
+			t.Errorf("%v: want %q once:\n%s\ncalls:\n%s", args, want, out, strings.Join(r.calls(), "\n"))
+		}
+	}
+}
+
+func TestReleaseVersionMustBeAboveTheHighestTag(t *testing.T) {
+	for _, v := range []string{"v0.1.5", "v0.1.10"} {
+		r := newRig(t)
+		t.Setenv("FAKE_TAGS", "v0.1.0\nv0.1.10")
+		r.doArgs([]string{"--release", v}, 2, "VERSION NOT ABOVE v0.1.10")
+		if r.count("gh release") != 0 {
+			t.Errorf("%s released", v)
+		}
+	}
+}
+
+func TestReleaseAlreadyTaggedHead(t *testing.T) {
 	r := newRig(t)
 	t.Setenv("FAKE_POINTS_AT", "v0.1.4")
-	t.Setenv("FAKE_VERSION", "v0.1.4 (9f8e7d6)")
-	r.do(0, "DONE")
-	if r.count("gh release create") != 0 {
-		t.Errorf("release create should be skipped when origin/main is already tagged:\n%s", strings.Join(r.calls(), "\n"))
+	t.Setenv("FAKE_TAGS", "v0.1.4")
+	r.doArgs([]string{"--release"}, 0, "already released v0.1.4 at 9f8e7d6")
+	if r.count("gh release") != 0 {
+		t.Errorf("released twice:\n%s", strings.Join(r.calls(), "\n"))
+	}
+}
+
+func TestReleaseWithNoNewCommits(t *testing.T) {
+	r := newRig(t)
+	t.Setenv("FAKE_TAGS", "v0.1.4")
+	t.Setenv("FAKE_NEW", "0")
+	r.doArgs([]string{"--release"}, 2, "NOTHING TO RELEASE")
+	if r.count("gh release") != 0 {
+		t.Errorf("released:\n%s", strings.Join(r.calls(), "\n"))
 	}
 }
 
 func TestReleaseCreateFailure(t *testing.T) {
 	r := newRig(t)
+	t.Setenv("FAKE_TAGS", "v0.1.4")
 	t.Setenv("FAKE_RELEASE_RC", "1")
-	r.do(2, "RELEASE FAILED")
-	if r.count("make") != 0 {
-		t.Error("installed after release failure")
+	r.doArgs([]string{"--release"}, 2, "RELEASE FAILED")
+}
+
+// A failed lookup never reads as "no tag" or "new commits": it would release the same commit twice.
+func TestReleaseFailedLookupCreatesNoRelease(t *testing.T) {
+	for name, env := range map[string][2]string{"points-at": {"FAKE_TAG_FAIL", "--points-at"}, "list": {"FAKE_TAG_FAIL", "-l"}, "rev-list": {"FAKE_REVLIST_FAIL", "1"}} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t)
+			t.Setenv("FAKE_TAGS", "v0.1.4")
+			t.Setenv(env[0], env[1])
+			out := r.doArgs([]string{"--release"}, 2, "CANNOT LIST TAGS")
+			if !strings.Contains(out, "fatal:") || r.count("gh release") != 0 {
+				t.Errorf("%s", out)
+			}
+		})
 	}
 }
 
-func TestInstalledVersionTagMismatchFails(t *testing.T) {
-	r := newRig(t)
-	t.Setenv("FAKE_POINTS_AT", "v0.1.4")
-	t.Setenv("FAKE_VERSION", "v0.1.3 (9f8e7d6)")
-	r.do(2, "INSTALLED BINARY IS NOT MAIN")
-}
-
-func TestUnresolvableOriginMainShowsTheGitError(t *testing.T) {
+func TestReleaseUnresolvableOriginMainOrFailedFetch(t *testing.T) {
 	r := newRig(t)
 	t.Setenv("FAKE_RESOLVE_ERR", "fatal: Needed a single revision")
-	out := r.do(2, "CANNOT RESOLVE ORIGIN/MAIN")
-	if !strings.Contains(out, "fatal: Needed a single revision") || r.count("gh release create") != 0 {
+	out := r.doArgs([]string{"--release"}, 2, "CANNOT RESOLVE ORIGIN/MAIN")
+	if !strings.Contains(out, "fatal: Needed a single revision") || r.count("gh release") != 0 {
 		t.Errorf("%s", out)
+	}
+	r = newRig(t)
+	t.Setenv("FAKE_FETCH_RC", "1")
+	r.doArgs([]string{"--release"}, 3, "FETCH FAILED")
+	if r.count("gh release") != 0 {
+		t.Error("released after a failed fetch")
 	}
 }
 
-func TestFailedTagLookupCreatesNoRelease(t *testing.T) {
-	for _, lookup := range []string{"--points-at", "-l"} {
-		r := newRig(t)
-		t.Setenv("FAKE_TAG_FAIL", lookup)
-		out := r.do(2, "CANNOT LIST TAGS")
-		if !strings.Contains(out, "fatal: tag lookup broke") || r.count("gh release create") != 0 {
-			t.Errorf("%s:\n%s", lookup, out)
+func TestReleaseUsage(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "none.md")
+	for _, a := range [][]string{{"--release", "x"}, {"--release", "0.3.0"}, {"--release", "--notes-file"}, {"--release", "v1.0.0", "v1.0.1"}, {"--release", "--notes-file", missing}, {"7", "--release"}} {
+		if code := ship(a, &strings.Builder{}); code != 64 {
+			t.Errorf("%v: %d", a, code)
 		}
 	}
 }
 
-// origin/main has moved past the PR's merge commit: release, build and version check all use the one resolved commit.
+// origin/main has moved past the PR's merge commit: build and version check both use the one resolved commit.
 func TestOriginMainAheadOfTheMergeCommit(t *testing.T) {
 	r := newRig(t)
 	t.Setenv("FAKE_STATE", "MERGED")
-	t.Setenv("FAKE_VERSION", "v0.1.0 (9f8e7d6)")
+	t.Setenv("FAKE_VERSION", "v0.1.0-2-g9f8e7d6 (9f8e7d6)")
 	root := filepath.Join(r.dir, "root")
 	r.do(0, "DONE")
-	r.do(0, "DONE") // a re-run finds the tag at that commit
-	if r.count("gh release create") != 1 || r.count("gh release create v0.1.0 -R o/r --target 9f8e7d6000 ") != 1 {
-		t.Errorf("one release at the resolved commit:\n%s", strings.Join(r.calls(), "\n"))
+	r.do(0, "DONE")
+	if r.count("gh release") != 0 {
+		t.Errorf("a ship released:\n%s", strings.Join(r.calls(), "\n"))
 	}
 	added := 0
 	for _, l := range r.calls() {
