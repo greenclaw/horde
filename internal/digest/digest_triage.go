@@ -106,7 +106,7 @@ func runClaude(dir, prompt string) (repo.ClaudeResult, error) {
 	defer cancel()
 	// The prompt carries text from transcripts and reports: no built-in tool, and no MCP server without --mcp-config.
 	cmd := exec.CommandContext(ctx, "claude", "-p", "--model", "sonnet", "--output-format", "json", "--tools", "", "--strict-mcp-config")
-	cmd.Dir, cmd.Stdin = run, strings.NewReader(prompt)
+	cmd.Dir, cmd.Stdin, cmd.Env = run, strings.NewReader(prompt), repo.ClaudeEnv()
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	cmd.WaitDelay = 5 * time.Second

@@ -314,8 +314,7 @@ func (g *gateRun) claude(model, effort string, timeout time.Duration, prompt, fr
 	ctx, cancel := context.WithTimeout(g.ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "claude", args...)
-	// with the lead's AGENTDECK_ variables the run's hooks would report as the lead's session
-	cmd.Env = slices.DeleteFunc(os.Environ(), func(v string) bool { return strings.HasPrefix(v, "AGENTDECK_") })
+	cmd.Env = repo.ClaudeEnv()
 	var stdout, stderr bytes.Buffer
 	cmd.Dir, cmd.Stdin, cmd.Stdout, cmd.Stderr, cmd.WaitDelay = g.tree, strings.NewReader(prompt), &stdout, &stderr, 5*time.Second
 	// A group of its own: a timeout, or the end of the run, also stops the checks it started, which write in the tree.
