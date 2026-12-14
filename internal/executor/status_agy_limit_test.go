@@ -304,9 +304,14 @@ func TestStatusAntigravityLimitIndividualQuota(t *testing.T) {
 	}
 	wantReset := logTime.Add(4*time.Hour + 13*time.Minute + 40*time.Second).Format(time.RFC3339)
 	got := out.String()
-	for _, want := range []string{"limit: RESOURCE_EXHAUSTED (code 429): Individual quota reached.", wantReset, "/model <id>", "horde send"} {
+	for _, want := range []string{"limit: RESOURCE_EXHAUSTED (code 429): Individual quota reached.", wantReset} {
 		if !strings.Contains(got, want) {
 			t.Errorf("status output missing %q:\n%s", want, got)
+		}
+	}
+	for _, unwanted := range []string{"Gemini", "/model <id>"} {
+		if strings.Contains(got, unwanted) {
+			t.Errorf("individual quota limit should not suggest %q:\n%s", unwanted, got)
 		}
 	}
 }
@@ -445,6 +450,69 @@ func TestStatusAntigravityLimitClearedAcrossRestartedLog(t *testing.T) {
 	}
 	if strings.Contains(out.String(), "limit:") {
 		t.Errorf("restarted log generating cleanly should clear earlier limit:\n%s", out.String())
+	}
+}
+
+func TestStatusAntigravityLimitParallelSessionInSameTreeDoesNotClearHit(t *testing.T) {
+	created := time.Date(2026, 12, 13, 23, 42, 34, 0, time.Local)
+	r := newAgyLimitRig(t, "LIM-13", created.Format(time.RFC3339))
+
+	// Executor log hits third-party 429 at 23:44:15 and stops.
+	execLog := filepath.Join(r.logDir, "cli-20261213_234235.log")
+	testkit.Write(t, execLog, fmt.Sprintf("I1213 23:42:35.000000 1 server.go:315] Creating CLI server backend: product=antigravity workspaceDirs=[%s] appDataDir=/tmp/agy\nE1213 23:44:15.000000 493 errorreport.go:282] RESOURCE_EXHAUSTED (code 429): 5-hour third-party usage limit reached. Resets in 4h58m26s.\n", r.worktree))
+	tHit := time.Date(2026, 12, 13, 23, 44, 15, 0, time.Local)
+	if err := os.Chtimes(execLog, tHit, tHit); err != nil {
+		t.Fatal(err)
+	}
+
+	// Parallel Gemini session started before the hit (23:43:00) in the same worktree succeeds later at 23:45:00.
+	parLog := filepath.Join(r.logDir, "cli-20261213_234300.log")
+	testkit.Write(t, parLog, fmt.Sprintf("I1213 23:43:00.000000 1 server.go:315] Creating CLI server backend: product=antigravity workspaceDirs=[%s] appDataDir=/tmp/agy\nI1213 23:45:00.000000 5739 http_helpers.go:816] URL: https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse Trace: 0x1 ResponseID: ok1\n", r.worktree))
+	tPar := time.Date(2026, 12, 13, 23, 45, 0, 0, time.Local)
+	if err := os.Chtimes(parLog, tPar, tPar); err != nil {
+		t.Fatal(err)
+	}
+
+	// Older parallel session (23:40:00) in the same worktree also succeeds at 23:45:30.
+	olderLog := filepath.Join(r.logDir, "cli-20261213_234000.log")
+	testkit.Write(t, olderLog, fmt.Sprintf("I1213 23:40:00.000000 1 server.go:315] Creating CLI server backend: product=antigravity workspaceDirs=[%s] appDataDir=/tmp/agy\nI1213 23:45:30.000000 5739 http_helpers.go:816] URL: https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse Trace: 0x2 ResponseID: ok2\n", r.worktree))
+	tOlder := time.Date(2026, 12, 13, 23, 45, 30, 0, time.Local)
+	if err := os.Chtimes(olderLog, tOlder, tOlder); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errBuf bytes.Buffer
+	if code := RunStatus([]string{r.taskDir}, &out, &errBuf); code != 0 {
+		t.Fatalf("exit %d (stderr: %s)", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "limit: RESOURCE_EXHAUSTED (code 429): 5-hour third-party usage limit reached.") {
+		t.Errorf("parallel session in same tree must not clear executor 429 hit:\n%s", out.String())
+	}
+}
+
+func TestStatusAntigravityLimitTruncatedCandidatesWarns(t *testing.T) {
+	origCap := agyMaxLogFiles
+	agyMaxLogFiles = 2
+	t.Cleanup(func() { agyMaxLogFiles = origCap })
+
+	created := time.Date(2026, 12, 13, 23, 40, 0, 0, time.Local)
+	r := newAgyLimitRig(t, "LIM-14", created.Format(time.RFC3339))
+
+	for i, name := range []string{"cli-20261213_234100.log", "cli-20261213_234200.log", "cli-20261213_234300.log"} {
+		p := filepath.Join(r.logDir, name)
+		testkit.Write(t, p, fmt.Sprintf("I1213 23:4%d:00.000000 1 server.go:315] Creating CLI server backend: product=antigravity workspaceDirs=[/tmp/other-%d] appDataDir=/tmp/agy\n", i+1, i))
+		mt := created.Add(time.Duration(i+1) * time.Minute)
+		if err := os.Chtimes(p, mt, mt); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var out, errBuf bytes.Buffer
+	if code := RunStatus([]string{r.taskDir}, &out, &errBuf); code != 0 {
+		t.Fatalf("exit %d (stderr: %s)", code, errBuf.String())
+	}
+	if !strings.Contains(errBuf.String(), "skipped 1 older log(s) beyond 2-file cap") {
+		t.Errorf("want truncation warning on stderr, got %q", errBuf.String())
 	}
 }
 

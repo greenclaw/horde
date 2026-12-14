@@ -601,13 +601,12 @@ const (
 	agyLimitHint      = "a Gemini model id (/model <id> sent with horde send) avoids third-party limits"
 	agyLogStartGrace  = time.Minute
 	agyFallbackWindow = 6 * time.Hour
-	agyMaxLogFiles    = 200
-	agyMaxFallbackLog = 50
 	agyLimitMaxRunes  = 300
 )
 
 var (
-	agyLogFileDateRe = regexp.MustCompile(`^cli-(\d{4})(\d{2})(\d{2})_`)
+	agyMaxLogFiles   = 200
+	agyLogFileDateRe = regexp.MustCompile(`^cli-(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})`)
 	agyGlogTSRe      = regexp.MustCompile(`^[IWEF](\d{2})(\d{2}) (\d{2}):(\d{2}):(\d{2})(?:\.\d+)?\s+`)
 	agyResetsInRe    = regexp.MustCompile(`(?i)\bresets?\s+in\s+([0-9]+(?:\.[0-9]+)?[hms](?:\s*[0-9]+(?:\.[0-9]+)?[ms])*)`)
 	agyResetsAtRe    = regexp.MustCompile(`(?i)\bresets?\s+at\s+(\S+)`)
@@ -642,18 +641,17 @@ func AntigravityLimitNote(r StatusProfileRow) (note, warn string) {
 			since = t.Add(-agyLogStartGrace)
 		}
 	}
-	fallbackWindow := since.IsZero()
-	if fallbackWindow {
+	if since.IsZero() {
 		since = time.Now().Add(-agyFallbackWindow)
 	}
-	note, dirWarn := antigravityLimitFromDir(logDir, r.Path, since, fallbackWindow)
+	note, dirWarn := antigravityLimitFromDir(logDir, r.Path, since)
 	if dirWarn != "" {
 		warnParts = append(warnParts, dirWarn)
 	}
 	return note, strings.Join(warnParts, "; ")
 }
 
-func antigravityLimitFromDir(logDir, tree string, since time.Time, fallbackWindow bool) (note, warn string) {
+func antigravityLimitFromDir(logDir, tree string, since time.Time) (note, warn string) {
 	entries, err := os.ReadDir(logDir)
 	if err != nil {
 		return "", fmt.Sprintf("antigravity log dir %s: %v", logDir, err)
@@ -698,20 +696,22 @@ func antigravityLimitFromDir(logDir, tree string, since time.Time, fallbackWindo
 		}
 		return cands[i].name > cands[j].name
 	})
-	capN := agyMaxLogFiles
-	if fallbackWindow {
-		capN = agyMaxFallbackLog
-	}
-	if len(cands) > capN {
-		cands = cands[:capN]
+	skipped := 0
+	if len(cands) > agyMaxLogFiles {
+		skipped = len(cands) - agyMaxLogFiles
+		cands = cands[:agyMaxLogFiles]
 	}
 
+	type wsGenLog struct {
+		start   time.Time
+		lastGen time.Time
+	}
 	buf := make([]byte, 64<<10)
 	matchedWorkspace := false
 	var wsHit, anyHit *agyLimitHit
-	var wsLastGen time.Time
+	var wsGens []wsGenLog
 	for _, c := range cands {
-		workspaces, hit, lastGen, err := scanAgyLimitLog(c.path, c.name, c.modTime, since, buf)
+		workspaces, hit, logStart, lastGen, err := scanAgyLimitLog(c.path, c.name, c.modTime, since, buf)
 		if err != nil {
 			recordErr(err)
 			continue
@@ -727,8 +727,8 @@ func antigravityLimitFromDir(logDir, tree string, since time.Time, fallbackWindo
 		}
 		if wsMatches {
 			matchedWorkspace = true
-			if lastGen.After(wsLastGen) {
-				wsLastGen = lastGen
+			if !logStart.IsZero() && !lastGen.IsZero() {
+				wsGens = append(wsGens, wsGenLog{start: logStart, lastGen: lastGen})
 			}
 			if hit != nil && agyHitNewer(hit, wsHit) {
 				wsHit = hit
@@ -742,16 +742,28 @@ func antigravityLimitFromDir(logDir, tree string, since time.Time, fallbackWindo
 			anyHit = hit
 		}
 	}
-	if wsHit != nil && !wsLastGen.IsZero() && !wsHit.at.IsZero() && wsLastGen.Sub(wsHit.at) >= 5*time.Second {
-		wsHit = nil
+	// Clear across logs only from a restarted session (a log started after the hit) so an older or
+	// parallel Gemini session sharing the worktree (e.g. a reviewer) cannot mask an executor's 429.
+	if wsHit != nil && !wsHit.at.IsZero() {
+		for _, g := range wsGens {
+			if g.start.After(wsHit.at) && g.lastGen.Sub(wsHit.at) >= 5*time.Second {
+				wsHit = nil
+				break
+			}
+		}
+	}
+	var warnParts []string
+	if skipped > 0 {
+		warnParts = append(warnParts, fmt.Sprintf("antigravity log dir %s: skipped %d older log(s) beyond %d-file cap", logDir, skipped, agyMaxLogFiles))
 	}
 	if firstErr != nil {
 		if errCount > 1 {
-			warn = fmt.Sprintf("antigravity log dir %s: %d unreadable entries (first: %v)", logDir, errCount, firstErr)
+			warnParts = append(warnParts, fmt.Sprintf("antigravity log dir %s: %d unreadable entries (first: %v)", logDir, errCount, firstErr))
 		} else {
-			warn = fmt.Sprintf("antigravity log dir %s: %v", logDir, firstErr)
+			warnParts = append(warnParts, fmt.Sprintf("antigravity log dir %s: %v", logDir, firstErr))
 		}
 	}
+	warn = strings.Join(warnParts, "; ")
 	if wsHit != nil {
 		return formatAgyLimitHit(wsHit, false), warn
 	}
@@ -761,17 +773,30 @@ func antigravityLimitFromDir(logDir, tree string, since time.Time, fallbackWindo
 	return "", warn
 }
 
-func scanAgyLimitLog(path, name string, modTime, since time.Time, buf []byte) ([]string, *agyLimitHit, time.Time, error) {
+func scanAgyLimitLog(path, name string, modTime, since time.Time, buf []byte) ([]string, *agyLimitHit, time.Time, time.Time, error) {
 	fileYear, fileMonth := 0, 0
+	var logStart time.Time
 	if m := agyLogFileDateRe.FindStringSubmatch(name); m != nil {
 		fileYear, _ = strconv.Atoi(m[1])
 		fileMonth, _ = strconv.Atoi(m[2])
+		fileDay, _ := strconv.Atoi(m[3])
+		fileHr, _ := strconv.Atoi(m[4])
+		fileMin, _ := strconv.Atoi(m[5])
+		fileSec, _ := strconv.Atoi(m[6])
+		if fileMonth >= 1 && fileMonth <= 12 && fileDay >= 1 && fileDay <= 31 && fileHr <= 23 && fileMin <= 59 && fileSec <= 59 {
+			logStart = time.Date(fileYear, time.Month(fileMonth), fileDay, fileHr, fileMin, fileSec, 0, time.Local)
+		}
 	}
 	var workspaces []string
 	var hit *agyLimitHit
 	var lastGen time.Time
 	sawInputAfterHit := false
 	err := repo.EachLine(path, buf, func(raw []byte) bool {
+		if logStart.IsZero() && len(raw) >= 14 {
+			if t := parseAgyLogTime(string(raw), fileYear, fileMonth, modTime); !t.IsZero() {
+				logStart = t
+			}
+		}
 		if bytes.Contains(raw, []byte("workspaceDirs=[")) || bytes.Contains(raw, []byte("Initializing CLI store manager for workspace ")) {
 			workspaces = append(workspaces, parseAgyWorkspaces(string(raw))...)
 		}
@@ -808,7 +833,7 @@ func scanAgyLimitLog(path, name string, modTime, since time.Time, buf []byte) ([
 		sawInputAfterHit = false
 		return true
 	})
-	return workspaces, hit, lastGen, err
+	return workspaces, hit, logStart, lastGen, err
 }
 
 func parseAgyWorkspaces(line string) []string {
@@ -936,13 +961,22 @@ func formatAgyLimitHit(h *agyLimitHit, ambiguous bool) string {
 	if h.resetsIn == 0 && h.resetsAt != "" {
 		meta = append(meta, "resets "+h.resetsAt)
 	}
-	detail := agyLimitHint
-	if len(meta) > 0 {
+	thirdParty := strings.Contains(strings.ToLower(h.msg), "third-party")
+	var detail string
+	switch {
+	case len(meta) > 0 && thirdParty:
 		detail = strings.Join(meta, ", ") + "; " + agyLimitHint
+	case len(meta) > 0:
+		detail = strings.Join(meta, ", ")
+	case thirdParty:
+		detail = agyLimitHint
 	}
 	prefix := ""
 	if ambiguous {
 		prefix = "an agy session on this machine hit "
+	}
+	if detail == "" {
+		return prefix + h.msg
 	}
 	return fmt.Sprintf("%s%s (%s)", prefix, h.msg, detail)
 }
