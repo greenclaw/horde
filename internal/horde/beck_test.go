@@ -410,14 +410,14 @@ func TestBeckOnRefusedChangesNothing(t *testing.T) {
 
 // --on with no beck session is the first beck's way in (TestBeckOnFirstBeck); --off and a --name that matches nothing still refuse
 func TestBeckSwitchWithoutSessionRefuses(t *testing.T) {
-	for _, args := range [][]string{{"--off"}, {"--on", "--name", "cli"}} {
+	for _, args := range [][]string{{"--off"}, {"--on", "--name", "cli"}, {"--on", "--session", "nope"}} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			f := newBeckFake(t)
 			main := beckRepo(t, beckOn)
 			profile := filepath.Join(main, ".horde", "profile.md")
 			before := testkit.Read(t, profile)
 			title := filepath.Base(main) + "-beck"
-			if len(args) > 1 {
+			if len(args) > 1 && args[1] == "--name" {
 				title = filepath.Base(main) + "-cli-beck"
 			}
 			var out, errb bytes.Buffer
@@ -432,6 +432,28 @@ func TestBeckSwitchWithoutSessionRefuses(t *testing.T) {
 				t.Errorf("a log row was written for a switch that reached no session")
 			}
 		})
+	}
+}
+
+func TestBeckOnEmptySessionIsUsage(t *testing.T) {
+	for _, args := range [][]string{{"--on", "--session="}, {"--on", "--session", ""}} {
+		f := newBeckFake(t)
+		main := beckRepo(t, strings.Replace(beckOn, "Beck: on", "Beck: off", 1))
+		var out, errb bytes.Buffer
+		if code := run(append(append([]string{"beck"}, args...), main), &out, &errb); code != 64 {
+			t.Errorf("%q: exit %d: %s%s", args, code, out.String(), errb.String())
+		}
+		if !strings.Contains(testkit.Read(t, filepath.Join(main, ".horde", "profile.md")), "Beck: off\n") || len(f.calls()) != 0 {
+			t.Errorf("%q changed something: calls %q", args, f.calls())
+		}
+	}
+}
+
+func TestBeckQuote(t *testing.T) {
+	for in, want := range map[string]string{"/a/b-c.d": "/a/b-c.d", "/a b": "'/a b'", "/it's": `'/it'\''s'`} {
+		if got := beckQuote(in); got != want {
+			t.Errorf("beckQuote(%q) = %s, want %s", in, got, want)
+		}
 	}
 }
 

@@ -404,6 +404,16 @@ func beckSessions(main, id, part string, force bool) (*deck.Deck, []deck.DeckSes
 	return d, out, nil
 }
 
+var beckSafeRe = regexp.MustCompile(`^[A-Za-z0-9/._+-]+$`)
+
+// beckQuote single-quotes s for a command line the owner copies, unless every character is shell-safe.
+func beckQuote(s string) string {
+	if beckSafeRe.MatchString(s) {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
 func runBeck(args []string, stdout, stderr io.Writer) int {
 	var mode, dir string
 	var pass []string
@@ -426,10 +436,10 @@ func runBeck(args []string, stdout, stderr io.Writer) int {
 			continue
 		}
 		switch {
-		case a == "--session" && i+1 < len(args):
+		case a == "--session" && i+1 < len(args) && args[i+1] != "":
 			i++
 			session = args[i]
-		case strings.HasPrefix(a, "--session="):
+		case strings.HasPrefix(a, "--session=") && a != "--session=": // an empty id would read as no --session: --on would flip as a first beck
 			session = strings.TrimPrefix(a, "--session=")
 		case a == "--profile" && i+1 < len(args) && args[i+1] != "" && !strings.HasPrefix(args[i+1], "-"):
 			i++
@@ -562,7 +572,7 @@ func beckSwitch(main string, on bool, id, part string, force bool, stdout io.Wri
 		if err := beckLog(main, event, "", ""); err != nil {
 			fmt.Fprintf(stdout, "beck: log row not written: %v\n", err)
 		}
-		fmt.Fprintf(stdout, "beck: Beck is now on; no beck session was restricted (none of %s exists); start one: horde beck %s\n", beckTitle(main, ""), main)
+		fmt.Fprintf(stdout, "beck: Beck is on; no beck session was restricted (no beck session titled %s or %s-<part>-beck in %s); start one: horde beck %s\n", beckTitle(main, ""), filepath.Base(main), main, beckQuote(main))
 		return 0
 	}
 	for _, s := range sessions {
