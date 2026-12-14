@@ -136,7 +136,7 @@ func take(op, id, session, profile string) (string, error) {
 					return "", err
 				}
 			}
-			return "done " + id, writeClaim(path, fresh)
+			return fmt.Sprintf("done %s (claim file was unreadable)", id), writeClaim(path, fresh)
 		}
 		if op == "--hold" {
 			return fmt.Sprintf("held %s, %s", id, until), writeClaim(path, fresh)
@@ -174,11 +174,14 @@ func take(op, id, session, profile string) (string, error) {
 		case err != nil:
 			return "", fmt.Errorf("%s is held by %s until %s and agent-deck cannot check whether it is live: %w", id, holder, c.LeaseUntil.Format(time.RFC3339), err)
 		case live:
+			if op == "--done" {
+				return "", fmt.Errorf("%s is held by %s, only the holder may do this", id, holder)
+			}
 			return "", fmt.Errorf("%s is held by %s until %s", id, holder, c.LeaseUntil.Format(time.RFC3339))
 		}
 	}
 	if op == "--done" {
-		return "done " + id, writeClaim(path, fresh)
+		return fmt.Sprintf("done %s (took over from %s: %s)", id, holder, why), writeClaim(path, fresh)
 	}
 	if op == "--hold" {
 		return fmt.Sprintf("held %s, %s", id, until), writeClaim(path, fresh)

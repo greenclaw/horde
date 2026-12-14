@@ -247,7 +247,7 @@ func TestTakeDoneClaimsUnclaimed(t *testing.T) {
 	// Corrupt/truncated claim file for a known event -> overwritten and finished.
 	cut := r.note("cut")
 	testkit.Write(t, filepath.Join(r.home, "claims", cut+".json"), "")
-	r.take(0, "done "+cut, "--done", cut)
+	r.take(0, "done "+cut+" (claim file was unreadable)", "--done", cut)
 	if c := r.claim(cut); c.Session != "me" || c.DoneAt == nil {
 		t.Fatalf("corrupt claim not finished: %+v", c)
 	}
@@ -304,27 +304,28 @@ func TestTakeDoneLeaseAndLiveness(t *testing.T) {
 		fakeSession{"cached", "default", r.main, "error@cached"},
 	)
 
-	// Another live session holding a valid lease refuses --done.
+	// Another live session holding a valid lease refuses --done with today's refusal text.
 	liveID := r.note("live holder")
 	r.claimed(liveID, "live", time.Hour, false)
-	r.take(1, "held by session live", "--done", liveID)
+	r.take(1, "held by session live (profile personal), only the holder may do this", "--done", liveID)
 	if c := r.claim(liveID); c.Session != "live" || c.DoneAt != nil {
 		t.Fatalf("live holder's claim changed: %+v", c)
 	}
 
-	// Expired lease (even on a live holder) and dead/missing holders are claimed and finished.
+	// Expired lease (even on a live holder) and dead/missing holders are claimed and finished, naming holder and reason.
 	for _, tc := range []struct {
 		holder string
 		lease  time.Duration
+		why    string
 	}{
-		{"live", -time.Second},
-		{"stopped", time.Hour},
-		{"errored", time.Hour},
-		{"removed", time.Hour},
+		{"live", -time.Second, "lease expired"},
+		{"stopped", time.Hour, "not live in agent-deck"},
+		{"errored", time.Hour, "not live in agent-deck"},
+		{"removed", time.Hour, "not live in agent-deck"},
 	} {
 		id := r.note(tc.holder + fmt.Sprint(tc.lease))
 		r.claimed(id, tc.holder, tc.lease, false)
-		r.take(0, "done "+id, "--done", id)
+		r.take(0, fmt.Sprintf("done %s (took over from session %s (profile personal): %s)", id, tc.holder, tc.why), "--done", id)
 		if c := r.claim(id); c.Session != "me" || c.DoneAt == nil {
 			t.Errorf("%s (%v): claim not finished: %+v", tc.holder, tc.lease, c)
 		}
@@ -343,7 +344,7 @@ func TestTakeDoneLeaseAndLiveness(t *testing.T) {
 	cachedID := r.note("cached")
 	r.claimed(cachedID, "cached", time.Hour, false)
 	r.alive("cached")
-	r.take(1, "held by session cached", "--done", cachedID)
+	r.take(1, "held by session cached (profile personal), only the holder may do this", "--done", cachedID)
 	testkit.Write(t, filepath.Join(r.fake, "tmux.broken"), "")
 	r.take(1, "cannot check", "--done", cachedID)
 	for _, f := range []string{"tmux.broken", "alive.ad_cached"} {
@@ -351,7 +352,7 @@ func TestTakeDoneLeaseAndLiveness(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	r.take(0, "done "+cachedID, "--done", cachedID)
+	r.take(0, fmt.Sprintf("done %s (took over from session cached (profile personal): not live in agent-deck)", cachedID), "--done", cachedID)
 	if c := r.claim(cachedID); c.Session != "me" || c.DoneAt == nil {
 		t.Fatalf("dead cached claim not finished: %+v", c)
 	}
