@@ -55,6 +55,14 @@ func TestFeedbackFileRefusals(t *testing.T) {
 	testkit.Write(t, big, strings.Repeat("a", 1<<16+1))
 	testkit.Write(t, empty, " \n")
 	testkit.Write(t, filepath.Join(main, ".env"), "TOKEN=s3cr3t\n")
+	// a case-insensitive volume (macOS) opens .GIT/config as .git/config; a case-sensitive one (CI) gets a real .GIT/config,
+	// so either way the name alone must refuse it
+	if _, err := os.Stat(filepath.Join(main, ".GIT")); os.IsNotExist(err) {
+		if err := os.Mkdir(filepath.Join(main, ".GIT"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		testkit.Write(t, filepath.Join(main, ".GIT", "config"), "url = https://s3cr3t@example.com/x\n")
+	}
 	for _, c := range []struct{ path, want string }{
 		{secret, "outside the main checkout"},
 		{link, "outside the main checkout"},
@@ -66,7 +74,7 @@ func TestFeedbackFileRefusals(t *testing.T) {
 		{empty, "text is empty"},
 		{filepath.Join(main, ".env"), "secret file"},
 		{filepath.Join(main, ".git", "config"), "secret file"},
-		{filepath.Join(main, ".GIT", "config"), "config"}, // case-insensitive volume: the secret refusal; case-sensitive: no such file
+		{filepath.Join(main, ".GIT", "config"), "secret file"},
 	} {
 		code, out := horde(t, "feedback", "--file", c.path)
 		if code != 1 || !strings.Contains(out, c.want) || strings.Contains(out, "s3cr3t") {
