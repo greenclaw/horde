@@ -408,16 +408,21 @@ func TestBeckOnRefusedChangesNothing(t *testing.T) {
 	}
 }
 
+// --on with no beck session is the first beck's way in (TestBeckOnFirstBeck); --off and a --name that matches nothing still refuse
 func TestBeckSwitchWithoutSessionRefuses(t *testing.T) {
-	for _, flag := range []string{"--on", "--off"} {
-		t.Run(flag, func(t *testing.T) {
+	for _, args := range [][]string{{"--off"}, {"--on", "--name", "cli"}, {"--on", "--session", "nope"}} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			f := newBeckFake(t)
 			main := beckRepo(t, beckOn)
 			profile := filepath.Join(main, ".horde", "profile.md")
 			before := testkit.Read(t, profile)
+			title := filepath.Base(main) + "-beck"
+			if len(args) > 1 && args[1] == "--name" {
+				title = filepath.Base(main) + "-cli-beck"
+			}
 			var out, errb bytes.Buffer
-			if code := run([]string{"beck", flag, main}, &out, &errb); code != 1 ||
-				!strings.Contains(out.String(), "no beck session matched "+filepath.Base(main)+"-beck in "+main+"; pass a session id") {
+			if code := run(append(append([]string{"beck"}, args...), main), &out, &errb); code != 1 ||
+				!strings.Contains(out.String(), "no beck session matched "+title+" in "+main+"; pass a session id") {
 				t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
 			}
 			if testkit.Read(t, profile) != before || len(f.changes()) != 0 {
@@ -427,6 +432,52 @@ func TestBeckSwitchWithoutSessionRefuses(t *testing.T) {
 				t.Errorf("a log row was written for a switch that reached no session")
 			}
 		})
+	}
+}
+
+func TestBeckOnEmptySessionIsUsage(t *testing.T) {
+	for _, args := range [][]string{{"--on", "--session="}, {"--on", "--session", ""}} {
+		f := newBeckFake(t)
+		main := beckRepo(t, strings.Replace(beckOn, "Beck: on", "Beck: off", 1))
+		var out, errb bytes.Buffer
+		if code := run(append(append([]string{"beck"}, args...), main), &out, &errb); code != 64 {
+			t.Errorf("%q: exit %d: %s%s", args, code, out.String(), errb.String())
+		}
+		if !strings.Contains(testkit.Read(t, filepath.Join(main, ".horde", "profile.md")), "Beck: off\n") || len(f.calls()) != 0 {
+			t.Errorf("%q changed something: calls %q", args, f.calls())
+		}
+	}
+}
+
+func TestBeckQuote(t *testing.T) {
+	for in, want := range map[string]string{"/a/b-c.d": "/a/b-c.d", "/a b": "'/a b'", "/it's": `'/it'\''s'`} {
+		if got := beckQuote(in); got != want {
+			t.Errorf("beckQuote(%q) = %s, want %s", in, got, want)
+		}
+	}
+}
+
+func TestBeckOnFirstBeck(t *testing.T) {
+	f := newBeckFake(t)
+	main := beckRepo(t, strings.Replace(beckOn, "Beck: on", "Beck: off", 1))
+	profile := filepath.Join(main, ".horde", "profile.md")
+	var out, errb bytes.Buffer
+	if code := run([]string{"beck", "--on", main}, &out, &errb); code != 0 {
+		t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
+	}
+	if !strings.Contains(testkit.Read(t, profile), "Beck: on\n") {
+		t.Errorf("profile not flipped:\n%s", testkit.Read(t, profile))
+	}
+	if s := out.String(); !strings.Contains(s, "no beck session was restricted") || !strings.Contains(s, "horde beck "+main) {
+		t.Errorf("output does not name the start command: %s", s)
+	}
+	if len(f.changes()) != 0 {
+		t.Errorf("a session changed: %q", f.changes())
+	}
+	var row map[string]string
+	readJSON(t, filepath.Join(os.Getenv("HORDE_HOME"), "beck", "log.jsonl"), &row)
+	if row["event"] != "on" || row["session"] != "" || row["repo"] != main {
+		t.Errorf("log row = %v", row)
 	}
 }
 
