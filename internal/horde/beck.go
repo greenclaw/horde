@@ -175,29 +175,12 @@ func beckPrepare(main string, forceOn bool) (beckPlan, error) {
 	if v := profileField(text, "Open dirs"); v != "" {
 		open = profileList(v)
 	}
-	for _, e := range append(append([]string{}, p.code...), open...) {
-		// ponytail: top-level names only, so every tracked top-level entry can be classified by name
-		if filepath.IsAbs(e) || strings.Contains(e, "/") || strings.Contains(e, "..") {
-			return p, fmt.Errorf("%q in Code dirs or Open dirs is not a top-level name or glob of the repository root", e)
-		}
-	}
-	files, err := repo.GitOut("-c", "core.quotepath=off", "-C", main, "ls-files")
+	deny, err := beckDenies(main, profile, p.code, open)
 	if err != nil {
 		return p, err
 	}
-	seen, unclassified := map[string]bool{}, []string{}
-	for _, f := range strings.Split(files, "\n") {
-		name, _, _ := strings.Cut(f, "/")
-		if name == "" || seen[name] {
-			continue
-		}
-		seen[name] = true
-		if !beckMatches(p.code, name) && !beckMatches(open, name) {
-			unclassified = append(unclassified, name)
-		}
-	}
-	if len(unclassified) > 0 {
-		return p, fmt.Errorf("top-level entries in neither Code dirs nor Open dirs of %s (a new code dir would stay open): %s", profile, strings.Join(unclassified, ", "))
+	if err := beckCommandCheck(main, profile, data, deny); err != nil {
+		return p, err
 	}
 	if err := beckProjectSettings(main); err != nil {
 		return p, err
@@ -215,7 +198,7 @@ func beckPrepare(main string, forceOn bool) (beckPlan, error) {
 	if strings.ContainsAny(p.settings, " \t") {
 		return p, fmt.Errorf("settings path %s has whitespace: agent-deck stores --settings as a split string", p.settings)
 	}
-	out, err := json.MarshalIndent(beckSettings(main, dir, p.code), "", "  ")
+	out, err := json.MarshalIndent(beckSettings(main, dir, deny), "", "  ")
 	if err != nil {
 		return p, err
 	}
@@ -223,7 +206,7 @@ func beckPrepare(main string, forceOn bool) (beckPlan, error) {
 		return p, err
 	}
 	role := fmt.Sprintf("You are the beck of %s (%s), launched by horde beck.\n"+
-		"Product code is closed to you in every tree of this repository (%s): the session's sandbox and permission rules refuse any write there, so do not try.\n"+
+		"Product code is closed to you in every tree of this repository (%s, and every untracked entry Open dirs does not list; one created after this start is not covered): the session's sandbox and permission rules refuse any write there, so do not try.\n"+
 		"Hand code changes to executors: write the brief with the delegate skill, then run horde launch <task dir> --harness claude|kimi|agy. No other way of launching an executor is open to you.\n"+
 		"Work for another repository goes to that repository's beck: when none runs, start it with horde spawn <repo dir> --message-file <handover file>.\n"+
 		"Commands run outside the sandbox only when the command line starts with them: run horde gate, critique, review and model bare, with an absolute task path, never inside a cd subshell, after a variable assignment or with &.\n"+
@@ -302,13 +285,14 @@ func beckMatches(entries []string, name string) bool {
 	return false
 }
 
-// beckSettings is the --settings file: the code entries are denied in the main checkout and in every worktree under
-// .worktrees/ (the sandbox covers Bash and what it starts, the Edit deny rules cover Edit, Write and NotebookEdit),
-// and so are the restriction's own inputs: the profile and <data dir>/beck.
-func beckSettings(main, beckDir string, code []string) map[string]any {
+// beckSettings is the --settings file: the closed entries (beckDenies) are denied in the main checkout and in every
+// worktree under .worktrees/ (the sandbox covers Bash and what it starts, the Edit deny rules cover Edit, Write and
+// NotebookEdit), and so are the main checkout's git hooks and config and the restriction's own inputs: the profile and
+// <data dir>/beck.
+func beckSettings(main, beckDir string, closed []string) map[string]any {
 	var deny, edit []string
 	for _, tree := range []string{main, filepath.Join(main, ".worktrees", "*")} {
-		for _, e := range code {
+		for _, e := range closed {
 			// both forms for every entry: a file, a directory, a glob and a path that does not exist yet (a worktree's go.mod)
 			// cannot be told apart from the main tree, and a rule that matches nothing fails open
 			p := filepath.Join(tree, e)
@@ -322,6 +306,10 @@ func beckSettings(main, beckDir string, code []string) map[string]any {
 	for _, dir := range beckConfigDirs() {
 		s := filepath.Join(dir, "settings*.json")
 		deny, edit = append(deny, s), append(edit, "Edit(/"+s+")")
+	}
+	for _, g := range beckGitDenies {
+		p := filepath.Join(main, g)
+		deny, edit = append(deny, p), append(edit, "Edit(/"+p+")", "Edit(/"+filepath.Join(p, "**")+")")
 	}
 	profile := filepath.Join(main, ".horde", "profile.md")
 	deny = append(deny, profile, beckDir)
