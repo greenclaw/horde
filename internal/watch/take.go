@@ -68,32 +68,19 @@ func take(op, id, session, profile string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if op == "take" {
-		events, err := feedbackEvents(dir)
-		if err != nil {
+	checkedKnown := false
+	switch op {
+	case "take":
+		if err := checkKnownEvent(dir, id); err != nil {
 			return "", err
 		}
-		known := slices.ContainsFunc(events, func(e watchEvent) bool { return e.id == id })
-		if !known {
-			rows, err := readReminders(dir)
-			if err != nil {
+		checkedKnown = true
+	case "--done":
+		if _, err := os.Stat(claimPath(dir, id)); errors.Is(err, os.ErrNotExist) {
+			if err := checkKnownEvent(dir, id); err != nil {
 				return "", err
 			}
-			known = slices.ContainsFunc(rows, func(r reminderRow) bool { return reminderID(r) == id })
-		}
-		if !known && (strings.HasPrefix(id, "ex-") || strings.HasPrefix(id, "ow-")) {
-			// executor and owner notices live only in the watch state; atomic writes make an unlocked read safe
-			st, err := loadWatchState(filepath.Join(dir, "watch.json"))
-			if err != nil {
-				return "", fmt.Errorf("%s is not a current event: no feedback note or reminder has that id, and the watch state is unreadable: %w", id, err)
-			}
-			_, known = st.Offers[id]
-		}
-		if !known {
-			if strings.HasPrefix(id, "ex-") || strings.HasPrefix(id, "ow-") {
-				return "", fmt.Errorf("%s is not a current event: no feedback note or reminder has that id and it is no longer in the watch state", id)
-			}
-			return "", fmt.Errorf("%s is not a current event: no feedback note or reminder has that id", id)
+			checkedKnown = true
 		}
 	}
 	unlock, err := lockClaims(dir)
@@ -110,21 +97,16 @@ func take(op, id, session, profile string) (string, error) {
 	mine := readable && c.Session == session
 	holder := fmt.Sprintf("session %s (profile %s)", c.Session, c.Profile)
 
-	if op == "--done" || op == "--release" {
+	if op == "--release" {
 		switch {
 		case !readable:
 			return "", fmt.Errorf("%s is not claimed", id)
 		case !mine:
 			return "", fmt.Errorf("%s is held by %s, only the holder may do this", id, holder)
-		case op == "--release" && c.DoneAt != nil:
-			return "", fmt.Errorf("%s is already done, it stays done", id)
-		case op == "--release":
-			return "released " + id, os.Remove(path)
 		case c.DoneAt != nil:
-			return id + " is already done", nil
+			return "", fmt.Errorf("%s is already done, it stays done", id)
 		}
-		c.DoneAt = &now
-		return "done " + id, writeClaim(path, c)
+		return "released " + id, os.Remove(path)
 	}
 
 	lease, verb := claimLease, "took"
@@ -132,11 +114,30 @@ func take(op, id, session, profile string) (string, error) {
 		lease, verb = holdLease, "held"
 	}
 	fresh := takeClaim{ID: id, Session: session, Profile: profile, At: now, LeaseUntil: now.Add(lease)}
+	if op == "--done" {
+		fresh.DoneAt = &now
+	}
 	until := "lease until " + fresh.LeaseUntil.Format(time.RFC3339)
 	switch {
 	case !found:
+		if op == "--done" {
+			if !checkedKnown {
+				if err := checkKnownEvent(dir, id); err != nil {
+					return "", err
+				}
+			}
+			return "done " + id, createClaim(path, fresh)
+		}
 		return fmt.Sprintf("%s %s, %s", verb, id, until), createClaim(path, fresh)
 	case !readable:
+		if op == "--done" {
+			if !checkedKnown {
+				if err := checkKnownEvent(dir, id); err != nil {
+					return "", err
+				}
+			}
+			return fmt.Sprintf("done %s (claim file was unreadable)", id), writeClaim(path, fresh)
+		}
 		if op == "--hold" {
 			return fmt.Sprintf("held %s, %s", id, until), writeClaim(path, fresh)
 		}
@@ -146,6 +147,10 @@ func take(op, id, session, profile string) (string, error) {
 	case c.DoneAt != nil:
 		return "", fmt.Errorf("%s is already done by %s", id, holder)
 	case mine:
+		if op == "--done" {
+			c.DoneAt = &now
+			return "done " + id, writeClaim(path, c)
+		}
 		// a plain take renews but never shortens the caller's own lease
 		if fresh.LeaseUntil.Before(c.LeaseUntil) {
 			fresh.LeaseUntil = c.LeaseUntil
@@ -169,13 +174,50 @@ func take(op, id, session, profile string) (string, error) {
 		case err != nil:
 			return "", fmt.Errorf("%s is held by %s until %s and agent-deck cannot check whether it is live: %w", id, holder, c.LeaseUntil.Format(time.RFC3339), err)
 		case live:
+			if op == "--done" {
+				return "", fmt.Errorf("%s is held by %s, only the holder may do this", id, holder)
+			}
 			return "", fmt.Errorf("%s is held by %s until %s", id, holder, c.LeaseUntil.Format(time.RFC3339))
 		}
+	}
+	if op == "--done" {
+		return fmt.Sprintf("done %s (took over from %s: %s)", id, holder, why), writeClaim(path, fresh)
 	}
 	if op == "--hold" {
 		return fmt.Sprintf("held %s, %s", id, until), writeClaim(path, fresh)
 	}
 	return fmt.Sprintf("took over %s from %s: %s, %s", id, holder, why, until), writeClaim(path, fresh)
+}
+
+// checkKnownEvent reports whether id names a current feedback note, reminder, or watch-state notice.
+func checkKnownEvent(dir, id string) error {
+	events, err := feedbackEvents(dir)
+	if err != nil {
+		return err
+	}
+	known := slices.ContainsFunc(events, func(e watchEvent) bool { return e.id == id })
+	if !known {
+		rows, err := readReminders(dir)
+		if err != nil {
+			return err
+		}
+		known = slices.ContainsFunc(rows, func(r reminderRow) bool { return reminderID(r) == id })
+	}
+	if !known && (strings.HasPrefix(id, "ex-") || strings.HasPrefix(id, "ow-")) {
+		// executor and owner notices live only in the watch state; atomic writes make an unlocked read safe
+		st, err := loadWatchState(filepath.Join(dir, "watch.json"))
+		if err != nil {
+			return fmt.Errorf("%s is not a current event: no feedback note or reminder has that id, and the watch state is unreadable: %w", id, err)
+		}
+		_, known = st.Offers[id]
+	}
+	if !known {
+		if strings.HasPrefix(id, "ex-") || strings.HasPrefix(id, "ow-") {
+			return fmt.Errorf("%s is not a current event: no feedback note or reminder has that id and it is no longer in the watch state", id)
+		}
+		return fmt.Errorf("%s is not a current event: no feedback note or reminder has that id", id)
+	}
+	return nil
 }
 
 func claimPath(dir, id string) string { return filepath.Join(dir, "claims", id+".json") }
