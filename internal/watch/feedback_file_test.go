@@ -40,6 +40,12 @@ func TestFeedbackFileRefusals(t *testing.T) {
 	secret := filepath.Join(t.TempDir(), "token")
 	testkit.Write(t, secret, "s3cr3t\n")
 	link, hard, big, empty := filepath.Join(in, "link"), filepath.Join(in, "hard"), filepath.Join(in, "big"), filepath.Join(in, "empty")
+	// both links inside the main checkout: the link count alone refuses it
+	inner, inner2 := filepath.Join(in, "inner"), filepath.Join(in, "inner2")
+	testkit.Write(t, inner, "x\n")
+	if err := os.Link(inner, inner2); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Symlink(secret, link); err != nil {
 		t.Fatal(err)
 	}
@@ -52,9 +58,10 @@ func TestFeedbackFileRefusals(t *testing.T) {
 		{secret, "outside the main checkout"},
 		{link, "outside the main checkout"},
 		{hard, "more than one hard link"},
+		{inner2, "more than one hard link"},
 		{big, "over 64 KiB"},
 		{in, "not a regular file"},
-		{filepath.Join(in, "missing"), "--file"},
+		{filepath.Join(in, "missing"), "no such file"},
 		{empty, "empty"},
 	} {
 		code, out := horde(t, "feedback", "--file", c.path)

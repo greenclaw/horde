@@ -25,10 +25,10 @@ func ReadCheckedFile(main, path, flag string) (string, error) {
 	}
 	real, err := filepath.EvalSymlinks(abs)
 	if err != nil {
-		return "", fmt.Errorf("%s %s: %v", flag, path, err)
+		return "", err
 	}
 	if !strings.HasPrefix(real, main+string(filepath.Separator)) {
-		return "", fmt.Errorf("%s %s is outside the main checkout %s: write the file under it, e.g. in .horde/", flag, path, main)
+		return "", fmt.Errorf("%s %s is outside the main checkout %s: write the value file under it, e.g. in .horde/", flag, path, main)
 	}
 	f, err := OpenChecked(real, path, flag)
 	if err != nil {
