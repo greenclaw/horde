@@ -31,7 +31,12 @@ const shipTasksFakeGH = `echo "gh $*" >> "$FAKE/log"
 arg() { want="$1"; shift; while [ $# -gt 1 ]; do [ "$1" = "$want" ] && { printf '%s' "$2"; return; }; shift; done; }
 og() { git --git-dir="$ORIGIN" "$@"; }
 case "$1 $2" in
-"pr list") head=$(arg --head "$@")
+"pr list")
+  if [ -n "$FAKE_PR_LIST_FAIL_AFTER_CREATE" ] && [ -e "$FAKE/create_ran" ]; then
+    echo "network error" >&2
+    exit 1
+  fi
+  head=$(arg --head "$@")
   for f in "$FAKE"/pr*.branch; do
     [ -e "$f" ] && [ "$(cat "$f")" = "$head" ] || continue
     n=$(basename "$f" .branch | cut -c3-)
@@ -39,6 +44,7 @@ case "$1 $2" in
   done
   echo '[]' ;;
 "pr create")
+  : > "$FAKE/create_ran"
   if [ -n "$FAKE_KILL_FAIL" ]; then
     kill -TERM "$FAKE_KILL_FAIL"
     exit 1
@@ -47,6 +53,10 @@ case "$1 $2" in
   printf '%s' "$head" > "$FAKE/pr$n.branch"; arg --base "$@" > "$FAKE/pr$n.base"
   arg --title "$@" > "$FAKE/pr$n.title"; arg --body "$@" > "$FAKE/pr$n.body"
   og update-ref "refs/pull/$n/head" "refs/heads/$head"
+  if [ -n "$FAKE_KILL_AFTER_OPEN" ]; then
+    kill -TERM "$FAKE_KILL_AFTER_OPEN"
+    exit 1
+  fi
   echo "https://example.invalid/pull/$n" ;;
 "pr view") n=$3; br=$(cat "$FAKE/pr$n.branch")
   case "$5" in
@@ -95,6 +105,8 @@ func newShipTasksRig(t *testing.T, shipCmd string, extraProfile ...string) *ship
 	t.Setenv("FAKE", r.fake)
 	t.Setenv("ORIGIN", r.origin)
 	t.Setenv("FAKE_KILL_FAIL", "")
+	t.Setenv("FAKE_KILL_AFTER_OPEN", "")
+	t.Setenv("FAKE_PR_LIST_FAIL_AFTER_CREATE", "")
 	for _, k := range []string{"GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"} {
 		t.Setenv(k, "t")
 	}
@@ -319,5 +331,64 @@ func TestShipTasksBaseMergeAlreadyInBaseNamesTaskTip(t *testing.T) {
 	}
 	if strings.Contains(stdout, "pull request 7") {
 		t.Errorf("refusal should name task tip, not integration PR 7: %q", stdout)
+	}
+}
+
+// Risk item 2a: if GitHub already opened the PR before gh pr create failed under a signal, keep the branch and report the PR.
+func TestShipTasksSignalDuringPRCreateAfterPRWasOpenedKeepsBranchAndReturnsPR(t *testing.T) {
+	r := newShipTasksRig(t, "echo DONE")
+	a, b := r.task("A", "a1.txt", "a\n"), r.task("B", "b1.txt", "b\n")
+	t.Setenv("FAKE_KILL_AFTER_OPEN", strconv.Itoa(os.Getpid()))
+
+	code, stdout, stderr := runShip("--tasks", a.dir, b.dir)
+	if code != 0 || !strings.Contains(stdout, "integration PR #7 at ") {
+		t.Errorf("got (%d, stdout=%q, stderr=%q), want exit 0 with integration PR #7", code, stdout, stderr)
+	}
+	if strings.Contains(stderr, "interrupted") {
+		t.Errorf("stderr should not claim interrupted when PR #7 was already opened: %q", stderr)
+	}
+	if got := r.originRef("refs/heads/integration/*"); got == "" {
+		t.Error("integration branch was deleted even though PR #7 was opened")
+	}
+}
+
+// Risk item 2b: if openPR fails after a signal during gh pr create, exit 130 without deleting the branch or claiming no PR was opened.
+func TestShipTasksSignalDuringPRCreateUnknownPRStatusKeepsBranchAndExits130(t *testing.T) {
+	r := newShipTasksRig(t, "echo DONE")
+	a, b := r.task("A", "a1.txt", "a\n"), r.task("B", "b1.txt", "b\n")
+	t.Setenv("FAKE_KILL_FAIL", strconv.Itoa(os.Getpid()))
+	t.Setenv("FAKE_PR_LIST_FAIL_AFTER_CREATE", "1")
+
+	code, stdout, stderr := runShip("--tasks", a.dir, b.dir)
+	if code != 130 {
+		t.Errorf("exit = %d, want 130\nstdout: %s\nstderr: %s", code, stdout, stderr)
+	}
+	if !strings.Contains(stderr, "interrupted") || !strings.Contains(stderr, "whether a pull request was opened is unknown") {
+		t.Errorf("stderr = %q, want unknown PR status message", stderr)
+	}
+	if strings.Contains(stderr, "no pull request was opened") {
+		t.Errorf("stderr should not claim no pull request was opened when openPR failed: %q", stderr)
+	}
+	if got := r.originRef("refs/heads/integration/*"); got == "" {
+		t.Error("integration branch was deleted even though PR status was unknown")
+	}
+}
+
+// Risk item 4: checkPostAccept uses "tip" rather than "PR head" when pr == 0, while keeping "PR head" when pr > 0.
+func TestCheckPostAcceptZeroPRNamesTip(t *testing.T) {
+	mainDir, _ := testkit.Repo(t)
+	accepted := testkit.Git(t, mainDir, "rev-parse", "HEAD")
+	missing := "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
+
+	_, reason0, lead0 := checkPostAccept(mainDir, "main", accepted, missing, 0, []string{"docs/**"}, "")
+	want0 := "tip " + missing + " not found locally; git fetch first"
+	if !lead0 || reason0 != want0 {
+		t.Errorf("pr=0: got (%q, %v), want (%q, true)", reason0, lead0, want0)
+	}
+
+	_, reason7, lead7 := checkPostAccept(mainDir, "main", accepted, missing, 7, []string{"docs/**"}, "")
+	want7 := "PR head " + missing + " not found locally; git fetch first"
+	if !lead7 || reason7 != want7 {
+		t.Errorf("pr=7: got (%q, %v), want (%q, true)", reason7, lead7, want7)
 	}
 }

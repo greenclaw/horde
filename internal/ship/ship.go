@@ -227,7 +227,11 @@ func PostAcceptRefusal(main, taskDir, acceptedHead, head string, globs []string)
 // pr names the pull request in a refusal; 0 when there is none yet or when prHead is a task tip rather than the PR head. regen is the profile's Regenerable path, "" when off.
 func checkPostAccept(main, base, acceptedHead, prHead string, pr int, globs []string, regen string) (rec *postAcceptRecord, reason string, lead bool) {
 	if _, err := repo.GitOut("-C", main, "cat-file", "-e", prHead+"^{commit}"); err != nil {
-		return nil, fmt.Sprintf("PR head %s not found locally; git fetch first", prHead), true
+		label := "PR head"
+		if pr == 0 {
+			label = "tip"
+		}
+		return nil, fmt.Sprintf("%s %s not found locally; git fetch first", label, prHead), true
 	}
 	ancCmd := exec.Command("git", "-C", main, "merge-base", "--is-ancestor", acceptedHead, prHead)
 	if _, err := ancCmd.Output(); err != nil {
@@ -281,10 +285,18 @@ func checkBaseMerge(main, base, acceptedHead, prHead string, pr int, merges, glo
 		return gitFailed(err)
 	}
 	if parent != acceptedHead {
-		return nil, "merge commit " + merges[0] + ", and the accepted head is not on the pull request head's first-parent line", false
+		where := "the pull request head's"
+		if pr == 0 {
+			where = "the tip's"
+		}
+		return nil, "merge commit " + merges[0] + ", and the accepted head is not on " + where + " first-parent line", false
 	}
 	if !usableRef(base) {
-		return nil, baseMergeStep + "merge commit " + merges[0] + " in the pull request, but the brief's Base line names no branch; " +
+		where := "the pull request"
+		if pr == 0 {
+			where = "the tip"
+		}
+		return nil, baseMergeStep + "merge commit " + merges[0] + " in " + where + ", but the brief's Base line names no branch; " +
 			"write it as Base: <branch> @ <sha> and run horde ship again", true
 	}
 	// an explicit refspec: a single-branch clone or a custom fetch refspec would leave origin/<base> stale
