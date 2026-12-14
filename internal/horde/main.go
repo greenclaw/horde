@@ -25,6 +25,7 @@
 //	horde watch --repo <path> one tick: send new or unclaimed feedback, due reminders, and executor completion/stall
 //	                          notices across registered repos; `--plist` prints its LaunchAgent, `--seed` (alone)
 //	                          keeps the notes recorded so far from ever being offered
+//	horde handover [dir]      read-only successor list from live sources (tasks, reminders, feedback, owner issues)
 //	horde digest              ranked recurring problems of one side (work or personal), read-only
 //	horde install [--dir <bin-dir>] [--claude-dir <claude-dir>] [--print-only]  install binary, link delegate skill, write hooks into the Claude Code user settings (--print-only: print them)
 //	horde version             the commit this binary was built from
@@ -78,7 +79,7 @@ var stdin io.Reader = os.Stdin
 
 func Main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
-const cliUsage = "usage: horde init [dir] | --all\n       horde install [--dir <bin-dir>] [--claude-dir <claude-dir>] [--print-only]\n       horde report new|put|check <task> ...\n       horde ship [--keep] <task> [<pr>] | --check <task> | [--keep] --tasks <task> <task>... [<pr> --review <file> --head <sha>] | --no-task <pr>\n       horde commit <task dir> -m <message>\n       horde critique <task dir> <pgate-agy result.json | wf_ run id> [--stats <file>]\n       horde tasks [--all] [--lead <title>] [dir]\n       horde close <task dir> <reason...>\n       horde done [--into <branch>] <task dir>\n       horde adopt [--profile <p>] <task dir> <session id or title>\n       horde beck [--name <part>] [--on|--off|--settings-only|--profile <p>] [dir] [-- agent-deck launch flags]\n       horde profile set <key> <value...>|--value-file <file> [--dir <dir>]\n       horde launch <task dir> --harness claude|kimi|agy [--model m] [--effort e] [--profile <p>]\n       horde spawn <repo dir> --message-file <file> [--name <part>] [--profile <p>]\n       horde review <task dir> <kind> <file>\n       horde gate [--reviewer-model sonnet|opus] <task dir> | --risk-delivered <task dir>\n       horde status <task dir>\n       horde send <task dir> <file> | --pause <task dir>\n       horde menu <task dir> [--pick <0-9> | --escape]\n       horde model <task dir> opus|sonnet|haiku [reason...]\n       horde feedback <text...> | - | list [--all] | show <id>\n       horde remind <YYYY-MM-DD> <text...> | list [--all]\n       horde take <id> | --hold <id> | --done <id> | --release <id>\n       horde watch [--plist] --repo <main checkout> | --seed\n       horde digest [--side work|personal] [--since T] [--until T] [--all] [--json] [--prompt]\n       horde digest --triage | --plist\n       horde version\n       horde hook post-tool|stop|session-start"
+const cliUsage = "usage: horde init [dir] | --all\n       horde install [--dir <bin-dir>] [--claude-dir <claude-dir>] [--print-only]\n       horde report new|put|check <task> ...\n       horde ship [--keep] <task> [<pr>] | --check <task> | [--keep] --tasks <task> <task>... [<pr> --review <file> --head <sha>] | --no-task <pr>\n       horde commit <task dir> -m <message>\n       horde critique <task dir> <pgate-agy result.json | wf_ run id> [--stats <file>]\n       horde tasks [--all] [--lead <title>] [dir]\n       horde close <task dir> <reason...>\n       horde done [--into <branch>] <task dir>\n       horde adopt [--profile <p>] <task dir> <session id or title>\n       horde beck [--name <part>] [--on|--off|--settings-only|--profile <p>] [dir] [-- agent-deck launch flags]\n       horde profile set <key> <value...>|--value-file <file> [--dir <dir>]\n       horde launch <task dir> --harness claude|kimi|agy [--model m] [--effort e] [--profile <p>]\n       horde spawn <repo dir> --message-file <file> [--name <part>] [--profile <p>]\n       horde review <task dir> <kind> <file>\n       horde gate [--reviewer-model sonnet|opus] <task dir> | --risk-delivered <task dir>\n       horde status <task dir>\n       horde send <task dir> <file> | --pause <task dir>\n       horde menu <task dir> [--pick <0-9> | --escape]\n       horde model <task dir> opus|sonnet|haiku [reason...]\n       horde feedback <text...> | - | list [--all] | show <id>\n       horde remind <YYYY-MM-DD> <text...> | list [--all]\n       horde take <id> | --hold <id> | --done <id> | --release <id>\n       horde watch [--plist] --repo <main checkout> | --seed\n       horde handover [dir]\n       horde digest [--side work|personal] [--since T] [--until T] [--all] [--json] [--prompt]\n       horde digest --triage | --plist\n       horde version\n       horde hook post-tool|stop|session-start"
 
 // run is main without the process globals; it returns the exit code.
 func run(args []string, stdout, stderr io.Writer) int {
@@ -140,6 +141,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	if len(args) > 0 && args[0] == "watch" {
 		return watch.RunWatch(args[1:], stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == "handover" {
+		return watch.RunHandover(args[1:], stdout, stderr)
 	}
 	if len(args) > 0 && args[0] == "gate" {
 		return gate.RunGate(args[1:], stdin, stdout, stderr)
