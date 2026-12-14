@@ -1,7 +1,7 @@
 package watch
 
-// Handover: a read-only successor list built from live sources only (unfinished tasks, open reminders for this
-// repository or without a repository, held or unclaimed feedback rows, and open owner-labelled GitHub issues).
+// Handover: a read-only successor list built from live sources only (unfinished tasks, open reminders, held or
+// unclaimed feedback rows, and open owner-labelled GitHub issues).
 
 import (
 	"bytes"
@@ -69,7 +69,7 @@ func RunHandover(args []string, stdout, stderr io.Writer) int {
 	tasksBody, tasksErr := handoverTasks(main, stderr)
 	writeSection(0, "Unfinished tasks", tasksBody, tasksErr)
 
-	remBody, remErr := handoverReminders(main, dataDir, dataErr)
+	remBody, remErr := handoverReminders(dataDir, dataErr)
 	writeSection(1, "Reminders", remBody, remErr)
 
 	fbBody, fbErr := handoverFeedback(dataDir, dataErr)
@@ -99,7 +99,7 @@ func handoverTasks(main string, stderr io.Writer) (string, error) {
 	return out.String(), nil
 }
 
-func handoverReminders(main, dataDir string, dataErr error) (string, error) {
+func handoverReminders(dataDir string, dataErr error) (string, error) {
 	if dataErr != nil {
 		return "", dataErr
 	}
@@ -114,9 +114,6 @@ func handoverReminders(main, dataDir string, dataErr error) (string, error) {
 	defer unlock()
 	var b strings.Builder
 	for _, r := range rows {
-		if r.Repo != "" && !repo.SamePath(r.Repo, main) {
-			continue
-		}
 		id := reminderID(r)
 		c, _, readable, err := readClaim(claimPath(dataDir, id))
 		if err != nil {
@@ -156,9 +153,6 @@ func handoverFeedback(dataDir string, dataErr error) (string, error) {
 	now := handoverNow()
 	var b strings.Builder
 	for _, e := range events {
-		if slices.Contains(state.Seeded, e.id) {
-			continue
-		}
 		c, found, readable, err := readClaim(claimPath(dataDir, e.id))
 		if err != nil {
 			return "", err
@@ -166,10 +160,14 @@ func handoverFeedback(dataDir string, dataErr error) (string, error) {
 		if readable && c.DoneAt != nil {
 			continue
 		}
+		activeLease := readable && now.Before(c.LeaseUntil)
+		if slices.Contains(state.Seeded, e.id) && !activeLease {
+			continue
+		}
 		status := "unclaimed"
 		switch {
-		case readable && now.Before(c.LeaseUntil):
-			status = "held until " + c.LeaseUntil.Local().Format("2006-01-02")
+		case activeLease:
+			status = fmt.Sprintf("held by %s until %s (liveness not checked)", repo.CollapseSpace(c.Session), c.LeaseUntil.Local().Format("2006-01-02"))
 		case readable:
 			status = "unclaimed (expired " + c.LeaseUntil.Local().Format("2006-01-02") + ")"
 		case found && !readable:

@@ -52,10 +52,13 @@ func TestHandoverAllFourSections(t *testing.T) {
 	makeTask(t, r.main, "T-closed", map[string]string{"brief.md": "b", "closed.json": `{"reason":"obsolete"}`})
 	makeTask(t, r.main, "T-nobrief", map[string]string{"report.json": `{"status":"success"}`})
 
-	// 2. Reminders: due today, future, repo-less, done (excluded), other repo (excluded).
+	// 2. Reminders: due today, future, repo-less, other repo (all open included, as horde remind list), done (excluded).
 	today := now.Format("2006-01-02")
 	future := now.AddDate(0, 0, 5).Format("2006-01-02")
-	otherRepo, _ := testkit.Repo(t)
+	otherRepo := filepath.Join(t.TempDir(), "other-repo")
+	if err := os.MkdirAll(otherRepo, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	recRem := func(due, repoPath, text string) string {
 		id, err := recordReminder(reminderRow{Due: due, Repo: repoPath, Text: text})
 		if err != nil {
@@ -71,7 +74,7 @@ func TestHandoverAllFourSections(t *testing.T) {
 	doneAt := now.Add(-time.Hour)
 	writeHandoverClaim(t, r.home, takeClaim{ID: remDone, Session: "s1", Profile: "personal", At: doneAt, LeaseUntil: now.Add(time.Hour), DoneAt: &doneAt})
 
-	// 3. Feedback: unclaimed, held (7d), active (2h), expired, corrupt claim, done (excluded), seeded (excluded), stop-refused (excluded).
+	// 3. Feedback: unclaimed, held (7d), active (2h), expired, corrupt claim, seeded-but-held (included), done (excluded), seeded unclaimed (excluded), stop-refused (excluded).
 	recFB := func(kind, text string) string {
 		if err := feedback.RecordFeedback(feedback.FeedbackRow{Kind: kind, Repo: r.main, Text: text}); err != nil {
 			t.Fatal(err)
@@ -86,18 +89,20 @@ func TestHandoverAllFourSections(t *testing.T) {
 	fbCorrupt := recFB("note", "corrupt claim note")
 	fbDone := recFB("note", "already fixed")
 	fbSeeded := recFB("note", "old seeded note")
+	fbSeededHeld := recFB("note", "seeded but held note")
 	fbInternal := recFB("stop-refused", "internal stop refusal")
 
 	holdUntil := now.Add(7 * 24 * time.Hour)
 	shortUntil := now.Add(2 * time.Hour)
 	expiredUntil := now.Add(-time.Minute)
 	writeHandoverClaim(t, r.home, takeClaim{ID: fbHeld, Session: "s1", Profile: "personal", At: now, LeaseUntil: holdUntil})
-	writeHandoverClaim(t, r.home, takeClaim{ID: fbActive, Session: "s1", Profile: "personal", At: now, LeaseUntil: shortUntil})
+	writeHandoverClaim(t, r.home, takeClaim{ID: fbActive, Session: "s2", Profile: "personal", At: now, LeaseUntil: shortUntil})
 	writeHandoverClaim(t, r.home, takeClaim{ID: fbExpired, Session: "s1", Profile: "personal", At: now.Add(-3 * time.Hour), LeaseUntil: expiredUntil})
 	testkit.Write(t, filepath.Join(r.home, "claims", fbCorrupt+".json"), "{not json")
 	writeHandoverClaim(t, r.home, takeClaim{ID: fbDone, Session: "s1", Profile: "personal", At: now, LeaseUntil: holdUntil, DoneAt: &doneAt})
+	writeHandoverClaim(t, r.home, takeClaim{ID: fbSeededHeld, Session: "s3", Profile: "personal", At: now, LeaseUntil: holdUntil})
 	if err := saveWatchState(filepath.Join(r.home, "watch.json"), watchState{
-		Seeded: []string{fbSeeded},
+		Seeded: []string{fbSeeded, fbSeededHeld},
 		Offers: map[string]map[string]*watchOffer{},
 	}); err != nil {
 		t.Fatal(err)
@@ -128,11 +133,13 @@ func TestHandoverAllFourSections(t *testing.T) {
 			remDue + "  " + today + "  main  check due item",
 			remFuture + "  " + future + "  main  check future item",
 			remGlobal + "  " + future + "    global reminder",
+			remOther + "  " + today + "  other-repo  other repo reminder",
 			fbUnclaimed + "  unclaimed  main  unclaimed bug",
-			fbHeld + "  held until " + holdUntil.Format("2006-01-02") + "  main  waiting for owner",
-			fbActive + "  held until " + shortUntil.Format("2006-01-02") + "  main  digest finding",
+			fbHeld + "  held by s1 until " + holdUntil.Format("2006-01-02") + " (liveness not checked)  main  waiting for owner",
+			fbActive + "  held by s2 until " + shortUntil.Format("2006-01-02") + " (liveness not checked)  main  digest finding",
 			fbExpired + "  unclaimed (expired " + expiredUntil.Format("2006-01-02") + ")  main  expired claim note",
 			fbCorrupt + "  unclaimed (corrupt claim)  main  corrupt claim note",
+			fbSeededHeld + "  held by s3 until " + holdUntil.Format("2006-01-02") + " (liveness not checked)  main  seeded but held note",
 			"#60  first question",
 			"#61  second question",
 		} {
@@ -144,7 +151,7 @@ func TestHandoverAllFourSections(t *testing.T) {
 		// Excluded lines.
 		for _, unwanted := range []string{
 			"T-shipped", "T-closed", "T-nobrief",
-			remDone, remOther, "other repo reminder",
+			remDone,
 			fbDone, fbSeeded, fbInternal, "second line",
 		} {
 			if strings.Contains(out, unwanted) {
@@ -418,49 +425,60 @@ func TestHandoverUsageAndNonRepo(t *testing.T) {
 }
 
 func TestHandoverSerializesAgainstClaimLock(t *testing.T) {
-	r := ownerRig(t, "[]")
-	today := time.Now().Format("2006-01-02")
-	remID, err := recordReminder(reminderRow{Due: today, Repo: r.main, Text: "closing reminder"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	fbID := r.note("closing feedback")
-
-	unlock, err := lockClaims(r.home)
-	if err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan struct {
-		code int
-		out  string
-		err  string
-	}, 1)
-	go func() {
-		code, out, errOut := runHandoverCmd(r.main)
-		done <- struct {
+	check := func(t *testing.T, r *deckRig, id string) {
+		t.Helper()
+		unlock, err := lockClaims(r.home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan struct {
 			code int
 			out  string
 			err  string
-		}{code, out, errOut}
-	}()
+		}, 1)
+		go func() {
+			code, out, errOut := runHandoverCmd(r.main)
+			done <- struct {
+				code int
+				out  string
+				err  string
+			}{code, out, errOut}
+		}()
 
-	select {
-	case res := <-done:
+		select {
+		case res := <-done:
+			unlock()
+			t.Fatalf("handover returned while lockClaims was held: exit %d out=%q err=%q", res.code, res.out, res.err)
+		case <-time.After(100 * time.Millisecond):
+		}
+
+		now := time.Now()
+		writeHandoverClaim(t, r.home, takeClaim{ID: id, Session: "s1", Profile: "personal", At: now, LeaseUntil: now.Add(time.Hour), DoneAt: &now})
 		unlock()
-		t.Fatalf("handover returned while lockClaims was held: exit %d out=%q err=%q", res.code, res.out, res.err)
-	case <-time.After(100 * time.Millisecond):
+
+		res := <-done
+		if res.code != 0 || res.err != "" {
+			t.Fatalf("exit %d err=%q\n%s", res.code, res.err, res.out)
+		}
+		if strings.Contains(res.out, id) {
+			t.Fatalf("handover saw pre-unlock state instead of completed --done claim %s:\n%s", id, res.out)
+		}
 	}
 
-	now := time.Now()
-	writeHandoverClaim(t, r.home, takeClaim{ID: remID, Session: "s1", Profile: "personal", At: now, LeaseUntil: now.Add(time.Hour), DoneAt: &now})
-	writeHandoverClaim(t, r.home, takeClaim{ID: fbID, Session: "s1", Profile: "personal", At: now, LeaseUntil: now.Add(time.Hour), DoneAt: &now})
-	unlock()
+	t.Run("reminders", func(t *testing.T) {
+		r := ownerRig(t, "[]")
+		today := time.Now().Format("2006-01-02")
+		remID, err := recordReminder(reminderRow{Due: today, Repo: r.main, Text: "closing reminder"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		check(t, r, remID)
+	})
 
-	res := <-done
-	if res.code != 0 || res.err != "" {
-		t.Fatalf("exit %d err=%q\n%s", res.code, res.err, res.out)
-	}
-	if strings.Contains(res.out, remID) || strings.Contains(res.out, fbID) {
-		t.Fatalf("handover saw pre-unlock state instead of completed --done claims:\n%s", res.out)
-	}
+	// No reminders at all, so handoverReminders never acquires the lock; proves handoverFeedback locks on its own.
+	t.Run("feedback", func(t *testing.T) {
+		r := ownerRig(t, "[]")
+		fbID := r.note("closing feedback")
+		check(t, r, fbID)
+	})
 }
