@@ -540,7 +540,9 @@ func beckSwitch(main string, on bool, id, part string, force bool, stdout io.Wri
 	if err != nil {
 		return fail("beck sessions: %v", err)
 	}
-	if len(sessions) == 0 {
+	// --on with no session yet is the first beck's way in: the flip restricts nothing, and the output says so
+	firstOn := len(sessions) == 0 && on && id == "" && part == ""
+	if len(sessions) == 0 && !firstOn {
 		fmt.Fprintf(stdout, "beck: no beck session matched %s in %s; pass a session id: horde beck --%s --session <id>\n", beckTitle(main, part), main, event)
 		return 1
 	}
@@ -555,6 +557,13 @@ func beckSwitch(main string, on bool, id, part string, force bool, stdout io.Wri
 			return fail("%v", err)
 		}
 		fmt.Fprintf(stdout, "beck: Beck: %s in %s\n", value, profile)
+	}
+	if firstOn {
+		if err := beckLog(main, event, "", ""); err != nil {
+			fmt.Fprintf(stdout, "beck: log row not written: %v\n", err)
+		}
+		fmt.Fprintf(stdout, "beck: Beck is now on; no beck session was restricted (none of %s exists); start one: horde beck %s\n", beckTitle(main, ""), main)
+		return 0
 	}
 	for _, s := range sessions {
 		extra, instr := []string{"session", "set", s.ID, "extra-args", ""}, []string{"session", "set", s.ID, "instructions-file", ""}
