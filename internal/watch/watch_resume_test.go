@@ -373,12 +373,11 @@ func TestWatchResumeStoppedUnreadableSaysSo(t *testing.T) {
 			status: "stopped",
 			path: func(t *testing.T) (string, string) {
 				p := filepath.Join(t.TempDir(), "missing.jsonl")
-				f, err := os.Open(p)
+				err := repo.EachLine(p, make([]byte, 16), func([]byte) bool { return true })
 				if err == nil {
-					f.Close()
-					t.Fatalf("%s unexpectedly exists", p)
+					t.Fatalf("%s unexpectedly readable", p)
 				}
-				return p, err.Error()
+				return p, executor.FoldLines(err.Error())
 			},
 		},
 		{

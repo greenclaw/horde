@@ -149,7 +149,7 @@ func resumeExecutor(taskID, taskDir, repoCanon string, sc report.StopCheck, hasS
 	errorAt, overloaded, err := lastOverload(row.TranscriptPath)
 	if err != nil {
 		if !rs.Unreadable {
-			warn("%s: executor transcript unreadable, not resumed: %v", taskID, err)
+			warn("%s: executor transcript unreadable, not resumed: %s", taskID, executor.FoldLines(err.Error()))
 			rs.Unreadable = true
 		}
 		return execEvent{}, false, true
