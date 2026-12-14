@@ -228,13 +228,21 @@ func runRecord(args []string, stdout, stderr io.Writer) int {
 	// by; the gate carries it to the merge.
 	at, err := repo.GitOut("-C", sc.Tree, "rev-parse", "HEAD")
 	moved := err != nil || at != sc.Head
+	regen, next := "", "wait for its claim, then check that head"
 	if moved && err == nil {
-		if to, rerr := regenHead(dir, sc); rerr == nil && to == at {
+		to, rerr := regenHead(dir, sc, newEffBase(dir, func(line string) { fmt.Fprintln(stdout, line) }).resolve)
+		switch {
+		case rerr == nil && to == at:
 			moved = false
+		case rerr != nil:
+			regen = " (regen.json: " + repo.OneLine(rerr.Error(), 200) + ")"
+			if errors.Is(rerr, errBaseUnresolved) {
+				next = "run horde gate --record again once origin can be read"
+			}
 		}
 	}
 	if moved {
-		return refuse("the executor's tree %s is not at the claimed head %.7s (%s): wait for its claim, then check that head", sc.Tree, sc.Head, cmpOr(at, err))
+		return refuse("the executor's tree %s is not at the claimed head %.7s (%s)%s: %s", sc.Tree, sc.Head, cmpOr(at, err), regen, next)
 	}
 	rec := PreshipRecord{Check: check, Result: result, Head: sc.Head, File: file, SHA256: report.FileSum(file), TS: time.Now().UTC().Format(time.RFC3339)}
 	if err := os.MkdirAll(filepath.Join(dir, "preship"), 0o700); err != nil {

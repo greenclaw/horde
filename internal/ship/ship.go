@@ -2,6 +2,7 @@ package ship
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -216,7 +217,7 @@ func PostAcceptRefusal(main, taskDir, acceptedHead, head string, globs []string)
 	if head == acceptedHead {
 		return ""
 	}
-	_, reason, _ := checkPostAccept(main, briefBase(taskDir), acceptedHead, head, 0, globs, "")
+	_, reason, _ := checkPostAccept(main, briefBase(main, taskDir, os.Stderr), acceptedHead, head, 0, globs, "")
 	return reason
 }
 
@@ -382,14 +383,48 @@ func postAcceptFiles(main, from, to string, globs []string) (files []string, rea
 // ShipPRTarget is prTarget (ship_integration.go); tests replace it.
 var ShipPRTarget = prTarget
 
-// briefBase is the branch of the brief's Base line, "" when it names none.
-func briefBase(taskDir string) string {
+// briefBase is the branch of the brief's Base line as horde reads it on origin (effectiveBase), "" when it names none.
+func briefBase(main, taskDir string, w io.Writer) string {
 	brief, _ := os.ReadFile(filepath.Join(taskDir, "brief.md"))
 	header, _, _ := strings.Cut(string(brief), "\n## ")
-	if m := report.BaseBranchRe.FindStringSubmatch(header); m != nil {
-		return strings.TrimPrefix(m[1], "origin/")
+	return effectiveBase(main, header, w)
+}
+
+// baseCache is the effective base of each Base line (main checkout, branch and commit) a run already resolved.
+type baseCache map[string]string
+
+// base is effectiveBase, resolved and noted once per Base line in the run.
+func (c baseCache) base(main, header string, w io.Writer) string {
+	key := main + "\x00" + report.BaseBranchRe.FindString(header)
+	if b, ok := c[key]; ok {
+		return b
 	}
-	return ""
+	b := effectiveBase(main, header, w)
+	c[key] = b
+	return b
+}
+
+// effectiveBase is the branch of a brief header's Base line, "" when it names none, as horde reads it on origin:
+// origin's default branch for a branch merged into it and deleted (repo.EffectiveBase), with its note printed on w.
+func effectiveBase(main, header string, w io.Writer) string {
+	m := report.BaseBranchRe.FindStringSubmatch(header)
+	if m == nil {
+		return ""
+	}
+	sha := ""
+	if s := report.BaseRe.FindStringSubmatch(header); s != nil {
+		sha = s[1]
+	}
+	branch := strings.TrimPrefix(m[1], "origin/")
+	b := repo.EffectiveBase(context.Background(), main, branch, sha)
+	switch {
+	case w == nil:
+	case b.Note != "":
+		fmt.Fprintln(w, b.Note)
+	case b.Gone && b.Err != nil:
+		fmt.Fprintf(w, "warning: base: %s is gone from origin, but origin's default branch could not be read (%s); using %s\n", branch, repo.OneLine(b.Err.Error(), 200), branch)
+	}
+	return b.Name
 }
 
 // lastLine remembers the last non-empty line written through it.
@@ -630,7 +665,7 @@ func RunShip(args []string, stdout, stderr io.Writer) int {
 			}
 			var reason string
 			var lead bool
-			base := briefBase(taskDir)
+			base := briefBase(main, taskDir, stderr)
 			postAccept, reason, lead = checkPostAccept(main, base, sc.Head, head, pr, globs, regen)
 			if reason == "" && postAccept != nil && len(postAccept.Merges) > 0 {
 				// commits that base brought in ship only into base itself
