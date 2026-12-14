@@ -1,0 +1,256 @@
+package horde
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+
+	"horde/internal/repo"
+	"horde/internal/ship"
+)
+
+// beckGitDenies are written to the main checkout's .git only (a worktree's .git is a file): git push and git fetch run
+// unsandboxed for the beck (beckExcluded) and run the hooks and the programs .git/config names.
+var beckGitDenies = []string{".git/hooks", ".git/config"}
+
+// beckSkip are the top-level entries never closed by default: git's own, the trees of executors and horde's state.
+var beckSkip = []string{".git", ".worktrees", ".horde"}
+
+// beckEntryCheck refuses a Code dirs or Open dirs entry that is not a clean relative path: a top-level name or glob, or
+// a sub-path (a/b) without glob characters.
+func beckEntryCheck(e string) error {
+	switch {
+	case !safeProfileText(e):
+		return fmt.Errorf("%q in Code dirs or Open dirs holds a control character or a comment delimiter", e)
+	case filepath.IsAbs(e) || path.Clean(e) != e || slices.Contains(strings.Split(e, "/"), ".."):
+		return fmt.Errorf("%q in Code dirs or Open dirs is not a clean path relative to the repository root (no leading /, no .., no empty part)", e)
+	case strings.Contains(e, "/") && strings.ContainsAny(e, "*?[\\"):
+		return fmt.Errorf("%q in Code dirs or Open dirs: a sub-path names one path, without glob characters", e)
+	}
+	return nil
+}
+
+// beckTopLevel are the entries without a slash.
+func beckTopLevel(entries []string) []string {
+	var out []string
+	for _, e := range entries {
+		if !strings.Contains(e, "/") {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// beckTreeNames are the names in rel (slash-separated, "" for the root) of the main checkout and of every tree under
+// .worktrees, sorted. A directory missing in a tree adds nothing; any other read error refuses, since an unlisted
+// child would stay open.
+func beckTreeNames(main, rel string) ([]string, error) {
+	trees, err := filepath.Glob(filepath.Join(main, ".worktrees", "*"))
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, tree := range append([]string{main}, trees...) {
+		entries, err := os.ReadDir(filepath.Join(tree, filepath.FromSlash(rel)))
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) { // a file in one tree, a directory in another
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("cannot list %s: %v: the beck cannot close what it cannot see", filepath.Join(tree, rel), err)
+		}
+		for _, e := range entries {
+			if !slices.Contains(names, e.Name()) {
+				names = append(names, e.Name())
+			}
+		}
+	}
+	slices.Sort(names)
+	return names, nil
+}
+
+// beckDenies are the paths, relative to a tree root, a beck may not write: every Code dirs entry, and every top-level
+// entry on disk (main checkout and .worktrees trees) that is not tracked and that Open dirs does not list (closed by
+// default; such an entry never refuses a start, caches come and go). A tracked entry in neither list refuses, as before.
+// The sandbox cannot reopen a path inside a denied one, so a denied entry holding an Open sub-path is replaced by its
+// children, one level at a time down to the Open path, minus the Open path. Code wins over the same path in Open dirs.
+func beckDenies(main, profile string, code, open []string) ([]string, error) {
+	for _, e := range append(append([]string{}, code...), open...) {
+		if err := beckEntryCheck(e); err != nil {
+			return nil, err
+		}
+	}
+	topCode, topOpen := beckTopLevel(code), beckTopLevel(open)
+	files, err := repo.GitOut("-c", "core.quotepath=off", "-C", main, "ls-files")
+	if err != nil {
+		return nil, err
+	}
+	tracked, unclassified := map[string]bool{}, []string{}
+	for _, f := range strings.Split(files, "\n") {
+		name, _, _ := strings.Cut(f, "/")
+		if name == "" || tracked[name] {
+			continue
+		}
+		tracked[name] = true
+		if !beckMatches(topCode, name) && !beckMatches(topOpen, name) {
+			unclassified = append(unclassified, name)
+		}
+	}
+	if len(unclassified) > 0 {
+		return nil, fmt.Errorf("top-level entries in neither Code dirs nor Open dirs of %s (a new code dir would stay open): %s", profile, strings.Join(unclassified, ", "))
+	}
+	var openSubs []string
+	for _, o := range open {
+		if first, _, ok := strings.Cut(o, "/"); ok {
+			openSubs = append(openSubs, o)
+			for _, c := range topCode {
+				if c != first && beckMatches([]string{c}, first) {
+					return nil, fmt.Errorf("Open dirs entry %q lies under the Code dirs glob %q: list that top-level entry in Code dirs by its name", o, c)
+				}
+			}
+		}
+	}
+	roots := append([]string{}, code...)
+	names, err := beckTreeNames(main, "")
+	if err != nil {
+		return nil, err
+	}
+	for _, n := range names {
+		if !slices.Contains(beckSkip, n) && !tracked[n] && !beckMatches(topCode, n) && !beckMatches(topOpen, n) {
+			roots = append(roots, n)
+		}
+	}
+	var deny []string
+	add := func(p string) {
+		if !slices.Contains(deny, p) {
+			deny = append(deny, p)
+		}
+	}
+	var split func(d string) error
+	split = func(d string) error {
+		kids, err := beckTreeNames(main, d)
+		if err != nil {
+			return err
+		}
+		for _, k := range kids {
+			c := d + "/" + k
+			switch {
+			case slices.Contains(open, c):
+			case beckHolds(c, openSubs):
+				if err := split(c); err != nil {
+					return err
+				}
+			default:
+				add(c)
+			}
+		}
+		return nil
+	}
+	for _, d := range roots {
+		if beckHolds(d, openSubs) {
+			if err := split(d); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		add(d)
+	}
+	return deny, nil
+}
+
+// beckHolds tells whether one of paths lies strictly under d.
+func beckHolds(d string, paths []string) bool {
+	for _, p := range paths {
+		if strings.HasPrefix(p, d+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// beckCovered tells whether rel (slash-separated, relative to a tree root) is rel or under a path deny names.
+func beckCovered(rel string, deny []string) bool {
+	parts := strings.Split(rel, "/")
+	for i := range parts {
+		prefix := strings.Join(parts[:i+1], "/")
+		for _, d := range append(append([]string{}, deny...), beckGitDenies...) {
+			if ok, _ := path.Match(d, prefix); ok || d == prefix {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// beckInside are the paths inside main (relative, slash-separated) a command token names: the token as written and,
+// symlinks resolved, what it points to (a writable link could be pointed elsewhere, a writable target rewritten).
+func beckInside(main, tok string) []string {
+	p := tok
+	if strings.HasPrefix(p, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			p = filepath.Join(home, p[2:])
+		}
+	}
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(main, p)
+	}
+	if _, err := os.Lstat(p); err != nil {
+		return nil
+	}
+	var out []string
+	for _, c := range []string{filepath.Clean(p), repo.RealPath(p)} {
+		rel, err := filepath.Rel(main, c)
+		if err == nil && rel != "." && !strings.HasPrefix(rel, "..") && !slices.Contains(out, filepath.ToSlash(rel)) {
+			out = append(out, filepath.ToSlash(rel))
+		}
+	}
+	return out
+}
+
+// beckTokens split a shell command into words on blanks and shell operators, quotes stripped, plus the value of every
+// name=value word. ponytail: no shell parser; a token match is the start check, the deny rules are the protection.
+func beckTokens(cmd string) []string {
+	var out []string
+	for _, w := range strings.FieldsFunc(cmd, func(r rune) bool { return strings.ContainsRune(" \t\n;&|()<>", r) }) {
+		w = strings.NewReplacer("'", "", "\"", "", "`", "").Replace(w)
+		out = append(out, w)
+		if _, v, ok := strings.Cut(w, "="); ok && v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// beckCommandCheck refuses a start when a program horde runs outside the beck's sandbox lives where the beck can write:
+// every token of the Ship command and the Regenerable command, and core.hooksPath, that names a path inside main must
+// be denied, the path and the directory holding it.
+func beckCommandCheck(main, profile string, data []byte, deny []string) error {
+	type cmd struct{ key, change, text string }
+	cmds := []cmd{{"Ship command", "Ship command in " + profile, ship.ShipCommand(profile)}}
+	regen, err := repo.ParseRegenerable(data)
+	if err != nil {
+		return fmt.Errorf("Regenerable in %s: %v: the beck cannot tell what horde gate runs", profile, err)
+	}
+	cmds = append(cmds, cmd{"Regenerable", "Regenerable in " + profile, regen.Command})
+	if hooks, err := repo.GitOut("-C", main, "config", "--get", "core.hooksPath"); err == nil && hooks != "" {
+		cmds = append(cmds, cmd{"core.hooksPath", "git config core.hooksPath", hooks})
+	}
+	for _, c := range cmds {
+		toks := beckTokens(c.text)
+		if c.key == "core.hooksPath" {
+			toks = []string{c.text}
+		}
+		for _, tok := range toks {
+			for _, rel := range beckInside(main, tok) {
+				if dir := path.Dir(rel); !beckCovered(rel, deny) || dir != "." && !beckCovered(dir, deny) {
+					return fmt.Errorf("%s names %q (%s), which a beck could write, it or the directory holding it: horde runs it outside the sandbox; close it in Code dirs or change %s", c.key, tok, rel, c.change)
+				}
+			}
+		}
+	}
+	return nil
+}
