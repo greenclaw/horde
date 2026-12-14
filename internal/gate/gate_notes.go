@@ -5,7 +5,10 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
+
+	"horde/internal/repo"
 )
 
 // cleanNotes prints the clean verdict's note lines: how to commit docs after acceptance when the profile has Post-accept
@@ -13,7 +16,9 @@ import (
 // never change the verdict; a profile or brief that cannot be read prints nothing for its note.
 func (g *gateRun) cleanNotes(profile []byte) {
 	if paths := profileKey(profile, "Post-accept paths"); paths != "" {
-		fmt.Fprintf(g.stdout, "gate: note: docs edits after acceptance (%s) go in with horde commit %s -m <message>\n", paths, g.dir)
+		if dir, err := filepath.Abs(g.dir); err == nil { // a command the lead can run from anywhere
+			fmt.Fprintf(g.stdout, "gate: note: docs edits after acceptance (%s) go in with horde commit %s -m <message>\n", paths, repo.Canon(dir))
+		}
 	}
 	tests := profileKey(profile, "Tests")
 	if tests == "" {
@@ -26,11 +31,19 @@ func (g *gateRun) cleanNotes(profile []byte) {
 	fmt.Fprintf(g.stdout, "gate: note: the brief narrows Tests; the profile's full command (%s) did not run on %.7s\n", tests, g.head)
 }
 
-var behaviourRe = regexp.MustCompile(`(?i)^behaviou?r:`)
+// The patterns of report.bulletChecks (unexported there).
+var (
+	noteLabelRe = regexp.MustCompile(`^[A-Za-z][A-Za-z-]*(?: [A-Za-z-]+)?:\s+`)
+	behaviourRe = regexp.MustCompile(`(?i)^behaviou?r:`)
+	exitsRe     = regexp.MustCompile(`^\s*exits\s+([0-9]+)\b`)
+)
 
-// briefRuns says whether a Done-when bullet's leading backtick spans (after an optional label such as "Tests:", joined
-// as report.bulletChecks joins them) hold cmd, as a whole span or one of its && segments, after trimming.
-// ponytail: a lighter copy of report.bulletChecks (unexported there); a span with a pipe or ; still counts here.
+// briefRuns says whether a Done-when bullet runs cmd and expects it to pass, reading the bullet as report.bulletChecks
+// does: after an optional label, its leading backtick spans joined by and, then, a comma or &&. A span equal to cmd
+// counts, and so does an && segment of it when no segment before it changes the directory (cd, pushd). A bullet with
+// a pipe or ; in a span (a behaviour check there), a Behaviour bullet and a lone span followed by "exits N" with N
+// other than 0 never count.
+// ponytail: a lighter copy of report.bulletChecks; quotes are not parsed, so a quoted | or ; only adds a note.
 func briefRuns(brief []byte, cmd string) bool {
 	section := ""
 	for _, line := range strings.Split(string(brief), "\n") {
@@ -39,33 +52,53 @@ func briefRuns(brief []byte, cmd string) bool {
 			continue
 		}
 		text, bullet := strings.CutPrefix(strings.TrimSpace(line), "- ")
-		if section != "Done when" || !bullet || behaviourRe.MatchString(text) { // a Behaviour bullet is never a command
+		if section != "Done when" || !bullet || behaviourRe.MatchString(text) {
 			continue
 		}
-		if !strings.HasPrefix(text, "`") { // a label first, as "Tests: `go test ./...`"
-			if _, v, ok := strings.Cut(text, ":"); ok {
-				text = strings.TrimSpace(v)
+		if bulletRuns(strings.TrimSpace(noteLabelRe.ReplaceAllString(text, "")), cmd) {
+			return true
+		}
+	}
+	return false
+}
+
+func bulletRuns(full, cmd string) bool {
+	var spans []string
+	for rest := full; ; {
+		m := smokeSpanRe.FindStringSubmatch(rest)
+		if m == nil {
+			break
+		}
+		if strings.ContainsAny(m[1], "|;") {
+			return false
+		}
+		spans = append(spans, m[1])
+		rest = rest[len(m[0]):]
+		j := smokeJoinRe.FindString(rest)
+		if j == "" || !strings.HasPrefix(rest[len(j):], "`") {
+			break
+		}
+		rest = rest[len(j):]
+	}
+	if len(spans) == 1 && strings.Count(full, "`") == 2 {
+		if m := exitsRe.FindStringSubmatch(full[strings.LastIndex(full, "`")+1:]); m != nil {
+			if n, err := strconv.Atoi(m[1]); err == nil && n != 0 {
+				return false
 			}
 		}
-		for rest := text; ; {
-			m := smokeSpanRe.FindStringSubmatch(rest)
-			if m == nil {
-				break
-			}
-			if strings.TrimSpace(m[1]) == cmd {
+	}
+	for _, span := range spans {
+		if strings.TrimSpace(span) == cmd {
+			return true
+		}
+		for _, seg := range strings.Split(span, "&&") {
+			seg = strings.TrimSpace(seg)
+			if seg == cmd {
 				return true
 			}
-			for _, seg := range strings.Split(m[1], "&&") {
-				if strings.TrimSpace(seg) == cmd {
-					return true
-				}
-			}
-			rest = rest[len(m[0]):]
-			j := smokeJoinRe.FindString(rest)
-			if j == "" || !strings.HasPrefix(rest[len(j):], "`") {
+			if w := strings.Fields(seg); len(w) > 0 && (w[0] == "cd" || w[0] == "pushd") {
 				break
 			}
-			rest = rest[len(j):]
 		}
 	}
 	return false

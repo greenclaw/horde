@@ -17,6 +17,14 @@ func TestBriefRuns(t *testing.T) {
 		head + "- `go test ./internal/gate/` passes\n":                   false,
 		head + "- Behaviour: `go test ./...` runs\n":                     false, // a label then prose: no leading span
 		head + "- `go vet ./...` passes; `go test ./...` too\n":          false, // not joined: prose after the spans
+		head + "- `go test ./... | tee log`\n":                           false, // a pipe: a behaviour check
+		head + "- `go test ./...; true`\n":                               false,
+		head + "- `go test ./...` exits 1\n":                             false,
+		head + "- `go test ./...` exits 0\n":                             true,
+		head + "- `cd sub && go test ./...`\n":                           false,
+		head + "- `go vet ./... && cd x && go test ./...`\n":             false,
+		head + "- Run it: `go test ./...`\n":                             true,
+		head + "- the tests: see `go test ./...`\n":                      false, // prose, not a label
 		"# T\n\n## Context\n- `go test ./...`\n\n## Done when\n- none\n": false,
 	} {
 		if got := briefRuns([]byte(brief), "go test ./..."); got != want {
@@ -53,6 +61,15 @@ func TestCleanNotes(t *testing.T) {
 	}
 	if err := os.WriteFile(filepath.Join(dir, "brief.md"), []byte("## Done when\n- `go test ./x`\n"), 0o600); err != nil {
 		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	(&gateRun{dir: link, stdout: &out}).cleanNotes([]byte("Post-accept paths: docs/**\n"))
+	if real, _ := filepath.EvalSymlinks(dir); out.String() != "gate: note: docs edits after acceptance (docs/**) go in with horde commit "+real+" -m <message>\n" {
+		t.Errorf("symlinked dir: %q", out.String())
 	}
 	want := "gate: note: the brief narrows Tests; the profile's full command (go test ./...) did not run on 0123456\n"
 	if got := note("Tests: go test ./... <!-- c -->\n"); got != want {
