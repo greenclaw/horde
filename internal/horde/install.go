@@ -131,12 +131,37 @@ func hasRuffConfig(repoRoot string) bool {
 	return false
 }
 
+var tomlTableRe = regexp.MustCompile(`^\s*\[\[?\s*([^\[\]]+?)\s*\]\]?\s*(?:#.*)?$`)
+
+var tomlKeyRe = regexp.MustCompile(`^\s*([A-Za-z0-9_.\-]+)\s*=`)
+
 // ruffDepRe matches a quoted requirement naming ruff at the start of a line or array item of pyproject.toml.
 var ruffDepRe = regexp.MustCompile(`(?im)(?:^|[\[,])[ \t]*(?:"ruff(?:[^\w.\-"\n][^"\n]*)?"|'ruff(?:[^\w.\-'\n][^'\n]*)?')`)
 
+// hasRuffDependency reports ruff in a dependency list or group; a "ruff" string elsewhere (isort's
+// known-first-party, build-system requires) installs nothing in the project env.
+// ponytail: line scan, not a TOML parser (stdlib has none); a form it misses gets uvx, which still runs.
 func hasRuffDependency(repoRoot string) bool {
 	data, err := os.ReadFile(filepath.Join(repoRoot, "pyproject.toml"))
-	return err == nil && ruffDepRe.Match(data)
+	if err != nil {
+		return false
+	}
+	table, key := "", ""
+	for _, line := range strings.Split(string(data), "\n") {
+		if m := tomlTableRe.FindStringSubmatch(line); m != nil {
+			table, key = m[1], ""
+			continue
+		}
+		if m := tomlKeyRe.FindStringSubmatch(line); m != nil {
+			key = m[1]
+		}
+		deps := table == "dependency-groups" || table == "project.optional-dependencies" ||
+			table == "project" && key == "dependencies" || table == "tool.uv" && key == "dev-dependencies"
+		if deps && ruffDepRe.MatchString(line) {
+			return true
+		}
+	}
+	return false
 }
 
 // derived is one profile line horde init fills from the repository: key is the template key's prefix; confirmed is

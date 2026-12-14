@@ -90,10 +90,14 @@ func TestDeriveProfilePythonAndRuff(t *testing.T) {
 	})
 
 	for name, c := range map[string]struct{ pyproject, want string }{
-		"ruff-action only":     {"[tool.ruff]\n", "uvx ruff check . <!-- derived: ruff in pyproject.toml or CI, not a dependency -->"},
-		"ruff-lsp is not ruff": {"[dependency-groups]\ndev = [\"ruff-lsp\"]\n", "uvx ruff check . <!-- derived: ruff in pyproject.toml or CI, not a dependency -->"},
-		"group dependency":     {"[dependency-groups]\ndev = [\"ruff>=0.5\"]\n", "uv run ruff check . <!-- derived: ruff dependency in pyproject.toml -->"},
-		"bare with marker":     {"[project]\ndependencies = [\n  \"ruff; python_version >= '3.9'\",\n]\n", "uv run ruff check . <!-- derived: ruff dependency in pyproject.toml -->"},
+		"ruff-action only":                {"[tool.ruff]\n", "uvx ruff check . <!-- derived: ruff in pyproject.toml or CI, not a dependency -->"},
+		"ruff outside a dependency table": {"[tool.ruff.lint.isort]\nknown-first-party = [\"ruff\"]\n[build-system]\nrequires = [\"ruff\"]\n", "uvx ruff check . <!-- derived: ruff in pyproject.toml or CI, not a dependency -->"},
+		"multi-line project dependency":   {"[project]\nname = \"demo\"\ndependencies = [\n  \"httpx>=1\", # http\n  \"ruff>=0.5\",\n]\n", "uv run ruff check . <!-- derived: ruff dependency in pyproject.toml -->"},
+		"uv dev-dependencies":             {"[tool.uv]\ndev-dependencies = [\"pytest\", \"ruff\"]\n", "uv run ruff check . <!-- derived: ruff dependency in pyproject.toml -->"},
+		"optional dependency":             {"[project.optional-dependencies]\ndev = ['ruff']\n", "uv run ruff check . <!-- derived: ruff dependency in pyproject.toml -->"},
+		"ruff-lsp is not ruff":            {"[dependency-groups]\ndev = [\"ruff-lsp\"]\n", "uvx ruff check . <!-- derived: ruff in pyproject.toml or CI, not a dependency -->"},
+		"group dependency":                {"[dependency-groups]\ndev = [\"ruff>=0.5\"]\n", "uv run ruff check . <!-- derived: ruff dependency in pyproject.toml -->"},
+		"bare with marker":                {"[project]\ndependencies = [\n  \"ruff; python_version >= '3.9'\",\n]\n", "uv run ruff check . <!-- derived: ruff dependency in pyproject.toml -->"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
