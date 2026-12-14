@@ -12,12 +12,21 @@ import (
 	"horde/internal/testkit"
 )
 
-const decisions = "\n## Decisions already made\n- uses `ExistingThing_x` and `pkg.NoSuchThingAnywhere`, not `none`, `opus`, `a b`, `x/y`, `ab.C`, `brief_ids.go`, `CLAUDE.md` or `Foo(x, y)`; calls `reportAll()` and `repo.Lookup(dir)`; again `NoSuchThingAnywhere`\n```\n## Not a heading\n```\n- `AfterTheFence`\n\n## Scope\n- `OutsideTheSection`\n"
+const decisions = "\n## Decisions already made\n- uses `ExistingThing_x` and `pkg.NoSuchThingAnywhere`, not `none`, `opus`, `a b`, `x/y`, `ab.C`, `brief_ids.go`, `CLAUDE.md` or `Foo(x, y)`; calls `reportAll()`, `repo.Lookup(dir)`, not `reportThing(a, b)` or `pkg.CallIt(a/b)`; fields `brief.nosuchfield`, `x.go`; again `NoSuchThingAnywhere`\n```\n## Not a heading\n```\n- `AfterTheFence`\n\n## Scope\n- `OutsideTheSection`\n"
 
 func TestBriefIDs(t *testing.T) {
-	got := briefIDs("# T\n- `BeforeTheSection`\n" + decisions)
-	if want := []string{"ExistingThing_x", "NoSuchThingAnywhere", "reportAll", "Lookup", "AfterTheFence"}; !reflect.DeepEqual(got, want) {
+	got, err := briefIDs("# T\n- ```go test``` inline, not a fence\n- `BeforeTheSection`\n" + decisions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"ExistingThing_x", "NoSuchThingAnywhere", "reportAll", "Lookup", "nosuchfield", "AfterTheFence"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("briefIDs = %q, want %q", got, want)
+	}
+}
+
+func TestBriefIDsUnclosedFence(t *testing.T) {
+	if ids, err := briefIDs("# T\n```\n## Decisions already made\n- `SomeName`\n"); err == nil {
+		t.Errorf("an unclosed fence gave %q and no error", ids)
 	}
 }
 
@@ -33,7 +42,7 @@ func TestLaunchNamesDecisionsMissingAtBase(t *testing.T) {
 	if code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb); code != 0 {
 		t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
 	}
-	want := "launch: not found at Base " + short + ": NoSuchThingAnywhere (names the task creates are expected; check the rest)\n"
+	want := "launch: not found at Base " + short + ": NoSuchThingAnywhere, nosuchfield (names the task creates are expected; check the rest)\n"
 	if !strings.Contains(out.String(), want) || strings.Count(out.String(), "not found at Base") != 1 {
 		t.Errorf("stdout = %q, want the line %q", out.String(), want)
 	}
@@ -49,7 +58,7 @@ func TestAdoptWarnsWhenTheDecisionsCannotBeChecked(t *testing.T) {
 	if code != 0 || !strings.Contains(r.log(), "session send ad-1 Task T1: ") {
 		t.Fatalf("exit %d:\n%s\n%s", code, out, r.log())
 	}
-	if !strings.Contains(out, "adopt: warning: Decisions names not checked: Base deadbeef is not a commit here") || strings.Contains(out, "not found at Base") {
+	if !strings.Contains(out, "adopt: warning: Decisions names not checked: Base deadbeef: exit status 128: fatal:") || strings.Contains(out, "not found at Base") {
 		t.Errorf("out:\n%s", out)
 	}
 }
@@ -74,7 +83,7 @@ func TestLaunchWarnsWhenGitGrepFails(t *testing.T) {
 	if code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb); code != 0 {
 		t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
 	}
-	if !strings.Contains(errb.String(), "launch: warning: Decisions names not checked: git grep ExistingThing_x: exit status 128") || strings.Contains(out.String(), "not found at Base") {
+	if !strings.Contains(errb.String(), "launch: warning: Decisions names not checked: git grep ExistingThing_x: exit status 128: fatal: grep broke") || strings.Contains(out.String(), "not found at Base") {
 		t.Errorf("stdout %q\nstderr %q", out.String(), errb.String())
 	}
 	if len(f.changes()) != 1 {
@@ -104,7 +113,7 @@ func TestAdoptWarnsWhenGitGrepFails(t *testing.T) {
 	if code != 0 || !strings.Contains(out, "adopt: ok") {
 		t.Fatalf("exit %d:\n%s", code, out)
 	}
-	if !strings.Contains(out, "adopt: warning: Decisions names not checked: git grep ExistingThing_x: exit status 128") {
+	if !strings.Contains(out, "adopt: warning: Decisions names not checked: git grep ExistingThing_x: exit status 128: fatal: grep broke") {
 		t.Errorf("out:\n%s", out)
 	}
 }

@@ -1,6 +1,7 @@
 package horde
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -15,19 +16,20 @@ import (
 var (
 	briefSpanRe = regexp.MustCompile("`([^`\n]+)`")
 	briefIDRe   = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.]*[A-Za-z0-9_]$`)
-	briefIDMark = regexp.MustCompile(`[A-Z_]`)
-	briefCallRe = regexp.MustCompile(`\([^()]*\)$`) // a call written as Foo() or Foo(x)
+	briefIDMark = regexp.MustCompile(`[A-Z_.]`)
+	briefCallRe = regexp.MustCompile(`\([^()\s/]*\)$`) // a call written as Foo() or Foo(x); one with a space or slash stays whole and is skipped
 )
 
 // briefIDs are the identifier-like backtick spans of the brief's "## Decisions already made" section (up to the next
-// "## " heading outside a code fence), a call's parentheses cut, a dotted name by its last part, each once: that part
-// has at least 4 characters and an upper-case letter or "_" (so `CLAUDE.md` or `x.go` are never searched as "md", "go").
-func briefIDs(text string) []string {
+// "## " heading outside a code fence), a call's parentheses cut, each holding an upper-case letter, "_" or ".", a
+// dotted name searched by its last part, which needs at least 4 characters (so `CLAUDE.md` is never searched as "md"),
+// each once. A fence is a line starting with three backticks and holding no other three; one left open is an error.
+func briefIDs(text string) ([]string, error) {
 	var ids []string
 	seen := map[string]bool{}
 	in, fence := false, false
 	for _, line := range strings.Split(text, "\n") {
-		if strings.HasPrefix(strings.TrimSpace(line), "```") {
+		if strings.HasPrefix(strings.TrimSpace(line), "```") && strings.Count(line, "```") == 1 {
 			fence = !fence
 		}
 		if h, ok := strings.CutPrefix(line, "## "); ok && !fence {
@@ -39,13 +41,13 @@ func briefIDs(text string) []string {
 		}
 		for _, m := range briefSpanRe.FindAllStringSubmatch(line, -1) {
 			s := briefCallRe.ReplaceAllString(m[1], "")
-			if !briefIDRe.MatchString(s) {
+			if !briefIDRe.MatchString(s) || !briefIDMark.MatchString(s) {
 				continue
 			}
 			if i := strings.LastIndex(s, "."); i >= 0 {
 				s = s[i+1:]
 			}
-			if len(s) < 4 || !briefIDMark.MatchString(s) {
+			if len(s) < 4 {
 				continue
 			}
 			if !seen[s] {
@@ -54,7 +56,10 @@ func briefIDs(text string) []string {
 			}
 		}
 	}
-	return ids
+	if fence {
+		return nil, errors.New("a code fence is never closed")
+	}
+	return ids, nil
 }
 
 // reportMissingIDs prints one line naming every identifier of the brief's Decisions that git grep does not find in the
@@ -65,7 +70,11 @@ func reportMissingIDs(prefix, main, briefPath, base string, out, warn io.Writer)
 		fmt.Fprintf(warn, "%s: warning: Decisions names not checked: %v\n", prefix, err)
 		return
 	}
-	ids := briefIDs(string(text))
+	ids, err := briefIDs(string(text))
+	if err != nil {
+		fmt.Fprintf(warn, "%s: warning: Decisions names not checked: %v\n", prefix, err)
+		return
+	}
 	if len(ids) == 0 {
 		return
 	}
@@ -78,19 +87,24 @@ func reportMissingIDs(prefix, main, briefPath, base string, out, warn io.Writer)
 		fmt.Fprintf(warn, "%s: warning: Decisions names not checked: %v\n", prefix, err)
 		return
 	}
-	git := func(args ...string) *exec.Cmd {
+	git := func(args ...string) (string, error) { // the error names git's own stderr, so a warning says why
 		c := exec.Command("git", append([]string{"-C", main}, args...)...)
-		c.Env = env
-		return c
+		var errb bytes.Buffer
+		c.Env, c.Stderr = env, &errb
+		out, err := c.Output()
+		if msg := strings.TrimSpace(errb.String()); err != nil && msg != "" {
+			err = fmt.Errorf("%w: %s", err, repo.OneLine(msg, 200))
+		}
+		return string(out), err
 	}
-	short, err := git("rev-parse", "--short", "--verify", base+"^{commit}").Output()
+	short, err := git("rev-parse", "--short", "--verify", base+"^{commit}")
 	if err != nil {
-		fmt.Fprintf(warn, "%s: warning: Decisions names not checked: Base %s is not a commit here: %v\n", prefix, base, err)
+		fmt.Fprintf(warn, "%s: warning: Decisions names not checked: Base %s: %v\n", prefix, base, err)
 		return
 	}
 	var missing []string
 	for _, id := range ids {
-		err := git("grep", "-q", "-F", "-e", id, base, "--").Run()
+		_, err := git("grep", "-q", "-F", "-e", id, base, "--")
 		var ee *exec.ExitError
 		switch {
 		case err == nil:
