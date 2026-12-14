@@ -142,7 +142,8 @@ func shipRun(args []string, out io.Writer) (code int) {
 		}
 	}
 	say("checking that the merge is in origin/main")
-	if _, _, c := run("git", "-C", root, "fetch", "-q", "--tags", "origin"); c != 0 {
+	if _, e, c := run("git", "-C", root, "fetch", "-q", "--tags", "origin"); c != 0 {
+		fmt.Fprint(out, e)
 		return fail("FETCH FAILED", 3)
 	}
 	shaArgs := []string{"pr", "view", pr, "-R", repo, "--json", "mergeCommit", "-q", ".mergeCommit.oid"}
@@ -280,11 +281,11 @@ func originMain(root string, out io.Writer) (string, int) {
 // It installs nothing: the installed binary already carries the commit, and its describe name updates at the next install.
 func release(args []string, out io.Writer) int {
 	fail := func(msg string, c int) int { fmt.Fprintln(out, msg); return c }
-	notes, version := "", ""
+	notes, version, notesSet := "", "", false
 	for i := 0; i < len(args); i++ {
 		switch a := args[i]; {
-		case a == "--notes-file" && i+1 < len(args) && notes == "":
-			notes = args[i+1]
+		case a == "--notes-file" && i+1 < len(args) && args[i+1] != "" && !notesSet: // an empty path (an unset variable) is never "no notes"
+			notes, notesSet = args[i+1], true
 			i++
 		case semverRe.MatchString(a) && version == "":
 			version = a
@@ -302,7 +303,9 @@ func release(args []string, out io.Writer) int {
 	if c != 0 {
 		return c
 	}
-	if _, _, c := run("git", "-C", root, "fetch", "-q", "--tags", "origin"); c != 0 {
+	// git's reason is shown: a local v* tag naming another commit than origin's ("would clobber existing tag") fails here
+	if _, e, c := run("git", "-C", root, "fetch", "-q", "--tags", "origin"); c != 0 {
+		fmt.Fprint(out, e)
 		return fail("FETCH FAILED", 3)
 	}
 	head, c := originMain(root, out)
@@ -375,10 +378,12 @@ func release(args []string, out io.Writer) int {
 		fmt.Fprint(out, o, e)
 		return fail("RELEASE FAILED", 2)
 	}
-	if _, _, c := run("git", "-C", root, "fetch", "-q", "--tags", "origin"); c != 0 {
-		return fail("FETCH FAILED", 3)
-	}
 	fmt.Fprintf(out, "released %s at %s\n", tag, short)
+	// the release exists whatever the fetch does: a failed fetch only leaves the local tag missing, so it is a note
+	if _, e, c := run("git", "-C", root, "fetch", "-q", "--tags", "origin"); c != 0 {
+		fmt.Fprint(out, e)
+		fmt.Fprintf(out, "NOTE: %s is released on GitHub, but fetching its tag failed; run git fetch --tags origin\n", tag)
+	}
 	fmt.Fprintln(out, "DONE")
 	return 0
 }

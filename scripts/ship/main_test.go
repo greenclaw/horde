@@ -49,12 +49,14 @@ case "$1" in
 rev-parse) case "$*" in *git-common-dir*) echo "$FAKE_ROOT/.git";; *--short*) echo "$FAKE_SHORT";; *"origin/main^{commit}"*) [ -n "$FAKE_RESOLVE_ERR" ] && { echo "$FAKE_RESOLVE_ERR" >&2; exit 128; }; echo "$FAKE_MAIN";; *--verify*) eval last=\${$#}; name=${last%"^{commit}"}; name=${name#refs/tags/}
   for p in $FAKE_LOCAL_TAGS; do [ "${p%%=*}" = "$name" ] && { echo "${p#*=}"; exit 0; }; done; exit 1;; esac;;
 ls-remote) [ -n "$FAKE_LSREMOTE_FAIL" ] && { echo "fatal: could not read from remote" >&2; exit 128; }
-  for t in $(printf '%s\n' "$FAKE_TAGS"); do printf '1111111111111111111111111111111111111111\trefs/tags/%s\n' "$t"; done
+  for t in $(printf '%s\n' "$FAKE_TAGS"); do printf 'c-%s\trefs/tags/%s\n' "$t" "$t"; done
   for t in $FAKE_POINTS_AT; do printf '%s\trefs/tags/%s\n' "$FAKE_MAIN" "$t"; done
   for t in $FAKE_ANNOTATED; do printf '2222222222222222222222222222222222222222\trefs/tags/%s\n%s\trefs/tags/%s^{}\n' "$t" "$FAKE_MAIN" "$t"; done
   [ -f "$FAKE_DIR/released" ] && awk '{print $2"\trefs/tags/"$1}' "$FAKE_DIR/released"; exit 0;;
 rev-list) [ -n "$FAKE_REVLIST_FAIL" ] && { echo "fatal: bad revision" >&2; exit 128; }; echo "${FAKE_NEW:-3}";;
-fetch) exit ${FAKE_FETCH_RC:-0};;
+fetch) n=$(cat "$FAKE_DIR/fetchn" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$FAKE_DIR/fetchn"
+  [ "$n" -ge "${FAKE_FETCH_FAIL_FROM:-999}" ] && { echo "${FAKE_FETCH_ERR:-fatal: unable to access origin}" >&2; exit 1; }
+  [ -n "$FAKE_FETCH_ERR" ] && echo "$FAKE_FETCH_ERR" >&2; exit ${FAKE_FETCH_RC:-0};;
 merge-base) case "$*" in *"is-ancestor main "*) exit ${FAKE_FF_RC:-0};; *" main") exit ${FAKE_BEHIND_RC:-0};; *) exit ${FAKE_INMAIN_RC:-0};; esac;;
 symbolic-ref) echo "${FAKE_BRANCH:-main}";;
 status) printf '%s' "$FAKE_DIRTY";;
@@ -448,6 +450,7 @@ func TestFailedFastForwardIsANoteWithTheErrorThenDone(t *testing.T) {
 
 func TestUsage(t *testing.T) {
 	for _, a := range [][]string{{}, {"x"}, {"1", "2"}, {""}} {
+		newRig(t) // fakes on PATH: a regression must not reach the real git and gh
 		if code := ship(a, &strings.Builder{}); code != 64 {
 			t.Errorf("%v: %d", a, code)
 		}
@@ -579,7 +582,7 @@ func TestReleaseTagsNextPatchAtOriginMain(t *testing.T) {
 		t.Errorf("%s\ncalls:\n%s", out, strings.Join(r.calls(), "\n"))
 	}
 	root := "git -C " + filepath.Join(r.dir, "root") + " "
-	if r.count(root+"fetch -q --tags origin") != 2 || r.count(root+"rev-list --count 1111111111111111111111111111111111111111..9f8e7d6000") != 1 {
+	if r.count(root+"fetch -q --tags origin") != 2 || r.count(root+"rev-list --count c-v0.1.10..9f8e7d6000") != 1 {
 		t.Errorf("fetches or new-commit count:\n%s", strings.Join(r.calls(), "\n"))
 	}
 }
@@ -700,17 +703,33 @@ func TestReleaseUnresolvableOriginMainOrFailedFetch(t *testing.T) {
 	}
 	r = newRig(t)
 	t.Setenv("FAKE_FETCH_RC", "1")
-	r.doArgs([]string{"--release"}, 3, "FETCH FAILED")
-	if r.count("gh release") != 0 {
-		t.Error("released after a failed fetch")
+	t.Setenv("FAKE_FETCH_ERR", "! [rejected] v0.1.4 -> v0.1.4 (would clobber existing tag)")
+	out = r.doArgs([]string{"--release"}, 3, "FETCH FAILED")
+	if r.count("gh release") != 0 || !strings.Contains(out, "would clobber existing tag") {
+		t.Errorf("released after a failed fetch, or git's reason dropped:\n%s", out)
 	}
 }
 
+// The release exists once gh made it: a failed fetch of its tag afterwards is a note, not a failure.
+func TestReleaseFetchFailureAfterCreateIsANote(t *testing.T) {
+	r := newRig(t)
+	t.Setenv("FAKE_TAGS", "v0.1.4")
+	t.Setenv("FAKE_FETCH_FAIL_FROM", "2")
+	out := r.doArgs([]string{"--release"}, 0, "DONE")
+	if r.count("gh release create v0.1.5 ") != 1 || !strings.Contains(out, "released v0.1.5 at 9f8e7d6") ||
+		!strings.Contains(out, "NOTE: v0.1.5 is released on GitHub, but fetching its tag failed") || !strings.Contains(out, "fatal: unable to access origin") {
+		t.Errorf("%s", out)
+	}
+}
+
+// Usage errors call nothing; the rig keeps a regression from reaching the real git and gh.
 func TestReleaseUsage(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "none.md")
-	for _, a := range [][]string{{"--release", "x"}, {"--release", "0.3.0"}, {"--release", "--notes-file"}, {"--release", "v1.0.0", "v1.0.1"}, {"--release", "--notes-file", missing}, {"7", "--release"}} {
-		if code := ship(a, &strings.Builder{}); code != 64 {
-			t.Errorf("%v: %d", a, code)
+	for _, a := range [][]string{{"--release", "x"}, {"--release", "0.3.0"}, {"--release", "--notes-file"}, {"--release", "--notes-file", ""}, {"--release", "--notes-file", "", "v1.0.0"},
+		{"--release", "v1.0.0", "v1.0.1"}, {"--release", "--notes-file", missing}, {"7", "--release"}} {
+		r := newRig(t)
+		if code := ship(a, &strings.Builder{}); code != 64 || r.count("gh ") != 0 || r.count("git ") != 0 {
+			t.Errorf("%v: %d, calls:\n%s", a, code, strings.Join(r.calls(), "\n"))
 		}
 	}
 }
