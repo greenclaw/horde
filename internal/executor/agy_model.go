@@ -64,13 +64,20 @@ func AgyModelCheck(model string) string {
 	return msg
 }
 
-// agyBar is the status bar: the lowest pane line with at least two │ separators, so a line agy draws below it is
-// skipped and a box of model names above it (a picker) is never read; "" when there is none.
+// agyBarEnd is the last field of agy's status bar, its quota ("100%q" in "… │ Gemini 4 Neon (High) │ 100%q", two live
+// panes on 2026-12-14).
+var agyBarEnd = regexp.MustCompile(`^[0-9]+%q$`)
+
+// agyBar is the status bar: the lowest pane line with at least two │ separators that does not start with │ (a box or
+// picker row does) and whose last field is the quota; a line agy draws below it is skipped, a table row is never taken
+// for it, and "" when there is none, so a layout change refuses or stays unproven instead of proving from another line.
 func agyBar(pane string) string {
 	lines := strings.Split(pane, "\n")
 	for i := len(lines) - 1; i >= 0; i-- {
-		if strings.Count(lines[i], "│") >= 2 {
-			return strings.TrimSpace(lines[i])
+		l := strings.TrimSpace(lines[i])
+		fs := strings.Split(l, "│")
+		if len(fs) >= 3 && !strings.HasPrefix(l, "│") && agyBarEnd.MatchString(strings.TrimSpace(fs[len(fs)-1])) {
+			return l
 		}
 	}
 	return ""
@@ -139,7 +146,7 @@ func runAgyModel(dir string, sess deck.DeckSession, model, reason string, stdout
 			return "", fmt.Sprintf("no model agy lists in the status bar %q", repo.FirstRunes(b, 200))
 		}
 		lines := strings.Split(strings.TrimRight(pane, " \r\n"), "\n")
-		return "", fmt.Sprintf("no status bar (a line with │ fields) in the pane; last line %q", repo.FirstRunes(strings.TrimSpace(lines[len(lines)-1]), 200))
+		return "", fmt.Sprintf("no status bar (a line of │ fields ending in the quota, such as 100%%q) in the pane; last line %q", repo.FirstRunes(strings.TrimSpace(lines[len(lines)-1]), 200))
 	}
 	cur, why := bar()
 	switch {
@@ -158,11 +165,11 @@ func runAgyModel(dir string, sess deck.DeckSession, model, reason string, stdout
 	if strings.HasPrefix(verdict, "failed:") { // agent-deck failed; the line may still have been typed, so the bar is read
 		failed = "send " + verdict + "; "
 	}
-	seen, why := cur, ""
+	seen, why, read := cur, "", false // read: a bar was read after the send
 	for deadline := time.Now().Add(agyProofLimit); ; time.Sleep(agyProofEvery) {
 		var name string
 		if name, why = bar(); why == "" {
-			seen = name
+			seen, read = name, true
 		}
 		if seen == want || !time.Now().Before(deadline) {
 			break
@@ -172,6 +179,9 @@ func runAgyModel(dir string, sess deck.DeckSession, model, reason string, stdout
 		row.Result = "switched: status bar shows " + want
 	} else {
 		row.Result = fmt.Sprintf("not proven: %sstatus bar still shows %s after %s", failed, seen, agyProofLimit)
+		if !read {
+			row.Result = fmt.Sprintf("not proven: %sthe status bar was not read after the send in %s (before it: %s)", failed, agyProofLimit, cur)
+		}
 		if why != "" {
 			row.Result += "; last read: " + why
 		}

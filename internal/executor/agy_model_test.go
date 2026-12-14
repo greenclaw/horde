@@ -128,3 +128,27 @@ func TestAgyModelSendFailureNamedFirst(t *testing.T) {
 		t.Errorf("row %+v", row)
 	}
 }
+
+// A table or picker row with │ on both ends is never the bar, even when it is the lowest line and names the target.
+func TestAgyBarIgnoresTableRows(t *testing.T) {
+	ms := []agyModel{{"gemini-pro-orchestrator-neon", "Orchestrator (Neon)"}}
+	for _, pane := range []string{"x │ Gemini │ 1%q\n│ Orchestrator (Neon) │\n", "│ a │ Orchestrator (Neon) │ 1%q\n", "a │ Orchestrator (Neon) │ ready\n"} {
+		if got, ok := agyBarModel(pane, ms); ok {
+			t.Errorf("%q: read %q as the bar's model", pane, got)
+		}
+	}
+}
+
+// After the send no bar is readable: the result says so instead of claiming the bar still shows the old model.
+func TestAgyModelNoReadAfterSend(t *testing.T) {
+	r := agyModelRig(t, "x │ Gemini 4 Neon (High) │ 1%q")
+	testkit.Write(t, filepath.Join(r.fake, "pane-after.txt"), "│ Orchestrator (Neon) │\n")
+	code, _, errOut := runModel(r, "gemini-pro-orchestrator-neon")
+	want := "not proven: the status bar was not read after the send in 100ms (before it: Gemini 4 Neon (High)); last read: no status bar"
+	if code != 1 || !strings.Contains(errOut, want) {
+		t.Fatalf("code %d err %q", code, errOut)
+	}
+	if row := r.lastRow(); !strings.HasPrefix(row.Result, want) {
+		t.Errorf("row %+v", row)
+	}
+}
