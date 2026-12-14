@@ -257,9 +257,13 @@ func initRepoAsk(dir string, ask func(tmpl string, lines []derived) []derived) (
 	case err != nil:
 		return nil, err
 	default:
-		if updated, addedKeys := syncProfile(string(current), profileMD); len(addedKeys) > 0 {
+		pruned, removed := dropRetiredKeys(string(current))
+		if updated, addedKeys := syncProfile(pruned, profileMD); len(addedKeys) > 0 || len(removed) > 0 {
 			if err := repo.WriteAtomic(profile, []byte(updated)); err != nil {
 				return nil, err
+			}
+			for _, text := range removed {
+				actions = append(actions, fmt.Sprintf("updated %s: removed retired key %s", profile, text))
 			}
 			for _, key := range addedKeys {
 				actions = append(actions, fmt.Sprintf("updated %s: added missing key %s", profile, key))
@@ -268,12 +272,12 @@ func initRepoAsk(dir string, ask func(tmpl string, lines []derived) []derived) (
 	}
 	if dirty {
 		if err := saveRecord(horde, record); err != nil {
-			return nil, err
+			return actions, err // the files above are written: say what changed (a removed retired key is shown nowhere else)
 		}
 	}
 	added, err := exclude(common)
 	if err != nil {
-		return nil, err
+		return actions, err
 	}
 	if added {
 		actions = append(actions, "excluded .horde/ from git in "+filepath.Join(common, "info", "exclude"))
