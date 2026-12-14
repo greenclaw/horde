@@ -795,8 +795,16 @@ func roundFindings(text string) int {
 
 // sendRound sends the round as horde send does and prints sent, its summary, as the last line.
 func (g *gateRun) sendRound(path string, n int, sent string, failed func(string) int) int {
+	if g.ctx.Err() != nil {
+		fmt.Fprintln(g.stdout, "interrupted")
+		return 130
+	}
 	var sendErr bytes.Buffer
 	if executor.RunSend([]string{g.dir, path}, g.stdout, io.MultiWriter(g.stderr, &sendErr)) != 0 {
+		if g.ctx.Err() != nil {
+			fmt.Fprintln(g.stdout, "interrupted")
+			return 130
+		}
 		return failed(fmt.Sprintf("fix-round-%d.md not delivered: %s", n, sendErr.String()))
 	}
 	fmt.Fprintln(g.stdout, "gate: "+sent+g.sentNote)
