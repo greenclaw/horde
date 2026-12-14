@@ -201,15 +201,45 @@ func shipRun(args []string, out io.Writer) (code int) {
 	return 0
 }
 
+var describeRe = regexp.MustCompile(`^\S+-\d+-g([0-9a-f]{4,40})$`)
+
 // describesHead says whether ver, as `horde version` prints it for a build with a describe name ("<describe> (<short>)",
-// the describe part from `git describe --tags --always`: a tag, or vX.Y.Z-N-g<short> on an untagged commit), names head.
+// the describe part from `git describe --tags --always`: a tag, or <tag>-N-g<abbrev> on an untagged commit), names head.
+// The -g form is matched as a prefix of head without git, so an abbreviation that has become ambiguous since the build
+// still passes; a bare tag must resolve, as refs/tags/<tag>, to head.
 func describesHead(root, head, ver, short string) bool {
 	desc, ok := strings.CutSuffix(ver, " ("+short+")")
-	if !ok || desc == "" || strings.HasPrefix(desc, "-") || strings.ContainsAny(desc, " \t\n") {
+	if !ok || desc == "" || strings.ContainsAny(desc, " \t\n") {
 		return false
 	}
-	got, _, c := run("git", "-C", root, "rev-parse", "--verify", "-q", desc+"^{commit}")
+	if m := describeRe.FindStringSubmatch(desc); m != nil {
+		return strings.HasPrefix(head, m[1])
+	}
+	got, _, c := run("git", "-C", root, "rev-parse", "--verify", "-q", "refs/tags/"+desc+"^{commit}")
 	return c == 0 && strings.TrimSpace(got) == head
+}
+
+// remoteTags maps each vX.Y.Z tag of `git ls-remote --tags` output to the commit it names (an annotated tag's peeled ^{} line wins).
+func remoteTags(lsRemote string) map[string]string {
+	m := map[string]string{}
+	for _, line := range strings.Split(lsRemote, "\n") {
+		f := strings.Fields(line)
+		if len(f) != 2 {
+			continue
+		}
+		name, ok := strings.CutPrefix(f[1], "refs/tags/")
+		if !ok {
+			continue
+		}
+		name, peeled := strings.CutSuffix(name, "^{}")
+		if !semverRe.MatchString(name) {
+			continue
+		}
+		if _, seen := m[name]; peeled || !seen {
+			m[name] = f[0]
+		}
+	}
+	return m
 }
 
 // rootAndRepo finds the main checkout and the GitHub repository; a non-zero code has its line printed.
@@ -292,26 +322,32 @@ func release(args []string, out io.Writer) int {
 		}
 		return o, c == 0
 	}
-	pointsAt, ok := git("tag", "--points-at", head)
+	// origin's tags, not the local ones: a local tag missing on origin (or deleted there) would skew every step below
+	ls, ok := git("ls-remote", "--tags", "origin", "refs/tags/v*")
 	if !ok {
 		return fail("CANNOT LIST TAGS", 2)
 	}
-	if t := existingSemverTag(pointsAt); t != "" {
+	tags := remoteTags(ls)
+	var all, at []string
+	for name, commit := range tags {
+		all = append(all, name)
+		if commit == head {
+			at = append(at, name)
+		}
+	}
+	if t := existingSemverTag(strings.Join(at, "\n")); t != "" {
 		return fail(fmt.Sprintf("already released %s at %s", t, short), 0)
 	}
-	allTags, ok := git("tag", "-l", "v*")
-	if !ok {
-		return fail("CANNOT LIST TAGS", 2)
-	}
+	allTags := strings.Join(all, "\n")
 	highest := existingSemverTag(allTags)
 	if highest != "" {
-		n, ok := git("rev-list", "--count", highest+".."+head)
+		n, ok := git("rev-list", "--count", tags[highest]+".."+head)
 		if !ok {
 			return fail("CANNOT LIST TAGS", 2)
 		}
-		if strings.TrimSpace(n) == "0" {
+		if strings.TrimSpace(n) == "0" { // a no-op like "already released": nothing failed
 			fmt.Fprintf(out, "release: origin/main %s has no commit since %s\n", short, highest)
-			return fail("NOTHING TO RELEASE", 2)
+			return fail("NOTHING TO RELEASE", 0)
 		}
 	}
 	tag := nextSemverTag(allTags)
@@ -322,6 +358,11 @@ func release(args []string, out io.Writer) int {
 			}
 		}
 		tag = version
+	}
+	// a local tag of that name (not on origin, or it would not be above the highest) breaks the fetch after the release
+	if o, _, c := run("git", "-C", root, "rev-parse", "--verify", "-q", "refs/tags/"+tag+"^{commit}"); c == 0 {
+		fmt.Fprintf(out, "release: tag %s exists in the local repository (%s) but not on origin; delete it or name another version\n", tag, strings.TrimSpace(o))
+		return fail("LOCAL TAG EXISTS", 2)
 	}
 	fmt.Fprintf(out, "release: creating %s at %s\n", tag, short)
 	ra := []string{"release", "create", tag, "-R", repo, "--target", head, "--title", tag}

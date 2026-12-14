@@ -46,7 +46,13 @@ const fakeGit = `#!/bin/sh
 echo "git $*" >> "$FAKE_LOG"
 [ "$1" = -C ] && shift 2
 case "$1" in
-rev-parse) case "$*" in *git-common-dir*) echo "$FAKE_ROOT/.git";; *--short*) echo "$FAKE_SHORT";; *"origin/main^{commit}"*) [ -n "$FAKE_RESOLVE_ERR" ] && { echo "$FAKE_RESOLVE_ERR" >&2; exit 128; }; echo "$FAKE_MAIN";; *--verify*) echo "${FAKE_DESCRIBED:-$FAKE_MAIN}";; esac;;
+rev-parse) case "$*" in *git-common-dir*) echo "$FAKE_ROOT/.git";; *--short*) echo "$FAKE_SHORT";; *"origin/main^{commit}"*) [ -n "$FAKE_RESOLVE_ERR" ] && { echo "$FAKE_RESOLVE_ERR" >&2; exit 128; }; echo "$FAKE_MAIN";; *--verify*) eval last=\${$#}; name=${last%"^{commit}"}; name=${name#refs/tags/}
+  for p in $FAKE_LOCAL_TAGS; do [ "${p%%=*}" = "$name" ] && { echo "${p#*=}"; exit 0; }; done; exit 1;; esac;;
+ls-remote) [ -n "$FAKE_LSREMOTE_FAIL" ] && { echo "fatal: could not read from remote" >&2; exit 128; }
+  for t in $(printf '%s\n' "$FAKE_TAGS"); do printf '1111111111111111111111111111111111111111\trefs/tags/%s\n' "$t"; done
+  for t in $FAKE_POINTS_AT; do printf '%s\trefs/tags/%s\n' "$FAKE_MAIN" "$t"; done
+  for t in $FAKE_ANNOTATED; do printf '2222222222222222222222222222222222222222\trefs/tags/%s\n%s\trefs/tags/%s^{}\n' "$t" "$FAKE_MAIN" "$t"; done
+  [ -f "$FAKE_DIR/released" ] && awk '{print $2"\trefs/tags/"$1}' "$FAKE_DIR/released"; exit 0;;
 rev-list) [ -n "$FAKE_REVLIST_FAIL" ] && { echo "fatal: bad revision" >&2; exit 128; }; echo "${FAKE_NEW:-3}";;
 fetch) exit ${FAKE_FETCH_RC:-0};;
 merge-base) case "$*" in *"is-ancestor main "*) exit ${FAKE_FF_RC:-0};; *" main") exit ${FAKE_BEHIND_RC:-0};; *) exit ${FAKE_INMAIN_RC:-0};; esac;;
@@ -54,7 +60,6 @@ symbolic-ref) echo "${FAKE_BRANCH:-main}";;
 status) printf '%s' "$FAKE_DIRTY";;
 merge) [ -n "$FAKE_FF_HANG" ] && exec sleep 30; [ -n "$FAKE_FF_ERR" ] && { echo "$FAKE_FF_ERR" >&2; exit 1; }; exit 0;;
 worktree) case "$2" in add) [ -n "$FAKE_WT_FAIL" ] && exit 1; exit 0;; remove) [ -n "$FAKE_WT_FAIL" ] && exit 1; rm -rf "$4"; exit 0;; esac;;
-tag) [ "$2" = "$FAKE_TAG_FAIL" ] && { echo "fatal: tag lookup broke" >&2; exit 128; }; case "$2" in --points-at*) printf '%s\n' "$FAKE_POINTS_AT"; if [ -f "$FAKE_DIR/released" ]; then awk -v c="$3" '$2==c{print $1}' "$FAKE_DIR/released"; fi;; -l*) printf '%s\n' "$FAKE_TAGS";; esac;;
 diff) printf '%s' "$FAKE_DIFF";;
 esac
 `
@@ -156,7 +161,7 @@ func (r *rig) doArgs(args []string, wantCode int, wantLast string) string {
 	if code != wantCode || lines[len(lines)-1] != wantLast {
 		r.t.Errorf("want %d %q, got %d:\n%s", wantCode, wantLast, code, out.String())
 	}
-	allowed := map[string]bool{"rev-parse": true, "fetch": true, "merge-base": true, "worktree": true, "diff": true, "tag": true, "rev-list": true, "symbolic-ref": true, "status": true, "merge": true}
+	allowed := map[string]bool{"rev-parse": true, "fetch": true, "merge-base": true, "worktree": true, "diff": true, "ls-remote": true, "rev-list": true, "symbolic-ref": true, "status": true, "merge": true}
 	wt := ""
 	for _, l := range r.calls() {
 		f := strings.Fields(l)
@@ -521,22 +526,39 @@ func TestShipCreatesNoRelease(t *testing.T) {
 	if r.count("gh release") != 0 || r.count(root+"tag") != 0 {
 		t.Errorf("a ship tagged or released:\n%s", strings.Join(r.calls(), "\n"))
 	}
-	if r.count(root+"rev-parse --verify -q v0.2.8-3-g9f8e7d6^{commit}") != 1 {
-		t.Errorf("the describe part was not resolved:\n%s", strings.Join(r.calls(), "\n"))
+}
+
+// A bare tag as the describe part must name the shipped commit through refs/tags; the -g form is matched without git,
+// so an abbreviation that became ambiguous after the build still passes.
+func TestInstalledVersionNamesHead(t *testing.T) {
+	r := newRig(t)
+	t.Setenv("FAKE_VERSION", "v0.2.8 (9f8e7d6)")
+	t.Setenv("FAKE_LOCAL_TAGS", "v0.2.7=1111111000 v0.2.8=9f8e7d6000")
+	r.do(0, "DONE")
+	if r.count("git -C "+filepath.Join(r.dir, "root")+" rev-parse --verify -q refs/tags/v0.2.8^{commit}") != 1 {
+		t.Errorf("the tag was not resolved:\n%s", strings.Join(r.calls(), "\n"))
+	}
+	r = newRig(t)
+	t.Setenv("FAKE_VERSION", "v0.2.8-3-g9f8e7d6 (9f8e7d6)")
+	r.do(0, "DONE")
+	if n := r.count("git -C " + filepath.Join(r.dir, "root") + " rev-parse --verify -q"); n != 0 {
+		t.Errorf("the -g form asked git %d times", n)
 	}
 }
 
 // The version must name the shipped commit both in its parentheses and in its describe part.
 func TestInstalledVersionOfAnotherCommitFails(t *testing.T) {
 	for name, c := range map[string][2]string{
-		"describe of another commit": {"v0.2.7 (9f8e7d6)", "1111111000"},
-		"another short":              {"v0.2.8-3-g9f8e7d6 (1234567)", ""},
-		"option-like describe":       {"--all (9f8e7d6)", ""},
+		"tag of another commit": {"v0.2.7 (9f8e7d6)", "v0.2.7=1111111000"},
+		"unknown tag":           {"v0.2.9 (9f8e7d6)", "v0.2.7=1111111000"},
+		"-g of another commit":  {"v0.2.8-3-g1234567 (9f8e7d6)", ""},
+		"another short":         {"v0.2.8-3-g9f8e7d6 (1234567)", ""},
+		"option-like describe":  {"--all (9f8e7d6)", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newRig(t)
 			t.Setenv("FAKE_VERSION", c[0])
-			t.Setenv("FAKE_DESCRIBED", c[1])
+			t.Setenv("FAKE_LOCAL_TAGS", c[1])
 			r.do(2, "INSTALLED BINARY IS NOT MAIN")
 			if r.count("horde init") != 0 {
 				t.Error("init ran")
@@ -557,7 +579,7 @@ func TestReleaseTagsNextPatchAtOriginMain(t *testing.T) {
 		t.Errorf("%s\ncalls:\n%s", out, strings.Join(r.calls(), "\n"))
 	}
 	root := "git -C " + filepath.Join(r.dir, "root") + " "
-	if r.count(root+"fetch -q --tags origin") != 2 || r.count(root+"rev-list --count v0.1.10..9f8e7d6000") != 1 {
+	if r.count(root+"fetch -q --tags origin") != 2 || r.count(root+"rev-list --count 1111111111111111111111111111111111111111..9f8e7d6000") != 1 {
 		t.Errorf("fetches or new-commit count:\n%s", strings.Join(r.calls(), "\n"))
 	}
 }
@@ -600,11 +622,40 @@ func TestReleaseVersionMustBeAboveTheHighestTag(t *testing.T) {
 
 func TestReleaseAlreadyTaggedHead(t *testing.T) {
 	r := newRig(t)
+	t.Setenv("FAKE_TAGS", "v0.1.3")
 	t.Setenv("FAKE_POINTS_AT", "v0.1.4")
-	t.Setenv("FAKE_TAGS", "v0.1.4")
 	r.doArgs([]string{"--release"}, 0, "already released v0.1.4 at 9f8e7d6")
 	if r.count("gh release") != 0 {
 		t.Errorf("released twice:\n%s", strings.Join(r.calls(), "\n"))
+	}
+}
+
+// An annotated tag on origin counts by its peeled commit.
+func TestReleaseAnnotatedTagAtHead(t *testing.T) {
+	r := newRig(t)
+	t.Setenv("FAKE_ANNOTATED", "v0.1.4")
+	r.doArgs([]string{"--release"}, 0, "already released v0.1.4 at 9f8e7d6")
+	if r.count("gh release") != 0 {
+		t.Error("released twice")
+	}
+}
+
+// Local tags never count: a stale local v* tag missing on origin moves neither the next tag nor the base, and a local
+// tag of the chosen name stops the release before gh is called.
+func TestReleaseReadsOriginTagsNotLocalOnes(t *testing.T) {
+	r := newRig(t)
+	t.Setenv("FAKE_TAGS", "v0.1.4")
+	t.Setenv("FAKE_LOCAL_TAGS", "v0.9.0=3333333000")
+	r.doArgs([]string{"--release"}, 0, "DONE")
+	if r.count("gh release create v0.1.5 ") != 1 {
+		t.Errorf("calls:\n%s", strings.Join(r.calls(), "\n"))
+	}
+	r = newRig(t)
+	t.Setenv("FAKE_TAGS", "v0.1.4")
+	t.Setenv("FAKE_LOCAL_TAGS", "v0.1.5=3333333000")
+	out := r.doArgs([]string{"--release"}, 2, "LOCAL TAG EXISTS")
+	if r.count("gh release") != 0 || !strings.Contains(out, "v0.1.5 exists in the local repository") {
+		t.Errorf("%s\ncalls:\n%s", out, strings.Join(r.calls(), "\n"))
 	}
 }
 
@@ -612,7 +663,7 @@ func TestReleaseWithNoNewCommits(t *testing.T) {
 	r := newRig(t)
 	t.Setenv("FAKE_TAGS", "v0.1.4")
 	t.Setenv("FAKE_NEW", "0")
-	r.doArgs([]string{"--release"}, 2, "NOTHING TO RELEASE")
+	r.doArgs([]string{"--release"}, 0, "NOTHING TO RELEASE")
 	if r.count("gh release") != 0 {
 		t.Errorf("released:\n%s", strings.Join(r.calls(), "\n"))
 	}
@@ -627,7 +678,7 @@ func TestReleaseCreateFailure(t *testing.T) {
 
 // A failed lookup never reads as "no tag" or "new commits": it would release the same commit twice.
 func TestReleaseFailedLookupCreatesNoRelease(t *testing.T) {
-	for name, env := range map[string][2]string{"points-at": {"FAKE_TAG_FAIL", "--points-at"}, "list": {"FAKE_TAG_FAIL", "-l"}, "rev-list": {"FAKE_REVLIST_FAIL", "1"}} {
+	for name, env := range map[string][2]string{"ls-remote": {"FAKE_LSREMOTE_FAIL", "1"}, "rev-list": {"FAKE_REVLIST_FAIL", "1"}} {
 		t.Run(name, func(t *testing.T) {
 			r := newRig(t)
 			t.Setenv("FAKE_TAGS", "v0.1.4")
