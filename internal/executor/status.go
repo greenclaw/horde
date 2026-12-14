@@ -600,6 +600,7 @@ func agyActivityTime(convDir, convID string) (time.Time, error) {
 const (
 	agyLimitHint      = "a Gemini model id (/model <id> sent with horde send) avoids third-party limits"
 	agyLogStartGrace  = time.Minute
+	agyFallbackWindow = 6 * time.Hour
 	agyMaxLogFiles    = 200
 	agyMaxFallbackLog = 50
 	agyLimitMaxRunes  = 300
@@ -641,14 +642,18 @@ func AntigravityLimitNote(r StatusProfileRow) (note, warn string) {
 			since = t.Add(-agyLogStartGrace)
 		}
 	}
-	note, dirWarn := antigravityLimitFromDir(logDir, r.Path, since)
+	fallbackWindow := since.IsZero()
+	if fallbackWindow {
+		since = time.Now().Add(-agyFallbackWindow)
+	}
+	note, dirWarn := antigravityLimitFromDir(logDir, r.Path, since, fallbackWindow)
 	if dirWarn != "" {
 		warnParts = append(warnParts, dirWarn)
 	}
 	return note, strings.Join(warnParts, "; ")
 }
 
-func antigravityLimitFromDir(logDir, tree string, since time.Time) (note, warn string) {
+func antigravityLimitFromDir(logDir, tree string, since time.Time, fallbackWindow bool) (note, warn string) {
 	entries, err := os.ReadDir(logDir)
 	if err != nil {
 		return "", fmt.Sprintf("antigravity log dir %s: %v", logDir, err)
@@ -694,7 +699,7 @@ func antigravityLimitFromDir(logDir, tree string, since time.Time) (note, warn s
 		return cands[i].name > cands[j].name
 	})
 	capN := agyMaxLogFiles
-	if since.IsZero() {
+	if fallbackWindow {
 		capN = agyMaxFallbackLog
 	}
 	if len(cands) > capN {
@@ -767,9 +772,8 @@ func scanAgyLimitLog(path, name string, modTime, since time.Time, buf []byte) ([
 	var lastGen time.Time
 	sawInputAfterHit := false
 	err := repo.EachLine(path, buf, func(raw []byte) bool {
-		if bytes.Contains(raw, []byte("workspaceDirs=[")) || bytes.Contains(raw, []byte("for workspace ")) {
+		if bytes.Contains(raw, []byte("workspaceDirs=[")) || bytes.Contains(raw, []byte("Initializing CLI store manager for workspace ")) {
 			workspaces = append(workspaces, parseAgyWorkspaces(string(raw))...)
-			return true
 		}
 		if bytes.Contains(raw, []byte("HandleUserInput called with text:")) {
 			if hit != nil {

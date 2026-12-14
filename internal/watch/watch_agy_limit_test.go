@@ -103,4 +103,14 @@ func TestWatchStalledAntigravityMissingLogDirWarnsAndNotifies(t *testing.T) {
 	if !strings.Contains(out, "WSL3:") || !strings.Contains(out, "log") {
 		t.Errorf("want one warn line for missing agy log dir, got:\n%s", out)
 	}
+
+	// Second tick (in-flight) and third tick (delivered): must not rescan agy logs or repeat the log-dir warn.
+	out2 := r.tick()
+	if strings.Contains(out2, "antigravity log dir") {
+		t.Errorf("in-flight stalled event should not rescan or repeat log-dir warn:\n%s", out2)
+	}
+	out3 := r.tick()
+	if strings.Contains(out3, "antigravity log dir") {
+		t.Errorf("delivered stalled event should not rescan or repeat log-dir warn:\n%s", out3)
+	}
 }

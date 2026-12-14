@@ -1019,16 +1019,23 @@ func collectExecutorEvents(repoTasks map[string][]string, wd *watchDeck, state *
 							}
 						}
 						if !newerSC && !scTimeErr {
+							evID := stalledEventID(taskDir, mtime)
 							text := fmt.Sprintf("%s: Antigravity executor idle since %s without a completion claim; look: horde status %s", taskID, mtime.Format(time.RFC3339), taskDir)
-							limitLine, limitWarn := executor.AntigravityLimitNote(row)
-							if limitWarn != "" {
-								warn("%s: %s", taskID, limitWarn)
-							}
-							if limitLine != "" {
-								text += "; " + limitLine
+							needLimit := slices.Contains(state.SeededRepos, repoCanon) &&
+								!slices.Contains(state.Seeded, evID) &&
+								!state.delivered(evID) &&
+								!slices.ContainsFunc(state.Sends, func(q queuedSend) bool { return slices.Contains(q.Events, evID) })
+							if needLimit {
+								limitLine, limitWarn := executor.AntigravityLimitNote(row)
+								if limitWarn != "" {
+									warn("%s: %s", taskID, limitWarn)
+								}
+								if limitLine != "" {
+									text += "; " + limitLine
+								}
 							}
 							ev := watchEvent{
-								id:       stalledEventID(taskDir, mtime),
+								id:       evID,
 								repo:     filepath.Base(repoCanon),
 								repoPath: repoCanon,
 								text:     text,

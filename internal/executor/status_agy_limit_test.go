@@ -347,18 +347,75 @@ func TestStatusAntigravityLimitUnreadableFileWarnsAndStillMatches(t *testing.T) 
 
 func TestStatusAntigravityLimitBadCreatedAtWarnsAndFallsBack(t *testing.T) {
 	r := newAgyLimitRig(t, "LIM-9", "not-a-timestamp")
-	logPath := filepath.Join(r.logDir, "cli-20261213_234235.log")
-	testkit.Write(t, logPath, fmt.Sprintf("I1213 23:42:35.000000 1 server.go:315] Creating CLI server backend: product=antigravity workspaceDirs=[%s] appDataDir=/tmp/agy\nE1213 23:44:15.000000 493 errorreport.go:282] RESOURCE_EXHAUSTED (code 429): 5-hour third-party usage limit reached. Resets in 4h58m26s.\n", r.worktree))
+	recent := time.Now().Add(-10 * time.Minute).Truncate(time.Second)
+	glogTS := recent.Format("0102 15:04:05") + ".000000"
+	logPath := filepath.Join(r.logDir, "cli-"+recent.Format("20060102_150405")+".log")
+	testkit.Write(t, logPath, fmt.Sprintf("I%s 1 server.go:315] Creating CLI server backend: product=antigravity workspaceDirs=[%s] appDataDir=/tmp/agy\nE%s 493 errorreport.go:282] RESOURCE_EXHAUSTED (code 429): 5-hour third-party usage limit reached. Resets in 4h58m26s.\n", glogTS, r.worktree, glogTS))
+	if err := os.Chtimes(logPath, recent, recent); err != nil {
+		t.Fatal(err)
+	}
 
 	var out, errBuf bytes.Buffer
 	if code := RunStatus([]string{r.taskDir}, &out, &errBuf); code != 0 {
 		t.Fatalf("exit %d (stderr: %s)", code, errBuf.String())
 	}
 	if !strings.Contains(out.String(), "limit: RESOURCE_EXHAUSTED (code 429)") {
-		t.Errorf("bad created_at should fall back and still report limit:\n%s", out.String())
+		t.Errorf("bad created_at should fall back and still report recent limit:\n%s", out.String())
 	}
 	if !strings.Contains(errBuf.String(), "created_at") {
 		t.Errorf("want warn for malformed created_at, got %q", errBuf.String())
+	}
+}
+
+func TestStatusAntigravityLimitMissingCreatedAtIgnoresOlderDayLogs(t *testing.T) {
+	r := newAgyLimitRig(t, "LIM-11", "")
+	oldDay := time.Now().Add(-48 * time.Hour).Truncate(time.Second)
+	glogTS := oldDay.Format("0102 15:04:05") + ".000000"
+
+	// Older-day log matching this workspace: must be excluded by the 6h fallback window.
+	wsOld := filepath.Join(r.logDir, "cli-"+oldDay.Format("20060102_150405")+".log")
+	testkit.Write(t, wsOld, fmt.Sprintf("I%s 1 server.go:315] Creating CLI server backend: product=antigravity workspaceDirs=[%s] appDataDir=/tmp/agy\nE%s 493 errorreport.go:282] RESOURCE_EXHAUSTED (code 429): 5-hour third-party usage limit reached. Resets in 4h58m26s.\n", glogTS, r.worktree, glogTS))
+	if err := os.Chtimes(wsOld, oldDay, oldDay); err != nil {
+		t.Fatal(err)
+	}
+
+	// Older-day unnamed log (no workspace line): must also be excluded by the 6h fallback window.
+	anonOld := filepath.Join(r.logDir, "cli-"+oldDay.Add(time.Minute).Format("20060102_150405")+".log")
+	testkit.Write(t, anonOld, fmt.Sprintf("E%s 493 errorreport.go:282] RESOURCE_EXHAUSTED (code 429): 5-hour third-party usage limit reached. Resets in 4h58m26s.\n", glogTS))
+	if err := os.Chtimes(anonOld, oldDay, oldDay); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errBuf bytes.Buffer
+	if code := RunStatus([]string{r.taskDir}, &out, &errBuf); code != 0 {
+		t.Fatalf("exit %d (stderr: %s)", code, errBuf.String())
+	}
+	if strings.Contains(out.String(), "limit:") || strings.Contains(out.String(), "RESOURCE_EXHAUSTED") {
+		t.Errorf("missing created_at must ignore older-day logs, got:\n%s", out.String())
+	}
+}
+
+func TestStatusAntigravityLimitLineContainingWorkspaceTextStillMatches(t *testing.T) {
+	created := time.Date(2026, 12, 13, 23, 42, 34, 0, time.Local)
+	r := newAgyLimitRig(t, "LIM-12", created.Format(time.RFC3339))
+
+	logPath := filepath.Join(r.logDir, "cli-20261213_234235.log")
+	logText := strings.Join([]string{
+		fmt.Sprintf("I1213 23:42:35.106491 1 manager.go:615] Initializing CLI store manager for workspace %s", r.worktree),
+		fmt.Sprintf("E1213 23:44:15.483824 493 errorreport.go:282] request failed for workspace %s: RESOURCE_EXHAUSTED (code 429): 5-hour third-party usage limit reached. Resets in 4h58m26s.", r.worktree),
+	}, "\n") + "\n"
+	testkit.Write(t, logPath, logText)
+	logTime := time.Date(2026, 12, 13, 23, 44, 15, 0, time.Local)
+	if err := os.Chtimes(logPath, logTime, logTime); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errBuf bytes.Buffer
+	if code := RunStatus([]string{r.taskDir}, &out, &errBuf); code != 0 {
+		t.Fatalf("exit %d (stderr: %s)", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "limit: RESOURCE_EXHAUSTED (code 429): 5-hour third-party usage limit reached.") {
+		t.Errorf("limit line containing 'for workspace ' must still match:\n%s", out.String())
 	}
 }
 
