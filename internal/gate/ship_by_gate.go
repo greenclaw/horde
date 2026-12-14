@@ -36,10 +36,12 @@ const cleanLine = "gate: clean, ready for the lead's ship"
 func (g *gateRun) shipByGate() int {
 	main, profile, on := g.shipKey()
 	if !on {
+		g.cleanNotes(profile)
 		fmt.Fprintln(g.stdout, cleanLine)
 		return 0
 	}
 	if g.mode != "session" || profileKey(profile, "Ship command") == "" {
+		g.cleanNotes(profile)
 		fmt.Fprintln(g.stdout, cleanLine+" (Ship by gate needs Mode: session and a Ship command)")
 		return 0
 	}
@@ -51,6 +53,7 @@ func (g *gateRun) shipByGate() int {
 	if err != nil {
 		return g.lead("ship: " + repo.OneLine(err.Error(), 200))
 	}
+	g.cleanNotes(profile)
 	fmt.Fprintf(g.stdout, "gate: clean, running horde ship %s\n", g.dir)
 	out, errOut := &headTail{}, &headTail{}               // the output streams to the lead; only its ends are kept
 	cmd := exec.CommandContext(g.ctx, exe, "ship", g.dir) // nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command -- exe is this binary's own path (os.Executable, or a test's fake); fixed arguments; no shell
