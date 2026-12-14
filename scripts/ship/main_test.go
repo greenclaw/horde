@@ -56,7 +56,8 @@ ls-remote) [ -n "$FAKE_LSREMOTE_FAIL" ] && { echo "fatal: could not read from re
 rev-list) [ -n "$FAKE_REVLIST_FAIL" ] && { echo "fatal: bad revision" >&2; exit 128; }; echo "${FAKE_NEW:-3}";;
 fetch) n=$(cat "$FAKE_DIR/fetchn" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$FAKE_DIR/fetchn"
   [ "$n" -ge "${FAKE_FETCH_FAIL_FROM:-999}" ] && { echo "${FAKE_FETCH_ERR:-fatal: unable to access origin}" >&2; exit 1; }
-  [ -n "$FAKE_FETCH_ERR" ] && echo "$FAKE_FETCH_ERR" >&2; exit ${FAKE_FETCH_RC:-0};;
+  case " $* " in *" -q "*) ;; *) [ -n "$FAKE_FETCH_ERR" ] && echo "$FAKE_FETCH_ERR" >&2;; esac # like git: no ref status line under -q
+  exit ${FAKE_FETCH_RC:-0};;
 merge-base) case "$*" in *"is-ancestor main "*) exit ${FAKE_FF_RC:-0};; *" main") exit ${FAKE_BEHIND_RC:-0};; *) exit ${FAKE_INMAIN_RC:-0};; esac;;
 symbolic-ref) echo "${FAKE_BRANCH:-main}";;
 status) printf '%s' "$FAKE_DIRTY";;
@@ -582,7 +583,7 @@ func TestReleaseTagsNextPatchAtOriginMain(t *testing.T) {
 		t.Errorf("%s\ncalls:\n%s", out, strings.Join(r.calls(), "\n"))
 	}
 	root := "git -C " + filepath.Join(r.dir, "root") + " "
-	if r.count(root+"fetch -q --tags origin") != 2 || r.count(root+"rev-list --count c-v0.1.10..9f8e7d6000") != 1 {
+	if r.count(root+"fetch --tags origin") != 2 || r.count(root+"rev-list --count c-v0.1.10..9f8e7d6000") != 1 {
 		t.Errorf("fetches or new-commit count:\n%s", strings.Join(r.calls(), "\n"))
 	}
 }

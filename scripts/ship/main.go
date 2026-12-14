@@ -142,7 +142,7 @@ func shipRun(args []string, out io.Writer) (code int) {
 		}
 	}
 	say("checking that the merge is in origin/main")
-	if _, e, c := run("git", "-C", root, "fetch", "-q", "--tags", "origin"); c != 0 {
+	if _, e, c := run("git", "-C", root, "fetch", "--tags", "origin"); c != 0 {
 		fmt.Fprint(out, e)
 		return fail("FETCH FAILED", 3)
 	}
@@ -303,8 +303,9 @@ func release(args []string, out io.Writer) int {
 	if c != 0 {
 		return c
 	}
-	// git's reason is shown: a local v* tag naming another commit than origin's ("would clobber existing tag") fails here
-	if _, e, c := run("git", "-C", root, "fetch", "-q", "--tags", "origin"); c != 0 {
+	// git's reason is shown: a local v* tag naming another commit than origin's ("would clobber existing tag") fails here.
+	// No -q on any fetch: at negative verbosity git prints no ref status line, so a rejection would name no tag (output is shown only on failure).
+	if _, e, c := run("git", "-C", root, "fetch", "--tags", "origin"); c != 0 {
 		fmt.Fprint(out, e)
 		return fail("FETCH FAILED", 3)
 	}
@@ -380,7 +381,7 @@ func release(args []string, out io.Writer) int {
 	}
 	fmt.Fprintf(out, "released %s at %s\n", tag, short)
 	// the release exists whatever the fetch does: a failed fetch only leaves the local tag missing, so it is a note
-	if _, e, c := run("git", "-C", root, "fetch", "-q", "--tags", "origin"); c != 0 {
+	if _, e, c := run("git", "-C", root, "fetch", "--tags", "origin"); c != 0 {
 		fmt.Fprint(out, e)
 		fmt.Fprintf(out, "NOTE: %s is released on GitHub, but fetching its tag failed; run git fetch --tags origin\n", tag)
 	}
