@@ -83,10 +83,12 @@ func TestGateRegenOnAGoneBase(t *testing.T) {
 			// silent-failure F2 of 855aae2: an origin that cannot be read is named, not taken for a bad regen.json
 			url := testkit.Git(t, r.mainDir, "remote", "get-url", "origin")
 			testkit.Git(t, r.mainDir, "remote", "set-url", "origin", filepath.Join(t.TempDir(), "gone.git"))
-			if code, out, _ := r.gate(); code != 1 || !strings.Contains(out, "the Base branch could not be resolved on origin (git ls-remote") {
+			if code, out, _ := r.gate(); code != 1 || !strings.Contains(out, "the Base branch could not be resolved on origin (git ls-remote") ||
+				!strings.Contains(out, "; run horde gate again once origin can be read") || strings.Contains(out, "claim completion again") {
 				t.Fatalf("unreadable origin: %d %s", code, out)
 			}
-			if code, out := r.record("smoke", "pass", "ok\n"); code != 1 || !strings.Contains(out, "(regen.json: it merged \"origin/main\", not origin/A, and the Base branch could not be resolved") {
+			if code, out := r.record("smoke", "pass", "ok\n"); code != 1 || !strings.Contains(out, "(regen.json: it merged \"origin/main\", not origin/A, and the Base branch could not be resolved") ||
+				!strings.Contains(out, ": run horde gate --record again once origin can be read") {
 				t.Fatalf("record, unreadable origin: %d %s", code, out)
 			}
 			testkit.Git(t, r.mainDir, "remote", "set-url", "origin", url)
@@ -119,7 +121,7 @@ func TestShipTasksOnAGoneBase(t *testing.T) {
 // Reviewer F1 and silent-failure F1 of 855aae2: a Base branch absent from origin whose merge is not proven (a squash,
 // or a branch never pushed) holds the gate's ship for the lead, with the note as the reason.
 func TestGateUnprovenGoneBaseStopsForTheLead(t *testing.T) {
-	r := newShipGateRig(t, shipOn)
+	r := newShipGateRig(t, shipOn+"Post-accept paths: docs/**\n")
 	bare := filepath.Join(t.TempDir(), "origin.git")
 	testkit.Git(t, r.mainDir, "clone", "-q", "--bare", r.mainDir, bare)
 	testkit.Git(t, r.mainDir, "remote", "add", "origin", bare)
@@ -136,6 +138,10 @@ func TestGateUnprovenGoneBaseStopsForTheLead(t *testing.T) {
 	want := "gate: lead decides (" + strings.TrimSuffix(unprovenNote, "\n") + "; nothing ships on an unproven base: check that A reached main, then run horde ship " + r.taskDir + " yourself)"
 	if code != 3 || last != want || r.shipLog() != "" {
 		t.Fatalf("%d %s\nwant %s", code, out, want)
+	}
+	// reviewer F1 of d553e08: the lead ships by hand, so the clean verdict's notes come with the stop
+	if !strings.Contains(out, "gate: note: docs edits after acceptance (docs/**) go in with horde commit ") {
+		t.Errorf("no clean notes before the stop:\n%s", out)
 	}
 }
 

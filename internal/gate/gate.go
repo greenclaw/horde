@@ -140,6 +140,8 @@ func RunGate(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		// a regeneration moved the tree to its merge; the claim stands for it (regen.json, repo.RegenMerged)
 		to, rerr := regenHead(dir, sc, eff.resolve)
 		switch {
+		case errors.Is(rerr, errBaseUnresolved):
+			return refuse("%v (regen.json: %s); run horde gate again once origin can be read", err, repo.OneLine(rerr.Error(), 200))
 		case rerr != nil:
 			return refuse("%v (regen.json: %s); the executor must claim completion again", err, repo.OneLine(rerr.Error(), 200))
 		case to == "":

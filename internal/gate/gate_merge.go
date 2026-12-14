@@ -73,6 +73,8 @@ func (g *gateRun) afterBase(delivered []sentRow, bad int) int {
 	// a Base branch absent from origin may have shipped (a squash proves nothing) or never been pushed: the gate neither
 	// ships nor says clean on it; the lead checks, then runs horde ship
 	if b := g.effective(); b.Unproven {
+		_, profile, _ := g.shipKey()
+		g.cleanNotes(profile) // the lead ships by hand: the clean verdict's notes are for that ship
 		return g.lead(fmt.Sprintf("%s; nothing ships on an unproven base: check that %s reached %s, then run horde ship %s yourself", b.Note, g.branch, b.Name, g.dir))
 	}
 	return g.shipByGate()
@@ -435,6 +437,10 @@ func zPaths(out string) []string {
 	return slices.DeleteFunc(strings.Split(out, "\x00"), func(p string) bool { return p == "" })
 }
 
+// errBaseUnresolved is regenHead's refusal when the effective base could not be read on origin (a failed ls-remote or
+// fetch, Base.Err): a later run may succeed, while a new claim would drop what regen.json carries.
+var errBaseUnresolved = errors.New("the Base branch could not be resolved on origin")
+
 // regenHead is the head an earlier run's regeneration moved the claimed head sc.Head to (regen.json): "" when there is
 // none for this claim; else the head, once the executor's tree is exactly at it and repo.RegenMerged holds for the
 // profile's Regenerable path and Post-accept paths; err says why not. base is the effective base (effBase.resolve),
@@ -481,7 +487,7 @@ func regenHead(dir string, sc report.StopCheck, base func() repo.Base) (string, 
 	if rec.Ref != "origin/"+m[1] {
 		if b := base(); rec.Ref != "origin/"+b.Name {
 			if b.Err != nil { // a network failure is not a bad record
-				return "", fmt.Errorf("it merged %q, not origin/%s, and the Base branch could not be resolved on origin (%s)", rec.Ref, m[1], repo.OneLine(b.Err.Error(), 200))
+				return "", fmt.Errorf("it merged %q, not origin/%s, and %w (%s)", rec.Ref, m[1], errBaseUnresolved, repo.OneLine(b.Err.Error(), 200))
 			}
 			return "", fmt.Errorf("it merged %q, not origin's branch of the brief's Base line", rec.Ref)
 		}
