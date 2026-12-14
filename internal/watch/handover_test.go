@@ -131,7 +131,7 @@ func TestHandoverAllFourSections(t *testing.T) {
 			fbUnclaimed + "  unclaimed  main  unclaimed bug",
 			fbHeld + "  held until " + holdUntil.Format("2006-01-02") + "  main  waiting for owner",
 			fbActive + "  held until " + shortUntil.Format("2006-01-02") + "  main  digest finding",
-			fbExpired + "  unclaimed  main  expired claim note",
+			fbExpired + "  unclaimed (expired " + expiredUntil.Format("2006-01-02") + ")  main  expired claim note",
 			fbCorrupt + "  unclaimed (corrupt claim)  main  corrupt claim note",
 			"#60  first question",
 			"#61  second question",

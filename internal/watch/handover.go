@@ -64,7 +64,7 @@ func RunHandover(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
-	tasksBody, tasksErr := handoverTasks(main)
+	tasksBody, tasksErr := handoverTasks(main, stderr)
 	writeSection(0, "Unfinished tasks", tasksBody, tasksErr)
 
 	remBody, remErr := handoverReminders(main, dataDir, dataErr)
@@ -82,7 +82,7 @@ func RunHandover(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func handoverTasks(main string) (string, error) {
+func handoverTasks(main string, stderr io.Writer) (string, error) {
 	var out, errb bytes.Buffer
 	if code := ship.RunTasks([]string{main}, &out, &errb); code != 0 {
 		msg := strings.TrimPrefix(strings.TrimSpace(errb.String()), "horde: ")
@@ -90,6 +90,9 @@ func handoverTasks(main string) (string, error) {
 			msg = fmt.Sprintf("tasks exited %d", code)
 		}
 		return "", errors.New(msg)
+	}
+	if errb.Len() > 0 {
+		_, _ = io.Copy(stderr, &errb)
 	}
 	return out.String(), nil
 }
@@ -155,6 +158,8 @@ func handoverFeedback(dataDir string, dataErr error) (string, error) {
 		switch {
 		case readable && now.Before(c.LeaseUntil):
 			status = "held until " + c.LeaseUntil.Local().Format("2006-01-02")
+		case readable:
+			status = "unclaimed (expired " + c.LeaseUntil.Local().Format("2006-01-02") + ")"
 		case found && !readable:
 			status = "unclaimed (corrupt claim)"
 		}
