@@ -451,7 +451,7 @@ func proofOf(entries []Entry, check, tree string, expected int, waiveTree bool, 
 			case s.piped:
 				matched := false
 				for _, st := range s.stages {
-					if st == want {
+					if st == want || (alias != "" && expected == 0 && isAlias(bareCommand(st), alias)) {
 						matched = true
 					}
 				}
@@ -532,8 +532,7 @@ func proofProblem(pr proof, i int, check string, expected int) string {
 	case pr.piped:
 		why = "ran only inside a pipe, which hides the exit code; run the check as its own command without a pipe"
 	case pr.compound != "":
-		why = compoundNote(pr.compound)
-		noExactRun = true
+		why = compoundNote(pr.compound) // no closest hint: the closest is this push itself, whose diff is only the placeholder
 	case pr.otherTree != "" && pr.closest != "" && sameCommand(check, pr.closest):
 		why = "ran in this tree with different arguments (as written only in another tree, " + pr.otherTree + "); run it as written in the tree you are checking"
 		noExactRun = true

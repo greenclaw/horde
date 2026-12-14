@@ -236,7 +236,15 @@ func TestPushThroughCdWrapper(t *testing.T) {
 	for n, cmd := range []string{"(cd {wt} && git push -u origin wt && echo ok)", "(cd {wt} && git add -A && git push -u origin wt)", "git add -A && git push -u origin wt"} {
 		t.Run(fmt.Sprintf("compound row names the reason %d", n), func(t *testing.T) {
 			p := strings.Join(pushProblems(t, ph, row("", cmd)), "\n")
-			if !strings.Contains(p, "which runs other commands besides the push") || strings.Contains(p, "different arguments") {
+			if !strings.Contains(p, "which runs other commands besides the push") || strings.Contains(p, "different arguments") || strings.Contains(p, "missing:") || strings.Contains(p, "closest recorded") {
+				t.Errorf("got %s", p)
+			}
+		})
+	}
+	for n, cmd := range []string{hookWrap("cd {wt} && git push -u origin wt 2>&1 | tail -3"), "git push -u origin wt | tail -1", "(cd {wt} && git push -u origin wt) | tail -1"} {
+		t.Run(fmt.Sprintf("piped push names the pipe %d", n), func(t *testing.T) {
+			p := strings.Join(pushProblems(t, ph, row("", cmd)), "\n")
+			if !strings.Contains(p, "inside a pipe") || strings.Contains(p, "different arguments") || strings.Contains(p, "missing:") {
 				t.Errorf("got %s", p)
 			}
 		})
