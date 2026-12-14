@@ -507,7 +507,7 @@ func beckStart(main, abs, title, profileFlag string, foreign bool, pass []string
 	launch := append([]string{"launch", "-c", "claude", "-t", title, "-g", filepath.Base(main),
 		"-model", "opus", "-effort", "high", "-no-parent", "-json", "-extra-arg", "--settings", "-extra-arg", p.settings,
 		"-instructions-file", p.role}, pass...)
-	out, err := repo.DoneRun(".", "agent-deck", deck.DeckArgs(profile, append(launch, abs)...)...)
+	out, err := deck.Run(".", deck.DeckArgs(profile, append(launch, abs)...)...)
 	if err != nil {
 		return fail("%v", err)
 	}
