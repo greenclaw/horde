@@ -15,6 +15,7 @@ import (
 	"unicode"
 
 	"horde/internal/feedback"
+	"horde/internal/hooks"
 	"horde/internal/report"
 	"horde/internal/testkit"
 )
@@ -1961,8 +1962,45 @@ func TestClaimedEventTextNamesTheExecutorTree(t *testing.T) {
 	if got := claimedEventText("T1", "/m/.horde/tasks/T1", sc); !strings.HasSuffix(got, "--fresh '/x/my wt' --session S1") {
 		t.Error(got)
 	}
+	sc = report.StopCheck{OK: false, GaveUp: true, Problems: []string{"report.json is missing"}, Tree: "/x/wt", Session: "S1"}
+	if got := claimedEventText("T1", "/m/.horde/tasks/T1", sc); !strings.Contains(got, "stop check refused (report.json is missing); read: horde report check /m/.horde/tasks/T1 --fresh /x/wt --session S1") {
+		t.Error(got)
+	}
 	sc.Tree = ""
 	if got := claimedEventText("T1", "/m/.horde/tasks/T1", sc); !strings.HasSuffix(got, "read: horde report check /m/.horde/tasks/T1") {
 		t.Error(got)
+	}
+}
+
+func TestWatchExecClaimedGaveUpNamesTreeAndSession(t *testing.T) {
+	r := newDeckRig(t)
+	r.registerRepos(r.main)
+	r.sessionsFull(fakeFullSession{id: "lead-1", title: "my-lead", profile: "personal", path: r.main, status: "waiting"})
+	r.tick() // seed repo
+
+	wt := r.taskTree("feature/task/G1", "G1")
+	taskDir := r.writeBrief(r.main, "G1", "my-lead")
+	tr := testkit.Transcript(t, testkit.UserLine(testkit.LaunchText(r.main, "G1")), map[string]any{"type": "assistant"})
+	ev := testkit.StopEvent(r.main, tr, "All done. Report: "+filepath.Join(taskDir, "report.json"), map[string]any{"cwd": wt, "session_id": "S-g1"})
+	for i := 0; i < 4; i++ {
+		var out strings.Builder
+		hooks.RunHook("stop", strings.NewReader(ev), &out)
+	}
+
+	sc, err := report.ReadStopCheck(taskDir)
+	if err != nil || !sc.GaveUp || sc.Session != "S-g1" || !repo.SamePath(sc.Tree, wt) {
+		t.Fatalf("unexpected give-up stop-check (err=%v): %+v", err, sc)
+	}
+
+	tickOut := r.tick()
+	if strings.Contains(tickOut, "stop-check.json names no executor tree") {
+		t.Fatalf("unexpected tree warning in watch tick:\n%s", tickOut)
+	}
+	if r.sends() != 1 {
+		t.Fatalf("want 1 send, got %d:\n%s", r.sends(), tickOut)
+	}
+	wantHint := fmt.Sprintf("read: horde report check %s --fresh %s --session S-g1", shellWord(repo.Canon(taskDir)), shellWord(sc.Tree))
+	if msg := r.sent("lead-1"); !strings.Contains(msg, "G1: executor claimed completion, stop check refused (") || !strings.Contains(msg, wantHint) {
+		t.Fatalf("watch notice missing refused claim hint %q:\n%s", wantHint, msg)
 	}
 }
