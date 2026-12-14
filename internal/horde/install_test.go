@@ -341,3 +341,17 @@ func TestSyncProfileAddsPostAcceptPaths(t *testing.T) {
 		t.Errorf("Post-accept paths missing from addedKeys: %v", added)
 	}
 }
+
+func TestDropRetiredKeysLineEndings(t *testing.T) {
+	cases := []struct{ in, want, removed string }{
+		{"a\r\nUse opus for: x\r\nb\r\n", "a\r\nb\r\n", "Use opus for: x"},                              // CRLF kept on the other lines
+		{"a\nDefault executor model: sonnet", "a", "Default executor model: sonnet"},                    // last line, no trailing newline
+		{"## Ship\nUse opus for: x\n  more\n\n  kept\n", "## Ship\n\n  kept\n", "Use opus for: x more"}, // any section; a blank line ends the continuation
+	}
+	for _, c := range cases {
+		got, removed := dropRetiredKeys(c.in)
+		if got != c.want || len(removed) != 1 || removed[0] != c.removed {
+			t.Errorf("dropRetiredKeys(%q) = %q, %q; want %q, [%q]", c.in, got, removed, c.want, c.removed)
+		}
+	}
+}
