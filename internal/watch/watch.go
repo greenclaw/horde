@@ -52,6 +52,7 @@ type watchState struct {
 	SeededRepos      []string                          `json:"seeded_repos,omitempty"`       // canonical repo paths already seeded for ex- events
 	PendingSeedTasks []string                          `json:"pending_seed_tasks,omitempty"` // canonical task dirs that errored during repo seed
 	ExecTasks        map[string]string                 `json:"exec_tasks,omitempty"`         // ex- event id -> canonical task dir
+	GraceSkipped     map[string]string                 `json:"grace_skipped,omitempty"`      // ex- event id -> parent session id skipped during recordGrace
 	OwnerDays        map[string]string                 `json:"owner_days,omitempty"`         // ow- event id -> its local day
 	OwnerChecked     map[string]time.Time              `json:"owner_checked,omitempty"`      // canonical repo path -> its last GitHub check
 	Offers           map[string]map[string]*watchOffer `json:"offers"`                       // event id, then recipient session id
@@ -76,7 +77,7 @@ func (o *watchOffer) due() bool {
 
 // dueOneShot: never offered, or the last attempt failed/was uncertain and neither limit is reached.
 func (o *watchOffer) dueOneShot() bool {
-	return o == nil || o.Count < maxOffers && o.Failed < maxFailed && o.Retry
+	return o == nil || !o.LeftToDeck && o.Count < maxOffers && o.Failed < maxFailed && o.Retry
 }
 
 // queuedSend is one message in agent-deck's send queue.
@@ -302,12 +303,29 @@ func (s *watchState) prune(open []watchEvent, erroredTasks, erroredRepos map[str
 		}
 		return true
 	})
+	maps.DeleteFunc(s.GraceSkipped, func(id, _ string) bool {
+		if slices.ContainsFunc(open, func(e watchEvent) bool { return e.id == id }) {
+			return false
+		}
+		taskDir := s.ExecTasks[id]
+		if taskDir != "" {
+			if repo.FileExists(filepath.Join(taskDir, "ship.json")) || repo.FileExists(filepath.Join(taskDir, "closed.json")) {
+				return true
+			}
+			if keepAllExec || erroredTasks[taskDir] || erroredRepos[execRepoFromTaskDir(taskDir)] {
+				return false
+			}
+		} else if keepAllExec {
+			return false
+		}
+		return true
+	})
 	maps.DeleteFunc(s.Resume, func(taskDir string, _ *resumeState) bool {
 		fi, err := os.Stat(taskDir)
 		return err != nil || !fi.IsDir() || repo.FileExists(filepath.Join(taskDir, "ship.json")) || repo.FileExists(filepath.Join(taskDir, "closed.json"))
 	})
 	maps.DeleteFunc(s.ExecTasks, func(id, _ string) bool {
-		return s.Offers[id] == nil
+		return s.Offers[id] == nil && s.GraceSkipped[id] == ""
 	})
 	s.PendingSeedTasks = slices.DeleteFunc(s.PendingSeedTasks, func(taskDir string) bool {
 		fi, err := os.Stat(taskDir)
@@ -315,10 +333,11 @@ func (s *watchState) prune(open []watchEvent, erroredTasks, erroredRepos map[str
 	})
 }
 
-// delivered reports whether one delivery of id has already been proven to any recipient.
+// delivered reports whether one delivery of id has already been proven to any recipient,
+// including a Claude child claim already seen by its parent through agent-deck (LeftToDeck).
 func (s *watchState) delivered(id string) bool {
 	for _, o := range s.Offers[id] {
-		if o != nil && o.Count > 0 && !o.Retry {
+		if o != nil && (o.LeftToDeck || o.Count > 0 && !o.Retry) {
 			return true
 		}
 	}
@@ -524,28 +543,52 @@ func offerAll(main string, open []watchEvent, claims map[string]takeClaim, execs
 		if note != "" {
 			ev.text = fmt.Sprintf("%s (%s)", ev.text, note)
 		}
+		markLeftToDeck := func(parentID string) {
+			o := state.track(ev.id, parentID)
+			o.LeftToDeck, o.Retry = true, false
+			if state.ExecTasks == nil {
+				state.ExecTasks = map[string]string{}
+			}
+			state.ExecTasks[ev.id] = ee.taskDir
+			delete(state.GraceSkipped, ev.id)
+		}
+		// If the executor's Claude parent is among the recipients and already saw the claim through agent-deck,
+		// skip every recipient this tick (mark LeftToDeck once past recordGrace, else record GraceSkipped so
+		// removing the child before the next tick does not re-offer to the parent while a vanished parent still
+		// falls back to another lead).
+		if ee.kind == "claimed" && ee.hasExec && isClaudeSession(ee.execSess) && ee.execSess.ParentSessionID != "" {
+			if i := slices.IndexFunc(recipients, func(s deck.DeckSession) bool { return ee.execSess.ParentSessionID == s.ID }); i >= 0 {
+				parent := recipients[i]
+				if !state.inFlight(ev.id, parent.ID) && state.Offers[ev.id][parent.ID].dueOneShot() &&
+					!pendingFrom(peeks, parent, ee.execSess.ID, warn) && ee.claimAtOK {
+					if time.Since(ee.claimAt) >= recordGrace {
+						// agent-deck's own record already reached the lead: leave it there, for good (#183, #16).
+						markLeftToDeck(parent.ID)
+					} else {
+						if state.GraceSkipped == nil {
+							state.GraceSkipped = map[string]string{}
+						}
+						state.GraceSkipped[ev.id] = parent.ID
+						if state.ExecTasks == nil {
+							state.ExecTasks = map[string]string{}
+						}
+						state.ExecTasks[ev.id] = ee.taskDir
+					}
+					continue
+				}
+			}
+		} else if ee.kind == "claimed" && !ee.hasExec && !ee.execErr {
+			if parentID := state.GraceSkipped[ev.id]; parentID != "" &&
+				slices.ContainsFunc(recipients, func(s deck.DeckSession) bool { return s.ID == parentID }) {
+				markLeftToDeck(parentID)
+				continue
+			}
+		}
 		for _, s := range recipients {
 			if state.inFlight(ev.id, s.ID) || !state.Offers[ev.id][s.ID].dueOneShot() {
 				continue
 			}
-			if ee.kind == "claimed" && ee.hasExec && isClaudeSession(ee.execSess) && ee.execSess.ParentSessionID == s.ID &&
-				!pendingFrom(peeks, s, ee.execSess.ID, warn) {
-				if !ee.claimAtOK {
-					taskByID[ev.id] = ee.taskDir // claim time unknown: cannot prove the lead saw it, offer
-					addFor(s, ev)
-					continue
-				}
-				if time.Since(ee.claimAt) < recordGrace {
-					continue // agent-deck may not have written its record yet: look again next tick, unmarked
-				}
-				// agent-deck's own record already reached the lead: leave it there, for good (#183).
-				state.track(ev.id, s.ID).LeftToDeck = true
-				if state.ExecTasks == nil {
-					state.ExecTasks = map[string]string{}
-				}
-				state.ExecTasks[ev.id] = ee.taskDir
-				continue
-			}
+			delete(state.GraceSkipped, ev.id)
 			taskByID[ev.id] = ee.taskDir
 			addFor(s, ev)
 		}
@@ -780,6 +823,7 @@ type execEvent struct {
 	repoMain  string
 	execSess  watchSession
 	hasExec   bool
+	execErr   bool      // TaskExecutorLookup failed: cannot prove whether the executor session is gone
 	claimAt   time.Time // when the stop check of a claim by a Claude executor was made
 	claimAtOK bool
 }
@@ -973,7 +1017,7 @@ func collectExecutorEvents(repoTasks map[string][]string, wd *watchDeck, state *
 				}
 				ce := execEvent{
 					event: ev, kind: "claimed", taskDir: taskDir, repoMain: repoCanon,
-					execSess: execSess, hasExec: hasExec,
+					execSess: execSess, hasExec: hasExec, execErr: execErr != nil,
 				}
 				if hasExec && isClaudeSession(execSess) {
 					ce.claimAt, ce.claimAtOK = stopCheckTime(scPath, sc, warn, taskID)
