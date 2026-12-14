@@ -230,6 +230,7 @@ func runAdopt(args []string, stdout, stderr io.Writer) int {
 		return refuse("%v; parent is already set", err)
 	}
 	fmt.Fprintln(stdout, "adopt: launch sent")
+	reportMissingIDs("adopt", main, briefPath, brief.Base, stdout, stdout)
 	fmt.Fprintln(stdout, "adopt: ok")
 	return 0
 }
