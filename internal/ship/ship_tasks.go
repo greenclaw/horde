@@ -91,7 +91,8 @@ func gateTask(arg string, pr int, exact, command bool, stderr io.Writer) (t ship
 		}
 		var reason string
 		var lead bool
-		if t.postAccept, reason, lead = checkPostAccept(t.main, t.base, sc.Head, t.tip, pr, globs, regen); lead {
+		// 0: t.tip is the task's branch tip, never the head of integration PR pr
+		if t.postAccept, reason, lead = checkPostAccept(t.main, t.base, sc.Head, t.tip, 0, globs, regen); lead {
 			return fail("%s", reason)
 		} else if reason != "" {
 			return fail("%s", refused+" ("+reason+")"+again)
@@ -244,12 +245,20 @@ func openPR(main, branch, base string) (int, error) {
 	return 0, nil
 }
 
-// errStopped: a signal arrived after the push and before the pull request was opened.
+// errStopped: a signal arrived after the push and before gh pr create ran.
 var errStopped = errors.New("stopped after the push")
 
+// errStoppedNoneListed: a signal arrived during gh pr create and openPR listed no pull request.
+var errStoppedNoneListed = errors.New("stopped during pr create; no pull request listed")
+
+// errStoppedAfterCreate: a signal arrived during gh pr create and openPR could not tell whether a pull request exists.
+type errStoppedAfterCreate struct{ err error }
+
+func (e errStoppedAfterCreate) Error() string { return e.err.Error() }
+
 // pushAndOpen pushes branch, never forced, and returns its open pull request, opening one when there is none. stop, when
-// given, is asked after the push.
-func pushAndOpen(main, branch, base, title, body string, stop func() bool) (int, error) {
+// given, is asked after the push and after a failed gh pr create (wait lets an in-flight signal reach the channel).
+func pushAndOpen(main, branch, base, title, body string, stop func(wait bool) bool) (int, error) {
 	pr, err := openPR(main, branch, base) // before the push: a pull request into another branch refuses it
 	if err != nil {
 		return 0, err
@@ -261,7 +270,7 @@ func pushAndOpen(main, branch, base, title, body string, stop func() bool) (int,
 	}
 	ref := "refs/heads/" + branch
 	_, err = repo.DoneRunFor(NetTimeout, nil, main, "git", "push", "-u", "origin", ref+":"+ref)
-	if stop != nil && stop() { // first: Ctrl-C also kills the push, and its error is not the cause
+	if stop != nil && stop(err != nil) { // first: Ctrl-C also kills the push, and its error is not the cause
 		return 0, errStopped
 	}
 	if err != nil {
@@ -271,6 +280,17 @@ func pushAndOpen(main, branch, base, title, body string, stop func() bool) (int,
 		return pr, nil
 	}
 	if _, err := repo.DoneRun(main, "gh", "pr", "create", "--base", base, "--head", branch, "--title", title, "--body", body); err != nil {
+		if stop != nil && stop(true) { // Ctrl-C also kills gh, and its error is not the cause
+			pr, perr := openPR(main, branch, base)
+			switch {
+			case perr != nil:
+				return 0, errStoppedAfterCreate{perr}
+			case pr > 0:
+				return pr, nil // GitHub already opened the pull request before the signal
+			default:
+				return 0, errStoppedNoneListed
+			}
+		}
 		return 0, fmt.Errorf("%s is pushed but the pull request was not opened: %w", branch, err)
 	}
 	if pr, err = openPR(main, branch, base); err == nil && pr == 0 {
@@ -406,11 +426,19 @@ func shipBuild(args []string, stdout, stderr io.Writer) int {
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	defer signal.Stop(sig)
 	var got os.Signal
-	stopped := func() bool {
+	stopped := func(wait bool) bool {
 		if got == nil {
 			select {
 			case got = <-sig:
 			default:
+				if wait { // a killed child can exit before Go's signal goroutine delivers the process-group signal
+					timer := time.NewTimer(50 * time.Millisecond)
+					select {
+					case got = <-sig:
+						timer.Stop()
+					case <-timer.C:
+					}
+				}
 			}
 		}
 		return got != nil
@@ -427,16 +455,21 @@ func shipBuild(args []string, stdout, stderr io.Writer) int {
 	// the pushed branch lives on origin; the local one has served. Only what exists is removed, so every failure counts.
 	defer func() {
 		left := func(err error) { fmt.Fprintf(stderr, "horde: left behind: %v\n", err) }
+		keepDir := ""
 		switch wts, err := deck.ListWorktrees(main); {
 		case err != nil:
 			left(err)
+			keepDir = "could not list worktrees"
 		case slices.ContainsFunc(wts, func(w deck.WorktreeEntry) bool { return repo.SamePath(w.Path, tree) }):
 			// --force unregisters it even when its directory is gone; never prune, which drops every stale entry
 			if _, err := repo.DoneRun(main, "git", "worktree", "remove", "--force", tree); err != nil {
 				left(err)
+				keepDir = "worktree remove failed"
 			}
 		}
-		if err := os.RemoveAll(scratch); err != nil {
+		if keepDir != "" {
+			fmt.Fprintf(stderr, "horde: left behind: directory %s kept (%s)\n", scratch, keepDir)
+		} else if err := os.RemoveAll(scratch); err != nil {
 			left(err)
 		}
 		if tip, err := l.branchTip(branch); err != nil {
@@ -449,7 +482,7 @@ func shipBuild(args []string, stdout, stderr io.Writer) int {
 	}()
 	// stopped first: Ctrl-C also kills the git child, and its error is not the cause
 	_, err = repo.DoneRun(main, "git", "worktree", "add", "-q", "--no-track", "-b", branch, tree, onto)
-	if stopped() {
+	if stopped(err != nil) {
 		return interrupted("nothing was pushed")
 	}
 	if err != nil {
@@ -458,7 +491,7 @@ func shipBuild(args []string, stdout, stderr io.Writer) int {
 	for _, t := range tasks {
 		// rerere off: a remembered resolution would resolve a conflict
 		_, err := repo.DoneRun(tree, "git", "-c", "rerere.enabled=false", "merge", "--no-ff", "-m", "Merge task "+t.id+": "+t.title, t.tip)
-		if stopped() {
+		if stopped(err != nil) {
 			return interrupted("nothing was pushed")
 		}
 		if err == nil {
@@ -476,11 +509,15 @@ func shipBuild(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(err)
 	}
-	if stopped() {
+	if stopped(false) {
 		return interrupted("nothing was pushed")
 	}
 	pr, err := pushAndOpen(main, branch, base, "Integration: "+strings.Join(ids, ", "), strings.Join(list, "\n"), stopped)
-	if errors.Is(err, errStopped) { // the push may have reached origin, whatever its exit code
+	var afterCreate errStoppedAfterCreate
+	if errors.As(err, &afterCreate) {
+		return interrupted(fmt.Sprintf("%s is on origin and whether a pull request was opened is unknown: %v", branch, afterCreate.err))
+	}
+	if errors.Is(err, errStopped) || errors.Is(err, errStoppedNoneListed) { // the push may have reached origin, whatever its exit code
 		ref := "refs/heads/" + branch
 		switch on, err := repo.DoneRunFor(shipCallTimeout, nil, main, "git", "ls-remote", "origin", ref); {
 		case err != nil:
@@ -490,6 +527,9 @@ func shipBuild(args []string, stdout, stderr io.Writer) int {
 		}
 		if _, err := repo.DoneRunFor(NetTimeout, nil, main, "git", "push", "origin", "--delete", ref); err != nil {
 			return interrupted(fmt.Sprintf("%s is left on origin: %v", branch, err))
+		}
+		if errors.Is(err, errStoppedNoneListed) {
+			return interrupted(branch + " was pushed and deleted again; no pull request was listed")
 		}
 		return interrupted(branch + " was pushed and deleted again; no pull request was opened")
 	}
