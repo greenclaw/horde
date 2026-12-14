@@ -429,3 +429,51 @@ func TestAcceptSaysTheStatusAndRefusesBlockedOrFailed(t *testing.T) {
 		}
 	}
 }
+
+// A lead's edit of a Post-accept path after the stop check does not void it; any other edit still does.
+func TestAcceptExemptsPostAcceptPathsFromTheClock(t *testing.T) {
+	mainDir, taskDir := testkit.TaskFixture(t)
+	writeReport(t, taskDir, goodReport())
+	start := time.Now().Add(-time.Hour)
+	later := start.Add(20 * time.Minute)
+	put := func(rel, content string, at time.Time) {
+		t.Helper()
+		p := filepath.Join(mainDir, rel)
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		testkit.Write(t, p, content)
+		os.Chtimes(p, at, at)
+	}
+	put("main.go", "package main\n", start)
+	put("docs/x.md", "x\n", start)
+	put("docs/y.md", "y\n", start)
+	testkit.Git(t, mainDir, "add", "-A")
+	testkit.Git(t, mainDir, "commit", "-q", "-m", "files")
+	sc := map[string]any{"ok": true, "checked_at": start.Add(10 * time.Minute).Format(time.RFC3339Nano),
+		"report_sha256": report.FileSum(filepath.Join(taskDir, "report.json")), "tree": mainDir}
+	data, _ := json.Marshal(sc)
+	testkit.Write(t, filepath.Join(taskDir, "stop-check.json"), string(data))
+	profile := filepath.Join(mainDir, ".horde", "profile.md")
+	acc := func() (int, string) { return horde(t, "report", "check", "--accept", taskDir) }
+
+	put("docs/x.md", "changed\n", later)
+	put("docs/y.md", "changed\n", later.Add(time.Second))
+	if code, out := acc(); code != 1 || !strings.Contains(out, "docs/y.md changed at") || !strings.Contains(out, "claim completion again") {
+		t.Errorf("no Post-accept paths key: want today's refusal: %d %s", code, out)
+	}
+	testkit.Write(t, profile, "Post-accept paths: none\n")
+	if code, out := acc(); code != 1 || !strings.Contains(out, "docs/y.md changed at") {
+		t.Errorf("Post-accept paths none: want today's refusal: %d %s", code, out)
+	}
+	testkit.Write(t, profile, "Post-accept paths: docs/** <!-- c -->\n")
+	if code, out := acc(); code != 0 || !strings.Contains(out, "docs/x.md") || !strings.Contains(out, "docs/y.md") || !strings.Contains(out, "Post-accept paths") {
+		t.Errorf("docs-only edit: want acceptance with a note naming both files: %d %s", code, out)
+	}
+	put("main.go", "package main // 2\n", later.Add(-time.Minute))
+	if code, out := acc(); code != 1 || !strings.Contains(out, "main.go changed at") || !strings.Contains(out, "claim completion again") {
+		t.Errorf("code and docs edits: want a refusal naming main.go: %d %s", code, out)
+	}
+	testkit.Git(t, mainDir, "checkout", "-q", "docs")
+	if code, out := acc(); code != 1 || !strings.Contains(out, "main.go changed at") {
+		t.Errorf("code edit: want a refusal naming main.go: %d %s", code, out)
+	}
+}

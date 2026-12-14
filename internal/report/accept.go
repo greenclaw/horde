@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -110,9 +111,43 @@ func acceptProblems(dir string, stderr io.Writer, clock bool, out *StopCheck) []
 	if err != nil {
 		return []string{"stop-check.json: cannot date the changed files: " + FirstLine(err.Error()) + "; claim completion again from the task's tree"}
 	}
-	if newest.After(at) {
-		return []string{fmt.Sprintf("stop-check.json: %s changed at %s, after the stop check at %s; the executor must claim completion again", name, newest.Format(time.RFC3339), at.Format(time.RFC3339))}
+	if !newest.After(at) {
+		return nil
 	}
+	refuse := func(name string, newest time.Time, why string) []string {
+		return []string{fmt.Sprintf("stop-check.json: %s changed at %s, after the stop check at %s%s; the executor must claim completion again", name, newest.Format(time.RFC3339), at.Format(time.RFC3339), why)}
+	}
+	// A change under the profile's Post-accept paths (a lead's docs fix) does not void the check, as horde ship
+	// accepts commits touching only them.
+	rule, err := readDocsRule(dir, sc.Tree)
+	if err != nil {
+		return refuse(name, newest, " (Post-accept paths not applied: "+FirstLine(err.Error())+")")
+	}
+	if len(rule.globs) == 0 {
+		return refuse(name, newest, "")
+	}
+	code, codeName, gone, err := newestOutside(sc.Tree, files, brief.Base, rule.globs)
+	if err != nil {
+		return refuse(name, newest, " (Post-accept paths not applied: "+FirstLine(err.Error())+")")
+	}
+	if code.After(at) {
+		why := ""
+		if gone != "" && isDocs(rule.globs, codeName) {
+			why = " (Post-accept paths exemption off: " + gone + " is gone)"
+		}
+		return refuse(codeName, code, why)
+	}
+	all, _, err := datedOutside(sc.Tree, files, brief.Base, nil)
+	if err != nil {
+		return refuse(name, newest, " (Post-accept paths not applied: "+FirstLine(err.Error())+")")
+	}
+	var exempt []string
+	for _, f := range all {
+		if f.mod.After(at) && !slices.Contains(exempt, f.rel) {
+			exempt = append(exempt, f.rel)
+		}
+	}
+	fmt.Fprintf(stderr, "note: changed after the stop check, exempt as Post-accept paths: %s\n", strings.Join(exempt, ", "))
 	return nil
 }
 

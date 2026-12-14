@@ -240,17 +240,34 @@ func newestChange(dir string, changed []string, base string) (time.Time, string,
 // newestOutside is newestChange without the files that match the docs globs, unless a listed code file is gone;
 // gone names that file.
 func newestOutside(dir string, changed []string, base string, docs []string) (newest time.Time, name, gone string, err error) {
+	files, gone, err := datedOutside(dir, changed, base, docs)
+	for _, f := range files {
+		if f.mod.After(newest) {
+			newest, name = f.mod, f.rel
+		}
+	}
+	return newest, name, gone, err
+}
+
+// datedFile is a changed file, relative to the tree's top, with the time newestOutside dates it by.
+type datedFile struct {
+	rel string
+	mod time.Time
+}
+
+// datedOutside is every file newestOutside weighs, each with its date.
+func datedOutside(dir string, changed []string, base string, docs []string) (files []datedFile, gone string, err error) {
 	top, err := repo.GitOut("-C", dir, "rev-parse", "--show-toplevel")
 	if err != nil {
-		return time.Time{}, "", "", err
+		return nil, "", err
 	}
 	topResolved, err := evalPath(top)
 	if err != nil {
-		return time.Time{}, "", "", err
+		return nil, "", err
 	}
 	out, err := repo.GitOut("-C", top, "-c", "core.quotePath=false", "diff", "--name-only", "--no-renames", "HEAD")
 	if err != nil {
-		return time.Time{}, "", "", err
+		return nil, "", err
 	}
 	dirty := map[string]bool{}
 	for _, f := range strings.Split(out, "\n") {
@@ -330,11 +347,9 @@ func newestOutside(dir string, changed []string, base string, docs []string) (ne
 		if h, ok := head[c.rel]; ok && !c.link && h.Before(mod) {
 			mod = h
 		}
-		if mod.After(newest) {
-			newest, name = mod, c.rel
-		}
+		files = append(files, datedFile{c.rel, mod})
 	}
-	return newest, name, gone, nil
+	return files, gone, nil
 }
 
 // reflogLimit bounds the HEAD reflog walk of headTimes when Base is not met first.
