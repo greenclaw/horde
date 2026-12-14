@@ -81,20 +81,21 @@ func tokenDiff(want, got []string) string {
 	return "(" + strings.Join(parts, "; ") + ")"
 }
 
-// bareCommand: a segment without its closing subshell ")" and its go|make|git -C <dir> form, whatever the directory.
+// bareCommand: a segment without its subshell "(" and ")" and its go|make|git -C <dir> form, whatever the directory.
 func bareCommand(text string) string {
 	cmd, _ := stripClosingParen(text)
+	cmd = strings.TrimSpace(strings.TrimPrefix(cmd, "("))
 	if unwrapped, isFlag, _ := unwrapFlagDir(cmd, "", true, true); isFlag {
 		return unwrapped
 	}
 	return cmd
 }
 
-// wrapperNote: " (recorded as <row>, whose directory is not this tree)" for a check that ran only behind a directory
-// wrapper not proven to be the tree; "" without one.
+// wrapperNote: " (recorded only as <row>, whose directory is not proven to be this tree)" for a check that ran
+// only behind a directory change or subshell nesting the tree rules do not prove; "" without one.
 func wrapperNote(row string) string {
 	if row == "" {
 		return ""
 	}
-	return fmt.Sprintf(" (recorded as %q, whose directory is not this tree)", singleLineToken(row))
+	return fmt.Sprintf(" (recorded only as %q, whose directory is not proven to be this tree)", singleLineToken(row))
 }

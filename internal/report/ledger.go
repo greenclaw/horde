@@ -384,6 +384,7 @@ func proofOf(entries []Entry, check, tree string, expected int, waiveTree bool, 
 	var p proof
 	failedIDs := map[string]bool{} // a failing line cancels every passing line of the same call, wherever it sits
 	var other, wrapper string
+	var wrapperTS time.Time // the newest row whose directory wrapper hid the check
 	for _, e := range entries {
 		if !runPassed(e, expected) && e.ID != "" && !(e.BG && e.OK && e.Exit == nil) {
 			failedIDs[e.ID] = true
@@ -427,8 +428,8 @@ func proofOf(entries []Entry, check, tree string, expected int, waiveTree bool, 
 		for i, s := range segs {
 			ev := evals[i].asWritten(want)
 			if !ev.inTree {
-				if bare := bareCommand(s.text); !s.piped && sameTree(e.Tree, tree) && (bare == want || isAlias(bare, alias)) {
-					wrapper = hookUnwrap(e.Cmd)
+				if bare := bareCommand(s.text); !s.piped && sameTree(e.Tree, tree) && (bare == want || isAlias(bare, alias)) && !e.TS.Before(wrapperTS) {
+					wrapper, wrapperTS = hookUnwrap(e.Cmd), e.TS
 				}
 				continue
 			}
@@ -532,7 +533,10 @@ func proofProblem(pr proof, i int, check string, expected int) string {
 		why = "ran in this tree with different arguments" + wrapperNote(pr.wrapper) + "; run it as written after your last change"
 		noExactRun = true
 	default:
-		why = "never ran in the recorded session" + wrapperNote(pr.wrapper) + "; run it as its own command after your last change"
+		why = "never ran in the recorded session; run it as its own command after your last change"
+		if pr.wrapper != "" {
+			why = "never ran in this tree as a counted run" + wrapperNote(pr.wrapper) + "; run it as its own command in the tree you are checking"
+		}
 		noExactRun = true
 	}
 	if noExactRun && pr.closest != "" {

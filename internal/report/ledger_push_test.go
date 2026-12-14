@@ -203,6 +203,8 @@ func TestPushThroughCdWrapper(t *testing.T) {
 		{"command between cd and push", ph, "(cd {wt} && git add -A && git push -u origin wt)", false},
 		{"cd or push", ph, "cd {wt} || git push -u origin wt", false},
 		{"piped", ph, "(cd {wt} && git push -u origin wt) | tail -1", false},
+		{"cd ; push, same tree", ph, "cd {wt}; git push -u origin wt", true},
+		{"git -C the tree (accepted on Base too)", ph, "git -C {wt} push -u origin wt", true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			p := pushProblems(t, c.check, row("", c.cmd))
@@ -211,10 +213,29 @@ func TestPushThroughCdWrapper(t *testing.T) {
 			}
 		})
 	}
+	t.Run("cd ; push from another tree's row", func(t *testing.T) {
+		if p := pushProblems(t, ph, row("main", "cd {wt}; git push -u origin wt")); len(p) == 0 {
+			t.Error("a ; after the cd must not prove the push for a row of another tree")
+		}
+	})
+	t.Run("bad cd before a subshell push is named", func(t *testing.T) {
+		p := strings.Join(pushProblems(t, ph, row("", "cd {main}; (git push -u origin wt)")), "\n")
+		if !strings.Contains(p, "whose directory is not proven to be this tree") {
+			t.Errorf("got %s", p)
+		}
+	})
+	t.Run("the newest wrapped row is named", func(t *testing.T) {
+		older, newer := row("", "(cd {main} && git push -u origin wt)"), row("", "(cd /x && git push -u origin wt)")
+		older.TS = newer.TS.Add(time.Minute)
+		p := strings.Join(pushProblems(t, ph, older, newer), "\n")
+		if !strings.Contains(p, "/main && git push") || strings.Contains(p, "/x &&") {
+			t.Errorf("got %s", p)
+		}
+	})
 	for _, cmd := range []string{"(cd {main} && git push -u origin wt)", hookWrap("cd {main} && git push -u origin wt")} {
 		t.Run("refusal names the wrapper: "+cmd, func(t *testing.T) {
 			p := strings.Join(pushProblems(t, ph, row("", cmd)), "\n")
-			if !strings.Contains(p, "whose directory is not this tree") || !strings.Contains(p, "/main && git push -u origin wt") || strings.Contains(p, "different arguments") {
+			if !strings.Contains(p, "whose directory is not proven to be this tree") || !strings.Contains(p, "/main && git push -u origin wt") || strings.Contains(p, "different arguments") {
 				t.Errorf("got %s", p)
 			}
 		})
