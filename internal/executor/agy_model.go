@@ -69,12 +69,21 @@ func AgyModelCheck(model string) string {
 // appends " │ <n>%q" only when agy's payload carries a quota.
 var agyQuota = regexp.MustCompile(`^[0-9]+%q$`)
 
-// agyBar is the status bar: the lowest pane line with at least three │ fields that does not start with │ (a box or
-// picker row does), so a line drawn below it without fields is skipped; "" when there is none.
+// agyBarDepth is how many of the pane's lowest non-blank lines may hold the bar. Both live panes of 2026-12-14 drew it as
+// the last line; two more allow for a hint line agy may draw under it. A line higher up, such as a borderless table
+// row left in the conversation ("pro │ high │ Orchestrator (Neon)"), is never the bar.
+const agyBarDepth = 3
+
+// agyBar is the status bar: among the pane's agyBarDepth lowest non-blank lines, the lowest with at least three │
+// fields that does not start with │ (a box or picker row does); "" when there is none.
 func agyBar(pane string) string {
 	lines := strings.Split(pane, "\n")
-	for i := len(lines) - 1; i >= 0; i-- {
+	for i, seen := len(lines)-1, 0; i >= 0 && seen < agyBarDepth; i-- {
 		l := strings.TrimSpace(lines[i])
+		if l == "" {
+			continue
+		}
+		seen++
 		if strings.Count(l, "│") >= 2 && !strings.HasPrefix(l, "│") {
 			return l
 		}
@@ -152,7 +161,7 @@ func runAgyModel(dir string, sess deck.DeckSession, model, reason string, stdout
 			return "", fmt.Sprintf("no model agy lists in the status bar %q", repo.FirstRunes(b, 200))
 		}
 		lines := strings.Split(strings.TrimRight(pane, " \r\n"), "\n")
-		return "", fmt.Sprintf("no status bar (a line of three or more │ fields, not starting with │) in the pane; last line %q", repo.FirstRunes(strings.TrimSpace(lines[len(lines)-1]), 200))
+		return "", fmt.Sprintf("no status bar (a line of three or more │ fields, not starting with │, among the pane's last 3 non-blank lines) in the pane; last line %q", repo.FirstRunes(strings.TrimSpace(lines[len(lines)-1]), 200))
 	}
 	cur, why := bar()
 	switch {

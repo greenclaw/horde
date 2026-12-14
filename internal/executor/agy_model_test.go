@@ -174,3 +174,28 @@ func TestAgyModelStaleLastRead(t *testing.T) {
 		t.Fatalf("code %d err %q", code, errOut)
 	}
 }
+
+// A borderless table row higher up is never the bar: only the pane's lowest non-blank lines may hold it.
+func TestAgyBarOnlyAtBottom(t *testing.T) {
+	ms := []agyModel{{"gemini-pro-orchestrator-neon", "Orchestrator (Neon)"}}
+	pane := "pro │ high │ Orchestrator (Neon)\nsome output\n\n────\n>\n────\n\n"
+	if got, ok := agyBarModel(pane, ms); ok {
+		t.Errorf("read %q from a table row above the bottom", got)
+	}
+	if got, ok := agyBarModel("pro │ high │ Orchestrator (Neon)\n  ? for shortcuts\n\n", ms); !ok || got != "Orchestrator (Neon)" {
+		t.Errorf("a bar with one line under it: %q %v", got, ok)
+	}
+}
+
+// The bar disappears after the send while a table row naming the target stays in the conversation: not proven.
+func TestAgyModelTableRowAboveMissingBar(t *testing.T) {
+	r := agyModelRig(t, "x │ Gemini 4 Neon (High) │ 1%q")
+	testkit.Write(t, filepath.Join(r.fake, "pane-after.txt"), "pro │ high │ Orchestrator (Neon)\nmodels listed\n────\n>\n────\n")
+	code, out, errOut := runModel(r, "gemini-pro-orchestrator-neon")
+	if code != 1 || strings.Contains(out, "switched") || !strings.Contains(errOut, "not proven: the status bar was not read after the send") {
+		t.Fatalf("code %d out %q err %q", code, out, errOut)
+	}
+	if row := r.lastRow(); !strings.HasPrefix(row.Result, "not proven: ") {
+		t.Errorf("row %+v", row)
+	}
+}
