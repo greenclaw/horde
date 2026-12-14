@@ -139,6 +139,7 @@ func TestStatusAntigravityLimitMatchedByWorkspace(t *testing.T) {
 		"Gemini",
 		"/model <id>",
 		"horde send",
+		"horde model <task dir> <id>",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("status output missing %q:\n%s", want, got)
@@ -178,6 +179,7 @@ func TestStatusAntigravityLimitAmbiguousWorkspace(t *testing.T) {
 		"Resets in 4h58m26s",
 		"/model <id>",
 		"horde send",
+		"horde model <task dir> <id>",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("status output missing %q:\n%s", want, got)
