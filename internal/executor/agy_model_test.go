@@ -132,7 +132,7 @@ func TestAgyModelSendFailureNamedFirst(t *testing.T) {
 // A table or picker row with │ on both ends is never the bar, even when it is the lowest line and names the target.
 func TestAgyBarIgnoresTableRows(t *testing.T) {
 	ms := []agyModel{{"gemini-pro-orchestrator-neon", "Orchestrator (Neon)"}}
-	for _, pane := range []string{"x │ Gemini │ 1%q\n│ Orchestrator (Neon) │\n", "│ a │ Orchestrator (Neon) │ 1%q\n", "a │ Orchestrator (Neon) │ ready\n"} {
+	for _, pane := range []string{"x │ Gemini │ 1%q\n│ Orchestrator (Neon) │\n", "│ a │ Orchestrator (Neon) │ 1%q\n", "a │ Orchestrator (Neon) │ ready\n", "a │ b │ Orchestrator (Neon) │ 5%q │ x\n"} {
 		if got, ok := agyBarModel(pane, ms); ok {
 			t.Errorf("%q: read %q as the bar's model", pane, got)
 		}
@@ -150,5 +150,27 @@ func TestAgyModelNoReadAfterSend(t *testing.T) {
 	}
 	if row := r.lastRow(); !strings.HasPrefix(row.Result, want) {
 		t.Errorf("row %+v", row)
+	}
+}
+
+// The quota field is optional: a bar ending in the model is read, and so is one ending in the quota.
+func TestAgyBarQuotaOptional(t *testing.T) {
+	ms := []agyModel{{"gemini-4-neon-high", "Gemini 4 Neon (High)"}}
+	for _, pane := range []string{"horde │ wt │ ↑4 │ ██ 3% │ Gemini 4 Neon (High)\n", "horde │ wt │ Gemini 4 Neon (High) │ 100%q\n"} {
+		if got, ok := agyBarModel(pane, ms); !ok || got != "Gemini 4 Neon (High)" {
+			t.Errorf("%q: got %q %v", pane, got, ok)
+		}
+	}
+}
+
+// The bar read once after the send and then unreadable: the result dates the last read instead of "still shows".
+func TestAgyModelStaleLastRead(t *testing.T) {
+	r := agyModelRig(t, "x │ Gemini 4 Neon (High) │ 1%q")
+	bin := filepath.Join(filepath.Dir(r.fake), "bin")
+	// the first capture after the send sees the old bar, every later one fails
+	testkit.Executable(t, filepath.Join(bin, "tmux"), "#!/bin/sh\n[ \"$1\" = -u ] && shift\n[ \"$1\" = capture-pane ] || exit 2\n[ -f \"$FAKE/sent.txt\" ] || exec cat \"$FAKE/pane.txt\"\n[ -f \"$FAKE/read-once\" ] && { echo gone >&2; exit 1; }\n: > \"$FAKE/read-once\"\nexec cat \"$FAKE/pane.txt\"\n")
+	code, _, errOut := runModel(r, "gemini-pro-orchestrator-neon")
+	if code != 1 || !strings.Contains(errOut, "not proven: status bar showed Gemini 4 Neon (High) when last read, ") || !strings.Contains(errOut, "later reads failed until 100ms; last read: the pane cannot be read") || strings.Contains(errOut, "still shows") {
+		t.Fatalf("code %d err %q", code, errOut)
 	}
 }

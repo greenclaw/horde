@@ -64,33 +64,39 @@ func AgyModelCheck(model string) string {
 	return msg
 }
 
-// agyBarEnd is the last field of agy's status bar, its quota ("100%q" in "… │ Gemini 4 Neon (High) │ 100%q", two live
-// panes on 2026-12-14).
-var agyBarEnd = regexp.MustCompile(`^[0-9]+%q$`)
+// agyQuota is the optional last field of the status bar ("100%q"). The bar is the statusLine command of agy's
+// settings.json; on the machine it was observed on (2026-12-14) that script prints "<dir> │ <branch> │ … │ <model>" and
+// appends " │ <n>%q" only when agy's payload carries a quota.
+var agyQuota = regexp.MustCompile(`^[0-9]+%q$`)
 
-// agyBar is the status bar: the lowest pane line with at least two │ separators that does not start with │ (a box or
-// picker row does) and whose last field is the quota; a line agy draws below it is skipped, a table row is never taken
-// for it, and "" when there is none, so a layout change refuses or stays unproven instead of proving from another line.
+// agyBar is the status bar: the lowest pane line with at least three │ fields that does not start with │ (a box or
+// picker row does), so a line drawn below it without fields is skipped; "" when there is none.
 func agyBar(pane string) string {
 	lines := strings.Split(pane, "\n")
 	for i := len(lines) - 1; i >= 0; i-- {
 		l := strings.TrimSpace(lines[i])
-		fs := strings.Split(l, "│")
-		if len(fs) >= 3 && !strings.HasPrefix(l, "│") && agyBarEnd.MatchString(strings.TrimSpace(fs[len(fs)-1])) {
+		if strings.Count(l, "│") >= 2 && !strings.HasPrefix(l, "│") {
 			return l
 		}
 	}
 	return ""
 }
 
-// agyBarModel is the display name the status bar shows, a field (trimmed of spaces, tmux padding and \r) equal to a name
-// in agy's own list; ok false when no bar or no such field is there.
+// agyBarModel is the display name the status bar shows: its last field once an optional quota field is dropped, trimmed
+// of spaces, tmux padding and \r, and equal to a name in agy's own list. Only that position counts, so a row naming a
+// model in another field never proves a switch; ok false otherwise.
 func agyBarModel(pane string, ms []agyModel) (string, bool) {
-	for _, f := range strings.Split(agyBar(pane), "│") {
-		f = strings.TrimSpace(f)
-		if slices.ContainsFunc(ms, func(m agyModel) bool { return m.name != "" && m.name == f }) {
-			return f, true
-		}
+	bar := agyBar(pane)
+	if bar == "" {
+		return "", false
+	}
+	fs := strings.Split(bar, "│")
+	if agyQuota.MatchString(strings.TrimSpace(fs[len(fs)-1])) {
+		fs = fs[:len(fs)-1]
+	}
+	f := strings.TrimSpace(fs[len(fs)-1])
+	if slices.ContainsFunc(ms, func(m agyModel) bool { return m.name != "" && m.name == f }) {
+		return f, true
 	}
 	return "", false
 }
@@ -146,7 +152,7 @@ func runAgyModel(dir string, sess deck.DeckSession, model, reason string, stdout
 			return "", fmt.Sprintf("no model agy lists in the status bar %q", repo.FirstRunes(b, 200))
 		}
 		lines := strings.Split(strings.TrimRight(pane, " \r\n"), "\n")
-		return "", fmt.Sprintf("no status bar (a line of │ fields ending in the quota, such as 100%%q) in the pane; last line %q", repo.FirstRunes(strings.TrimSpace(lines[len(lines)-1]), 200))
+		return "", fmt.Sprintf("no status bar (a line of three or more │ fields, not starting with │) in the pane; last line %q", repo.FirstRunes(strings.TrimSpace(lines[len(lines)-1]), 200))
 	}
 	cur, why := bar()
 	switch {
@@ -166,10 +172,11 @@ func runAgyModel(dir string, sess deck.DeckSession, model, reason string, stdout
 		failed = "send " + verdict + "; "
 	}
 	seen, why, read := cur, "", false // read: a bar was read after the send
-	for deadline := time.Now().Add(agyProofLimit); ; time.Sleep(agyProofEvery) {
+	sent, readAt := time.Now(), time.Duration(0)
+	for deadline := sent.Add(agyProofLimit); ; time.Sleep(agyProofEvery) {
 		var name string
 		if name, why = bar(); why == "" {
-			seen, read = name, true
+			seen, read, readAt = name, true, time.Since(sent).Round(time.Millisecond)
 		}
 		if seen == want || !time.Now().Before(deadline) {
 			break
@@ -179,6 +186,9 @@ func runAgyModel(dir string, sess deck.DeckSession, model, reason string, stdout
 		row.Result = "switched: status bar shows " + want
 	} else {
 		row.Result = fmt.Sprintf("not proven: %sstatus bar still shows %s after %s", failed, seen, agyProofLimit)
+		if read && why != "" { // the last good read is older than the last attempt
+			row.Result = fmt.Sprintf("not proven: %sstatus bar showed %s when last read, %s after the send; later reads failed until %s", failed, seen, readAt, agyProofLimit)
+		}
 		if !read {
 			row.Result = fmt.Sprintf("not proven: %sthe status bar was not read after the send in %s (before it: %s)", failed, agyProofLimit, cur)
 		}
