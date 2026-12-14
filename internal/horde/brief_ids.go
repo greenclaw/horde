@@ -15,17 +15,22 @@ import (
 var (
 	briefSpanRe = regexp.MustCompile("`([^`\n]+)`")
 	briefIDRe   = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.]*[A-Za-z0-9_]$`)
-	briefIDMark = regexp.MustCompile(`[A-Z_.]`)
+	briefIDMark = regexp.MustCompile(`[A-Z_]`)
+	briefCallRe = regexp.MustCompile(`\([^()]*\)$`) // a call written as Foo() or Foo(x)
 )
 
 // briefIDs are the identifier-like backtick spans of the brief's "## Decisions already made" section (up to the next
-// "## " heading), a dotted name by its last part, each once: at least 4 characters with an upper-case letter, "_" or ".".
+// "## " heading outside a code fence), a call's parentheses cut, a dotted name by its last part, each once: that part
+// has at least 4 characters and an upper-case letter or "_" (so `CLAUDE.md` or `x.go` are never searched as "md", "go").
 func briefIDs(text string) []string {
 	var ids []string
 	seen := map[string]bool{}
-	in := false
+	in, fence := false, false
 	for _, line := range strings.Split(text, "\n") {
-		if h, ok := strings.CutPrefix(line, "## "); ok {
+		if strings.HasPrefix(strings.TrimSpace(line), "```") {
+			fence = !fence
+		}
+		if h, ok := strings.CutPrefix(line, "## "); ok && !fence {
 			in = strings.HasPrefix(h, "Decisions already made")
 			continue
 		}
@@ -33,12 +38,15 @@ func briefIDs(text string) []string {
 			continue
 		}
 		for _, m := range briefSpanRe.FindAllStringSubmatch(line, -1) {
-			s := m[1]
-			if len(s) < 4 || !briefIDRe.MatchString(s) || !briefIDMark.MatchString(s) {
+			s := briefCallRe.ReplaceAllString(m[1], "")
+			if !briefIDRe.MatchString(s) {
 				continue
 			}
 			if i := strings.LastIndex(s, "."); i >= 0 {
 				s = s[i+1:]
+			}
+			if len(s) < 4 || !briefIDMark.MatchString(s) {
+				continue
 			}
 			if !seen[s] {
 				seen[s] = true

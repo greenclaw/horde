@@ -107,7 +107,6 @@ func runAdopt(args []string, stdout, stderr io.Writer) int {
 	if why := gate.CritiqueRefusal(task); why != "" {
 		return refuse("%s", why)
 	}
-	reportMissingIDs("adopt", main, briefPath, brief.Base, stdout, stdout)
 
 	launchPath := filepath.Join(task, "launch.txt")
 	launch := fmt.Sprintf("Task %s: implement. Brief: %s", id, briefPath)
@@ -231,6 +230,7 @@ func runAdopt(args []string, stdout, stderr io.Writer) int {
 		return refuse("%v; parent is already set", err)
 	}
 	fmt.Fprintln(stdout, "adopt: launch sent")
+	reportMissingIDs("adopt", main, briefPath, brief.Base, stdout, stdout)
 	fmt.Fprintln(stdout, "adopt: ok")
 	return 0
 }

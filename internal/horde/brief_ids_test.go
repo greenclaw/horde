@@ -2,6 +2,8 @@ package horde
 
 import (
 	"bytes"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -10,18 +12,18 @@ import (
 	"horde/internal/testkit"
 )
 
-const decisions = "\n## Decisions already made\n- uses `ExistingThing_x` and `pkg.NoSuchThingAnywhere`, not `none`, `opus`, `a b`, `x/y` or `ab.C`; again `NoSuchThingAnywhere`\n\n## Scope\n- `OutsideTheSection`\n"
+const decisions = "\n## Decisions already made\n- uses `ExistingThing_x` and `pkg.NoSuchThingAnywhere`, not `none`, `opus`, `a b`, `x/y`, `ab.C`, `brief_ids.go`, `CLAUDE.md` or `Foo(x, y)`; calls `reportAll()` and `repo.Lookup(dir)`; again `NoSuchThingAnywhere`\n```\n## Not a heading\n```\n- `AfterTheFence`\n\n## Scope\n- `OutsideTheSection`\n"
 
 func TestBriefIDs(t *testing.T) {
 	got := briefIDs("# T\n- `BeforeTheSection`\n" + decisions)
-	if want := []string{"ExistingThing_x", "NoSuchThingAnywhere", "C"}; !reflect.DeepEqual(got, want) {
+	if want := []string{"ExistingThing_x", "NoSuchThingAnywhere", "reportAll", "Lookup", "AfterTheFence"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("briefIDs = %q, want %q", got, want)
 	}
 }
 
 func TestLaunchNamesDecisionsMissingAtBase(t *testing.T) {
 	f, main, task := launchRepo(t)
-	testkit.Write(t, filepath.Join(main, "main.go"), "func ExistingThing_x() {}\nvar C int\n")
+	testkit.Write(t, filepath.Join(main, "main.go"), "func ExistingThing_x() {}\nfunc reportAll() {}\nfunc Lookup() {}\n// AfterTheFence\n")
 	testkit.Git(t, main, "commit", "-q", "-am", "names")
 	short := testkit.Git(t, main, "rev-parse", "--short", "HEAD")
 	brief := testkit.Read(t, filepath.Join(task, "brief.md"))
@@ -48,6 +50,61 @@ func TestAdoptWarnsWhenTheDecisionsCannotBeChecked(t *testing.T) {
 		t.Fatalf("exit %d:\n%s\n%s", code, out, r.log())
 	}
 	if !strings.Contains(out, "adopt: warning: Decisions names not checked: Base deadbeef is not a commit here") || strings.Contains(out, "not found at Base") {
+		t.Errorf("out:\n%s", out)
+	}
+}
+
+// failingGrep puts a git in front of the real one that fails every "git grep" as a broken repository would (exit 128).
+func failingGrep(t *testing.T) {
+	t.Helper()
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	testkit.Executable(t, filepath.Join(bin, "git"), "#!/bin/sh\ncase \" $* \" in *\" grep -q -F \"*) echo 'fatal: grep broke' >&2; exit 128 ;; esac\nexec "+real+" \"$@\"\n")
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+}
+
+func TestLaunchWarnsWhenGitGrepFails(t *testing.T) {
+	f, _, task := launchRepo(t)
+	testkit.Write(t, filepath.Join(task, "brief.md"), testkit.Read(t, filepath.Join(task, "brief.md"))+decisions)
+	failingGrep(t)
+	var out, errb bytes.Buffer
+	if code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb); code != 0 {
+		t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
+	}
+	if !strings.Contains(errb.String(), "launch: warning: Decisions names not checked: git grep ExistingThing_x: exit status 128") || strings.Contains(out.String(), "not found at Base") {
+		t.Errorf("stdout %q\nstderr %q", out.String(), errb.String())
+	}
+	if len(f.changes()) != 1 {
+		t.Errorf("not launched: calls = %q", f.changes())
+	}
+}
+
+func TestLaunchRefusalPrintsNoList(t *testing.T) {
+	_, _, task := launchRepo(t)
+	testkit.Write(t, filepath.Join(task, "brief.md"), testkit.Read(t, filepath.Join(task, "brief.md"))+decisions)
+	testkit.Write(t, filepath.Join(task, "launch.txt"), "not the launch form\n") // refused after the Base check
+	var out, errb bytes.Buffer
+	if code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb); code != 1 {
+		t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
+	}
+	if !strings.Contains(errb.String(), "launch.txt is not in the launch form") || strings.Contains(out.String()+errb.String(), "not found at Base") {
+		t.Errorf("a refused launch printed the list: %s%s", out.String(), errb.String())
+	}
+}
+
+func TestAdoptWarnsWhenGitGrepFails(t *testing.T) {
+	r := newAdoptRig(t)
+	base := testkit.Git(t, filepath.Dir(filepath.Dir(filepath.Dir(r.task))), "rev-parse", "--short", "HEAD")
+	testkit.Write(t, filepath.Join(r.task, "brief.md"), "# Task T1: x\nBase: main @ "+base+"\n"+strings.TrimPrefix(adoptBrief, "# Task T1: x\n")+decisions)
+	failingGrep(t)
+	code, out := horde(t, "adopt", r.task, "worker")
+	if code != 0 || !strings.Contains(out, "adopt: ok") {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+	if !strings.Contains(out, "adopt: warning: Decisions names not checked: git grep ExistingThing_x: exit status 128") {
 		t.Errorf("out:\n%s", out)
 	}
 }
