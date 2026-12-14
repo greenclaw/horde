@@ -458,29 +458,90 @@ func AppendSendRow(dir string, row SendRow) error {
 var (
 	findingLine = regexp.MustCompile(`^\s*(?:(?:[-*]|[0-9]+\.)\s+\S|\[[a-z]+\])`) // a list item, or a bare label
 	mergeLine   = regexp.MustCompile(`^\s*(?:(?:[-*]|[0-9]+\.)\s+)?\[merge\]`)
+	ownerLine   = regexp.MustCompile(`^\s*(?:(?:[-*]|[0-9]+\.)\s+)?\[owner\]`)
 )
 
 // MergeOnly: the file has a [merge] line and no other finding, labelled or not: no other list item or label, and from
-// the first [merge] line on nothing but [merge] lines (a header may come before it). An unreadable file is not.
-func MergeOnly(file string) bool {
+// the first [merge] line on nothing but [merge] lines and their indented continuations (a header may come before it).
+// An unreadable file is not.
+func MergeOnly(file string) bool { return onlyLabel(file, mergeLine) }
+
+// OwnerOnly: the file has an [owner] line and no other finding, labelled or not: no other list item or label, and from
+// the first [owner] line on nothing but [owner] lines and their indented continuations (a header may come before it).
+// An unreadable file is not.
+func OwnerOnly(file string) bool { return onlyLabel(file, ownerLine) }
+
+func onlyLabel(file string, lineRe *regexp.Regexp) bool {
 	data, err := os.ReadFile(file)
 	if err != nil {
 		return false
 	}
+	return onlyLabelText(string(data), lineRe)
+}
+
+func onlyLabelText(text string, lineRe *regexp.Regexp) bool {
 	n := 0
-	for _, line := range strings.Split(string(data), "\n") {
+	for _, line := range strings.Split(text, "\n") {
 		switch {
-		case mergeLine.MatchString(line):
+		case lineRe.MatchString(line):
 			n++
-		case findingLine.MatchString(line), n > 0 && strings.TrimSpace(line) != "":
+		case findingLine.MatchString(line):
+			return false
+		case n > 0 && strings.TrimSpace(line) != "" && line[0] != ' ' && line[0] != '\t':
 			return false
 		}
 	}
 	return n > 0
 }
 
-// DecisionNote refuses a fix-round-N.md with N >= 3 unless the lead's decision-round-N.md exists and has text, or every
-// finding of the file is a [merge] one (horde gate's merge-only round: the base moved, no label to decide on).
+// priorOwnerRounds counts distinct round numbers 1 <= k < before in dir whose fix-round file is OwnerOnly. If more
+// than one file shares a number (e.g. fix-round-1.md and fix-round-01.md), every file for that number must be
+// OwnerOnly for the round to be excluded. A missing dir counts as 0; any other read error is returned.
+func priorOwnerRounds(dir string, before int) (int, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return 0, nil
+		}
+		return 0, fmt.Errorf("cannot read %s: %w", dir, err)
+	}
+	byRound := map[int]bool{}
+	for _, e := range entries {
+		m := FixRoundFile.FindStringSubmatch(e.Name())
+		if m == nil {
+			continue
+		}
+		k, err := strconv.Atoi(m[1])
+		if err != nil || k < 1 || k >= before {
+			continue
+		}
+		path := filepath.Join(dir, e.Name())
+		data, err := os.ReadFile(path)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			return 0, fmt.Errorf("cannot read %s: %w", path, err)
+		}
+		ok := onlyLabelText(string(data), ownerLine)
+		if prev, seen := byRound[k]; seen {
+			byRound[k] = prev && ok
+		} else {
+			byRound[k] = ok
+		}
+	}
+	count := 0
+	for _, ok := range byRound {
+		if ok {
+			count++
+		}
+	}
+	return count, nil
+}
+
+// DecisionNote refuses a fix-round-N.md once it is the 3rd or later non-[owner] round unless the lead's
+// decision-round-N.md exists and has text, or every finding of the file is [merge] (horde gate's merge-only round: the
+// base moved, no label to decide on) or [owner] (owner feedback, which also does not count toward the round-3 rule).
 func DecisionNote(dir, file string) error {
 	m := FixRoundFile.FindStringSubmatch(filepath.Base(file))
 	if m == nil {
@@ -490,7 +551,14 @@ func DecisionNote(dir, file string) error {
 	if err != nil {
 		return fmt.Errorf("%s: the round number is not readable; name the file fix-round-<N>.md with a small N", filepath.Base(file))
 	}
-	if n < 3 || MergeOnly(file) {
+	if n < 3 || MergeOnly(file) || OwnerOnly(file) {
+		return nil
+	}
+	priorOwner, err := priorOwnerRounds(dir, n)
+	if err != nil {
+		return err
+	}
+	if n-priorOwner < 3 {
 		return nil
 	}
 	round := strconv.Itoa(n) // fix-round-03.md is round 3

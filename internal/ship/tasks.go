@@ -8,9 +8,11 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
+	"horde/internal/deck"
 	"horde/internal/repo"
 	"horde/internal/report"
 )
@@ -77,8 +79,83 @@ func briefLead(path string) string {
 	return strings.TrimSpace(val)
 }
 
-// RunTasks prints one line per unfinished task: ID, state, date of the deciding file, detail. --lead keeps the tasks whose
-// brief names that Lead session.
+// listLocalBranches returns the short names of all local branches (refs/heads/*) in main.
+func listLocalBranches(main string) (map[string]bool, error) {
+	out, err := repo.DoneRun(main, "git", "for-each-ref", "--format=%(refname)", "refs/heads")
+	if err != nil {
+		return nil, err
+	}
+	branches := map[string]bool{}
+	if out == "" {
+		return branches, nil
+	}
+	for _, line := range strings.Split(out, "\n") {
+		if name, ok := strings.CutPrefix(line, "refs/heads/"); ok && name != "" {
+			branches[name] = true
+		}
+	}
+	return branches, nil
+}
+
+// cleanupPending reports whether a shipped session-mode task still has a linked worktree or a task branch waiting for
+// horde done. Subagent tasks and tasks whose tree is the main checkout are skipped (horde done does not clean them).
+// Unreadable brief.md or stop-check.json files are warned on stderr instead of silently treated as absent.
+func cleanupPending(main, td, id string, wts []deck.WorktreeEntry, branches map[string]bool, stderr io.Writer) bool {
+	brief, err := os.ReadFile(filepath.Join(td, "brief.md"))
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			fmt.Fprintf(stderr, "horde: warning: %s: brief.md: %v\n", id, err)
+		}
+		return false
+	}
+	if m := report.ModeRe.FindSubmatch(brief); m == nil || string(m[1]) != "session" {
+		return false
+	}
+	var scTree string
+	switch sc, err := report.ReadStopCheck(td); {
+	case err == nil || errors.Is(err, report.ErrStopHead):
+		switch {
+		case sc.Tree == "":
+		case !filepath.IsAbs(sc.Tree):
+			fmt.Fprintf(stderr, "horde: warning: %s: stop-check.json tree %q is not an absolute path\n", id, sc.Tree)
+		case repo.SamePath(sc.Tree, main):
+			return false
+		default:
+			scTree = sc.Tree
+		}
+	case !errors.Is(err, os.ErrNotExist):
+		fmt.Fprintf(stderr, "horde: warning: %s: stop-check.json: %v\n", id, err)
+	}
+	wantBranches := taskBranches(id)
+	for _, wt := range wts {
+		if repo.SamePath(wt.Path, main) {
+			if scTree == "" && slices.Contains(wantBranches, wt.Branch) {
+				return false
+			}
+			continue
+		}
+		if scTree != "" && repo.SamePath(wt.Path, scTree) {
+			return true
+		}
+		if slices.Contains(wantBranches, wt.Branch) {
+			return true
+		}
+	}
+	// A branch without a worktree can only be cleared by horde done when stop-check.json recorded an executor tree
+	// (otherwise findLeftover falls back to WorktreeByTask and refuses when no worktree exists).
+	if scTree != "" {
+		for _, b := range wantBranches {
+			if branches[b] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// RunTasks prints one line per unfinished task (and shipped session-mode tasks whose worktree or task branch still
+// exists, marked cleanup pending): ID, state, date of the deciding file, detail. --lead keeps the tasks whose brief
+// names that Lead session.
 func RunTasks(args []string, stdout, stderr io.Writer) int {
 	const usage = "usage: horde tasks [--all] [--lead <title>] [dir]"
 	all, lead, dir := false, "", ""
@@ -106,12 +183,19 @@ func RunTasks(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "horde:", err)
 		return 1
 	}
-	root := filepath.Join(filepath.Dir(common), ".horde", "tasks")
+	main := filepath.Dir(common)
+	root := filepath.Join(main, ".horde", "tasks")
 	entries, err := os.ReadDir(root) // sorted by name
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		fmt.Fprintln(stderr, "horde:", err)
 		return 1
 	}
+	type taskRow struct {
+		id, td, state, detail, file string
+		finished                    bool
+	}
+	var rows []taskRow
+	hasShipped := false
 	for _, e := range entries {
 		td := filepath.Join(root, e.Name())
 		if fi, err := os.Stat(filepath.Join(td, "brief.md")); err != nil || fi.IsDir() {
@@ -121,14 +205,41 @@ func RunTasks(args []string, stdout, stderr io.Writer) int {
 			continue
 		}
 		state, detail, file, finished := TaskState(td)
-		if finished && !all {
+		if state == "shipped" {
+			hasShipped = true
+		} else if finished && !all {
 			continue
 		}
-		fi, err := os.Stat(filepath.Join(td, file))
+		rows = append(rows, taskRow{id: e.Name(), td: td, state: state, detail: detail, file: file, finished: finished})
+	}
+	var wts []deck.WorktreeEntry
+	var branches map[string]bool
+	if hasShipped {
+		if wts, err = deck.ListWorktrees(main); err != nil {
+			fmt.Fprintln(stderr, "horde:", err)
+			return 1
+		}
+		if branches, err = listLocalBranches(main); err != nil {
+			fmt.Fprintln(stderr, "horde:", err)
+			return 1
+		}
+	}
+	for _, r := range rows {
+		if r.state == "shipped" && cleanupPending(main, r.td, r.id, wts, branches, stderr) {
+			r.finished = false
+			if r.detail != "" {
+				r.detail += ", "
+			}
+			r.detail += "cleanup pending: horde done " + r.td
+		}
+		if r.finished && !all {
+			continue
+		}
+		fi, err := os.Stat(filepath.Join(r.td, r.file))
 		if err != nil {
 			continue
 		}
-		fmt.Fprintf(stdout, "%s  %s  %s  %s\n", e.Name(), state, fi.ModTime().Format("2006-01-02"), detail)
+		fmt.Fprintf(stdout, "%s  %s  %s  %s\n", r.id, r.state, fi.ModTime().Format("2006-01-02"), r.detail)
 	}
 	return 0
 }
