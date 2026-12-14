@@ -232,6 +232,9 @@ func TestWatchQueuedLaunchNoTranscriptNeverSends(t *testing.T) {
 	if got := strings.Count(r.sent("lead-1"), "names neither its transcript nor its Claude session id"); got != 1 {
 		t.Fatalf("lead notices = %d:\n%s", got, r.sent("lead-1"))
 	}
+	if !strings.Contains(r.sent("lead-1"), "if it has none: horde send "+dir+" launch.txt") || strings.Contains(r.sent("lead-1"), "send it raw") {
+		t.Fatalf("want the horde send route:\n%s", r.sent("lead-1"))
+	}
 	if _, ok := lqMarker(t, dir); !ok {
 		t.Fatal("marker removed")
 	}
@@ -297,7 +300,7 @@ func TestWatchQueuedLaunchSessionBackAfterAMissedListing(t *testing.T) {
 
 // A worktree on another branch prefix is never the task's: the lead is told once instead of a silent wait.
 func TestWatchQueuedLaunchOtherBranchPrefixTellsTheLead(t *testing.T) {
-	r, _, tr := launchRig(t, "idle", false)
+	r, dir, tr := launchRig(t, "idle", false)
 	other := r.taskTree("rv/task/LQ1", "LQ1")
 	r.sessionsFull(
 		fakeFullSession{id: "lead-1", title: "my-lead", profile: "personal", path: r.main, status: "waiting"},
@@ -312,5 +315,9 @@ func TestWatchQueuedLaunchOtherBranchPrefixTellsTheLead(t *testing.T) {
 	}
 	if got := strings.Count(r.sent("lead-1"), "cannot be sent its task line: the executor's tree is unknown"); got != 1 {
 		t.Fatalf("lead notices = %d:\n%s", got, r.sent("lead-1"))
+	}
+	// horde send would refuse for the same reason: the notice names a route that works
+	if want := "send it raw: agent-deck -p personal session send exec-lq --queue --message-file " + filepath.Join(dir, "launch.txt"); !strings.Contains(r.sent("lead-1"), want) {
+		t.Fatalf("no working route %q:\n%s", want, r.sent("lead-1"))
 	}
 }

@@ -84,6 +84,7 @@ type launchMarker struct {
 	Notice    string    `json:"notice,omitempty"`  // "failed", "stuck" or "gone": its ex- notice is raised until delivered
 	Stuck     int       `json:"stuck,omitempty"`   // ticks the started session could not be sent to
 	Why       string    `json:"why,omitempty"`     // why, for the "stuck" notice
+	NoTree    bool      `json:"no_tree,omitempty"` // the reason is the task worktree, which horde send needs too
 }
 
 // launchQueued runs the queued-launch rule for one open task and returns the executor notice to raise, if any.
@@ -138,8 +139,13 @@ func launchQueued(taskID, taskDir, repoCanon string, wts []deck.WorktreeEntry, w
 		text := fmt.Sprintf("%s: the queued executor session %s (profile %s) did not get its task line after %d attempts; send it: horde send %s launch.txt",
 			taskID, m.Session, m.Profile, m.Failed, taskDir)
 		if m.Notice == "stuck" {
-			text = fmt.Sprintf("%s: the queued executor session %s (profile %s) has started and cannot be sent its task line: %s; look (agent-deck -p %s session output %s), then horde send %s launch.txt if it has none",
-				taskID, m.Session, m.Profile, m.Why, m.Profile, m.Session, taskDir)
+			send := fmt.Sprintf("horde send %s launch.txt", taskDir)
+			if m.NoTree { // horde send finds the tree as this check does (deck.WorktreeByTask) and would refuse
+				send = fmt.Sprintf("fix the task's branch or worktree (feature/task/%s or task/%s) and horde send %s launch.txt, or send it raw: agent-deck -p %s session send %s --queue --message-file %s",
+					taskID, taskID, taskDir, m.Profile, m.Session, launchPath)
+			}
+			text = fmt.Sprintf("%s: the queued executor session %s (profile %s) has started and cannot be sent its task line: %s; look (agent-deck -p %s session output %s), then, if it has none: %s",
+				taskID, m.Session, m.Profile, m.Why, m.Profile, m.Session, send)
 		}
 		if m.Notice == "gone" {
 			if state.delivered(id) {
@@ -229,15 +235,15 @@ func launchQueued(taskID, taskDir, repoCanon string, wts []deck.WorktreeEntry, w
 		return notice()
 	}
 	// stopped or another state: maybe not started yet, so a quiet wait; running: busy with a line, a quiet wait too
-	stuck, quiet := "", row.Status != "waiting" && row.Status != "idle" && row.Status != "error"
+	stuck, noTree, quiet := "", false, row.Status != "waiting" && row.Status != "idle" && row.Status != "error"
 	if wt, werr := deck.WorktreeByTask(wts, taskID); !quiet {
 		switch live, lerr := wd.live(sess.DeckSession); {
 		case row.Status == "error":
 			stuck = "its agent-deck status is error"
 		case werr != nil:
-			stuck = werr.Error()
+			stuck, noTree = werr.Error(), true
 		case !repo.SamePath(sess.Path, wt.Path):
-			stuck = fmt.Sprintf("its path %s is not the task worktree %s", sess.Path, wt.Path)
+			stuck, noTree = fmt.Sprintf("its path %s is not the task worktree %s", sess.Path, wt.Path), true
 		case !known:
 			stuck = "agent-deck names neither its transcript nor its Claude session id, so a line it got cannot be seen"
 		case lerr != nil:
@@ -251,7 +257,7 @@ func launchQueued(taskID, taskDir, repoCanon string, wts []deck.WorktreeEntry, w
 		if stuck == "" {
 			m.Stuck = 0
 		} else if m.Stuck++; m.Stuck >= launchStuckTicks {
-			m.Why = stuck
+			m.Why, m.NoTree = stuck, noTree
 			setNotice("stuck", stuck)
 		}
 		return notice()
