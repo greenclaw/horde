@@ -50,6 +50,8 @@ func TestProfileSetValueFileRefusals(t *testing.T) {
 	secret := filepath.Join(t.TempDir(), "token")
 	testkit.Write(t, secret, "s3cr3t\n")
 	link, hard := filepath.Join(in, "link"), filepath.Join(in, "hard")
+	envFile := filepath.Join(main, ".env")
+	testkit.Write(t, envFile, "TOKEN=s3cr3t\n")
 	if err := os.Symlink(secret, link); err != nil {
 		t.Fatal(err)
 	}
@@ -65,6 +67,7 @@ func TestProfileSetValueFileRefusals(t *testing.T) {
 		{"Lint", "--value-file", link},
 		{"Lint", "--value-file", hard},
 		{"Lint", "--value-file", in},
+		{"Lint", "--value-file", envFile},
 	} {
 		if code, out := profileSet(main, args...); code != 1 || !strings.Contains(out, "refused") || strings.Contains(out, "s3cr3t") {
 			t.Errorf("%q: exit %d: %s", args, code, out)

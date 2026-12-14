@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -45,8 +46,9 @@ func RunFeedback(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 0
 	}
 	const usage = "usage: horde feedback <text...> | - | --file <file> | list [--all] | show <id>"
-	if len(args) > 0 && args[0] == "--file" {
-		if len(args) != 2 {
+	// --file alone with its path: a text word "--file" elsewhere would record the line and never read the file
+	if slices.Contains(args, "--file") {
+		if args[0] != "--file" || len(args) != 2 {
 			fmt.Fprintln(stderr, usage)
 			return 64
 		}
@@ -85,7 +87,12 @@ func feedbackFile(path string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("--file needs a git repository to hold the file: %v", err)
 	}
-	return repo.ReadCheckedFile(repo.RealPath(filepath.Dir(common)), path, "--file")
+	main := repo.RealPath(filepath.Dir(common))
+	// a .git file in a stray directory can name any repository: only one horde init set up is a main checkout here
+	if fi, err := os.Stat(filepath.Join(main, ".horde")); err != nil || !fi.IsDir() {
+		return "", fmt.Errorf("--file: %s has no .horde/ (horde init): the file must be in a horde repository", main)
+	}
+	return repo.ReadCheckedFile(main, path, "--file")
 }
 
 // recordNote records a trimmed note text.

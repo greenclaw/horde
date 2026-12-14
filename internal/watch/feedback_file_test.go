@@ -54,6 +54,7 @@ func TestFeedbackFileRefusals(t *testing.T) {
 	}
 	testkit.Write(t, big, strings.Repeat("a", 1<<16+1))
 	testkit.Write(t, empty, " \n")
+	testkit.Write(t, filepath.Join(main, ".env"), "TOKEN=s3cr3t\n")
 	for _, c := range []struct{ path, want string }{
 		{secret, "outside the main checkout"},
 		{link, "outside the main checkout"},
@@ -62,20 +63,37 @@ func TestFeedbackFileRefusals(t *testing.T) {
 		{big, "over 64 KiB"},
 		{in, "not a regular file"},
 		{filepath.Join(in, "missing"), "no such file"},
-		{empty, "empty"},
+		{empty, "text is empty"},
+		{filepath.Join(main, ".env"), "secret file"},
+		{filepath.Join(main, ".git", "config"), "secret file"},
 	} {
 		code, out := horde(t, "feedback", "--file", c.path)
 		if code != 1 || !strings.Contains(out, c.want) || strings.Contains(out, "s3cr3t") {
 			t.Errorf("%s: %d %q", c.path, code, out)
 		}
 	}
-	for _, args := range [][]string{{"feedback", "--file"}, {"feedback", "--file", big, "x"}} {
+	for _, args := range [][]string{{"feedback", "--file"}, {"feedback", "--file", big, "x"}, {"feedback", "summary", "--file", big}} {
 		if code, out := horde(t, args...); code != 64 || !strings.Contains(out, "usage: horde feedback") {
 			t.Errorf("%q: %d %q", args, code, out)
 		}
 	}
 	if _, err := os.Stat(filepath.Join(dir, "feedback.jsonl")); err == nil {
 		t.Errorf("a refused --file recorded a row: %v", testkit.FbRows[feedback.FeedbackRow](t, dir))
+	}
+}
+
+// A repository horde init never set up (no .horde/) is refused: a stray .git file can name any repository.
+func TestFeedbackFileNeedsHorde(t *testing.T) {
+	dir := testkit.FbHome(t)
+	main, _ := testkit.Repo(t)
+	os.RemoveAll(filepath.Join(main, ".horde"))
+	t.Chdir(main)
+	testkit.Write(t, filepath.Join(main, "n"), "x\n")
+	if code, out := horde(t, "feedback", "--file", "n"); code != 1 || !strings.Contains(out, "no .horde/") {
+		t.Errorf("%d %q", code, out)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "feedback.jsonl")); err == nil {
+		t.Error("recorded without .horde/")
 	}
 }
 

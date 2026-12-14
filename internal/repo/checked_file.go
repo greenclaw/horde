@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 )
@@ -30,6 +31,9 @@ func ReadCheckedFile(main, path, flag string) (string, error) {
 	if !strings.HasPrefix(real, main+string(filepath.Separator)) {
 		return "", fmt.Errorf("%s %s is outside the main checkout %s: write the value file under it, e.g. in .horde/", flag, path, main)
 	}
+	if secretPath(real[len(main)+1:]) {
+		return "", fmt.Errorf("%s %s is a git or secret file (.git/, .env, credentials, gateway.env): never copied into horde's records", flag, path)
+	}
 	f, err := OpenChecked(real, path, flag)
 	if err != nil {
 		return "", err
@@ -43,6 +47,16 @@ func ReadCheckedFile(main, path, flag string) (string, error) {
 		return "", fmt.Errorf("%s %s is over 64 KiB", flag, path)
 	}
 	return strings.TrimSuffix(strings.TrimSuffix(string(data), "\n"), "\r"), nil
+}
+
+// secretPath reports a path (relative to the main checkout) under .git/ or named like a secrets file: inside the
+// checkout the sandbox hides nothing, and the secret guard hooks do not see a file named as a flag value.
+// ponytail: a fixed name list, not a content scan; widen it when another secret file name turns up.
+func secretPath(rel string) bool {
+	parts := strings.Split(rel, string(filepath.Separator))
+	base := strings.ToLower(parts[len(parts)-1])
+	return slices.Contains(parts, ".git") || base == ".env" || strings.HasPrefix(base, ".env.") ||
+		strings.HasPrefix(base, "credentials") || base == "gateway.env"
 }
 
 // OpenChecked opens the checked path real (named path in errors) without following a final symlink swapped in after the
