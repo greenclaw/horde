@@ -199,6 +199,7 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 	if msg != "" {
 		return refuse("%s", msg)
 	}
+	reportMissingIDs("launch", main, briefPath, brief.Base, stdout, stderr)
 	if agy { // horde send refuses a head the last look did not see: an earlier executor's status.json would stop the task line
 		var seen struct{ Head string }
 		statusPath := filepath.Join(dir, "status.json")

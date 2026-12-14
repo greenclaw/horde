@@ -107,6 +107,7 @@ func runAdopt(args []string, stdout, stderr io.Writer) int {
 	if why := gate.CritiqueRefusal(task); why != "" {
 		return refuse("%s", why)
 	}
+	reportMissingIDs("adopt", main, briefPath, brief.Base, stdout, stdout)
 
 	launchPath := filepath.Join(task, "launch.txt")
 	launch := fmt.Sprintf("Task %s: implement. Brief: %s", id, briefPath)
