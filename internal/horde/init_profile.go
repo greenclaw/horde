@@ -316,6 +316,15 @@ func deriveCIChecks(repoRoot string) (tests, lint ciCheck) {
 		return names[i] < names[j]
 	})
 	bestTest, bestLint := 99, 99
+	better := func(tier int, res ciCheck, bestTier int, best ciCheck) bool {
+		if tier < 0 {
+			return false
+		}
+		if tier != bestTier {
+			return tier < bestTier
+		}
+		return best.cmd == "" && res.cmd != ""
+	}
 	for _, name := range names {
 		data, err := os.ReadFile(filepath.Join(wfDir, name))
 		if err != nil {
@@ -329,10 +338,10 @@ func deriveCIChecks(repoRoot string) (tests, lint ciCheck) {
 			if res.cmd == "" && res.omitted == "" {
 				continue
 			}
-			if tier := ciJobTier(job, "test"); tier >= 0 && tier < bestTest {
+			if tier := ciJobTier(job, "test"); better(tier, res, bestTest, tests) {
 				bestTest, tests = tier, res
 			}
-			if tier := ciJobTier(job, "lint"); tier >= 0 && tier < bestLint {
+			if tier := ciJobTier(job, "lint"); better(tier, res, bestLint, lint) {
 				bestLint, lint = tier, res
 			}
 		}

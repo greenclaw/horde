@@ -755,6 +755,27 @@ func TestInitDerivesEveryCIRunCommand(t *testing.T) {
 			"Lint: TODO <!-- derived: .github/workflows/ci.yml job lint omitted: Check all (multi-line) -->",
 		)
 
+		// At equal tier, a job with a usable command beats an earlier job whose steps were all omitted.
+		dirEqTier := t.TempDir()
+		writeWorkflow(t, dirEqTier, "ci.yml", strings.Join([]string{
+			"jobs:",
+			"  test-windows:",
+			"    runs-on: windows-latest",
+			"    steps:",
+			"      - name: Win test",
+			"        run: make test",
+			"  test-linux:",
+			"    runs-on: ubuntu-latest",
+			"    steps:",
+			"      - name: Linux test",
+			"        run: make test",
+			"",
+		}, "\n"))
+		gotEqTier := deriveProfile(dirEqTier, profileMD)
+		wantLines(t, gotEqTier,
+			"Tests: make test <!-- derived: .github/workflows/ci.yml job test-linux -->",
+		)
+
 		// Symlinked .github or .github/workflows is not followed (neither by deriveCIChecks nor by hasRuffConfig).
 		outside := t.TempDir()
 		writeWorkflow(t, outside, "ci.yml", "jobs:\n  lint:\n    steps:\n      - run: uv run ruff check . && outside-linter\n")
