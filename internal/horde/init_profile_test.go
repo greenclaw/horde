@@ -524,7 +524,7 @@ func TestInitDerivesEveryCIRunCommand(t *testing.T) {
 		}, "\n"))
 		got := deriveProfile(dir, profileMD)
 		wantLines(t, got,
-			"Lint: uv run ruff check . <!-- derived: ruff in pyproject.toml or CI; .github/workflows/ci.yml job lint omitted: Check all (multi-line) -->",
+			"Lint: uvx ruff check . <!-- derived: ruff in pyproject.toml or CI, not a dependency; .github/workflows/ci.yml job lint omitted: Check all (multi-line) -->",
 		)
 	})
 

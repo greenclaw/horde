@@ -70,7 +70,7 @@ func TestDeriveProfilePythonAndRuff(t *testing.T) {
 		if !strings.Contains(got, "\nTests: uv run pytest -q <!-- derived: pyproject.toml -->\n") {
 			t.Errorf("missing pytest:\n%s", got)
 		}
-		if !strings.Contains(got, "\nLint: uv run ruff check . <!-- derived: ruff in pyproject.toml or CI -->\n") {
+		if !strings.Contains(got, "\nLint: uvx ruff check . <!-- derived: ruff in pyproject.toml or CI, not a dependency -->\n") {
 			t.Errorf("missing ruff lint:\n%s", got)
 		}
 	})
@@ -84,10 +84,31 @@ func TestDeriveProfilePythonAndRuff(t *testing.T) {
 		}
 		testkit.Write(t, filepath.Join(wf, "ci.yml"), "run: uv run ruff check .\n")
 		got := deriveProfile(dir, profileMD)
-		if !strings.Contains(got, "\nLint: uv run ruff check . <!-- derived: ruff in pyproject.toml or CI -->\n") {
+		if !strings.Contains(got, "\nLint: uvx ruff check . <!-- derived: ruff in pyproject.toml or CI, not a dependency -->\n") {
 			t.Errorf("missing ruff lint from workflow:\n%s", got)
 		}
 	})
+
+	for name, c := range map[string]struct{ pyproject, want string }{
+		"ruff-action only":     {"[tool.ruff]\n", "uvx ruff check . <!-- derived: ruff in pyproject.toml or CI, not a dependency -->"},
+		"ruff-lsp is not ruff": {"[dependency-groups]\ndev = [\"ruff-lsp\"]\n", "uvx ruff check . <!-- derived: ruff in pyproject.toml or CI, not a dependency -->"},
+		"group dependency":     {"[dependency-groups]\ndev = [\"ruff>=0.5\"]\n", "uv run ruff check . <!-- derived: ruff dependency in pyproject.toml -->"},
+		"bare with marker":     {"[project]\ndependencies = [\n  \"ruff; python_version >= '3.9'\",\n]\n", "uv run ruff check . <!-- derived: ruff dependency in pyproject.toml -->"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			testkit.Write(t, filepath.Join(dir, "pyproject.toml"), c.pyproject)
+			wf := filepath.Join(dir, ".github", "workflows")
+			if err := os.MkdirAll(wf, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			testkit.Write(t, filepath.Join(wf, "ci.yml"), "jobs:\n  lint:\n    steps:\n      - uses: astral-sh/ruff-action@v3\n")
+			got := deriveProfile(dir, profileMD)
+			if !strings.Contains(got, "\nLint: "+c.want+"\n") {
+				t.Errorf("want Lint %q:\n%s", c.want, got)
+			}
+		})
+	}
 }
 
 func TestDeriveProfileNodeAndShipWatch(t *testing.T) {
