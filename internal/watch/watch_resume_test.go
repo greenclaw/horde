@@ -324,12 +324,84 @@ func TestWatchResumeRecoveredThenStoppedIsNoNotice(t *testing.T) {
 	}
 }
 
+// A pending candidate for overload A followed by a newer overload B on a stopped or errored session reports B, not A.
+func TestWatchResumeNewerOverloadOnStoppedSessionReportsNewer(t *testing.T) {
+	const tsA, tsB = "2026-12-07T08:00:00.000Z", "2026-12-07T08:05:00.000Z"
+	const userAfterA = `{"type":"user","isSidechain":false,"timestamp":"2026-12-07T08:04:00.000Z","message":{"role":"user","content":"continue"}}`
+	for _, status := range []string{"stopped", "error"} {
+		t.Run(status, func(t *testing.T) {
+			r, dir, wt, tr := resumeRigFull(t, "waiting", overloadAt(tsA), "landed")
+			r.tick() // first seen: pending candidate for A
+			testkit.Write(t, tr, testkit.Read(t, tr)+userAfterA+"\n"+overloadAt(tsB)+"\n")
+			r.transcript(wt, status, tr)
+			r.tick()
+			r.tick()
+			idA := resumeNoticeID(repo.Canon(dir), tsA)
+			idB := resumeNoticeID(repo.Canon(dir), tsB)
+			if resumes(r) != 0 || r.received("lead-1", idB) != 1 || r.received("lead-1", idA) != 0 || !strings.Contains(r.sent("lead-1"), "the executor session is "+status) {
+				t.Fatalf("resumes=%d idA=%s(%d) idB=%s(%d) lead:\n%s", resumes(r), idA, r.received("lead-1", idA), idB, r.received("lead-1", idB), r.sent("lead-1"))
+			}
+		})
+	}
+	t.Run("after notice for A", func(t *testing.T) {
+		r, dir, wt, tr := resumeRigFull(t, "waiting", overloadAt(tsA), "landed")
+		r.tick() // first seen: pending candidate for A
+		r.transcript(wt, "stopped", tr)
+		r.tick() // notice raised for A
+		idA := resumeNoticeID(repo.Canon(dir), tsA)
+		if r.received("lead-1", idA) != 1 {
+			t.Fatalf("no notice for A (%s):\n%s", idA, r.sent("lead-1"))
+		}
+		testkit.Write(t, tr, testkit.Read(t, tr)+userAfterA+"\n"+overloadAt(tsB)+"\n")
+		r.transcript(wt, "error", tr)
+		r.tick()
+		r.tick()
+		idB := resumeNoticeID(repo.Canon(dir), tsB)
+		if r.received("lead-1", idB) != 1 || !strings.Contains(r.sent("lead-1"), "the executor session is error") {
+			t.Fatalf("idB=%s(%d) lead:\n%s", idB, r.received("lead-1", idB), r.sent("lead-1"))
+		}
+	})
+}
+
 func TestWatchResumeStoppedUnreadableSaysSo(t *testing.T) {
-	r, _, wt, _ := resumeRigFull(t, "waiting", overloadEntry, "landed")
-	r.tick() // first seen
-	r.transcript(wt, "stopped", filepath.Join(t.TempDir(), "missing.jsonl"))
-	r.tick()
-	if !strings.Contains(r.sent("lead-1"), "the executor session is stopped and its transcript is unreadable") {
-		t.Fatalf("lead:\n%s", r.sent("lead-1"))
+	cases := []struct {
+		name, status string
+		path         func(t *testing.T) (string, string)
+	}{
+		{
+			name:   "stopped missing file",
+			status: "stopped",
+			path: func(t *testing.T) (string, string) {
+				p := filepath.Join(t.TempDir(), "missing.jsonl")
+				err := repo.EachLine(p, make([]byte, 16), func([]byte) bool { return true })
+				if err == nil {
+					t.Fatalf("%s unexpectedly readable", p)
+				}
+				return p, executor.FoldLines(err.Error())
+			},
+		},
+		{
+			name:   "error unknown path",
+			status: "error",
+			path:   func(t *testing.T) (string, string) { return "", "transcript path is unknown" },
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r, dir, wt, _ := resumeRigFull(t, "waiting", overloadEntry, "landed")
+			r.tick() // first seen
+			p, cause := tc.path(t)
+			r.transcript(wt, tc.status, p)
+			first := r.tick()
+			second := r.tick()
+			want := fmt.Sprintf("the executor session is %s and its transcript is unreadable: %s", tc.status, cause)
+			id := resumeNoticeID(repo.Canon(dir), "2026-12-07T07:39:38.927Z")
+			if !strings.Contains(first, want) || strings.Contains(second, "transcript is unreadable") {
+				t.Fatalf("want log %q once\nfirst:\n%s\nsecond:\n%s", want, first, second)
+			}
+			if r.received("lead-1", id) != 1 || !strings.Contains(r.sent("lead-1"), want) {
+				t.Fatalf("want notice %s with %q\nlead:\n%s", id, want, r.sent("lead-1"))
+			}
+		})
 	}
 }

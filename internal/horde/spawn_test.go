@@ -168,3 +168,17 @@ func TestSpawnUsage(t *testing.T) {
 		t.Errorf("agent-deck called: %q", ch)
 	}
 }
+
+func TestSpawnStripsAgentDeckProfileEnv(t *testing.T) {
+	f, main, msg := spawnRepo(t, beckOn)
+	repoSessions(t, f, main, "personal")
+	t.Setenv("AGENTDECK_PROFILE", "ghost")
+	var out, errb bytes.Buffer
+	if code := run([]string{"spawn", main, "--message-file", msg}, &out, &errb); code != 0 {
+		t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
+	}
+	assertNoProfileEnv(t, filepath.Join(f.dir, "envlog"),
+		"-p personal list --json",
+		"-p personal launch ",
+	)
+}
