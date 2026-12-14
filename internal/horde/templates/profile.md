@@ -5,8 +5,6 @@ Project layer of the delegation contract. `horde init` creates this file once an
 ## Executors
 Delegation policy: every ticket goes to an executor; the coordinator does no ticket work
 Executor agent types (an Agent call with one of these needs a brief): TODO, e.g. implementer
-Default executor model: sonnet
-Use opus for: none <!-- executor task classes the owner moved to opus after sonnet repeatedly failed them; empty until then -->
 
 ## Plan critique
 Repository size class: TODO, large or small   <!-- large: plan critics on opus (measured 2026-11-24); small: sonnet is enough -->

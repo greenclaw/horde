@@ -255,7 +255,7 @@
     ["Ship", "horde ship --no-task <pr>", "runs the ship command for a pull request without a task"],
     ["Ship", "horde done [--into <branch>] <task dir>", "removes a merged task's session, worktree and branch"],
     ["Ship", "horde close <task dir> <reason...>", "ends a task that will not ship"],
-    ["Improve", "horde feedback <text...> | - | list [--all] | show <id>", "records a problem with Horde itself, lists or shows the notes"],
+    ["Improve", "horde feedback <text...> | - | --file <file> | list [--all] | show <id>", "records a problem with Horde itself, lists or shows the notes"],
     ["Improve", "horde remind <YYYY-MM-DD> <text...> | list [--all]", "a dated check, offered when due"],
     ["Improve", "horde watch [--plist] --repo <main checkout> | --seed", "one tick: delivers feedback, reminders and executor notices to live leads"],
     ["Improve", "horde take <id> | --hold <id> | --done <id> | --release <id>", "claims a delivered notice, finishes it or gives it up"],

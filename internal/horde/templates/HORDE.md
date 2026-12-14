@@ -1,4 +1,4 @@
-<!-- horde-version: 23 -->
+<!-- horde-version: 24 -->
 # Horde in this repository
 
 Horde is the delegation contract for this repo. Read this file before you hand work to another agent or session. Project specifics are in `profile.md` next to it. This file is managed by `horde init`: local edits survive, but then updates stop until you remove the edit.
@@ -18,7 +18,7 @@ Do not delegate judgement (unclear requirements, an architecture choice), a loca
 1. Use the `delegate` skill. It writes `.horde/tasks/<ID>/brief.md` in the MAIN checkout (`git rev-parse --path-format=absolute --git-common-dir`, parent of that directory) from the template and the profile.
 2. Pick the executor mode: a child session in its own worktree for long or parallel work, a named subagent in your tree for quick fix rounds in one code area.
    Every child session launched in this repository is an executor and needs a brief; the hook refuses a launch without one. A coordinator (a session that plans and delegates) is started only by the owner, as a root session.
-3. Pass the model explicitly, by task class (`profile.md`). A launch or an Agent call without a model is blocked by a hook.
+3. Pass the model explicitly, by task class (the `delegate` skill). A launch or an Agent call without a model is blocked by a hook.
 4. The launch message is: task id, a neutral verb, the absolute brief path. Nothing else: hooks read that message.
 
 ## Beck (experiment)

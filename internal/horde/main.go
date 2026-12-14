@@ -19,7 +19,7 @@
 //	horde status <task>         read-only view of a task's running executor, commits, report and context
 //	horde send <task> <file>    show the executor's status and message it, unless it committed since the last look; `--pause <task>` always sends
 //	horde model <task dir> opus|sonnet|haiku|<agy model id> [reason...]  switch a running Claude or Antigravity executor's model
-//	horde feedback <text...>    record what went wrong with horde; `feedback list [--all]` reads it, `feedback show <id>` prints one event in full
+//	horde feedback <text...>    record what went wrong with horde (`-` reads stdin, `--file <file>` a file in the main checkout); `feedback list [--all]` reads it, `feedback show <id>` prints one event in full
 //	horde remind <YYYY-MM-DD> <text...>  record a dated check; `remind list [--all]` reads it
 //	horde take <id>           claim an event for this agent-deck session; `--hold` keeps it 7 days, `--done` and `--release` end it
 //	horde watch --repo <path> one tick: send new or unclaimed feedback, due reminders, and executor completion/stall
@@ -79,7 +79,7 @@ var stdin io.Reader = os.Stdin
 
 func Main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
-const cliUsage = "usage: horde init [dir] | --all\n       horde install [--dir <bin-dir>] [--claude-dir <claude-dir>] [--print-only]\n       horde report new|put|check <task> ...\n       horde ship [--keep] <task> [<pr>] | --check <task> | [--keep] --tasks <task> <task>... [<pr> --review <file> --head <sha>] | --no-task <pr>\n       horde commit <task dir> -m <message>\n       horde critique <task dir> <pgate-agy result.json | wf_ run id> [--stats <file>]\n       horde tasks [--all] [--lead <title>] [dir]\n       horde close <task dir> <reason...>\n       horde done [--into <branch>] <task dir>\n       horde adopt [--profile <p>] <task dir> <session id or title>\n       horde beck [--name <part>] [--on|--off|--settings-only|--profile <p>] [dir] [-- agent-deck launch flags]\n       horde profile set <key> <value...>|--value-file <file> [--dir <dir>]\n       horde launch <task dir> --harness claude|kimi|agy [--model m] [--effort e] [--profile <p>]\n       horde spawn <repo dir> --message-file <file> [--name <part>] [--profile <p>]\n       horde review <task dir> <kind> <file>\n       horde gate [--reviewer-model sonnet|opus] <task dir> | --risk-delivered <task dir>\n       horde status <task dir>\n       horde send <task dir> <file> | --pause <task dir>\n       horde menu <task dir> [--pick <0-9> | --escape]\n       horde model <task dir> opus|sonnet|haiku|<agy model id> [reason...]\n       horde feedback <text...> | - | list [--all] | show <id>\n       horde remind <YYYY-MM-DD> <text...> | list [--all]\n       horde take <id> | --hold <id> | --done <id> | --release <id>\n       horde watch [--plist] --repo <main checkout> | --seed\n       horde handover [dir]\n       horde digest [--side work|personal] [--since T] [--until T] [--all] [--json] [--prompt]\n       horde digest --triage | --plist\n       horde version\n       horde hook post-tool|stop|session-start"
+const cliUsage = "usage: horde init [dir] | --all\n       horde install [--dir <bin-dir>] [--claude-dir <claude-dir>] [--print-only]\n       horde report new|put|check <task> ...\n       horde ship [--keep] <task> [<pr>] | --check <task> | [--keep] --tasks <task> <task>... [<pr> --review <file> --head <sha>] | --no-task <pr>\n       horde commit <task dir> -m <message>\n       horde critique <task dir> <pgate-agy result.json | wf_ run id> [--stats <file>]\n       horde tasks [--all] [--lead <title>] [dir]\n       horde close <task dir> <reason...>\n       horde done [--into <branch>] <task dir>\n       horde adopt [--profile <p>] <task dir> <session id or title>\n       horde beck [--name <part>] [--on|--off|--settings-only|--profile <p>] [dir] [-- agent-deck launch flags]\n       horde profile set <key> <value...>|--value-file <file> [--dir <dir>]\n       horde launch <task dir> --harness claude|kimi|agy [--model m] [--effort e] [--profile <p>]\n       horde spawn <repo dir> --message-file <file> [--name <part>] [--profile <p>]\n       horde review <task dir> <kind> <file>\n       horde gate [--reviewer-model sonnet|opus] <task dir> | --risk-delivered <task dir>\n       horde status <task dir>\n       horde send <task dir> <file> | --pause <task dir>\n       horde menu <task dir> [--pick <0-9> | --escape]\n       horde model <task dir> opus|sonnet|haiku|<agy model id> [reason...]\n       horde feedback <text...> | - | --file <file> | list [--all] | show <id>\n       horde remind <YYYY-MM-DD> <text...> | list [--all]\n       horde take <id> | --hold <id> | --done <id> | --release <id>\n       horde watch [--plist] --repo <main checkout> | --seed\n       horde handover [dir]\n       horde digest [--side work|personal] [--since T] [--until T] [--all] [--json] [--prompt]\n       horde digest --triage | --plist\n       horde version\n       horde hook post-tool|stop|session-start"
 
 // run is main without the process globals; it returns the exit code.
 func run(args []string, stdout, stderr io.Writer) int {
@@ -257,9 +257,13 @@ func initRepoAsk(dir string, ask func(tmpl string, lines []derived) []derived) (
 	case err != nil:
 		return nil, err
 	default:
-		if updated, addedKeys := syncProfile(string(current), profileMD); len(addedKeys) > 0 {
+		pruned, removed := dropRetiredKeys(string(current))
+		if updated, addedKeys := syncProfile(pruned, profileMD); len(addedKeys) > 0 || len(removed) > 0 {
 			if err := repo.WriteAtomic(profile, []byte(updated)); err != nil {
 				return nil, err
+			}
+			for _, text := range removed {
+				actions = append(actions, fmt.Sprintf("updated %s: removed retired key %s", profile, text))
 			}
 			for _, key := range addedKeys {
 				actions = append(actions, fmt.Sprintf("updated %s: added missing key %s", profile, key))
@@ -268,12 +272,12 @@ func initRepoAsk(dir string, ask func(tmpl string, lines []derived) []derived) (
 	}
 	if dirty {
 		if err := saveRecord(horde, record); err != nil {
-			return nil, err
+			return actions, err // the files above are written: say what changed (a removed retired key is shown nowhere else)
 		}
 	}
 	added, err := exclude(common)
 	if err != nil {
-		return nil, err
+		return actions, err
 	}
 	if added {
 		actions = append(actions, "excluded .horde/ from git in "+filepath.Join(common, "info", "exclude"))
