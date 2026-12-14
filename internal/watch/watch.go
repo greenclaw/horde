@@ -1063,11 +1063,27 @@ func collectExecutorEvents(repoTasks map[string][]string, wd *watchDeck, state *
 							}
 						}
 						if !newerSC && !scTimeErr {
+							evID := stalledEventID(taskDir, mtime)
+							text := fmt.Sprintf("%s: Antigravity executor idle since %s without a completion claim; look: horde status %s", taskID, mtime.Format(time.RFC3339), taskDir)
+							// agy logs are read only while the one-shot notice has not yet been seeded or delivered (a notice
+							// still in flight or exhausted for one lead may still be offered to another recipient)
+							needLimit := slices.Contains(state.SeededRepos, repoCanon) &&
+								!slices.Contains(state.Seeded, evID) &&
+								!state.delivered(evID)
+							if needLimit {
+								limitLine, limitWarn := executor.AntigravityLimitNote(row)
+								if limitWarn != "" {
+									warn("%s: %s", taskID, limitWarn)
+								}
+								if limitLine != "" {
+									text += "; " + limitLine
+								}
+							}
 							ev := watchEvent{
-								id:       stalledEventID(taskDir, mtime),
+								id:       evID,
 								repo:     filepath.Base(repoCanon),
 								repoPath: repoCanon,
-								text:     fmt.Sprintf("%s: Antigravity executor idle since %s without a completion claim; look: horde status %s", taskID, mtime.Format(time.RFC3339), taskDir),
+								text:     text,
 								oneShot:  true,
 							}
 							repoEvents = append(repoEvents, execEvent{
