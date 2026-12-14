@@ -69,7 +69,7 @@ func TestWatchQueuedLaunchSendsAfterTwoIdleTicks(t *testing.T) {
 		t.Fatalf("sends = %d, want 1", lqSends(r))
 	}
 	log := testkit.Read(t, filepath.Join(r.fake, "log"))
-	if !strings.Contains(log, "--idempotency-key horde-launch-LQ1-"+repo.Sum(lqLine)[:12]+"-0 exec-lq") {
+	if !strings.Contains(log, "--idempotency-key horde-launch-LQ1-exec-lq-"+repo.Sum(lqLine)[:12]+"-0 exec-lq") {
 		t.Fatalf("no idempotency key:\n%s", log)
 	}
 	if rows := testkit.Read(t, filepath.Join(dir, "sends.jsonl")); !strings.Contains(rows, `"kind":"message"`) || !strings.Contains(rows, `"result":"queued","send_id":"s-exec-lq-`) {
@@ -206,20 +206,111 @@ func TestWatchQueuedLaunchFinishedTaskDropsMarker(t *testing.T) {
 	}
 }
 
-// Without a transcript path a line agent-deck delivered cannot be seen: no send, one notice after launchBlindTicks.
+// lqProfileRow rewrites the profile listing with the executor's row (extra keys merged in).
+func lqProfileRow(r *deckRig, path, status string, extra map[string]string) {
+	r.t.Helper()
+	row := map[string]string{"id": "exec-lq", "path": path, "status": status, "status_source": "live", "tmux_session": "ad_exec-lq", "tool": "claude"}
+	for k, v := range extra {
+		row[k] = v
+	}
+	b, _ := json.Marshal([]map[string]string{{"id": "lead-1", "path": r.main, "status": "waiting", "status_source": "live", "tmux_session": "ad_lead-1"}, row})
+	testkit.Write(r.t, filepath.Join(r.fake, "profile.personal.json"), string(b))
+}
+
+func lqTree(r *deckRig) string { return filepath.Join(filepath.Dir(r.main), "feature-task-LQ1") }
+
+// Neither a transcript path nor a Claude session id: a line agent-deck delivered cannot be seen, so no send and one notice.
 func TestWatchQueuedLaunchNoTranscriptNeverSends(t *testing.T) {
 	r, dir, _ := launchRig(t, "idle", true)
-	testkit.Write(t, filepath.Join(r.fake, "profile.personal.json"), `[{"id":"lead-1","path":"`+r.main+`","status":"waiting","status_source":"live","tmux_session":"ad_lead-1"},{"id":"exec-lq","path":"`+filepath.Join(filepath.Dir(r.main), "feature-task-LQ1")+`","status":"idle","status_source":"live","tmux_session":"ad_exec-lq","tool":"claude"}]`)
-	for range launchBlindTicks + 3 {
+	lqProfileRow(r, lqTree(r), "idle", nil)
+	for range launchStuckTicks + 3 {
 		r.tick()
 	}
 	if lqSends(r) != 0 {
 		t.Fatal("sent without a transcript")
 	}
-	if got := strings.Count(r.sent("lead-1"), "names no transcript"); got != 1 {
+	if got := strings.Count(r.sent("lead-1"), "names neither its transcript nor its Claude session id"); got != 1 {
 		t.Fatalf("lead notices = %d:\n%s", got, r.sent("lead-1"))
 	}
 	if _, ok := lqMarker(t, dir); !ok {
 		t.Fatal("marker removed")
+	}
+}
+
+// lqClaudeRig: agent-deck names no transcript_path (a session that never got a message) but a Claude session id.
+func lqClaudeRig(t *testing.T) (*deckRig, string, string) {
+	r, dir, _ := launchRig(t, "idle", true)
+	cfg := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", cfg)
+	r.sessionsFull(
+		fakeFullSession{id: "lead-1", title: "my-lead", profile: "personal", path: r.main, status: "waiting"},
+		fakeFullSession{id: "exec-lq", title: "LQ1", profile: "personal", path: lqTree(r), status: "idle", tool: "claude", claude: "c1d2-e3"},
+	)
+	lqProfileRow(r, lqTree(r), "idle", nil)
+	return r, dir, filepath.Join(cfg, "projects", "-x-feature-task-LQ1", "c1d2-e3.jsonl")
+}
+
+func TestWatchQueuedLaunchNoTranscriptFileYetSends(t *testing.T) {
+	r, _, _ := lqClaudeRig(t)
+	r.tick()
+	r.tick()
+	if lqSends(r) != 1 {
+		t.Fatalf("sends = %d, want 1 (no transcript file: no message yet)", lqSends(r))
+	}
+}
+
+func TestWatchQueuedLaunchFindsTheTranscriptByClaudeID(t *testing.T) {
+	r, dir, tr := lqClaudeRig(t)
+	if err := os.MkdirAll(filepath.Dir(tr), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, tr, `{"type":"user","isSidechain":false,"message":{"role":"user","content":"`+lqLine+`"}}`+"\n")
+	r.tick()
+	r.tick()
+	if lqSends(r) != 0 {
+		t.Fatal("sent although the line is in the transcript")
+	}
+	if _, ok := lqMarker(t, dir); ok {
+		t.Fatal("marker kept")
+	}
+}
+
+// One listing that misses the session does not end it: once it is back the gone notice is dropped and the line sent.
+func TestWatchQueuedLaunchSessionBackAfterAMissedListing(t *testing.T) {
+	r, dir, tr := launchRig(t, "idle", true)
+	r.sessionsFull(fakeFullSession{id: "lead-1", title: "my-lead", profile: "personal", path: r.main, status: "waiting"})
+	r.tick()
+	r.sessionsFull(
+		fakeFullSession{id: "lead-1", title: "my-lead", profile: "personal", path: r.main, status: "waiting"},
+		fakeFullSession{id: "exec-lq", title: "LQ1", profile: "personal", path: lqTree(r), status: "idle", tool: "claude"},
+	)
+	lqProfileRow(r, lqTree(r), "idle", map[string]string{"transcript_path": tr})
+	r.tick()
+	if m, ok := lqMarker(t, dir); !ok || m.Notice != "" {
+		t.Fatalf("marker = %+v %v, want kept without a notice", m, ok)
+	}
+	r.tick()
+	if lqSends(r) != 1 {
+		t.Fatalf("sends = %d, want 1", lqSends(r))
+	}
+}
+
+// A worktree on another branch prefix is never the task's: the lead is told once instead of a silent wait.
+func TestWatchQueuedLaunchOtherBranchPrefixTellsTheLead(t *testing.T) {
+	r, _, tr := launchRig(t, "idle", false)
+	other := r.taskTree("rv/task/LQ1", "LQ1")
+	r.sessionsFull(
+		fakeFullSession{id: "lead-1", title: "my-lead", profile: "personal", path: r.main, status: "waiting"},
+		fakeFullSession{id: "exec-lq", title: "LQ1", profile: "personal", path: other, status: "idle", tool: "claude"},
+	)
+	lqProfileRow(r, other, "idle", map[string]string{"transcript_path": tr})
+	for range launchStuckTicks + 2 {
+		r.tick()
+	}
+	if lqSends(r) != 0 {
+		t.Fatal("sent outside the task worktree")
+	}
+	if got := strings.Count(r.sent("lead-1"), "cannot be sent its task line: the executor's tree is unknown"); got != 1 {
+		t.Fatalf("lead notices = %d:\n%s", got, r.sent("lead-1"))
 	}
 }

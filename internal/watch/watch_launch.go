@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -26,8 +27,37 @@ const (
 	launchMarkerFile = "launch-queued.json"
 	launchIdleTicks  = 2 // agent-deck's own pending message may land late
 	launchMaxFailed  = 3
-	launchBlindTicks = 6 // idle ticks without a transcript path before the lead is told (about 30 minutes)
+	launchStuckTicks = 6 // ticks a started session cannot be sent to before the lead is told (about 30 minutes)
 )
+
+var claudeIDRe = regexp.MustCompile(`^[A-Za-z0-9-]+$`)
+
+// launchTranscript names the session's Claude transcript: agent-deck's transcript_path, else the one file
+// <claude config dir>/projects/*/<claude session id>.jsonl. agent-deck names no path for a session that never got a
+// message (observed 2026-12-14, v1.16.45), and Claude writes that file only with the first message: no file, no line.
+// known is false when neither the path nor a Claude session id is there.
+func launchTranscript(path, claudeID string) (string, bool, error) {
+	if path != "" {
+		return path, true, nil
+	}
+	if !claudeIDRe.MatchString(claudeID) {
+		return "", false, nil
+	}
+	dir, err := repo.ClaudeConfigDir()
+	if err != nil {
+		return "", false, err
+	}
+	matches, err := filepath.Glob(filepath.Join(dir, "projects", "*", claudeID+".jsonl"))
+	if err != nil || len(matches) > 1 {
+		return "", false, fmt.Errorf("transcript of Claude session %s: %d files (%v)", claudeID, len(matches), err)
+	}
+	if len(matches) == 0 {
+		return "", true, nil
+	}
+	return matches[0], true, nil
+}
+
+var keyUnsafeRe = regexp.MustCompile(`[^A-Za-z0-9._:-]`)
 
 // dropLaunchMarker removes a finished task's launch-queued.json: the lead ended the task, nothing is left to send.
 func dropLaunchMarker(taskID, taskDir string, say, warn func(string, ...any)) {
@@ -51,7 +81,9 @@ type launchMarker struct {
 	SentAt    time.Time `json:"sent_at,omitzero"`
 	Failed    int       `json:"failed,omitempty"`  // attempts that did not land
 	KeyGen    int       `json:"key_gen,omitempty"` // raised after a send agent-deck ended unlanded: its key would replay it
-	Notice    string    `json:"notice,omitempty"`  // "failed", "blind" or "gone": its ex- notice is raised until delivered
+	Notice    string    `json:"notice,omitempty"`  // "failed", "stuck" or "gone": its ex- notice is raised until delivered
+	Stuck     int       `json:"stuck,omitempty"`   // ticks the started session could not be sent to
+	Why       string    `json:"why,omitempty"`     // why, for the "stuck" notice
 }
 
 // launchQueued runs the queued-launch rule for one open task and returns the executor notice to raise, if any.
@@ -105,9 +137,9 @@ func launchQueued(taskID, taskDir, repoCanon string, wts []deck.WorktreeEntry, w
 		id := "ex-" + repo.Sum(fmt.Sprintf("%s\nlaunch-queued\n%s\n%s\n%s", taskDir, m.TS, m.Session, m.Notice))[:10]
 		text := fmt.Sprintf("%s: the queued executor session %s (profile %s) did not get its task line after %d attempts; send it: horde send %s launch.txt",
 			taskID, m.Session, m.Profile, m.Failed, taskDir)
-		if m.Notice == "blind" {
-			text = fmt.Sprintf("%s: the queued executor session %s (profile %s) is idle and agent-deck names no transcript, so horde cannot tell whether it has its task line; look (agent-deck -p %s session output %s), then horde send %s launch.txt if it has none",
-				taskID, m.Session, m.Profile, m.Profile, m.Session, taskDir)
+		if m.Notice == "stuck" {
+			text = fmt.Sprintf("%s: the queued executor session %s (profile %s) has started and cannot be sent its task line: %s; look (agent-deck -p %s session output %s), then horde send %s launch.txt if it has none",
+				taskID, m.Session, m.Profile, m.Why, m.Profile, m.Session, taskDir)
 		}
 		if m.Notice == "gone" {
 			if state.delivered(id) {
@@ -131,6 +163,9 @@ func launchQueued(taskID, taskDir, repoCanon string, wts []deck.WorktreeEntry, w
 		save()
 		return notice()
 	}
+	if m.Notice == "gone" { // listed again: one listing missed it
+		m.Notice = ""
+	}
 	line, err := os.ReadFile(launchPath)
 	if err != nil {
 		warn("%s: queued launch: %v", taskID, err)
@@ -149,7 +184,11 @@ func launchQueued(taskID, taskDir, repoCanon string, wts []deck.WorktreeEntry, w
 		warn("%s: queued launch: executor status: %v", taskID, err)
 		return execEvent{}, false, true
 	}
-	has, err := transcriptHasLine(row.TranscriptPath, task)
+	tr, known, err := launchTranscript(row.TranscriptPath, sess.Claude)
+	var has bool
+	if err == nil {
+		has, err = transcriptHasLine(tr, task)
+	}
 	if err != nil {
 		warn("%s: queued launch: transcript: %v", taskID, err)
 		return execEvent{}, false, true
@@ -189,30 +228,43 @@ func launchQueued(taskID, taskDir, repoCanon string, wts []deck.WorktreeEntry, w
 		setNotice("failed", fmt.Sprintf("%d attempts to send the task line to %s did not land", m.Failed, m.Session))
 		return notice()
 	}
-	wt, err := deck.WorktreeByTask(wts, taskID)
-	idle := err == nil && repo.SamePath(sess.Path, wt.Path) && (row.Status == "waiting" || row.Status == "idle")
-	if idle {
-		live, lerr := wd.live(sess.DeckSession)
-		idle = lerr == nil && live
+	// stopped or another state: maybe not started yet, so a quiet wait; running: busy with a line, a quiet wait too
+	stuck, quiet := "", row.Status != "waiting" && row.Status != "idle" && row.Status != "error"
+	if wt, werr := deck.WorktreeByTask(wts, taskID); !quiet {
+		switch live, lerr := wd.live(sess.DeckSession); {
+		case row.Status == "error":
+			stuck = "its agent-deck status is error"
+		case werr != nil:
+			stuck = werr.Error()
+		case !repo.SamePath(sess.Path, wt.Path):
+			stuck = fmt.Sprintf("its path %s is not the task worktree %s", sess.Path, wt.Path)
+		case !known:
+			stuck = "agent-deck names neither its transcript nor its Claude session id, so a line it got cannot be seen"
+		case lerr != nil:
+			stuck = "its liveness is unknown: " + executor.FoldLines(lerr.Error())
+		case !live:
+			stuck = "its tmux session is not live"
+		}
 	}
-	if !idle { // not started yet (no worktree, another path) or busy: wait for two idle ticks in a row
+	if quiet || stuck != "" {
 		m.IdleTicks = 0
-		return notice()
-	}
-	if m.Notice == "blind" && row.TranscriptPath != "" {
-		m.Notice = ""
-	}
-	if m.IdleTicks++; row.TranscriptPath == "" { // a line agent-deck may deliver could not be seen: never send blind
-		if m.IdleTicks >= launchBlindTicks {
-			setNotice("blind", fmt.Sprintf("agent-deck names no transcript for %s, so the task line cannot be checked", m.Session))
+		if stuck == "" {
+			m.Stuck = 0
+		} else if m.Stuck++; m.Stuck >= launchStuckTicks {
+			m.Why = stuck
+			setNotice("stuck", stuck)
 		}
 		return notice()
 	}
-	if m.IdleTicks < launchIdleTicks {
+	if m.Stuck = 0; m.Notice == "stuck" {
+		m.Notice = ""
+	}
+	if m.IdleTicks++; m.IdleTicks < launchIdleTicks {
 		return notice()
 	}
 	m.IdleTicks = 0
-	key := capRunes(fmt.Sprintf("horde-launch-%s-%s-%d", taskID, repo.Sum(task)[:12], m.KeyGen), 128)
+	// agent-deck refuses a key reused for another target: the session is in it, so a relaunch within 7 days gets its own
+	key := capRunes(keyUnsafeRe.ReplaceAllString(fmt.Sprintf("horde-launch-%s-%s-%s-%d", taskID, sess.ID, repo.Sum(task)[:12], m.KeyGen), "_"), 128)
 	now := time.Now()
 	sendID, err := deck.SendQueuedKey(sess.DeckSession, task, key)
 	result := "queued"
