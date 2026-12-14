@@ -766,14 +766,19 @@ func TestLiveEscalation(t *testing.T) {
 		t.Fatal(err)
 	}
 	origPath := os.Getenv("PATH")
-	home := os.Getenv("HOME") // the rig points HOME at a scratch dir and puts a fake tmux on PATH; the real agent-deck needs its own
+	// testkit.Setup and the rig point HOME and CLAUDE_CONFIG_DIR at scratch dirs and put a fake tmux on PATH; the real
+	// agent-deck needs the real ones.
+	claudeEnv := "-u CLAUDE_CONFIG_DIR"
+	if testkit.RealClaudeConfigDir != "" {
+		claudeEnv = "CLAUDE_CONFIG_DIR=" + testkit.RealClaudeConfigDir
+	}
 	r := newSendRig(t, "claude")
 	r.looked(0)
 	bin := t.TempDir()
 	// Only the session lookup is faked; the list row, the switch, the persist and the send are the real agent-deck.
 	shim := `#!/bin/sh
 case "$*" in *"list --json -all") cat "$FAKE/all.json"; exit 0 ;; esac
-HOME=` + home + ` PATH=` + origPath + ` exec ` + real + ` "$@"
+exec env ` + claudeEnv + ` HOME=` + testkit.RealHome + ` PATH=` + origPath + ` ` + real + ` "$@"
 `
 	testkit.Write(t, filepath.Join(bin, "agent-deck"), shim)
 	if err := os.Chmod(filepath.Join(bin, "agent-deck"), 0o755); err != nil {

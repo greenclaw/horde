@@ -19,6 +19,10 @@ import (
 // TestRoot holds what Setup and the helpers build once per run.
 var TestRoot string
 
+// RealHome and RealClaudeConfigDir are HOME and CLAUDE_CONFIG_DIR as Setup found them (RealClaudeConfigDir empty
+// when unset). Only opt-in live tests (HORDE_LIVE_*), which drive the owner's real agent-deck, may use them.
+var RealHome, RealClaudeConfigDir string
+
 // Setup is the start of every TestMain: a temporary HORDE_HOME (no test may write the real data dir), a temporary
 // HOME and CLAUDE_CONFIG_DIR (no test may read or write the real home or Claude config: on 2026-12-13 a test run
 // linked the real ~/.claude/skills/delegate into a temp dir), hermetic git and the repository template Repo copies.
@@ -67,6 +71,7 @@ func isolateHome(dir string) {
 	if err := os.MkdirAll(claude, 0o700); err != nil {
 		panic(err)
 	}
+	RealHome, RealClaudeConfigDir = os.Getenv("HOME"), os.Getenv("CLAUDE_CONFIG_DIR")
 	os.Setenv("HOME", dir)
 	os.Setenv("CLAUDE_CONFIG_DIR", claude)
 }
