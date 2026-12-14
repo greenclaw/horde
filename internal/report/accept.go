@@ -6,10 +6,14 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
+
+	"horde/internal/repo"
 )
 
 // ReportStatus reads the executor's status and summary from report.json.
@@ -110,8 +114,54 @@ func acceptProblems(dir string, stderr io.Writer, clock bool, out *StopCheck) []
 	if err != nil {
 		return []string{"stop-check.json: cannot date the changed files: " + FirstLine(err.Error()) + "; claim completion again from the task's tree"}
 	}
-	if newest.After(at) {
-		return []string{fmt.Sprintf("stop-check.json: %s changed at %s, after the stop check at %s; the executor must claim completion again", name, newest.Format(time.RFC3339), at.Format(time.RFC3339))}
+	if !newest.After(at) {
+		return nil
+	}
+	refuse := func(name string, newest time.Time, why string) []string {
+		return []string{fmt.Sprintf("stop-check.json: %s changed at %s, after the stop check at %s%s; the executor must claim completion again", name, newest.Format(time.RFC3339), at.Format(time.RFC3339), why)}
+	}
+	// A change under the profile's Post-accept paths (a lead's docs fix) does not void the check, as horde ship
+	// accepts commits touching only them.
+	rule, err := readDocsRule(dir, sc.Tree)
+	if err != nil {
+		return refuse(name, newest, " (Post-accept paths not applied: "+FirstLine(err.Error())+")")
+	}
+	if len(rule.globs) == 0 {
+		return refuse(name, newest, "")
+	}
+	// Only a deletion after the stop check turns the exemption off: changes are taken since its head (a two-tree
+	// diff, so an amend or rebase after the claim still shows), and a listed file is dropped only when git shows
+	// it deleted by then.
+	since, listed := brief.Base, files
+	if sc.Head != "" && exec.Command("git", "-C", sc.Tree, "cat-file", "-e", sc.Head+"^{commit}").Run() == nil {
+		since, listed = sc.Head, deletedByClaim(sc.Tree, files, brief.Base, sc.Head)
+	}
+	dated, gone, err := datedOutside(sc.Tree, listed, since, rule.globs)
+	if err != nil {
+		return refuse(name, newest, " (Post-accept paths not applied: "+FirstLine(err.Error())+")")
+	}
+	var code datedFile
+	var exempt []string
+	for _, f := range dated {
+		switch {
+		case !f.mod.After(at):
+		case f.docs:
+			if !slices.Contains(exempt, f.rel) {
+				exempt = append(exempt, f.rel)
+			}
+		case f.mod.After(code.mod):
+			code = f
+		}
+	}
+	if code.rel != "" {
+		why := ""
+		if gone != "" && isDocs(rule.globs, code.rel) {
+			why = " (Post-accept paths exemption off: " + gone + " is gone)"
+		}
+		return refuse(code.rel, code.mod, why)
+	}
+	if len(exempt) > 0 {
+		fmt.Fprintf(stderr, "note: changed after the stop check, exempt as Post-accept paths: %s\n", strings.Join(exempt, ", "))
 	}
 	return nil
 }
@@ -127,4 +177,44 @@ type StopCheck struct {
 	Dirty        bool     `json:"dirty"`          // tracked files of that tree had uncommitted changes
 	Key          string   `json:"key"`
 	Session      string   `json:"session"`
+}
+
+// deletedByClaim drops the listed changed files that are not on disk and that git shows deleted by the stop check:
+// present in Base's tree, absent from the stop check head's. Any other missing entry stays, so codeGone sees it.
+func deletedByClaim(tree string, changed []string, base, head string) []string {
+	top, err := repo.GitOut("-C", tree, "rev-parse", "--show-toplevel")
+	if err != nil || base == "" {
+		return changed // datedOutside reports a failure; without Base nothing is proven
+	}
+	inTree := func(rev, rel string) bool {
+		return exec.Command("git", "-C", top, "cat-file", "-e", rev+":"+filepath.ToSlash(rel)).Run() == nil
+	}
+	deleted := func(f string) bool {
+		p, ok := expandHomePath(strings.TrimSpace(f))
+		if !ok {
+			return false
+		}
+		rel := p
+		if filepath.IsAbs(p) {
+			r, err := filepath.Rel(top, p)
+			if err != nil || !isWithinDir(p, top) {
+				return false
+			}
+			rel = r
+		} else {
+			p = filepath.Join(top, p)
+		}
+		if _, err := os.Lstat(p); err == nil {
+			return false
+		}
+		return inTree(base, rel) && !inTree(head, rel)
+	}
+	var out []string
+	for _, f := range changed {
+		first, _, _ := strings.Cut(strings.TrimSpace(f), " ") // "main.go (what changed)"
+		if !deleted(f) && !deleted(first) {
+			out = append(out, f)
+		}
+	}
+	return out
 }
