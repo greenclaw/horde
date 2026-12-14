@@ -26,6 +26,9 @@ func TestSetupIsolatesHomeAndClaudeConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := os.Getenv("CLAUDE_CONFIG_DIR")
+	if realHomeSeen == "" {
+		t.Log("real home unknown before Setup (HOME unset): only the Setup-root check runs")
+	}
 	for name, p := range map[string]string{"home": home, "CLAUDE_CONFIG_DIR": cfg} {
 		if !strings.HasPrefix(p, root+string(os.PathSeparator)) {
 			t.Errorf("%s = %q, not under the Setup root %q", name, p, root)
@@ -37,7 +40,14 @@ func TestSetupIsolatesHomeAndClaudeConfig(t *testing.T) {
 	if fi, err := os.Stat(cfg); err != nil || !fi.IsDir() {
 		t.Errorf("CLAUDE_CONFIG_DIR %q is not a directory: %v", cfg, err)
 	}
-	if gc := os.Getenv("GOCACHE"); gc == "" || strings.HasPrefix(gc, root) {
-		t.Errorf("GOCACHE = %q, want the developer's cache pinned before HOME moved", gc)
+	for _, k := range []string{"GOCACHE", "GOMODCACHE", "GOPATH", "GOENV"} {
+		if v := os.Getenv(k); v == "" || strings.HasPrefix(v, root) {
+			t.Errorf("%s = %q, want the developer's value pinned before HOME moved", k, v)
+		}
+	}
+	for _, k := range []string{"XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"} {
+		if v, ok := os.LookupEnv(k); ok {
+			t.Errorf("%s = %q is still set", k, v)
+		}
 	}
 }

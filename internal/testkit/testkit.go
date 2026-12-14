@@ -58,6 +58,11 @@ func isolateHome(dir string) {
 			os.Setenv(k, v)
 		}
 	}
+	// On Linux these override the HOME-based user dirs (os.UserConfigDir, os.UserCacheDir, repo.DataDir, git's
+	// config); with them unset every such dir falls under the new HOME.
+	for _, k := range []string{"XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"} {
+		os.Unsetenv(k)
+	}
 	claude := filepath.Join(dir, ".claude")
 	if err := os.MkdirAll(claude, 0o700); err != nil {
 		panic(err)
