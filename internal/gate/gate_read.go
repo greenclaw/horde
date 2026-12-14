@@ -20,10 +20,12 @@ import (
 var (
 	sessionIDRe  = regexp.MustCompile(`^[A-Za-z0-9-]+$`)
 	projectDirRe = regexp.MustCompile(`[^A-Za-z0-9]`)
-	// a patch header at a line start (git log indents a commit message); a Read shows "<n>\t" before each line
-	patchRe     = regexp.MustCompile(`(?m)^diff --git `)
-	readPatchRe = regexp.MustCompile(`(?m)^\s*\d+\tdiff --git `)
-	readLineRe  = regexp.MustCompile(`^\s*\d+\t`)
+	// CSI sequences (SGR colours, erase-line, etc.) and BEL/ST-terminated OSC sequences (e.g. OSC 8 hyperlinks)
+	ansiRe = regexp.MustCompile(`\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))`)
+	// a git log --graph prefix before a patch header: "| " per active column, plus "  " when the commit's column ended
+	// (never the 4-space commit-message indent); a Read shows "<n>\t" before each line
+	graphPrefixRe = regexp.MustCompile(`^(?:\| )*(?:  )?`)
+	readLineRe    = regexp.MustCompile(`^\s*\d+\t`)
 )
 
 const refusedHead = "Refused calls:"
@@ -115,7 +117,8 @@ func readTheChange(tree, id, from, head string) error {
 	for _, p := range touched {
 		headers = append(headers, " b/"+p, ` "b/`+gitQuote(p)+`"`)
 	}
-	calls, saved := map[string]toolItem{}, map[string]bool{} // saved: the file of a large output, true for a wider diff
+	calls := map[string]toolItem{}
+	saved := map[string]savedRead{} // saved: the file of a large output, and how its patch headers should be matched
 	for dec := json.NewDecoder(f); ; {
 		var e struct {
 			Type          string
@@ -148,9 +151,10 @@ func readTheChange(tree, id, from, head string) error {
 					Saved string `json:"persistedOutputPath"`
 				}
 				text := resultText(it.Content)
+				graph := exact && isGraphLog(c.Input.Command)
 				if json.Unmarshal(e.ToolUseResult, &out) == nil && out.Saved != "" { // the preview may end before the patch
-					saved[filepath.Clean(out.Saved)] = !exact
-				} else if exact && patchRe.MatchString(text) || !exact && patchOf(text, headers, false) {
+					saved[filepath.Clean(out.Saved)] = savedRead{wide: !exact, graph: graph}
+				} else if exact && hasPatch(text, false, graph) || !exact && patchOf(text, headers, false) {
 					return nil
 				}
 			}
@@ -159,29 +163,80 @@ func readTheChange(tree, id, from, head string) error {
 	return fmt.Errorf("the run did not read the change: no successful git diff, show or log of %.7s..%.7s that printed a patch (a saved large output counts once a Read of its file shows one) and no Read of a changed file", fromSHA, head)
 }
 
+type savedRead struct{ wide, graph bool }
+
 // readsSaved: the file a Read shows is a saved large output of a reading call, and the Read shows a patch: any for
 // the exact range, a touched file's for the wider diff.
-func readsSaved(saved map[string]bool, path, text string, headers []string) bool {
-	wide, ok := saved[filepath.Clean(path)]
-	return ok && (!wide && readPatchRe.MatchString(text) || wide && patchOf(text, headers, true))
+func readsSaved(saved map[string]savedRead, path, text string, headers []string) bool {
+	s, ok := saved[filepath.Clean(path)]
+	return ok && (!s.wide && hasPatch(text, true, s.graph) || s.wide && patchOf(text, headers, true))
 }
 
-// patchOf: a line of text is a patch header that ends with one of ends; numbered is a Read's output, "<n>\t" before
-// each line.
-func patchOf(text string, ends []string, numbered bool) bool {
-	for _, line := range strings.Split(text, "\n") {
-		if numbered {
-			n := readLineRe.FindStringIndex(line)
-			if n == nil {
-				continue
-			}
-			line = line[n[1]:]
+// isGraphLog reports whether a command accepted by readsRange is git log with --graph before --.
+func isGraphLog(cmd string) bool {
+	f := strings.Fields(cmd)
+	for i := range f {
+		f[i] = repo.Unquote(f[i])
+	}
+	if len(f) > 3 && f[0] == "git" && f[1] == "-C" {
+		f = append([]string{"git"}, f[3:]...)
+	}
+	if len(f) < 3 || f[0] != "git" || f[1] != "log" {
+		return false
+	}
+	graph := false
+	for _, a := range f[2:] {
+		if a == "--" {
+			break
 		}
-		if strings.HasPrefix(line, "diff --git ") && slices.ContainsFunc(ends, func(e string) bool { return strings.HasSuffix(line, e) }) {
+		switch a {
+		case "--graph":
+			graph = true
+		case "--no-graph":
+			graph = false
+		}
+	}
+	return graph
+}
+
+// hasPatch: a line of text is a patch header, after stripping ANSI escape codes and, when graph is true, any git log
+// --graph prefix (git log indents a commit message by 4 spaces); numbered is a Read's output, "<n>\t" before each line.
+func hasPatch(text string, numbered, graph bool) bool {
+	for _, line := range strings.Split(text, "\n") {
+		if line, ok := stripPatchPrefix(line, numbered, graph); ok && strings.HasPrefix(line, "diff --git ") {
 			return true
 		}
 	}
 	return false
+}
+
+// patchOf: a line of text is a patch header (after stripping ANSI escape codes) that ends with one of ends;
+// numbered is a Read's output, "<n>\t" before each line.
+func patchOf(text string, ends []string, numbered bool) bool {
+	for _, line := range strings.Split(text, "\n") {
+		if line, ok := stripPatchPrefix(line, numbered, false); ok && strings.HasPrefix(line, "diff --git ") &&
+			slices.ContainsFunc(ends, func(e string) bool { return strings.HasSuffix(line, e) }) {
+			return true
+		}
+	}
+	return false
+}
+
+func stripPatchPrefix(line string, numbered, graph bool) (string, bool) {
+	if numbered {
+		n := readLineRe.FindStringIndex(line)
+		if n == nil {
+			return "", false
+		}
+		line = line[n[1]:]
+	}
+	line = ansiRe.ReplaceAllString(line, "")
+	if graph {
+		if n := graphPrefixRe.FindStringIndex(line); n != nil {
+			line = line[n[1]:]
+		}
+	}
+	return line, true
 }
 
 // gitQuote is p as git quotes a path with core.quotePath on (its default) inside the quotes: a backslash before " and
