@@ -19,9 +19,10 @@ import (
 // TestRoot holds what Setup and the helpers build once per run.
 var TestRoot string
 
-// Setup is the start of every TestMain whose tests use these helpers: a temporary HORDE_HOME (no test may write the
-// real data dir), hermetic git and the repository template Repo copies. The caller removes the returned root after
-// m.Run.
+// Setup is the start of every TestMain: a temporary HORDE_HOME (no test may write the real data dir), a temporary
+// HOME and CLAUDE_CONFIG_DIR (no test may read or write the real home or Claude config: on 2026-12-13 a test run
+// linked the real ~/.claude/skills/delegate into a temp dir), hermetic git and the repository template Repo copies.
+// The caller removes the returned root after m.Run.
 func Setup() (root string) {
 	root, err := os.MkdirTemp("", "horde-test-")
 	if err != nil {
@@ -32,10 +33,37 @@ func Setup() (root string) {
 		panic(err)
 	}
 	os.Setenv("HORDE_HOME", home)
+	isolateHome(filepath.Join(root, "userhome"))
 	TestRoot = filepath.Join(root, "shared") // what is built once per run, outside the data dir tests read
 	hermeticGit(TestRoot)
 	repoTemplate = buildRepo()
 	return root
+}
+
+// isolateHome points HOME and CLAUDE_CONFIG_DIR at dir and dir/.claude. Go's own dirs default to paths under HOME
+// (GOCACHE under os.UserCacheDir, GOPATH and so GOMODCACHE under ~/go, GOENV under os.UserConfigDir), so they are
+// pinned first to what go reports now: a moved cache rebuilds every binary a test builds, a moved module cache may
+// download offline, a moved GOENV drops the developer's go env -w settings.
+func isolateHome(dir string) {
+	out, err := exec.Command("go", "env", "-json", "GOCACHE", "GOMODCACHE", "GOPATH", "GOENV").Output()
+	if err != nil {
+		panic(fmt.Sprintf("testkit: go env: %v", err))
+	}
+	var goEnv map[string]string
+	if err := json.Unmarshal(out, &goEnv); err != nil {
+		panic(fmt.Sprintf("testkit: go env: %v", err))
+	}
+	for k, v := range goEnv {
+		if v != "" {
+			os.Setenv(k, v)
+		}
+	}
+	claude := filepath.Join(dir, ".claude")
+	if err := os.MkdirAll(claude, 0o700); err != nil {
+		panic(err)
+	}
+	os.Setenv("HOME", dir)
+	os.Setenv("CLAUDE_CONFIG_DIR", claude)
 }
 
 // hermeticGit keeps the developer's git setup out of the repositories tests create, as on a CI runner: no global or
