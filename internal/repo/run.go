@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -98,4 +99,11 @@ func StdoutReason(b []byte) string {
 	}
 	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
 	return OneLine(lines[len(lines)-1], 200)
+}
+
+// ClaudeEnv is this process's environment without AGENTDECK_ variables, for every claude -p horde starts: with the
+// caller's AGENTDECK_INSTANCE_ID the run's hooks report as the caller's session and its Stop hook drains that
+// session's inbox (2026-12-13).
+func ClaudeEnv() []string {
+	return slices.DeleteFunc(os.Environ(), func(v string) bool { return strings.HasPrefix(v, "AGENTDECK_") })
 }
