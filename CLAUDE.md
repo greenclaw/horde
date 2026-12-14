@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Horde is a small framework on top of Claude Code for one developer who runs many sessions in parallel: a delegation contract (brief, report, stage owners) and, later, a closed learning loop. Git: default branch `main`. License: AGPL-3.0 (`LICENSE`). Single runtime: Claude Code. Each part names the native Claude Code feature that would replace it; when that ships, the part is deleted.
 
-Whatever code can and should control, code controls, not instructions (owner's founding rule, 2026-12-01). A new rule in a template, the skill or HORDE.md either names the code that enforces it or says why code cannot check it. A text rule that code could check is a debt with a task.
+Whatever code can and should control, code controls, not instructions (owner's founding rule, 2026-12-01). Order (owner, 2026-12-14): a check in the tool's own code (the command refuses, or does the right thing itself, so the wrong path is never needed) beats a hook, and a hook beats a text rule; a hook only for what no code horde owns can see (a raw call of another tool), and for a tool horde does not own an issue upstream comes first. A new rule in a template, the skill or HORDE.md either names the code that enforces it or says why code cannot check it. A text rule that code could check is a debt with a task.
 
 Instructions are chosen carefully. A text rule needs a recorded reason (an incident or an owner decision), a check against the existing rules for overlap or conflict, the length of its neighbours and the place its reader looks. Removing or tightening an existing rule beats adding one.
 
