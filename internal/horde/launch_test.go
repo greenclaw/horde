@@ -633,3 +633,17 @@ func TestLaunchChecksThePlanCritiqueRecord(t *testing.T) {
 		}
 	}
 }
+
+func TestLaunchStripsAgentDeckProfileEnv(t *testing.T) {
+	f, _, task := launchRepo(t)
+	t.Setenv("AGENTDECK_PROFILE", "ghost")
+	var out, errb bytes.Buffer
+	if code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb); code != 0 {
+		t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
+	}
+	assertNoProfileEnv(t, filepath.Join(f.dir, "envlog"),
+		"-p personal list --json",
+		"-p personal session current --json",
+		"-p personal launch ",
+	)
+}
