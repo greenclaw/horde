@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -480,7 +481,9 @@ func TestAcceptExemptsPostAcceptPathsFromTheClock(t *testing.T) {
 	refused := func(label, name, why string) {
 		t.Helper()
 		code, out, errb := acc()
-		if code != 1 || !strings.Contains(out+errb, name+" changed at") || !strings.Contains(out+errb, why+"; the executor must claim completion again") {
+		// why follows the stop check's time directly, so an empty why proves today's text, with no clause.
+		want := regexp.MustCompile(regexp.QuoteMeta(name) + ` changed at \S+, after the stop check at \S+` + regexp.QuoteMeta(why) + "; the executor must claim completion again")
+		if code != 1 || !want.MatchString(out+errb) {
 			t.Errorf("%s: want a refusal naming %s%s: %d %s%s", label, name, why, code, out, errb)
 		}
 	}
@@ -495,16 +498,6 @@ func TestAcceptExemptsPostAcceptPathsFromTheClock(t *testing.T) {
 		!strings.Contains(errb, "note: changed after the stop check, exempt as Post-accept paths: ") || !strings.Contains(errb, "docs/x.md") || !strings.Contains(errb, "docs/y.md") {
 		t.Errorf("docs-only edit: want acceptance with a stderr note naming both files: %d stdout=%q stderr=%q", code, out, errb)
 	}
-
-	// The Docs check reads the exempt files, so their change voids it.
-	testkit.Write(t, profile, "Post-accept paths: docs/**\nDocs: make docs\n")
-	r2 := goodReport()
-	r2["changed_files"] = r["changed_files"]
-	r2["done_when"] = append(r2["done_when"].([]any), map[string]any{"check": "make docs", "kind": "command", "result": "pass", "evidence": "ok"})
-	stopCheck(r2)
-	refused("the Docs check reads them", "docs/y.md", " (Post-accept paths exemption off: the Docs check make docs reads them)")
-	stopCheck(r)
-	testkit.Write(t, profile, "Post-accept paths: docs/**\n")
 
 	// A symlink outside the globs is code even when it points into the docs.
 	if err := os.Symlink("docs/x.md", filepath.Join(mainDir, "link.go")); err != nil {
@@ -526,4 +519,30 @@ func TestAcceptExemptsPostAcceptPathsFromTheClock(t *testing.T) {
 	refused("code and docs edits", "main.go", "")
 	testkit.Git(t, mainDir, "checkout", "-q", "docs")
 	refused("code edit", "main.go", "")
+	testkit.Git(t, mainDir, "checkout", "-q", "main.go")
+	if err := os.Chtimes(filepath.Join(mainDir, "main.go"), start, start); err != nil {
+		t.Fatal(err)
+	}
+
+	// Listed code removed after the claim by an amend, or left untracked and removed: the exemption is off.
+	put("new.go", "package main\n", start)
+	testkit.Git(t, mainDir, "add", "new.go")
+	testkit.Git(t, mainDir, "commit", "-q", "-m", "new.go")
+	r3 := goodReport()
+	r3["changed_files"] = []any{"old.go (deleted)", "main.go", "new.go"}
+	stopCheck(r3)
+	testkit.Git(t, mainDir, "rm", "-q", "new.go")
+	testkit.Git(t, mainDir, "commit", "-q", "--amend", "--allow-empty", "-m", "amended")
+	put("docs/x.md", "changed\n", later)
+	refused("listed code removed by an amend", "docs/x.md", " (Post-accept paths exemption off: new.go is gone)")
+	testkit.Git(t, mainDir, "checkout", "-q", "docs")
+	testkit.Git(t, mainDir, "reset", "-q", "--soft", "HEAD~1")
+	put("main.go", "package main\n", start)
+	put("new.go", "package main\n", start) // untracked
+	stopCheck(r3)
+	if err := os.Remove(filepath.Join(mainDir, "new.go")); err != nil {
+		t.Fatal(err)
+	}
+	put("docs/x.md", "changed\n", later)
+	refused("listed untracked code removed", "docs/x.md", " (Post-accept paths exemption off: new.go is gone)")
 }

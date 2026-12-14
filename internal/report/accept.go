@@ -129,17 +129,14 @@ func acceptProblems(dir string, stderr io.Writer, clock bool, out *StopCheck) []
 	if len(rule.globs) == 0 {
 		return refuse(name, newest, "")
 	}
-	for _, c := range commandChecks(dir) {
-		if rule.readsDocs(c) {
-			return refuse(name, newest, " (Post-accept paths exemption off: the Docs check "+c+" reads them)")
-		}
+	// Only a deletion after the stop check turns the exemption off: changes are taken since its head (a two-tree
+	// diff, so an amend or rebase after the claim still shows), and a listed file is dropped only when git shows
+	// it deleted by then.
+	since, listed := brief.Base, files
+	if sc.Head != "" && exec.Command("git", "-C", sc.Tree, "cat-file", "-e", sc.Head+"^{commit}").Run() == nil {
+		since, listed = sc.Head, deletedByClaim(sc.Tree, files, brief.Base, sc.Head)
 	}
-	// Only a deletion after the stop check turns the exemption off: since its head, when HEAD descends from it.
-	since := brief.Base
-	if sc.Head != "" && exec.Command("git", "-C", sc.Tree, "merge-base", "--is-ancestor", sc.Head, "HEAD").Run() == nil {
-		since = sc.Head
-	}
-	dated, gone, err := datedOutside(sc.Tree, presentFiles(sc.Tree, files), since, rule.globs)
+	dated, gone, err := datedOutside(sc.Tree, listed, since, rule.globs)
 	if err != nil {
 		return refuse(name, newest, " (Post-accept paths not applied: "+FirstLine(err.Error())+")")
 	}
@@ -182,44 +179,40 @@ type StopCheck struct {
 	Session      string   `json:"session"`
 }
 
-// commandChecks is the command checks of the task's report.json.
-func commandChecks(dir string) []string {
-	var r struct {
-		DoneWhen []struct{ Check, Kind string } `json:"done_when"`
-	}
-	data, _ := os.ReadFile(filepath.Join(dir, "report.json"))
-	_ = json.Unmarshal(data, &r) // the schema check already refused a broken report
-	var out []string
-	for _, d := range r.DoneWhen {
-		if d.Kind == "command" {
-			out = append(out, d.Check)
-		}
-	}
-	return out
-}
-
-// presentFiles drops the listed changed files that are not on disk: a deletion the stop check already saw must not
-// turn the exemption off; one after it shows in git's diff since the stop check's head.
-func presentFiles(tree string, changed []string) []string {
+// deletedByClaim drops the listed changed files that are not on disk and that git shows deleted by the stop check:
+// present in Base's tree, absent from the stop check head's. Any other missing entry stays, so codeGone sees it.
+func deletedByClaim(tree string, changed []string, base, head string) []string {
 	top, err := repo.GitOut("-C", tree, "rev-parse", "--show-toplevel")
-	if err != nil {
-		return changed // datedOutside reports the same failure
+	if err != nil || base == "" {
+		return changed // datedOutside reports a failure; without Base nothing is proven
 	}
-	exists := func(f string) bool {
+	inTree := func(rev, rel string) bool {
+		return exec.Command("git", "-C", top, "cat-file", "-e", rev+":"+filepath.ToSlash(rel)).Run() == nil
+	}
+	deleted := func(f string) bool {
 		p, ok := expandHomePath(strings.TrimSpace(f))
 		if !ok {
-			return true // let datedOutside judge it
+			return false
 		}
-		if !filepath.IsAbs(p) {
+		rel := p
+		if filepath.IsAbs(p) {
+			r, err := filepath.Rel(top, p)
+			if err != nil || !isWithinDir(p, top) {
+				return false
+			}
+			rel = r
+		} else {
 			p = filepath.Join(top, p)
 		}
-		_, err := os.Lstat(p)
-		return err == nil
+		if _, err := os.Lstat(p); err == nil {
+			return false
+		}
+		return inTree(base, rel) && !inTree(head, rel)
 	}
 	var out []string
 	for _, f := range changed {
 		first, _, _ := strings.Cut(strings.TrimSpace(f), " ") // "main.go (what changed)"
-		if exists(f) || exists(first) {
+		if !deleted(f) && !deleted(first) {
 			out = append(out, f)
 		}
 	}
