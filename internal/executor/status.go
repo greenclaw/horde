@@ -57,6 +57,9 @@ func RunStatus(args []string, stdout, stderr io.Writer) int {
 
 	view := collectTaskStatus(dir, brief)
 	writeStatusOutput(stdout, view)
+	if view.agyLimitWarn != "" {
+		fmt.Fprintln(stderr, "horde: warn:", view.agyLimitWarn)
+	}
 	if _, err := writeStatusRecord(dir, view); err != nil {
 		fmt.Fprintln(stderr, "horde: status.json not written:", err)
 	}
@@ -81,6 +84,8 @@ func writeStatusRecord(dir string, view statusView) (string, error) {
 type statusView struct {
 	session       string
 	state         string
+	agyLimit      string
+	agyLimitWarn  string
 	executorState string
 	output        string
 	commits       string
@@ -207,6 +212,9 @@ func collectTaskStatus(dir string, brief report.BriefInfo) statusView {
 			row.Path = tree
 		}
 		v.state, v.executorState = sessionState(id, row, rowErr)
+		if rowErr == nil && row.Tool == "antigravity" {
+			v.agyLimit, v.agyLimitWarn = AntigravityLimitNote(row)
+		}
 		v.output = sessionOutputTail(sess, 20)
 		v.context = sessionContext(sess, row, rowErr)
 	}
@@ -240,6 +248,7 @@ type StatusProfileRow struct {
 	ConversationID string `json:"conversation_id"`
 	TranscriptPath string `json:"transcript_path"`
 	Path           string `json:"path"`
+	CreatedAt      string `json:"created_at"`    // RFC 3339, when the session started
 	Substate       string `json:"substate"`      // "interactive-menu": a prompt or dialog is open (horde watch)
 	WaitingSince   string `json:"waiting_since"` // RFC 3339, when the current wait began
 }
@@ -588,6 +597,352 @@ func agyActivityTime(convDir, convID string) (time.Time, error) {
 	return newest, nil
 }
 
+const (
+	agyLimitHint      = "a Gemini model id (/model <id> sent with horde send) avoids third-party limits"
+	agyLogStartGrace  = time.Minute
+	agyMaxLogFiles    = 200
+	agyMaxFallbackLog = 50
+	agyLimitMaxRunes  = 300
+)
+
+var (
+	agyLogFileDateRe = regexp.MustCompile(`^cli-(\d{4})(\d{2})(\d{2})_`)
+	agyGlogTSRe      = regexp.MustCompile(`^[IWEF](\d{2})(\d{2}) (\d{2}):(\d{2}):(\d{2})(?:\.\d+)?\s+`)
+	agyResetsInRe    = regexp.MustCompile(`(?i)\bresets?\s+in\s+([0-9]+(?:\.[0-9]+)?[hms](?:\s*[0-9]+(?:\.[0-9]+)?[ms])*)`)
+	agyResetsAtRe    = regexp.MustCompile(`(?i)\bresets?\s+at\s+(\S+)`)
+)
+
+type agyLimitHit struct {
+	msg       string
+	at        time.Time
+	fileMtime time.Time
+	resetsIn  time.Duration
+	resetsAt  string
+}
+
+// AntigravityLimitNote reads ~/.gemini/antigravity-cli/log (read-only) for the newest active
+// RESOURCE_EXHAUSTED / usage-limit line written since the session started. A missing or unreadable
+// log directory returns one warn line and never fails the caller. Logs are matched by time window
+// and workspace path; when a log cannot be attributed to this workspace, the note says
+// "an agy session on this machine hit ...".
+func AntigravityLimitNote(r StatusProfileRow) (note, warn string) {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return "", "antigravity log check skipped: home directory is unknown"
+	}
+	logDir := filepath.Join(home, ".gemini", "antigravity-cli", "log")
+	var since time.Time
+	var warnParts []string
+	if r.CreatedAt != "" {
+		t, err := time.Parse(time.RFC3339Nano, r.CreatedAt)
+		if err != nil {
+			warnParts = append(warnParts, fmt.Sprintf("antigravity created_at %q: %v", r.CreatedAt, err))
+		} else {
+			since = t.Add(-agyLogStartGrace)
+		}
+	}
+	note, dirWarn := antigravityLimitFromDir(logDir, r.Path, since)
+	if dirWarn != "" {
+		warnParts = append(warnParts, dirWarn)
+	}
+	return note, strings.Join(warnParts, "; ")
+}
+
+func antigravityLimitFromDir(logDir, tree string, since time.Time) (note, warn string) {
+	entries, err := os.ReadDir(logDir)
+	if err != nil {
+		return "", fmt.Sprintf("antigravity log dir %s: %v", logDir, err)
+	}
+	type logCand struct {
+		name    string
+		path    string
+		modTime time.Time
+	}
+	var cands []logCand
+	var firstErr error
+	errCount := 0
+	recordErr := func(err error) {
+		if err == nil || errors.Is(err, os.ErrNotExist) {
+			return
+		}
+		if firstErr == nil {
+			firstErr = err
+		}
+		errCount++
+	}
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".log") {
+			continue
+		}
+		fi, err := e.Info()
+		if err != nil {
+			recordErr(err)
+			continue
+		}
+		if !fi.Mode().IsRegular() {
+			continue
+		}
+		if !since.IsZero() && fi.ModTime().Before(since) {
+			continue
+		}
+		cands = append(cands, logCand{name: e.Name(), path: filepath.Join(logDir, e.Name()), modTime: fi.ModTime()})
+	}
+	sort.Slice(cands, func(i, j int) bool {
+		if !cands[i].modTime.Equal(cands[j].modTime) {
+			return cands[i].modTime.After(cands[j].modTime)
+		}
+		return cands[i].name > cands[j].name
+	})
+	capN := agyMaxLogFiles
+	if since.IsZero() {
+		capN = agyMaxFallbackLog
+	}
+	if len(cands) > capN {
+		cands = cands[:capN]
+	}
+
+	buf := make([]byte, 64<<10)
+	matchedWorkspace := false
+	var wsHit, anyHit *agyLimitHit
+	var wsLastGen time.Time
+	for _, c := range cands {
+		workspaces, hit, lastGen, err := scanAgyLimitLog(c.path, c.name, c.modTime, since, buf)
+		if err != nil {
+			recordErr(err)
+			continue
+		}
+		wsMatches := false
+		if tree != "" {
+			for _, ws := range workspaces {
+				if repo.SamePath(ws, tree) {
+					wsMatches = true
+					break
+				}
+			}
+		}
+		if wsMatches {
+			matchedWorkspace = true
+			if lastGen.After(wsLastGen) {
+				wsLastGen = lastGen
+			}
+			if hit != nil && agyHitNewer(hit, wsHit) {
+				wsHit = hit
+			}
+			continue
+		}
+		if tree != "" && len(workspaces) > 0 {
+			continue
+		}
+		if hit != nil && agyHitNewer(hit, anyHit) {
+			anyHit = hit
+		}
+	}
+	if wsHit != nil && !wsLastGen.IsZero() && !wsHit.at.IsZero() && wsLastGen.Sub(wsHit.at) >= 5*time.Second {
+		wsHit = nil
+	}
+	if firstErr != nil {
+		if errCount > 1 {
+			warn = fmt.Sprintf("antigravity log dir %s: %d unreadable entries (first: %v)", logDir, errCount, firstErr)
+		} else {
+			warn = fmt.Sprintf("antigravity log dir %s: %v", logDir, firstErr)
+		}
+	}
+	if wsHit != nil {
+		return formatAgyLimitHit(wsHit, false), warn
+	}
+	if !matchedWorkspace && anyHit != nil {
+		return formatAgyLimitHit(anyHit, true), warn
+	}
+	return "", warn
+}
+
+func scanAgyLimitLog(path, name string, modTime, since time.Time, buf []byte) ([]string, *agyLimitHit, time.Time, error) {
+	fileYear, fileMonth := 0, 0
+	if m := agyLogFileDateRe.FindStringSubmatch(name); m != nil {
+		fileYear, _ = strconv.Atoi(m[1])
+		fileMonth, _ = strconv.Atoi(m[2])
+	}
+	var workspaces []string
+	var hit *agyLimitHit
+	var lastGen time.Time
+	sawInputAfterHit := false
+	err := repo.EachLine(path, buf, func(raw []byte) bool {
+		if bytes.Contains(raw, []byte("workspaceDirs=[")) || bytes.Contains(raw, []byte("for workspace ")) {
+			workspaces = append(workspaces, parseAgyWorkspaces(string(raw))...)
+			return true
+		}
+		if bytes.Contains(raw, []byte("HandleUserInput called with text:")) {
+			if hit != nil {
+				sawInputAfterHit = true
+			}
+			return true
+		}
+		if bytes.Contains(raw, []byte("streamGenerateContent")) && bytes.Contains(raw, []byte("ResponseID:")) {
+			lt := parseAgyLogTime(string(raw), fileYear, fileMonth, modTime)
+			if lt.After(lastGen) {
+				lastGen = lt
+			}
+			if hit != nil && (sawInputAfterHit || hit.at.IsZero() || lt.IsZero() || lt.Sub(hit.at) >= 5*time.Second) {
+				hit = nil
+				sawInputAfterHit = false
+			}
+			return true
+		}
+		if !isAgyLimitLine(raw) {
+			return true
+		}
+		line := string(raw)
+		at := parseAgyLogTime(line, fileYear, fileMonth, modTime)
+		if !since.IsZero() && !at.IsZero() && at.Before(since) {
+			return true
+		}
+		msg, dur, resetsAt := parseAgyLimitLine(line)
+		if msg == "" {
+			return true
+		}
+		hit = &agyLimitHit{msg: msg, at: at, fileMtime: modTime, resetsIn: dur, resetsAt: resetsAt}
+		sawInputAfterHit = false
+		return true
+	})
+	return workspaces, hit, lastGen, err
+}
+
+func parseAgyWorkspaces(line string) []string {
+	if _, after, ok := strings.Cut(line, "Initializing CLI store manager for workspace "); ok {
+		if ws := strings.TrimSpace(after); ws != "" {
+			return []string{ws}
+		}
+	}
+	if _, after, ok := strings.Cut(line, "workspaceDirs=["); ok {
+		if inner, _, ok := strings.Cut(after, "]"); ok {
+			inner = strings.TrimSpace(inner)
+			if inner == "" {
+				return nil
+			}
+			out := []string{inner}
+			if strings.Contains(inner, " /") {
+				parts := strings.Split(inner, " /")
+				for i, p := range parts {
+					if i > 0 {
+						p = "/" + p
+					}
+					if p = strings.TrimSpace(p); p != "" && p != inner {
+						out = append(out, p)
+					}
+				}
+			}
+			return out
+		}
+	}
+	return nil
+}
+
+func isGlogErrorOrWarn(raw []byte) bool {
+	return len(raw) >= 5 && (raw[0] == 'E' || raw[0] == 'W') &&
+		raw[1] >= '0' && raw[1] <= '9' && raw[2] >= '0' && raw[2] <= '9' &&
+		raw[3] >= '0' && raw[3] <= '9' && raw[4] >= '0' && raw[4] <= '9'
+}
+
+func isAgyLimitLine(raw []byte) bool {
+	if bytes.Contains(raw, []byte("RESOURCE_EXHAUSTED")) || bytes.Contains(raw, []byte("ResourceExhausted")) {
+		return true
+	}
+	lower := strings.ToLower(string(raw))
+	if !strings.Contains(lower, "usage limit") && !strings.Contains(lower, "quota reached") {
+		return false
+	}
+	return isGlogErrorOrWarn(raw) || bytes.Contains(raw, []byte("errorreport.go")) ||
+		strings.Contains(lower, "http 429") || strings.Contains(lower, "code 429") || strings.Contains(lower, "status 429")
+}
+
+func parseAgyLogTime(line string, fileYear, fileMonth int, modTime time.Time) time.Time {
+	m := agyGlogTSRe.FindStringSubmatch(line)
+	if m == nil {
+		return time.Time{}
+	}
+	mon, _ := strconv.Atoi(m[1])
+	day, _ := strconv.Atoi(m[2])
+	hr, _ := strconv.Atoi(m[3])
+	min, _ := strconv.Atoi(m[4])
+	sec, _ := strconv.Atoi(m[5])
+	if mon < 1 || mon > 12 || day < 1 || day > 31 || hr > 23 || min > 59 || sec > 59 {
+		return time.Time{}
+	}
+	if fileYear > 0 {
+		year := fileYear
+		if fileMonth > 0 && mon < fileMonth {
+			year++
+		}
+		return time.Date(year, time.Month(mon), day, hr, min, sec, 0, time.Local)
+	}
+	year := modTime.Year()
+	t := time.Date(year, time.Month(mon), day, hr, min, sec, 0, time.Local)
+	if t.After(modTime.Add(24 * time.Hour)) {
+		t = time.Date(year-1, time.Month(mon), day, hr, min, sec, 0, time.Local)
+	}
+	return t
+}
+
+func parseAgyLimitLine(line string) (msg string, dur time.Duration, resetsAt string) {
+	body := line
+	if idx := strings.Index(line, "RESOURCE_EXHAUSTED"); idx >= 0 {
+		body = line[idx:]
+	} else if _, after, ok := strings.Cut(line, "] "); ok {
+		body = after
+	}
+	body = strings.TrimSpace(repo.CollapseSpace(body))
+	if m := agyResetsInRe.FindStringSubmatch(body); m != nil {
+		rawDur := strings.ReplaceAll(m[1], " ", "")
+		if d, err := time.ParseDuration(rawDur); err == nil && d > 0 {
+			dur = d
+		}
+	} else if m := agyResetsAtRe.FindStringSubmatch(body); m != nil {
+		resetsAt = strings.TrimRight(m[1], ".,;)")
+	}
+	if utf8.RuneCountInString(body) > agyLimitMaxRunes {
+		body = repo.FirstRunes(body, agyLimitMaxRunes) + "..."
+	}
+	return body, dur, resetsAt
+}
+
+func agyHitNewer(a, b *agyLimitHit) bool {
+	if b == nil {
+		return true
+	}
+	ta, tb := a.at, b.at
+	if ta.IsZero() {
+		ta = a.fileMtime
+	}
+	if tb.IsZero() {
+		tb = b.fileMtime
+	}
+	return ta.After(tb)
+}
+
+func formatAgyLimitHit(h *agyLimitHit, ambiguous bool) string {
+	var meta []string
+	if !h.at.IsZero() {
+		meta = append(meta, "at "+h.at.Format(time.RFC3339))
+		if h.resetsIn > 0 {
+			meta = append(meta, "resets "+h.at.Add(h.resetsIn).Format(time.RFC3339))
+		}
+	} else if h.resetsIn > 0 && !strings.Contains(strings.ToLower(h.msg), "resets in") {
+		meta = append(meta, "resets in "+h.resetsIn.String())
+	}
+	if h.resetsIn == 0 && h.resetsAt != "" {
+		meta = append(meta, "resets "+h.resetsAt)
+	}
+	detail := agyLimitHint
+	if len(meta) > 0 {
+		detail = strings.Join(meta, ", ") + "; " + agyLimitHint
+	}
+	prefix := ""
+	if ambiguous {
+		prefix = "an agy session on this machine hit "
+	}
+	return fmt.Sprintf("%s%s (%s)", prefix, h.msg, detail)
+}
+
 func sessionOutputTail(sess deck.DeckSession, maxLines int) string {
 	out, err := deck.Run(".", deck.DeckArgs(sess.Profile, "session", "output", sess.ID)...)
 	if err != nil {
@@ -878,6 +1233,9 @@ func writeStatusOutput(w io.Writer, v statusView) {
 	}
 	printField("session", v.session)
 	printField("state", v.state)
+	if v.agyLimit != "" {
+		printField("limit", v.agyLimit)
+	}
 	printField("output", v.output)
 	printField("commits", v.commits)
 	printField("dirty", v.dirty)
