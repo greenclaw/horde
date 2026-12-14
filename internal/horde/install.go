@@ -20,6 +20,34 @@ var executablePath = os.Executable
 // profileKeyRe matches column-0 `<Key>:` lines in templates/profile.md (including keys with parentheticals/code spans).
 var profileKeyRe = regexp.MustCompile("^[A-Za-z][A-Za-z0-9 ()/`;{}-]*:")
 
+// retiredProfileKeys are profile keys horde no longer reads; horde init removes them from existing profiles
+// (owner 2026-12-07: an executor runs on opus unless sonnet is enough, decided per brief).
+var retiredProfileKeys = map[string]bool{"Default executor model": true, "Use opus for": true}
+
+// dropRetiredKeys removes every column-0 line of a retired key, with its indented continuation lines,
+// and returns the removed text of each, continuation lines joined with spaces.
+func dropRetiredKeys(existing string) (string, []string) {
+	var kept, removed []string
+	dropping := false
+	for _, line := range strings.Split(existing, "\n") {
+		if dropping && line != strings.TrimLeft(line, " \t") && strings.TrimSpace(line) != "" {
+			removed[len(removed)-1] += " " + strings.TrimSpace(line)
+			continue
+		}
+		dropping = false
+		if i := strings.IndexByte(line, ':'); i > 0 && profileKeyRe.MatchString(line) && retiredProfileKeys[line[:i]] {
+			removed = append(removed, strings.TrimSpace(line))
+			dropping = true
+			continue
+		}
+		kept = append(kept, line)
+	}
+	if len(removed) == 0 {
+		return existing, nil
+	}
+	return strings.Join(kept, "\n"), removed
+}
+
 // syncProfile appends any required `<Key>:` lines from tmpl that are missing from existing.
 // It leaves existing untouched when it has no `## ` heading and no `<Key>:` line.
 func syncProfile(existing, tmpl string) (string, []string) {

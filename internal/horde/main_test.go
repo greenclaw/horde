@@ -31,15 +31,52 @@ func TestInitCreatesLayoutInMainCheckout(t *testing.T) {
 	}
 }
 
-func TestInitSeedsNoOpusExecutorClasses(t *testing.T) {
+func TestInitRemovesRetiredProfileKeys(t *testing.T) {
 	mainDir, _ := testkit.Repo(t)
 	if _, err := initRepo(mainDir); err != nil {
 		t.Fatal(err)
 	}
-	profile := testkit.Read(t, filepath.Join(mainDir, ".horde", "profile.md"))
-	want := "Use opus for: none <!-- executor task classes the owner moved to opus after sonnet repeatedly failed them; empty until then -->"
-	if !strings.Contains(profile, "\n"+want+"\n") {
-		t.Errorf("fresh profile must not seed opus executor classes; want line %q, got:\n%s", want, profile)
+	profile := filepath.Join(hordeDir(mainDir), "profile.md")
+	fresh := testkit.Read(t, profile)
+	for _, key := range []string{"Default executor model:", "Use opus for:"} {
+		if strings.Contains(fresh, key) {
+			t.Errorf("fresh profile holds retired key %q:\n%s", key, fresh)
+		}
+	}
+	old := strings.Replace(fresh, "## Executors\n", "## Executors\nDefault executor model: sonnet\nUse opus for: migrations <!-- c -->\n  continued note\n", 1)
+	testkit.Write(t, profile, old)
+	actions, err := initRepo(mainDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := testkit.Read(t, profile); got != fresh {
+		t.Errorf("retired lines not removed exactly; got:\n%s", got)
+	}
+	want := []string{
+		"updated " + profile + ": removed retired key Default executor model: sonnet",
+		"updated " + profile + ": removed retired key Use opus for: migrations <!-- c --> continued note",
+	}
+	if !slices.Equal(actions, want) {
+		t.Errorf("actions = %q, want %q", actions, want)
+	}
+	if actions, err := initRepo(mainDir); err != nil || len(actions) != 0 {
+		t.Errorf("second init: actions %v, err %v", actions, err)
+	}
+}
+
+func TestInitLeavesProfileWithoutRetiredKeys(t *testing.T) {
+	mainDir, _ := testkit.Repo(t)
+	if _, err := initRepo(mainDir); err != nil {
+		t.Fatal(err)
+	}
+	profile := filepath.Join(hordeDir(mainDir), "profile.md")
+	custom := testkit.Read(t, profile) + "Notes about opus: keep\n"
+	testkit.Write(t, profile, custom)
+	if actions, err := initRepo(mainDir); err != nil || len(actions) != 0 {
+		t.Errorf("init on a profile without retired keys: actions %v, err %v", actions, err)
+	}
+	if got := testkit.Read(t, profile); got != custom {
+		t.Errorf("profile without retired keys changed:\n%s", got)
 	}
 }
 
@@ -562,13 +599,12 @@ func TestProfileKeySyncAppendsMissingKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	profile := filepath.Join(hordeDir(mainDir), "profile.md")
-	// Remove two keys (one with TODO default, one with non-TODO default "sonnet") and keep custom values.
+	// Remove keys (TODO and non-TODO defaults) and keep custom values.
 	existing := strings.Join([]string{
 		"# Horde profile for this repository",
 		"",
 		"## Executors",
 		"Executor agent types (an Agent call with one of these needs a brief): implementer",
-		"Use opus for: migrations",
 		"",
 		"## Plan critique",
 		"Repository size class: small",
@@ -601,9 +637,6 @@ func TestProfileKeySyncAppendsMissingKeys(t *testing.T) {
 		t.Errorf("existing profile content was modified:\n%s", got)
 	}
 	// Missing keys must be appended; non-TODO defaults carry a TODO (default: <val>) hint.
-	if !strings.Contains(got, "\nDefault executor model: TODO (default: sonnet)\n") {
-		t.Errorf("missing non-TODO key must preserve default hint:\n%s", got)
-	}
 	if !strings.Contains(got, "\nDelegation policy: TODO (default: every ticket goes to an executor; the coordinator does no ticket work)\n") {
 		t.Errorf("missing Delegation policy key must preserve default hint:\n%s", got)
 	}
@@ -618,10 +651,9 @@ func TestProfileKeySyncAppendsMissingKeys(t *testing.T) {
 		t.Errorf("Other: must not be treated as a required key:\n%s", got)
 	}
 	wantLint := "updated " + profile + ": added missing key Lint"
-	wantModel := "updated " + profile + ": added missing key Default executor model"
 	wantPolicy := "updated " + profile + ": added missing key Delegation policy"
-	if !slices.Contains(actions, wantLint) || !slices.Contains(actions, wantModel) || !slices.Contains(actions, wantPolicy) {
-		t.Errorf("actions = %v, want %q, %q, and %q", actions, wantLint, wantModel, wantPolicy)
+	if !slices.Contains(actions, wantLint) || !slices.Contains(actions, wantPolicy) {
+		t.Errorf("actions = %v, want %q and %q", actions, wantLint, wantPolicy)
 	}
 
 	// Second init must be a no-op.
