@@ -1,6 +1,9 @@
 package report
 
-import "strings"
+import (
+	"fmt"
+	"strings"
+)
 
 func commonPrefixLen(a, b []string) int {
 	n := min(len(a), len(b))
@@ -76,4 +79,28 @@ func tokenDiff(want, got []string) string {
 		return ""
 	}
 	return "(" + strings.Join(parts, "; ") + ")"
+}
+
+// bareCommand: a segment without its subshell "(" and ")" and its go|make|git -C <dir> form, whatever the directory.
+func bareCommand(text string) string {
+	cmd, _ := stripClosingParen(text)
+	cmd = strings.TrimSpace(strings.TrimPrefix(cmd, "("))
+	if unwrapped, isFlag, _ := unwrapFlagDir(cmd, "", true, true); isFlag {
+		return unwrapped
+	}
+	return cmd
+}
+
+// wrapperNote: " (recorded only as <row>, whose directory is not proven to be this tree)" for a check that ran
+// only behind a directory change or subshell nesting the tree rules do not prove; "" without one.
+func wrapperNote(row string) string {
+	if row == "" {
+		return ""
+	}
+	return fmt.Sprintf(" (recorded only as %q, whose directory is not proven to be this tree)", singleLineToken(row))
+}
+
+// compoundNote: the push alias ran in this tree, but beside commands other than a cd or pushd before it.
+func compoundNote(row string) string {
+	return fmt.Sprintf("ran in this tree only as part of %q, which runs other commands besides the push; run the push alone (a cd into this tree before it is fine)", singleLineToken(row))
 }
