@@ -416,3 +416,51 @@ func TestHandoverUsageAndNonRepo(t *testing.T) {
 		t.Fatalf("default cwd: exit %d stderr=%q\nstdout:\n%s", code, errOut, out)
 	}
 }
+
+func TestHandoverSerializesAgainstClaimLock(t *testing.T) {
+	r := ownerRig(t, "[]")
+	today := time.Now().Format("2006-01-02")
+	remID, err := recordReminder(reminderRow{Due: today, Repo: r.main, Text: "closing reminder"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fbID := r.note("closing feedback")
+
+	unlock, err := lockClaims(r.home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct {
+		code int
+		out  string
+		err  string
+	}, 1)
+	go func() {
+		code, out, errOut := runHandoverCmd(r.main)
+		done <- struct {
+			code int
+			out  string
+			err  string
+		}{code, out, errOut}
+	}()
+
+	select {
+	case res := <-done:
+		unlock()
+		t.Fatalf("handover returned while lockClaims was held: exit %d out=%q err=%q", res.code, res.out, res.err)
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	now := time.Now()
+	writeHandoverClaim(t, r.home, takeClaim{ID: remID, Session: "s1", Profile: "personal", At: now, LeaseUntil: now.Add(time.Hour), DoneAt: &now})
+	writeHandoverClaim(t, r.home, takeClaim{ID: fbID, Session: "s1", Profile: "personal", At: now, LeaseUntil: now.Add(time.Hour), DoneAt: &now})
+	unlock()
+
+	res := <-done
+	if res.code != 0 || res.err != "" {
+		t.Fatalf("exit %d err=%q\n%s", res.code, res.err, res.out)
+	}
+	if strings.Contains(res.out, remID) || strings.Contains(res.out, fbID) {
+		t.Fatalf("handover saw pre-unlock state instead of completed --done claims:\n%s", res.out)
+	}
+}

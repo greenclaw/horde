@@ -9,9 +9,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"horde/internal/repo"
@@ -105,6 +107,11 @@ func handoverReminders(main, dataDir string, dataErr error) (string, error) {
 	if err != nil || len(rows) == 0 {
 		return "", err
 	}
+	unlock, err := lockClaimsRead(dataDir)
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
 	var b strings.Builder
 	for _, r := range rows {
 		if r.Repo != "" && !repo.SamePath(r.Repo, main) {
@@ -141,6 +148,11 @@ func handoverFeedback(dataDir string, dataErr error) (string, error) {
 	if err != nil || len(events) == 0 {
 		return "", err
 	}
+	unlock, err := lockClaimsRead(dataDir)
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
 	now := handoverNow()
 	var b strings.Builder
 	for _, e := range events {
@@ -188,4 +200,22 @@ func handoverOwnerIssues(main string) (heading, body string, err error) {
 		fmt.Fprintf(&b, "(truncated at %d issues: gh issue list -R %s --label owner)\n", ownerLimit, slug)
 	}
 	return heading, b.String(), nil
+}
+
+// lockClaimsRead takes a shared flock on an existing claims/.lock without creating directories or files, serializing
+// against take.go's exclusive lockClaims while keeping handover strictly read-only.
+func lockClaimsRead(dir string) (func(), error) {
+	path := filepath.Join(dir, "claims", ".lock")
+	f, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return func() {}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_SH); err != nil {
+		f.Close()
+		return nil, fmt.Errorf("lock %s: %w", path, err)
+	}
+	return func() { f.Close() }, nil
 }
