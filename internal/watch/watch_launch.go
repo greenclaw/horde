@@ -141,8 +141,8 @@ func launchQueued(taskID, taskDir, repoCanon string, wts []deck.WorktreeEntry, w
 		if m.Notice == "stuck" {
 			send := fmt.Sprintf("horde send %s launch.txt", taskDir)
 			if m.NoTree { // horde send finds the tree as this check does (deck.WorktreeByTask) and would refuse
-				send = fmt.Sprintf("fix the task's branch or worktree (feature/task/%s or task/%s) and horde send %s launch.txt, or send it raw: agent-deck -p %s session send %s --queue --message-file %s",
-					taskID, taskID, taskDir, m.Profile, m.Session, launchPath)
+				send = fmt.Sprintf("fix the task's branch or worktree (feature/task/%s or task/%s) and horde send %s launch.txt, or send it raw: agent-deck -p %s session send %s --queue --json --message-file %s, then prove it landed: agent-deck -p %s session send-status <its send_id> --json must say state landed (queued proves nothing)",
+					taskID, taskID, taskDir, m.Profile, m.Session, launchPath, m.Profile)
 			}
 			text = fmt.Sprintf("%s: the queued executor session %s (profile %s) has started and cannot be sent its task line: %s; look (agent-deck -p %s session output %s), then, if it has none: %s",
 				taskID, m.Session, m.Profile, m.Why, m.Profile, m.Session, send)

@@ -317,7 +317,7 @@ func TestWatchQueuedLaunchOtherBranchPrefixTellsTheLead(t *testing.T) {
 		t.Fatalf("lead notices = %d:\n%s", got, r.sent("lead-1"))
 	}
 	// horde send would refuse for the same reason: the notice names a route that works
-	if want := "send it raw: agent-deck -p personal session send exec-lq --queue --message-file " + filepath.Join(dir, "launch.txt"); !strings.Contains(r.sent("lead-1"), want) {
+	if want := "send it raw: agent-deck -p personal session send exec-lq --queue --json --message-file " + filepath.Join(dir, "launch.txt") + ", then prove it landed: agent-deck -p personal session send-status <its send_id> --json must say state landed"; !strings.Contains(r.sent("lead-1"), want) {
 		t.Fatalf("no working route %q:\n%s", want, r.sent("lead-1"))
 	}
 }
