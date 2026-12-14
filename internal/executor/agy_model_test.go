@@ -23,12 +23,12 @@ if [ "$1" = "-p" ]; then shift 2; fi
 case "$1 $2" in
 `+testkit.DeckProfileCase+`"list --json") if [ "$3" = "-all" ]; then cat "$FAKE/all.json"; else cat "$FAKE/profile.json"; fi ;;
 "session show") echo '{"id":"sess-1","tool":"antigravity","model":""}' ;;
-"session send") cat >> "$FAKE/sent.txt"; [ -f "$FAKE/pane-after.txt" ] && cp "$FAKE/pane-after.txt" "$FAKE/pane.txt"; echo '{"delivery":"submitted"}' ;;
+"session send") cat >> "$FAKE/sent.txt"; [ -f "$FAKE/send.fail" ] && { echo boom >&2; exit 1; }; [ -f "$FAKE/pane-after.txt" ] && cp "$FAKE/pane-after.txt" "$FAKE/pane.txt"; echo '{"delivery":"submitted"}' ;;
 *) exit 2 ;;
 esac
 `)
 	testkit.Executable(t, filepath.Join(bin, "tmux"), "#!/bin/sh\n[ \"$1\" = -u ] && shift\n[ \"$1\" = capture-pane ] && exec cat \"$FAKE/pane.txt\"\nexit 2\n")
-	testkit.Executable(t, filepath.Join(bin, "agy"), "#!/bin/sh\n[ \"$1\" = models ] || exit 2\necho 'Fetching available models...'\nprintf 'gemini-4-neon-high\\tGemini 4 Neon (High)\\ngemini-pro-orchestrator-neon\\tOrchestrator (Neon)\\n'\n")
+	testkit.Executable(t, filepath.Join(bin, "agy"), "#!/bin/sh\n[ \"$1\" = models ] || exit 2\n[ -f \"$FAKE/agy.txt\" ] && exec cat \"$FAKE/agy.txt\"\necho 'Fetching available models...'\nprintf 'ID\\tNAME\\n'\nprintf 'gemini-4-neon-high\\tGemini 4 Neon (High)\\ngemini-pro-orchestrator-neon\\tOrchestrator (Neon)\\n'\n")
 	testkit.Write(t, filepath.Join(r.fake, "pane.txt"), "> \n"+bar+"\n\n")
 	limit, every := agyProofLimit, agyProofEvery
 	agyProofLimit, agyProofEvery = 100*time.Millisecond, time.Millisecond
@@ -72,9 +72,11 @@ func TestAgyModelBarUnchangedNotProven(t *testing.T) {
 
 func TestAgyModelRefusedBeforeSend(t *testing.T) {
 	for name, c := range map[string]struct{ bar, model, want string }{
-		"unknown id": {"x │ Gemini 4 Neon (High) │ 1%q", "gemini-9", `agy has no model "gemini-9"`},
-		"same model": {"x │ Gemini 4 Neon (High) │ 1%q", "gemini-4-neon-high", "already runs gemini-4-neon-high"},
-		"no bar":     {"just output", "gemini-4-neon-high", "no model agy lists in the status bar"},
+		"unknown id":                 {"x │ Gemini 4 Neon (High) │ 1%q", "gemini-9", `agy has no model "gemini-9"`},
+		"same model":                 {"x │ Gemini 4 Neon (High) │ 1%q", "gemini-4-neon-high", "already runs gemini-4-neon-high"},
+		"no bar":                     {"just output", "gemini-4-neon-high", "no status bar"},
+		"header id":                  {"x │ Gemini 4 Neon (High) │ 1%q", "ID", `agy has no model "ID"`},
+		"bar without a listed model": {"x │ Unknown Model │ 1%q", "gemini-4-neon-high", "no model agy lists in the status bar"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := agyModelRig(t, c.bar)
@@ -89,5 +91,40 @@ func TestAgyModelRefusedBeforeSend(t *testing.T) {
 				t.Error("row written")
 			}
 		})
+	}
+}
+
+// The bar is the lowest line with │ fields: a line under it is skipped, a picker box above it is not read, and \r and
+// tmux padding do not break the match.
+func TestAgyBarModelFindsBar(t *testing.T) {
+	ms := []agyModel{{"gemini-4-neon-high", "Gemini 4 Neon (High)"}, {"gemini-pro-orchestrator-neon", "Orchestrator (Neon)"}}
+	pane := "│ Orchestrator (Neon)  │\n> \r\nhorde │ wt │ Gemini 4 Neon (High)\r │ 100%q     \r\n  ? for shortcuts   \n\n"
+	if got, ok := agyBarModel(pane, ms); !ok || got != "Gemini 4 Neon (High)" {
+		t.Errorf("got %q %v", got, ok)
+	}
+	if _, ok := agyBarModel("> \nno bar here\n", ms); ok {
+		t.Error("read a bar from a pane without one")
+	}
+}
+
+func TestAgyModelSharedDisplayNameRefused(t *testing.T) {
+	r := agyModelRig(t, "x │ Gemini 4 Neon (High) │ 1%q")
+	testkit.Write(t, filepath.Join(r.fake, "agy.txt"), "gemini-4-neon-high\tGemini 4 Neon (High)\na-one\tTwin\na-two\tTwin\n")
+	code, _, errOut := runModel(r, "a-one")
+	if code != 1 || !strings.Contains(errOut, "gives Twin to a-one and a-two") || r.sent() {
+		t.Fatalf("code %d err %q sent %v", code, errOut, r.sent())
+	}
+}
+
+// A failed send leads the not-proven row with its cause.
+func TestAgyModelSendFailureNamedFirst(t *testing.T) {
+	r := agyModelRig(t, "x │ Gemini 4 Neon (High) │ 1%q")
+	testkit.Write(t, filepath.Join(r.fake, "send.fail"), "")
+	code, _, errOut := runModel(r, "gemini-pro-orchestrator-neon")
+	if code != 1 || !strings.Contains(errOut, "not proven: send failed: no delivery verdict") {
+		t.Fatalf("code %d err %q", code, errOut)
+	}
+	if row := r.lastRow(); !strings.HasPrefix(row.Result, "not proven: send failed: no delivery verdict") || !strings.Contains(row.Result, "boom") {
+		t.Errorf("row %+v", row)
 	}
 }

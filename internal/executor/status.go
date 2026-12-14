@@ -598,7 +598,7 @@ func agyActivityTime(convDir, convID string) (time.Time, error) {
 }
 
 const (
-	agyLimitHint      = "a Gemini model id avoids third-party limits: horde model <task dir> <id> (a /model <id> sent with horde send is never proven)"
+	agyLimitHint      = "a Gemini model id avoids third-party limits: horde model <task dir> <id>"
 	agyLogStartGrace  = time.Minute
 	agyFallbackWindow = 6 * time.Hour
 	agyLimitMaxRunes  = 300

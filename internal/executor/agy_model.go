@@ -9,6 +9,7 @@ package executor
 import (
 	"fmt"
 	"io"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -25,6 +26,9 @@ var (
 	agyProofEvery = time.Second
 )
 
+// agyIDRe is an agy model id; a header or any other tabbed line is not one.
+var agyIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
+
 // agyModel is one line of `agy models`: the id and the display name the status bar shows.
 type agyModel struct{ id, name string }
 
@@ -36,7 +40,7 @@ func agyModels(model string) ([]agyModel, string) {
 	}
 	var ms []agyModel
 	for _, line := range strings.Split(out, "\n") {
-		if id, name, ok := strings.Cut(line, "\t"); ok && strings.TrimSpace(id) != "" {
+		if id, name, ok := strings.Cut(line, "\t"); ok && agyIDRe.MatchString(strings.TrimSpace(id)) {
 			ms = append(ms, agyModel{strings.TrimSpace(id), strings.TrimSpace(name)})
 		}
 	}
@@ -60,12 +64,22 @@ func AgyModelCheck(model string) string {
 	return msg
 }
 
-// agyBarModel is the display name the status bar (the pane's last non-blank line, fields split by │) shows, matched
-// against agy's own list; ok false when no such line or field is there.
+// agyBar is the status bar: the lowest pane line with at least two │ separators, so a line agy draws below it is
+// skipped and a box of model names above it (a picker) is never read; "" when there is none.
+func agyBar(pane string) string {
+	lines := strings.Split(pane, "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		if strings.Count(lines[i], "│") >= 2 {
+			return strings.TrimSpace(lines[i])
+		}
+	}
+	return ""
+}
+
+// agyBarModel is the display name the status bar shows, a field (trimmed of spaces, tmux padding and \r) equal to a name
+// in agy's own list; ok false when no bar or no such field is there.
 func agyBarModel(pane string, ms []agyModel) (string, bool) {
-	lines := strings.Split(strings.TrimRight(pane, " \n"), "\n")
-	last := lines[len(lines)-1]
-	for _, f := range strings.Split(last, "│") {
+	for _, f := range strings.Split(agyBar(pane), "│") {
 		f = strings.TrimSpace(f)
 		if slices.ContainsFunc(ms, func(m agyModel) bool { return m.name != "" && m.name == f }) {
 			return f, true
@@ -94,6 +108,15 @@ func runAgyModel(dir string, sess deck.DeckSession, model, reason string, stdout
 	if want == "" {
 		return refuse("agy models names no display name for %s, so its status bar cannot prove the switch", model)
 	}
+	var same []string
+	for _, m := range ms {
+		if m.name == want {
+			same = append(same, m.id)
+		}
+	}
+	if len(same) > 1 { // the bar cannot tell them apart: no proof, no "already runs"
+		return refuse("agy models gives %s to %s, so its status bar cannot prove the switch", want, strings.Join(same, " and "))
+	}
 	r, err := readStatusProfileRow(sess)
 	switch {
 	case err != nil:
@@ -112,8 +135,11 @@ func runAgyModel(dir string, sess deck.DeckSession, model, reason string, stdout
 		if name, ok := agyBarModel(pane, ms); ok {
 			return name, ""
 		}
-		lines := strings.Split(strings.TrimRight(pane, " \n"), "\n")
-		return "", fmt.Sprintf("no model agy lists in the status bar (last line %q)", repo.FirstRunes(strings.TrimSpace(lines[len(lines)-1]), 200))
+		if b := agyBar(pane); b != "" {
+			return "", fmt.Sprintf("no model agy lists in the status bar %q", repo.FirstRunes(b, 200))
+		}
+		lines := strings.Split(strings.TrimRight(pane, " \r\n"), "\n")
+		return "", fmt.Sprintf("no status bar (a line with │ fields) in the pane; last line %q", repo.FirstRunes(strings.TrimSpace(lines[len(lines)-1]), 200))
 	}
 	cur, why := bar()
 	switch {
@@ -123,6 +149,15 @@ func runAgyModel(dir string, sess deck.DeckSession, model, reason string, stdout
 		return refuse("session %s already runs %s (per its status bar: %s)", sess.ID, model, cur)
 	}
 	verdict, _ := sendDirect(sess, "/model "+model) // agy gives a slash command no delivery verdict: the bar decides
+	row := SendRow{Kind: "model", Model: model, Reason: reason}
+	if strings.HasPrefix(verdict, "refused:") { // nothing went out: no wait, the cause first
+		row.Result = "not proven: send " + verdict
+		return agyModelEnd(dir, row, false, stdout, stderr, sess.ID, want)
+	}
+	failed := ""
+	if strings.HasPrefix(verdict, "failed:") { // agent-deck failed; the line may still have been typed, so the bar is read
+		failed = "send " + verdict + "; "
+	}
 	seen, why := cur, ""
 	for deadline := time.Now().Add(agyProofLimit); ; time.Sleep(agyProofEvery) {
 		var name string
@@ -133,23 +168,30 @@ func runAgyModel(dir string, sess deck.DeckSession, model, reason string, stdout
 			break
 		}
 	}
-	row := SendRow{Kind: "model", Model: model, Reason: reason, At: time.Now().UTC().Format(time.RFC3339)}
 	if seen == want {
 		row.Result = "switched: status bar shows " + want
 	} else {
-		row.Result = fmt.Sprintf("not proven: status bar still shows %s after %s", seen, agyProofLimit)
+		row.Result = fmt.Sprintf("not proven: %sstatus bar still shows %s after %s", failed, seen, agyProofLimit)
 		if why != "" {
 			row.Result += "; last read: " + why
 		}
-		row.Result += "; send: " + verdict
+		if failed == "" {
+			row.Result += "; send: " + verdict
+		}
 	}
+	return agyModelEnd(dir, row, seen == want, stdout, stderr, sess.ID, want)
+}
+
+// agyModelEnd writes the attempt's row and reports it: exit 0 for a proven switch, else 1.
+func agyModelEnd(dir string, row SendRow, proven bool, stdout, stderr io.Writer, id, want string) int {
+	row.At = time.Now().UTC().Format(time.RFC3339)
 	if err := AppendSendRow(dir, row); err != nil {
 		fmt.Fprintln(stderr, "horde: sends.jsonl not written:", err)
 	}
-	if seen != want {
-		fmt.Fprintf(stderr, "horde: model switch to %s not proven: %s\n", model, strings.TrimPrefix(row.Result, "not proven: "))
+	if !proven {
+		fmt.Fprintf(stderr, "horde: model switch to %s not proven: %s\n", row.Model, strings.TrimPrefix(row.Result, "not proven: "))
 		return 1
 	}
-	fmt.Fprintf(stdout, "model: session %s switched to %s (status bar: %s)\n", sess.ID, model, want)
+	fmt.Fprintf(stdout, "model: session %s switched to %s (status bar: %s)\n", id, row.Model, want)
 	return 0
 }
