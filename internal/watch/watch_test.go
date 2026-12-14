@@ -40,8 +40,9 @@ echo "$p ${AGENTDECK_PROFILE:+ENV=$AGENTDECK_PROFILE }$*" >> "$FAKE/log"
 case "$1 $2" in
 "profile list") echo '{"default_profile":"default","profiles":[{"name":"default"},{"name":"personal"},{"name":"work"}]}' ;;
 "list --json") if [ "$3" = -all ]; then cat "$FAKE/all.json"; else cat "$FAKE/profile.$p.json"; fi ;;
-"session send") [ ! -e "$FAKE/fail.$7" ] || { cat >/dev/null; echo "target not running" >&2; exit 1; }
-  cat >> "$FAKE/sent.$7"; printf '{"send_id":"s-%s-%s","state":"queued"}\n' "$7" "$(grep -c ' session send ' "$FAKE/log")" ;;
+"session send") for to; do :; done # the session is the last argument
+  [ ! -e "$FAKE/fail.$to" ] || { cat >/dev/null; echo "target not running" >&2; exit 1; }
+  cat >> "$FAKE/sent.$to"; printf '{"send_id":"s-%s-%s","state":"queued"}\n' "$to" "$(grep -c ' session send ' "$FAKE/log")" ;;
 "session send-status") who=${3#s-}; who=${who%-*}
   case "$(cat "$FAKE/status.$who" 2>/dev/null)" in
   "") echo '{"state":"landed"}' ;;
