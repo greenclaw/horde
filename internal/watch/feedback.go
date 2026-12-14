@@ -44,7 +44,19 @@ func RunFeedback(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 		return 0
 	}
-	const usage = "usage: horde feedback <text...> | - | list [--all] | show <id>"
+	const usage = "usage: horde feedback <text...> | - | --file <file> | list [--all] | show <id>"
+	if len(args) > 0 && args[0] == "--file" {
+		if len(args) != 2 {
+			fmt.Fprintln(stderr, usage)
+			return 64
+		}
+		text, err := feedbackFile(args[1])
+		if err != nil {
+			fmt.Fprintln(stderr, "horde: refused", err)
+			return 1
+		}
+		return recordNote(strings.TrimSpace(text), stdout, stderr)
+	}
 	if len(args) > 0 && strings.HasPrefix(args[0], "-") && args[0] != "-" {
 		if args[0] == "-h" || args[0] == "--help" {
 			fmt.Fprintln(stdout, usage)
@@ -62,8 +74,24 @@ func RunFeedback(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 		text = strings.TrimSpace(string(b))
 	}
+	return recordNote(text, stdout, stderr)
+}
+
+// feedbackFile is the text of a --file: a beck's line holding a backtick or a redirect stays sandboxed, where
+// feedback.jsonl is not writable, so such a text comes from a file the main checkout of the cwd's repository holds
+// (repo.ReadCheckedFile's rules, as horde profile set --value-file).
+func feedbackFile(path string) (string, error) {
+	common, err := repo.CommonDir(".")
+	if err != nil {
+		return "", fmt.Errorf("--file needs a git repository to hold the file: %v", err)
+	}
+	return repo.ReadCheckedFile(repo.RealPath(filepath.Dir(common)), path, "--file")
+}
+
+// recordNote records a trimmed note text.
+func recordNote(text string, stdout, stderr io.Writer) int {
 	if text == "" {
-		fmt.Fprintln(stderr, "horde: feedback text is empty; usage: horde feedback <text...> | horde feedback - | horde feedback list [--all] | horde feedback show <id>")
+		fmt.Fprintln(stderr, "horde: feedback text is empty; usage: horde feedback <text...> | horde feedback - | horde feedback --file <file> | horde feedback list [--all] | horde feedback show <id>")
 		return 1
 	}
 	row := feedback.FeedbackRow{Kind: "note", Session: os.Getenv("CLAUDE_SESSION_ID"), Text: text}

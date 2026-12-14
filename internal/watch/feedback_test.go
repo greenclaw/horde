@@ -56,7 +56,7 @@ func TestFeedbackLeadingFlagIsUsageNotNote(t *testing.T) {
 		code int
 	}{{"--help", 0}, {"-h", 0}, {"--bogus", 64}} {
 		code, out := horde(t, "feedback", c.arg)
-		if code != c.code || !strings.Contains(out, "usage: horde feedback <text...> | - | list [--all]") {
+		if code != c.code || !strings.Contains(out, "usage: horde feedback <text...> | - | --file <file> | list [--all]") {
 			t.Errorf("%s: %d %q", c.arg, code, out)
 		}
 	}
