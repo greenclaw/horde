@@ -1,6 +1,7 @@
 package horde
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"slices"
@@ -61,6 +62,35 @@ func TestInitRemovesRetiredProfileKeys(t *testing.T) {
 	}
 	if actions, err := initRepo(mainDir); err != nil || len(actions) != 0 {
 		t.Errorf("second init: actions %v, err %v", actions, err)
+	}
+}
+
+func TestInitPrintsRemovedKeysWhenExcludeFails(t *testing.T) {
+	mainDir, _ := testkit.Repo(t)
+	if _, err := initRepo(mainDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := register(mainDir); err != nil { // --all reads the registry
+		t.Fatal(err)
+	}
+	profile := filepath.Join(hordeDir(mainDir), "profile.md")
+	exc := filepath.Join(mainDir, ".git", "info", "exclude")
+	if err := os.Remove(exc); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(exc, 0o755); err != nil { // a directory: exclude cannot read it
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{mainDir}, {"--all"}} {
+		testkit.Write(t, profile, strings.Replace(testkit.Read(t, profile), "## Executors\n", "## Executors\nUse opus for: migrations\n", 1))
+		var out, errOut bytes.Buffer
+		if code := runInit(args, &out, &errOut); code != 1 {
+			t.Errorf("init %v: exit %d, want 1; stderr %s", args, code, errOut.String())
+		}
+		want := "updated " + profile + ": removed retired key Use opus for: migrations"
+		if !strings.Contains(out.String(), want) || strings.Contains(out.String(), "up to date") {
+			t.Errorf("init %v: stdout %q, want %q and no up to date", args, out.String(), want)
+		}
 	}
 }
 

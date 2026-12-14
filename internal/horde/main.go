@@ -272,12 +272,12 @@ func initRepoAsk(dir string, ask func(tmpl string, lines []derived) []derived) (
 	}
 	if dirty {
 		if err := saveRecord(horde, record); err != nil {
-			return nil, err
+			return actions, err // the files above are written: say what changed (a removed retired key is shown nowhere else)
 		}
 	}
 	added, err := exclude(common)
 	if err != nil {
-		return nil, err
+		return actions, err
 	}
 	if added {
 		actions = append(actions, "excluded .horde/ from git in "+filepath.Join(common, "info", "exclude"))

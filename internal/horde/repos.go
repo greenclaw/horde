@@ -60,6 +60,11 @@ func printActions(actions []string, stdout io.Writer) {
 	if len(actions) == 0 {
 		fmt.Fprintln(stdout, "up to date")
 	}
+	printDone(actions, stdout)
+}
+
+// printDone prints the actions a failed init completed before its error, without "up to date".
+func printDone(actions []string, stdout io.Writer) {
 	for _, a := range actions {
 		fmt.Fprintln(stdout, a)
 	}
@@ -83,6 +88,7 @@ func runInit(args []string, stdout, stderr io.Writer) int {
 	}
 	actions, err := initRepoAsk(dir, ask)
 	if err != nil {
+		printDone(actions, stdout)
 		fmt.Fprintln(stderr, "horde:", err)
 		return 1
 	}
@@ -121,6 +127,7 @@ func initAll(stdout, stderr io.Writer) int {
 		}
 		actions, err := initRepo(r)
 		if err != nil {
+			printDone(actions, stdout)
 			fmt.Fprintf(stderr, "horde: %s: %v\n", r, err)
 			code = 1
 			continue
