@@ -42,8 +42,8 @@ var (
 
 // briefRuns says whether a Done-when bullet runs cmd and expects it to pass, reading the bullet as report.bulletChecks
 // does: after an optional label, its leading backtick spans joined by and, then, a comma or &&. A span equal to cmd
-// counts, and so does an && segment of it when no segment or span before it in the bullet changes the directory (cd,
-// pushd). A bullet with an unquoted pipe or ; in a span (a behaviour check there), a Behaviour bullet, a lone span
+// counts, and so does an && segment of it when no segment before it in its span, and no span before it that is only a cd or
+// pushd, changes the directory. A bullet with an unquoted pipe or ; in a span (a behaviour check there), a Behaviour bullet, a lone span
 // followed by "exits N" with N other than 0 and a Smoke bullet whose Live smoke owner is not the executor (report
 // moves it to leadSmoke) never count.
 // ponytail: a lighter copy of report.bulletChecks; && is split without reading quotes.
@@ -92,17 +92,21 @@ func bulletRuns(full, cmd string) bool {
 			}
 		}
 	}
-	for _, span := range spans { // the spans run in order: after a cd nothing runs where the profile's Tests would
+	for _, span := range spans {
 		if strings.TrimSpace(span) == cmd {
 			return true
 		}
-		for _, seg := range strings.Split(span, "&&") {
+		segs := strings.Split(span, "&&")
+		for _, seg := range segs {
 			seg = strings.TrimSpace(seg)
 			if seg == cmd {
 				return true
 			}
 			if w := strings.Fields(seg); len(w) > 0 && (w[0] == "cd" || w[0] == "pushd") {
-				return false
+				if len(segs) == 1 { // a span that is only a cd moves the spans after it: the bullet ends
+					return false
+				}
+				break // a cd inside a chain ends only that span; the next span is a check of its own
 			}
 		}
 	}

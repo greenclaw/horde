@@ -10,23 +10,24 @@ import (
 func TestBriefRuns(t *testing.T) {
 	head := "# T\n\n## Done when\n"
 	for brief, want := range map[string]bool{
-		head + "- `go test ./...` passes\n":                     true,
-		head + "- Tests: `go test ./...`\n":                     true,
-		head + "- `go vet ./...` and `go test ./...`\n":         true,
-		head + "- `go vet ./... && go test ./...`\n":            true,
-		head + "- `go test ./internal/gate/` passes\n":          false,
-		head + "- Behaviour: `go test ./...` runs\n":            false, // a label then prose: no leading span
-		head + "- `go vet ./...` passes; `go test ./...` too\n": false, // not joined: prose after the spans
-		head + "- `go test ./... | tee log`\n":                  false, // a pipe: a behaviour check
-		head + "- `go test ./...; true`\n":                      false,
-		head + "- `go test ./...` exits 1\n":                    false,
-		head + "- `go test ./...` exits 0\n":                    true,
-		head + "- `cd sub && go test ./...`\n":                  false,
-		head + "- `go vet ./... && cd x && go test ./...`\n":    false,
-		head + "- Run it: `go test ./...`\n":                    true,
-		head + "- the tests: see `go test ./...`\n":             false, // prose, not a label
-		head + "- `cd sub` && `go test ./...`\n":                false,
-		head + "- `cd sub` then `go test ./...`\n":              false,
+		head + "- `go test ./...` passes\n":                                                                      true,
+		head + "- Tests: `go test ./...`\n":                                                                      true,
+		head + "- `go vet ./...` and `go test ./...`\n":                                                          true,
+		head + "- `go vet ./... && go test ./...`\n":                                                             true,
+		head + "- `go test ./internal/gate/` passes\n":                                                           false,
+		head + "- Behaviour: `go test ./...` runs\n":                                                             false, // a label then prose: no leading span
+		head + "- `go vet ./...` passes; `go test ./...` too\n":                                                  false, // not joined: prose after the spans
+		head + "- `go test ./... | tee log`\n":                                                                   false, // a pipe: a behaviour check
+		head + "- `go test ./...; true`\n":                                                                       false,
+		head + "- `go test ./...` exits 1\n":                                                                     false,
+		head + "- `go test ./...` exits 0\n":                                                                     true,
+		head + "- `cd sub && go test ./...`\n":                                                                   false,
+		head + "- `go vet ./... && cd x && go test ./...`\n":                                                     false,
+		head + "- Run it: `go test ./...`\n":                                                                     true,
+		head + "- the tests: see `go test ./...`\n":                                                              false, // prose, not a label
+		head + "- `cd sub` && `go test ./...`\n":                                                                 false,
+		head + "- `cd web && npm test` and `go test ./...` pass\n":                                               true,
+		head + "- `cd sub` then `go test ./...`\n":                                                               false,
 		"# T\n\n## Stage owners\nLive smoke: lead after integration\n\n## Done when\n- Smoke: `go test ./...`\n": false,
 		"# T\n\n## Stage owners\nLive smoke: executor\n\n## Done when\n- Smoke: `go test ./...`\n":               true,
 		"# T\n\n## Context\n- `go test ./...`\n\n## Done when\n- none\n":                                         false,
