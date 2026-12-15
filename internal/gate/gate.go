@@ -622,9 +622,11 @@ func (g *gateRun) reviewPhase(kinds []string, model string, delivered []sentRow,
 				prev = r // the nearest earlier review, whatever the file order
 			}
 		}
-		if why := g.carries(kind, prev); onHead == nil && why != "" {
-			onHead = prev
-			fmt.Fprintf(g.stdout, "review %s: carried over from %.7s (%s)\n", kind, prev.Head, why)
+		if onHead == nil {
+			if why := g.carries(kind, prev); why != "" {
+				onHead = prev
+				fmt.Fprintf(g.stdout, "review %s: carried over from %.7s (%s)\n", kind, prev.Head, why)
+			}
 		}
 		var recorded string
 		again := false // the one record on the head asks for the re-run a failed or interrupted run did not finish

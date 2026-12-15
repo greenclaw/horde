@@ -168,12 +168,30 @@ func TestReviewNotCarriedOverBaseMergeGitError(t *testing.T) {
 	r, _ := baseCarryRig(t)
 	testkit.Git(t, r.mainDir, "remote", "set-url", "origin", filepath.Join(t.TempDir(), "gone.git"))
 	r.claim(3 * time.Second)
+	if why := gate.ReviewGate(r.taskDir, r.headSHA, false); !strings.Contains(why, "no review recorded on the accepted head "+r.headSHA+" (the carry over the base merge could not be checked: ") {
+		t.Errorf("ReviewGate does not name the git failure: %s", why)
+	}
 	code, out, _ := r.gate()
 	if strings.Contains(out, "carried over") || len(r.runs()) == 0 || strings.Count(out, "warning: review carry over the base merge from "+r.reviews()["reviewer"][0][:7]) != 1 {
 		t.Fatalf("%d %s", code, out)
 	}
 }
 
+// A head that already has its reviews never runs the carry check: no fetch, no warning (reviewer F3 of e1e6639).
+func TestGateNoCarryCheckWithReviewOnHead(t *testing.T) {
+	r, _ := baseCarryRig(t)
+	for _, kind := range []string{"reviewer", "silent-failure"} {
+		if _, err := gate.RecordReview(r.taskDir, kind, testkit.ReviewFile(t, testkit.GateClean), r.headSHA, &strings.Builder{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	testkit.Git(t, r.mainDir, "remote", "set-url", "origin", filepath.Join(t.TempDir(), "gone.git"))
+	r.claim(3 * time.Second)
+	code, out, _ := r.gate()
+	if strings.Contains(out, "warning: review carry") || strings.Contains(out, "carried over") || len(r.runs()) != 0 {
+		t.Fatalf("%d %s", code, out)
+	}
+}
 
 // Risk item: another kind failed too: no merge round, but the conflict is on the incomplete line.
 func TestGateDevReviewMissingConflictOtherKindFailed(t *testing.T) {

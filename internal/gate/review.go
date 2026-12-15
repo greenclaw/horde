@@ -8,6 +8,7 @@ package gate
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -248,42 +249,55 @@ func ReadReviewRows(taskDir string) ([]reviewRow, error) {
 
 // carriedOver reports whether a row recorded on an earlier head stands for head: every commit after it touches only the
 // profile's Post-accept paths (repo.PostAcceptOnly), read in the main checkout. A git or profile error is false.
-func carriedOver(taskDir string, rows []reviewRow, head string) bool {
+func carriedOver(taskDir string, rows []reviewRow, head string) (bool, error) {
 	common, err := repo.CommonDir(taskDir)
 	if err != nil {
-		return false
+		return false, nil
 	}
 	main := filepath.Dir(common)
 	profile, err := os.ReadFile(filepath.Join(main, ".horde", "profile.md"))
 	if err != nil {
-		return false
+		return false, nil
 	}
 	globs := repo.ParsePostAcceptPaths(profile)
-	ref := sync.OnceValue(func() string { return shipBaseRef(taskDir, main) }) // a fetch: only when a merge needs it
-	return slices.ContainsFunc(rows, func(r reviewRow) bool {
+	ref := sync.OnceValues(func() (string, error) { return shipBaseRef(taskDir, main) }) // a fetch: only when a merge needs it
+	var carryErr error                                                                   // the base-merge carry's first git error, named in the refusal (the gate warns with it too)
+	ok := slices.ContainsFunc(rows, func(r reviewRow) bool {
 		if repo.PostAcceptOnly(main, r.Head, head, globs) {
 			return true
 		}
-		if merges, err := repo.GitOut("-C", main, "rev-list", "--merges", r.Head+".."+head); err != nil || merges == "" || ref() == "" {
+		if merges, err := repo.GitOut("-C", main, "rev-list", "--merges", r.Head+".."+head); err != nil || merges == "" {
 			return false
 		}
-		_, same, err := repo.BaseMergeCarry(main, r.Head, head, ref(), globs) // the gate's rule over a base merge (baseMergeCarry)
+		base, err := ref()
+		if err != nil {
+			carryErr = cmp.Or(carryErr, err)
+			return false
+		}
+		_, same, err := repo.BaseMergeCarry(main, r.Head, head, base, globs) // the gate's rule over a base merge (baseMergeCarry)
+		if err != nil {
+			carryErr = cmp.Or(carryErr, err)
+		}
 		return err == nil && same
 	})
+	if ok {
+		return true, nil
+	}
+	return false, carryErr
 }
 
 // shipBaseRef is the effective base of the brief (repo.EffectiveBase: origin's default branch for a Base branch gone
 // from origin), fetched as the gate's base check fetches it (baseRef; an origin/ prefix dropped), as a full ref name;
-// "" when the brief names no branch or a git call fails, so nothing carries.
-func shipBaseRef(taskDir, main string) string {
+// an error when the brief names no branch or a git call fails, so nothing carries.
+func shipBaseRef(taskDir, main string) (string, error) {
 	brief, err := os.ReadFile(filepath.Join(taskDir, "brief.md"))
 	if err != nil {
-		return ""
+		return "", err
 	}
 	header, _, _ := bytes.Cut(brief, []byte("\n## "))
 	m := report.BaseBranchRe.FindSubmatch(header)
 	if m == nil {
-		return ""
+		return "", errors.New("the brief's Base line names no branch")
 	}
 	sha := ""
 	if s := report.BaseRe.FindSubmatch(header); s != nil {
@@ -291,19 +305,19 @@ func shipBaseRef(taskDir, main string) string {
 	}
 	b := repo.EffectiveBase(context.Background(), main, string(m[1]), sha)
 	if b.Err != nil {
-		return ""
+		return "", b.Err
 	}
 	branch := strings.TrimPrefix(b.Name, "origin/")
 	if !usableRef(branch) {
-		return ""
+		return "", fmt.Errorf("unusable base branch %q", branch)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), rangeFetchTimeout)
 	defer cancel()
 	ref, err := baseRef(ctx, main, branch)
 	if err != nil {
-		return ""
+		return "", err
 	}
-	return fullBaseRef(ref)
+	return fullBaseRef(ref), nil
 }
 
 // ReviewGate returns why the task may not ship for want of a recorded review, or "". skipHead is the head rule's skip
@@ -326,8 +340,14 @@ func ReviewGate(taskDir string, head string, skipHead bool) string {
 			missing = append(missing, "no "+k+" review recorded")
 		}
 	}
-	if !skipHead && !slices.ContainsFunc(rows, func(r reviewRow) bool { return r.Head == head }) && !carriedOver(taskDir, rows, head) {
-		missing = append(missing, "no review recorded on the accepted head "+head)
+	if !skipHead && !slices.ContainsFunc(rows, func(r reviewRow) bool { return r.Head == head }) {
+		if ok, err := carriedOver(taskDir, rows, head); !ok {
+			why := "no review recorded on the accepted head " + head
+			if err != nil { // a git failure, not a missing review: the gate may have carried it a minute earlier
+				why += " (the carry over the base merge could not be checked: " + repo.OneLine(err.Error(), 200) + "; run horde ship again once git works)"
+			}
+			missing = append(missing, why)
+		}
 	}
 	if len(missing) == 0 {
 		return ""

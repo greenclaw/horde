@@ -68,6 +68,15 @@ func TestBaseMergeCarry(t *testing.T) {
 			t.Fatalf("%v %v %v", found, same, err)
 		}
 	})
+	t.Run("whitespace-only code change after the merge", func(t *testing.T) {
+		dir, r, _ := carryRepo(t)
+		testkit.Write(t, filepath.Join(dir, "code.go"), "base\na\nb\nc\n  task\n")
+		testkit.Git(t, dir, "commit", "-q", "-am", "indent")
+		head := testkit.Git(t, dir, "rev-parse", "HEAD")
+		if found, same, err := BaseMergeCarry(dir, r, head, "refs/heads/main", docs); !found || same || err != nil {
+			t.Fatalf("%v %v %v", found, same, err)
+		}
+	})
 	t.Run("no base merge", func(t *testing.T) {
 		dir, r, _ := carryRepo(t)
 		if found, same, err := BaseMergeCarry(dir, testkit.Git(t, dir, "rev-parse", "main~1"), r, "refs/heads/main", docs); found || same || err != nil {

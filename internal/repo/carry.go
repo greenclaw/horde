@@ -13,7 +13,7 @@ import (
 // BaseMergeCarry says whether a review of from stands for to across a merge of the base (issue t:#232): from is an
 // ancestor of to, from..to holds a merge whose second parent baseRef contains (the newest such merge), and the
 // task-side patch of every file, git patch-id --stable of merge-base(from, that parent)..from against
-// merge-base(to, baseRef)..to, is unchanged except in files matching globs (PostAcceptOutside). found: such a merge
+// merge-base(to, baseRef)..to (--verbatim, stable ids that ignore only line numbers, never whitespace), is unchanged except in files matching globs (PostAcceptOutside). found: such a merge
 // exists. A git error is returned and never carries. The gate (carries) and horde ship (ReviewGate) both use it.
 func BaseMergeCarry(dir, from, to, baseRef string, globs []string) (found, same bool, err error) {
 	if ok, err := ancestor(dir, from, to); err != nil || !ok {
@@ -120,11 +120,14 @@ func filePatchIDs(dir, a, b string) (map[string]string, error) {
 		fmt.Fprintf(&in, "commit %040x\n", i)
 		in.Write(c)
 	}
-	cmd := exec.Command("git", "-C", dir, "patch-id", "--stable")
+	cmd := exec.Command("git", "-C", dir, "patch-id", "--verbatim") // stable ids, and a whitespace-only change is a change (git 2.40+)
 	cmd.Stdin = &in
 	out, err := cmd.Output()
-	if err != nil {
-		return nil, fmt.Errorf("git patch-id: %v", err)
+	if ee := (*exec.ExitError)(nil); errors.As(err, &ee) && len(ee.Stderr) > 0 {
+		line, _, _ := strings.Cut(strings.TrimSpace(string(ee.Stderr)), "\n")
+		return nil, fmt.Errorf("git patch-id --verbatim: %v: %s", err, line)
+	} else if err != nil {
+		return nil, fmt.Errorf("git patch-id --verbatim: %v", err)
 	}
 	ids := map[string]string{}
 	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
