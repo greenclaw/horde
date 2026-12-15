@@ -1,6 +1,7 @@
 package horde
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -14,6 +15,8 @@ import (
 var (
 	ticketLineRe = regexp.MustCompile(`(?m)^Ticket:(.*)$`)
 	ticketEndRe  = regexp.MustCompile(` {2,}Lead session:`)
+	// none with an empty reason (none -, none ()) or the placeholder's own <why>
+	ticketEmptyRe = regexp.MustCompile(`(?i)^none\s*(-\s*(<why>)?|\(\s*(<why>)?\s*\))?$`)
 )
 
 // ticketPlaceholders are the brief template's Ticket placeholders, old and current.
@@ -40,6 +43,9 @@ func ticketRefusal(main string, brief []byte) string {
 
 func ticketless(brief []byte) bool {
 	var v string
+	if i := bytes.Index(brief, []byte("\n## ")); i >= 0 { // the header: a Ticket line in the body is not it
+		brief = brief[:i]
+	}
 	if m := ticketLineRe.FindSubmatch(brief); m != nil {
 		v = string(m[1])
 		if loc := ticketEndRe.FindStringIndex(v); loc != nil {
@@ -47,7 +53,7 @@ func ticketless(brief []byte) bool {
 		}
 	}
 	v = strings.TrimSpace(v)
-	if v == "" || strings.EqualFold(v, "none") {
+	if v == "" || ticketEmptyRe.MatchString(v) {
 		return true
 	}
 	for _, p := range ticketPlaceholders {

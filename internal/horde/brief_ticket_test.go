@@ -21,6 +21,11 @@ func TestTicketless(t *testing.T) {
 		ticketPlaceholders[1]:       true,
 		"none - spike":              false,
 		"none (spike)":              false,
+		"none -":                    true,
+		"none ()":                   true,
+		"none - <why>":              true,
+		"none (<why>)":              true,
+		"none: a reason":            false,
 		"https://example.invalid/1": false,
 	} {
 		brief := "# Task T1: x\nTicket: " + v + "     Lead session: lead     Base: main @ abc\n"
@@ -30,6 +35,9 @@ func TestTicketless(t *testing.T) {
 	}
 	if !ticketless([]byte("# Task T1: x\nBase: main @ abc\n")) {
 		t.Error("a brief without a Ticket line is ticketless")
+	}
+	if !ticketless([]byte("# Task T1: x\nBase: main @ abc\n\n## Context\nTicket: https://example.invalid/1\n")) {
+		t.Error("a Ticket line below the header is not the header's")
 	}
 }
 
