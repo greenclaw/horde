@@ -32,7 +32,7 @@ cat "$FAKE/ship.out"
 [ -f "$FAKE/ship.err" ] && cat "$FAKE/ship.err" >&2
 exit "$(cat "$FAKE/ship.exit")"
 `)
-	r.shipAnswer(0, "pull request #7\nmerged\nDONE\n")
+	r.shipAnswer(0, "pull request pr:#7\nmerged\nDONE\n")
 	orig := gate.HordePath
 	gate.HordePath = func() (string, error) { return fake, nil }
 	t.Cleanup(func() { gate.HordePath = orig })
@@ -75,7 +75,7 @@ func TestGateShipByGateShips(t *testing.T) {
 	r := newShipGateRig(t, shipOn)
 	r.answered()
 	code, out, last := r.gate()
-	if code != 0 || last != "gate: shipped (PR 7)" || !strings.Contains(out, "merged\nDONE\n") {
+	if code != 0 || last != "gate: shipped (pr:#7)" || !strings.Contains(out, "merged\nDONE\n") {
 		t.Fatalf("%d %s", code, out)
 	}
 	main, _ := filepath.EvalSymlinks(r.mainDir)
@@ -90,7 +90,7 @@ func TestGateShipByGateStderrAfterDone(t *testing.T) {
 	r.shipAnswer(0, "pull request #7\r\nmerged\nDONE\n")
 	testkit.Write(t, filepath.Join(r.fake, "ship.err"), "warning: something after DONE\n")
 	r.answered()
-	if code, out, _ := r.gate(); code != 0 || !strings.Contains(out, "gate: shipped (PR 7)\n") {
+	if code, out, _ := r.gate(); code != 0 || !strings.Contains(out, "gate: shipped (pr:#7)\n") {
 		t.Fatalf("%d %s", code, out)
 	}
 }
@@ -105,7 +105,7 @@ func TestGateShipByGateSymlinkedTaskDir(t *testing.T) {
 	}
 	code, out := horde(t, "gate", link)
 	main, _ := filepath.EvalSymlinks(r.mainDir)
-	if code != 0 || !strings.HasSuffix(strings.TrimSpace(out), "gate: shipped (PR 7)") || r.shipLog() != "ship "+link+" dir="+main+"\n" {
+	if code != 0 || !strings.HasSuffix(strings.TrimSpace(out), "gate: shipped (pr:#7)") || r.shipLog() != "ship "+link+" dir="+main+"\n" {
 		t.Fatalf("%d %s\nhorde.log: %s", code, out, r.shipLog())
 	}
 }
@@ -138,11 +138,11 @@ func TestGateShipByGateShipFails(t *testing.T) {
 		name, out, err, want string
 		code                 int
 	}{
-		{"exit 1", "pull request #7\nnot accepted, nothing was run: x\n", "", "gate: lead decides (ship: not accepted, nothing was run: x)", 1},
+		{"exit 1", "pull request pr:#7\nnot accepted, nothing was run: x\n", "", "gate: lead decides (ship: not accepted, nothing was run: x)", 1},
 		{"exit 1, stderr", "", "horde: boom\n", "gate: lead decides (ship: stderr: horde: boom)", 1},
-		{"cause on stdout, a warning on stderr", "pull request #7\nnot accepted, nothing was run: x\n", "warning: y\n", "gate: lead decides (ship: not accepted, nothing was run: x; stderr: warning: y)", 1},
-		{"no DONE", "pull request #7\nwaiting for checks\n\n", "", "gate: lead decides (ship: waiting for checks)", 0},
-		{"DONE without the PR line", "merged\nDONE\n", "", "gate: lead decides (ship: DONE, but no \"pull request #N\" or \"merged <tip> into <base>\" line before it; check what shipped)", 0},
+		{"cause on stdout, a warning on stderr", "pull request pr:#7\nnot accepted, nothing was run: x\n", "warning: y\n", "gate: lead decides (ship: not accepted, nothing was run: x; stderr: warning: y)", 1},
+		{"no DONE", "pull request pr:#7\nwaiting for checks\n\n", "", "gate: lead decides (ship: waiting for checks)", 0},
+		{"DONE without the PR line", "merged\nDONE\n", "", "gate: lead decides (ship: DONE, but no \"pull request pr:#N\" or \"merged <tip> into <base>\" line before it; check what shipped)", 0},
 		{"no output", "", "", "gate: lead decides (ship: exit status 1, no output)", 1},
 	} {
 		t.Run(c.name, func(t *testing.T) {

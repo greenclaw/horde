@@ -185,7 +185,7 @@ func TestAdoptRefusalsChangeNothing(t *testing.T) {
 		}, "task T1 already ended (closed superseded, closed.json); write the new brief under a new task id"},
 		"shipped task": {func(r *adoptRig) {
 			testkit.Write(r.t, filepath.Join(r.task, "ship.json"), `{"ok":true,"pr":7}`)
-		}, "task T1 already ended (shipped #7, ship.json)"},
+		}, "task T1 already ended (shipped pr:#7, ship.json)"},
 		"launch names another task": {func(r *adoptRig) {
 			r.writeLaunch("Task T2: implement. Brief: " + filepath.Join(r.task, "brief.md") + "\n")
 		}, "launch.txt is not in the launch form"},

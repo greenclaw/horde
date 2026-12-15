@@ -6,8 +6,11 @@ import (
 )
 
 func TestBriefTemplateScratchLineForbidsStash(t *testing.T) {
-	if !strings.HasPrefix(briefMD, "<!-- horde-version: 17 -->\n") {
-		t.Errorf("brief template first line must be version 17, got %q", strings.SplitN(briefMD, "\n", 2)[0])
+	if !strings.HasPrefix(briefMD, "<!-- horde-version: 18 -->\n") {
+		t.Errorf("brief template first line must be version 18, got %q", strings.SplitN(briefMD, "\n", 2)[0])
+	}
+	if !strings.Contains(briefMD, "\nTicket: "+ticketPlaceholders[2]+"     Lead session:") {
+		t.Error("the template's Ticket placeholder is not the one the ticket check knows")
 	}
 	var line string
 	for _, l := range strings.Split(briefMD, "\n") {

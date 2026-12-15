@@ -87,7 +87,7 @@ func TestGateShipsOverMovedBase(t *testing.T) {
 	r := newShipGateRig(t, shipOn)
 	r.origin("c.txt", "c\n")
 	r.answered()
-	if code, out, last := r.gate(); code != 0 || last != "gate: shipped (PR 7)" {
+	if code, out, last := r.gate(); code != 0 || last != "gate: shipped (pr:#7)" {
 		t.Fatalf("%d %s", code, out)
 	}
 	if _, err := os.Stat(filepath.Join(r.taskDir, "fix-round-1.md")); err == nil {
@@ -150,7 +150,7 @@ func TestGateNoReviewShipsByGate(t *testing.T) {
 	r.setBrief("session", "none")
 	r.origin("c.txt", "c\n")
 	r.answered()
-	if code, out, last := r.gate(); code != 0 || last != "gate: shipped (PR 7)" || len(r.runs()) != 0 {
+	if code, out, last := r.gate(); code != 0 || last != "gate: shipped (pr:#7)" || len(r.runs()) != 0 {
 		t.Fatalf("%d %s", code, out)
 	}
 

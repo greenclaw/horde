@@ -47,7 +47,7 @@
         L("good", "gate: clean, ready for the lead's ship")] },
     { name: "Ship", tag: "horde ship", who: "lead", at: "lead", good: true, title: "horde ship merges, then cleans up",
       caption: "Ship pushes the branch, opens the pull request and runs the project's ship command. It refuses work without acceptance, without the reviews the brief names, or with a head past the accepted commit. Then it removes the session and the worktree from a clean tree, and deletes the branch only once the merge is proven.",
-      lines: [C("horde ship", " " + T), L("out", "pull request #42"), L("out", "cleanup: removed agent-deck session 4be1c0de"),
+      lines: [C("horde ship", " " + T), L("out", "pull request pr:#42"), L("out", "cleanup: removed agent-deck session 4be1c0de"),
         L("out", "cleanup: removed worktree .worktrees/feature-task-FIX-1"), L("out", "cleanup: deleted branch feature/task/FIX-1 (was 7d41e0b)"),
         L("out", "done: ok"), L("good", "DONE")] }
   ];

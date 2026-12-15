@@ -229,7 +229,7 @@ func TestPendingThenPass(t *testing.T) {
 	if r.count("gh pr checks") != 3 || len(r.sleeps) < 2 || r.sleeps[0] != 15*time.Second {
 		t.Errorf("%d polls, sleeps %v", r.count("gh pr checks"), r.sleeps)
 	}
-	if !strings.Contains(out, "waiting for 1 check(s) to finish") {
+	if !strings.Contains(out, "waiting for 1 check(s) to finish on pr:#7 (") || !strings.Contains(out, "merging pr:#7") {
 		t.Errorf("the wait says nothing:\n%s", out)
 	}
 }
@@ -766,7 +766,7 @@ func TestConflictingPRStopsBeforeTheWait(t *testing.T) {
 	if r.count("gh pr merge") != 0 || r.count("gh pr checks") != 0 || len(r.sleeps) != 0 || r.count("make") != 0 {
 		t.Errorf("sleeps %v, calls:\n%s", r.sleeps, strings.Join(r.calls(), "\n"))
 	}
-	if !strings.Contains(out, "DIRTY") {
+	if !strings.Contains(out, "DIRTY") || !strings.Contains(out, "ship: pr:#7 is CONFLICTING") {
 		t.Errorf("merge state not shown:\n%s", out)
 	}
 }

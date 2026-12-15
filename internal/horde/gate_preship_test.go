@@ -49,7 +49,7 @@ func TestGateLeadChecksStopThenShip(t *testing.T) {
 		t.Fatalf("docs missing: %d %s", code, out)
 	}
 	r.mustRecord("docs", "pass", "docs match\n")
-	if code, out, last := r.gate(); code != 0 || last != "gate: shipped (PR 7)" {
+	if code, out, last := r.gate(); code != 0 || last != "gate: shipped (pr:#7)" {
 		t.Fatalf("all passed: %d %s", code, out)
 	}
 }

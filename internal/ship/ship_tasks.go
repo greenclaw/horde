@@ -207,7 +207,7 @@ func notAccepted(stdout io.Writer, why any) int {
 // mergedPR is pushAndOpen's refusal of a branch whose pull request is merged and none is open.
 type mergedPR int
 
-func (m mergedPR) Error() string { return fmt.Sprintf("already merged as #%d", int(m)) }
+func (m mergedPR) Error() string { return fmt.Sprintf("already merged as pr:#%d", int(m)) }
 
 // openPR is the number of the open pull request of branch in this repository, 0 when there is none; a merged one and
 // no open one is a mergedPR error.
@@ -234,7 +234,7 @@ func openPR(main, branch, base string) (int, error) {
 			merged = p.Number
 		case p.State != "OPEN":
 		case p.BaseRefName != base:
-			return 0, fmt.Errorf("the open pull request #%d of %s targets %s, not %s", p.Number, branch, p.BaseRefName, base)
+			return 0, fmt.Errorf("the open pull request pr:#%d of %s targets %s, not %s", p.Number, branch, p.BaseRefName, base)
 		default:
 			return p.Number, nil
 		}
@@ -326,7 +326,7 @@ func shipOpen(arg string, keep bool, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "horde: %v\n", err)
 		return 1
 	}
-	fmt.Fprintf(stdout, "pull request #%d\n", pr)
+	fmt.Fprintf(stdout, "pull request pr:#%d\n", pr)
 	args := []string{t.dir, strconv.Itoa(pr)}
 	if keep {
 		args = append([]string{"--keep"}, args...)
@@ -537,7 +537,7 @@ func shipBuild(args []string, stdout, stderr io.Writer) int {
 		return fail(err)
 	}
 	// the pull request is the result: a signal from here on is still caught, so the cleanup above finishes, and ignored
-	fmt.Fprintf(stdout, "integration PR #%d at %s: review it, then run horde ship --tasks %s %d --review <file> --head %s\n",
+	fmt.Fprintf(stdout, "integration pull request pr:#%d at %s: review it, then run horde ship --tasks %s %d --review <file> --head %s\n",
 		pr, head, strings.Join(dirs, " "), pr, head)
 	return 0
 }

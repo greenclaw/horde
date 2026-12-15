@@ -282,7 +282,7 @@ func TestShipBaseMergeRefusesWhenBaseHoldsThePRHead(t *testing.T) {
 				}
 				setPRHead(t, prH, nil)
 				code, out := horde(t, "ship", taskDir, "7")
-				want := "not accepted, nothing was run: pull request 7 is already in trunk; horde ship cannot tell what the merges brought in; the executor must claim completion again\n"
+				want := "not accepted, nothing was run: pull request pr:#7 is already in trunk; horde ship cannot tell what the merges brought in; the executor must claim completion again\n"
 				if code != 1 || out != want {
 					t.Errorf("got (%d, %q), want (1, %q)", code, out, want)
 				}
@@ -298,12 +298,12 @@ func TestShipBaseMergeRefusesWhenBaseHoldsThePRHead(t *testing.T) {
 func TestShipBaseMergePRTargetUnknownSaysRunAgain(t *testing.T) {
 	mainDir, taskDir, _ := mergeFixture(t)
 	ship.ShipPRTarget = func(_ string, pr int, _ string) (string, bool) {
-		return "the base branch of pull request #7 is unknown (gh: timed out)", true
+		return "the base branch of pull request pr:#7 is unknown (gh: timed out)", true
 	}
 	onBranch(t, mainDir, "trunk", map[string]string{"lib/base.go": "package lib\n"})
 	setPRHead(t, mergeIn(t, mainDir, "trunk", nil), nil)
 	code, out := horde(t, "ship", taskDir, "7")
-	want := "not accepted, nothing was run: base merge: the base branch of pull request #7 is unknown (gh: timed out); run horde ship again\n"
+	want := "not accepted, nothing was run: base merge: the base branch of pull request pr:#7 is unknown (gh: timed out); run horde ship again\n"
 	if code != 1 || out != want {
 		t.Errorf("got (%d, %q), want (1, %q)", code, out, want)
 	}
@@ -325,12 +325,12 @@ func TestShipBaseMergePathRefusalIsNeverALeadStep(t *testing.T) {
 func TestShipBaseMergeRefusesPRIntoAnotherBranch(t *testing.T) {
 	mainDir, taskDir, _ := mergeFixture(t)
 	ship.ShipPRTarget = func(_ string, pr int, base string) (string, bool) {
-		return "pull request #7 targets main, not " + base + ", the base of the tasks", false
+		return "pull request pr:#7 targets main, not " + base + ", the base of the tasks", false
 	}
 	onBranch(t, mainDir, "trunk", map[string]string{"lib/base.go": "package lib\n"})
 	setPRHead(t, mergeIn(t, mainDir, "trunk", nil), nil)
 	code, out := horde(t, "ship", taskDir, "7")
-	if code != 1 || !strings.Contains(out, "not accepted, nothing was run: base merge: pull request #7 targets main, not trunk") ||
+	if code != 1 || !strings.Contains(out, "not accepted, nothing was run: base merge: pull request pr:#7 targets main, not trunk") ||
 		strings.Contains(out, "claim completion again on the new head") {
 		t.Errorf("got %d: %s", code, out)
 	}

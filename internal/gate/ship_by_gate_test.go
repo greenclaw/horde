@@ -104,8 +104,8 @@ func TestShipByGateUnreadableKeyIsOff(t *testing.T) {
 
 // horde ship exited 0 with DONE; a child of its ship command keeping the pipe open does not make it a failure.
 func TestShipByGatePipeHeldAfterDone(t *testing.T) {
-	g, out, _ := shipGate(t, unitOn, "echo 'pull request #3'\necho DONE\nsleep 3 &\n")
-	if code := g.shipByGate(); code != 0 || !strings.HasSuffix(out.String(), "gate: shipped (PR 3)\n") {
+	g, out, _ := shipGate(t, unitOn, "echo 'pull request pr:#3'\necho DONE\nsleep 3 &\n")
+	if code := g.shipByGate(); code != 0 || !strings.HasSuffix(out.String(), "gate: shipped (pr:#3)\n") {
 		t.Fatalf("%d %s", code, out)
 	}
 }
@@ -160,5 +160,20 @@ func TestHeadTail(t *testing.T) {
 	w.Write([]byte("\nDONE\n"))
 	if len(w.head) != headTailMax || len(w.tail) != headTailMax || !strings.HasPrefix(string(w.head), "pull request #1\n") || lastLine(w.tail) != "DONE" {
 		t.Fatalf("head %d tail %d", len(w.head), len(w.tail))
+	}
+}
+
+// horde ship prints pull request pr:#N; a binary built before that printed pull request #N.
+func TestShipPRLineBothForms(t *testing.T) {
+	for line, want := range map[string]string{"pull request pr:#12\n": "12", "pull request #12\r\n": "12", "pull request pr:12\n": "", "pull request #12 x\n": ""} {
+		m := shipPRRe.FindStringSubmatch("x\n" + line)
+		if got := ""; m != nil {
+			got = m[1]
+			if got != want {
+				t.Errorf("%q: got %q, want %q", line, got, want)
+			}
+		} else if want != "" {
+			t.Errorf("%q: no match, want %q", line, want)
+		}
 	}
 }

@@ -96,7 +96,7 @@ func TestGateRegenOnAGoneBase(t *testing.T) {
 				t.Fatalf("record: %d %s", code, out)
 			}
 			code, out, last = r.gate()
-			if code != 0 || last != "gate: shipped (PR 7)" || strings.Count(out, goneNote) != 1 {
+			if code != 0 || last != "gate: shipped (pr:#7)" || strings.Count(out, goneNote) != 1 {
 				t.Fatalf("rerun: %d %s", code, out)
 			}
 		})

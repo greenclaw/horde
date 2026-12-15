@@ -191,7 +191,7 @@ func TestShipWithoutNumberRefusesAMergedPullRequest(t *testing.T) {
 	testkit.Write(t, filepath.Join(r.fake, "pr7.state"), "MERGED")
 	testkit.Git(t, r.origin, "update-ref", "-d", "refs/heads/task/A")
 	code, out := horde(t, "ship", a.dir)
-	if code != 1 || !strings.Contains(out, "already merged as #7; run horde ship "+a.dir+" 7") {
+	if code != 1 || !strings.Contains(out, "already merged as pr:#7; run horde ship "+a.dir+" 7") {
 		t.Errorf("%d %s", code, out)
 	}
 	if r.originRef("refs/heads/task/A") != "" {
@@ -230,7 +230,7 @@ func TestShipTasksBuildsOnePullRequestAndRunsNothing(t *testing.T) {
 	if !strings.HasPrefix(branch, "integration/") || head == "" {
 		t.Fatalf("branch %q head %q", branch, head)
 	}
-	want := "integration PR #7 at " + head + ": review it, then run horde ship --tasks " + a.dir + " " + b.dir + " 7 --review <file> --head " + head
+	want := "integration pull request pr:#7 at " + head + ": review it, then run horde ship --tasks " + a.dir + " " + b.dir + " 7 --review <file> --head " + head
 	if !strings.Contains(out, want) {
 		t.Errorf("want %q in\n%s", want, out)
 	}
@@ -327,7 +327,7 @@ func TestShipTasksSignalAfterThePullRequestIsTheResult(t *testing.T) {
 	a, b := r.task("A", "a1.txt", "a\n"), r.task("B", "b1.txt", "b\n")
 	t.Setenv("FAKE_KILL", strconv.Itoa(os.Getpid()))
 	code, out := horde(t, "ship", "--tasks", a.dir, b.dir)
-	if code != 0 || !strings.Contains(out, "integration PR #7 at ") || strings.Contains(out, "interrupted") {
+	if code != 0 || !strings.Contains(out, "integration pull request pr:#7 at ") || strings.Contains(out, "interrupted") {
 		t.Errorf("%d %s", code, out)
 	}
 	r.noTrace(4)
@@ -507,11 +507,11 @@ func TestShipTasksShipRefusesAndRunsNothing(t *testing.T) {
 	refused("wrong head", "does not match", code, out)
 	testkit.Write(t, filepath.Join(r.fake, "pr7.base"), "dev")
 	code, out = shipBoth(t, a, b, head, review)
-	refused("another base", "pull request #7 targets dev, not main", code, out)
+	refused("another base", "pull request pr:#7 targets dev, not main", code, out)
 	testkit.Write(t, filepath.Join(r.fake, "pr7.base"), "main")
 	t.Setenv("FAKE_CROSS", "true")
 	code, out = shipBoth(t, a, b, head, review)
-	refused("from a fork", "pull request #7 comes from another repository", code, out)
+	refused("from a fork", "pull request pr:#7 comes from another repository", code, out)
 	t.Setenv("FAKE_CROSS", "false")
 	code, out = shipBoth(t, a, b, head[:6], review)
 	refused("short head", "at least 7", code, out)
@@ -522,7 +522,7 @@ func TestShipTasksShipRefusesAndRunsNothing(t *testing.T) {
 
 	c := r.task("C", "c1.txt", "c\n")
 	code, out = shipBoth(t, a, c, head, review)
-	refused("tip outside the pull request", "task C: its tip "+c.head+" is not in pull request #7", code, out)
+	refused("tip outside the pull request", "task C: its tip "+c.head+" is not in pull request pr:#7", code, out)
 
 	testkit.SetPackageReview(t, b.dir, "lead (fresh reviewer)")
 	_ = os.Remove(filepath.Join(r.main, ".git", "FETCH_HEAD"))
@@ -535,7 +535,7 @@ func TestShipTasksShipRefusesAndRunsNothing(t *testing.T) {
 
 	docs := commitFiles(t, a.tree, map[string]string{"docs/a.md": "d\n"}, "docs")
 	code, out = shipBoth(t, a, b, head, review)
-	refused("post-accept commit that was not integrated", "task A: its tip "+docs+" is not in pull request #7", code, out)
+	refused("post-accept commit that was not integrated", "task A: its tip "+docs+" is not in pull request pr:#7", code, out)
 	commitFiles(t, a.tree, map[string]string{"late.go": "package x\n"}, "late")
 	code, out = shipBoth(t, a, b, head, review)
 	refused("commit after acceptance", "late.go is outside Post-accept paths", code, out)

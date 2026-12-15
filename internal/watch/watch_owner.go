@@ -88,14 +88,14 @@ func listOwnerIssues(parent context.Context, slug string) ([]ownerIssue, error) 
 	return issues, nil
 }
 
-func ownerEventText(issues []ownerIssue) string {
+func ownerEventText(slug string, issues []ownerIssue) string {
 	plus := ""
 	if len(issues) >= ownerLimit {
 		plus = "+"
 	}
 	var parts []string
 	for _, is := range issues[:min(len(issues), ownerListed)] {
-		parts = append(parts, fmt.Sprintf("#%d %s", is.Number, capRunes(strings.Join(strings.Fields(is.Title), " "), ownerTitleRunes)))
+		parts = append(parts, fmt.Sprintf("%s#%d %s", slug, is.Number, capRunes(strings.Join(strings.Fields(is.Title), " "), ownerTitleRunes)))
 	}
 	if more := len(issues) - ownerListed; more > 0 {
 		parts = append(parts, fmt.Sprintf("and %d%s more", more, plus))
@@ -175,7 +175,7 @@ func ownerEvents(cands []ownerRepo, wd *watchDeck, state *watchState, warn func(
 		}
 		state.OwnerDays[c.id] = day
 		events = append(events, ownerEvent{repoMain: c.main, event: watchEvent{
-			id: c.id, repo: c.slug, owner: true, text: ownerEventText(issues),
+			id: c.id, repo: c.slug, owner: true, text: ownerEventText(c.slug, issues),
 			hint: "gh issue list -R " + c.slug + " --label owner",
 		}})
 	}

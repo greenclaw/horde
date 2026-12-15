@@ -731,7 +731,7 @@ func TestShipKeepSkipsCleanupAndDoneCleansLater(t *testing.T) {
 	if rec := readShip(t, filepath.Join(r.task, "ship.json")); rec["pr"] != float64(7) || rec["pr_head"] != r.head {
 		t.Errorf("ship.json: %v", rec)
 	}
-	wantTail := "  #7, cleanup pending: horde done " + r.task + "\n"
+	wantTail := "  pr:#7, cleanup pending: horde done " + r.task + "\n"
 	if code, listed := horde(t, "tasks", r.main); code != 0 || !strings.Contains(listed, "shipped") || !strings.HasSuffix(listed, wantTail) {
 		t.Errorf("tasks after ship --keep: %d %q", code, listed)
 	}
@@ -745,7 +745,7 @@ func TestShipKeepSkipsCleanupAndDoneCleansLater(t *testing.T) {
 	if code, listed := horde(t, "tasks", r.main); code != 0 || strings.Contains(listed, "T1") {
 		t.Errorf("tasks after done: %d %q", code, listed)
 	}
-	if code, all := horde(t, "tasks", "--all", r.main); code != 0 || !strings.Contains(all, "shipped") || !strings.HasSuffix(all, "  #7\n") {
+	if code, all := horde(t, "tasks", "--all", r.main); code != 0 || !strings.Contains(all, "shipped") || !strings.HasSuffix(all, "  pr:#7\n") {
 		t.Errorf("tasks --all after done: %d %q", code, all)
 	}
 }

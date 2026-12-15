@@ -131,7 +131,7 @@ func readPRHead(main string, pr int, stderr io.Writer) (head string, w *waitedRe
 	if pushed == "" || pushed == head {
 		return head, nil, "", nil
 	}
-	fmt.Fprintf(stderr, "waiting for GitHub to show the pushed head %s on PR %d\n", pushed, pr)
+	fmt.Fprintf(stderr, "waiting for GitHub to show the pushed head %s on pr:#%d\n", pushed, pr)
 	w = &waitedRecord{Old: head, Pushed: pushed}
 	var lastErr error
 	for {
@@ -141,7 +141,7 @@ func readPRHead(main string, pr int, stderr io.Writer) (head string, w *waitedRe
 			left = shipWaitLimit - ShipNow().Sub(start)
 		}
 		if left <= 0 {
-			msg := fmt.Sprintf("not accepted, nothing was run: GitHub still shows %s on PR %d after %d s but the pushed branch is at %s", head, pr, int(ShipNow().Sub(start)/time.Second), pushed)
+			msg := fmt.Sprintf("not accepted, nothing was run: GitHub still shows %s on pr:#%d after %d s but the pushed branch is at %s", head, pr, int(ShipNow().Sub(start)/time.Second), pushed)
 			if lastErr != nil {
 				msg += fmt.Sprintf(" (last re-read failed: %v)", lastErr)
 			}
@@ -308,7 +308,7 @@ func checkBaseMerge(main, base, acceptedHead, prHead string, pr int, merges, glo
 	// once base holds the PR head, every parent of the merges is in base too: a side branch would pass as base
 	inBase := exec.Command("git", "-C", main, "merge-base", "--is-ancestor", prHead, "refs/remotes/origin/"+base)
 	if err := inBase.Run(); err == nil {
-		what := fmt.Sprintf("pull request %d", pr)
+		what := fmt.Sprintf("pull request pr:#%d", pr)
 		if pr == 0 {
 			what = "the tip " + prHead
 		}
@@ -639,7 +639,7 @@ func RunShip(args []string, stdout, stderr io.Writer) int {
 	}
 	head, waited, refuse, err := readPRHead(main, pr, stderr)
 	if err != nil {
-		return fail(3, "the head of pull request %d is unknown (%v); refusing to ship on a guess", pr, err)
+		return fail(3, "the head of pull request pr:#%d is unknown (%v); refusing to ship on a guess", pr, err)
 	}
 	if refuse != "" {
 		fmt.Fprintln(stdout, refuse)

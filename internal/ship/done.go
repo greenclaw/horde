@@ -284,7 +284,7 @@ func (l leftover) deleteBranch(base string, say func(string, ...any)) error {
 	if ship.PR > 0 {
 		err = l.mergedPR(ship, tip)
 		if err == nil && l.into != "" {
-			say("--into %s is ignored: pull request %d proves the merge", l.into, ship.PR)
+			say("--into %s is ignored: pull request pr:#%d proves the merge", l.into, ship.PR)
 		}
 	} else {
 		proof, err = l.inBase(base, tip)
@@ -316,7 +316,7 @@ func (l leftover) mergedPR(ship ShipRecord, tip string) error {
 		return err
 	}
 	if pr.State != "MERGED" {
-		return fmt.Errorf("pull request %d is %q, not MERGED", ship.PR, pr.State)
+		return fmt.Errorf("pull request pr:#%d is %q, not MERGED", ship.PR, pr.State)
 	}
 	return l.ancestor(tip, ship.PRHead)
 }
