@@ -1,7 +1,9 @@
 package report
 
 import (
+	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -86,5 +88,34 @@ func TestResolveTaskMissingPathNamedAsGiven(t *testing.T) {
 	_, err = ResolveTask("NOPE-123")
 	if err == nil || !strings.Contains(err.Error(), filepath.Join(".horde", "tasks", "NOPE-123")) {
 		t.Fatalf("bare id: got %v", err)
+	}
+}
+
+func TestPushBranches(t *testing.T) {
+	for done, want := range map[string][]string{
+		"- `git push -u origin task/X` exits 0":               {"task/X"},
+		"- `git push --set-upstream origin 'feature/task/X'`": {"feature/task/X"},
+		"- `go test ./...` and `git push -u origin \"a/b\"`":  {"a/b"},
+		"- `git push -u origin <your task branch>` exits 0":   nil,
+		"- `git push -u origin`":                              nil,
+		"- Behaviour: `git push -u origin task/X` is refused": nil,
+		"- `git push -u origin \"<your task branch>\"`":       nil,
+		"- `git push -u origin \"$BRANCH\"`":                  nil,
+		"- `git push -u origin $(git branch --show-current)`": nil,
+		"- `(cd x && git push -u origin feature/task/X)`":     {"feature/task/X"},
+		"- `git push -u origin HEAD`":                         nil,
+		"- `go vet ./...`":                                    nil,
+	} {
+		p := filepath.Join(t.TempDir(), "brief.md")
+		if err := os.WriteFile(p, []byte("# T\n\n## Done when\n"+done+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		b, err := ParseBrief(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := b.PushBranches(); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: PushBranches() = %q, want %q", done, got, want)
+		}
 	}
 }
