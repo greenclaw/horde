@@ -675,7 +675,7 @@ func (g *gateRun) reviewPhase(kinds []string, model string, delivered []sentRow,
 	}
 	if missing = slices.DeleteFunc(missing, func(s string) bool { return s == "" }); len(missing) > 0 {
 		note := ""
-		if slices.Equal(missing, []string{"review dev-review-gate"}) {
+		if slices.Contains(missing, "review dev-review-gate") { // a merge round only when nothing else is missing (mergeMayGo)
 			var code int
 			var sent bool
 			if note, code, sent = g.devMissingBase(kinds, files, delivered, bad); sent {

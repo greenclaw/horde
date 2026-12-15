@@ -66,10 +66,11 @@ func (g *gateRun) clean(delivered []sentRow, bad int) int {
 // mergeCommand is the profile's Ship command for a repository without a remote (ship.mergeCommand).
 const mergeCommand = "merge"
 
-// devMissingBase runs the base check when the dev-review-gate report is the one missing (the lead has yet to run the
+// devMissingBase runs the base check when the dev-review-gate report is missing (the lead has yet to run the
 // workflow), so a head that conflicts goes back as the merge round before the lead spends a run on it (issue t:#232).
-// sent: the merge round (or, in Mode: subagent, the lead line) is out and code is the exit. Otherwise note, appended to
-// the incomplete line, names a conflict held back by another kind's report (mergeMayGo) or a check that could not run.
+// sent: the merge round (or, in Mode: subagent, the lead line) is out and code is the exit; only when every other kind
+// parsed clean (mergeMayGo: a failed kind has no report and holds it back). Otherwise note, appended to the incomplete
+// line, names the conflict or a check that could not run.
 func (g *gateRun) devMissingBase(kinds, files []string, delivered []sentRow, bad int) (note string, code int, sent bool) {
 	ref, paths, err := g.baseCheck()
 	switch {

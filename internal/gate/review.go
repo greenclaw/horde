@@ -8,6 +8,7 @@ package gate
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -20,6 +21,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -257,19 +259,22 @@ func carriedOver(taskDir string, rows []reviewRow, head string) bool {
 		return false
 	}
 	globs := repo.ParsePostAcceptPaths(profile)
-	ref := shipBaseRef(taskDir, main)
+	ref := sync.OnceValue(func() string { return shipBaseRef(taskDir, main) }) // a fetch: only when a merge needs it
 	return slices.ContainsFunc(rows, func(r reviewRow) bool {
 		if repo.PostAcceptOnly(main, r.Head, head, globs) {
 			return true
 		}
-		_, same, err := repo.BaseMergeCarry(main, r.Head, head, ref, globs) // the gate's rule over a base merge (baseMergeCarry)
-		return ref != "" && err == nil && same
+		if merges, err := repo.GitOut("-C", main, "rev-list", "--merges", r.Head+".."+head); err != nil || merges == "" || ref() == "" {
+			return false
+		}
+		_, same, err := repo.BaseMergeCarry(main, r.Head, head, ref(), globs) // the gate's rule over a base merge (baseMergeCarry)
+		return err == nil && same
 	})
 }
 
-// shipBaseRef is the brief's Base branch as horde ship last fetched it: refs/remotes/origin/<branch> with an origin
-// remote, else refs/heads/<branch>; "" when the brief names none. It fetches nothing: a stale ref moves the merge-base
-// back, so the task-side patch differs and nothing carries.
+// shipBaseRef is the effective base of the brief (repo.EffectiveBase: origin's default branch for a Base branch gone
+// from origin), fetched as the gate's base check fetches it (baseRef; an origin/ prefix dropped), as a full ref name;
+// "" when the brief names no branch or a git call fails, so nothing carries.
 func shipBaseRef(taskDir, main string) string {
 	brief, err := os.ReadFile(filepath.Join(taskDir, "brief.md"))
 	if err != nil {
@@ -280,14 +285,25 @@ func shipBaseRef(taskDir, main string) string {
 	if m == nil {
 		return ""
 	}
-	remotes, err := repo.GitOut("-C", main, "remote")
+	sha := ""
+	if s := report.BaseRe.FindSubmatch(header); s != nil {
+		sha = string(s[1])
+	}
+	b := repo.EffectiveBase(context.Background(), main, string(m[1]), sha)
+	if b.Err != nil {
+		return ""
+	}
+	branch := strings.TrimPrefix(b.Name, "origin/")
+	if !usableRef(branch) {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), rangeFetchTimeout)
+	defer cancel()
+	ref, err := baseRef(ctx, main, branch)
 	if err != nil {
 		return ""
 	}
-	if slices.Contains(strings.Fields(remotes), "origin") {
-		return "refs/remotes/origin/" + string(m[1])
-	}
-	return "refs/heads/" + string(m[1])
+	return fullBaseRef(ref)
 }
 
 // ReviewGate returns why the task may not ship for want of a recorded review, or "". skipHead is the head rule's skip

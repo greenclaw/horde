@@ -173,3 +173,69 @@ func TestReviewNotCarriedOverBaseMergeGitError(t *testing.T) {
 		t.Fatalf("%d %s", code, out)
 	}
 }
+
+
+// Risk item: another kind failed too: no merge round, but the conflict is on the incomplete line.
+func TestGateDevReviewMissingConflictOtherKindFailed(t *testing.T) {
+	r := newGateRig(t, testkit.GateClean)
+	r.setBrief("session", "lead (dev-review-gate + fresh reviewer)")
+	r.origin("b.txt", "theirs\n")
+	r.answered()
+	testkit.Write(t, filepath.Join(r.fake, "fail-reviewer"), "")
+	code, out, last := r.gate()
+	if code != 2 || !strings.HasPrefix(last, "gate: incomplete (") || !strings.Contains(last, "review dev-review-gate") || !strings.Contains(last, "review reviewer") ||
+		!strings.HasSuffix(last, "; base check: origin/main conflicts with the head in b.txt)") {
+		t.Fatalf("%d %s", code, out)
+	}
+	if names, _ := filepath.Glob(filepath.Join(r.taskDir, "fix-round-*.md")); len(names) != 0 {
+		t.Errorf("a round was written past a failed reviewer: %v", names)
+	}
+}
+
+// Risk item: a dev-review-gate record with findings carried over the merge is never clean and its findings are not
+// sent by the gate: the lead gets the task.
+func TestGateDevReviewWithFindingsCarriedGoesToLead(t *testing.T) {
+	gitIdentity(t)
+	r := newGateRig(t, testkit.GateClean)
+	r.setBrief("session", pkgDev)
+	r.originFiles(map[string]string{"x.go": "x\n"})
+	r.answered()
+	r.leadReview("dev-review-gate", gateReviewAnswer)
+	reviewed := r.headSHA
+	r.mergeBase()
+	r.claim(3 * time.Second)
+	code, out, last := r.gate()
+	names, _ := filepath.Glob(filepath.Join(r.taskDir, "fix-round-*.md"))
+	if code != 3 || !strings.Contains(out, fmt.Sprintf(baseCarryLine, "dev-review-gate", reviewed)) || !strings.HasPrefix(last, devLead) ||
+		strings.Contains(out, "gate: clean") || len(names) != 0 {
+		t.Fatalf("%d %s (rounds %v)", code, out, names)
+	}
+}
+
+// Risk items: a Base written as origin/main, and a Base branch gone from origin (a stacked task, its merge proven),
+// carry in the gate and in horde ship's ReviewGate alike.
+func TestReviewCarriedOverBaseMergeOtherBaseForms(t *testing.T) {
+	for name, base := range map[string]string{"origin/ prefix": "origin/main", "gone from origin": "stack"} {
+		t.Run(name, func(t *testing.T) {
+			r, reviewed := baseCarryRig(t)
+			brief := filepath.Join(r.taskDir, "brief.md")
+			testkit.Write(t, brief, strings.Replace(testkit.Read(t, brief), "Base: main @", "Base: "+base+" @", 1))
+			if base == "stack" {
+				if ok, out := r.baseCarried(reviewed); !ok {
+					t.Fatalf("not carried over:\n%s", out)
+				}
+				return
+			}
+			// the base check itself fetches refs/heads/origin/main and fails on this form (as before t:#232): only
+			// the carry is checked here
+			r.claim(3 * time.Second)
+			if why := gate.ReviewGate(r.taskDir, r.headSHA, false); why != "" {
+				t.Errorf("ReviewGate: %s", why)
+			}
+			_, out, _ := r.gate()
+			if !strings.Contains(out, fmt.Sprintf(baseCarryLine, "reviewer", reviewed)) || len(r.runs()) > 0 {
+				t.Fatalf("not carried over:\n%s", out)
+			}
+		})
+	}
+}
