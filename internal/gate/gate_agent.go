@@ -692,7 +692,7 @@ func (g *gateRun) fixRound(findings string, k int, delivered []sentRow, bad int,
 	if bad > 0 { // one of them may be a round's delivery: never send a round twice
 		return failed(fmt.Sprintf("sends.jsonl has %d unreadable row(s), one may be a round's delivery; repair or remove them", bad))
 	}
-	if r, ok := lastRound(delivered); ok && r.Head == g.head {
+	if r, ok := lastRound(delivered); ok && (r.Head == g.head || r.Head == g.claimed) {
 		return g.lead(fmt.Sprintf("the executor claimed again without a commit after %s; read its answers", filepath.Base(r.File)))
 	} else if ok && r.Head == "" { // unknown: it may be this head, and the same findings must not go out again
 		return g.lead(fmt.Sprintf("the head at the delivery of %s is unknown, so a commit since then is not proven; read the executor's answers", filepath.Base(r.File)))
