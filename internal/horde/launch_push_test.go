@@ -51,4 +51,8 @@ func TestLaunchPushCheckFollowsTheBranchPrefix(t *testing.T) {
 	if strings.Contains(errb.String(), "push check") {
 		t.Errorf("task/T1 refused under an empty prefix: %s", errb.String())
 	}
+	// agent-deck was called with -w task/T1: the launch got past the push check under the empty prefix
+	if ch := f.changes(); len(ch) != 1 || !strings.Contains(strings.Join(ch[0], " "), "-w task/T1") {
+		t.Errorf("launch never reached agent-deck: calls %q, stderr %s", ch, errb.String())
+	}
 }

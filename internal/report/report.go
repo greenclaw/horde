@@ -202,6 +202,8 @@ func (b BriefInfo) PushBranches() []string {
 			w[2] != "-u" && w[2] != "--set-upstream" || w[3] != "origin" {
 			continue
 		}
+		// a "(cd <dir> && push)" segment keeps the subshell's closing paren on its last word
+		w[4] = strings.TrimSuffix(w[4], ")")
 		if word := shellUnquote(w[4]); word != "HEAD" && !strings.ContainsAny(w[4], "$`") && !placeholderRe.MatchString(word) {
 			out = append(out, word)
 		}

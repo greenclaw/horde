@@ -102,6 +102,7 @@ func TestPushBranches(t *testing.T) {
 		"- `git push -u origin \"<your task branch>\"`":       nil,
 		"- `git push -u origin \"$BRANCH\"`":                  nil,
 		"- `git push -u origin $(git branch --show-current)`": nil,
+		"- `(cd x && git push -u origin feature/task/X)`":     {"feature/task/X"},
 		"- `git push -u origin HEAD`":                         nil,
 		"- `go vet ./...`":                                    nil,
 	} {
