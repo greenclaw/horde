@@ -106,9 +106,10 @@ func (g *gateRun) preship(delivered []sentRow, bad int) (code int, stop bool) {
 	missing := ""
 	for _, c := range checks {
 		rec, err := readPreship(g.dir, c)
-		// a record on the claimed head carries to the merge a regeneration made from it and to the tip of the lead's
-		// Post-accept-only commits on it
-		onHead := rec.Head == g.head || rec.Head != "" && rec.Head == g.claimed && (g.regenTo == g.head || g.postTo == g.head)
+		// a record on the claimed head carries to the merge a regeneration made from it, and a pass also to the tip of the
+		// lead's Post-accept-only commits on it (a fail does not: those commits may answer it, as carries() keeps findings)
+		onHead := rec.Head == g.head || rec.Head != "" && rec.Head == g.claimed &&
+			(g.regenTo == g.head || g.postTo == g.head && rec.Result == "pass")
 		switch {
 		case err != nil:
 			return g.lead("lead check " + c + ": " + repo.OneLine(err.Error(), 200)), true

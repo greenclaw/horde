@@ -140,17 +140,14 @@ func RunGate(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	case sc.Head == "" || sc.Tree == "":
 		return refuse("stop-check.json names no head or no tree; the executor must claim completion again")
 	}
-	profile, err := os.ReadFile(filepath.Join(dir, "..", "..", "profile.md"))
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return refuse("%v", err)
-	}
-	globs := repo.ParsePostAcceptPaths(profile)
 	eff := newEffBase(dir, func(line string) { fmt.Fprintln(stdout, line) })
 	var regenTo, postTo string
 	if err := treeAt(sc.Tree, sc.Head); err != nil {
 		// a lead's horde commit of Post-accept paths moved the clean tree on from the claimed head; the claim stands for
-		// that tip (repo.PostAcceptOnly, as horde ship's PostAcceptRefusal)
-		if postTo = postAcceptTip(sc, globs); postTo == "" {
+		// that tip (repo.PostAcceptOnly, as horde ship's PostAcceptRefusal). An unreadable profile means no globs here:
+		// the refusals keep today's order and the profile's own refusal comes below.
+		profile, _ := os.ReadFile(filepath.Join(dir, "..", "..", "profile.md"))
+		if postTo = postAcceptTip(sc, repo.ParsePostAcceptPaths(profile)); postTo == "" {
 			// else a regeneration moved the tree to its merge; the claim stands for it (regen.json, repo.RegenMerged)
 			to, rerr := regenHead(dir, sc, eff.resolve)
 			switch {
@@ -210,9 +207,13 @@ func RunGate(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if m := report.BaseBranchRe.FindSubmatch(header); m != nil {
 		g.branch = string(m[1])
 	}
+	profile, err := os.ReadFile(filepath.Join(dir, "..", "..", "profile.md"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return refuse("%v", err)
+	}
 	g.allow, g.deny = toolRules(g.tree)
 	g.standard = profileStandard(profile)
-	g.globs = globs
+	g.globs = repo.ParsePostAcceptPaths(profile)
 
 	rows, bad, err := deliveredRows(dir)
 	if err != nil {
@@ -250,6 +251,11 @@ func RunGate(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 		fmt.Fprintf(stdout, "waiting for the executor's answers to %s\ngate: waiting for the fix round\n", filepath.Base(r.File))
 		return 0
+	}
+	// fixRound's guard compares the round's head with g.head, the tip here: a round on the claimed head answered by a new
+	// claim without a commit is the lead's, as it is without the lead's Post-accept commits
+	if r, ok := lastRound(rows); ok && postTo != "" && r.Head == sc.Head {
+		return g.lead(fmt.Sprintf("the executor claimed again without a commit after %s; read its answers", filepath.Base(r.File)))
 	}
 	fmt.Fprintf(stdout, "gate: phase review, head %.7s\n", g.head)
 	return g.reviewPhase(kinds, model, rows, bad)

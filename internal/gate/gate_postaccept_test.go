@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"horde/internal/executor"
 	"horde/internal/testkit"
 )
 
@@ -26,12 +27,12 @@ func postAcceptRigWith(t *testing.T, extra string, before func(r *minorRig), fil
 	r = newMinorRig(t, "lead (fresh reviewer)")
 	profile := filepath.Join(r.mainDir, ".horde", "profile.md")
 	testkit.Write(t, profile, testkit.Read(t, profile)+"Post-accept paths: docs/**\n"+extra)
-	if before != nil {
-		before(r)
-	}
 	r.markRiskDelivered(t)
 	if _, err := RecordReview(r.taskDir, "reviewer", testkit.ReviewFile(t, testkit.GateClean), r.headSHA, &strings.Builder{}); err != nil {
 		t.Fatal(err)
+	}
+	if before != nil {
+		before(r)
 	}
 	for _, f := range files {
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(r.worktree, f)), 0o755); err != nil {
@@ -101,6 +102,79 @@ func TestGatePostAcceptLeadCheckRecordedAfter(t *testing.T) {
 	}
 	var b strings.Builder
 	if code := RunGate([]string{r.taskDir}, strings.NewReader(""), &b, &b); code != 0 || !strings.HasSuffix(b.String(), "gate: clean, ready for the lead's ship\n") {
+		t.Fatalf("%d %s", code, b.String())
+	}
+}
+
+func recordDocsAs(t *testing.T, r *minorRig, result string) {
+	t.Helper()
+	notes := filepath.Join(t.TempDir(), "docs.md")
+	testkit.Write(t, notes, "docs stale\n")
+	var b strings.Builder
+	if code := RunGate([]string{"--record", "docs", r.taskDir, result, notes}, strings.NewReader(""), &b, &b); code != 0 {
+		t.Fatalf("record: %d %s", code, b.String())
+	}
+}
+
+// A fail recorded on the claimed head does not carry to the tip: the lead's docs commit may be its answer, and the
+// same notes must not go to the executor as a fix round.
+func TestGatePostAcceptLeadCheckFailNotCarried(t *testing.T) {
+	r, out, code := postAcceptRigWith(t, "Lead checks before ship: docs\n", func(r *minorRig) { recordDocsAs(t, r, "fail") }, "docs/a.md")
+	if code != 3 || !strings.Contains(out, "lead check docs on ") || !strings.Contains(out, "its fail record is on "+r.headSHA[:7]+", not the head") {
+		t.Fatalf("%d %s", code, out)
+	}
+	if _, err := os.Stat(filepath.Join(r.taskDir, "fix-round-1.md")); err == nil {
+		t.Fatal("a fix round was written")
+	}
+}
+
+// A round delivered on the claimed head that the executor answered without a commit is still the lead's after the
+// lead's docs commit moved the tree: the same findings must not go out again.
+func TestGatePostAcceptReclaimWithoutCommit(t *testing.T) {
+	const findings = "- F1 | minor | b.txt:1 | stale\nVerdict: fix first\nVerified: the diff"
+	_, out, code := postAcceptRigWith(t, "", func(r *minorRig) {
+		// the claimed head's review has findings, so it is not carried and a reviewer (a fake claude) runs on the tip
+		if _, err := RecordReview(r.taskDir, "reviewer", testkit.ReviewFile(t, findings), r.headSHA, &strings.Builder{}); err != nil {
+			t.Fatal(err)
+		}
+		testkit.Executable(t, filepath.Join(r.bin, "claude"), `#!/bin/sh
+cat > /dev/null
+d="$CLAUDE_CONFIG_DIR/projects/$(pwd -P | tr -c 'A-Za-z0-9\n' -)"
+mkdir -p "$d"
+printf '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"git diff %s"}}]}}\n{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","is_error":false,"content":"diff --git a/docs/a.md b/docs/a.md"}]}}\n' "$BASE..$(git rev-parse HEAD)" > "$d/run.jsonl"
+cat "$FAKE/answer"
+`)
+		testkit.Write(t, filepath.Join(r.fake, "answer"), testkit.JsonLine(t, answerJSON(findings, "run")))
+		t.Setenv("FAKE", r.fake)
+		t.Setenv("BASE", r.headSHA) // after a round only the change since the last review is reviewed
+		t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+		t.Setenv("PATH", r.bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		round := filepath.Join(r.taskDir, "fix-round-1.md")
+		testkit.Write(t, round, "- [review] F1 b.txt:1: stale\n")
+		sends := filepath.Join(r.taskDir, "sends.jsonl")
+		testkit.Write(t, sends, testkit.Read(t, sends)+testkit.JsonLine(t, executor.SendRow{
+			At: time.Now().Add(-5 * time.Second).UTC().Format(time.RFC3339), Kind: "message", File: round, Head: r.headSHA, Result: "landed",
+		}))
+	}, "docs/a.md")
+	if code != 3 || !strings.Contains(out, "gate: lead decides (the executor claimed again without a commit after fix-round-1.md; read its answers)") {
+		t.Fatalf("%d %s", code, out)
+	}
+}
+
+// An unreadable profile still lets the brief's refusals come first, as before the tree step read it.
+func TestGatePostAcceptProfileReadOrder(t *testing.T) {
+	r := newMinorRig(t, "lead (fresh reviewer)")
+	profile := filepath.Join(r.mainDir, ".horde", "profile.md")
+	if err := os.Remove(profile); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(profile, 0o755); err != nil { // reading it fails, and not with ErrNotExist
+		t.Fatal(err)
+	}
+	brief := filepath.Join(r.taskDir, "brief.md")
+	testkit.Write(t, brief, strings.Replace(testkit.Read(t, brief), "Base: main @ "+r.baseSHA+"\n", "", 1))
+	var b strings.Builder
+	if code := RunGate([]string{r.taskDir}, strings.NewReader(""), &b, &b); code != 1 || !strings.Contains(b.String(), "the brief names no \"Base: <branch> @ <commit>\"") {
 		t.Fatalf("%d %s", code, b.String())
 	}
 }
