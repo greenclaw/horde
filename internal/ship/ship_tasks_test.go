@@ -322,7 +322,7 @@ func TestShipTasksBaseMergeAlreadyInBaseNamesTaskTip(t *testing.T) {
 	if code != 1 || !strings.Contains(stdout, want) {
 		t.Errorf("re-run got (%d, %q, stderr=%q), want exit 1 containing %q", code, stdout, stderr, want)
 	}
-	if strings.Contains(stdout, "pull request 7") {
+	if strings.Contains(stdout, "pull request pr:#7") {
 		t.Errorf("refusal should name task tip, not integration PR 7: %q", stdout)
 	}
 }

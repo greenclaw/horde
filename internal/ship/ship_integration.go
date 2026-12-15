@@ -56,7 +56,7 @@ func shipIntegration(args []string, pr int, review, reviewed string, keep bool, 
 	}
 	head, waited, refuse, err := readPRHead(main, pr, stderr)
 	if err != nil {
-		return fail(3, "the head of pull request %d is unknown (%v); refusing to ship on a guess", pr, err)
+		return fail(3, "the head of pull request pr:#%d is unknown (%v); refusing to ship on a guess", pr, err)
 	}
 	if refuse != "" {
 		fmt.Fprintln(stdout, refuse)

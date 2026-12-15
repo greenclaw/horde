@@ -308,7 +308,7 @@ func checkBaseMerge(main, base, acceptedHead, prHead string, pr int, merges, glo
 	// once base holds the PR head, every parent of the merges is in base too: a side branch would pass as base
 	inBase := exec.Command("git", "-C", main, "merge-base", "--is-ancestor", prHead, "refs/remotes/origin/"+base)
 	if err := inBase.Run(); err == nil {
-		what := fmt.Sprintf("pull request %d", pr)
+		what := fmt.Sprintf("pull request pr:#%d", pr)
 		if pr == 0 {
 			what = "the tip " + prHead
 		}
@@ -639,7 +639,7 @@ func RunShip(args []string, stdout, stderr io.Writer) int {
 	}
 	head, waited, refuse, err := readPRHead(main, pr, stderr)
 	if err != nil {
-		return fail(3, "the head of pull request %d is unknown (%v); refusing to ship on a guess", pr, err)
+		return fail(3, "the head of pull request pr:#%d is unknown (%v); refusing to ship on a guess", pr, err)
 	}
 	if refuse != "" {
 		fmt.Fprintln(stdout, refuse)

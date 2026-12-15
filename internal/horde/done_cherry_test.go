@@ -195,7 +195,7 @@ func TestDoneIntoIsIgnoredWhenAPullRequestProvesTheMerge(t *testing.T) {
 	r, _ := cherryRig(t)
 	r.shipped(7)
 	code, out := horde(t, "done", "--into", "dev", r.task)
-	if code != 0 || !strings.Contains(out, "--into dev is ignored: pull request 7 proves the merge") {
+	if code != 0 || !strings.Contains(out, "--into dev is ignored: pull request pr:#7 proves the merge") {
 		t.Errorf("%d\n%s", code, out)
 	}
 }

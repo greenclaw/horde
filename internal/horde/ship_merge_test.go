@@ -282,7 +282,7 @@ func TestShipBaseMergeRefusesWhenBaseHoldsThePRHead(t *testing.T) {
 				}
 				setPRHead(t, prH, nil)
 				code, out := horde(t, "ship", taskDir, "7")
-				want := "not accepted, nothing was run: pull request 7 is already in trunk; horde ship cannot tell what the merges brought in; the executor must claim completion again\n"
+				want := "not accepted, nothing was run: pull request pr:#7 is already in trunk; horde ship cannot tell what the merges brought in; the executor must claim completion again\n"
 				if code != 1 || out != want {
 					t.Errorf("got (%d, %q), want (1, %q)", code, out, want)
 				}
