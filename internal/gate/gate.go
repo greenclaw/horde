@@ -71,12 +71,13 @@ type gateRun struct {
 	startOnce                   sync.Once
 	start                       string // the start of every task range, rangeStart's
 	effOnce                     sync.Once
-	eff                         *effBase // the brief's Base branch as origin holds it, baseBranch's
-	sentNote                    string   // appended to the "sent" line of a delivered round: what the lead still owns
-	claimed                     string   // the stop check's head; head moves off it only to a regeneration's merge or a postTo tip
-	regenTo                     string   // the merge an earlier run's regeneration made from the claimed head (regen.json), "" when none
-	postTo                      string   // the tip the lead's Post-accept-only commits moved the tree to from the claimed head, "" when none
-	mergeNote                   string   // put before a merge round's line: why the gate's regeneration failed
+	eff                         *effBase        // the brief's Base branch as origin holds it, baseBranch's
+	sentNote                    string          // appended to the "sent" line of a delivered round: what the lead still owns
+	claimed                     string          // the stop check's head; head moves off it only to a regeneration's merge or a postTo tip
+	regenTo                     string          // the merge an earlier run's regeneration made from the claimed head (regen.json), "" when none
+	postTo                      string          // the tip the lead's Post-accept-only commits moved the tree to from the claimed head, "" when none
+	mergeNote                   string          // put before a merge round's line: why the gate's regeneration failed
+	baseCarry                   map[string]bool // baseMergeCarry's answer per review head, once per run
 }
 
 func RunGate(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -621,13 +622,11 @@ func (g *gateRun) reviewPhase(kinds []string, model string, delivered []sentRow,
 				prev = r // the nearest earlier review, whatever the file order
 			}
 		}
-		if onHead == nil && g.carries(kind, prev) {
-			onHead = prev
-			why := "later commits touch only Post-accept paths"
-			if g.regenCarry(prev) {
-				why = "the gate's regenerated merge of it, regen.json"
+		if onHead == nil {
+			if why := g.carries(kind, prev); why != "" {
+				onHead = prev
+				fmt.Fprintf(g.stdout, "review %s: carried over from %.7s (%s)\n", kind, prev.Head, why)
 			}
-			fmt.Fprintf(g.stdout, "review %s: carried over from %.7s (%s)\n", kind, prev.Head, why)
 		}
 		var recorded string
 		again := false // the one record on the head asks for the re-run a failed or interrupted run did not finish
@@ -677,25 +676,44 @@ func (g *gateRun) reviewPhase(kinds []string, model string, delivered []sentRow,
 		return 130
 	}
 	if missing = slices.DeleteFunc(missing, func(s string) bool { return s == "" }); len(missing) > 0 {
-		fmt.Fprintf(g.stdout, "gate: incomplete (%s)\n", strings.Join(missing, ", "))
+		note := ""
+		if slices.Contains(missing, "review dev-review-gate") { // a merge round only when nothing else is missing (mergeMayGo)
+			var code int
+			var sent bool
+			if note, code, sent = g.devMissingBase(kinds, files, delivered, bad); sent {
+				return code
+			}
+		}
+		fmt.Fprintf(g.stdout, "gate: incomplete (%s%s)\n", strings.Join(missing, ", "), note)
 		return 2
 	}
 	return g.decide(kinds, files, delivered, bad)
 }
 
-// carries reports whether prev, the nearest earlier review of kind, stands for the head: every later commit touches
-// only Post-accept paths (repo.PostAcceptOnly). A review with findings or off the format is not carried (dev-review-gate
-// goes to the lead anyway): a docs commit may answer its findings, and the same findings must not go out again.
-func (g *gateRun) carries(kind string, prev *reviewRow) bool {
-	if prev == nil || !g.regenCarry(prev) && !repo.PostAcceptOnly(g.tree, prev.Head, g.head, g.globs) {
-		return false
+// carries says why prev, the nearest earlier review of kind, stands for the head ("" when it does not): the head is the
+// gate's regenerated merge of it, every later commit touches only Post-accept paths (repo.PostAcceptOnly), or the
+// base was merged in and the task-side patch is unchanged outside them (baseMergeCarry, gate_carry.go). A review with
+// findings or off the format is not carried (dev-review-gate goes to the lead anyway): a docs commit may answer its
+// findings, and the same findings must not go out again.
+func (g *gateRun) carries(kind string, prev *reviewRow) string {
+	if prev == nil {
+		return ""
 	}
-	if kind == "dev-review-gate" {
-		return true
+	if kind != "dev-review-gate" {
+		data, err := os.ReadFile(filepath.Join(g.dir, "reviews", filepath.Base(prev.File)))
+		if p := parseReview(string(data)); err != nil || p.bad != "" || len(p.findings) > 0 {
+			return ""
+		}
 	}
-	data, err := os.ReadFile(filepath.Join(g.dir, "reviews", filepath.Base(prev.File)))
-	p := parseReview(string(data))
-	return err == nil && p.bad == "" && len(p.findings) == 0
+	switch {
+	case g.regenCarry(prev):
+		return "the gate's regenerated merge of it, regen.json"
+	case repo.PostAcceptOnly(g.tree, prev.Head, g.head, g.globs):
+		return "later commits touch only Post-accept paths"
+	case g.baseMergeCarry(prev.Head):
+		return "base merge; task patch unchanged outside Post-accept paths"
+	}
+	return ""
 }
 
 // regenCarry: prev is a review of the claimed head and the head is the merge the gate's regeneration made from it

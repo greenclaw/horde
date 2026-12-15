@@ -1,6 +1,7 @@
 package gate
 
-// The base check: before a clean verdict, and before it hands a dev-review-gate task to the lead, the gate merges the accepted head with the newest <base> in memory. A conflict
+// The base check: before a clean verdict, before it hands a dev-review-gate task to the lead, and before it asks the
+// lead for a missing dev-review-gate report, the gate merges the accepted head with the newest <base> in memory. A conflict
 // goes back to the executor as a merge-only round (one "- [merge]" line, no decision file needed at any number), never
 // to horde ship; the ship script's own stop on a conflicting pull request stays the last line of defence.
 
@@ -64,6 +65,27 @@ func (g *gateRun) clean(delivered []sentRow, bad int) int {
 
 // mergeCommand is the profile's Ship command for a repository without a remote (ship.mergeCommand).
 const mergeCommand = "merge"
+
+// devMissingBase runs the base check when the dev-review-gate report is missing (the lead has yet to run the
+// workflow), so a head that conflicts goes back as the merge round before the lead spends a run on it (issue t:#232).
+// sent: the merge round (or, in Mode: subagent, the lead line) is out and code is the exit; only when every other kind
+// parsed clean (mergeMayGo: a failed kind has no report and holds it back). Otherwise note, appended to the incomplete
+// line, names the conflict or a check that could not run.
+func (g *gateRun) devMissingBase(kinds, files []string, delivered []sentRow, bad int) (note string, code int, sent bool) {
+	ref, paths, err := g.baseCheck()
+	switch {
+	case g.ctx.Err() != nil:
+		fmt.Fprintln(g.stdout, "interrupted")
+		return "", 130, true
+	case err != nil:
+		return "; base check: " + err.Error(), 0, false
+	case len(paths) == 0:
+		return "", 0, false
+	case mergeMayGo(kinds, files):
+		return "", g.mergeConflict(ref, paths, delivered, bad), true
+	}
+	return fmt.Sprintf("; base check: %s conflicts with the head in %s", ref, pathList(paths)), 0, false
+}
 
 // afterBase is what follows a clean base check: the lead checks, then the ship or the clean line.
 func (g *gateRun) afterBase(delivered []sentRow, bad int) int {
@@ -135,11 +157,7 @@ func baseRef(ctx context.Context, main, base string) (string, error) {
 // baseConflict merges head into ref in memory: the conflicted paths, none when it merges cleanly. --name-only lists a
 // path once, whatever its conflicting stages.
 func baseConflict(ctx context.Context, main, ref, head string) ([]string, error) {
-	full := "refs/heads/" + ref
-	if b, ok := strings.CutPrefix(ref, "origin/"); ok {
-		full = "refs/remotes/origin/" + b
-	}
-	out, code, err := gitIn(ctx, main, "merge-tree", "--write-tree", "--name-only", "--no-messages", full, head)
+	out, code, err := gitIn(ctx, main, "merge-tree", "--write-tree", "--name-only", "--no-messages", fullBaseRef(ref), head)
 	switch {
 	case code == 1: // the tree, then one conflicted path per line
 		lines := strings.Split(strings.TrimSpace(out), "\n")
@@ -151,6 +169,14 @@ func baseConflict(ctx context.Context, main, ref, head string) ([]string, error)
 		return nil, fmt.Errorf("git merge-tree %s %.7s failed (%v)", ref, head, err)
 	}
 	return nil, nil
+}
+
+// fullBaseRef is baseRef's answer as a full ref name: origin/<b> is refs/remotes/origin/<b>, a local branch refs/heads/<b>.
+func fullBaseRef(ref string) string {
+	if b, ok := strings.CutPrefix(ref, "origin/"); ok {
+		return "refs/remotes/origin/" + b
+	}
+	return "refs/heads/" + ref
 }
 
 // maxPaths bounds the paths a merge round or a lead call names; the executor's own merge-tree lists them all.
