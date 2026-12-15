@@ -73,8 +73,9 @@ type gateRun struct {
 	effOnce                     sync.Once
 	eff                         *effBase // the brief's Base branch as origin holds it, baseBranch's
 	sentNote                    string   // appended to the "sent" line of a delivered round: what the lead still owns
-	claimed                     string   // the stop check's head; head moves off it only to a regeneration's merge
+	claimed                     string   // the stop check's head; head moves off it only to a regeneration's merge or a postTo tip
 	regenTo                     string   // the merge an earlier run's regeneration made from the claimed head (regen.json), "" when none
+	postTo                      string   // the tip the lead's Post-accept-only commits moved the tree to from the claimed head, "" when none
 	mergeNote                   string   // put before a merge round's line: why the gate's regeneration failed
 }
 
@@ -139,20 +140,29 @@ func RunGate(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	case sc.Head == "" || sc.Tree == "":
 		return refuse("stop-check.json names no head or no tree; the executor must claim completion again")
 	}
+	profile, err := os.ReadFile(filepath.Join(dir, "..", "..", "profile.md"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return refuse("%v", err)
+	}
+	globs := repo.ParsePostAcceptPaths(profile)
 	eff := newEffBase(dir, func(line string) { fmt.Fprintln(stdout, line) })
-	var regenTo string
+	var regenTo, postTo string
 	if err := treeAt(sc.Tree, sc.Head); err != nil {
-		// a regeneration moved the tree to its merge; the claim stands for it (regen.json, repo.RegenMerged)
-		to, rerr := regenHead(dir, sc, eff.resolve)
-		switch {
-		case errors.Is(rerr, errBaseUnresolved):
-			return refuse("%v (regen.json: %s); run horde gate again once origin can be read", err, repo.OneLine(rerr.Error(), 200))
-		case rerr != nil:
-			return refuse("%v (regen.json: %s); the executor must claim completion again", err, repo.OneLine(rerr.Error(), 200))
-		case to == "":
-			return refuse("%v; the executor must claim completion again", err)
+		// a lead's horde commit of Post-accept paths moved the clean tree on from the claimed head; the claim stands for
+		// that tip (repo.PostAcceptOnly, as horde ship's PostAcceptRefusal)
+		if postTo = postAcceptTip(sc, globs); postTo == "" {
+			// else a regeneration moved the tree to its merge; the claim stands for it (regen.json, repo.RegenMerged)
+			to, rerr := regenHead(dir, sc, eff.resolve)
+			switch {
+			case errors.Is(rerr, errBaseUnresolved):
+				return refuse("%v (regen.json: %s); run horde gate again once origin can be read", err, repo.OneLine(rerr.Error(), 200))
+			case rerr != nil:
+				return refuse("%v (regen.json: %s); the executor must claim completion again", err, repo.OneLine(rerr.Error(), 200))
+			case to == "":
+				return refuse("%v; the executor must claim completion again", err)
+			}
+			regenTo = to
 		}
-		regenTo = to
 	}
 	briefPath := filepath.Join(dir, "brief.md")
 	brief, err := report.ParseBrief(briefPath)
@@ -182,9 +192,12 @@ func RunGate(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	defer cancel()
 	ps := &pipeState{cancel: cancel, stderr: stderr}
 	stdout, stderr = pipeWriter{w: stdout, state: ps}, pipeWriter{w: stderr, state: ps, lock: true}
-	g := &gateRun{dir: dir, tree: sc.Tree, base: brief.Base, head: sc.Head, claimed: sc.Head, regenTo: regenTo, stdout: stdout, stderr: stderr, ctx: ctx, eff: eff}
+	g := &gateRun{dir: dir, tree: sc.Tree, base: brief.Base, head: sc.Head, claimed: sc.Head, regenTo: regenTo, postTo: postTo, stdout: stdout, stderr: stderr, ctx: ctx, eff: eff}
 	if regenTo != "" {
 		g.head = regenTo // every phase reads the tree, which is at the merge; the claimed head's reviews carry to it (carries)
+	}
+	if postTo != "" {
+		g.head = postTo // every phase reads the tree, which is at the tip; the claimed head's reviews carry to it (carries)
 	}
 	text, err := os.ReadFile(briefPath)
 	if err != nil {
@@ -197,13 +210,9 @@ func RunGate(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if m := report.BaseBranchRe.FindSubmatch(header); m != nil {
 		g.branch = string(m[1])
 	}
-	profile, err := os.ReadFile(filepath.Join(dir, "..", "..", "profile.md"))
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return refuse("%v", err)
-	}
 	g.allow, g.deny = toolRules(g.tree)
 	g.standard = profileStandard(profile)
-	g.globs = repo.ParsePostAcceptPaths(profile)
+	g.globs = globs
 
 	rows, bad, err := deliveredRows(dir)
 	if err != nil {
@@ -304,6 +313,22 @@ func treeAt(tree, head string) error {
 		return fmt.Errorf("the tree %s has uncommitted changes to tracked files or untracked files", tree)
 	}
 	return nil
+}
+
+// postAcceptTip is the tree's HEAD when the tree is clean and every commit from the claimed head to it is a non-merge
+// touching only the profile's Post-accept paths (repo.PostAcceptOnly); "" otherwise.
+func postAcceptTip(sc report.StopCheck, globs []string) string {
+	at, err := repo.GitOut("-C", sc.Tree, "rev-parse", "HEAD")
+	if err != nil || at == sc.Head {
+		return ""
+	}
+	if st, err := repo.GitOut("-C", sc.Tree, "status", "--porcelain", "--untracked-files=normal"); err != nil || st != "" {
+		return ""
+	}
+	if !repo.PostAcceptOnly(sc.Tree, sc.Head, at, globs) {
+		return ""
+	}
+	return at
 }
 
 // changedFiles is the files changed from rangeStart to the head, one per line, as the risk agent and the

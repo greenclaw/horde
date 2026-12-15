@@ -106,8 +106,9 @@ func (g *gateRun) preship(delivered []sentRow, bad int) (code int, stop bool) {
 	missing := ""
 	for _, c := range checks {
 		rec, err := readPreship(g.dir, c)
-		// a record on the claimed head carries to the merge a regeneration made from it
-		onHead := rec.Head == g.head || rec.Head != "" && rec.Head == g.claimed && g.regenTo == g.head
+		// a record on the claimed head carries to the merge a regeneration made from it and to the tip of the lead's
+		// Post-accept-only commits on it
+		onHead := rec.Head == g.head || rec.Head != "" && rec.Head == g.claimed && (g.regenTo == g.head || g.postTo == g.head)
 		switch {
 		case err != nil:
 			return g.lead("lead check " + c + ": " + repo.OneLine(err.Error(), 200)), true
@@ -224,11 +225,18 @@ func runRecord(args []string, stdout, stderr io.Writer) int {
 		return refuse("stop-check.json names no head or no tree: the executor must claim completion first")
 	}
 	// the check ran on the executor's tree: a tree that moved since the claim ran something else, unless the gate's
-	// regeneration moved it (regen.json). The record stays on the claimed head, the HORDE_HEAD a ship command reads it
-	// by; the gate carries it to the merge.
+	// regeneration moved it (regen.json) or the lead's Post-accept-only commits did (postAcceptTip). The record stays on
+	// the claimed head, the HORDE_HEAD a ship command reads it by; the gate carries it to the merge or the tip.
 	at, err := repo.GitOut("-C", sc.Tree, "rev-parse", "HEAD")
 	moved := err != nil || at != sc.Head
 	regen, next := "", "wait for its claim, then check that head"
+	if moved && err == nil {
+		profile, perr := os.ReadFile(filepath.Join(dir, "..", "..", "profile.md"))
+		if perr != nil && !errors.Is(perr, os.ErrNotExist) {
+			return refuse("%v", perr)
+		}
+		moved = postAcceptTip(sc, repo.ParsePostAcceptPaths(profile)) != at
+	}
 	if moved && err == nil {
 		to, rerr := regenHead(dir, sc, newEffBase(dir, func(line string) { fmt.Fprintln(stdout, line) }).resolve)
 		switch {
