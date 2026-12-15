@@ -257,7 +257,37 @@ func carriedOver(taskDir string, rows []reviewRow, head string) bool {
 		return false
 	}
 	globs := repo.ParsePostAcceptPaths(profile)
-	return slices.ContainsFunc(rows, func(r reviewRow) bool { return repo.PostAcceptOnly(main, r.Head, head, globs) })
+	ref := shipBaseRef(taskDir, main)
+	return slices.ContainsFunc(rows, func(r reviewRow) bool {
+		if repo.PostAcceptOnly(main, r.Head, head, globs) {
+			return true
+		}
+		_, same, err := repo.BaseMergeCarry(main, r.Head, head, ref, globs) // the gate's rule over a base merge (baseMergeCarry)
+		return ref != "" && err == nil && same
+	})
+}
+
+// shipBaseRef is the brief's Base branch as horde ship last fetched it: refs/remotes/origin/<branch> with an origin
+// remote, else refs/heads/<branch>; "" when the brief names none. It fetches nothing: a stale ref moves the merge-base
+// back, so the task-side patch differs and nothing carries.
+func shipBaseRef(taskDir, main string) string {
+	brief, err := os.ReadFile(filepath.Join(taskDir, "brief.md"))
+	if err != nil {
+		return ""
+	}
+	header, _, _ := bytes.Cut(brief, []byte("\n## "))
+	m := report.BaseBranchRe.FindSubmatch(header)
+	if m == nil {
+		return ""
+	}
+	remotes, err := repo.GitOut("-C", main, "remote")
+	if err != nil {
+		return ""
+	}
+	if slices.Contains(strings.Fields(remotes), "origin") {
+		return "refs/remotes/origin/" + string(m[1])
+	}
+	return "refs/heads/" + string(m[1])
 }
 
 // ReviewGate returns why the task may not ship for want of a recorded review, or "". skipHead is the head rule's skip

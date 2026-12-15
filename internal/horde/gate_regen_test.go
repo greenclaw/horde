@@ -38,6 +38,9 @@ func (r *gateRig) originFiles(files map[string]string) string {
 	clone := filepath.Join(r.t.TempDir(), "c")
 	testkit.Git(r.t, r.mainDir, "clone", "-q", "-b", "main", bare, clone)
 	for name, content := range files {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(clone, name)), 0o755); err != nil {
+			r.t.Fatal(err)
+		}
 		testkit.Write(r.t, filepath.Join(clone, name), content)
 		testkit.Git(r.t, clone, "add", name)
 	}
