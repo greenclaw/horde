@@ -96,6 +96,13 @@ func runAdopt(args []string, stdout, stderr io.Writer) int {
 	case brief.Placeholder() != "":
 		return refuse("brief Done when: command check holds a placeholder (%s): write real values, or make the line a \"- Behaviour: ...\" line", brief.Placeholder())
 	}
+	briefText, err := os.ReadFile(briefPath)
+	if err != nil {
+		return refuse("%v", err)
+	}
+	if why := ticketRefusal(main, briefText); why != "" {
+		return refuse("%s", why)
+	}
 	for _, name := range []string{"stop-check.json", "report.json"} {
 		if _, err := os.Lstat(filepath.Join(task, name)); err == nil {
 			return refuse("task already has %s", name)

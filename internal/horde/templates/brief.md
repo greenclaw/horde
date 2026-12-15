@@ -1,6 +1,6 @@
-<!-- horde-version: 16 -->
+<!-- horde-version: 17 -->
 # Task <ID>: <one-line objective>
-Ticket: <board link or none>     Lead session: <agent-deck title>     Base: <branch> @ <short sha>
+Ticket: <board link, or none; with a Board in the profile: none - <why>>     Lead session: <agent-deck title>     Base: <branch> @ <short sha>
 
 ## Run config
 Mode: session | subagent

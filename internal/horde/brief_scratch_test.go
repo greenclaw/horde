@@ -6,8 +6,8 @@ import (
 )
 
 func TestBriefTemplateScratchLineForbidsStash(t *testing.T) {
-	if !strings.HasPrefix(briefMD, "<!-- horde-version: 16 -->\n") {
-		t.Errorf("brief template first line must be version 16, got %q", strings.SplitN(briefMD, "\n", 2)[0])
+	if !strings.HasPrefix(briefMD, "<!-- horde-version: 17 -->\n") {
+		t.Errorf("brief template first line must be version 17, got %q", strings.SplitN(briefMD, "\n", 2)[0])
 	}
 	var line string
 	for _, l := range strings.Split(briefMD, "\n") {
