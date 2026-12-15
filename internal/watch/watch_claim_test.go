@@ -74,3 +74,32 @@ func TestWatchStaleClaimCorruptSendsWarnsAndOffers(t *testing.T) {
 		t.Fatalf("no warn line for the corrupt sends.jsonl:\n%s", out)
 	}
 }
+
+// horde watch's own queued-launch row (launch.txt) is not the lead answering the claim.
+func TestWatchStaleClaimLaunchRowDoesNotCount(t *testing.T) {
+	claimAt := time.Now().Add(-10 * time.Minute)
+	after := claimAt.Add(2 * time.Minute).UTC().Format(time.RFC3339)
+	r, id := staleRig(t, claimAt, `{"at":"`+after+`","kind":"message","file":"/x/launch.txt","result":"queued"}`+"\n")
+	out := r.tick()
+	if r.sends() != 1 || r.received("lead-1", id) != 1 {
+		t.Fatalf("a launch row dropped the claim notice: sends=%d\n%s", r.sends(), out)
+	}
+}
+
+// An unparseable checked_at: the claim time (watch.go) and the resume check (watch_resume.go) warn; the stale check adds none.
+func TestWatchStaleClaimBadCheckedAtWarnsOnce(t *testing.T) {
+	r := newDeckRig(t)
+	r.registerRepos(r.main)
+	r.tick()
+	wtCC := r.taskTree("feature/task/CC1", "CC1")
+	r.sessionsFull(
+		fakeFullSession{id: "lead-1", title: "my-lead", profile: "personal", path: r.main, status: "waiting"},
+		fakeFullSession{id: "exec-cc", title: "CC1", profile: "personal", path: wtCC, status: "waiting", tool: "claude", claude: "cc-sess-1"},
+	)
+	taskDir := r.writeBrief(r.main, "CC1", "my-lead")
+	r.writeStopCheck(taskDir, report.StopCheck{OK: true, Tree: wtCC, Session: "cc-sess-1", ReportSHA256: "s1", Head: "h1", CheckedAt: "yesterday"})
+	out := r.tick()
+	if n := strings.Count(out, "unparseable stop-check.json checked_at"); n != 2 {
+		t.Fatalf("warned %d times:\n%s", n, out)
+	}
+}

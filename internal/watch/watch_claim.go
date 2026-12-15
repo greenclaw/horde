@@ -35,7 +35,9 @@ func claimAnswered(taskDir string, claimAt time.Time) (string, error) {
 		if err := json.Unmarshal([]byte(line), &r); err != nil {
 			return "", fmt.Errorf("line %d: %w", i+1, err)
 		}
-		if r.Kind != "message" && r.Kind != "fix-round" || strings.HasPrefix(r.Result, "refused") || strings.HasPrefix(r.Result, "failed") {
+		// launch.txt is the task line (horde watch's queued launch or a resend of it), never an answer to a claim
+		if r.Kind != "message" && r.Kind != "fix-round" || filepath.Base(r.File) == "launch.txt" ||
+			strings.HasPrefix(r.Result, "refused") || strings.HasPrefix(r.Result, "failed") {
 			continue
 		}
 		at, err := time.Parse(time.RFC3339, r.At)
@@ -50,8 +52,12 @@ func claimAnswered(taskDir string, claimAt time.Time) (string, error) {
 // staleClaim records a claim notice the lead or the gate already answered as delivered, without sending it.
 func staleClaim(ee execEvent, state *watchState, say, warn func(string, ...any)) bool {
 	taskID := filepath.Base(ee.taskDir)
-	claimAt, ok := stopCheckTime(filepath.Join(ee.taskDir, "stop-check.json"), ee.sc, warn, taskID)
-	if !ok {
+	claimAt, ok := ee.claimAt, ee.claimAtOK
+	if ee.hasExec && isClaudeSession(ee.execSess) { // collectExecutorEvents already read the time and warned
+		if !ok {
+			return false
+		}
+	} else if claimAt, ok = stopCheckTime(filepath.Join(ee.taskDir, "stop-check.json"), ee.sc, warn, taskID); !ok {
 		return false
 	}
 	by, err := claimAnswered(ee.taskDir, claimAt)
