@@ -103,3 +103,41 @@ func TestWatchStaleClaimBadCheckedAtWarnsOnce(t *testing.T) {
 		t.Fatalf("warned %d times:\n%s", n, out)
 	}
 }
+
+// A Claude executor's claim takes the time collectExecutorEvents read (ee.claimAt) and is dropped like any other.
+func TestWatchStaleClaimClaudeExecutorDropped(t *testing.T) {
+	r := newDeckRig(t)
+	r.registerRepos(r.main)
+	r.tick()
+	wtCC := r.taskTree("feature/task/CC1", "CC1")
+	r.sessionsFull(
+		fakeFullSession{id: "lead-1", title: "my-lead", profile: "personal", path: r.main, status: "waiting"},
+		fakeFullSession{id: "exec-cc", title: "CC1", profile: "personal", path: wtCC, status: "waiting", tool: "claude", claude: "cc-sess-1"},
+	)
+	taskDir := r.writeBrief(r.main, "CC1", "my-lead")
+	claimAt := time.Now().Add(-10 * time.Minute)
+	sc := report.StopCheck{OK: true, Tree: wtCC, Session: "cc-sess-1", ReportSHA256: "s1", Head: "h1", CheckedAt: claimAt.Format(time.RFC3339Nano)}
+	r.writeStopCheck(taskDir, sc)
+	at := claimAt.Add(2 * time.Minute).UTC().Format(time.RFC3339)
+	testkit.Write(t, filepath.Join(taskDir, "sends.jsonl"), `{"at":"`+at+`","kind":"fix-round","file":"/x/fix-round-1.md","result":"written","by":"gate"}`+"\n")
+	out := r.tick()
+	id := claimedEventID(repo.Canon(taskDir), sc)
+	if st := r.state(); r.sends() != 0 || !st.delivered(id) || !strings.Contains(out, "CC1: claim already answered") {
+		t.Fatalf("Claude executor's answered claim not dropped: sends=%d\n%s", r.sends(), out)
+	}
+}
+
+// The filter is "neither refused nor failed" (as openWork and maySent): an unproven send the lead ran still answers.
+func TestWatchStaleClaimUnprovenSendCounts(t *testing.T) {
+	for _, result := range []string{"uncertain: still queued after 5m0s, it may yet arrive", "submitted"} {
+		t.Run(result, func(t *testing.T) {
+			claimAt := time.Now().Add(-10 * time.Minute)
+			at := claimAt.Add(2 * time.Minute).UTC().Format(time.RFC3339)
+			r, id := staleRig(t, claimAt, `{"at":"`+at+`","kind":"message","file":"/x/fix-round-1.md","result":"`+result+`"}`+"\n")
+			out := r.tick()
+			if st := r.state(); r.sends() != 0 || !st.delivered(id) {
+				t.Fatalf("an unproven send did not answer the claim: sends=%d\n%s", r.sends(), out)
+			}
+		})
+	}
+}
