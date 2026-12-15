@@ -3,6 +3,7 @@ package gate
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -38,8 +39,7 @@ printf '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","
 cat "$FAKE/answer-$n"
 `)
 	for i, a := range answers {
-		testkit.Write(t, filepath.Join(fake, fmt.Sprintf("answer-%d", i+1)),
-			testkit.JsonLine(t, map[string]any{"result": a, "subtype": "success", "session_id": fmt.Sprintf("run-%d", i+1)}))
+		testkit.Write(t, filepath.Join(fake, fmt.Sprintf("answer-%d", i+1)), testkit.JsonLine(t, answerJSON(a, fmt.Sprintf("run-%d", i+1))))
 	}
 	t.Setenv("FAKE", fake)
 	t.Setenv("RANGE", base+".."+head)
@@ -49,6 +49,65 @@ cat "$FAKE/answer-$n"
 	g = &gateRun{dir: dir, tree: wt, base: base, branch: "main", head: head, mode: mode, stdout: out, stderr: out, ctx: context.Background()}
 	g.allow, g.deny = toolRules(wt)
 	return g, out, fake
+}
+
+// answerJSON is a run's result for answer a: a strict-format review goes into structured_output (structuredAnswer),
+// anything else (a risk list) stays the free-text result.
+func answerJSON(a, session string) map[string]any {
+	v := map[string]any{"result": a, "subtype": "success", "session_id": session}
+	if s, ok := structuredAnswer(a); ok {
+		v["result"], v["structured_output"] = "", s
+	}
+	return v
+}
+
+// structuredAnswer is the reviewer schema's object for a strict-format answer (F lines with indented continuation
+// lines or "No findings.", "Verdict: ...", "Verified: ..."); ok false for any other line.
+// ponytail: internal/horde/gate_test.go holds a twin; testkit is the shared home once a task may edit it.
+func structuredAnswer(text string) (map[string]any, bool) {
+	findings, verdict, verified := []any{}, "", ""
+	for _, l := range strings.Split(text, "\n") {
+		switch {
+		case strings.HasPrefix(l, "- F") && verdict == "":
+			p := strings.SplitN(l, " | ", 4)
+			if len(p) != 4 {
+				return nil, false
+			}
+			file, line := p[2], 0
+			if f, n, ok := strings.Cut(p[2], ":"); ok {
+				if _, err := fmt.Sscan(n, &line); err != nil {
+					return nil, false
+				}
+				file = f
+			}
+			findings = append(findings, map[string]any{"file": file, "line": line, "severity": p[1], "scenario": p[3]})
+		case strings.HasPrefix(l, "  ") && len(findings) > 0:
+			f := findings[len(findings)-1].(map[string]any)
+			f["scenario"] = f["scenario"].(string) + "\n" + strings.TrimSpace(l)
+		case l == "No findings." && len(findings) == 0:
+		case strings.HasPrefix(l, "Verdict: ") && verdict == "":
+			verdict = strings.TrimPrefix(l, "Verdict: ")
+		case strings.HasPrefix(l, "Verified: ") && verdict != "":
+			verified = strings.TrimPrefix(l, "Verified: ")
+		default:
+			return nil, false
+		}
+	}
+	if verdict == "" {
+		return nil, false
+	}
+	return map[string]any{"files_read": []any{}, "findings": findings, "verdict": verdict, "verified": verified}, true
+}
+
+// leadRecord records text as the lead's own report of kind on the head, as horde review does: a reviewer run answers
+// through structured_output, so an off-format report on the head is a lead's (or one recorded before the change).
+func leadRecord(t *testing.T, g *gateRun, kind, text string) {
+	t.Helper()
+	src := filepath.Join(t.TempDir(), kind+".md")
+	testkit.Write(t, src, text)
+	if _, err := recordReview(g.dir, kind, src, g.head, "", "", io.Discard); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func runs(t *testing.T, fake string) int {
@@ -62,81 +121,84 @@ func runs(t *testing.T, fake string) int {
 
 const rerunAsk = "Your previous answer had this text before 'No findings.': "
 
-// Issue 96, case 2: prose before "No findings." gets one re-run of that kind, recorded like any run.
+// Issue 96, case 2: prose before "No findings." in the report on the head (the lead's, or one recorded before the
+// structured answer) gets one re-run of that kind, recorded like any run.
 func TestGateRerunsProseBeforeNoFindings(t *testing.T) {
 	case2 := testkit.Read(t, "testdata/review-prose-case2.md")
 	for name, c := range map[string]struct {
 		second, last string
 		code         int
 	}{
-		"well-formed again": {testkit.GateClean, "gate: clean, ready for the lead's ship", 0},
-		"off-format again":  {case2, "gate: lead decides (unparsed review security: The change is a mechanical move, and I found nothing in it that opens a security problem.)", 3},
+		"well-formed again":          {testkit.GateClean, "gate: clean, ready for the lead's ship", 0},
+		"fix first without findings": {"No findings.\nVerdict: fix first\nVerified: x", "gate: lead decides (unparsed review security: Verdict: fix first)", 3},
 	} {
 		t.Run(name, func(t *testing.T) {
-			g, out, fake := proseRig(t, "session", case2, c.second)
+			g, out, fake := proseRig(t, "session", c.second)
+			leadRecord(t, g, "security", case2)
 			code := g.reviewPhase([]string{"security"}, "sonnet", nil, 0)
 			lines := strings.Split(strings.TrimSpace(out.String()), "\n")
 			if code != c.code || lines[len(lines)-1] != c.last {
 				t.Fatalf("%d %s", code, out)
 			}
-			if n := runs(t, fake); n != 2 {
-				t.Fatalf("%d reviewer runs, want 2:\n%s", n, out)
+			if n := runs(t, fake); n != 1 {
+				t.Fatalf("%d reviewer runs, want 1:\n%s", n, out)
 			}
-			if strings.Contains(testkit.Read(t, filepath.Join(fake, "prompt-1")), rerunAsk) || !strings.Contains(testkit.Read(t, filepath.Join(fake, "prompt-2")), rerunAsk+"The change is a mechanical move, and I found nothing in it that opens a security problem.. If it describes a defect, write it as an F line") {
-				t.Error("the re-run instruction with the quoted text is not in the second prompt alone")
+			if !strings.Contains(testkit.Read(t, filepath.Join(fake, "prompt-1")), rerunAsk+"The change is a mechanical move, and I found nothing in it that opens a security problem.. If it describes a defect, write it as a finding in the findings list") {
+				t.Error("the re-run prompt lacks the instruction with the quoted text")
 			}
 			rows, err := ReadReviewRows(g.dir)
 			if err != nil || len(rows) != 2 || rows[0].Head != g.head || rows[1].Head != g.head || rows[0].File == rows[1].File {
 				t.Errorf("rows %+v %v", rows, err)
 			}
-			out.Reset() // the next gate run on the same head: the re-run is recorded, so no third run
-			if code := g.reviewPhase([]string{"security"}, "sonnet", nil, 0); code != c.code || runs(t, fake) != 2 {
+			out.Reset() // the next gate run on the same head: the re-run is recorded, so no second run
+			if code := g.reviewPhase([]string{"security"}, "sonnet", nil, 0); code != c.code || runs(t, fake) != 1 {
 				t.Errorf("next run: %d, %d runs %s", code, runs(t, fake), out)
 			}
 		})
 	}
 }
 
-// Issue 96, case 1: the preamble before the first F line goes with the finding; no re-run.
+// Issue 96, case 1: the preamble before the first F line of a recorded report goes with the finding; no re-run.
 func TestGateForwardsPreambleBeforeFindings(t *testing.T) {
-	g, out, fake := proseRig(t, "subagent", testkit.Read(t, "testdata/review-prose-case1.md"))
+	g, out, fake := proseRig(t, "subagent")
+	leadRecord(t, g, "silent-failure", testkit.Read(t, "testdata/review-prose-case1.md"))
 	code := g.reviewPhase([]string{"silent-failure"}, "sonnet", nil, 0)
 	if code != 3 || !strings.HasSuffix(strings.TrimSpace(out.String()), "gate: lead decides (Mode: subagent: send the findings to the executor with SendMessage yourself)") ||
-		!strings.Contains(out.String(), "(0 important, 1 minor)") || runs(t, fake) != 1 {
+		!strings.Contains(out.String(), "(0 important, 1 minor)") || runs(t, fake) != 0 {
 		t.Fatalf("%d %d runs %s", code, runs(t, fake), out)
 	}
 }
 
-// Lead addendum: the first answer's prose before "No findings." is quoted back; a defect written there becomes an F
-// line in the second answer, so the gate does not read clean.
+// Lead addendum: the recorded report's prose before "No findings." is quoted back; a defect written there becomes a
+// finding of the re-run, so the gate does not read clean.
 func TestGateRerunTurnsProseDefectIntoFinding(t *testing.T) {
 	prose := "The new lock in store.go is never released when the write fails, so the next ship hangs."
-	g, out, fake := proseRig(t, "subagent", prose+"\nNo findings.\nVerdict: ship\nVerified: x",
-		"- F1 | important | store.go:1 | "+prose+"\nVerdict: fix first\nVerified: x")
+	g, out, fake := proseRig(t, "subagent", "- F1 | important | store.go:1 | "+prose+"\nVerdict: fix first\nVerified: x")
+	leadRecord(t, g, "reviewer", prose+"\nNo findings.\nVerdict: ship\nVerified: x")
 	code := g.reviewPhase([]string{"reviewer"}, "sonnet", nil, 0)
 	if code != 3 || !strings.HasSuffix(strings.TrimSpace(out.String()), "gate: lead decides (Mode: subagent: send the findings to the executor with SendMessage yourself)") ||
-		!strings.Contains(out.String(), "(1 important, 0 minor)") || runs(t, fake) != 2 {
+		!strings.Contains(out.String(), "(1 important, 0 minor)") || runs(t, fake) != 1 {
 		t.Fatalf("%d %d runs %s", code, runs(t, fake), out)
 	}
-	if !strings.Contains(testkit.Read(t, filepath.Join(fake, "prompt-2")), rerunAsk+prose+". If it describes a defect, write it as an F line; otherwise answer 'No findings.'.") {
-		t.Error("the second prompt does not quote the first answer's text")
+	if !strings.Contains(testkit.Read(t, filepath.Join(fake, "prompt-1")), rerunAsk+prose+". If it describes a defect, write it as a finding in the findings list; otherwise leave the findings list empty.") {
+		t.Error("the re-run prompt does not quote the recorded report's text")
 	}
 }
 
-// Risk list: a re-run that failed leaves the first answer as the one record on the head; the next gate run re-runs it.
+// A re-run that failed leaves the recorded report as the one record on the head; the next gate run re-runs it.
 func TestGateRerunAfterAFailedRerun(t *testing.T) {
-	case2 := testkit.Read(t, "testdata/review-prose-case2.md")
-	g, out, fake := proseRig(t, "session", case2, "", testkit.GateClean)
-	testkit.Write(t, filepath.Join(fake, "answer-2"), testkit.JsonLine(t, map[string]any{"result": "boom", "is_error": true, "session_id": "run-2"}))
-	if code := g.reviewPhase([]string{"security"}, "sonnet", nil, 0); code != 2 || runs(t, fake) != 2 {
+	g, out, fake := proseRig(t, "session", "", testkit.GateClean)
+	leadRecord(t, g, "security", testkit.Read(t, "testdata/review-prose-case2.md"))
+	testkit.Write(t, filepath.Join(fake, "answer-1"), testkit.JsonLine(t, map[string]any{"result": "boom", "is_error": true, "session_id": "run-1"}))
+	if code := g.reviewPhase([]string{"security"}, "sonnet", nil, 0); code != 2 || runs(t, fake) != 1 {
 		t.Fatalf("failed re-run: %d %s", code, out)
 	}
 	out.Reset()
 	code := g.reviewPhase([]string{"security"}, "sonnet", nil, 0)
-	if lines := strings.Split(strings.TrimSpace(out.String()), "\n"); code != 0 || lines[len(lines)-1] != "gate: clean, ready for the lead's ship" || runs(t, fake) != 3 {
+	if lines := strings.Split(strings.TrimSpace(out.String()), "\n"); code != 0 || lines[len(lines)-1] != "gate: clean, ready for the lead's ship" || runs(t, fake) != 2 {
 		t.Fatalf("next run: %d, %d runs %s", code, runs(t, fake), out)
 	}
-	if !strings.Contains(testkit.Read(t, filepath.Join(fake, "prompt-3")), rerunAsk) {
-		t.Error("the third run is not the re-run")
+	if !strings.Contains(testkit.Read(t, filepath.Join(fake, "prompt-2")), rerunAsk) {
+		t.Error("the second run is not the re-run")
 	}
 }

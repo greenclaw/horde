@@ -24,13 +24,11 @@ import (
 )
 
 const (
-	digestLabel       = "dev.horde.digest"
-	maxTriagePrompt   = 80 << 10
-	maxTriageWindow   = 7 * 24 * time.Hour
-	triageExempt      = "critique: n/a"
-	triageInstruction = "\n---\nAnswer format (machine-read). First line exactly: " + triageExempt + "\n" +
-		"Then ONLY a JSON array (no prose, no code fence) of at most 5 objects with the string fields " +
-		"label, evidence, fix_class, confidence. An empty array if nothing qualifies.\n"
+	digestLabel     = "dev.horde.digest"
+	maxTriagePrompt = 80 << 10
+	maxTriageWindow = 7 * 24 * time.Hour
+	// triageSchema is the answer's shape; claude gets it inline as --json-schema and answers in structured_output.
+	triageSchema = `{"type":"object","additionalProperties":false,"required":["candidates"],"properties":{"candidates":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["label","evidence","fix_class","confidence"],"properties":{"label":{"type":"string"},"evidence":{"type":"string"},"fix_class":{"type":"string"},"confidence":{"type":"string"}}}}}}`
 )
 
 var triageTimeout = 5 * time.Minute // a variable so that a test can shorten it
@@ -42,22 +40,24 @@ type candidate struct {
 	Confidence string `json:"confidence"`
 }
 
-// parseCandidates reads the strict answer: the exempt line, then a JSON array.
-func parseCandidates(answer string) ([]candidate, error) {
-	s := strings.TrimSpace(answer)
-	if !strings.HasPrefix(s, triageExempt) {
-		return nil, fmt.Errorf("the answer does not start with %q", triageExempt)
+// parseCandidates reads the run's structured_output: {"candidates": [...]}, every field a non-empty string. claude
+// exits 0 without structured_output when the answer does not meet the schema (SGR-H0).
+func parseCandidates(raw json.RawMessage) ([]candidate, error) {
+	if s := strings.TrimSpace(string(raw)); s == "" || s == "null" {
+		return nil, errors.New("no structured_output: the answer did not meet the schema")
 	}
-	s = strings.TrimSpace(strings.TrimPrefix(s, triageExempt))
-	var out []candidate
-	dec := json.NewDecoder(strings.NewReader(s))
+	var ans struct {
+		Candidates *[]candidate `json:"candidates"`
+	}
+	dec := json.NewDecoder(strings.NewReader(string(raw)))
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(&out); err != nil {
-		return nil, fmt.Errorf("the answer is not a JSON array of candidates: %w", err)
+	if err := dec.Decode(&ans); err != nil {
+		return nil, fmt.Errorf("structured_output is not an object of candidates: %w", err)
 	}
-	if dec.More() {
-		return nil, errors.New("text after the JSON array")
+	if ans.Candidates == nil {
+		return nil, errors.New("structured_output has no candidates list")
 	}
+	out := *ans.Candidates
 	for _, c := range out {
 		if c.Label == "" || c.Evidence == "" || c.FixClass == "" || c.Confidence == "" {
 			return nil, errors.New("a candidate has an empty field")
@@ -105,7 +105,7 @@ func runClaude(dir, prompt string) (repo.ClaudeResult, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), triageTimeout)
 	defer cancel()
 	// The prompt carries text from transcripts and reports: no built-in tool, and no MCP server without --mcp-config.
-	cmd := exec.CommandContext(ctx, "claude", "-p", "--model", "sonnet", "--output-format", "json", "--tools", "", "--strict-mcp-config")
+	cmd := exec.CommandContext(ctx, "claude", "-p", "--model", "sonnet", "--output-format", "json", "--tools", "", "--strict-mcp-config", "--json-schema", triageSchema)
 	cmd.Dir, cmd.Stdin, cmd.Env = run, strings.NewReader(prompt), repo.ClaudeEnv()
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
@@ -210,7 +210,7 @@ func runTriage(stdout, stderr io.Writer) int {
 		return 0
 	}
 	prompt, cutNote := capPrompt(prompt, maxTriagePrompt)
-	prompt += cutNote + triageInstruction
+	prompt += cutNote
 
 	res, err := runClaude(dir, prompt)
 	if err != nil {
@@ -218,7 +218,7 @@ func runTriage(stdout, stderr io.Writer) int {
 	}
 	u := res.RawUsage
 	tokens := u.In + u.Out + u.CacheCreate + u.CacheRead
-	cands, err := parseCandidates(res.Result)
+	cands, err := parseCandidates(res.StructuredOutput)
 	if err != nil {
 		logf("prompt_bytes=%d tokens=%d (input %d, output %d, cache_create %d, cache_read %d)", len(prompt), tokens, u.In, u.Out, u.CacheCreate, u.CacheRead)
 		return failed(err.Error())

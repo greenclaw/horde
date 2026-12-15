@@ -62,11 +62,56 @@ sed "s/^{/{\"session_id\":\"$sid\",/" "$FAKE/answer-$k"
 	return r
 }
 
+// answerAs answers text: the risk list as a free-text result, a reviewer through structured_output when the text is
+// in the strict format (structuredAnswer), else as a result without structured_output, which fails the run.
 func (r *gateRig) answerAs(kind, text string) {
 	r.answerJSON(kind, map[string]any{"result": text, "is_error": false, "subtype": "success"})
 }
 
+// structuredAnswer is the reviewer schema's object for a strict-format answer (F lines with indented continuation
+// lines or "No findings.", "Verdict: ...", "Verified: ..."); ok false for any other line.
+func structuredAnswer(text string) (map[string]any, bool) {
+	findings, verdict, verified := []any{}, "", ""
+	for _, l := range strings.Split(text, "\n") {
+		switch {
+		case strings.HasPrefix(l, "- F") && verdict == "":
+			p := strings.SplitN(l, " | ", 4)
+			if len(p) != 4 {
+				return nil, false
+			}
+			file, line := p[2], 0
+			if f, n, ok := strings.Cut(p[2], ":"); ok {
+				if _, err := fmt.Sscan(n, &line); err != nil {
+					return nil, false
+				}
+				file = f
+			}
+			findings = append(findings, map[string]any{"file": file, "line": line, "severity": p[1], "scenario": p[3]})
+		case strings.HasPrefix(l, "  ") && len(findings) > 0:
+			f := findings[len(findings)-1].(map[string]any)
+			f["scenario"] = f["scenario"].(string) + "\n" + strings.TrimSpace(l)
+		case l == "No findings." && len(findings) == 0:
+		case strings.HasPrefix(l, "Verdict: ") && verdict == "":
+			verdict = strings.TrimPrefix(l, "Verdict: ")
+		case strings.HasPrefix(l, "Verified: ") && verdict != "":
+			verified = strings.TrimPrefix(l, "Verified: ")
+		default:
+			return nil, false
+		}
+	}
+	if verdict == "" {
+		return nil, false
+	}
+	return map[string]any{"files_read": []any{}, "findings": findings, "verdict": verdict, "verified": verified}, true
+}
+
+// answerJSON writes the result v; a reviewer's strict-format result moves to structured_output, as answerAs says.
 func (r *gateRig) answerJSON(kind string, v map[string]any) {
+	if text, ok := v["result"].(string); ok && kind != "risk" && v["structured_output"] == nil {
+		if s, ok := structuredAnswer(text); ok {
+			v["result"], v["structured_output"] = "", s
+		}
+	}
 	testkit.Write(r.t, filepath.Join(r.fake, "answer-"+kind), testkit.JsonLine(r.t, v))
 }
 
@@ -95,6 +140,16 @@ func (r *gateRig) stopCheck(in time.Duration, dirty bool) {
 		OK: true, CheckedAt: time.Now().Add(in).UTC().Format(time.RFC3339Nano), ReportSHA256: report.FileSum(filepath.Join(r.taskDir, "report.json")),
 		Tree: r.worktree, Head: r.headSHA, Dirty: dirty,
 	}))
+}
+
+// leadReview records text as the lead's own report of kind on the head (horde review).
+func (r *gateRig) leadReview(kind, text string) {
+	r.t.Helper()
+	f := filepath.Join(r.t.TempDir(), kind+".md")
+	testkit.Write(r.t, f, text+"\n")
+	if code, out := horde(r.t, "review", r.taskDir, kind, f); code != 0 {
+		r.t.Fatalf("horde review: %d %s", code, out)
+	}
 }
 
 // gate runs `horde gate` and returns the exit code, all output and its last line.
@@ -174,6 +229,9 @@ func TestGateRunsOnePhasePerRun(t *testing.T) {
 	}
 	if strings.Contains(runs[0], "Bash(go ") { // the profile's checks ran before the claim
 		t.Errorf("argv allows a check: %s", runs[0])
+	}
+	if strings.Contains(runs[0], "--json-schema") { // the risk list stays a free-text answer
+		t.Errorf("the risk run asks for a schema: %s", runs[0])
 	}
 	if p := r.prompts("risk"); !strings.Contains(p, "git diff "+r.baseSHA[:7]) || !strings.Contains(p, "b.txt") || strings.Contains(p, "chose the narrow guard") {
 		t.Errorf("risk prompt: %s", p)
@@ -257,9 +315,12 @@ func TestGateFailedReviewerRecordsNothingAndIsRepeated(t *testing.T) {
 		arrange func(r *gateRig)
 		why     string
 	}{
-		"exit 1":     {func(r *gateRig) { testkit.Write(r.t, filepath.Join(r.fake, "fail-silent-failure"), "") }, "boom"},
-		"no verdict": {func(r *gateRig) { r.answerAs("silent-failure", "looks fine") }, "no Verdict: line"},
-		"empty":      {func(r *gateRig) { r.answerAs("silent-failure", " ") }, "empty answer"},
+		"exit 1":               {func(r *gateRig) { testkit.Write(r.t, filepath.Join(r.fake, "fail-silent-failure"), "") }, "boom"},
+		"no structured_output": {func(r *gateRig) { r.answerAs("silent-failure", "looks fine") }, "no structured_output: the answer did not meet the schema (session prompt-"},
+		"off the schema": {func(r *gateRig) {
+			r.answerJSON("silent-failure", map[string]any{"result": "", "is_error": false, "subtype": "success",
+				"structured_output": map[string]any{"files_read": []any{}, "findings": []any{}, "verdict": "maybe", "verified": "x"}})
+		}, "no structured_output: the answer did not meet the schema (verdict \"maybe\") (session prompt-"},
 		"every call refused": {func(r *gateRig) {
 			r.answerJSON("silent-failure", map[string]any{"result": testkit.GateClean, "is_error": false, "subtype": "success",
 				"permission_denials": []any{map[string]any{"tool_name": "Bash", "tool_input": map[string]any{"command": "cat a.go"}}, map[string]any{"tool_name": "Read", "tool_input": map[string]any{"file_path": "/x/a.go"}}}})
@@ -493,5 +554,47 @@ func TestGateOnePerTask(t *testing.T) {
 	}
 	if code, out, _ := r.gate(); code != 1 || !strings.Contains(out, "a gate is already running for SD-1") || len(r.runs()) != 0 {
 		t.Fatalf("%d %s", code, out)
+	}
+}
+
+// Issue 195: a reviewer run sends the embedded schema with --json-schema and its structured_output, rendered in the
+// strict format, is the report; a run without structured_output records nothing and names the reason and the run.
+func TestGateReviewerAnswersThroughSchema(t *testing.T) {
+	r := newGateRig(t, gateReviewAnswer)
+	r.setBrief("session", "lead (fresh reviewer)")
+	r.answered()
+	r.answerJSON("reviewer", map[string]any{"result": "ignored text", "is_error": false, "subtype": "success", "structured_output": map[string]any{
+		"files_read": []any{map[string]any{"path": "b.txt", "ranges": []any{"1-1"}}, map[string]any{"path": "a.go", "ranges": []any{}}},
+		"findings": []any{map[string]any{"file": "a.go", "line": 3, "severity": "important", "scenario": "x -> y\nwhen x is empty"},
+			map[string]any{"file": "b.txt", "line": 0, "severity": "minor", "scenario": "p -> q"}},
+		"verdict": "fix first", "verified": "the diff\nand b.txt"}})
+	code, out, last := r.gate()
+	if code != 0 || last != "gate: fix round 1 sent (2 findings)" || !strings.Contains(out, "review reviewer: Verdict: fix first (1 important, 1 minor)") {
+		t.Fatalf("%d %s", code, out)
+	}
+	want := "- F1 | important | a.go:3 | x -> y\n  when x is empty\n- F2 | minor | b.txt | p -> q\nVerdict: fix first\nVerified: the diff and b.txt (read: b.txt 1-1, a.go)\n"
+	if got := testkit.Read(t, filepath.Join(r.taskDir, "review-reviewer.md")); got != want {
+		t.Errorf("review-reviewer.md:\n%q\nwant\n%q", got, want)
+	}
+	schema := strings.TrimSpace(testkit.Read(t, "../gate/templates/review.schema.json"))
+	if runs := r.runs(); len(runs) != 1 || !strings.HasPrefix(runs[0], "reviewer ") || !strings.HasSuffix(runs[0], " --json-schema "+schema) {
+		t.Errorf("%q", runs)
+	}
+
+	// the next claim's run answers without structured_output: nothing recorded, the reason and the run named
+	r.commitInWorktree("c.txt", "c\n", "fix: c")
+	r.claim(4 * time.Second)
+	r.answerAs("reviewer", gateReviewAnswer+"\nmore prose")
+	before := r.reviews()
+	code, out, last = r.gate()
+	if code != 2 || last != "gate: incomplete (review reviewer)" || !strings.Contains(out, "review reviewer: failed (no structured_output: the answer did not meet the schema (session prompt-") ||
+		!strings.Contains(out, ", transcript ") {
+		t.Fatalf("%d %s", code, out)
+	}
+	if got := r.reviews(); len(got["reviewer"]) != len(before["reviewer"]) {
+		t.Errorf("a failed run was recorded: %v", got)
+	}
+	if _, err := os.Stat(filepath.Join(r.taskDir, "review-reviewer.md")); err == nil {
+		t.Error("a failed run left review-reviewer.md")
 	}
 }

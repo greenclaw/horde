@@ -305,12 +305,17 @@ type agentRun struct {
 	Refused                       []string
 }
 
-func (g *gateRun) claude(model, effort string, timeout time.Duration, prompt, from string) (agentRun, error) {
+// schema, when not empty, is the reviewer schema (reviewSchema): the run answers through --json-schema, and its
+// structured_output, rendered into the strict text format, is the answer; "" keeps a free-text answer (the risk list).
+func (g *gateRun) claude(model, effort string, timeout time.Duration, prompt, from, schema string) (agentRun, error) {
 	allow, deny := g.allow, g.deny
 	args := []string{"-p", "--model", model, "--effort", effort, "--output-format", "json",
 		"--setting-sources", "", "--strict-mcp-config", "--permission-mode", "dontAsk", "--tools", "Read,Grep,Glob,Bash"}
 	args = append(append(args, "--allowedTools"), allow...)
 	args = append(append(args, "--disallowedTools"), deny...)
+	if schema != "" {
+		args = append(args, "--json-schema", schema)
+	}
 	ctx, cancel := context.WithTimeout(g.ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "claude", args...)
@@ -338,11 +343,12 @@ func (g *gateRun) claude(model, effort string, timeout time.Duration, prompt, fr
 		return agentRun{}, fmt.Errorf("claude -p failed: %v: %s %s%s", err, repo.StdoutReason(stdout.Bytes()), repo.OneLine(stderr.String(), 200), g.traced(partial.SessionID).trace())
 	}
 	var res struct {
-		Result    string `json:"result"`
-		Subtype   string `json:"subtype"`
-		IsError   bool   `json:"is_error"`
-		SessionID string `json:"session_id"`
-		Denials   []struct {
+		Result     string          `json:"result"`
+		Structured json.RawMessage `json:"structured_output"`
+		Subtype    string          `json:"subtype"`
+		IsError    bool            `json:"is_error"`
+		SessionID  string          `json:"session_id"`
+		Denials    []struct {
 			Tool  string         `json:"tool_name"`
 			Input map[string]any `json:"tool_input"`
 		} `json:"permission_denials"`
@@ -369,7 +375,14 @@ func (g *gateRun) claude(model, effort string, timeout time.Duration, prompt, fr
 		}
 		run.Refused = append(run.Refused, what)
 	}
-	if run.Answer = strings.TrimSpace(res.Result); run.Answer == "" {
+	if schema != "" {
+		// claude exits 0 without structured_output when the answer does not meet the schema (SGR-H0)
+		rv, err := decodeReview(res.Structured)
+		if err != nil {
+			return failed(err)
+		}
+		run.Answer = rv.render()
+	} else if run.Answer = strings.TrimSpace(res.Result); run.Answer == "" {
 		return failed(errors.New("claude -p returned an empty answer"))
 	}
 	// the answer may rest on guesswork when no call read the change
@@ -840,4 +853,90 @@ func gateRow(dir, name string) (row executor.SendRow, ok bool, err error) {
 		}
 	}
 	return row, ok, nil
+}
+
+// The reviewer's structured answer (templates/review.schema.json) and its rendering into the strict text format of
+// parseReview, which everything after the run reads (review-<kind>.md, reviews/, fix rounds, carry-over, status).
+
+// errNoStructured is a run whose result holds no structured_output, or one off the schema's shape.
+var errNoStructured = errors.New("no structured_output: the answer did not meet the schema")
+
+type structuredReview struct {
+	FilesRead []struct {
+		Path   string   `json:"path"`
+		Ranges []string `json:"ranges"`
+	} `json:"files_read"`
+	Findings []struct {
+		File     string `json:"file"`
+		Line     int    `json:"line"`
+		Severity string `json:"severity"`
+		Scenario string `json:"scenario"`
+	} `json:"findings"`
+	Verdict  string `json:"verdict"`
+	Verified string `json:"verified"`
+}
+
+// decodeReview reads structured_output against the schema: the four keys present, nothing else, the enums held.
+func decodeReview(raw json.RawMessage) (structuredReview, error) {
+	var rv structuredReview
+	if len(bytes.TrimSpace(raw)) == 0 || string(bytes.TrimSpace(raw)) == "null" {
+		return rv, errNoStructured
+	}
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &keys); err != nil {
+		return rv, fmt.Errorf("%w (%v)", errNoStructured, err)
+	}
+	for _, k := range []string{"files_read", "findings", "verdict", "verified"} {
+		if _, ok := keys[k]; !ok {
+			return rv, fmt.Errorf("%w (no %s)", errNoStructured, k)
+		}
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&rv); err != nil {
+		return rv, fmt.Errorf("%w (%v)", errNoStructured, err)
+	}
+	if rv.Verdict != "ship" && rv.Verdict != "fix first" {
+		return rv, fmt.Errorf("%w (verdict %q)", errNoStructured, rv.Verdict)
+	}
+	for _, f := range rv.Findings {
+		if f.Severity != "important" && f.Severity != "minor" {
+			return rv, fmt.Errorf("%w (severity %q)", errNoStructured, f.Severity)
+		}
+	}
+	return rv, nil
+}
+
+// render is the answer in the strict text format: the F lines (scenario lines after the first indented by two spaces)
+// or "No findings.", the Verdict line as given, then the Verified line with the files read. A field that breaks the
+// format (a "|" in a file, an empty scenario) leaves the answer unparsed, so the lead decides; Verified is one line,
+// since a line after the verdict that looks like an F or Verdict line is refused.
+func (rv structuredReview) render() string {
+	var b strings.Builder
+	for i, f := range rv.Findings {
+		loc := f.File
+		if f.Line > 0 {
+			loc += ":" + strconv.Itoa(f.Line)
+		}
+		lines := strings.Split(strings.TrimSpace(f.Scenario), "\n")
+		fmt.Fprintf(&b, "- F%d | %s | %s | %s\n", i+1, f.Severity, loc, strings.TrimSpace(lines[0]))
+		for _, l := range lines[1:] {
+			if l = strings.TrimSpace(l); l != "" {
+				b.WriteString("  " + l + "\n")
+			}
+		}
+	}
+	if len(rv.Findings) == 0 {
+		b.WriteString("No findings.\n")
+	}
+	b.WriteString("Verdict: " + rv.Verdict + "\n")
+	verified := "Verified: " + repo.CollapseSpace(rv.Verified)
+	var read []string
+	for _, f := range rv.FilesRead {
+		read = append(read, strings.TrimSpace(f.Path+" "+strings.Join(f.Ranges, " ")))
+	}
+	if len(read) > 0 {
+		verified += " (read: " + repo.CollapseSpace(strings.Join(read, ", ")) + ")"
+	}
+	return b.String() + verified
 }

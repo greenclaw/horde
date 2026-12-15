@@ -199,14 +199,15 @@ func TestGateLeadDecides(t *testing.T) {
 		arrange func(r *gateRig)
 		want    string
 	}{
-		"free-form report": {func(r *gateRig) { r.answerAs("reviewer", freeform) }, "unparsed review reviewer: GATE-1 silent-failure review (read-only)"},
+		// a reviewer run answers through structured_output, so an off-format report is one the lead recorded
+		"free-form report": {func(r *gateRig) { r.leadReview("reviewer", freeform) }, "unparsed review reviewer: GATE-1 silent-failure review (read-only)"},
 		"no findings, fix first": {func(r *gateRig) { r.answerAs("silent-failure", "No findings.\nVerdict: fix first") },
 			"unparsed review silent-failure: Verdict: fix first"},
 		"a draft of the lead": {func(r *gateRig) { testkit.Write(r.t, filepath.Join(r.taskDir, "fix-round-1.md"), "- [fix] mine\n") },
 			"fix-round-1.md was never delivered and horde gate did not write it: send it or remove it"},
 		"subagent": {func(r *gateRig) { r.setBrief("subagent", testkit.PkgSpecS) }, "Mode: subagent: send the findings to the executor with SendMessage yourself"},
 		"a finding after a clean verdict": {func(r *gateRig) {
-			r.answerAs("reviewer", testkit.GateClean+"\n- F1 | important | a.go:1 | late")
+			r.leadReview("reviewer", testkit.GateClean+"\n- F1 | important | a.go:1 | late")
 			r.answerAs("silent-failure", testkit.GateClean)
 		}, "unparsed review reviewer: after Verdict: ship: - F1 | important | a.go:1 | late"},
 		"round delivered on an unknown head": {func(r *gateRig) {
