@@ -535,6 +535,9 @@ func offerAll(main string, open []watchEvent, claims map[string]takeClaim, execs
 		if slices.Contains(state.Seeded, ee.event.id) || state.delivered(ee.event.id) || claims[ee.event.id].DoneAt != nil || held(ee.event.id) {
 			continue
 		}
+		if ee.kind == "claimed" && staleClaim(ee, state, say, warn) { // watch_claim.go
+			continue
+		}
 		recipients, note, ok := resolveExecRecipients(ee, wd, warn)
 		if !ok {
 			continue
@@ -826,6 +829,7 @@ type execEvent struct {
 	execErr   bool      // TaskExecutorLookup failed: cannot prove whether the executor session is gone
 	claimAt   time.Time // when the stop check of a claim by a Claude executor was made
 	claimAtOK bool
+	sc        report.StopCheck // kind claimed: the stop check claimed
 }
 
 func isClaudeSession(s watchSession) bool {
@@ -1017,7 +1021,7 @@ func collectExecutorEvents(repoTasks map[string][]string, wd *watchDeck, state *
 				}
 				ce := execEvent{
 					event: ev, kind: "claimed", taskDir: taskDir, repoMain: repoCanon,
-					execSess: execSess, hasExec: hasExec, execErr: execErr != nil,
+					execSess: execSess, hasExec: hasExec, execErr: execErr != nil, sc: sc,
 				}
 				if hasExec && isClaudeSession(execSess) {
 					ce.claimAt, ce.claimAtOK = stopCheckTime(scPath, sc, warn, taskID)
