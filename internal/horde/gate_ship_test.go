@@ -75,7 +75,7 @@ func TestGateShipByGateShips(t *testing.T) {
 	r := newShipGateRig(t, shipOn)
 	r.answered()
 	code, out, last := r.gate()
-	if code != 0 || last != "gate: shipped (PR 7)" || !strings.Contains(out, "merged\nDONE\n") {
+	if code != 0 || last != "gate: shipped (pr:#7)" || !strings.Contains(out, "merged\nDONE\n") {
 		t.Fatalf("%d %s", code, out)
 	}
 	main, _ := filepath.EvalSymlinks(r.mainDir)
@@ -90,7 +90,7 @@ func TestGateShipByGateStderrAfterDone(t *testing.T) {
 	r.shipAnswer(0, "pull request #7\r\nmerged\nDONE\n")
 	testkit.Write(t, filepath.Join(r.fake, "ship.err"), "warning: something after DONE\n")
 	r.answered()
-	if code, out, _ := r.gate(); code != 0 || !strings.Contains(out, "gate: shipped (PR 7)\n") {
+	if code, out, _ := r.gate(); code != 0 || !strings.Contains(out, "gate: shipped (pr:#7)\n") {
 		t.Fatalf("%d %s", code, out)
 	}
 }
@@ -105,7 +105,7 @@ func TestGateShipByGateSymlinkedTaskDir(t *testing.T) {
 	}
 	code, out := horde(t, "gate", link)
 	main, _ := filepath.EvalSymlinks(r.mainDir)
-	if code != 0 || !strings.HasSuffix(strings.TrimSpace(out), "gate: shipped (PR 7)") || r.shipLog() != "ship "+link+" dir="+main+"\n" {
+	if code != 0 || !strings.HasSuffix(strings.TrimSpace(out), "gate: shipped (pr:#7)") || r.shipLog() != "ship "+link+" dir="+main+"\n" {
 		t.Fatalf("%d %s\nhorde.log: %s", code, out, r.shipLog())
 	}
 }

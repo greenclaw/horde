@@ -45,7 +45,7 @@ func TestGateCleanNotesBeforeShip(t *testing.T) {
 	r.answered()
 	code, out, last := r.gate()
 	i, j := strings.Index(out, notePrefix+"docs edits"), strings.Index(out, "gate: clean, running horde ship")
-	if code != 0 || last != "gate: shipped (PR 7)" || i < 0 || j < i || !strings.Contains(out, notePrefix+"the brief narrows Tests") {
+	if code != 0 || last != "gate: shipped (pr:#7)" || i < 0 || j < i || !strings.Contains(out, notePrefix+"the brief narrows Tests") {
 		t.Fatalf("%d %s", code, out)
 	}
 }

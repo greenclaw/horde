@@ -46,7 +46,7 @@ ROWS = [
     dict(kind="cmd", verb="horde gate", args=" .horde/tasks/FIX-1", type=(5.8, 6.35)),
     dict(kind="out", icon="ok", cls="good", text="gate: clean, ready for the lead's ship", run=6.45, t=7.15),
     dict(kind="cmd", verb="horde ship", args=" .horde/tasks/FIX-1", type=(7.55, 8.1)),
-    dict(kind="out", icon="", cls="out", text="pull request #42", run=8.2, t=8.9),
+    dict(kind="out", icon="", cls="out", text="pull request pr:#42", run=8.2, t=8.9),
     dict(kind="out", icon="ok", cls="good", text="DONE", t=9.3),
     dict(kind="prompt", t=9.7),
 ]

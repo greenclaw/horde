@@ -71,7 +71,7 @@ func (g *gateRun) shipByGate() int {
 	m, merged := shipPRRe.FindSubmatch(out.head), shipMergedRe.FindSubmatch(out.head)
 	switch {
 	case err == nil && last == "DONE" && m != nil: // DONE is horde ship's last stdout line; stderr may say more
-		fmt.Fprintf(g.stdout, "gate: shipped (PR %s)\n", m[1])
+		fmt.Fprintf(g.stdout, "gate: shipped (pr:#%s)\n", m[1])
 		return 0
 	case err == nil && last == "DONE" && merged != nil:
 		fmt.Fprintf(g.stdout, "gate: shipped (merged into %s)\n", merged[1])

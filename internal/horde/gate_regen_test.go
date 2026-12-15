@@ -100,7 +100,7 @@ func TestGateRegeneratesAConflictOnlyInTheRegenerableFile(t *testing.T) {
 	r, _ := newRegenRig(t, regenScript, map[string]string{"gen.txt": "base\n"}, "")
 	claimed := r.headSHA
 	code, out, last := r.gate()
-	if code != 0 || last != "gate: shipped (PR 7)" || !strings.HasPrefix(r.shipLog(), "ship ") {
+	if code != 0 || last != "gate: shipped (pr:#7)" || !strings.HasPrefix(r.shipLog(), "ship ") {
 		t.Fatalf("%d %s", code, out)
 	}
 	head := r.treeHead()
@@ -128,7 +128,7 @@ func TestGateRegeneratesAConflictOnlyInTheRegenerableFile(t *testing.T) {
 // appends the task's line, which the gate requires in the result).
 func TestGateRegenCommandSeesTheBaseSide(t *testing.T) {
 	r, _ := newRegenRig(t, "printf 'regenerated\\n' >> gen.txt", map[string]string{"gen.txt": "base\n"}, "")
-	if code, out, last := r.gate(); code != 0 || last != "gate: shipped (PR 7)" {
+	if code, out, last := r.gate(); code != 0 || last != "gate: shipped (pr:#7)" {
 		t.Fatalf("%d %s", code, out)
 	}
 	if got := testkit.Git(t, r.worktree, "show", "HEAD:gen.txt"); got != "base\nregenerated" {
@@ -139,7 +139,7 @@ func TestGateRegenCommandSeesTheBaseSide(t *testing.T) {
 // A command that leaves the base side as it is: the task's only added line is whitespace, which is no loss.
 func TestGateRegenNoOpCommandKeepsTheBaseSide(t *testing.T) {
 	r, _ := newRegenRigTask(t, "true", " \n", map[string]string{"gen.txt": "base\n"}, "")
-	if code, out, last := r.gate(); code != 0 || last != "gate: shipped (PR 7)" {
+	if code, out, last := r.gate(); code != 0 || last != "gate: shipped (pr:#7)" {
 		t.Fatalf("%d %s", code, out)
 	}
 	if got := testkit.Git(t, r.worktree, "show", "HEAD:gen.txt"); got != "base" {
@@ -165,7 +165,7 @@ func TestGateRegenBinaryFileDroppingATaskLineSendsMergeRound(t *testing.T) {
 func TestGateRegenCRLFCommandStillRegenerates(t *testing.T) {
 	r, _ := newRegenRig(t, "printf 'regenerated\\r\\n' > gen.txt", map[string]string{"gen.txt": "base\n"}, "")
 	testkit.Git(t, r.mainDir, "config", "core.autocrlf", "true")
-	if code, out, last := r.gate(); code != 0 || last != "gate: shipped (PR 7)" {
+	if code, out, last := r.gate(); code != 0 || last != "gate: shipped (pr:#7)" {
 		t.Fatalf("%d %s", code, out)
 	}
 }
@@ -306,7 +306,7 @@ func TestGateRegenLeadCheckRecordRerunShips(t *testing.T) {
 		t.Fatalf("record: %d %s", code, out)
 	}
 	code, out, last = r.gate()
-	if code != 0 || last != "gate: shipped (PR 7)" {
+	if code != 0 || last != "gate: shipped (pr:#7)" {
 		t.Fatalf("rerun: %d %s", code, out)
 	}
 	for _, kind := range []string{"reviewer", "silent-failure"} { // the rerun works on the merge; the claimed head's reviews carry

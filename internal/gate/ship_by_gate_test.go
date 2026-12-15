@@ -105,7 +105,7 @@ func TestShipByGateUnreadableKeyIsOff(t *testing.T) {
 // horde ship exited 0 with DONE; a child of its ship command keeping the pipe open does not make it a failure.
 func TestShipByGatePipeHeldAfterDone(t *testing.T) {
 	g, out, _ := shipGate(t, unitOn, "echo 'pull request pr:#3'\necho DONE\nsleep 3 &\n")
-	if code := g.shipByGate(); code != 0 || !strings.HasSuffix(out.String(), "gate: shipped (PR 3)\n") {
+	if code := g.shipByGate(); code != 0 || !strings.HasSuffix(out.String(), "gate: shipped (pr:#3)\n") {
 		t.Fatalf("%d %s", code, out)
 	}
 }
