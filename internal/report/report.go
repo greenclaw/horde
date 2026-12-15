@@ -191,6 +191,21 @@ func (b BriefInfo) Placeholder() string {
 	return ""
 }
 
+// PushBranches is the literal branch word of each Done-when push check ("git push -u origin <branch>" or
+// --set-upstream), read as the shell reads it; the bare check and its one trailing placeholder name none.
+func (b BriefInfo) PushBranches() []string {
+	var out []string
+	for _, d := range b.doneWhen {
+		w := shellWords(normalise(d.Check))
+		if d.Kind != "command" || isPushCheck(d.Check) || len(w) < 5 || w[0] != "git" || w[1] != "push" ||
+			w[2] != "-u" && w[2] != "--set-upstream" || w[3] != "origin" {
+			continue
+		}
+		out = append(out, shellUnquote(w[4]))
+	}
+	return out
+}
+
 // changedList reads the report's changed_files strings.
 func changedList(r map[string]any) []string {
 	var files []string

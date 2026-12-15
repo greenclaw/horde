@@ -183,6 +183,11 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 		return refuse("%v", err)
 	}
 	branch := prefix + "task/" + id
+	for _, word := range brief.PushBranches() { // the ledger proves the push only on the tree's own branch
+		if word != branch {
+			return refuse("the Done-when push check names %s, but the task branch is %s: write git push -u origin %s or git push -u origin <your task branch>", word, branch, branch)
+		}
+	}
 	if agy && branch != "feature/task/"+id && branch != "task/"+id { // the task line goes out through horde send's lookup
 		return refuse("agent-deck branch_prefix %q: horde send finds an executor tree only on feature/task/%s or task/%s (deck.WorktreeByTask), so agy's task line could not be sent", prefix, id, id)
 	}
