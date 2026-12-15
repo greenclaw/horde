@@ -876,33 +876,71 @@ type structuredReview struct {
 	Verified string `json:"verified"`
 }
 
-// decodeReview reads structured_output against the schema: the four keys present, nothing else, the enums held.
+// decodeReview reads structured_output against the schema: every required key present and not null at every level
+// (a pointer left nil), no other key, line an integer, the enums held; anything else is errNoStructured.
 func decodeReview(raw json.RawMessage) (structuredReview, error) {
 	var rv structuredReview
 	if len(bytes.TrimSpace(raw)) == 0 || string(bytes.TrimSpace(raw)) == "null" {
 		return rv, errNoStructured
 	}
-	var keys map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &keys); err != nil {
-		return rv, fmt.Errorf("%w (%v)", errNoStructured, err)
-	}
-	for _, k := range []string{"files_read", "findings", "verdict", "verified"} {
-		if _, ok := keys[k]; !ok {
-			return rv, fmt.Errorf("%w (no %s)", errNoStructured, k)
-		}
+	var in struct {
+		FilesRead *[]*struct {
+			Path   *string   `json:"path"`
+			Ranges *[]string `json:"ranges"`
+		} `json:"files_read"`
+		Findings *[]*struct {
+			File     *string `json:"file"`
+			Line     *int    `json:"line"`
+			Severity *string `json:"severity"`
+			Scenario *string `json:"scenario"`
+		} `json:"findings"`
+		Verdict  *string `json:"verdict"`
+		Verified *string `json:"verified"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(&rv); err != nil {
+	if err := dec.Decode(&in); err != nil {
 		return rv, fmt.Errorf("%w (%v)", errNoStructured, err)
 	}
-	if rv.Verdict != "ship" && rv.Verdict != "fix first" {
-		return rv, fmt.Errorf("%w (verdict %q)", errNoStructured, rv.Verdict)
+	missing := func(what string) (structuredReview, error) {
+		return structuredReview{}, fmt.Errorf("%w (%s missing or null)", errNoStructured, what)
 	}
-	for _, f := range rv.Findings {
-		if f.Severity != "important" && f.Severity != "minor" {
-			return rv, fmt.Errorf("%w (severity %q)", errNoStructured, f.Severity)
+	switch {
+	case in.FilesRead == nil:
+		return missing("files_read")
+	case in.Findings == nil:
+		return missing("findings")
+	case in.Verdict == nil:
+		return missing("verdict")
+	case in.Verified == nil:
+		return missing("verified")
+	}
+	if *in.Verdict != "ship" && *in.Verdict != "fix first" {
+		return rv, fmt.Errorf("%w (verdict %q)", errNoStructured, *in.Verdict)
+	}
+	rv.Verdict, rv.Verified = *in.Verdict, *in.Verified
+	for i, f := range *in.FilesRead {
+		if f == nil || f.Path == nil || f.Ranges == nil {
+			return missing(fmt.Sprintf("files_read[%d] or its path or ranges", i))
 		}
+		rv.FilesRead = append(rv.FilesRead, struct {
+			Path   string   `json:"path"`
+			Ranges []string `json:"ranges"`
+		}{*f.Path, *f.Ranges})
+	}
+	for i, f := range *in.Findings {
+		if f == nil || f.File == nil || f.Line == nil || f.Severity == nil || f.Scenario == nil {
+			return missing(fmt.Sprintf("findings[%d] or one of its keys", i))
+		}
+		if *f.Severity != "important" && *f.Severity != "minor" {
+			return rv, fmt.Errorf("%w (severity %q)", errNoStructured, *f.Severity)
+		}
+		rv.Findings = append(rv.Findings, struct {
+			File     string `json:"file"`
+			Line     int    `json:"line"`
+			Severity string `json:"severity"`
+			Scenario string `json:"scenario"`
+		}{*f.File, *f.Line, *f.Severity, *f.Scenario})
 	}
 	return rv, nil
 }
