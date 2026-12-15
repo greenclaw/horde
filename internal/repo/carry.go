@@ -12,8 +12,9 @@ import (
 
 // BaseMergeCarry says whether a review of from stands for to across a merge of the base (issue t:#232): from is an
 // ancestor of to, from..to holds a merge whose second parent baseRef contains (the newest such merge), and the
-// task-side patch of every file, git patch-id --stable of merge-base(from, that parent)..from against
-// merge-base(to, baseRef)..to (--verbatim, stable ids that ignore only line numbers, never whitespace), is unchanged except in files matching globs (PostAcceptOutside). found: such a merge
+// task-side patch of every file, git patch-id --verbatim (stable ids that ignore only line numbers, never whitespace;
+// never --stable, which strips whitespace) of merge-base(from, that parent)..from against merge-base(to, baseRef)..to,
+// is unchanged except in files matching globs (PostAcceptOutside). found: such a merge
 // exists. A git error is returned and never carries. The gate (carries) and horde ship (ReviewGate) both use it.
 func BaseMergeCarry(dir, from, to, baseRef string, globs []string) (found, same bool, err error) {
 	if ok, err := ancestor(dir, from, to); err != nil || !ok {
@@ -84,7 +85,7 @@ func ancestor(dir, a, b string) (bool, error) {
 	return false, fmt.Errorf("git merge-base --is-ancestor %.7s %s: %v", a, b, err)
 }
 
-// filePatchIDs is the patch id of each file changed from a to b: one git patch-id --stable run over the per-file
+// filePatchIDs is the patch id of each file changed from a to b: one git patch-id --verbatim run over the per-file
 // chunks of git diff --binary, each behind a "commit <index>" line of its own. A chunk without a hunk (a mode change,
 // an empty file) gets no patch id and is keyed by its own text.
 func filePatchIDs(dir, a, b string) (map[string]string, error) {
