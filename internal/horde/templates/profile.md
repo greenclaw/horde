@@ -5,6 +5,7 @@ Project layer of the delegation contract. `horde init` creates this file once an
 ## Executors
 Delegation policy: every ticket goes to an executor; the coordinator does no ticket work
 Executor agent types (an Agent call with one of these needs a brief): TODO, e.g. implementer
+Board: none <!-- a board name or link: horde launch and adopt then refuse a brief whose Ticket is none, unless it says Ticket: none - <why> -->
 
 ## Plan critique
 Repository size class: TODO, large or small   <!-- large: plan critics on opus (measured 2026-11-24); small: sonnet is enough -->
