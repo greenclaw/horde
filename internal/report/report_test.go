@@ -99,6 +99,10 @@ func TestPushBranches(t *testing.T) {
 		"- `git push -u origin <your task branch>` exits 0":   nil,
 		"- `git push -u origin`":                              nil,
 		"- Behaviour: `git push -u origin task/X` is refused": nil,
+		"- `git push -u origin \"<your task branch>\"`":       nil,
+		"- `git push -u origin \"$BRANCH\"`":                  nil,
+		"- `git push -u origin $(git branch --show-current)`": nil,
+		"- `git push -u origin HEAD`":                         nil,
 		"- `go vet ./...`":                                    nil,
 	} {
 		p := filepath.Join(t.TempDir(), "brief.md")

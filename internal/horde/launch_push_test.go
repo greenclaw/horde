@@ -39,3 +39,16 @@ func TestLaunchAcceptsThePushCheckOfTheTaskBranch(t *testing.T) {
 		})
 	}
 }
+
+func TestLaunchPushCheckFollowsTheBranchPrefix(t *testing.T) {
+	f, _, task := launchRepo(t, "- Behaviour: it works", "- `git push -u origin task/T1` exits 0")
+	if err := os.MkdirAll(filepath.Join(f.home, ".agent-deck"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, filepath.Join(f.home, ".agent-deck", "config.toml"), "[worktree]\nbranch_prefix = \"\"\n")
+	var out, errb bytes.Buffer
+	run([]string{"launch", task, "--harness", "claude"}, &out, &errb) // the fake adds only feature/ trees: the exit is not this test's
+	if strings.Contains(errb.String(), "push check") {
+		t.Errorf("task/T1 refused under an empty prefix: %s", errb.String())
+	}
+}

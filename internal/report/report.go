@@ -192,7 +192,8 @@ func (b BriefInfo) Placeholder() string {
 }
 
 // PushBranches is the literal branch word of each Done-when push check ("git push -u origin <branch>" or
-// --set-upstream), read as the shell reads it; the bare check and its one trailing placeholder name none.
+// --set-upstream), read as the shell reads it; the bare check, a placeholder, HEAD and a word the shell expands
+// ($ or a backtick: the ledger matches such a check only as written) name none.
 func (b BriefInfo) PushBranches() []string {
 	var out []string
 	for _, d := range b.doneWhen {
@@ -201,7 +202,9 @@ func (b BriefInfo) PushBranches() []string {
 			w[2] != "-u" && w[2] != "--set-upstream" || w[3] != "origin" {
 			continue
 		}
-		out = append(out, shellUnquote(w[4]))
+		if word := shellUnquote(w[4]); word != "HEAD" && !strings.ContainsAny(w[4], "$`") && !placeholderRe.MatchString(word) {
+			out = append(out, word)
+		}
 	}
 	return out
 }
