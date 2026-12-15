@@ -19,6 +19,10 @@ func TestTicketless(t *testing.T) {
 		"NONE":                      true,
 		"<board link or none>":      true,
 		ticketPlaceholders[1]:       true,
+		ticketPlaceholders[2]:       true,
+		"t:#12":                     false,
+		"pr:#3":                     false,
+		"o/r#4":                     false,
 		"none - spike":              false,
 		"none (spike)":              false,
 		"none -":                    true,
@@ -108,6 +112,49 @@ func TestLaunchBoardTicket(t *testing.T) {
 	}
 }
 
+// A bare #N says neither which board nor whether it is a pull request: refused with or without a Board.
+func TestLaunchBareTicket(t *testing.T) {
+	for name, c := range map[string]struct {
+		board, ticket string
+		refused       bool
+	}{
+		"bare, no board":      {"", "#12", true},
+		"bare, board":         {"x", "#12", true},
+		"bare with text":      {"", "#12 fix the gate", true},
+		"board item":          {"", "t:#12", false},
+		"pull request":        {"x", "pr:#12", false},
+		"other repository":    {"", "o/r#12", false},
+		"hash word, no board": {"", "#x", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, main, task := launchRepo(t, "Base: ", "Ticket: "+c.ticket+"     Lead session: lead     Base: ")
+			setBoard(t, main, c.board)
+			var out, errb bytes.Buffer
+			code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb)
+			if !c.refused {
+				if code != 0 || len(f.changes()) == 0 {
+					t.Errorf("exit %d, launched %q: %s%s", code, f.changes(), out.String(), errb.String())
+				}
+				return
+			}
+			if code != 1 || !strings.Contains(errb.String(), "launch: refused "+bareRefused) {
+				t.Errorf("exit %d: %s%s", code, out.String(), errb.String())
+			}
+			if ch := f.changes(); len(ch) != 0 {
+				t.Errorf("agent-deck launched: %q", ch)
+			}
+			if _, err := os.Stat(filepath.Join(task, "launch.txt")); err == nil {
+				t.Error("refusal wrote launch.txt")
+			}
+			if b := testkit.Git(t, main, "branch", "--list", "feature/task/T1"); b != "" {
+				t.Errorf("refusal created branch %q", b)
+			}
+		})
+	}
+}
+
+const bareRefused = "brief Ticket is a bare #12: write t:#12 (the project's board), pr:#12 or owner/repo#12, or a link"
+
 func TestLaunchRefusesAnUnreadableProfile(t *testing.T) {
 	f, main, task := launchRepo(t)
 	p := filepath.Join(main, ".horde", "profile.md")
@@ -137,6 +184,8 @@ func TestAdoptBoardTicket(t *testing.T) {
 		"board none":    {"none", "none", ""},
 		"no board key":  {"", "none", ""},
 		"unreadable":    {"DIR", "none", "adopt: refused cannot read .horde/profile.md"},
+		"bare":          {"", "#12", "adopt: refused " + bareRefused},
+		"board item":    {"x", "t:#12", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newAdoptRig(t)

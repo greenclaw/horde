@@ -188,7 +188,7 @@ func TestLaunchRefusals(t *testing.T) {
 func TestLaunchRefusesAnEndedTask(t *testing.T) {
 	for name, c := range map[string]struct{ file, body, want string }{
 		"closed":  {"closed.json", `{"Reason":"superseded"}`, "task T1 already ended (closed superseded, closed.json); write the new brief under a new task id"},
-		"shipped": {"ship.json", `{"ok":true,"pr":7}`, "task T1 already ended (shipped #7, ship.json)"},
+		"shipped": {"ship.json", `{"ok":true,"pr":7}`, "task T1 already ended (shipped pr:#7, ship.json)"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f, _, task := launchRepo(t)

@@ -68,7 +68,7 @@ func TestTasksOutput(t *testing.T) {
 	if again := run1(repo); again != got {
 		t.Fatal("two runs differ")
 	}
-	wantAll := want + "G-shipped  shipped  2026-11-07  #12\n" + "H-closed  closed  2026-11-08  superseded\n"
+	wantAll := want + "G-shipped  shipped  2026-11-07  pr:#12\n" + "H-closed  closed  2026-11-08  superseded\n"
 	if all := run1("--all", repo); all != wantAll {
 		t.Fatalf("tasks --all:\n%s\nwant:\n%s", all, wantAll)
 	}

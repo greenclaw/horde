@@ -69,7 +69,7 @@ func shipIntegration(args []string, pr int, review, reviewed string, keep bool, 
 		return notAccepted(stdout, why)
 	}
 	if !strings.HasPrefix(head, reviewed) {
-		return notAccepted(stdout, fmt.Sprintf("--head %s does not match the head of pull request #%d, %s; review that head", reviewed, pr, head))
+		return notAccepted(stdout, fmt.Sprintf("--head %s does not match the head of pull request pr:#%d, %s; review that head", reviewed, pr, head))
 	}
 	// the pull ref outlives a merged and deleted branch
 	if _, err := repo.DoneRunFor(NetTimeout, nil, main, "git", "fetch", "origin", "refs/pull/"+strconv.Itoa(pr)+"/head"); err != nil {
@@ -84,7 +84,7 @@ func shipIntegration(args []string, pr int, review, reviewed string, keep bool, 
 	var ids []string
 	for _, t := range tasks {
 		if err := (leftover{main: main}).ancestor(t.tip, head); err != nil {
-			return notAccepted(stdout, fmt.Sprintf("task %s: its tip %s is not in pull request #%d: %v", t.id, t.tip, pr, err))
+			return notAccepted(stdout, fmt.Sprintf("task %s: its tip %s is not in pull request pr:#%d: %v", t.id, t.tip, pr, err))
 		}
 		ids = append(ids, t.id)
 	}
@@ -139,11 +139,11 @@ func prTarget(main string, pr int, base string) (why string, unknown bool) {
 	}
 	switch {
 	case err != nil:
-		return fmt.Sprintf("the base branch of pull request #%d is unknown (%v)", pr, err), true
+		return fmt.Sprintf("the base branch of pull request pr:#%d is unknown (%v)", pr, err), true
 	case info.IsCrossRepository:
-		return fmt.Sprintf("pull request #%d comes from another repository", pr), false
+		return fmt.Sprintf("pull request pr:#%d comes from another repository", pr), false
 	case info.BaseRefName != base:
-		return fmt.Sprintf("pull request #%d targets %s, not %s, the base of the tasks", pr, info.BaseRefName, base), false
+		return fmt.Sprintf("pull request pr:#%d targets %s, not %s, the base of the tasks", pr, info.BaseRefName, base), false
 	}
 	return "", false
 }

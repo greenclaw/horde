@@ -62,7 +62,7 @@ func TestWatchOwnerIssuesOncePerDay(t *testing.T) {
 	id := ownerEventID("acme/widget", r.main, day.Format("2006-01-02"))
 	want := "[horde watch] automatic notice, not from the owner\n" +
 		"Waiting for the owner (1):\n" +
-		id + "  acme/widget  2 issue(s) wait for the owner: #60 first question; #61 second question\n" +
+		id + "  acme/widget  2 issue(s) wait for the owner: acme/widget#60 first question; acme/widget#61 second question\n" +
 		"    list: gh issue list -R acme/widget --label owner\n"
 	if r.sends() != 1 || r.sent("lead") != want {
 		t.Fatalf("sends %d, got:\n%s\ntick:\n%s", r.sends(), r.sent("lead"), out)
@@ -161,7 +161,7 @@ func TestWatchOwnerEachRepoGetsItsOwnEventForItsOwnLeads(t *testing.T) {
 	r.sessions(fakeSession{"lead", "personal", r.main, "waiting"}, fakeSession{"lead2", "personal", other, "waiting"})
 	r.tick()
 	if r.sends() != 2 || strings.Contains(r.sent("lead"), "gadget") || strings.Contains(r.sent("lead2"), "widget") ||
-		!strings.Contains(r.sent("lead2"), "1 issue(s) wait for the owner: #7 gadget question") {
+		!strings.Contains(r.sent("lead2"), "1 issue(s) wait for the owner: acme/gadget#7 gadget question") {
 		t.Fatalf("lead:\n%s\nlead2:\n%s", r.sent("lead"), r.sent("lead2"))
 	}
 }
@@ -171,22 +171,22 @@ func TestWatchOwnerTextCutsTitlesAndCountsTheRest(t *testing.T) {
 	for i := 1; i <= 8; i++ {
 		issues = append(issues, ownerIssue{Number: i, Title: strings.Repeat("я", 70)})
 	}
-	text := ownerEventText(issues)
+	text := ownerEventText("o/r", issues)
 	want := "8 issue(s) wait for the owner: "
 	for i := 1; i <= 5; i++ {
-		want += fmt.Sprintf("#%d %s; ", i, strings.Repeat("я", 60))
+		want += fmt.Sprintf("o/r#%d %s; ", i, strings.Repeat("я", 60))
 	}
 	if text != want+"and 3 more" {
 		t.Fatalf("got %q", text)
 	}
-	if got := ownerEventText(issues[:5]); strings.Contains(got, "more") {
+	if got := ownerEventText("o/r", issues[:5]); strings.Contains(got, "more") {
 		t.Errorf("exactly five: %q", got)
 	}
 	full := make([]ownerIssue, ownerLimit)
 	for i := range full {
 		full[i] = ownerIssue{Number: i + 1, Title: "t"}
 	}
-	if got := ownerEventText(full); !strings.HasPrefix(got, "100+ issue(s) wait for the owner: #1 t;") || !strings.HasSuffix(got, "and 95+ more") {
+	if got := ownerEventText("o/r", full); !strings.HasPrefix(got, "100+ issue(s) wait for the owner: o/r#1 t;") || !strings.HasSuffix(got, "and 95+ more") {
 		t.Errorf("a full answer may be longer: %q", got)
 	}
 }

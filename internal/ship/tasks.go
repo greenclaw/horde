@@ -39,7 +39,7 @@ func TaskState(dir string) (state, detail, file string, finished bool) {
 			if s.PR == 0 && s.Proof != "" { // recorded by horde done: there is no pull request
 				return "shipped", s.Proof, "ship.json", true
 			}
-			return "shipped", fmt.Sprintf("#%d", s.PR), "ship.json", true
+			return "shipped", fmt.Sprintf("pr:#%d", s.PR), "ship.json", true
 		}
 		return "ship-failed", s.LastLine, "ship.json", false
 	case exists("report.json"):

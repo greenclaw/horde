@@ -86,7 +86,7 @@ func TestTasksShippedCleanupPendingLifecycle(t *testing.T) {
 		"stop-check.json": r.stopCheckJSON(wt),
 	})
 
-	wantPending := "T-KEPT  shipped  2026-12-10  #42, cleanup pending: horde done " + td + "\n"
+	wantPending := "T-KEPT  shipped  2026-12-10  pr:#42, cleanup pending: horde done " + td + "\n"
 
 	// 1. Both worktree and branch exist: listed by default, by --all, by --lead, and from inside the worktree.
 	for name, args := range map[string][]string{
@@ -105,8 +105,8 @@ func TestTasksShippedCleanupPendingLifecycle(t *testing.T) {
 		t.Errorf("other lead: code=%d err=%q out=%q", code, errOut, out)
 	}
 	// TaskState itself stays finished=true so launch/adopt still treat the task as ended.
-	if state, detail, file, finished := TaskState(td); state != "shipped" || detail != "#42" || file != "ship.json" || !finished {
-		t.Errorf("TaskState = (%q, %q, %q, %v), want shipped/#42/ship.json/true", state, detail, file, finished)
+	if state, detail, file, finished := TaskState(td); state != "shipped" || detail != "pr:#42" || file != "ship.json" || !finished {
+		t.Errorf("TaskState = (%q, %q, %q, %v), want shipped/pr:#42/ship.json/true", state, detail, file, finished)
 	}
 
 	// 2. Remove worktree only, branch still exists: still listed as cleanup pending.
@@ -120,7 +120,7 @@ func TestTasksShippedCleanupPendingLifecycle(t *testing.T) {
 	if code, out, errOut := r.runTasks(r.main); code != 0 || errOut != "" || out != "" {
 		t.Errorf("cleaned default: code=%d err=%q out=%q want empty", code, errOut, out)
 	}
-	wantDone := "T-KEPT  shipped  2026-12-10  #42\n"
+	wantDone := "T-KEPT  shipped  2026-12-10  pr:#42\n"
 	if code, out, errOut := r.runTasks("--all", r.main); code != 0 || errOut != "" || out != wantDone {
 		t.Errorf("cleaned --all: code=%d err=%q out=%q want=%q", code, errOut, out, wantDone)
 	}
@@ -170,10 +170,10 @@ func TestTasksShippedCleanupPendingVariants(t *testing.T) {
 	})
 
 	want := "" +
-		"A-BRANCH  shipped  2026-12-10  #7, cleanup pending: horde done " + tdBranch + "\n" +
-		"A-NOSTOP  shipped  2026-12-10  #6, cleanup pending: horde done " + tdNoStop + "\n" +
-		"B-CUSTOM  shipped  2026-12-10  #8, cleanup pending: horde done " + tdCustom + "\n" +
-		"C-DETACHED  shipped  2026-12-10  #9, cleanup pending: horde done " + tdDetached + "\n" +
+		"A-BRANCH  shipped  2026-12-10  pr:#7, cleanup pending: horde done " + tdBranch + "\n" +
+		"A-NOSTOP  shipped  2026-12-10  pr:#6, cleanup pending: horde done " + tdNoStop + "\n" +
+		"B-CUSTOM  shipped  2026-12-10  pr:#8, cleanup pending: horde done " + tdCustom + "\n" +
+		"C-DETACHED  shipped  2026-12-10  pr:#9, cleanup pending: horde done " + tdDetached + "\n" +
 		"D-PROOF  shipped  2026-12-10  main, cleanup pending: horde done " + tdProof + "\n"
 
 	code, out, errOut := r.runTasks(r.main)
@@ -242,12 +242,12 @@ func TestTasksShippedCleanupNotPendingCases(t *testing.T) {
 		t.Errorf("default should be empty: code=%d err=%q out=%q", code, errOut, out)
 	}
 	wantAll := "" +
-		"A-SUB  shipped  2026-12-10  #10\n" +
-		"B-MAIN  shipped  2026-12-10  #11\n" +
-		"B-MAIN-BRANCH  shipped  2026-12-10  #13\n" +
+		"A-SUB  shipped  2026-12-10  pr:#10\n" +
+		"B-MAIN  shipped  2026-12-10  pr:#11\n" +
+		"B-MAIN-BRANCH  shipped  2026-12-10  pr:#13\n" +
 		"C-CLOSED  closed  2026-12-10  superseded\n" +
-		"D-NOSTOP-BRANCH  shipped  2026-12-10  #14\n" +
-		"T-1  shipped  2026-12-10  #12\n"
+		"D-NOSTOP-BRANCH  shipped  2026-12-10  pr:#14\n" +
+		"T-1  shipped  2026-12-10  pr:#12\n"
 	if code, out, errOut := r.runTasks("--all", r.main); code != 0 || errOut != "" || out != wantAll {
 		t.Errorf("--all:\ncode=%d err=%q\ngot:\n%s\nwant:\n%s", code, errOut, out, wantAll)
 	}

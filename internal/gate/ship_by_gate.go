@@ -25,7 +25,7 @@ var HordePath = os.Executable
 // before they are closed and the process killed; a variable so that a test can shorten it.
 var shipWaitDelay = 10 * time.Second
 
-var shipPRRe = regexp.MustCompile(`(?m)^pull request #([0-9]+)\r?$`) // shipOpen's line, printed before the ship command runs
+var shipPRRe = regexp.MustCompile(`(?m)^pull request (?:pr:)?#([0-9]+)\r?$`) // shipOpen's line, printed before the ship command runs (pr:#N; #N from a binary built before 2026-12-15)
 
 var shipMergedRe = regexp.MustCompile(`(?m)^merged [0-9a-f]+ into (\S+)\r?$`) // shipMerge's line (Ship command: merge)
 
@@ -82,7 +82,7 @@ func (g *gateRun) shipByGate() int {
 		}
 		return g.lead("ship: interrupted; it may have pushed, opened or merged the pull request: check it")
 	case err == nil && last == "DONE":
-		return g.lead("ship: DONE, but no \"pull request #N\" or \"merged <tip> into <base>\" line before it; check what shipped")
+		return g.lead("ship: DONE, but no \"pull request pr:#N\" or \"merged <tip> into <base>\" line before it; check what shipped")
 	}
 	// The cause may be on either stream (not accepted: stdout; horde: ...: stderr), so both last lines are named.
 	var why []string

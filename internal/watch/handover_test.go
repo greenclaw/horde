@@ -277,7 +277,7 @@ func TestHandoverPartialFailuresStillPrintOtherSections(t *testing.T) {
 			"Reminders:\n" + remID,
 			"Feedback (held or unclaimed):\nerror: ",
 			"watch.json is corrupt",
-			"Owner issues (acme/widget):\n#60  first question",
+			"Owner issues (acme/widget):\nacme/widget#60  first question",
 		} {
 			if !strings.Contains(out, want) {
 				t.Errorf("missing %q in:\n%s", want, out)
@@ -308,7 +308,7 @@ func TestHandoverPartialFailuresStillPrintOtherSections(t *testing.T) {
 			"Unfinished tasks:\nerror: ",
 			"Reminders:\n(none)",
 			"Feedback (held or unclaimed):\n" + fbID,
-			"Owner issues (acme/widget):\n#60  first question",
+			"Owner issues (acme/widget):\nacme/widget#60  first question",
 		} {
 			if !strings.Contains(out, want) {
 				t.Errorf("missing %q in:\n%s", want, out)
@@ -337,7 +337,7 @@ func TestHandoverPartialFailuresStillPrintOtherSections(t *testing.T) {
 			"Unfinished tasks:\n(none)",
 			"Reminders:\nerror: ",
 			"Feedback (held or unclaimed):\n" + fbID,
-			"Owner issues (acme/widget):\n#60  first question",
+			"Owner issues (acme/widget):\nacme/widget#60  first question",
 		} {
 			if !strings.Contains(out, want) {
 				t.Errorf("missing %q in:\n%s", want, out)
@@ -366,7 +366,7 @@ func TestHandoverPartialFailuresStillPrintOtherSections(t *testing.T) {
 			"Unfinished tasks:\nT-open  open",
 			"Reminders:\n(none)",
 			"Feedback (held or unclaimed):\nerror: ",
-			"Owner issues (acme/widget):\n#60  first question",
+			"Owner issues (acme/widget):\nacme/widget#60  first question",
 		} {
 			if !strings.Contains(out, want) {
 				t.Errorf("missing %q in:\n%s", want, out)

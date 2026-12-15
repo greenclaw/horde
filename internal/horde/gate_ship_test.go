@@ -32,7 +32,7 @@ cat "$FAKE/ship.out"
 [ -f "$FAKE/ship.err" ] && cat "$FAKE/ship.err" >&2
 exit "$(cat "$FAKE/ship.exit")"
 `)
-	r.shipAnswer(0, "pull request #7\nmerged\nDONE\n")
+	r.shipAnswer(0, "pull request pr:#7\nmerged\nDONE\n")
 	orig := gate.HordePath
 	gate.HordePath = func() (string, error) { return fake, nil }
 	t.Cleanup(func() { gate.HordePath = orig })
@@ -138,11 +138,11 @@ func TestGateShipByGateShipFails(t *testing.T) {
 		name, out, err, want string
 		code                 int
 	}{
-		{"exit 1", "pull request #7\nnot accepted, nothing was run: x\n", "", "gate: lead decides (ship: not accepted, nothing was run: x)", 1},
+		{"exit 1", "pull request pr:#7\nnot accepted, nothing was run: x\n", "", "gate: lead decides (ship: not accepted, nothing was run: x)", 1},
 		{"exit 1, stderr", "", "horde: boom\n", "gate: lead decides (ship: stderr: horde: boom)", 1},
-		{"cause on stdout, a warning on stderr", "pull request #7\nnot accepted, nothing was run: x\n", "warning: y\n", "gate: lead decides (ship: not accepted, nothing was run: x; stderr: warning: y)", 1},
-		{"no DONE", "pull request #7\nwaiting for checks\n\n", "", "gate: lead decides (ship: waiting for checks)", 0},
-		{"DONE without the PR line", "merged\nDONE\n", "", "gate: lead decides (ship: DONE, but no \"pull request #N\" or \"merged <tip> into <base>\" line before it; check what shipped)", 0},
+		{"cause on stdout, a warning on stderr", "pull request pr:#7\nnot accepted, nothing was run: x\n", "warning: y\n", "gate: lead decides (ship: not accepted, nothing was run: x; stderr: warning: y)", 1},
+		{"no DONE", "pull request pr:#7\nwaiting for checks\n\n", "", "gate: lead decides (ship: waiting for checks)", 0},
+		{"DONE without the PR line", "merged\nDONE\n", "", "gate: lead decides (ship: DONE, but no \"pull request pr:#N\" or \"merged <tip> into <base>\" line before it; check what shipped)", 0},
 		{"no output", "", "", "gate: lead decides (ship: exit status 1, no output)", 1},
 	} {
 		t.Run(c.name, func(t *testing.T) {

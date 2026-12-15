@@ -131,7 +131,7 @@ func shipRun(args []string, out io.Writer) (code int) {
 		if c := waitForChecks(pr, repo, out); c != 0 {
 			return c
 		}
-		say("merging #%s%s", pr, atHead())
+		say("merging pr:#%s%s", pr, atHead())
 		margs := []string{"pr", "merge", pr, "-R", repo, "--merge", "--delete-branch"}
 		if h := os.Getenv("HORDE_PR_HEAD"); h != "" {
 			margs = append(margs, "--match-head-commit", h)
@@ -605,7 +605,7 @@ func waitForChecks(pr, repo string, out io.Writer) int {
 		// except that a real failure of the checks still shows
 		m, status, viewOut, viewOK := mergeable(pr, repo)
 		if viewOK && m == "CONFLICTING" {
-			fmt.Fprintf(out, "ship: #%s is %s (merge state %s)\n", pr, m, status)
+			fmt.Fprintf(out, "ship: pr:#%s is %s (merge state %s)\n", pr, m, status)
 			fmt.Fprintln(out, "PR CONFLICTS WITH BASE")
 			return 3
 		}
@@ -656,7 +656,7 @@ func waitForChecks(pr, repo string, out io.Writer) int {
 			return 3
 		}
 		if now().Sub(lastSay) >= sayEvery {
-			fmt.Fprintf(out, "ship: waiting for %s on #%s (%s elapsed)\n", waiting, pr, now().Sub(start).Round(time.Second))
+			fmt.Fprintf(out, "ship: waiting for %s on pr:#%s (%s elapsed)\n", waiting, pr, now().Sub(start).Round(time.Second))
 			lastSay = now()
 		}
 		if v == "unknown" {

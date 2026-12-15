@@ -192,7 +192,7 @@ func handoverOwnerIssues(main string) (heading, body string, err error) {
 	}
 	var b strings.Builder
 	for _, is := range issues {
-		fmt.Fprintf(&b, "#%d  %s\n", is.Number, repo.CollapseSpace(is.Title))
+		fmt.Fprintf(&b, "%s#%d  %s\n", slug, is.Number, repo.CollapseSpace(is.Title))
 	}
 	if len(issues) >= ownerLimit {
 		fmt.Fprintf(&b, "(truncated at %d issues: gh issue list -R %s --label owner)\n", ownerLimit, slug)

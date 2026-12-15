@@ -334,7 +334,7 @@ func TestShipTasksSignalDuringPRCreateAfterPRWasOpenedKeepsBranchAndReturnsPR(t 
 	t.Setenv("FAKE_KILL_AFTER_OPEN", strconv.Itoa(os.Getpid()))
 
 	code, stdout, stderr := runShip("--tasks", a.dir, b.dir)
-	if code != 0 || !strings.Contains(stdout, "integration PR #7 at ") {
+	if code != 0 || !strings.Contains(stdout, "integration pull request pr:#7 at ") {
 		t.Errorf("got (%d, stdout=%q, stderr=%q), want exit 0 with integration PR #7", code, stdout, stderr)
 	}
 	if strings.Contains(stderr, "interrupted") {
