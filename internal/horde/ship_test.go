@@ -441,7 +441,7 @@ func lagLine(seen string) string { return shipLabel + "echo $HORDE_PR_HEAD > " +
 
 func wantCaughtUp(t *testing.T, code int, out, path, seen, head string, wantSeconds float64) {
 	t.Helper()
-	if code != 0 || strings.Count(out, "waiting for GitHub to show the pushed head "+head+" on PR 7") != 1 {
+	if code != 0 || strings.Count(out, "waiting for GitHub to show the pushed head "+head+" on pr:#7") != 1 {
 		t.Fatalf("%d %s", code, out)
 	}
 	if got := strings.TrimSpace(testkit.Read(t, seen)); got != head {
@@ -486,7 +486,7 @@ func TestShipRefusesWhenGitHubNeverCatchesUp(t *testing.T) {
 	mainDir, taskDir, head := shipFixture(t, lagLine(seen))
 	_, old := shipLag(t, mainDir, head, 1000, false, "pr-branch")
 	code, out := horde(t, "ship", taskDir, "7")
-	if code != 1 || !strings.Contains(out, "GitHub still shows "+old+" on PR 7 after 30 s but the pushed branch is at "+head+"; run horde ship again") {
+	if code != 1 || !strings.Contains(out, "GitHub still shows "+old+" on pr:#7 after 30 s but the pushed branch is at "+head+"; run horde ship again") {
 		t.Errorf("%d %s", code, out)
 	}
 	for _, f := range []string{seen, filepath.Join(taskDir, "ship.json")} {

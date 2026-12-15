@@ -125,6 +125,10 @@ func TestLaunchBareTicket(t *testing.T) {
 		"pull request":        {"x", "pr:#12", false},
 		"other repository":    {"", "o/r#12", false},
 		"hash word, no board": {"", "#x", false},
+		"bare, comma":         {"", "#12, gate", true},
+		"bare, dot":           {"", "#12.", true},
+		"bare, parens":        {"", "(#12)", true},
+		"bare, dash":          {"", "#12-x", true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f, main, task := launchRepo(t, "Base: ", "Ticket: "+c.ticket+"     Lead session: lead     Base: ")

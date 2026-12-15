@@ -131,7 +131,7 @@ func readPRHead(main string, pr int, stderr io.Writer) (head string, w *waitedRe
 	if pushed == "" || pushed == head {
 		return head, nil, "", nil
 	}
-	fmt.Fprintf(stderr, "waiting for GitHub to show the pushed head %s on PR %d\n", pushed, pr)
+	fmt.Fprintf(stderr, "waiting for GitHub to show the pushed head %s on pr:#%d\n", pushed, pr)
 	w = &waitedRecord{Old: head, Pushed: pushed}
 	var lastErr error
 	for {
@@ -141,7 +141,7 @@ func readPRHead(main string, pr int, stderr io.Writer) (head string, w *waitedRe
 			left = shipWaitLimit - ShipNow().Sub(start)
 		}
 		if left <= 0 {
-			msg := fmt.Sprintf("not accepted, nothing was run: GitHub still shows %s on PR %d after %d s but the pushed branch is at %s", head, pr, int(ShipNow().Sub(start)/time.Second), pushed)
+			msg := fmt.Sprintf("not accepted, nothing was run: GitHub still shows %s on pr:#%d after %d s but the pushed branch is at %s", head, pr, int(ShipNow().Sub(start)/time.Second), pushed)
 			if lastErr != nil {
 				msg += fmt.Sprintf(" (last re-read failed: %v)", lastErr)
 			}

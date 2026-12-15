@@ -17,8 +17,8 @@ var (
 	ticketEndRe  = regexp.MustCompile(` {2,}Lead session:`)
 	// none - <text> or none (<text>): the only values starting with none that pass
 	ticketReasonRe = regexp.MustCompile(`(?i)^none(?: - (.+)| \((.+)\))$`)
-	// #12 or #12 <text>: says neither which board nor whether it is a pull request
-	ticketBareRe = regexp.MustCompile(`^#([0-9]+)(?: |$)`)
+	// #12, #12 <text>, #12, (#12): a number that says neither which board nor whether it is a pull request
+	ticketBareRe = regexp.MustCompile(`^\(?#([0-9]+)(?:[^0-9]|$)`)
 )
 
 // ticketPlaceholders are the brief template's Ticket placeholders, old and current.

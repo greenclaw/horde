@@ -302,7 +302,7 @@ func TestShipTasksBaseMergeAlreadyInBaseNamesTaskTip(t *testing.T) {
 	testkit.Git(t, a.tree, "merge", "--no-ff", "-m", "merge main", baseCommit)
 	aTip := r.commit(a.tree, "docs/note.md", "note\n", "post-accept docs")
 
-	// Build integration PR #7.
+	// Build integration pull request pr:#7.
 	code, stdout, stderr := runShip("--tasks", a.dir, b.dir)
 	if code != 0 {
 		t.Fatalf("build exit = %d\nstdout: %s\nstderr: %s", code, stdout, stderr)
@@ -335,7 +335,7 @@ func TestShipTasksSignalDuringPRCreateAfterPRWasOpenedKeepsBranchAndReturnsPR(t 
 
 	code, stdout, stderr := runShip("--tasks", a.dir, b.dir)
 	if code != 0 || !strings.Contains(stdout, "integration pull request pr:#7 at ") {
-		t.Errorf("got (%d, stdout=%q, stderr=%q), want exit 0 with integration PR #7", code, stdout, stderr)
+		t.Errorf("got (%d, stdout=%q, stderr=%q), want exit 0 with integration pull request pr:#7", code, stdout, stderr)
 	}
 	if strings.Contains(stderr, "interrupted") {
 		t.Errorf("stderr should not claim interrupted when PR #7 was already opened: %q", stderr)
