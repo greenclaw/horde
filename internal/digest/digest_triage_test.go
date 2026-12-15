@@ -13,7 +13,8 @@ import (
 	"horde/internal/testkit"
 )
 
-const goodAnswer = "critique: n/a\n[{\"label\":\"false-positive\",\"evidence\":\"cd refusals, 209\",\"fix_class\":\"hook change\",\"confidence\":\"high\"}]"
+// goodAnswer is a structured_output; a rig answer "" leaves the key out of the result.
+const goodAnswer = `{"candidates":[{"label":"false-positive","evidence":"cd refusals, 209","fix_class":"hook change","confidence":"high"}]}`
 
 // triageRig is a digest env with a personal signal and a fake `claude` first on PATH.
 type triageRig struct {
@@ -25,8 +26,12 @@ type triageRig struct {
 func newTriageRig(t *testing.T, mode, answer string) *triageRig {
 	e := newDigestEnv(t)
 	fake := t.TempDir()
-	resp, _ := json.Marshal(map[string]any{"result": answer, "is_error": false,
-		"usage": map[string]int{"input_tokens": 10, "output_tokens": 20, "cache_creation_input_tokens": 30, "cache_read_input_tokens": 40}})
+	res := map[string]any{"result": "", "is_error": false,
+		"usage": map[string]int{"input_tokens": 10, "output_tokens": 20, "cache_creation_input_tokens": 30, "cache_read_input_tokens": 40}}
+	if answer != "" {
+		res["structured_output"] = json.RawMessage(answer)
+	}
+	resp, _ := json.Marshal(res)
 	script := "#!/bin/sh\ncat > \"$FAKE/stdin\"\n" + map[string]string{
 		"ok":         "cat \"$FAKE/resp\"\n",
 		"junk":       "echo 'not json at all'\n",
@@ -103,8 +108,8 @@ func TestTriageRecordsCandidates(t *testing.T) {
 		t.Errorf("log: %s", log)
 	}
 	stdin := testkit.Read(t, filepath.Join(r.fake, "stdin"))
-	if !strings.Contains(stdin, cdKey) || !strings.Contains(stdin, "critique: n/a") {
-		t.Errorf("the prompt lacks the digest or the format instruction")
+	if !strings.Contains(stdin, cdKey) {
+		t.Errorf("the prompt lacks the digest")
 	}
 	// C3: the work path never reaches the prompt
 	if strings.Contains(stdin, "secret") || strings.Contains(stdin, "/work/") {
@@ -122,7 +127,9 @@ func TestTriageRecordsCandidates(t *testing.T) {
 func TestTriageFailuresWriteOneErrorRow(t *testing.T) {
 	for name, c := range map[string]struct{ mode, answer string }{
 		"exit1": {"exit1", ""}, "junk": {"junk", ""}, "timeout": {"timeout", ""},
-		"not strict": {"ok", "[{\"label\":\"x\"}]"}, "prose": {"ok", "critique: n/a\nHere you go: []"},
+		"empty field":          {"ok", `{"candidates":[{"label":"x","evidence":"","fix_class":"y","confidence":"low"}]}`},
+		"no structured_output": {"ok", ""}, "null": {"ok", "null"}, "array": {"ok", "[]"}, "no candidates": {"ok", "{}"},
+		"unknown key": {"ok", `{"candidates":[],"note":"x"}`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newTriageRig(t, c.mode, c.answer)
@@ -161,7 +168,7 @@ func TestTriageMissingClaude(t *testing.T) {
 func TestTriageNewStreakAfterSuccess(t *testing.T) {
 	r := newTriageRig(t, "exit1", "")
 	r.triage()
-	resp, _ := json.Marshal(map[string]any{"result": goodAnswer})
+	resp, _ := json.Marshal(map[string]any{"result": "", "structured_output": json.RawMessage(goodAnswer)})
 	if err := os.WriteFile(filepath.Join(r.fake, "resp"), resp, 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -198,16 +205,33 @@ func TestTriageRefusesWorkSide(t *testing.T) {
 }
 
 func TestParseCandidates(t *testing.T) {
-	if c, err := parseCandidates(goodAnswer); err != nil || len(c) != 1 {
+	if c, err := parseCandidates(json.RawMessage(goodAnswer)); err != nil || len(c) != 1 {
 		t.Errorf("%v %v", c, err)
 	}
-	if c, err := parseCandidates("critique: n/a\n[]"); err != nil || len(c) != 0 {
-		t.Errorf("empty array: %v %v", c, err)
+	if c, err := parseCandidates(json.RawMessage(`{"candidates":[]}`)); err != nil || len(c) != 0 {
+		t.Errorf("empty list: %v %v", c, err)
 	}
-	for _, bad := range []string{"[]", "critique: n/a\n{}", "critique: n/a\n[] trailing", "critique: n/a\n```json\n[]\n```"} {
-		if _, err := parseCandidates(bad); err == nil {
+	if _, err := parseCandidates(nil); err == nil || !strings.Contains(err.Error(), "no structured_output") {
+		t.Errorf("missing structured_output: %v", err)
+	}
+	for _, bad := range []string{"null", "[]", "{}", `{"candidates":null}`, `{"candidates":[{"label":"x"}]}`, `{"candidates":[],"x":1}`} {
+		if _, err := parseCandidates(json.RawMessage(bad)); err == nil {
 			t.Errorf("%q must fail", bad)
 		}
+	}
+}
+
+// An empty candidates list is a successful run: no row, the mark moves, no error row.
+func TestTriageEmptyCandidates(t *testing.T) {
+	r := newTriageRig(t, "ok", `{"candidates":[]}`)
+	if out, code := r.triage(); code != 0 || !strings.Contains(out, "triage: 0 row(s) recorded") {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+	if n, _ := r.rows("digest"); n != 0 || !r.seen() {
+		t.Errorf("rows %d, seen %v", n, r.seen())
+	}
+	if n, _ := r.rows("digest-error"); n != 0 {
+		t.Errorf("%d error rows", n)
 	}
 }
 
@@ -322,7 +346,7 @@ func TestTriageRunHasNoTools(t *testing.T) {
 		t.Fatalf("exit %d: %s", code, out)
 	}
 	argv := testkit.Read(t, filepath.Join(r.fake, "argv"))
-	for _, want := range []string{"[--tools][]", "[--strict-mcp-config]"} {
+	for _, want := range []string{"[--tools][]", "[--strict-mcp-config]", "[--json-schema][" + triageSchema + "]"} {
 		if !strings.Contains(argv, want) {
 			t.Errorf("argv %s lacks %s", argv, want)
 		}

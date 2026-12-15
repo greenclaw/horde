@@ -36,6 +36,11 @@ var riskTmpl string
 //go:embed templates/review.md
 var reviewTmpl string
 
+// reviewSchema is the JSON schema a reviewer run answers through (measured in issue 195: SGR-H1); claude gets it inline.
+//
+//go:embed templates/review.schema.json
+var reviewSchema string
+
 const (
 	gateUsage  = "usage: horde gate [--reviewer-model sonnet|opus] <task dir> | --risk-delivered <task dir> | --record <check> <task dir> pass|fail <file>"
 	riskName   = "risk-check.md"
@@ -517,7 +522,7 @@ func (g *gateRun) riskPhase() int {
 			return failed(err.Error())
 		}
 		fmt.Fprintln(g.stdout, "risk list: asking opus")
-		run, err := g.claude("opus", "medium", riskTimeout, prompt, g.rangeStart())
+		run, err := g.claude("opus", "medium", riskTimeout, prompt, g.rangeStart(), "")
 		if err == nil {
 			if err = treeAt(g.tree, g.head); err != nil {
 				err = fmt.Errorf("%w during the risk list%s", err, run.trace())
@@ -721,7 +726,7 @@ func (g *gateRun) review(kind, model string, prev *reviewRow, delivered []sentRo
 		return "", "", err
 	}
 	g.say(fmt.Sprintf("review %s: started (%s, %.7s..%.7s)", kind, model, data["From"], g.head))
-	run, err := g.claude(model, "high", ReviewTimeout, prompt, data["From"].(string))
+	run, err := g.claude(model, "high", ReviewTimeout, prompt, data["From"].(string), strings.TrimSpace(reviewSchema))
 	answer, err := withRefused(run.Answer, run.Refused, err)
 	if err != nil {
 		return "", "", err

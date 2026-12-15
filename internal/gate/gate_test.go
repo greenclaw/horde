@@ -278,7 +278,7 @@ case "$head" in
 	d="$CLAUDE_CONFIG_DIR/projects/$(pwd -P | tr -c 'A-Za-z0-9\n' -)"
 	mkdir -p "$d"
 	printf '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"git diff %s"}}]}}\n{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","is_error":false,"content":"diff --git a/b.txt b/b.txt"}]}}\n' "$RANGE" > "$d/rev-1.jsonl"
-	printf '{"result":"No findings.\\nVerdict: ship\\nVerified: diff","subtype":"success","session_id":"rev-1"}\n'
+	printf '{"result":"","structured_output":{"files_read":[],"findings":[],"verdict":"ship","verified":"diff"},"subtype":"success","session_id":"rev-1"}\n'
 	;;
 esac
 `)

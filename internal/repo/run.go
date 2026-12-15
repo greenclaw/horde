@@ -68,10 +68,11 @@ func RealPath(p string) string {
 
 // ClaudeResult is the JSON a claude -p run prints.
 type ClaudeResult struct {
-	Result   string `json:"result"`
-	Subtype  string `json:"subtype"`
-	IsError  bool   `json:"is_error"`
-	RawUsage struct {
+	Result           string          `json:"result"`
+	StructuredOutput json.RawMessage `json:"structured_output"` // the answer of a --json-schema run; absent when it did not meet the schema
+	Subtype          string          `json:"subtype"`
+	IsError          bool            `json:"is_error"`
+	RawUsage         struct {
 		In          int `json:"input_tokens"`
 		Out         int `json:"output_tokens"`
 		CacheCreate int `json:"cache_creation_input_tokens"`
