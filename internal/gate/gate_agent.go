@@ -914,7 +914,10 @@ func decodeReview(raw json.RawMessage) (structuredReview, error) {
 func (rv structuredReview) render() string {
 	var b strings.Builder
 	for i, f := range rv.Findings {
-		loc := f.File
+		loc := strings.TrimSpace(f.File)
+		if loc == "" { // a finding about no one file (the brief, a missing test) still parses
+			loc = "(no file)"
+		}
 		if f.Line > 0 {
 			loc += ":" + strconv.Itoa(f.Line)
 		}
