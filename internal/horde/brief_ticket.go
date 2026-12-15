@@ -15,8 +15,8 @@ import (
 var (
 	ticketLineRe = regexp.MustCompile(`(?m)^Ticket:(.*)$`)
 	ticketEndRe  = regexp.MustCompile(` {2,}Lead session:`)
-	// none with an empty reason (none -, none ()) or the placeholder's own <why>
-	ticketEmptyRe = regexp.MustCompile(`(?i)^none\s*(-\s*(<why>)?|\(\s*(<why>)?\s*\))?$`)
+	// none - <text> or none (<text>): the only values starting with none that pass
+	ticketReasonRe = regexp.MustCompile(`(?i)^none(?: - (.+)| \((.+)\))$`)
 )
 
 // ticketPlaceholders are the brief template's Ticket placeholders, old and current.
@@ -53,8 +53,16 @@ func ticketless(brief []byte) bool {
 		}
 	}
 	v = strings.TrimSpace(v)
-	if v == "" || ticketEmptyRe.MatchString(v) {
+	if v == "" {
 		return true
+	}
+	if len(v) >= 4 && strings.EqualFold(v[:4], "none") {
+		m := ticketReasonRe.FindStringSubmatch(v)
+		if m == nil {
+			return true
+		}
+		why := strings.TrimSpace(m[1] + m[2])
+		return why == "" || why == "<why>" // the placeholder's own <why> is no reason
 	}
 	for _, p := range ticketPlaceholders {
 		if v == p {

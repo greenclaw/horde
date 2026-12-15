@@ -25,7 +25,13 @@ func TestTicketless(t *testing.T) {
 		"none ()":                   true,
 		"none - <why>":              true,
 		"none (<why>)":              true,
-		"none: a reason":            false,
+		"none:":                     true,
+		"none: x":                   true,
+		"none x":                    true,
+		"None - spike":              false,
+		"none ( )":                  true,
+		"nonesuch-1":                true,
+		"PROJ-12":                   false,
 		"https://example.invalid/1": false,
 	} {
 		brief := "# Task T1: x\nTicket: " + v + "     Lead session: lead     Base: main @ abc\n"
