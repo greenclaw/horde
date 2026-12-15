@@ -134,6 +134,9 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 	case m == nil || string(m[1]) != "session":
 		return refuse("brief Mode must be session: an executor launched here is a child session in its own worktree")
 	}
+	if why := ticketRefusal(main, text); why != "" {
+		return refuse("%s", why)
+	}
 	for _, name := range []string{"stop-check.json", "report.json"} {
 		if _, err := os.Lstat(filepath.Join(dir, name)); err == nil {
 			return refuse("task already has %s", name)
