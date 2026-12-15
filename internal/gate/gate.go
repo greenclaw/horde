@@ -144,9 +144,12 @@ func RunGate(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	var regenTo, postTo string
 	if err := treeAt(sc.Tree, sc.Head); err != nil {
 		// a lead's horde commit of Post-accept paths moved the clean tree on from the claimed head; the claim stands for
-		// that tip (repo.PostAcceptOnly, as horde ship's PostAcceptRefusal). An unreadable profile means no globs here:
-		// the refusals keep today's order and the profile's own refusal comes below.
-		profile, _ := os.ReadFile(filepath.Join(dir, "..", "..", "profile.md"))
+		// that tip (repo.PostAcceptOnly, as horde ship's PostAcceptRefusal). An unreadable profile cannot tell such
+		// commits apart, and a new claim would not help: named here, while an unmoved tree keeps the refusal below.
+		profile, perr := os.ReadFile(filepath.Join(dir, "..", "..", "profile.md"))
+		if perr != nil && !errors.Is(perr, os.ErrNotExist) {
+			return refuse("%v; Post-accept commits cannot be told apart: %v", err, perr)
+		}
 		if postTo = postAcceptTip(sc, repo.ParsePostAcceptPaths(profile)); postTo == "" {
 			// else a regeneration moved the tree to its merge; the claim stands for it (regen.json, repo.RegenMerged)
 			to, rerr := regenHead(dir, sc, eff.resolve)
@@ -251,11 +254,6 @@ func RunGate(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 		fmt.Fprintf(stdout, "waiting for the executor's answers to %s\ngate: waiting for the fix round\n", filepath.Base(r.File))
 		return 0
-	}
-	// fixRound's guard compares the round's head with g.head, the tip here: a round on the claimed head answered by a new
-	// claim without a commit is the lead's, as it is without the lead's Post-accept commits
-	if r, ok := lastRound(rows); ok && postTo != "" && r.Head == sc.Head {
-		return g.lead(fmt.Sprintf("the executor claimed again without a commit after %s; read its answers", filepath.Base(r.File)))
 	}
 	fmt.Fprintf(stdout, "gate: phase review, head %.7s\n", g.head)
 	return g.reviewPhase(kinds, model, rows, bad)

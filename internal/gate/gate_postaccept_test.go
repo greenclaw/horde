@@ -79,14 +79,16 @@ func recordDocs(t *testing.T, r *minorRig) (int, string) {
 	return code, b.String()
 }
 
-// A lead check recorded on the claimed head before the lead's docs commit still counts on the tip.
+// A lead check pass recorded on the claimed head before the lead's docs commit did not see those docs: it does not
+// carry to the tip, and the lead records it again.
 func TestGatePostAcceptLeadCheckRecordedBefore(t *testing.T) {
-	_, out, code := postAcceptRigWith(t, "Lead checks before ship: docs\n", func(r *minorRig) {
+	r, out, code := postAcceptRigWith(t, "Lead checks before ship: docs\n", func(r *minorRig) {
 		if code, out := recordDocs(t, r); code != 0 {
 			t.Fatalf("record: %d %s", code, out)
 		}
+		time.Sleep(1100 * time.Millisecond) // the docs commit lands in a later second than the record
 	}, "docs/a.md")
-	if code != 0 || !strings.HasSuffix(out, "gate: clean, ready for the lead's ship\n") {
+	if code != 3 || !strings.Contains(out, "lead check docs on ") || !strings.Contains(out, "its pass record is on "+r.headSHA[:7]+", not the head") {
 		t.Fatalf("%d %s", code, out)
 	}
 }
@@ -176,5 +178,59 @@ func TestGatePostAcceptProfileReadOrder(t *testing.T) {
 	var b strings.Builder
 	if code := RunGate([]string{r.taskDir}, strings.NewReader(""), &b, &b); code != 1 || !strings.Contains(b.String(), "the brief names no \"Base: <branch> @ <commit>\"") {
 		t.Fatalf("%d %s", code, b.String())
+	}
+}
+
+// A fail the lead records on the post-accept tip is the tip's and goes out as a fix round with the lead's notes.
+func TestGatePostAcceptLeadCheckFailRecordedAfter(t *testing.T) {
+	r, _, _ := postAcceptRigWith(t, "Lead checks before ship: docs\n", nil, "docs/a.md")
+	recordDocsAs(t, r, "fail")
+	tip := testkit.Git(t, r.worktree, "rev-parse", "HEAD")
+	if rec := testkit.Read(t, filepath.Join(r.taskDir, "preship", "docs.json")); !strings.Contains(rec, `"head": "`+tip+`"`) {
+		t.Fatalf("the fail is not on the tip: %s", rec)
+	}
+	var b strings.Builder
+	code := RunGate([]string{r.taskDir}, strings.NewReader(""), &b, &b)
+	round, err := os.ReadFile(filepath.Join(r.taskDir, "fix-round-1.md"))
+	if err != nil || !strings.Contains(string(round), "- [docs] docs stale") {
+		t.Fatalf("%d %s\nround: %s %v", code, b.String(), round, err)
+	}
+}
+
+// A moved tree with an unreadable profile names the profile error, not a new claim that would not help.
+func TestGatePostAcceptUnreadableProfile(t *testing.T) {
+	r, _, _ := postAcceptRig(t, "docs/a.md")
+	profile := filepath.Join(r.mainDir, ".horde", "profile.md")
+	if err := os.Remove(profile); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(profile, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// past the docs file's mtime, else acceptance names the profile error first
+	writeMinorStopCheck(t, r.taskDir, r.worktree, r.headSHA, 2*time.Second)
+	var b strings.Builder
+	code := RunGate([]string{r.taskDir}, strings.NewReader(""), &b, &b)
+	if code != 1 || !strings.Contains(b.String(), "moved from the accepted head") || !strings.Contains(b.String(), "profile.md: is a directory") || strings.Contains(b.String(), "claim completion again") {
+		t.Fatalf("%d %s", code, b.String())
+	}
+}
+
+// The re-claim guard is fixRound's: with no fix round to send (the lead recorded a clean review on the claimed head
+// after the executor's answer), a round on the claimed head does not stop the gate.
+func TestGatePostAcceptReclaimThenCleanReview(t *testing.T) {
+	_, out, code := postAcceptRigWith(t, "", func(r *minorRig) {
+		round := filepath.Join(r.taskDir, "fix-round-1.md")
+		testkit.Write(t, round, "- [review] F1 b.txt:1: stale\n")
+		sends := filepath.Join(r.taskDir, "sends.jsonl")
+		testkit.Write(t, sends, testkit.Read(t, sends)+testkit.JsonLine(t, executor.SendRow{
+			At: time.Now().Add(-5 * time.Second).UTC().Format(time.RFC3339), Kind: "message", File: round, Head: r.headSHA, Result: "landed",
+		}))
+		if _, err := RecordReview(r.taskDir, "reviewer", testkit.ReviewFile(t, testkit.GateClean), r.headSHA, &strings.Builder{}); err != nil {
+			t.Fatal(err)
+		}
+	}, "docs/a.md")
+	if code != 0 || !strings.HasSuffix(out, "gate: clean, ready for the lead's ship\n") {
+		t.Fatalf("%d %s", code, out)
 	}
 }
