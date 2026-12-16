@@ -233,7 +233,7 @@ func TestBeckExcludesReviewCommands(t *testing.T) {
 	if !strings.Contains(role, "run horde gate, critique, review, model and ship bare") {
 		t.Errorf("role text lacks the bare-command sentence: %s", role)
 	}
-	if !strings.Contains(role, "horde ship <task dir>") {
+	if !strings.Contains(role, "horde ship <task dir>") || !strings.Contains(role, "started any other way runs sandboxed and fails") {
 		t.Errorf("role text lacks horde ship: %s", role)
 	}
 }
