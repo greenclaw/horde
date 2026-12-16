@@ -84,6 +84,7 @@ func TestCleanNotes(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "brief.md"), []byte("## Done when\n- `go test ./x`\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("HORDE_BECK_REPO", "")
 	link := filepath.Join(t.TempDir(), "link")
 	if err := os.Symlink(dir, link); err != nil {
 		t.Fatal(err)
@@ -93,6 +94,13 @@ func TestCleanNotes(t *testing.T) {
 	if real, _ := filepath.EvalSymlinks(dir); out.String() != "gate: note: docs edits after acceptance (docs/**) go in with horde commit "+real+" -m <message>\n" {
 		t.Errorf("symlinked dir: %q", out.String())
 	}
+	out.Reset()
+	t.Setenv("HORDE_BECK_REPO", "/x")
+	(&gateRun{dir: link, stdout: &out}).cleanNotes([]byte("Post-accept paths: docs/**\n"))
+	if out.String() != "gate: note: docs edits after acceptance (docs/**) go to the executor as a fix round with a - [docs] line (horde commit is refused in a beck)\n" {
+		t.Errorf("in a beck: %q", out.String())
+	}
+	t.Setenv("HORDE_BECK_REPO", "")
 	out.Reset()
 	(&gateRun{dir: link, stdout: &out}).cleanNotes([]byte("Ship command: merge\nPost-accept paths: docs/**\n"))
 	if out.String() != "" {

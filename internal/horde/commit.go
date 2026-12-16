@@ -33,6 +33,11 @@ func runCommit(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, commitUsage)
 		return 64
 	}
+	if os.Getenv(beckRepoEnv) != "" { // the sandbox denies the executor's git dir: say so before git does, late
+		fmt.Fprintln(stderr, "commit: refused: a beck runs horde commit inside its sandbox, where git cannot write the executor's git dir; "+
+			"send the executor a fix round with the docs change (fix-round-<N>.md with a - [docs] line, then horde send <task dir> fix-round-<N>.md)")
+		return 1
+	}
 	refuse := func(format string, a ...any) int {
 		fmt.Fprintf(stderr, "horde: commit: "+format+"\n", a...)
 		return 1
@@ -179,8 +184,8 @@ const commitTimeout = 10 * time.Minute
 
 // commitGitConfig holds for every git process horde commit starts, its own and ship.PostAcceptRefusal's. The executor
 // can write the repository's git dir (hooks, config) and the lead runs horde commit with its own rights: no hook, no
-// fsmonitor, no pager and no signing program of the repository's may run (repo.SafeGit). A beck runs it inside its
-// sandbox (it is not in beckExcluded), so planted code gains nothing there either.
+// fsmonitor, no pager and no signing program of the repository's may run (repo.SafeGit). A beck is refused (it is not in
+// beckExcluded, so it would run sandboxed).
 var commitGitConfig = repo.SafeGit
 
 // withGitConfig puts repo.GitConfigEnv's entries for kv into this process's environment and returns the undo. horde
