@@ -65,7 +65,8 @@ func isolateHome(dir string) {
 	}
 	// On Linux these override the HOME-based user dirs (os.UserConfigDir, os.UserCacheDir, repo.DataDir, git's
 	// config); with them unset every such dir falls under the new HOME.
-	for _, k := range []string{"XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"} {
+	for _, k := range []string{"XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME",
+		"HORDE_BECK_REPO"} { // tests run from a beck must not take its refusals and notes
 		os.Unsetenv(k)
 	}
 	claude := filepath.Join(dir, ".claude")

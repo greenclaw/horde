@@ -84,7 +84,6 @@ func TestCleanNotes(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "brief.md"), []byte("## Done when\n- `go test ./x`\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("HORDE_BECK_REPO", "")
 	link := filepath.Join(t.TempDir(), "link")
 	if err := os.Symlink(dir, link); err != nil {
 		t.Fatal(err)
