@@ -94,6 +94,13 @@ func TestCleanNotes(t *testing.T) {
 		t.Errorf("symlinked dir: %q", out.String())
 	}
 	out.Reset()
+	t.Setenv("HORDE_BECK_REPO", "/x")
+	(&gateRun{dir: link, stdout: &out}).cleanNotes([]byte("Post-accept paths: docs/**\n"))
+	if out.String() != "gate: note: docs edits after acceptance (docs/**) go to the executor as a fix round with a - [docs] line (horde commit is refused in a beck)\n" {
+		t.Errorf("in a beck: %q", out.String())
+	}
+	t.Setenv("HORDE_BECK_REPO", "")
+	out.Reset()
 	(&gateRun{dir: link, stdout: &out}).cleanNotes([]byte("Ship command: merge\nPost-accept paths: docs/**\n"))
 	if out.String() != "" {
 		t.Errorf("Ship command merge: %q", out.String())

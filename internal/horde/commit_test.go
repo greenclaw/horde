@@ -272,6 +272,23 @@ func TestCommitRefusesNestedRepository(t *testing.T) {
 	}
 }
 
+func TestCommitRefusesInABeck(t *testing.T) {
+	r := commitRig(t, commitProfile)
+	r.put(map[string]string{"docs/a.md": "a\n"})
+	t.Setenv(beckRepoEnv, r.main)
+	const want = "commit: refused: a beck runs horde commit inside its sandbox, where git cannot write the executor's git dir; " +
+		"send the executor a fix round with the docs change (fix-round-<N>.md with a - [docs] line, then horde send <task dir> fix-round-<N>.md)\n"
+	// a task dir that does not exist is refused the same way: nothing is resolved first
+	for _, task := range []string{r.task, filepath.Join(t.TempDir(), "none")} {
+		if code, out := horde(t, "commit", task, "-m", "docs: a"); code != 1 || out != want {
+			t.Errorf("%s: %d %q", task, code, out)
+		}
+	}
+	if tip := testkit.Git(t, r.main, "rev-parse", r.branch); tip != r.head {
+		t.Errorf("committed: %s", tip)
+	}
+}
+
 func TestCommitUsage(t *testing.T) {
 	r := commitRig(t, commitProfile)
 	for _, args := range [][]string{{}, {r.task}, {r.task, "-m"}, {"-m", "x"}, {r.task, "x", "-m", "y"}} {
@@ -281,7 +298,7 @@ func TestCommitUsage(t *testing.T) {
 	}
 }
 
-// horde commit runs git in a tree whose hooks and config a beck could plant: a beck runs it inside its sandbox.
+// horde commit runs git in a tree whose hooks and config a beck could plant: it stays sandboxed, and refuses there.
 func TestBeckRunsHordeCommitInsideTheSandbox(t *testing.T) {
 	if slices.ContainsFunc(beckExcluded, func(c string) bool { return strings.HasPrefix(c, "horde commit") }) {
 		t.Errorf("beckExcluded = %q", beckExcluded)

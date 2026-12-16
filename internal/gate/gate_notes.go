@@ -18,7 +18,11 @@ func (g *gateRun) cleanNotes(profile []byte) {
 	// Ship command merge ships only the accepted head, so a post-accept commit would be refused (ship.shipOne).
 	if paths := profileKey(profile, "Post-accept paths"); paths != "" && profileKey(profile, "Ship command") != "merge" {
 		if dir, err := filepath.Abs(g.dir); err == nil { // a command the lead can run from anywhere
-			fmt.Fprintf(g.stdout, "gate: note: docs edits after acceptance (%s) go in with horde commit %s -m <message>\n", paths, repo.Canon(dir))
+			if os.Getenv("HORDE_BECK_REPO") != "" { // beckRepoEnv in internal/horde: horde commit refuses in a beck
+				fmt.Fprintf(g.stdout, "gate: note: docs edits after acceptance (%s) go to the executor as a fix round with a - [docs] line (horde commit is refused in a beck)\n", paths)
+			} else {
+				fmt.Fprintf(g.stdout, "gate: note: docs edits after acceptance (%s) go in with horde commit %s -m <message>\n", paths, repo.Canon(dir))
+			}
 		}
 	}
 	tests := profileKey(profile, "Tests")
