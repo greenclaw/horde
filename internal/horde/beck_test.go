@@ -230,8 +230,11 @@ func TestBeckExcludesReviewCommands(t *testing.T) {
 		}
 	}
 	role := testkit.Read(t, strings.TrimSuffix(strings.TrimSpace(out.String()), ".json")+".md")
-	if !strings.Contains(role, "run horde gate, critique, review and model bare") {
+	if !strings.Contains(role, "run horde gate, critique, review, model and ship bare") {
 		t.Errorf("role text lacks the bare-command sentence: %s", role)
+	}
+	if !strings.Contains(role, "horde ship <task dir>") {
+		t.Errorf("role text lacks horde ship: %s", role)
 	}
 }
 
