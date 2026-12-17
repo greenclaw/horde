@@ -1,0 +1,141 @@
+package hooks
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"horde/internal/testkit"
+)
+
+// put writes path, creating its directory.
+func put(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, path, body)
+}
+
+// taskTree makes a main checkout with .horde/HORDE.md and a linked worktree on branch, returning both.
+func taskTree(t *testing.T, branch string) (mainDir, tree string) {
+	t.Helper()
+	mainDir, _ = testkit.Repo(t)
+	put(t, filepath.Join(mainDir, ".horde", "HORDE.md"), "contract\n")
+	tree = filepath.Join(mainDir, ".worktrees", strings.ReplaceAll(branch, "/", "-"))
+	testkit.Git(t, mainDir, "worktree", "add", "-q", "-b", branch, tree)
+	return mainDir, tree
+}
+
+// sessionStart feeds testdata/session-start-<source>.json with cwd set and returns additionalContext.
+func sessionStart(t *testing.T, source, cwd string) string {
+	t.Helper()
+	ev := strings.ReplaceAll(testkit.Read(t, filepath.Join("testdata", "session-start-"+source+".json")), "{{CWD}}", cwd)
+	code, out := hookRun(t, "session-start", ev)
+	var parsed sessionStartOutput
+	if code != 0 || json.Unmarshal([]byte(out), &parsed) != nil {
+		t.Fatalf("(%d, %q)", code, out)
+	}
+	return parsed.HookSpecificOutput.AdditionalContext
+}
+
+func plainContext(mainDir string) string {
+	return "This repository uses horde, a delegation contract. Read " + filepath.Join(mainDir, ".horde", "HORDE.md") + " at ticket take-up and before you hand work to another agent or session, and use the `delegate` skill."
+}
+
+func TestSessionStartTaskBlock(t *testing.T) {
+	mainDir, tree := taskTree(t, "feature/task/T1")
+	taskDir := filepath.Join(mainDir, ".horde", "tasks", "T1")
+	brief := filepath.Join(taskDir, "brief.md")
+	put(t, brief, "# Task T1\n")
+	put(t, filepath.Join(taskDir, "fix-round-1.md"), "- [review] old\n")
+	put(t, filepath.Join(taskDir, "fix-round-2.md"), "- [review] x\n")
+	put(t, filepath.Join(taskDir, "report.json"), `{"status": "done"}`)
+	head := strings.TrimSpace(testkit.Git(t, tree, "rev-parse", "HEAD"))[:12]
+	round := filepath.Join(taskDir, "fix-round-2.md")
+	wantBlock := "\n\nTask T1. Brief: " + brief + ". Branch feature/task/T1 at " + head + ".\n" +
+		"Fix round: " + round + ", open.\n" +
+		"Report: " + filepath.Join(taskDir, "report.json") + ", status done.\n" +
+		"Re-read the brief and the open fix round before going on."
+
+	for _, src := range []string{"compact", "resume"} {
+		t.Run(src, func(t *testing.T) {
+			if got, want := sessionStart(t, src, tree), plainContext(mainDir)+wantBlock; got != want {
+				t.Errorf("got %q\nwant %q", got, want)
+			}
+		})
+	}
+	t.Run("startup prints only the plain line", func(t *testing.T) {
+		if got := sessionStart(t, "startup", tree); got != plainContext(mainDir) {
+			t.Errorf("got %q", got)
+		}
+	})
+	t.Run("compact in the main checkout prints only the plain line", func(t *testing.T) {
+		if got := sessionStart(t, "compact", mainDir); got != plainContext(mainDir) {
+			t.Errorf("got %q", got)
+		}
+	})
+	t.Run("a later passing claim answers the round", func(t *testing.T) {
+		sent := time.Now().Add(-time.Hour).UTC()
+		put(t, filepath.Join(taskDir, "sends.jsonl"),
+			`{"at":"`+sent.Format(time.RFC3339)+`","kind":"fix-round","file":"`+round+`"}`+"\n"+
+				`{"at":"`+sent.Add(-time.Hour).Format(time.RFC3339)+`","kind":"message","file":"fix-round-2.md"}`+"\n")
+		put(t, filepath.Join(taskDir, "stop-check.json"), `{"ok": true, "head": "abcdef0123456789", "checked_at": "`+sent.Add(time.Minute).Format(time.RFC3339Nano)+`"}`)
+		defer os.Remove(filepath.Join(taskDir, "stop-check.json"))
+		got := sessionStart(t, "compact", tree)
+		if !strings.Contains(got, "Fix round: "+round+", answered by the claim at abcdef012345.") {
+			t.Errorf("got %q", got)
+		}
+		// A claim before the newest send leaves it open.
+		put(t, filepath.Join(taskDir, "stop-check.json"), `{"ok": true, "head": "abcdef0123456789", "checked_at": "`+sent.Add(-time.Minute).Format(time.RFC3339Nano)+`"}`)
+		if got := sessionStart(t, "compact", tree); !strings.Contains(got, round+", open.") {
+			t.Errorf("got %q", got)
+		}
+	})
+	t.Run("a claim without a sends row is dated against the round file", func(t *testing.T) {
+		os.Remove(filepath.Join(taskDir, "sends.jsonl"))
+		put(t, filepath.Join(taskDir, "stop-check.json"), `{"ok": false, "head": "abc", "checked_at": "`+time.Now().Add(time.Hour).Format(time.RFC3339Nano)+`"}`)
+		if got := sessionStart(t, "compact", tree); !strings.Contains(got, round+", open.") {
+			t.Errorf("failed claim: got %q", got)
+		}
+		put(t, filepath.Join(taskDir, "stop-check.json"), `{"ok": true, "head": "abc", "checked_at": "`+time.Now().Add(time.Hour).Format(time.RFC3339Nano)+`"}`)
+		if got := sessionStart(t, "compact", tree); !strings.Contains(got, round+", answered by the claim at abc.") {
+			t.Errorf("passing claim: got %q", got)
+		}
+		os.Remove(filepath.Join(taskDir, "stop-check.json"))
+	})
+	t.Run("no report and no rounds", func(t *testing.T) {
+		for _, f := range []string{"report.json", "fix-round-1.md", "fix-round-2.md"} {
+			os.Remove(filepath.Join(taskDir, f))
+		}
+		want := plainContext(mainDir) + "\n\nTask T1. Brief: " + brief + ". Branch feature/task/T1 at " + head + ".\nReport: no report yet.\nRe-read the brief and the open fix round before going on."
+		if got := sessionStart(t, "compact", tree); got != want {
+			t.Errorf("got %q\nwant %q", got, want)
+		}
+	})
+	t.Run("missing brief prints only the plain line", func(t *testing.T) {
+		os.Remove(brief)
+		if got := sessionStart(t, "compact", tree); got != plainContext(mainDir) {
+			t.Errorf("got %q", got)
+		}
+	})
+}
+
+func TestSessionStartTaskBlockBranchForms(t *testing.T) {
+	for _, c := range []struct {
+		branch string
+		block  bool
+	}{{"task/T1", true}, {"feature/x", false}, {"feature/task/T2", false}} {
+		t.Run(c.branch, func(t *testing.T) {
+			mainDir, tree := taskTree(t, c.branch)
+			put(t, filepath.Join(mainDir, ".horde", "tasks", "T1", "brief.md"), "# T1\n")
+			got := sessionStart(t, "compact", tree)
+			if has := strings.Contains(got, "Task T1. Brief:"); has != c.block {
+				t.Errorf("block=%v, got %q", has, got)
+			}
+		})
+	}
+}

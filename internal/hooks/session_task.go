@@ -1,0 +1,129 @@
+package hooks
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"horde/internal/repo"
+	"horde/internal/report"
+)
+
+var (
+	taskBranchRe = regexp.MustCompile(`^(?:feature/)?task/([A-Za-z0-9][A-Za-z0-9._-]*)$`)
+	roundFileRe  = regexp.MustCompile(`^fix-round-([0-9]+)\.md$`)
+)
+
+// taskBlock is the text a session-start event after a compaction or resume adds in a task worktree: the task id and brief,
+// the branch head, the newest fix round and whether a later claim answered it, the report state. Empty when cwd is not a
+// task worktree; a read error drops only its own line. One git call, no network.
+func taskBlock(cwd, main string) string {
+	out, err := repo.GitOut("-C", cwd, "rev-parse", "--show-toplevel", "HEAD", "--abbrev-ref", "HEAD")
+	if err != nil {
+		return ""
+	}
+	parts := strings.Split(strings.TrimSpace(out), "\n")
+	if len(parts) != 3 {
+		return ""
+	}
+	top, head, branch := parts[0], parts[1], parts[2]
+	m := taskBranchRe.FindStringSubmatch(branch)
+	if m == nil || repo.SamePath(top, main) {
+		return ""
+	}
+	id := m[1]
+	dir := filepath.Join(main, ".horde", "tasks", id)
+	brief := filepath.Join(dir, "brief.md")
+	if fi, err := os.Stat(brief); err != nil || !fi.Mode().IsRegular() {
+		return ""
+	}
+	lines := []string{"Task " + id + ". Brief: " + brief + ". Branch " + branch + " at " + short(head) + "."}
+	if l := roundLine(dir); l != "" {
+		lines = append(lines, l)
+	}
+	lines = append(lines, reportLine(dir))
+	lines = append(lines, "Re-read the brief and the open fix round before going on.")
+	return strings.Join(lines, "\n")
+}
+
+func short(sha string) string {
+	if len(sha) > 12 {
+		return sha[:12]
+	}
+	return sha
+}
+
+// roundLine names the newest fix-round-<N>.md and whether a passing claim came after it was sent (the newest
+// message or fix-round row of sends.jsonl for that file, else the file's mtime).
+func roundLine(dir string) string {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return ""
+	}
+	best, name := -1, ""
+	for _, e := range entries {
+		if m := roundFileRe.FindStringSubmatch(e.Name()); m != nil {
+			if n, err := strconv.Atoi(m[1]); err == nil && n > best {
+				best, name = n, e.Name()
+			}
+		}
+	}
+	if name == "" {
+		return ""
+	}
+	path := filepath.Join(dir, name)
+	sent, ok := lastSent(dir, name)
+	if !ok {
+		fi, err := os.Stat(path)
+		if err != nil {
+			return ""
+		}
+		sent = fi.ModTime()
+	}
+	var sc report.StopCheck
+	if b, err := os.ReadFile(filepath.Join(dir, "stop-check.json")); err == nil && json.Unmarshal(b, &sc) == nil && sc.OK {
+		if at, err := time.Parse(time.RFC3339Nano, sc.CheckedAt); err == nil && at.After(sent) {
+			return "Fix round: " + path + ", answered by the claim at " + short(sc.Head) + "."
+		}
+	}
+	return "Fix round: " + path + ", open."
+}
+
+// lastSent is the time of the newest message or fix-round row of sends.jsonl whose file is name.
+func lastSent(dir, name string) (time.Time, bool) {
+	b, err := os.ReadFile(filepath.Join(dir, "sends.jsonl"))
+	if err != nil {
+		return time.Time{}, false
+	}
+	var last time.Time
+	found := false
+	for _, l := range strings.Split(string(b), "\n") {
+		var row struct{ At, Kind, File string }
+		if json.Unmarshal([]byte(l), &row) != nil || (row.Kind != "message" && row.Kind != "fix-round") || filepath.Base(row.File) != name {
+			continue
+		}
+		if at, err := time.Parse(time.RFC3339Nano, row.At); err == nil && (!found || at.After(last)) {
+			last, found = at, true
+		}
+	}
+	return last, found
+}
+
+func reportLine(dir string) string {
+	path := filepath.Join(dir, "report.json")
+	b, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return "Report: no report yet."
+	}
+	var r struct {
+		Status string `json:"status"`
+	}
+	if err != nil || json.Unmarshal(b, &r) != nil || r.Status == "" {
+		return "Report: " + path + "."
+	}
+	return "Report: " + path + ", status " + r.Status + "."
+}
