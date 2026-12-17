@@ -87,8 +87,8 @@ func doneCandidate(taskDir string) (ok, hookless bool) {
 	return err == nil && sc.Head != "", false
 }
 
-// hooklessIdle: the task's agent-deck sessions (on its worktree, or titled with its id under the main checkout) name a
-// tool other than claude and none is live. No session at all is false: nothing says the executor had no hooks.
+// hooklessIdle: the task's agent-deck sessions (ship.TaskSession) name a tool other than claude and none is live. No
+// session at all is false: nothing says the executor had no hooks (horde records no harness of its own).
 func hooklessIdle(wd *watchDeck, repoMain, id string) (bool, error) {
 	wts, err := wd.repoWorktrees(repoMain)
 	if err != nil {
@@ -98,13 +98,9 @@ func hooklessIdle(wd *watchDeck, repoMain, id string) (bool, error) {
 	if wt, err := deck.WorktreeByTask(wts, id); err == nil {
 		tree = wt.Path
 	}
-	under := func(p string) bool {
-		rel, err := filepath.Rel(repo.Canon(repoMain), repo.Canon(filepath.Dir(p)))
-		return err == nil && rel != ".." && !strings.HasPrefix(rel, "../")
-	}
 	found := false
 	for _, s := range wd.sessions {
-		if !(tree != "" && repo.SamePath(s.Path, tree) || s.Title == id && s.Path != "" && under(s.Path)) {
+		if !ship.TaskSession(repoMain, tree, id, s.Title, s.Path) {
 			continue
 		}
 		if s.Tool == "" || isClaudeSession(s) {
@@ -213,12 +209,11 @@ func closeMerged(repoTasks map[string][]string, state *watchState, say, warn fun
 			state.DoneTried[taskDir] = time.Now()
 			if hookless {
 				tip, err := ship.BranchHead(taskDir)
-				if errors.Is(err, ship.ErrNoOwnWork) { // its branch holds nothing to prove: not a candidate
-					open = append(open, id)
-					continue
-				}
+				// no branch, or one whose work cannot be told from the base's (a fast-forward): unprovable, done never runs
 				if why := "no task branch: nothing to prove the merge by"; err != nil || tip == "" {
-					if err != nil {
+					if errors.Is(err, ship.ErrNoOwnWork) {
+						why = err.Error() + " (empty, or fast-forwarded into the base)"
+					} else if err != nil {
 						why = repo.CollapseSpace(err.Error())
 					}
 					open = append(open, id)

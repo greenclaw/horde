@@ -551,6 +551,7 @@ func TestDoneWithoutStopCheckRefusesTwoSessions(t *testing.T) {
 func TestDoneWithoutStopCheckRecordsTheBranchTip(t *testing.T) {
 	r := newDoneRig(t)
 	os.Remove(filepath.Join(r.task, "stop-check.json"))
+	r.sessions(r.toolSession("antigravity"))
 	testkit.Git(t, r.main, "merge", "-q", "--no-ff", "-m", "merge", r.branch)
 	code, out := horde(t, "done", r.task)
 	rec, ok := r.record()
@@ -559,10 +560,30 @@ func TestDoneWithoutStopCheckRecordsTheBranchTip(t *testing.T) {
 	}
 }
 
+// toolSession is the executor's row naming its tool.
+func (r *doneRig) toolSession(tool string) string {
+	return fmt.Sprintf(`{"id":"ad-1","title":"T1","path":%q,"profile":"default","tool":%q}`, r.tree, tool)
+}
+
+// A Claude executor without a stop check has not claimed: its merged branch is never recorded, whoever runs horde done.
+func TestDoneWithoutStopCheckNeverRecordsAClaudeTask(t *testing.T) {
+	for _, row := range []string{"claude", ""} {
+		r := newDoneRig(t)
+		os.Remove(filepath.Join(r.task, "stop-check.json"))
+		r.sessions(r.toolSession(row))
+		testkit.Git(t, r.main, "merge", "-q", "--no-ff", "-m", "merge", r.branch)
+		code, out := horde(t, "done", r.task)
+		if _, ok := r.record(); code != 1 || ok || !r.hasBranch() || !strings.Contains(out, "no recorded head") {
+			t.Errorf("tool %q: %d record %v branch %v\n%s", row, code, ok, r.hasBranch(), out)
+		}
+	}
+}
+
 // A branch whose tip is on the base's first-parent line (fast-forwarded) holds nothing that tells its work from the base's.
 func TestDoneWithoutStopCheckOrOwnWorkKeepsBranch(t *testing.T) {
 	r := newDoneRig(t)
 	os.Remove(filepath.Join(r.task, "stop-check.json"))
+	r.sessions(r.toolSession("antigravity"))
 	testkit.Git(t, r.main, "merge", "-q", "--ff-only", r.branch)
 	code, out := horde(t, "done", r.task)
 	if _, ok := r.record(); code != 1 || ok || r.hasTree() || !r.hasBranch() || !strings.Contains(out, "no recorded head") || lastOf(out) != "done: left branch "+r.branch {

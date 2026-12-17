@@ -170,6 +170,12 @@ func recordMerged(task, baseSHA, base, into string, w io.Writer) bool {
 	}
 	sc, err := report.ReadStopCheck(task) // validates the head: it goes to git below
 	if errors.Is(err, os.ErrNotExist) {   // an executor without Claude hooks writes none: its branch tip is the head
+		// a Claude executor writes report.json at its start and no stop check until it claims: still working
+		if ok, err := hooklessTask(task); err != nil {
+			return none(err)
+		} else if !ok {
+			return true
+		}
 		tip, err := branchHead(task, base, baseSHA)
 		if errors.Is(err, ErrNoOwnWork) || err == nil && tip == "" {
 			return true
@@ -308,6 +314,55 @@ func (l leftover) isAncestor(a, b string) (bool, error) {
 		return false, nil
 	}
 	return err == nil, err
+}
+
+// TaskSession: an agent-deck session at path, titled title, is the task's: on its worktree tree (when there is one),
+// or titled with its id at a path below the main checkout (the main checkout itself is the lead's, never an executor's).
+func TaskSession(main, tree, id, title, path string) bool {
+	if path == "" {
+		return false
+	}
+	if tree != "" && repo.SamePath(path, tree) {
+		return true
+	}
+	rel, err := filepath.Rel(repo.Canon(main), repo.Canon(filepath.Dir(path)))
+	return title == id && err == nil && rel != ".." && !strings.HasPrefix(rel, "../")
+}
+
+// hooklessTask: the task has agent-deck sessions (TaskSession) and every one names a tool other than claude, so its
+// executor ran without Claude hooks and writes no stop check. No session, a claude one or one without a tool: false.
+func hooklessTask(task string) (bool, error) {
+	common, err := repo.CommonDirBy(func(args ...string) (string, error) { return repo.DoneRun(".", "git", args...) }, task)
+	if err != nil {
+		return false, err
+	}
+	main, id := filepath.Dir(common), filepath.Base(task)
+	wts, err := deck.ListWorktrees(main)
+	if err != nil {
+		return false, err
+	}
+	tree := ""
+	if wt, err := deck.WorktreeByTask(wts, id); err == nil {
+		tree = wt.Path
+	}
+	var rows []struct {
+		deck.DeckSession
+		Tool string `json:"tool"`
+	}
+	if err := deck.ListAll(&rows); err != nil {
+		return false, err
+	}
+	found := false
+	for _, r := range rows {
+		if !TaskSession(main, tree, id, r.Title, r.Path) {
+			continue
+		}
+		if r.Tool == "" || r.Tool == "claude" {
+			return false, nil
+		}
+		found = true
+	}
+	return found, nil
 }
 
 // proveMerged names the ref that holds the task's work; the error says why there is no record.

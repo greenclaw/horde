@@ -430,4 +430,47 @@ func TestWatchNeverTouchesAClaudeTaskWithoutAStopCheck(t *testing.T) {
 	}
 }
 
+// A hookless branch fast-forwarded into the base holds nothing that tells its work from the base's: done never runs,
+// the lead hears of it after 3 days.
+func TestWatchFastForwardedHooklessTaskGetsTheNotice(t *testing.T) {
+	r, taskDir, _, _, origin := agyRig(t)
+	testkit.Git(t, r.main, "push", "-q", "origin", "feature/task/T1:main")
+	out := r.tick()
+	if r.sends() != 0 || repoFileExists(filepath.Join(taskDir, "ship.json")) || !strings.Contains(out, "fast-forwarded") {
+		t.Fatalf("first tick: sends %d:\n%s", r.sends(), out)
+	}
+	ageState(t, r, 73*time.Hour)
+	out = r.tick()
+	if msg := r.sent("lead-1"); r.sends() != 1 || !strings.Contains(msg, "horde close ") {
+		t.Fatalf("sends=%d message:\n%s\ntick:\n%s", r.sends(), msg, out)
+	}
+	if r.doneGhCalls() != 0 || strings.Contains(r.deckLog(), "remove exec-1") || !hasBranch(t, r.main) {
+		t.Errorf("horde done ran:\n%s", r.deckLog())
+	}
+	_ = origin
+}
+
+// The unproven notice keeps its offer through a failed agent-deck read, as the closed-task notice does.
+func TestWatchUnprovenNoticeSurvivesADeckReadFailure(t *testing.T) {
+	r, _, _, _, _ := agyRig(t)
+	r.tick()
+	ageState(t, r, 73*time.Hour)
+	r.tick()
+	if r.sends() != 1 {
+		t.Fatalf("sends=%d", r.sends())
+	}
+	all := testkit.Read(t, filepath.Join(r.fake, "all.json"))
+	if err := os.Remove(filepath.Join(r.fake, "all.json")); err != nil {
+		t.Fatal(err)
+	}
+	r.tick()
+	testkit.Write(t, filepath.Join(r.fake, "all.json"), all)
+	ageState(t, r, 0)
+	out := r.tick()
+	r.tick()
+	if r.sends() != 1 {
+		t.Fatalf("the notice was sent again after a deck failure: %d sends\n%s", r.sends(), out)
+	}
+}
+
 func repoFileExists(p string) bool { _, err := os.Stat(p); return err == nil }
