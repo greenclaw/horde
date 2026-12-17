@@ -286,8 +286,15 @@ func (l leftover) deleteBranch(base string, say func(string, ...any)) error {
 		if err == nil && l.into != "" {
 			say("--into %s is ignored: pull request pr:#%d proves the merge", l.into, ship.PR)
 		}
-	} else {
-		proof, err = l.inBase(base, tip)
+	} else if proof, err = l.inBase(base, tip); err != nil && l.head != "" {
+		if origin, oerr := l.hasOrigin(); oerr == nil && origin { // the pull request proof runs only with an origin
+			m, perr := l.prProof(l.branch, tip, base)
+			if perr == nil {
+				proof, err = m.proof(), nil
+			} else {
+				err = fmt.Errorf("%w; pull request: %w", err, perr)
+			}
+		}
 	}
 	if err != nil {
 		return err

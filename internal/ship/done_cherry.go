@@ -180,12 +180,12 @@ func recordMerged(task, baseSHA, base, into string, w io.Writer) bool {
 	if sc.Head == "" {
 		return true
 	}
-	proof, err := proveMerged(task, sc, baseSHA, base, into)
+	proof, pr, err := proveMerged(task, sc, baseSHA, base, into)
 	if err != nil {
 		return none(err)
 	}
 	now := time.Now().Format(time.RFC3339)
-	rec := ShipRecord{Command: "horde done", StartedAt: now, FinishedAt: now, LastLine: "DONE", OK: true, Head: sc.Head, Proof: proof}
+	rec := ShipRecord{Command: "horde done", StartedAt: now, FinishedAt: now, LastLine: "DONE", OK: true, Head: sc.Head, Proof: proof, PR: pr.number, PRHead: pr.head}
 	if err := repo.WriteJSONMode(filepath.Join(task, "ship.json"), rec, 0o600); err != nil { // one mode for ship.json, whoever writes it
 		fmt.Fprintf(w, "done: record not written: %v\n", err)
 		return false
@@ -195,34 +195,34 @@ func recordMerged(task, baseSHA, base, into string, w io.Writer) bool {
 }
 
 // proveMerged names the ref that holds the task's work; the error says why there is no record.
-func proveMerged(task string, sc report.StopCheck, baseSHA, base, into string) (string, error) {
+func proveMerged(task string, sc report.StopCheck, baseSHA, base, into string) (string, prMatch, error) {
 	common, err := repo.CommonDirBy(func(args ...string) (string, error) { return repo.DoneRun(".", "git", args...) }, task)
 	if err != nil {
-		return "", err
+		return "", prMatch{}, err
 	}
 	l := leftover{task: task, main: filepath.Dir(common), head: sc.Head}
 	if baseSHA == "" {
-		return "", errors.New("the brief's Base line names no commit")
+		return "", prMatch{}, errors.New("the brief's Base line names no commit")
 	}
 	start, err := repo.DoneRun(l.main, "git", "rev-parse", "--verify", baseSHA+"^{commit}")
 	if err != nil {
-		return "", err
+		return "", prMatch{}, err
 	}
 	// a head at or outside Base is "merged" without the task having done anything
 	noWork := errors.New("the stop check holds no commit of this task")
 	if sc.Dirty || start == l.head {
-		return "", noWork
+		return "", prMatch{}, noWork
 	}
 	if err := l.ancestor(start, l.head); err != nil {
 		var ee *exec.ExitError
 		if errors.As(err, &ee) && ee.ExitCode() == 1 { // 1 is "not an ancestor"; anything else is git failing
-			return "", noWork
+			return "", prMatch{}, noWork
 		}
-		return "", err
+		return "", prMatch{}, err
 	}
 	wts, err := deck.ListWorktrees(l.main)
 	if err != nil {
-		return "", err
+		return "", prMatch{}, err
 	}
 	// the task's own branch holds its head by definition: it proves nothing
 	own := taskBranches(filepath.Base(task))
@@ -233,12 +233,12 @@ func proveMerged(task string, sc report.StopCheck, baseSHA, base, into string) (
 	}
 	for _, name := range []string{base, into} {
 		if slices.Contains(own, name) {
-			return "", fmt.Errorf("%s is the task's own branch", name)
+			return "", prMatch{}, fmt.Errorf("%s is the task's own branch", name)
 		}
 	}
 	origin, err := l.hasOrigin()
 	if err != nil {
-		return "", err
+		return "", prMatch{}, err
 	}
 	if base == "" {
 		base = l.defaultBranch()
@@ -256,6 +256,19 @@ func proveMerged(task string, sc report.StopCheck, baseSHA, base, into string) (
 			l.into = into
 		}
 	}
+	proof, err := l.baseProof(own, base, origin, ignored)
+	if err == nil || !origin { // the pull request proof runs only when the base cannot prove it, and only with an origin
+		return proof, prMatch{}, err
+	}
+	m, perr := l.ownPRProof(own, base)
+	if perr != nil {
+		return "", prMatch{}, fmt.Errorf("%w; pull request: %w", err, perr)
+	}
+	return m.proof(), m, nil
+}
+
+// baseProof is proveMerged's proof by the base: the head and every task branch tip in it, by ancestry or patch.
+func (l leftover) baseProof(own []string, base string, origin bool, ignored error) (string, error) {
 	proof, err := l.inBase(base, l.head)
 	if err != nil {
 		var pe proofError
@@ -291,6 +304,38 @@ func proveMerged(task string, sc report.StopCheck, baseSHA, base, into string) (
 		}
 	}
 	return proof, nil
+}
+
+// ownPRProof proves every existing task branch through a merged pull request of it, as deleteBranch would; with no
+// task branch left, the stop check's head stands in for the tip under each of the task's branch names.
+func (l leftover) ownPRProof(own []string, base string) (prMatch, error) {
+	var m prMatch
+	var errs []string
+	found := false
+	for _, b := range own {
+		tip, err := l.branchTip(b)
+		if err != nil {
+			return prMatch{}, err
+		}
+		if tip == "" {
+			continue
+		}
+		found = true
+		if m, err = l.prProof(b, tip, base); err != nil {
+			return prMatch{}, err
+		}
+	}
+	if found {
+		return m, nil
+	}
+	for _, b := range own {
+		m, err := l.prProof(b, l.head, base)
+		if err == nil {
+			return m, nil
+		}
+		errs = append(errs, err.Error())
+	}
+	return prMatch{}, errors.New(strings.Join(errs, "; "))
 }
 
 // fetchedTip is where branch points: origin's, fetched, when there is an origin, else the local one.
