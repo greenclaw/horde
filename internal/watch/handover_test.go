@@ -200,6 +200,7 @@ func TestHandoverEmptyAndReadOnlyDataDir(t *testing.T) {
 	want := "Unfinished tasks:\n(none)\n\n" +
 		"Reminders:\n(none)\n\n" +
 		"Feedback (held or unclaimed):\n(none)\n\n" +
+		"Open owner questions:\n(none)\n\n" +
 		"Owner issues:\n(none: no GitHub origin)\n"
 	if out != want {
 		t.Fatalf("got:\n%s\nwant:\n%s", out, want)

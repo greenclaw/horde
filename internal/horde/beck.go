@@ -113,6 +113,7 @@ func beckName(args []string, i int) (part string, next int, ok bool) {
 var beckExcluded = []string{
 	"horde report *", "horde ship *", "horde close *", "horde done *", "horde adopt *", "horde tasks *", "horde status *",
 	"horde send *", "horde take *", "horde feedback *", "horde remind *", "horde launch *", "horde spawn *", "horde digest *", "horde version",
+	"horde ask *", "horde answer *", "horde reject *", "horde withdraw *", "horde questions *",
 	"horde gate *", "horde critique *", "horde review *", "horde model *", "horde profile *", "horde menu *",
 	"agent-deck list *", "agent-deck session send *", "agent-deck session output *", "agent-deck session show *",
 	"agent-deck session children *", "agent-deck session current *", "agent-deck inbox drain *",
@@ -251,6 +252,7 @@ func beckPrepare(main string, forceOn bool) (beckPlan, error) {
 		"Commands run outside the sandbox only when the command line starts with them: run horde gate, critique, review, model and ship bare, with an absolute task path, never inside a cd subshell, after a variable assignment or with &.\n"+
 		"Ship through horde ship <task dir> (it pushes the branch, opens the PR and runs the profile's Ship command outside the sandbox); the project's ship script started any other way runs sandboxed and fails.\n"+
 		"A line holding git -C, a backtick or $( stays sandboxed: run git fetch and git push in the tree itself, and give a profile value with a backtick or $( as horde profile set <key> --value-file <file under .horde/>, and a feedback text with a backtick or $(, or a long one, as horde feedback --file <file under .horde/>.\n"+
+		"An owner question goes to horde ask <text> (horde ask --file <file under .horde/> for a backtick or $() before you put it to the owner; the owner's answer goes to horde answer <id> <text> or horde reject <id> <option> - <reason>, and the memory line it prints you write yourself.\n"+
 		"The owner switches this experiment off with horde dispatcher --off (every dispatcher of this repository; one dispatcher with --name <part>).\n", filepath.Base(main), main, strings.Join(p.code, ", "))
 	return p, repo.WriteAtomic(p.role, []byte(role))
 }

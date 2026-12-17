@@ -1,7 +1,7 @@
 package watch
 
 // Handover: a read-only successor list built from live sources only (unfinished tasks, open reminders, held or
-// unclaimed feedback rows, and open owner-labelled GitHub issues).
+// unclaimed feedback rows, open questions of the ledger, and open owner-labelled GitHub issues).
 
 import (
 	"bytes"
@@ -25,9 +25,9 @@ const handoverUsage = "usage: horde handover [dir]"
 // handoverNow is the clock for claim lease checks; tests move it.
 var handoverNow = time.Now
 
-// RunHandover prints the four live handover sections for dir's repository. It writes nothing to disk. A source that
+// RunHandover prints the five live handover sections for dir's repository. It writes nothing to disk. A source that
 // fails prints its single-line error in its own section and the remaining sections still print; exit is 1 when any
-// source failed, 0 when all four succeeded, 64 on bad usage.
+// source failed, 0 when all five succeeded, 64 on bad usage.
 func RunHandover(args []string, stdout, stderr io.Writer) int {
 	if len(args) > 1 || (len(args) == 1 && strings.HasPrefix(args[0], "-")) {
 		fmt.Fprintln(stderr, handoverUsage)
@@ -75,8 +75,11 @@ func RunHandover(args []string, stdout, stderr io.Writer) int {
 	fbBody, fbErr := handoverFeedback(dataDir, dataErr)
 	writeSection(2, "Feedback (held or unclaimed)", fbBody, fbErr)
 
+	qBody, qErr := handoverQuestions(dataDir, dataErr, main)
+	writeSection(3, "Open owner questions", qBody, qErr)
+
 	ownerHead, ownerBody, ownerErr := handoverOwnerIssues(main)
-	writeSection(3, ownerHead, ownerBody, ownerErr)
+	writeSection(4, ownerHead, ownerBody, ownerErr)
 
 	if hadErr {
 		return 1
@@ -176,6 +179,23 @@ func handoverFeedback(dataDir string, dataErr error) (string, error) {
 		first, _, _ := strings.Cut(e.text, "\n")
 		first = strings.TrimRight(first, "\r")
 		fmt.Fprintf(&b, "%s  %s  %s  %s\n", e.id, status, e.repo, capRunes(first, 120))
+	}
+	return b.String(), nil
+}
+
+// handoverQuestions is the open questions of the ledger, every repository, main's first.
+func handoverQuestions(dataDir string, dataErr error, main string) (string, error) {
+	if dataErr != nil {
+		return "", dataErr
+	}
+	qs, err := openQuestions(dataDir, repo.Canon(main))
+	if err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	now := handoverNow()
+	for _, q := range qs {
+		fmt.Fprintln(&b, q.line(now))
 	}
 	return b.String(), nil
 }

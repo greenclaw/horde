@@ -27,6 +27,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return RunTake(args[1:], stdout, stderr)
 	case "watch":
 		return RunWatch(args[1:], stdout, stderr)
+	case "ask", "answer", "reject", "withdraw", "questions":
+		return RunQuestions(args[0], args[1:], stdout, stderr)
 	}
 	panic("no such subcommand in internal/watch: " + args[0])
 }
