@@ -284,3 +284,23 @@ func TestWatchOwnerNoticeQuestionsWithoutGitHub(t *testing.T) {
 		t.Fatalf("%d sends, %d gh calls:\n%s", r.sends(), r.ghCalls(), got)
 	}
 }
+
+func TestQuestionsAskIssueForms(t *testing.T) {
+	home, _, _ := qHome(t)
+	for i, in := range []string{"acme/widget#7", "acme/widget/7", "https://github.com/acme/widget/issues/7", "https://github.com/acme/widget/issues/7/"} {
+		qask(t, "--issue", in, "x?")
+		rows, err := readQuestions(home)
+		if err != nil || len(rows) != i+1 || rows[i].Issue != "acme/widget#7" {
+			t.Fatalf("%q: rows %+v, %v", in, rows, err)
+		}
+	}
+	for _, in := range []string{
+		"acme/widget/x", "acme/widget/7/", "acme/widget#7/", "widget/7", "a/b/c/7",
+		"https://github.com/acme/widget/pull/7", "https://github.com/acme/widget/issues/7#c", "https://github.com/acme/widget/issues/7//", "http://github.com/acme/widget/issues/7",
+	} {
+		code, out := qrun(t, "ask", "--issue", in, "x?")
+		if code == 0 || !strings.Contains(out, "owner/repo#N, owner/repo/N or https://github.com/owner/repo/issues/N") {
+			t.Errorf("%q: exit %d: %s", in, code, out)
+		}
+	}
+}

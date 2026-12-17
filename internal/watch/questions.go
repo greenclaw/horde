@@ -21,7 +21,7 @@ import (
 	"horde/internal/repo"
 )
 
-const questionsUsage = "usage: horde ask [--repo <dir>] [--task <task dir>] [--issue owner/repo#N] [--] <text...> | --file <file>\n" +
+const questionsUsage = "usage: horde ask [--repo <dir>] [--task <task dir>] [--issue owner/repo/N] [--] <text...> | --file <file>\n" +
 	"       horde answer <id> <text...> | --file <file>\n" +
 	"       horde reject <id> <option> - <reason>\n" +
 	"       horde withdraw <id> <reason...>\n" +
@@ -31,7 +31,9 @@ const questionRunes = 100
 
 var (
 	questionIDRe = regexp.MustCompile(`^q-[0-9a-f]{10}$`)
-	issueRe      = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+$`)
+	// issueRe takes owner/repo#N, owner/repo/N or the issue's URL (a dispatcher's line with # stays sandboxed);
+	// groups 1+3 are owner/repo, 2+4 the number.
+	issueRe = regexp.MustCompile(`^(?:([\w.-]+/[\w.-]+)[#/]([0-9]+)|https://github\.com/([\w.-]+/[\w.-]+)/issues/([0-9]+)/?)$`)
 )
 
 // questionRow is one ledger row; ID is the question's id on every kind (ask, answer, reject, withdraw).
@@ -155,8 +157,12 @@ func runAsk(args []string, stdout, stderr io.Writer) error {
 		}
 		row.Task = abs
 	}
-	if row.Issue != "" && !issueRe.MatchString(row.Issue) {
-		return fmt.Errorf("--issue %q: want owner/repo#N", row.Issue)
+	if row.Issue != "" {
+		m := issueRe.FindStringSubmatch(row.Issue)
+		if m == nil {
+			return fmt.Errorf("--issue %q: want owner/repo#N, owner/repo/N or https://github.com/owner/repo/issues/N", row.Issue)
+		}
+		row.Issue = m[1] + m[3] + "#" + m[2] + m[4]
 	}
 	id, err := recordQuestion(row)
 	if err != nil {
