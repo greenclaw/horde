@@ -95,6 +95,42 @@ func TestSessionStartTaskBlock(t *testing.T) {
 			t.Errorf("got %q", got)
 		}
 	})
+	t.Run("refused sends, same-second claims and a headless claim", func(t *testing.T) {
+		sent := time.Now().Add(-time.Hour).UTC().Truncate(time.Second)
+		claim := func(at time.Time, head string) {
+			put(t, filepath.Join(taskDir, "stop-check.json"), `{"ok": true, "head": "`+head+`", "checked_at": "`+at.Format(time.RFC3339Nano)+`"}`)
+		}
+		put(t, filepath.Join(taskDir, "sends.jsonl"),
+			`{"at":"`+sent.Format(time.RFC3339)+`","kind":"fix-round","file":"`+round+`","result":"written"}`+"\n"+
+				`{"at":"`+sent.Add(2*time.Hour).Format(time.RFC3339)+`","kind":"message","file":"`+round+`","result":"refused: moved head"}`+"\n"+
+				`{"at":"`+sent.Add(2*time.Hour).Format(time.RFC3339)+`","kind":"message","file":"`+round+`","result":"failed: x"}`+"\n")
+		claim(sent.Add(time.Minute), "abcdef0123456789")
+		if got := sessionStart(t, "compact", tree); !strings.Contains(got, round+", answered by the claim at abcdef012345.") {
+			t.Errorf("refused re-send after the claim: got %q", got)
+		}
+		claim(sent.Add(500*time.Millisecond), "abcdef0123456789")
+		if got := sessionStart(t, "compact", tree); !strings.Contains(got, round+", open.") {
+			t.Errorf("claim in the send's second: got %q", got)
+		}
+		claim(sent.Add(time.Minute), "")
+		if got := sessionStart(t, "compact", tree); !strings.Contains(got, round+", answered by a later claim.") {
+			t.Errorf("headless claim: got %q", got)
+		}
+		os.Remove(filepath.Join(taskDir, "stop-check.json"))
+		os.Remove(filepath.Join(taskDir, "sends.jsonl"))
+	})
+	t.Run("report without a status and unreadable report", func(t *testing.T) {
+		rp := filepath.Join(taskDir, "report.json")
+		put(t, rp, `{"status": ""}`)
+		if got := sessionStart(t, "compact", tree); !strings.Contains(got, "Report: "+rp+", status not set yet.") {
+			t.Errorf("empty status: got %q", got)
+		}
+		put(t, rp, `{bad`)
+		if got := sessionStart(t, "compact", tree); strings.Contains(got, "Report:") || !strings.Contains(got, "Re-read the brief") {
+			t.Errorf("unreadable report: got %q", got)
+		}
+		put(t, rp, `{"status": "done"}`)
+	})
 	t.Run("a claim without a sends row is dated against the round file", func(t *testing.T) {
 		os.Remove(filepath.Join(taskDir, "sends.jsonl"))
 		put(t, filepath.Join(taskDir, "stop-check.json"), `{"ok": false, "head": "abc", "checked_at": "`+time.Now().Add(time.Hour).Format(time.RFC3339Nano)+`"}`)

@@ -26,6 +26,7 @@ func taskBlock(cwd, main string) string {
 	if err != nil {
 		return ""
 	}
+	// rev-parse prints one line per argument, in argument order.
 	parts := strings.Split(strings.TrimSpace(out), "\n")
 	if len(parts) != 3 {
 		return ""
@@ -45,7 +46,9 @@ func taskBlock(cwd, main string) string {
 	if l := roundLine(dir); l != "" {
 		lines = append(lines, l)
 	}
-	lines = append(lines, reportLine(dir))
+	if l := reportLine(dir); l != "" {
+		lines = append(lines, l)
+	}
 	lines = append(lines, "Re-read the brief and the open fix round before going on.")
 	return strings.Join(lines, "\n")
 }
@@ -86,14 +89,20 @@ func roundLine(dir string) string {
 	}
 	var sc report.StopCheck
 	if b, err := os.ReadFile(filepath.Join(dir, "stop-check.json")); err == nil && json.Unmarshal(b, &sc) == nil && sc.OK {
-		if at, err := time.Parse(time.RFC3339Nano, sc.CheckedAt); err == nil && at.After(sent) {
+		// sends.jsonl rows have whole seconds: a claim in the send's own second may precede it and does not count
+		// (watch's staleClaim reads them the same way).
+		if at, err := time.Parse(time.RFC3339Nano, sc.CheckedAt); err == nil && at.Truncate(time.Second).After(sent.Truncate(time.Second)) {
+			if sc.Head == "" {
+				return "Fix round: " + path + ", answered by a later claim."
+			}
 			return "Fix round: " + path + ", answered by the claim at " + short(sc.Head) + "."
 		}
 	}
 	return "Fix round: " + path + ", open."
 }
 
-// lastSent is the time of the newest message or fix-round row of sends.jsonl whose file is name.
+// lastSent is the time of the newest message or fix-round row of sends.jsonl whose file is name; a refused or failed
+// attempt sent nothing and does not count.
 func lastSent(dir, name string) (time.Time, bool) {
 	b, err := os.ReadFile(filepath.Join(dir, "sends.jsonl"))
 	if err != nil {
@@ -102,8 +111,9 @@ func lastSent(dir, name string) (time.Time, bool) {
 	var last time.Time
 	found := false
 	for _, l := range strings.Split(string(b), "\n") {
-		var row struct{ At, Kind, File string }
-		if json.Unmarshal([]byte(l), &row) != nil || (row.Kind != "message" && row.Kind != "fix-round") || filepath.Base(row.File) != name {
+		var row struct{ At, Kind, File, Result string }
+		if json.Unmarshal([]byte(l), &row) != nil || (row.Kind != "message" && row.Kind != "fix-round") || filepath.Base(row.File) != name ||
+			strings.HasPrefix(row.Result, "refused") || strings.HasPrefix(row.Result, "failed") {
 			continue
 		}
 		if at, err := time.Parse(time.RFC3339Nano, row.At); err == nil && (!found || at.After(last)) {
@@ -122,8 +132,11 @@ func reportLine(dir string) string {
 	var r struct {
 		Status string `json:"status"`
 	}
-	if err != nil || json.Unmarshal(b, &r) != nil || r.Status == "" {
-		return "Report: " + path + "."
+	if err != nil || json.Unmarshal(b, &r) != nil {
+		return "" // unreadable: the line is dropped, as any read error drops its own line
+	}
+	if r.Status == "" {
+		return "Report: " + path + ", status not set yet."
 	}
 	return "Report: " + path + ", status " + r.Status + "."
 }
