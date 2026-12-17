@@ -58,6 +58,9 @@ esac
 		fakeFullSession{id: "lead-1", title: "my-lead", profile: "personal", path: r.main, status: "waiting"},
 		fakeFullSession{id: "exec-1", title: "T1", profile: "personal", path: tree, status: "idle", tool: "claude", claude: "claude-1"},
 	)
+	if out := r.tick(); r.doneGhCalls() != 0 || r.sends() != 0 { // the repository's first tick seeds it and closes nothing
+		t.Fatalf("seeding tick: gh %d, sends %d:\n%s", r.doneGhCalls(), r.sends(), out)
+	}
 	return r, taskDir, tree, tip, origin
 }
 
@@ -199,6 +202,56 @@ func TestWatchProvenButLeftTellsTheLeadOnce(t *testing.T) {
 	r.tick()
 	if r.sends() != 1 {
 		t.Fatalf("sent again: %d", r.sends())
+	}
+}
+
+func TestWatchMissingProfileIsSkippedQuietly(t *testing.T) {
+	r, taskDir, _, tip, origin := doneWatchRig(t)
+	squashMerge(t, r, origin, tip)
+	if err := os.Remove(filepath.Join(r.main, ".horde", "profile.md")); err != nil {
+		t.Fatal(err)
+	}
+	out := r.tick()
+	if strings.Contains(out, "profile") || repoFileExists(filepath.Join(taskDir, "ship.json")) || r.doneGhCalls() != 0 {
+		t.Fatalf("missing profile warned or closed:\n%s", out)
+	}
+}
+
+func TestWatchRecordNotWrittenWarns(t *testing.T) {
+	r, taskDir, _, tip, origin := doneWatchRig(t)
+	squashMerge(t, r, origin, tip)
+	if err := os.Chmod(taskDir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(taskDir, 0o755)
+	out := r.tick()
+	if !strings.Contains(out, "T1: merge proven but ship.json not written, tried again in 30m0s") || !hasBranch(t, r.main) || r.sends() != 0 {
+		t.Fatalf("no warn, or cleaned up without a record:\n%s", out)
+	}
+}
+
+func TestWatchUndeliveredDoneNoticeIsDroppedAfter24h(t *testing.T) {
+	r, _, _, tip, origin := doneWatchRig(t)
+	squashMerge(t, r, origin, tip)
+	r.sessionsFull() // no lead, no session at all
+	r.tick()
+	path := filepath.Join(r.home, "watch.json")
+	var st map[string]any
+	if err := json.Unmarshal([]byte(testkit.Read(t, path)), &st); err != nil {
+		t.Fatal(err)
+	}
+	notices, _ := st["done_notices"].(map[string]any)
+	if len(notices) != 1 {
+		t.Fatalf("done_notices: %v", st["done_notices"])
+	}
+	for _, n := range notices {
+		n.(map[string]any)["at"] = time.Now().Add(-25 * time.Hour).Format(time.RFC3339Nano)
+	}
+	b, _ := json.Marshal(st)
+	testkit.Write(t, path, string(b))
+	out := r.tick()
+	if !strings.Contains(out, "T1: closed-task notice not delivered within 24h0m0s, dropped") || strings.Contains(testkit.Read(t, path), "done_notices") {
+		t.Fatalf("notice not dropped:\n%s", out)
 	}
 }
 

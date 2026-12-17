@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -23,9 +24,14 @@ const doneRetry = 30 * time.Minute
 // doneNotice is the ex- notice of a task this watch closed, kept in the state until one delivery is proven (the task
 // has ship.json by then, so the scan no longer lists it).
 type doneNotice struct {
-	Repo string `json:"repo"`
-	Text string `json:"text"`
+	Repo string    `json:"repo"`
+	Text string    `json:"text"`
+	At   time.Time `json:"at"` // when the task was closed: a notice not delivered within doneNoticeTTL is dropped
 }
+
+// doneNoticeTTL: a notice no lead took by then (no lead found, every offer used up) is dropped with a warn line, so
+// the tick stops reading agent-deck for it; the task itself is closed either way.
+const doneNoticeTTL = 24 * time.Hour
 
 // shipCommandNone: the profile's Ship command is an explicit none; TODO, empty, a command, merge or no line are not.
 func shipCommandNone(repoMain string) (bool, error) {
@@ -68,7 +74,13 @@ func closeMerged(repoTasks map[string][]string, state *watchState, say, warn fun
 	}
 	closed := 0
 	for repoCanon, ids := range repoTasks {
+		if !slices.Contains(state.SeededRepos, repoCanon) { // its first tick seeds it; closing starts on the next one
+			continue
+		}
 		none, err := shipCommandNone(repoCanon)
+		if errors.Is(err, os.ErrNotExist) { // no profile: no Ship command, nothing to say every tick
+			continue
+		}
 		if err != nil {
 			warn("repo %s: profile unreadable, merged tasks not closed: %v", repoCanon, err)
 			continue
@@ -92,7 +104,9 @@ func closeMerged(repoTasks map[string][]string, state *watchState, say, warn fun
 			lines := strings.Split(strings.TrimSpace(out.String()), "\n")
 			if !recorded {
 				open = append(open, id)
-				if why := lineWith(lines, "done: no record: "); why != "" {
+				if why := lineWith(lines, "done: record not written: "); why != "" {
+					warn("%s: merge proven but ship.json not written, tried again in %s: %s", id, doneRetry, why)
+				} else if why := lineWith(lines, "done: no record: "); why != "" {
 					say("%s: merge not proven, tried again in %s: %s", id, doneRetry, why)
 				}
 				continue
@@ -108,7 +122,7 @@ func closeMerged(repoTasks map[string][]string, state *watchState, say, warn fun
 			if state.DoneNotices == nil {
 				state.DoneNotices = map[string]doneNotice{}
 			}
-			state.DoneNotices[taskDir] = doneNotice{Repo: repoCanon, Text: text}
+			state.DoneNotices[taskDir] = doneNotice{Repo: repoCanon, Text: text, At: time.Now()}
 			say("%s", text)
 		}
 		if len(open) == 0 {
@@ -130,12 +144,18 @@ func lineWith(lines []string, prefix string) string {
 	return ""
 }
 
-// doneEvents are the pending notices of closed tasks; a delivered one, or one whose task directory went, is dropped.
-func doneEvents(state *watchState) []execEvent {
+// doneEvents are the pending notices of closed tasks; a delivered one, one whose task directory went and one older
+// than doneNoticeTTL are dropped.
+func doneEvents(state *watchState, warn func(string, ...any)) []execEvent {
 	var evs []execEvent
 	for taskDir, n := range state.DoneNotices {
 		id := "ex-" + repo.Sum(taskDir + "\nwatch-done")[:10]
 		if _, err := os.Stat(taskDir); errors.Is(err, os.ErrNotExist) || state.delivered(id) {
+			delete(state.DoneNotices, taskDir)
+			continue
+		}
+		if time.Since(n.At) > doneNoticeTTL {
+			warn("%s: closed-task notice not delivered within %s, dropped: %s", filepath.Base(taskDir), doneNoticeTTL, n.Text)
 			delete(state.DoneNotices, taskDir)
 			continue
 		}

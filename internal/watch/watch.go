@@ -235,7 +235,7 @@ func watchTick(main string, say, warn func(string, ...any)) error {
 			return derr
 		}
 		execs, erroredTasks, wtErrRepos := collectExecutorEvents(repoTasks, wd, &state, say, warn)
-		execs = append(execs, doneEvents(&state)...)
+		execs = append(execs, doneEvents(&state, warn)...)
 		maps.Copy(erroredRepos, wtErrRepos)
 		owners := ownerEvents(ownerCands, wd, &state, warn)
 		openAll := slices.Clone(allOpen)
