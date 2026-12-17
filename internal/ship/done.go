@@ -36,7 +36,35 @@ func RunDone(args []string, stdout, stderr io.Writer) int {
 	if !cleanupInto(dir, into, stdout) {
 		return 1
 	}
+	releaseHint(dir, stdout)
 	return 0
+}
+
+// releaseHint names horde remind --on-release after a ship or done of a task whose Base is not origin's default
+// branch, since such work reaches production only with a later release. Any failure prints nothing.
+func releaseHint(task string, w io.Writer) {
+	brief, err := os.ReadFile(filepath.Join(task, "brief.md"))
+	if err != nil {
+		return
+	}
+	base, _ := briefBaseLine(brief)
+	common, err := repo.CommonDir(task)
+	if base == "" || err != nil {
+		return
+	}
+	main := filepath.Dir(common)
+	sym, err := repo.DoneRunFor(NetTimeout, nil, main, "git", "ls-remote", "--symref", "origin", "HEAD")
+	if err != nil {
+		return
+	}
+	for _, line := range strings.Split(sym, "\n") {
+		if ref, ok := strings.CutPrefix(line, "ref: refs/heads/"); ok {
+			if def, _, _ := strings.Cut(ref, "\t"); def != "" && def != base {
+				fmt.Fprintf(w, "hint: a check that needs the next release: horde remind --on-release %s --task %s <text>\n", main, task)
+			}
+			return
+		}
+	}
 }
 
 // leftover is what a session-mode task left behind, once every precondition for removing it holds.

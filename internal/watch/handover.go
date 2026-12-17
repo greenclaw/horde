@@ -131,7 +131,7 @@ func handoverReminders(dataDir string, dataErr error) (string, error) {
 		}
 		first, _, _ := strings.Cut(r.Text, "\n")
 		first = strings.TrimRight(first, "\r")
-		fmt.Fprintf(&b, "%s  %s  %s  %s\n", id, r.Due, repoName, capRunes(first, 120))
+		fmt.Fprintf(&b, "%s  %s  %s  %s\n", id, reminderWhen(r), repoName, capRunes(first, 120))
 	}
 	return b.String(), nil
 }

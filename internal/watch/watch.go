@@ -43,6 +43,7 @@ type watchEvent struct {
 	id, due, repo, repoPath, text string
 	oneShot                       bool // ex- events: offered until one delivery is proven, no claim needed
 	owner                         bool // ow- events: the same lifecycle, listed under their own heading
+	release                       bool // rr- events: the same lifecycle, listed under their own heading (remind_release.go)
 	hint                          string
 }
 
@@ -61,6 +62,8 @@ type watchState struct {
 	DoneTried        map[string]time.Time              `json:"done_tried,omitempty"`         // canonical task dir -> its last unproven horde done (watch_done.go)
 	DoneNotices      map[string]doneNotice             `json:"done_notices,omitempty"`       // canonical task dir -> its closed notice until delivered (watch_done.go)
 	DoneUnproven     map[string]*doneUnproven          `json:"done_unproven,omitempty"`      // canonical task dir -> since when its merge is unproven (watch_done.go)
+	ReleaseChecked   map[string]time.Time              `json:"release_checked,omitempty"`    // main checkout -> its last read of origin's tags (remind_release.go)
+	ReleasePending   map[string]*releasePending        `json:"release_pending,omitempty"`    // main checkout -> its release notice until a delivery is proven
 }
 
 // watchOffer is what one recipient has had of one event.
@@ -219,6 +222,7 @@ func watchTick(main string, say, warn func(string, ...any)) error {
 		return fmt.Errorf("state not writable, nothing sent: %w", err)
 	}
 	state.checkSends(say, warn)
+	releases := releaseEvents(dir, &state, say, warn) // remind_release.go
 	repos, repoErr := repo.ReadRepos()
 	if repoErr != nil {
 		warn("cannot read repos registry: %v", repoErr)
@@ -235,7 +239,7 @@ func watchTick(main string, say, warn func(string, ...any)) error {
 	}, say, warn) // watch_done.go
 	totalOpen -= closedN
 	ownerCands := ownerCandidates(repos, &state)
-	if len(events) > 0 || totalOpen > 0 || len(ownerCands) > 0 || len(state.DoneNotices) > 0 {
+	if len(events) > 0 || totalOpen > 0 || len(ownerCands) > 0 || len(state.DoneNotices) > 0 || len(releases) > 0 {
 		wd, derr := shared, sharedErr
 		if wd == nil && derr == nil || closedN > 0 {
 			wd, derr = readWatchDeck()
@@ -255,6 +259,9 @@ func watchTick(main string, say, warn func(string, ...any)) error {
 		for _, ee := range execs {
 			openAll = append(openAll, ee.event)
 		}
+		for _, re := range releases {
+			openAll = append(openAll, re.event)
+		}
 		state.prune(openAll, erroredTasks, erroredRepos, repoErr != nil)
 		// ex- and ow- events are not in allOpen: a done claim on one stops its offer too
 		var notices []watchEvent
@@ -270,7 +277,7 @@ func watchTick(main string, say, warn func(string, ...any)) error {
 			warn("reading claims for executor and owner notices: %v", cerr)
 		}
 		maps.Copy(claims, nc)
-		err = offerAll(main, events, claims, execs, owners, wd, &state, say, warn)
+		err = offerAll(main, events, claims, execs, owners, releases, wd, &state, say, warn)
 	} else {
 		state.prune(allOpen, nil, erroredRepos, repoErr != nil)
 	}
@@ -296,6 +303,14 @@ func (s *watchState) prune(open []watchEvent, erroredTasks, erroredRepos map[str
 		}
 		if slices.ContainsFunc(open, func(e watchEvent) bool { return e.id == id }) {
 			return false
+		}
+		if strings.HasPrefix(id, "rr-") { // a release notice, kept until its reminders are recorded fired
+			for _, p := range s.ReleasePending {
+				if p.Event == id {
+					return false
+				}
+			}
+			return true
 		}
 		if strings.HasPrefix(id, "rs-") { // a resume send, kept until the task's next resume or its end
 			for _, rs := range s.Resume {
@@ -411,7 +426,7 @@ func (s *watchState) checkSends(say, warn func(string, ...any)) {
 }
 
 // record notes the outcome of a send to session for each of its events that is still tracked, and logs when
-// that reaches a limit (warn for one-shot ex- events, say for regular events).
+// that reaches a limit (warn for one-shot ex-, ow- and rr- events, say for regular events).
 func (s *watchState) record(events []string, session string, outcome sendOutcome, say, warn func(string, ...any)) {
 	for _, id := range events {
 		o := s.Offers[id][session]
@@ -419,7 +434,7 @@ func (s *watchState) record(events []string, session string, outcome sendOutcome
 			continue
 		}
 		log := say
-		if strings.HasPrefix(id, "ex-") || strings.HasPrefix(id, "ow-") {
+		if strings.HasPrefix(id, "ex-") || strings.HasPrefix(id, "ow-") || strings.HasPrefix(id, "rr-") {
 			log = warn
 		}
 		o.Retry = outcome != arrived
@@ -503,7 +518,7 @@ func (s *watchState) inFlight(id, session string) bool {
 
 // offerAll sends every due recipient one message combining feedback/reminder events (for main's live leads) and
 // executor events (for each task's brief lead, or fallback to that task repo's live leads), and records the sends.
-func offerAll(main string, open []watchEvent, claims map[string]takeClaim, execs []execEvent, owners []ownerEvent, wd *watchDeck, state *watchState, say, warn func(string, ...any)) error {
+func offerAll(main string, open []watchEvent, claims map[string]takeClaim, execs []execEvent, owners []ownerEvent, releases []releaseEvent, wd *watchDeck, state *watchState, say, warn func(string, ...any)) error {
 	var order []deck.DeckSession
 	bySession := map[string][]watchEvent{}
 	taskByID := map[string]string{}
@@ -627,6 +642,18 @@ func offerAll(main string, open []watchEvent, claims map[string]takeClaim, execs
 			warn("%s: lead sessions for %s: %v", ev.id, oe.repoMain, err)
 		}
 		for _, s := range leads {
+			if !state.inFlight(ev.id, s.ID) && state.Offers[ev.id][s.ID].dueOneShot() {
+				addFor(s, ev)
+			}
+		}
+	}
+
+	for _, re := range releases {
+		ev := re.event
+		if state.delivered(ev.id) {
+			continue
+		}
+		for _, s := range releaseRecipients(re, wd, warn) {
 			if !state.inFlight(ev.id, s.ID) && state.Offers[ev.id][s.ID].dueOneShot() {
 				addFor(s, ev)
 			}
@@ -1312,6 +1339,9 @@ func reminderEvents(dir string) ([]watchEvent, error) {
 	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
 	var events []watchEvent
 	for _, r := range rows {
+		if r.Kind != "" { // on-release reminders: remind_release.go
+			continue
+		}
 		due, err := time.ParseInLocation("2006-01-02", r.Due, time.Local)
 		if err != nil || due.After(today) {
 			continue
@@ -1368,9 +1398,11 @@ func watchMessage(events []watchEvent) string {
 		}, s)
 		return strings.Join(strings.Fields(s), " ")
 	}
-	var regular, execs, owners []watchEvent
+	var regular, execs, owners, releases []watchEvent
 	for _, e := range events {
-		if e.owner {
+		if e.release {
+			releases = append(releases, e)
+		} else if e.owner {
 			owners = append(owners, e)
 		} else if e.oneShot {
 			execs = append(execs, e)
@@ -1410,6 +1442,17 @@ func watchMessage(events []watchEvent) string {
 		fmt.Fprintf(&b, "Waiting for the owner (%d):\n", len(owners))
 		for _, e := range owners {
 			fmt.Fprintf(&b, "%s  %s  %s\n    list: %s\n", e.id, clean(e.repo), clean(e.text), clean(e.hint))
+		}
+	}
+	if len(releases) > 0 {
+		if b.Len() > 0 {
+			b.WriteString("\n")
+		} else {
+			b.WriteString("[horde watch] automatic notice, not from the owner\n")
+		}
+		fmt.Fprintf(&b, "Released, checks to run now (%d):\n", len(releases))
+		for _, e := range releases {
+			fmt.Fprintf(&b, "%s  %s  %s\n    %s\n", e.id, clean(e.repo), clean(e.text), clean(e.hint))
 		}
 	}
 	return b.String()
