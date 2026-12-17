@@ -263,7 +263,7 @@ func TestBeckGitDenyRules(t *testing.T) {
 		return slices.ContainsFunc(s.Permissions.Deny, func(r string) bool { return bashRuleMatches(r, cmd) })
 	}
 	for _, sub := range []string{"merge", "pull", "checkout", "switch", "reset", "rebase", "restore", "stash", "cherry-pick", "revert",
-		"am", "clean", "apply", "rm", "mv", "read-tree", "checkout-index", "worktree", "sparse-checkout"} {
+		"am", "clean", "apply", "rm", "mv", "read-tree", "checkout-index", "worktree", "sparse-checkout", "bisect", "submodule"} {
 		for _, cmd := range []string{"git " + sub, "git " + sub + " x y", "git -C /r " + sub, "git -C /r " + sub + " x"} {
 			if !denied(cmd) {
 				t.Errorf("%q is not denied", cmd)

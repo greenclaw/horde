@@ -388,7 +388,7 @@ func beckSettings(main, beckDir string, closed []string) map[string]any {
 // (2026-12-17: a sandboxed git merge --ff-only wrote the open entries, was refused on the closed ones and left the main
 // checkout half-updated). horde sync is its way to update the main checkout.
 var beckGitSubs = []string{"merge", "pull", "checkout", "switch", "reset", "rebase", "restore", "stash", "cherry-pick", "revert",
-	"am", "clean", "apply", "rm", "mv", "read-tree", "checkout-index", "worktree", "sparse-checkout"}
+	"am", "clean", "apply", "rm", "mv", "read-tree", "checkout-index", "worktree", "sparse-checkout", "bisect", "submodule"}
 
 // beckGitDeny are the permissions.deny rules for beckGitSubs: git <sub> (a trailing " *" also matches the bare command),
 // git -C <dir> <sub> with and without arguments (a rule with a middle wildcard matches no bare command). Best effort: a
