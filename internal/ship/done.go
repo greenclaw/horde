@@ -286,8 +286,20 @@ func (l leftover) deleteBranch(base string, say func(string, ...any)) error {
 		if err == nil && l.into != "" {
 			say("--into %s is ignored: pull request pr:#%d proves the merge", l.into, ship.PR)
 		}
-	} else {
-		proof, err = l.inBase(base, tip)
+	} else if proof, err = l.inBase(base, tip); err != nil && l.head != "" {
+		if origin, oerr := l.hasOrigin(); oerr == nil && origin { // the pull request proof runs only with an origin
+			// every task branch in one pull request, as recordMerged's ownPRProof requires
+			own := taskBranches(filepath.Base(l.task))
+			if !slices.Contains(own, l.branch) {
+				own = append(own, l.branch)
+			}
+			m, perr := l.ownPRProof(own, base)
+			if perr == nil {
+				proof, err = m.proof(), nil
+			} else {
+				err = fmt.Errorf("%w; pull request: %w", err, perr)
+			}
+		}
 	}
 	if err != nil {
 		return err
@@ -307,6 +319,13 @@ func (l leftover) deleteBranch(base string, say func(string, ...any)) error {
 
 func (l leftover) mergedPR(ship ShipRecord, tip string) error {
 	args := []string{"pr", "view", strconv.Itoa(ship.PR), "--json", "state"}
+	// a PR horde done recorded (prProof) is origin's, whatever gh's default repository is; horde ship's record names a
+	// PR of gh's default repository, where gh pr create opened it
+	if ship.Command == "horde done" {
+		if name, _, err := l.originGitHub(); err == nil {
+			args = append(args, "-R", name)
+		}
+	}
 	out, err := repo.DoneRun(l.main, "gh", args...)
 	if err != nil {
 		return err
