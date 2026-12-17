@@ -34,12 +34,12 @@ func TestBeckNameLaunchesPartTitle(t *testing.T) {
 		t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
 	}
 	l := f.launches()
-	if len(l) != 1 || l[0][4] != base+"-site-beck" {
+	if len(l) != 1 || l[0][4] != base+"-site-dispatcher" {
 		t.Fatalf("launches = %q", l)
 	}
 	rows := strings.Split(strings.TrimSpace(testkit.Read(t, filepath.Join(os.Getenv("HORDE_HOME"), "beck", "log.jsonl"))), "\n")
 	var row map[string]string
-	if len(rows) != 1 || json.Unmarshal([]byte(rows[0]), &row) != nil || row["title"] != base+"-site-beck" || row["event"] != "launch" {
+	if len(rows) != 1 || json.Unmarshal([]byte(rows[0]), &row) != nil || row["title"] != base+"-site-dispatcher" || row["event"] != "launch" {
 		t.Errorf("log rows = %q", rows)
 	}
 	// the same title again, in any state, is refused before a launch
@@ -116,7 +116,7 @@ func TestBeckSwitchTwoBecks(t *testing.T) {
 		t.Errorf("--on restarted %q, want both becks", ids)
 	}
 	out.Reset()
-	if code := run([]string{"beck", "--off", "--name", "cli", main}, &out, &errb); code != 1 || !strings.Contains(out.String(), "no beck session matched "+base+"-cli-beck") {
+	if code := run([]string{"beck", "--off", "--name", "cli", main}, &out, &errb); code != 1 || !strings.Contains(out.String(), "no dispatcher session matched "+base+"-cli-dispatcher") {
 		t.Errorf("unknown part: exit %d: %s", code, out.String())
 	}
 	if code := run([]string{"beck", "--off", "--name", "site", "--session", "b-site", main}, &out, &errb); code != 64 {
@@ -137,7 +137,7 @@ func TestSpawnName(t *testing.T) {
 	if code := run([]string{"spawn", main, "--message-file", msg, "--name", "site"}, &out, &errb); code != 0 {
 		t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
 	}
-	if l := f.launches(); len(l) != 1 || l[0][4] != base+"-site-beck" {
+	if l := f.launches(); len(l) != 1 || l[0][4] != base+"-site-dispatcher" {
 		t.Errorf("launches = %q", l)
 	}
 	testkit.Write(t, filepath.Join(f.dir, "rows.json"), `[{"id":"b2","title":"`+base+`-site-beck","status":"idle"}]`)

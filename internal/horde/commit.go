@@ -34,7 +34,7 @@ func runCommit(args []string, stdout, stderr io.Writer) int {
 		return 64
 	}
 	if os.Getenv(beckRepoEnv) != "" { // the sandbox denies the executor's git dir: say so before git does, late
-		fmt.Fprintln(stderr, "commit: refused: a beck runs horde commit inside its sandbox, where git cannot write the executor's git dir; "+
+		fmt.Fprintln(stderr, "commit: refused: a dispatcher runs horde commit inside its sandbox, where git cannot write the executor's git dir; "+
 			"send the executor a fix round with the docs change (fix-round-<N>.md with a - [docs] line, then horde send <task dir> fix-round-<N>.md)")
 		return 1
 	}

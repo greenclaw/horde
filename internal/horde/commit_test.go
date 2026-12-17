@@ -276,7 +276,7 @@ func TestCommitRefusesInABeck(t *testing.T) {
 	r := commitRig(t, commitProfile)
 	r.put(map[string]string{"docs/a.md": "a\n"})
 	t.Setenv(beckRepoEnv, r.main)
-	const want = "commit: refused: a beck runs horde commit inside its sandbox, where git cannot write the executor's git dir; " +
+	const want = "commit: refused: a dispatcher runs horde commit inside its sandbox, where git cannot write the executor's git dir; " +
 		"send the executor a fix round with the docs change (fix-round-<N>.md with a - [docs] line, then horde send <task dir> fix-round-<N>.md)\n"
 	// a task dir that does not exist is refused the same way: nothing is resolved first
 	for _, task := range []string{r.task, filepath.Join(t.TempDir(), "none")} {

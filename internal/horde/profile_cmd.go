@@ -20,7 +20,7 @@ const profileUsage = "usage: horde profile set <key> <value...>|--value-file <fi
 // and Regenerable, whose command horde gate runs unsandboxed. Ship command none or merge and Regenerable none run no
 // command and are let through.
 // A key is refused when its normalised form starts with one of them.
-var profileRefused = []string{"beck", "code dirs", "open dirs", "ship command", "post-accept paths", "regenerable"}
+var profileRefused = []string{"dispatcher", "beck", "code dirs", "open dirs", "ship command", "post-accept paths", "regenerable"}
 
 // profileMarkRe is the indent and the list markers before a key (repo.ProfileLine skips one marker; every one is cut here,
 // so "- - Ship command" is still refused).
@@ -55,7 +55,7 @@ func profileSetRefusal(key, value string) string {
 			case "regenerable":
 				return "Regenerable: horde gate runs its command outside the sandbox; the owner sets it"
 			}
-			return key + " defines the beck's own restriction: the owner sets it"
+			return key + " defines the dispatcher's own restriction: the owner sets it"
 		}
 	}
 	return ""
@@ -177,7 +177,7 @@ func runProfile(args []string, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintf(stdout, "profile: %s: %s -> %s\n", profileKey(key), old, value)
 	if err := profileLog(main, profileKey(key), old, value); err != nil {
-		fmt.Fprintln(stdout, "profile: written, but the beck log row failed:", err)
+		fmt.Fprintln(stdout, "profile: written, but the dispatcher log row failed:", err)
 		return 1
 	}
 	return 0

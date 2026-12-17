@@ -42,7 +42,7 @@ func TestInitFillsProfileUvNoRemote(t *testing.T) {
 	got := testkit.Read(t, profile)
 	wantLines(t, got,
 		"Setup: uv sync <!-- derived: uv.lock -->",
-		"Beck: on <!-- derived: a new profile; the first beck launch is still the owner's -->",
+		"Dispatcher: on <!-- derived: a new profile; the first dispatcher launch is still the owner's -->",
 		"Code dirs: a.txt, src, uv.lock <!-- derived: every top-level entry that is not docs-like (fail closed) -->",
 		"Open dirs: .horde, README.md, docs <!-- derived: docs-like top-level entries and .horde -->",
 		"Smoke skill or command: none <!-- derived: no smoke found -->",
@@ -123,17 +123,17 @@ func TestInitNoTerminalPrintsConfirmLine(t *testing.T) {
 }
 
 func TestAskProfileKeepsAndReplaces(t *testing.T) {
-	lines := []derived{{key: "Setup", value: "uv sync", why: "uv.lock"}, {key: "Repository size class", value: "small", why: "5 files"}, {key: "Beck", value: "on", why: "new"}}
+	lines := []derived{{key: "Setup", value: "uv sync", why: "uv.lock"}, {key: "Repository size class", value: "small", why: "5 files"}, {key: "Dispatcher", value: "on", why: "new"}}
 	var out strings.Builder
-	// size class is asked first (template order): Enter keeps it; Setup gets new text; input ends (Ctrl-D) at Beck.
+	// size class is asked first (template order): Enter keeps it; Setup gets new text; input ends (Ctrl-D) at Dispatcher.
 	answers := askProfile(strings.NewReader("\nmake setup\n"), &out, profileMD, lines)
-	for _, want := range []string{"Repository size class [small] (5 files): ", "Setup [uv sync] (uv.lock): ", "Beck [on] (new): "} {
+	for _, want := range []string{"Repository size class [small] (5 files): ", "Setup [uv sync] (uv.lock): ", "Dispatcher [on] (new): "} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("prompts missing %q:\n%s", want, out.String())
 		}
 	}
 	got := applyDerived(profileMD, answers)
-	wantLines(t, got, "Setup: make setup", "Beck: on <!-- derived: new -->")
+	wantLines(t, got, "Setup: make setup", "Dispatcher: on <!-- derived: new -->")
 	if !strings.Contains(got, "\nRepository size class: small   <!-- large:") {
 		t.Errorf("answers not applied as confirmed values:\n%s", got)
 	}
@@ -152,7 +152,7 @@ func TestInitAskWritesAnswers(t *testing.T) {
 	got := testkit.Read(t, filepath.Join(mainDir, ".horde", "profile.md"))
 	// Executor agent types and size class get Enter, Setup new text; input ends at the next question.
 	wantLines(t, got, "Setup: uv sync --frozen", "Executor agent types (an Agent call with one of these needs a brief): none",
-		"Beck: on <!-- derived: a new profile; the first beck launch is still the owner's -->")
+		"Dispatcher: on <!-- derived: a new profile; the first dispatcher launch is still the owner's -->")
 	if !strings.Contains(strings.Join(actions, "\n"), "confirm the derived lines") {
 		t.Errorf("lines left unanswered keep the marker and the confirm line: %q", actions)
 	}
@@ -202,7 +202,7 @@ func TestTopLevelSplitBeforeFirstCommitSkipsIgnored(t *testing.T) {
 }
 
 func TestAskProfileKeepsPartialLastLine(t *testing.T) {
-	lines := []derived{{key: "Setup", value: "uv sync", why: "uv.lock"}, {key: "Beck", value: "on", why: "new"}}
+	lines := []derived{{key: "Setup", value: "uv sync", why: "uv.lock"}, {key: "Dispatcher", value: "on", why: "new"}}
 	answers := askProfile(strings.NewReader("make setup"), &strings.Builder{}, profileMD, lines)
 	if answers[0].value != "make setup" || !answers[0].confirmed || answers[1].value != "on" || answers[1].confirmed {
 		t.Errorf("answers = %v", answers)

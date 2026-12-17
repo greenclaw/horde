@@ -28,9 +28,9 @@ Lead checks before ship: none <!-- comma-separated names ([a-z0-9-]+) of checks 
 Post-accept paths: none <!-- comma-separated globs relative to the repository root the lead may change after acceptance, e.g. docs/**; none keeps every post-acceptance change refused; the lead commits them with horde commit <task dir> -m <message> -->
 Regenerable: none <!-- <repo-relative path> -> <command>: one generated file the project's command rebuilds; a base conflict only in it is resolved by horde gate (the base side of the whole file, then the command, a merge commit in the executor's tree) instead of a merge round; a result that drops a line the task added to the file goes to the executor as the merge round; none: every conflict goes to the executor -->
 
-## Beck (experiment)
-<!-- Code dirs: comma-separated top-level names or globs (*.go), or sub-paths without a glob (.claude/scripts), a beck may not write; every tracked top-level entry goes in Code dirs or Open dirs, and an untracked or ignored entry Open dirs does not list is closed too. Open dirs: what a beck may write; a sub-path (.claude/sessions) opens only itself inside a closed entry. -->
-Beck: off
+## Dispatcher (experiment)
+<!-- Code dirs: comma-separated top-level names or globs (*.go), or sub-paths without a glob (.claude/scripts), a dispatcher may not write; every tracked top-level entry goes in Code dirs or Open dirs, and an untracked or ignored entry Open dirs does not list is closed too. Open dirs: what a dispatcher may write; a sub-path (.claude/sessions) opens only itself inside a closed entry. -->
+Dispatcher: off
 Code dirs: TODO
 Open dirs: docs, .horde
 

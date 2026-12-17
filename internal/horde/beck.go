@@ -16,28 +16,67 @@ import (
 	"horde/internal/report"
 )
 
-const beckUsage = "usage: horde beck [--name <part>] [--on|--off [--session <id> [--force]]|--settings-only|--profile <agent-deck profile>] [dir] [-- agent-deck launch flags]\n       --name <part> ([a-z0-9-]+) titles the beck <repo>-<part>-beck; with --on/--off it switches that beck only (not with --session or --settings-only)\n       --session names a session whose title is not a beck title of the repository only together with --force"
+const beckUsage = "usage: horde dispatcher [--name <part>] [--on|--off [--session <id> [--force]]|--settings-only|--profile <agent-deck profile>] [dir] [-- agent-deck launch flags]\n       --name <part> ([a-z0-9-]+) titles the dispatcher <repo>-<part>-dispatcher; with --on/--off it switches that dispatcher only (not with --session or --settings-only)\n       --session names a session whose title is not a dispatcher title of the repository only together with --force\n       horde beck is the old name of horde dispatcher"
+
+// beckRenameNote is what horde beck, the old name of horde dispatcher, prints on stderr first.
+const beckRenameNote = `horde: "horde beck" is now "horde dispatcher"; the old name will be removed later`
 
 // ponytail: no leading dash, so "--name --on" never reads a flag as the part
 var beckPartRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 
-// beckTitle is the agent-deck title of main's beck: <repo>-beck, or <repo>-<part>-beck with a part name. The name changes the
-// title only: every beck of a repository has the same settings, role text and sandbox.
+// beckTitle is the agent-deck title of main's beck: <repo>-dispatcher, or <repo>-<part>-dispatcher with a part name. The
+// user-facing name of the beck is dispatcher (owner, 2026-12-17); the code keeps beck. The name changes the title only:
+// every beck of a repository has the same settings, role text and sandbox.
 func beckTitle(main, part string) string {
-	if part == "" {
-		return filepath.Base(main) + "-beck"
-	}
-	return filepath.Base(main) + "-" + part + "-beck"
+	return beckTitleSuffix(main, part, "-dispatcher")
 }
 
-// isBeckTitle tells whether title is one of main's beck titles.
-func isBeckTitle(main, title string) bool {
-	if title == beckTitle(main, "") {
-		return true
+// beckOldTitle is the title a beck got before the rename (<repo>-beck, <repo>-<part>-beck); such sessions still run.
+func beckOldTitle(main, part string) string {
+	return beckTitleSuffix(main, part, "-beck")
+}
+
+func beckTitleSuffix(main, part, suffix string) string {
+	if part == "" {
+		return filepath.Base(main) + suffix
 	}
+	return filepath.Base(main) + "-" + part + suffix
+}
+
+// isBeckTitle tells whether title is one of main's beck titles, old (-beck) or new (-dispatcher).
+func isBeckTitle(main, title string) bool {
 	part, ok := strings.CutPrefix(title, filepath.Base(main)+"-")
-	part, ok2 := strings.CutSuffix(part, "-beck")
-	return ok && ok2 && beckPartRe.MatchString(part)
+	if !ok {
+		return false
+	}
+	for _, suffix := range []string{"-dispatcher", "-beck"} {
+		if part == suffix[1:] {
+			return true
+		}
+		if p, ok := strings.CutSuffix(part, suffix); ok && beckPartRe.MatchString(p) {
+			return true
+		}
+	}
+	return false
+}
+
+// beckKey is the profile key that holds the beck's state: Dispatcher, or Beck in a profile with a Beck: line and no
+// Dispatcher: line (written before the rename).
+func beckKey(text string) string {
+	if !profileHas(text, "Dispatcher") && profileHas(text, "Beck") {
+		return "Beck"
+	}
+	return "Dispatcher"
+}
+
+// profileHas tells whether text has a column-0 "Key:" line.
+func profileHas(text, key string) bool {
+	for _, line := range strings.Split(text, "\n") {
+		if k, _, ok := strings.Cut(line, ":"); ok && k == key {
+			return true
+		}
+	}
+	return false
 }
 
 // beckName reads the value of --name at args[i] ("--name <part>" or "--name=<part>"): the part, the index of its last word,
@@ -164,12 +203,12 @@ func beckPrepare(main string, forceOn bool) (beckPlan, error) {
 		return p, fmt.Errorf("no %s: run horde init first", profile)
 	}
 	text := string(data)
-	if !forceOn && !strings.EqualFold(profileField(text, "Beck"), "on") {
-		return p, fmt.Errorf("Beck is off in %s: run horde beck --on", profile)
+	if key := beckKey(text); !forceOn && !strings.EqualFold(profileField(text, key), "on") {
+		return p, fmt.Errorf("%s is off in %s: run horde dispatcher --on", key, profile)
 	}
 	p.code = profileList(profileField(text, "Code dirs"))
 	if len(p.code) == 0 {
-		return p, fmt.Errorf("Code dirs is TODO or empty in %s: a beck with nothing closed is the old coordinator", profile)
+		return p, fmt.Errorf("Code dirs is TODO or empty in %s: a dispatcher with nothing closed is the old coordinator", profile)
 	}
 	open := []string{"docs", ".horde"}
 	if v := profileField(text, "Open dirs"); v != "" {
@@ -205,14 +244,14 @@ func beckPrepare(main string, forceOn bool) (beckPlan, error) {
 	if err := repo.WriteAtomic(p.settings, append(out, '\n')); err != nil {
 		return p, err
 	}
-	role := fmt.Sprintf("You are the beck of %s (%s), launched by horde beck.\n"+
+	role := fmt.Sprintf("You are the dispatcher of %s (%s), launched by horde dispatcher.\n"+
 		"Product code is closed to you in every tree of this repository (%s, and every untracked entry Open dirs does not list; one created after this start is not covered): the session's sandbox and permission rules refuse any write there, so do not try.\n"+
 		"Hand code changes to executors: write the brief with the delegate skill, then run horde launch <task dir> --harness claude|kimi|agy. No other way of launching an executor is open to you.\n"+
-		"Work for another repository goes to that repository's beck: when none runs, start it with horde spawn <repo dir> --message-file <handover file>.\n"+
+		"Work for another repository goes to that repository's dispatcher: when none runs, start it with horde spawn <repo dir> --message-file <handover file>.\n"+
 		"Commands run outside the sandbox only when the command line starts with them: run horde gate, critique, review, model and ship bare, with an absolute task path, never inside a cd subshell, after a variable assignment or with &.\n"+
 		"Ship through horde ship <task dir> (it pushes the branch, opens the PR and runs the profile's Ship command outside the sandbox); the project's ship script started any other way runs sandboxed and fails.\n"+
 		"A line holding git -C, a backtick or $( stays sandboxed: run git fetch and git push in the tree itself, and give a profile value with a backtick or $( as horde profile set <key> --value-file <file under .horde/>, and a feedback text with a backtick or $(, or a long one, as horde feedback --file <file under .horde/>.\n"+
-		"The owner switches this experiment off with horde beck --off (every beck of this repository; one beck with --name <part>).\n", filepath.Base(main), main, strings.Join(p.code, ", "))
+		"The owner switches this experiment off with horde dispatcher --off (every dispatcher of this repository; one dispatcher with --name <part>).\n", filepath.Base(main), main, strings.Join(p.code, ", "))
 	return p, repo.WriteAtomic(p.role, []byte(role))
 }
 
@@ -252,7 +291,7 @@ func beckProjectSettings(main string) error {
 	for _, f := range files {
 		data, err := os.ReadFile(f)
 		if err != nil {
-			return fmt.Errorf("cannot read %s: %v: the beck cannot tell what it allows", f, err)
+			return fmt.Errorf("cannot read %s: %v: the dispatcher cannot tell what it allows", f, err)
 		}
 		var s struct {
 			Sandbox struct {
@@ -263,10 +302,10 @@ func beckProjectSettings(main string) error {
 			}
 		}
 		if err := json.Unmarshal(data, &s); err != nil {
-			return fmt.Errorf("%s is not valid JSON (%v): the beck cannot tell what it allows", f, err)
+			return fmt.Errorf("%s is not valid JSON (%v): the dispatcher cannot tell what it allows", f, err)
 		}
 		if len(s.Sandbox.ExcludedCommands) > 0 {
-			return fmt.Errorf("%s sets sandbox.excludedCommands: those commands would run outside the beck's sandbox; remove the key", f)
+			return fmt.Errorf("%s sets sandbox.excludedCommands: those commands would run outside the dispatcher's sandbox; remove the key", f)
 		}
 		for _, a := range s.Permissions.Allow {
 			if strings.HasPrefix(a, "Edit") || strings.HasPrefix(a, "Write") || strings.HasPrefix(a, "NotebookEdit") {
@@ -382,10 +421,10 @@ func beckSessions(main, id, part string, force bool) (*deck.Deck, []deck.DeckSes
 	var out []deck.DeckSession
 	for _, s := range d.All {
 		p := repo.RealPath(s.Path)
-		byTitle := part == "" && isBeckTitle(main, s.Title) || part != "" && s.Title == beckTitle(main, part)
+		byTitle := part == "" && isBeckTitle(main, s.Title) || part != "" && (s.Title == beckTitle(main, part) || s.Title == beckOldTitle(main, part))
 		if (id == "" && byTitle || id != "" && s.ID == id) && (p == main || strings.HasPrefix(p, main+string(filepath.Separator))) {
 			if id != "" && !force && !isBeckTitle(main, s.Title) { // an executor's id must not be switched by mistake
-				return nil, nil, fmt.Errorf("session %s is titled %q, not a beck title of %s: pass --force to switch it anyway", s.ID, s.Title, filepath.Base(main))
+				return nil, nil, fmt.Errorf("session %s is titled %q, not a dispatcher title of %s: pass --force to switch it anyway", s.ID, s.Title, filepath.Base(main))
 			}
 			out = append(out, s)
 		}
@@ -459,11 +498,11 @@ func runBeck(args []string, stdout, stderr io.Writer) int {
 	}
 	abs, err := filepath.Abs(dir)
 	if err != nil {
-		fmt.Fprintln(stderr, "horde beck:", err)
+		fmt.Fprintln(stderr, "horde dispatcher:", err)
 		return 1
 	}
 	fail := func(format string, a ...any) int {
-		fmt.Fprintf(stdout, "beck: refused "+format+"\n", a...)
+		fmt.Fprintf(stdout, "dispatcher: refused "+format+"\n", a...)
 		return 1
 	}
 	main, err := beckMain(abs)
@@ -485,7 +524,7 @@ func runBeck(args []string, stdout, stderr io.Writer) int {
 func beckStart(main, abs, title, profileFlag string, foreign bool, pass []string, settingsOnly bool, stdout, stderr io.Writer, fail func(string, ...any) int) int {
 	abs = repo.RealPath(abs)
 	if abs != main && !strings.HasPrefix(abs, filepath.Join(main, ".worktrees")+string(filepath.Separator)) {
-		return fail("a beck runs in the main checkout or a tree under %s/.worktrees, not in %s", main, abs)
+		return fail("a dispatcher runs in the main checkout or a tree under %s/.worktrees, not in %s", main, abs)
 	}
 	p, err := beckPrepare(main, false)
 	if err != nil {
@@ -499,9 +538,13 @@ func beckStart(main, abs, title, profileFlag string, foreign bool, pass []string
 	if err != nil {
 		return fail("%v", err)
 	}
-	// agent-deck silently drops a launch whose title exists (any state): a handover would be lost behind exit 0
-	if m := existingSession(profile, title); m != "" {
-		return fail("%s; to hand work to a running beck, agent-deck -p %s session send %s instead", m, profile, title)
+	// agent-deck silently drops a launch whose title exists (any state): a handover would be lost behind exit 0; a beck
+	// started before the rename still runs under its old title, and a second coordinator must not join it
+	old := strings.TrimSuffix(title, "-dispatcher") + "-beck"
+	for _, t := range []string{title, old} {
+		if m := existingSession(profile, t); m != "" {
+			return fail("%s; to hand work to a running dispatcher, agent-deck -p %s session send %s instead", m, profile, t)
+		}
 	}
 	launch := append([]string{"launch", "-c", "claude", "-t", title, "-g", filepath.Base(main),
 		"-model", "opus", "-effort", "high", "-no-parent", "-json", "-extra-arg", "--settings", "-extra-arg", p.settings,
@@ -516,9 +559,9 @@ func beckStart(main, abs, title, profileFlag string, foreign bool, pass []string
 	}
 	_ = json.Unmarshal([]byte(out), &row)
 	if err := beckLog(main, "launch", row.ID, title); err != nil {
-		fmt.Fprintln(stderr, "horde beck: log:", err)
+		fmt.Fprintln(stderr, "horde dispatcher: log:", err)
 	}
-	fmt.Fprintf(stdout, "beck: launched with %s\n", p.settings)
+	fmt.Fprintf(stdout, "dispatcher: launched with %s\n", p.settings)
 	return 0
 }
 
@@ -537,12 +580,12 @@ func beckSwitch(main string, on bool, id, part string, force bool, stdout io.Wri
 	// find the sessions first: a switch that reaches none must not flip the profile, or the owner believes a session is restricted
 	d, sessions, err := beckSessions(main, id, part, force)
 	if err != nil {
-		return fail("beck sessions: %v", err)
+		return fail("dispatcher sessions: %v", err)
 	}
 	// --on with no session yet is the first beck's way in: the flip restricts nothing, and the output says so
 	firstOn := len(sessions) == 0 && on && id == "" && part == ""
 	if len(sessions) == 0 && !firstOn {
-		fmt.Fprintf(stdout, "beck: no beck session matched %s in %s; pass a session id: horde beck --%s --session <id>\n", beckTitle(main, part), main, event)
+		fmt.Fprintf(stdout, "dispatcher: no dispatcher session matched %s in %s; pass a session id: horde dispatcher --%s --session <id>\n", beckTitle(main, part), main, event)
 		return 1
 	}
 	// Beck: is repository-wide: one named beck switched off must not refuse every later start, so --name leaves it as it is
@@ -552,16 +595,17 @@ func beckSwitch(main string, on bool, id, part string, force bool, stdout io.Wri
 		if err != nil {
 			return fail("no %s: run horde init first", profile)
 		}
-		if err := repo.WriteAtomic(profile, []byte(setProfileKey(string(data), "Beck", value))); err != nil {
+		key := beckKey(string(data))
+		if err := repo.WriteAtomic(profile, []byte(setProfileKey(string(data), key, value))); err != nil {
 			return fail("%v", err)
 		}
-		fmt.Fprintf(stdout, "beck: Beck: %s in %s\n", value, profile)
+		fmt.Fprintf(stdout, "dispatcher: %s: %s in %s\n", key, value, profile)
 	}
 	if firstOn {
 		if err := beckLog(main, event, "", ""); err != nil {
-			fmt.Fprintf(stdout, "beck: log row not written: %v\n", err)
+			fmt.Fprintf(stdout, "dispatcher: log row not written: %v\n", err)
 		}
-		fmt.Fprintf(stdout, "beck: Beck is on; no beck session was restricted (no beck session titled %s or %s-<part>-beck in %s); start one: horde beck %s\n", beckTitle(main, ""), filepath.Base(main), main, beckQuote(main))
+		fmt.Fprintf(stdout, "dispatcher: Dispatcher is on; no dispatcher session was restricted (no dispatcher session titled %s or %s-<part>-dispatcher in %s); start one: horde dispatcher %s\n", beckTitle(main, ""), filepath.Base(main), main, beckQuote(main))
 		return 0
 	}
 	for _, s := range sessions {
@@ -575,11 +619,11 @@ func beckSwitch(main string, on bool, id, part string, force bool, stdout io.Wri
 			err = s.Run(".", "session", "restart", "--force", s.ID)
 		}
 		if err != nil {
-			fmt.Fprintf(stdout, "beck: session %s (%s): %v; set extra-args and instructions-file and restart it by hand\n", s.ID, s.Title, err)
+			fmt.Fprintf(stdout, "dispatcher: session %s (%s): %v; set extra-args and instructions-file and restart it by hand\n", s.ID, s.Title, err)
 			continue
 		}
 		beckLog(main, event, s.ID, s.Title)
-		fmt.Fprintf(stdout, "beck: session %s (%s) %s", s.ID, s.Title, map[bool]string{true: "restricted", false: "unrestricted"}[on])
+		fmt.Fprintf(stdout, "dispatcher: session %s (%s) %s", s.ID, s.Title, map[bool]string{true: "restricted", false: "unrestricted"}[on])
 		fmt.Fprintln(stdout, map[bool]string{true: ", restarted", false: ", not running: takes effect at its next start"}[live])
 	}
 	return 0

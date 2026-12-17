@@ -261,7 +261,7 @@
     ["Improve", "horde take <id> | --hold <id> | --done <id> | --release <id>", "claims a delivered notice, finishes it or gives it up"],
     ["Improve", "horde digest [--side work|personal] [--since T] [--until T] [--all] [--json] [--prompt]", "recurring problems and fix-round statistics from past sessions"],
     ["Improve", "horde digest --triage | --plist", "a daily triage run on the digest, or the LaunchAgent that runs it"],
-    ["Other", "horde beck [--name <part>] [--on|--off|--settings-only] [dir] [-- agent-deck launch flags]", "launches an experimental coordinator that cannot write product code; --name starts one more, for a part of the repository"],
+    ["Other", "horde dispatcher [--name <part>] [--on|--off|--settings-only] [dir] [-- agent-deck launch flags]", "launches an experimental coordinator that cannot write product code; --name starts one more, for a part of the repository"],
     ["Other", "horde version", "the commit the binary was built from"],
     ["Other", "horde hook post-tool|stop|session-start", "called by Claude Code hooks, not by you"]
   ];

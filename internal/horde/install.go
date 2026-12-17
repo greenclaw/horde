@@ -48,6 +48,22 @@ func dropRetiredKeys(existing string) (string, []string) {
 	return strings.Join(kept, "\n"), removed
 }
 
+// renameBeckKey renames the column-0 "Beck:" line of a profile without a "Dispatcher:" line to "Dispatcher:", value and
+// comment kept (the key's name before 2026-12-17); a profile with both keeps both, and Dispatcher: wins (beckKey).
+func renameBeckKey(existing string) (string, bool) {
+	if beckKey(existing) != "Beck" {
+		return existing, false
+	}
+	lines := strings.Split(existing, "\n")
+	for i, line := range lines {
+		if rest, ok := strings.CutPrefix(line, "Beck:"); ok {
+			lines[i] = "Dispatcher:" + rest
+			break
+		}
+	}
+	return strings.Join(lines, "\n"), true
+}
+
 // syncProfile appends any required `<Key>:` lines from tmpl that are missing from existing.
 // It leaves existing untouched when it has no `## ` heading and no `<Key>:` line.
 func syncProfile(existing, tmpl string) (string, []string) {
@@ -247,7 +263,7 @@ func deriveLines(repoRoot string) []derived {
 	}
 	add("Ship command", ship, why)
 	code, open := topLevelSplit(repoRoot)
-	add("Beck", "on", "a new profile; the first beck launch is still the owner's")
+	add("Dispatcher", "on", "a new profile; the first dispatcher launch is still the owner's")
 	if len(code) > 0 {
 		add("Code dirs", listValue(code), "every top-level entry that is not docs-like (fail closed)")
 	}

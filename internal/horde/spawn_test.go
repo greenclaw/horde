@@ -109,12 +109,12 @@ func TestSpawnRefusals(t *testing.T) {
 		{"a repository the caller made: no beck launched by the owner", beckOn, func(t *testing.T, _, msg string) []string {
 			made := beckRepo(t, beckOn) // Beck: on in a profile the caller wrote
 			return []string{made, "--message-file", msg}
-		}, "the owner never launched a beck in"},
+		}, "the owner never launched a dispatcher in"},
 		{"only a profile-set row", beckOn, func(t *testing.T, main, msg string) []string {
 			log := filepath.Join(os.Getenv("HORDE_HOME"), "beck", "log.jsonl")
 			testkit.Write(t, log, `{"repo":"`+main+`","event":"profile-set"}`+"\n"+`{"repo":"`+main+`x","event":"launch"}`+"\n")
 			return []string{main, "--message-file", msg}
-		}, "the owner never launched a beck in"},
+		}, "the owner never launched a dispatcher in"},
 		{"beck off", "Beck: off\nCode dirs: backend, *.go\nOpen dirs: docs, .horde\n", func(t *testing.T, main, msg string) []string {
 			return []string{main, "--message-file", msg}
 		}, "Beck is off"},
