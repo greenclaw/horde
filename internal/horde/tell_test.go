@@ -41,7 +41,7 @@ func tellFake(t *testing.T) (fake, main, msg string) {
 		"\"profile list\") echo '{\"profiles\":[{\"name\":\"personal\"},{\"name\":\"work\"}]}' ;;\n"+
 		"\"session current\") cat \"$FAKE/current.json\" || exit 1 ;;\n"+
 		"\"list --json\") if [ \"$3\" = -all ]; then echo '[]'; else cat \"$FAKE/rows-$p.json\"; fi ;;\n"+
-		"\"session send\") [ -z \"$FAKE_NOID\" ] || { echo '{}'; exit 0; }; { printf '%s ' \"$@\"; echo; cat; echo; echo ---; } >> \"$FAKE/sent\"; echo '{\"send_id\":\"s-1\"}' ;;\n"+
+		"\"session send\") [ -z \"$FAKE_SENDFAIL\" ] || { echo 'statedb: attempt to write a readonly database' >&2; exit 1; }; [ -z \"$FAKE_NOID\" ] || { echo '{}'; exit 0; }; { printf '%s ' \"$@\"; echo; cat; echo; echo ---; } >> \"$FAKE/sent\"; echo '{\"send_id\":\"s-1\"}' ;;\n"+
 		"\"session send-status\") [ -z \"$FAKE_HANG\" ] || exec sleep 30; echo \"{\\\"state\\\":\\\"$(cat \"$FAKE/state\")\\\"}\" ;;\n"+
 		"esac\n")
 	t.Setenv("PATH", filepath.Join(base, "bin")+":"+os.Getenv("PATH"))
@@ -133,6 +133,36 @@ func TestTellBoundsAHungAgentDeck(t *testing.T) {
 	}
 	if log := testkit.Read(t, filepath.Join(os.Getenv("HORDE_HOME"), "tell.jsonl")); !strings.Contains(log, "did not answer in time") {
 		t.Errorf("tell.jsonl = %q", log)
+	}
+}
+
+// a failed send command may never have stored the key: tell says rerun, not change the text
+func TestTellSendCommandFailureIsUncertain(t *testing.T) {
+	_, _, msg := tellFake(t)
+	t.Setenv("FAKE_SENDFAIL", "1")
+	var out, errb bytes.Buffer
+	code := run([]string{"tell", "peer", "--message-file", msg}, &out, &errb)
+	if code != 1 || !strings.Contains(out.String(), "tell: uncertain (agent-deck session send:") ||
+		!strings.Contains(out.String(), "rerun the same command") || strings.Contains(out.String(), "replays") {
+		t.Errorf("exit %d: %s%s", code, out.String(), errb.String())
+	}
+}
+
+// a registered repository that cannot be read refuses without naming its path
+func TestTellUnreadableRepositoryNamesNoPath(t *testing.T) {
+	fake, main, msg := tellFake(t)
+	broken := filepath.Join(t.TempDir(), "other-side")
+	if err := os.MkdirAll(filepath.Join(broken, ".horde", "tasks"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, filepath.Join(os.Getenv("HORDE_HOME"), "repos"), broken+"\n"+main+"\n")
+	var out, errb bytes.Buffer
+	code := run([]string{"tell", "peer", "--message-file", msg}, &out, &errb)
+	if code != 1 || !strings.Contains(out.String(), "cannot rule out a task executor") || strings.Contains(out.String()+errb.String(), broken) {
+		t.Errorf("exit %d: %s%s", code, out.String(), errb.String())
+	}
+	if _, err := os.Stat(filepath.Join(fake, "sent")); err == nil {
+		t.Error("something was sent")
 	}
 }
 

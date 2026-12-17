@@ -117,7 +117,8 @@ func runTell(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	if why, err := tellExecutor(t, main); err != nil {
-		return fail("cannot rule out a task executor: %v", err)
+		// no error text: it may name a path of another side's repository (work/personal)
+		return fail("cannot rule out a task executor: a registered repository's task list or worktrees could not be read")
 	} else if why != "" {
 		return fail("%s is a task executor (%s): message it with horde send <task dir> <file>", title, why)
 	}
@@ -131,7 +132,8 @@ func runTell(args []string, stdout, stderr io.Writer) int {
 	go func() {
 		sendID, err := deck.SendQueuedKey(deck.DeckSession{ID: t.ID, Title: t.Title, Profile: profile}, msg, key)
 		if err != nil {
-			done <- "failed: " + repo.OneLine(err.Error(), 200)
+			// agent-deck may or may not have stored the key: a rerun replays the stored send or sends anew, either way once
+			done <- "uncertain (agent-deck session send: " + repo.OneLine(err.Error(), 200) + ")"
 			return
 		}
 		done <- tellSettle(profile, sendID)
