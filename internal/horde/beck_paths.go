@@ -62,7 +62,7 @@ func beckTreeNames(main, rel string) ([]string, error) {
 			continue
 		}
 		if err != nil {
-			return nil, fmt.Errorf("cannot list %s: %v: the beck cannot close what it cannot see", filepath.Join(tree, rel), err)
+			return nil, fmt.Errorf("cannot list %s: %v: the dispatcher cannot close what it cannot see", filepath.Join(tree, rel), err)
 		}
 		for _, e := range entries {
 			if !slices.Contains(names, e.Name()) {
@@ -251,7 +251,7 @@ func beckCommandCheck(main, profile string, data []byte, deny []string) error {
 	cmds := []cmd{{"Ship command", "Ship command in " + profile, ship.ShipCommand(profile)}}
 	regen, err := repo.ParseRegenerable(data)
 	if err != nil {
-		return fmt.Errorf("Regenerable in %s: %v: the beck cannot tell what horde gate runs", profile, err)
+		return fmt.Errorf("Regenerable in %s: %v: the dispatcher cannot tell what horde gate runs", profile, err)
 	}
 	cmds = append(cmds, cmd{"Regenerable", "Regenerable in " + profile, regen.Command})
 	if hooks, err := repo.GitOut("-C", main, "config", "--get", "core.hooksPath"); err == nil && hooks != "" {
@@ -282,7 +282,7 @@ func beckCommandCheck(main, profile string, data []byte, deny []string) error {
 			for _, rel := range beckInside(main, tok, isPath) {
 				// the git dir is never closed whole: a path beckGitDenies closes needs no closed directory
 				if dir := path.Dir(rel); !beckCovered(rel, deny) || dir != "." && !strings.HasPrefix(rel, ".git/") && !beckCovered(dir, deny) {
-					return fmt.Errorf("%s names %q (%s), which a beck could write, it or the directory holding it: horde runs it outside the sandbox; close it in Code dirs or change %s", c.key, tok, rel, c.change)
+					return fmt.Errorf("%s names %q (%s), which a dispatcher could write, it or the directory holding it: horde runs it outside the sandbox; close it in Code dirs or change %s", c.key, tok, rel, c.change)
 				}
 			}
 		}

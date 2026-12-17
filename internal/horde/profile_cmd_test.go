@@ -234,7 +234,7 @@ func TestProfileSetBeckStatErrorFails(t *testing.T) { // an unreadable beck dir 
 	}
 	t.Cleanup(func() { os.Chmod(dir, 0o700) })
 	code, out := profileSet(main, "Lint", "x")
-	if code != 1 || !strings.Contains(out, "profile: written, but the beck log row failed") {
+	if code != 1 || !strings.Contains(out, "profile: written, but the dispatcher log row failed") {
 		t.Errorf("exit %d: %s", code, out)
 	}
 	if profileField(testkit.Read(t, p), "Lint") != "x" {

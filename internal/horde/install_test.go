@@ -15,7 +15,7 @@ func TestDeriveProfileEmptyDirDefaults(t *testing.T) {
 	got := deriveProfile(dir, profileMD)
 	for _, want := range []string{
 		"\nSetup: none <!-- derived: no lock file found -->\n",
-		"\nBeck: on <!-- derived: a new profile; the first beck launch is still the owner's -->\n",
+		"\nDispatcher: on <!-- derived: a new profile; the first dispatcher launch is still the owner's -->\n",
 		"\nCode dirs: TODO\n",
 		"\nOpen dirs: .horde <!-- derived: docs-like top-level entries and .horde -->\n",
 		"pull request number): merge <!-- derived: no origin remote --> <!-- merge:",

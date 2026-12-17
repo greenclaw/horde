@@ -158,7 +158,7 @@ Then, in a Claude Code session in that repository:
 | | `horde watch --repo <dir>` | one tick: delivers feedback, reminders and executor notices to live leads |
 | | `horde take <id>` | claims a delivered notice |
 | | `horde digest` | recurring problems and fix-round statistics from past sessions |
-| Other | `horde beck` | launches an experimental coordinator that cannot write product code |
+| Other | `horde dispatcher` | launches an experimental coordinator (the dispatcher) that cannot write product code; `horde beck` is its old name |
 | | `horde version` | the commit the binary was built from |
 | | `horde hook post-tool\|stop\|session-start` | called by Claude Code hooks, not by you |
 

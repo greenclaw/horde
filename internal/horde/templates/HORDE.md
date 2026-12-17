@@ -1,4 +1,4 @@
-<!-- horde-version: 25 -->
+<!-- horde-version: 26 -->
 # Horde in this repository
 
 Horde is the delegation contract for this repo. Read this file before you hand work to another agent or session. Project specifics are in `profile.md` next to it. This file is managed by `horde init`: local edits survive, but then updates stop until you remove the edit.
@@ -21,8 +21,8 @@ Do not delegate judgement (unclear requirements, an architecture choice), a loca
 3. Pass the model explicitly, by task class (the `delegate` skill). A launch or an Agent call without a model is blocked by a hook.
 4. The launch message is: task id, a neutral verb, the absolute brief path. Nothing else: hooks read that message.
 
-## Beck (experiment)
-A coordinator launched by `horde beck` is a beck: its sandbox and permission rules refuse writes to the profile's `Code dirs` in every tree of the repository, so all code goes to executors. A beck launches them only with `horde launch <task dir> --harness claude|kimi|agy` (a child session in its own worktree; subagent mode is closed to it). `Beck:` in `profile.md` holds the state; the owner switches it, with every beck of the repository, by `horde beck --off` and `--on`; `--name <part>` switches only that beck's session and leaves `Beck:` as it is.
+## Dispatcher (experiment)
+A coordinator launched by `horde dispatcher` (old name: `horde beck`) is a dispatcher: its sandbox and permission rules refuse writes to the profile's `Code dirs` in every tree of the repository, so all code goes to executors. A dispatcher launches them only with `horde launch <task dir> --harness claude|kimi|agy` (a child session in its own worktree; subagent mode is closed to it). `Dispatcher:` in `profile.md` holds the state (`Beck:` in a profile written before the rename); the owner switches it, with every dispatcher of the repository, by `horde dispatcher --off` and `--on`; `--name <part>` switches only that dispatcher's session and leaves the key as it is.
 
 ## Who owns what
 - Lead (you): spec, plan critique (once, before launch), acceptance, the package reviewer, integration, the review gate on the integrated branch, push, PR, merge.

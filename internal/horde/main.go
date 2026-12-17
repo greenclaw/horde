@@ -11,9 +11,9 @@
 //	horde close <task> <why>    end a task that will not ship
 //	horde done <task>           remove the session, worktree and merged branch of a finished session-mode task
 //	horde adopt [--profile <p>] <task> <session> make a fresh agent-deck Claude session the executor of a task
-//	horde beck [--name <part>] [--on|--off|--settings-only|--profile <p>] [dir]  launch the repository's beck (coordinator that cannot write product code), or switch the experiment on or off
-//	horde launch <task> --harness claude|kimi|agy [--profile <p>]  launch a task's executor session (the only launch open to a beck)
-//	horde spawn <repo dir> --message-file <file> [--name <part>] [--profile <p>]  start the beck of another repository with a first message
+//	horde dispatcher [--name <part>] [--on|--off|--settings-only|--profile <p>] [dir]  launch the repository's dispatcher (coordinator that cannot write product code), or switch the experiment on or off; horde beck is its old name
+//	horde launch <task> --harness claude|kimi|agy [--profile <p>]  launch a task's executor session (the only launch open to a dispatcher)
+//	horde spawn <repo dir> --message-file <file> [--name <part>] [--profile <p>]  start the dispatcher of another repository with a first message
 //	horde review <task dir> <kind> <file>  record the lead's package review of a task
 //	horde gate <task dir>       accept a claim, then send the opus risk list or run and record the package reviewers
 //	horde status <task>         read-only view of a task's running executor, commits, report and context
@@ -79,7 +79,7 @@ var stdin io.Reader = os.Stdin
 
 func Main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
-const cliUsage = "usage: horde init [dir] | --all\n       horde install [--dir <bin-dir>] [--claude-dir <claude-dir>] [--print-only]\n       horde report new|put|check <task> ...\n       horde ship [--keep] <task> [<pr>] | --check <task> | [--keep] --tasks <task> <task>... [<pr> --review <file> --head <sha>] | --no-task <pr>\n       horde commit <task dir> -m <message>\n       horde critique <task dir> <pgate-agy result.json | wf_ run id> [--stats <file>]\n       horde tasks [--all] [--lead <title>] [dir]\n       horde close <task dir> <reason...>\n       horde done [--into <branch>] <task dir>\n       horde adopt [--profile <p>] <task dir> <session id or title>\n       horde beck [--name <part>] [--on|--off|--settings-only|--profile <p>] [dir] [-- agent-deck launch flags]\n       horde profile set <key> <value...>|--value-file <file> [--dir <dir>]\n       horde launch <task dir> --harness claude|kimi|agy [--model m] [--effort e] [--profile <p>]\n       horde spawn <repo dir> --message-file <file> [--name <part>] [--profile <p>]\n       horde review <task dir> <kind> <file>\n       horde gate [--reviewer-model sonnet|opus] <task dir> | --risk-delivered <task dir>\n       horde status <task dir>\n       horde send <task dir> <file> | --pause <task dir>\n       horde menu <task dir> [--pick <0-9> | --escape]\n       horde model <task dir> opus|sonnet|haiku|<agy model id> [reason...]\n       horde feedback <text...> | - | --file <file> | list [--all] | show <id>\n       horde remind <YYYY-MM-DD> <text...> | list [--all]\n       horde take <id> | --hold <id> | --done <id> | --release <id>\n       horde watch [--plist] --repo <main checkout> | --seed\n       horde handover [dir]\n       horde digest [--side work|personal] [--since T] [--until T] [--all] [--json] [--prompt]\n       horde digest --triage | --plist\n       horde version\n       horde hook post-tool|stop|session-start"
+const cliUsage = "usage: horde init [dir] | --all\n       horde install [--dir <bin-dir>] [--claude-dir <claude-dir>] [--print-only]\n       horde report new|put|check <task> ...\n       horde ship [--keep] <task> [<pr>] | --check <task> | [--keep] --tasks <task> <task>... [<pr> --review <file> --head <sha>] | --no-task <pr>\n       horde commit <task dir> -m <message>\n       horde critique <task dir> <pgate-agy result.json | wf_ run id> [--stats <file>]\n       horde tasks [--all] [--lead <title>] [dir]\n       horde close <task dir> <reason...>\n       horde done [--into <branch>] <task dir>\n       horde adopt [--profile <p>] <task dir> <session id or title>\n       horde dispatcher [--name <part>] [--on|--off|--settings-only|--profile <p>] [dir] [-- agent-deck launch flags]  (old name: horde beck)\n       horde profile set <key> <value...>|--value-file <file> [--dir <dir>]\n       horde launch <task dir> --harness claude|kimi|agy [--model m] [--effort e] [--profile <p>]\n       horde spawn <repo dir> --message-file <file> [--name <part>] [--profile <p>]\n       horde review <task dir> <kind> <file>\n       horde gate [--reviewer-model sonnet|opus] <task dir> | --risk-delivered <task dir>\n       horde status <task dir>\n       horde send <task dir> <file> | --pause <task dir>\n       horde menu <task dir> [--pick <0-9> | --escape]\n       horde model <task dir> opus|sonnet|haiku|<agy model id> [reason...]\n       horde feedback <text...> | - | --file <file> | list [--all] | show <id>\n       horde remind <YYYY-MM-DD> <text...> | list [--all]\n       horde take <id> | --hold <id> | --done <id> | --release <id>\n       horde watch [--plist] --repo <main checkout> | --seed\n       horde handover [dir]\n       horde digest [--side work|personal] [--since T] [--until T] [--all] [--json] [--prompt]\n       horde digest --triage | --plist\n       horde version\n       horde hook post-tool|stop|session-start"
 
 // run is main without the process globals; it returns the exit code.
 func run(args []string, stdout, stderr io.Writer) int {
@@ -106,7 +106,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) > 0 && args[0] == "adopt" {
 		return runAdopt(args[1:], stdout, stderr)
 	}
-	if len(args) > 0 && args[0] == "beck" {
+	if len(args) > 0 && args[0] == "dispatcher" {
+		return runBeck(args[1:], stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == "beck" { // the old name, an alias until it is removed
+		fmt.Fprintln(stderr, beckRenameNote)
 		return runBeck(args[1:], stdout, stderr)
 	}
 	if len(args) > 0 && args[0] == "profile" {
@@ -258,12 +262,16 @@ func initRepoAsk(dir string, ask func(tmpl string, lines []derived) []derived) (
 		return nil, err
 	default:
 		pruned, removed := dropRetiredKeys(string(current))
-		if updated, addedKeys := syncProfile(pruned, profileMD); len(addedKeys) > 0 || len(removed) > 0 {
+		pruned, renamed := renameBeckKey(pruned)
+		if updated, addedKeys := syncProfile(pruned, profileMD); len(addedKeys) > 0 || len(removed) > 0 || renamed {
 			if err := repo.WriteAtomic(profile, []byte(updated)); err != nil {
 				return nil, err
 			}
 			for _, text := range removed {
 				actions = append(actions, fmt.Sprintf("updated %s: removed retired key %s", profile, text))
+			}
+			if renamed {
+				actions = append(actions, fmt.Sprintf("updated %s: renamed key Beck to Dispatcher", profile))
 			}
 			for _, key := range addedKeys {
 				actions = append(actions, fmt.Sprintf("updated %s: added missing key %s", profile, key))

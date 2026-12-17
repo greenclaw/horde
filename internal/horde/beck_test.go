@@ -240,8 +240,8 @@ func TestBeckExcludesReviewCommands(t *testing.T) {
 
 func TestBeckRefusals(t *testing.T) {
 	cases := []struct{ name, profile, extra, want string }{
-		{"beck off", "Beck: off\nCode dirs: backend, *.go\n", "", "horde beck --on"},
-		{"beck default", "Beck: TODO (default: off)\nCode dirs: backend, *.go\n", "", "horde beck --on"},
+		{"beck off", "Beck: off\nCode dirs: backend, *.go\n", "", "horde dispatcher --on"},
+		{"beck default", "Beck: TODO (default: off)\nCode dirs: backend, *.go\n", "", "horde dispatcher --on"},
 		{"code dirs TODO", "Beck: on\nCode dirs: TODO\n", "", "Code dirs is TODO"},
 		{"code dirs missing", "Beck: on\n", "", "Code dirs is TODO"},
 		{"unclassified entry", beckOn, "newdir/x.py", "newdir"},
@@ -299,7 +299,7 @@ func TestBeckLaunchArgvAndLog(t *testing.T) {
 		t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
 	}
 	data := filepath.Join(os.Getenv("HORDE_HOME"), "beck")
-	want := []string{"launch", "-c", "claude", "-t", filepath.Base(main) + "-beck", "-g", filepath.Base(main),
+	want := []string{"launch", "-c", "claude", "-t", filepath.Base(main) + "-dispatcher", "-g", filepath.Base(main),
 		"-model", "opus", "-effort", "high", "-no-parent", "-json",
 		"-extra-arg", "--settings", "-extra-arg", filepath.Join(repo.RealPath(data), beckID(main)+".json"),
 		"-instructions-file", filepath.Join(repo.RealPath(data), beckID(main)+".md"), "-model", "sonnet", main}
@@ -318,7 +318,7 @@ func TestBeckRefusedLaunchStartsNothing(t *testing.T) {
 	f := newBeckFake(t)
 	main := beckRepo(t, "Beck: off\nCode dirs: backend, *.go\n")
 	var out, errb bytes.Buffer
-	if code := run([]string{"beck", main}, &out, &errb); code != 1 || !strings.Contains(out.String(), "horde beck --on") {
+	if code := run([]string{"beck", main}, &out, &errb); code != 1 || !strings.Contains(out.String(), "horde dispatcher --on") {
 		t.Errorf("exit %d: %s", code, out.String())
 	}
 	_, wt := testkit.Repo(t)
@@ -422,13 +422,13 @@ func TestBeckSwitchWithoutSessionRefuses(t *testing.T) {
 			main := beckRepo(t, beckOn)
 			profile := filepath.Join(main, ".horde", "profile.md")
 			before := testkit.Read(t, profile)
-			title := filepath.Base(main) + "-beck"
+			title := filepath.Base(main) + "-dispatcher"
 			if len(args) > 1 && args[1] == "--name" {
-				title = filepath.Base(main) + "-cli-beck"
+				title = filepath.Base(main) + "-cli-dispatcher"
 			}
 			var out, errb bytes.Buffer
 			if code := run(append(append([]string{"beck"}, args...), main), &out, &errb); code != 1 ||
-				!strings.Contains(out.String(), "no beck session matched "+title+" in "+main+"; pass a session id") {
+				!strings.Contains(out.String(), "no dispatcher session matched "+title+" in "+main+"; pass a session id") {
 				t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
 			}
 			if testkit.Read(t, profile) != before || len(f.changes()) != 0 {
@@ -474,7 +474,7 @@ func TestBeckOnFirstBeck(t *testing.T) {
 	if !strings.Contains(testkit.Read(t, profile), "Beck: on\n") {
 		t.Errorf("profile not flipped:\n%s", testkit.Read(t, profile))
 	}
-	if s := out.String(); !strings.Contains(s, "no beck session was restricted") || !strings.Contains(s, "horde beck "+main) {
+	if s := out.String(); !strings.Contains(s, "no dispatcher session was restricted") || !strings.Contains(s, "horde dispatcher "+main) {
 		t.Errorf("output does not name the start command: %s", s)
 	}
 	if len(f.changes()) != 0 {
@@ -647,7 +647,7 @@ func TestBeckProjectSettingsRefused(t *testing.T) {
 
 func TestSyncedProfileKeepsBeckOff(t *testing.T) { // a profile made before the keys existed gets "TODO (default: ...)" lines
 	updated, added := syncProfile("# p\n## Executors\nDelegation policy: x\n", profileMD)
-	if !strings.Contains(strings.Join(added, ","), "Beck") || profileField(updated, "Beck") != "off" ||
+	if !strings.Contains(strings.Join(added, ","), "Dispatcher") || profileField(updated, "Dispatcher") != "off" ||
 		strings.Join(profileList(profileField(updated, "Open dirs")), ",") != "docs,.horde" || len(profileList(profileField(updated, "Code dirs"))) != 0 {
 		t.Errorf("added %q, updated:\n%s", added, updated)
 	}

@@ -12,7 +12,7 @@ import (
 	"horde/internal/repo"
 )
 
-const spawnUsage = "usage: horde spawn <repo dir> --message-file <file> [--name <part>] [--profile <agent-deck profile>]  (part: [a-z0-9-]+, title <repo>-<part>-beck)"
+const spawnUsage = "usage: horde spawn <repo dir> --message-file <file> [--name <part>] [--profile <agent-deck profile>]  (part: [a-z0-9-]+, title <repo>-<part>-dispatcher)"
 
 // beckRepoEnv names the main checkout of the beck a command runs in; the beck's settings set it (beckSettings).
 const beckRepoEnv = "HORDE_BECK_REPO"
@@ -117,5 +117,5 @@ func beckConsented(main string) error {
 			return fmt.Errorf("%s: %v", path, err)
 		}
 	}
-	return fmt.Errorf("the owner never launched a beck in %s (no launch or on row in %s): the owner starts its first beck with horde beck %s", main, path, main)
+	return fmt.Errorf("the owner never launched a dispatcher in %s (no launch or on row in %s): the owner starts its first dispatcher with horde dispatcher %s", main, path, main)
 }
