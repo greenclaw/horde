@@ -1,14 +1,16 @@
 package watch
 
-// The owner-issues source of horde watch: GitHub issues labelled `owner` are questions waiting for the owner. Once a
-// local calendar day each registered repository with a GitHub origin gets one event listing them, offered to that
-// repository's live leads until one delivery is proven (the lifecycle of the ex- events).
+// The owner-issues source of horde watch: GitHub issues labelled `owner` and the open questions of the ledger
+// (questions.go) wait for the owner. Once a local calendar day each registered repository with a GitHub origin or an
+// open question gets one event listing them, offered to that repository's live leads until one delivery is proven (the
+// lifecycle of the ex- events).
 
 import (
 	"context"
 	"encoding/json"
 	"fmt"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -106,10 +108,42 @@ func ownerEventText(slug string, issues []ownerIssue) string {
 // ownerRepo is a registered repository on GitHub whose owner issues are due to be asked for today.
 type ownerRepo struct{ main, slug, id string }
 
-// ownerCandidates are the registered GitHub repositories whose event of today is not delivered and that were not
-// checked in the last ownerRecheck.
+// openByRepo is the ledger's open questions by repository; read once per tick by ownerCandidates for ownerEvents.
+func openByRepo() (map[string][]*question, error) {
+	dir, err := repo.DataDir()
+	if err != nil {
+		return nil, err
+	}
+	qs, err := openQuestions(dir, "")
+	if err != nil {
+		return nil, err
+	}
+	by := map[string][]*question{}
+	for _, q := range qs {
+		if q.ask.Repo != "" {
+			by[q.ask.Repo] = append(by[q.ask.Repo], q)
+		}
+	}
+	return by, nil
+}
+
+func ownerQuestionsText(qs []*question) string {
+	var parts []string
+	for _, q := range qs[:min(len(qs), ownerListed)] {
+		parts = append(parts, q.ask.ID+" "+capRunes(repo.CollapseSpace(q.ask.Text), ownerTitleRunes))
+	}
+	if more := len(qs) - ownerListed; more > 0 {
+		parts = append(parts, fmt.Sprintf("and %d more", more))
+	}
+	return fmt.Sprintf("%d open question(s): %s", len(qs), strings.Join(parts, "; "))
+}
+
+// ownerCandidates are the registered repositories with a GitHub origin or an open ledger question whose event of today is
+// not delivered and that were not checked in the last ownerRecheck. A ledger it cannot read makes every registered
+// repository a candidate, so ownerEvents reads it again and warns.
 func ownerCandidates(repos []string, state *watchState) []ownerRepo {
 	now := ownerNow()
+	open, qerr := openByRepo()
 	day := now.Format(ownerDayLayout)
 	var out []ownerRepo
 	seen := map[string]bool{}
@@ -120,7 +154,7 @@ func ownerCandidates(repos []string, state *watchState) []ownerRepo {
 		}
 		seen[main] = true
 		slug := githubSlug(main)
-		if slug == "" {
+		if slug == "" && qerr == nil && len(open[main]) == 0 {
 			continue
 		}
 		id := ownerEventID(slug, main, day)
@@ -144,39 +178,62 @@ func ownerEvents(cands []ownerRepo, wd *watchDeck, state *watchState, warn func(
 		state.OwnerChecked = map[string]time.Time{}
 	}
 	var events []ownerEvent
+	open, qerr := map[string][]*question{}, error(nil)
+	if len(cands) > 0 {
+		if open, qerr = openByRepo(); qerr != nil {
+			warn("owner questions: %v", qerr)
+		}
+	}
 	for _, c := range cands {
+		name := c.slug
+		if name == "" {
+			name = filepath.Base(c.main)
+		}
 		if ctx.Err() != nil {
-			warn("owner issues: the %s budget is spent, %s and the rest wait for the next tick", ownerBudget, c.slug)
+			warn("owner issues: the %s budget is spent, %s and the rest wait for the next tick", ownerBudget, name)
 			break
 		}
 		leads, err := wd.leadSessions(c.main, warn)
 		if err != nil {
-			warn("owner issues of %s: lead sessions: %v", c.slug, err)
+			warn("owner issues of %s: lead sessions: %v", name, err)
 			continue
 		}
-		if len(leads) == 0 {
+		// no lead, or a ledger that cannot be read (a notice without its questions would mark the day delivered): asked
+		// again after ownerRecheck, and gh is not called for nothing
+		if len(leads) == 0 || qerr != nil {
 			state.OwnerChecked[c.main] = ownerNow()
 			continue
 		}
-		issues, err := listOwnerIssues(ctx, c.slug)
-		if err != nil {
-			warn("owner issues of %s: %v", c.slug, err)
-			if ctx.Err() == nil { // a call cut by the budget never ran: it is asked again next tick
-				state.OwnerChecked[c.main] = ownerNow()
+		var issues []ownerIssue
+		if c.slug != "" {
+			if issues, err = listOwnerIssues(ctx, c.slug); err != nil {
+				warn("owner issues of %s: %v", c.slug, err)
+				if ctx.Err() == nil { // a call cut by the budget never ran: it is asked again next tick
+					state.OwnerChecked[c.main] = ownerNow()
+				}
+				continue
 			}
-			continue
 		}
 		state.OwnerChecked[c.main] = ownerNow()
-		if len(issues) == 0 {
+		qs := open[c.main]
+		if len(issues) == 0 && len(qs) == 0 {
 			continue
+		}
+		hint, text := "horde questions --repo "+c.main, ownerQuestionsText(qs)
+		switch {
+		case c.slug == "":
+		case len(qs) == 0:
+			hint, text = "gh issue list -R "+c.slug+" --label owner", ownerEventText(c.slug, issues)
+		case len(issues) > 0:
+			hint = "gh issue list -R " + c.slug + " --label owner; " + hint
+			text = ownerEventText(c.slug, issues) + "; " + text
 		}
 		if state.OwnerDays == nil {
 			state.OwnerDays = map[string]string{}
 		}
 		state.OwnerDays[c.id] = day
 		events = append(events, ownerEvent{repoMain: c.main, event: watchEvent{
-			id: c.id, repo: c.slug, owner: true, text: ownerEventText(c.slug, issues),
-			hint: "gh issue list -R " + c.slug + " --label owner",
+			id: c.id, repo: name, owner: true, text: text, hint: hint,
 		}})
 	}
 	return events
