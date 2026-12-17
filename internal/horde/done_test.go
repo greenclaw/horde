@@ -573,7 +573,8 @@ func TestDoneWithoutStopCheckNeverRecordsAClaudeTask(t *testing.T) {
 		r.sessions(r.toolSession(row))
 		testkit.Git(t, r.main, "merge", "-q", "--no-ff", "-m", "merge", r.branch)
 		code, out := horde(t, "done", r.task)
-		if _, ok := r.record(); code != 1 || ok || !r.hasBranch() || !strings.Contains(out, "no recorded head") {
+		if _, ok := r.record(); code != 1 || ok || !r.hasBranch() || !strings.Contains(out, "no recorded head") ||
+			!strings.Contains(out, "done: no record: no stop check, and no agent-deck session names an executor tool other than claude") {
 			t.Errorf("tool %q: %d record %v branch %v\n%s", row, code, ok, r.hasBranch(), out)
 		}
 	}
@@ -586,7 +587,8 @@ func TestDoneWithoutStopCheckOrOwnWorkKeepsBranch(t *testing.T) {
 	r.sessions(r.toolSession("antigravity"))
 	testkit.Git(t, r.main, "merge", "-q", "--ff-only", r.branch)
 	code, out := horde(t, "done", r.task)
-	if _, ok := r.record(); code != 1 || ok || r.hasTree() || !r.hasBranch() || !strings.Contains(out, "no recorded head") || lastOf(out) != "done: left branch "+r.branch {
+	if _, ok := r.record(); code != 1 || ok || r.hasTree() || !r.hasBranch() || !strings.Contains(out, "no recorded head") || lastOf(out) != "done: left branch "+r.branch ||
+		!strings.Contains(out, "done: no record: the task branch holds no commit of its own after Base (empty, or fast-forwarded into the base)") {
 		t.Errorf("%d tree %v branch %v record %v\n%s", code, r.hasTree(), r.hasBranch(), ok, out)
 	}
 }

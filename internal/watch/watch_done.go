@@ -87,12 +87,13 @@ func doneCandidate(taskDir string) (ok, hookless bool) {
 	return err == nil && sc.Head != "", false
 }
 
-// hooklessIdle: the task's agent-deck sessions (ship.TaskSession) name a tool other than claude and none is live. No
-// session at all is false: nothing says the executor had no hooks (horde records no harness of its own).
-func hooklessIdle(wd *watchDeck, repoMain, id string) (bool, error) {
+// hooklessIdle: the task's agent-deck sessions (ship.TaskSession) name a tool other than claude and none is live.
+// unknown: the task has no session at all, so nothing says the executor had no hooks (horde records no harness of its
+// own).
+func hooklessIdle(wd *watchDeck, repoMain, id string) (idle, unknown bool, err error) {
 	wts, err := wd.repoWorktrees(repoMain)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	tree := ""
 	if wt, err := deck.WorktreeByTask(wts, id); err == nil {
@@ -104,15 +105,15 @@ func hooklessIdle(wd *watchDeck, repoMain, id string) (bool, error) {
 			continue
 		}
 		if s.Tool == "" || isClaudeSession(s) {
-			return false, nil
+			return false, false, nil
 		}
 		live, err := wd.live(s.DeckSession)
 		if err != nil || live {
-			return false, err
+			return false, false, err
 		}
 		found = true
 	}
-	return found, nil
+	return found, !found, nil
 }
 
 // unproven starts or keeps a tried task's clock and queues its one notice once the clock passes unprovenAfter.
@@ -144,7 +145,7 @@ func (s *watchState) unproven(taskDir, repoCanon, id, why string, say func(strin
 
 // closeMerged runs horde done for the merged tasks of Ship command none repositories and takes the closed ones out of
 // repoTasks; it returns how many it took out.
-func closeMerged(repoTasks map[string][]string, state *watchState, say, warn func(string, ...any)) int {
+func closeMerged(repoTasks map[string][]string, state *watchState, readDeck func() (*watchDeck, error), say, warn func(string, ...any)) int {
 	ended := func(taskDir string) bool {
 		_, err := os.Stat(taskDir)
 		return errors.Is(err, os.ErrNotExist) || repo.FileExists(filepath.Join(taskDir, "ship.json")) || repo.FileExists(filepath.Join(taskDir, "closed.json"))
@@ -159,8 +160,6 @@ func closeMerged(repoTasks map[string][]string, state *watchState, say, warn fun
 			delete(state.DoneUnproven, taskDir)
 		}
 	}
-	var wd *watchDeck // read once, and only for a hookless task due for a try
-	var wdErr error
 	closed := 0
 	for repoCanon, ids := range repoTasks {
 		if !slices.Contains(state.SeededRepos, repoCanon) { // its first tick seeds it; closing starts on the next one
@@ -186,17 +185,21 @@ func closeMerged(repoTasks map[string][]string, state *watchState, say, warn fun
 				continue
 			}
 			if hookless {
-				if wd == nil && wdErr == nil {
-					wd, wdErr = readWatchDeck()
-				}
-				idle := false
-				if err := wdErr; err == nil {
-					idle, err = hooklessIdle(wd, repoCanon, id)
+				idle, unknown := false, false
+				if wd, err := readDeck(); err == nil {
+					idle, unknown, err = hooklessIdle(wd, repoCanon, id)
 					if err != nil {
 						warn("%s: executor session unknown, merge not tried: %v", id, err)
 					}
 				} else {
 					warn("%s: agent-deck unreadable, merge not tried: %v", id, err)
+				}
+				if unknown { // said once per doneRetry, as a try would be
+					if state.DoneTried == nil {
+						state.DoneTried = map[string]time.Time{}
+					}
+					state.DoneTried[taskDir] = time.Now()
+					warn("%s: no stop check and no agent-deck session names its executor's tool (removed?), so watch cannot tell a hookless executor from an unclaimed Claude one: merge not tried; end it by hand (horde done or horde close %s <reason>)", id, shellWord(taskDir))
 				}
 				if !idle {
 					open = append(open, id)
@@ -211,9 +214,7 @@ func closeMerged(repoTasks map[string][]string, state *watchState, say, warn fun
 				tip, err := ship.BranchHead(taskDir)
 				// no branch, or one whose work cannot be told from the base's (a fast-forward): unprovable, done never runs
 				if why := "no task branch: nothing to prove the merge by"; err != nil || tip == "" {
-					if errors.Is(err, ship.ErrNoOwnWork) {
-						why = err.Error() + " (empty, or fast-forwarded into the base)"
-					} else if err != nil {
+					if err != nil {
 						why = repo.CollapseSpace(err.Error())
 					}
 					open = append(open, id)

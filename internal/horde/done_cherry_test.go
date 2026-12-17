@@ -399,7 +399,7 @@ func TestDoneNoRecord(t *testing.T) {
 			if err := os.Remove(filepath.Join(r.task, "stop-check.json")); err != nil {
 				t.Fatal(err)
 			}
-		}},
+		}, want: "done: no record: no stop check, and no agent-deck session names an executor tool other than claude"},
 	} {
 		r := newDoneRig(t)
 		c.set(r)

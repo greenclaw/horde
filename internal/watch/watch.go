@@ -224,10 +224,23 @@ func watchTick(main string, say, warn func(string, ...any)) error {
 		warn("cannot read repos registry: %v", repoErr)
 	}
 	repoTasks, erroredRepos, totalOpen := scanOpenTasks(repos, &state, say, warn)
-	totalOpen -= closeMerged(repoTasks, &state, say, warn) // watch_done.go
+	// one agent-deck read serves closeMerged and the tick, unless closeMerged removed sessions or worktrees
+	var shared *watchDeck
+	closedN := closeMerged(repoTasks, &state, func() (*watchDeck, error) {
+		if shared != nil {
+			return shared, nil
+		}
+		var err error
+		shared, err = readWatchDeck()
+		return shared, err
+	}, say, warn) // watch_done.go
+	totalOpen -= closedN
 	ownerCands := ownerCandidates(repos, &state)
 	if len(events) > 0 || totalOpen > 0 || len(ownerCands) > 0 || len(state.DoneNotices) > 0 {
-		wd, derr := readWatchDeck()
+		wd, derr := shared, error(nil)
+		if wd == nil || closedN > 0 {
+			wd, derr = readWatchDeck()
+		}
 		if derr != nil {
 			state.prune(allOpen, nil, erroredRepos, true)
 			if serr := saveWatchState(path, state); serr != nil {

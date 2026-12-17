@@ -427,6 +427,19 @@ func TestWatchNeverTouchesAClaudeTaskWithoutAStopCheck(t *testing.T) {
 			strings.Contains(r.deckLog(), "remove exec-1") || strings.Contains(testkit.Read(t, filepath.Join(r.home, "watch.json")), "done_") {
 			t.Errorf("%s Claude task touched:\n%s", status, out)
 		}
+		// the tick reads agent-deck as often as it does without the hookless check (no read of its own)
+		reads := func() int { return strings.Count(r.deckLog(), " list --json -all") }
+		before := reads()
+		r.tick()
+		with := reads() - before
+		if err := os.Remove(filepath.Join(taskDir, "report.json")); err != nil {
+			t.Fatal(err)
+		}
+		before = reads()
+		r.tick()
+		if without := reads() - before; with != without {
+			t.Errorf("%s: %d agent-deck list -all reads per tick with the candidate, %d without", status, with, without)
+		}
 	}
 }
 
@@ -470,6 +483,26 @@ func TestWatchUnprovenNoticeSurvivesADeckReadFailure(t *testing.T) {
 	r.tick()
 	if r.sends() != 1 {
 		t.Fatalf("the notice was sent again after a deck failure: %d sends\n%s", r.sends(), out)
+	}
+}
+
+// A task with no stop check and no agent-deck session at all: its harness is unknown, so it is never tried; watch says
+// so once per 30 minutes.
+func TestWatchSaysWhenATasksHarnessIsUnknown(t *testing.T) {
+	r, taskDir, _, _, origin := agyRig(t)
+	mergeCommit(t, r, origin)
+	r.sessionsFull(fakeFullSession{id: "lead-1", title: "my-lead", profile: "personal", path: r.main, status: "waiting"})
+	const line = "T1: no stop check and no agent-deck session names its executor's tool"
+	out := r.tick()
+	if !strings.Contains(out, line) || repoFileExists(filepath.Join(taskDir, "ship.json")) || r.doneGhCalls() != 0 {
+		t.Fatalf("first tick:\n%s", out)
+	}
+	if out = r.tick(); strings.Contains(out, line) {
+		t.Errorf("said again within 30 minutes:\n%s", out)
+	}
+	ageState(t, r, 0)
+	if out = r.tick(); !strings.Contains(out, line) {
+		t.Errorf("not said after 30 minutes:\n%s", out)
 	}
 }
 

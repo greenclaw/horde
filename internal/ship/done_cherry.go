@@ -174,11 +174,11 @@ func recordMerged(task, baseSHA, base, into string, w io.Writer) bool {
 		if ok, err := hooklessTask(task); err != nil {
 			return none(err)
 		} else if !ok {
-			return true
+			return none(errors.New("no stop check, and no agent-deck session names an executor tool other than claude: an unclaimed Claude task, or one whose session is gone"))
 		}
 		tip, err := branchHead(task, base, baseSHA)
-		if errors.Is(err, ErrNoOwnWork) || err == nil && tip == "" {
-			return true
+		if err == nil && tip == "" {
+			err = errors.New("no stop check and no task branch: nothing to prove the merge by")
 		}
 		if err != nil {
 			return none(err)
@@ -208,7 +208,7 @@ func recordMerged(task, baseSHA, base, into string, w io.Writer) bool {
 
 // ErrNoOwnWork: the task branch holds no non-merge commit after the brief's Base that the base branch did not already
 // hold before the merge that brought the branch in, so its tip being in the base proves nothing about the task.
-var ErrNoOwnWork = errors.New("the task branch holds no commit of its own after Base")
+var ErrNoOwnWork = errors.New("the task branch holds no commit of its own after Base (empty, or fast-forwarded into the base)")
 
 // BranchHead is the head horde done proves for a task without a stop check (an executor without Claude hooks): the tip
 // of its local task branch, when that branch holds work of its own (else ErrNoOwnWork). "" and no error: no task branch.
