@@ -394,12 +394,12 @@ func TestDoneNoRecord(t *testing.T) {
 		"head git cannot resolve": {set: func(r *doneRig) { stop(r, strings.Repeat("1", 40), false) }, want: "is not proven to be in " + strings.Repeat("1", 40)},
 		"closed":                  {set: func(r *doneRig) { r.merge(); testkit.Write(t, filepath.Join(r.task, "closed.json"), "{}") }},
 		"subagent":                {set: func(r *doneRig) { r.merge(); r.brief("main", "subagent") }},
-		"no stop check": {set: func(r *doneRig) {
-			r.merge()
+		"no stop check, fast-forwarded": {set: func(r *doneRig) { // a merged one is recorded: TestDoneWithoutStopCheckRecordsTheBranchTip
+			testkit.Git(t, r.main, "merge", "-q", "--ff-only", r.branch)
 			if err := os.Remove(filepath.Join(r.task, "stop-check.json")); err != nil {
 				t.Fatal(err)
 			}
-		}},
+		}, want: "done: no record: no stop check, and no agent-deck session names an executor tool other than claude"},
 	} {
 		r := newDoneRig(t)
 		c.set(r)

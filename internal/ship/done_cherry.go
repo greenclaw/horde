@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strings"
 	"time"
 
@@ -168,13 +169,24 @@ func recordMerged(task, baseSHA, base, into string, w io.Writer) bool {
 		}
 	}
 	sc, err := report.ReadStopCheck(task) // validates the head: it goes to git below
-	if errors.Is(err, os.ErrNotExist) {
-		return true
-	}
-	if errors.Is(err, report.ErrStopHead) {
+	if errors.Is(err, os.ErrNotExist) {   // an executor without Claude hooks writes none: its branch tip is the head
+		// a Claude executor writes report.json at its start and no stop check until it claims: still working
+		if ok, err := hooklessTask(task); err != nil {
+			return none(err)
+		} else if !ok {
+			return none(errors.New("no stop check, and no agent-deck session names an executor tool other than claude: an unclaimed Claude task, or one whose session is gone"))
+		}
+		tip, err := branchHead(task, base, baseSHA)
+		if err == nil && tip == "" {
+			err = errors.New("no stop check and no task branch: nothing to prove the merge by")
+		}
+		if err != nil {
+			return none(err)
+		}
+		sc = report.StopCheck{Head: tip}
+	} else if errors.Is(err, report.ErrStopHead) {
 		return none(err)
-	}
-	if err != nil {
+	} else if err != nil {
 		return none(fmt.Errorf("stop-check.json: %w", err))
 	}
 	if sc.Head == "" {
@@ -192,6 +204,165 @@ func recordMerged(task, baseSHA, base, into string, w io.Writer) bool {
 	}
 	fmt.Fprintf(w, "done: recorded as merged into %s\n", proof)
 	return true
+}
+
+// ErrNoOwnWork: the task branch holds no non-merge commit after the brief's Base that the base branch did not already
+// hold before the merge that brought the branch in, so its tip being in the base proves nothing about the task.
+var ErrNoOwnWork = errors.New("the task branch holds no commit of its own after Base (empty, or fast-forwarded into the base)")
+
+// BranchHead is the head horde done proves for a task without a stop check (an executor without Claude hooks): the tip
+// of its local task branch, when that branch holds work of its own (else ErrNoOwnWork). "" and no error: no task branch.
+func BranchHead(task string) (string, error) {
+	brief, err := os.ReadFile(filepath.Join(task, "brief.md"))
+	if err != nil {
+		return "", err
+	}
+	base, sha := briefBaseLine(brief)
+	return branchHead(task, base, sha)
+}
+
+func branchHead(task, base, baseSHA string) (string, error) {
+	common, err := repo.CommonDirBy(func(args ...string) (string, error) { return repo.DoneRun(".", "git", args...) }, task)
+	if err != nil {
+		return "", err
+	}
+	l := leftover{task: task, main: filepath.Dir(common)}
+	branch, err := l.branchByTask(filepath.Base(task))
+	if err != nil || branch == "" {
+		return "", err
+	}
+	tip, err := l.branchTip(branch)
+	if err != nil || tip == "" {
+		return "", err
+	}
+	if baseSHA == "" {
+		return "", errors.New("the brief's Base line names no commit")
+	}
+	start, err := repo.DoneRun(l.main, "git", "rev-parse", "--verify", baseSHA+"^{commit}")
+	if err != nil {
+		return "", err
+	}
+	origin, err := l.hasOrigin()
+	if err != nil {
+		return "", err
+	}
+	if base == "" {
+		base = l.defaultBranch()
+	}
+	if !usableRef(base) {
+		return "", fmt.Errorf("no usable base branch (%q)", base)
+	}
+	ref, err := l.fetchedTip(base, origin)
+	if err != nil {
+		return "", err
+	}
+	before := ref // what the base held before the branch came in
+	if in, err := l.isAncestor(tip, ref); err != nil {
+		return "", err
+	} else if in {
+		m, err := l.mergedBy(start, tip, ref)
+		if err != nil {
+			return "", err
+		}
+		// ponytail: a tip on the base's first-parent line (a fast-forward) has no merge to tell its work from the
+		// base's, so it is never taken, even when the lead fast-forwarded the task in: horde close ends it
+		if m == tip {
+			return "", ErrNoOwnWork
+		}
+		before = m + "^1"
+	}
+	work, err := repo.DoneRun(l.main, "git", "rev-list", "--no-merges", "-n", "1", tip, "^"+start, "^"+before)
+	if err != nil {
+		return "", err
+	}
+	if work == "" {
+		return "", ErrNoOwnWork
+	}
+	return tip, nil
+}
+
+// mergedBy is the oldest commit of ref's first-parent line after start that holds tip: the merge that brought it in,
+// or tip itself (also when no such commit holds it). The commits holding tip are a prefix of the line, newest first.
+func (l leftover) mergedBy(start, tip, ref string) (string, error) {
+	out, err := repo.DoneRun(l.main, "git", "rev-list", "--first-parent", ref, "^"+start)
+	if err != nil {
+		return "", err
+	}
+	chain := strings.Fields(out)
+	var ferr error
+	i := sort.Search(len(chain), func(i int) bool {
+		in, err := l.isAncestor(tip, chain[i])
+		if err != nil {
+			ferr = err
+		}
+		return !in
+	})
+	if ferr != nil {
+		return "", ferr
+	}
+	if i == 0 {
+		return tip, nil
+	}
+	return chain[i-1], nil
+}
+
+// isAncestor is merge-base --is-ancestor read as a verdict; an error is git failing.
+func (l leftover) isAncestor(a, b string) (bool, error) {
+	err := l.ancestor(a, b)
+	var ee *exec.ExitError
+	if errors.As(err, &ee) && ee.ExitCode() == 1 {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// TaskSession: an agent-deck session at path, titled title, is the task's: on its worktree tree (when there is one),
+// or titled with its id at a path below the main checkout (the main checkout itself is the lead's, never an executor's).
+func TaskSession(main, tree, id, title, path string) bool {
+	if path == "" {
+		return false
+	}
+	if tree != "" && repo.SamePath(path, tree) {
+		return true
+	}
+	rel, err := filepath.Rel(repo.Canon(main), repo.Canon(filepath.Dir(path)))
+	return title == id && err == nil && rel != ".." && !strings.HasPrefix(rel, "../")
+}
+
+// hooklessTask: the task has agent-deck sessions (TaskSession) and every one names a tool other than claude, so its
+// executor ran without Claude hooks and writes no stop check. No session, a claude one or one without a tool: false.
+func hooklessTask(task string) (bool, error) {
+	common, err := repo.CommonDirBy(func(args ...string) (string, error) { return repo.DoneRun(".", "git", args...) }, task)
+	if err != nil {
+		return false, err
+	}
+	main, id := filepath.Dir(common), filepath.Base(task)
+	wts, err := deck.ListWorktrees(main)
+	if err != nil {
+		return false, err
+	}
+	tree := ""
+	if wt, err := deck.WorktreeByTask(wts, id); err == nil {
+		tree = wt.Path
+	}
+	var rows []struct {
+		deck.DeckSession
+		Tool string `json:"tool"`
+	}
+	if err := deck.ListAll(&rows); err != nil {
+		return false, err
+	}
+	found := false
+	for _, r := range rows {
+		if !TaskSession(main, tree, id, r.Title, r.Path) {
+			continue
+		}
+		if r.Tool == "" || r.Tool == "claude" {
+			return false, nil
+		}
+		found = true
+	}
+	return found, nil
 }
 
 // proveMerged names the ref that holds the task's work; the error says why there is no record.
