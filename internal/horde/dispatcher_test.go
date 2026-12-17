@@ -1,0 +1,196 @@
+package horde
+
+import (
+	"bytes"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"horde/internal/testkit"
+)
+
+const dispatcherOn = "Dispatcher: on\nCode dirs: backend, *.go\nOpen dirs: docs, .horde\n"
+
+// horde beck is an alias of horde dispatcher: same output, one stderr note first.
+func TestDispatcherAliasPrintsNote(t *testing.T) {
+	newBeckFake(t)
+	main := beckRepo(t, dispatcherOn)
+	var out, errb bytes.Buffer
+	if code := run([]string{"dispatcher", "--settings-only", main}, &out, &errb); code != 0 || errb.Len() != 0 {
+		t.Fatalf("dispatcher: exit %d: %s%s", code, out.String(), errb.String())
+	}
+	want := out.String()
+	role := testkit.Read(t, strings.TrimSuffix(strings.TrimSpace(want), ".json")+".md")
+	if !strings.Contains(role, "You are the dispatcher of ") || !strings.Contains(role, "launched by horde dispatcher") ||
+		!strings.Contains(role, "horde dispatcher --off") || strings.Contains(strings.ToLower(role), "beck") {
+		t.Errorf("role text:\n%s", role)
+	}
+	out.Reset()
+	if code := run([]string{"beck", "--settings-only", main}, &out, &errb); code != 0 || out.String() != want {
+		t.Fatalf("beck: exit %d: %s%s", code, out.String(), errb.String())
+	}
+	if got := errb.String(); got != "horde: \"horde beck\" is now \"horde dispatcher\"; the old name will be removed later\n" {
+		t.Errorf("stderr = %q", got)
+	}
+}
+
+func TestDispatcherUsageAndRefusalNames(t *testing.T) {
+	newBeckFake(t)
+	main := beckRepo(t, "Dispatcher: off\nCode dirs: backend\n")
+	var out, errb bytes.Buffer
+	if code := run([]string{"dispatcher", "--bogus"}, &out, &errb); code != 64 || !strings.Contains(errb.String(), "usage: horde dispatcher ") {
+		t.Errorf("usage: exit %d: %s", code, errb.String())
+	}
+	out.Reset()
+	if code := run([]string{"dispatcher", main}, &out, &errb); code != 1 ||
+		!strings.HasPrefix(out.String(), "dispatcher: refused Dispatcher is off in ") || !strings.Contains(out.String(), "horde dispatcher --on") {
+		t.Errorf("off: exit %d: %s", code, out.String())
+	}
+}
+
+func TestDispatcherLaunchTitle(t *testing.T) {
+	f := newBeckFake(t)
+	main := beckRepo(t, dispatcherOn)
+	var out, errb bytes.Buffer
+	if code := run([]string{"dispatcher", "--name", "cli", main}, &out, &errb); code != 0 {
+		t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
+	}
+	if got := f.launches(); len(got) != 1 || got[0][4] != filepath.Base(main)+"-cli-dispatcher" {
+		t.Errorf("launches = %q", got)
+	}
+}
+
+// a start refuses while a session of the old title exists, so an old-titled coordinator never gets a twin
+func TestDispatcherStartRefusesBesideOldTitle(t *testing.T) {
+	for _, c := range []struct{ name, cmd, existing string }{
+		{"dispatcher", "dispatcher", "-beck"}, {"alias", "beck", "-beck"}, {"new title", "beck", "-dispatcher"},
+		{"part", "dispatcher --name cli", "-cli-beck"}, {"spawn", "spawn", "-beck"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f, main, msg := spawnRepo(t, dispatcherOn)
+			title := filepath.Base(main) + c.existing
+			testkit.Write(t, filepath.Join(f.dir, "rows.json"), `[{"id":"old-1","title":"`+title+`","status":"stopped"}]`)
+			args := append(strings.Fields(c.cmd), main)
+			if c.cmd == "spawn" {
+				args = append(args, "--message-file", msg)
+			}
+			var out, errb bytes.Buffer
+			code := run(args, &out, &errb)
+			if code != 1 || !strings.Contains(out.String(), "refused session "+title+" exists (state stopped)") ||
+				!strings.Contains(out.String(), "session send "+title) {
+				t.Errorf("exit %d: %s%s", code, out.String(), errb.String())
+			}
+			if got := f.launches(); len(got) != 0 {
+				t.Errorf("launches = %q", got)
+			}
+		})
+	}
+}
+
+// --off finds live old-titled sessions beside new ones; --name finds the old part title
+func TestDispatcherOffFindsOldTitle(t *testing.T) {
+	f := newBeckFake(t)
+	main := beckRepo(t, dispatcherOn)
+	base := filepath.Base(main)
+	testkit.Write(t, filepath.Join(f.dir, "sessions.json"), fmt.Sprintf(`[
+{"id":"old","title":%q,"path":%q,"profile":"personal"},
+{"id":"new","title":%q,"path":%q,"profile":"personal"},
+{"id":"oldcli","title":%q,"path":%q,"profile":"personal"}]`, base+"-beck", main, base+"-dispatcher", main, base+"-cli-beck", main))
+	testkit.Write(t, filepath.Join(f.dir, "rows.json"), `[{"id":"old","status":"stopped","status_source":"live"},{"id":"new","status":"stopped","status_source":"live"},{"id":"oldcli","status":"stopped","status_source":"live"}]`)
+	var out, errb bytes.Buffer
+	if code := run([]string{"dispatcher", "--off", "--name", "cli", main}, &out, &errb); code != 0 {
+		t.Fatalf("--off --name: exit %d: %s%s", code, out.String(), errb.String())
+	}
+	want := [][]string{{"session", "set", "oldcli", "extra-args", ""}, {"session", "set", "oldcli", "instructions-file", ""}}
+	if got := f.changes(); !reflect.DeepEqual(got, want) {
+		t.Errorf("--name calls = %q", got)
+	}
+	if code := run([]string{"dispatcher", "--off", main}, &out, &errb); code != 0 {
+		t.Fatalf("--off: exit %d: %s%s", code, out.String(), errb.String())
+	}
+	var ids []string
+	for _, c := range f.changes()[2:] {
+		if c[3] == "extra-args" {
+			ids = append(ids, c[2])
+		}
+	}
+	if !reflect.DeepEqual(ids, []string{"old", "new", "oldcli"}) {
+		t.Errorf("--off switched %q", ids)
+	}
+	if p := testkit.Read(t, filepath.Join(main, ".horde", "profile.md")); !strings.Contains(p, "Dispatcher: off\n") || strings.Contains(p, "Beck:") {
+		t.Errorf("profile:\n%s", p)
+	}
+}
+
+// Dispatcher: is read first; Beck: only when the profile has no Dispatcher: line; --off flips the key the profile has
+func TestDispatcherKeyFallsBackToBeck(t *testing.T) {
+	f := newBeckFake(t)
+	main := beckRepo(t, beckOn)
+	if _, err := beckPrepare(main, false); err != nil {
+		t.Errorf("Beck: on alone: %v", err)
+	}
+	profile := filepath.Join(main, ".horde", "profile.md")
+	testkit.Write(t, profile, "# p\nDispatcher: off\n"+beckOn)
+	if _, err := beckPrepare(main, false); err == nil || !strings.Contains(err.Error(), "Dispatcher is off") {
+		t.Errorf("Dispatcher: off beside Beck: on: %v", err)
+	}
+	testkit.Write(t, profile, "# p\n"+beckOn)
+	testkit.Write(t, filepath.Join(f.dir, "sessions.json"), fmt.Sprintf(`[{"id":"old","title":%q,"path":%q,"profile":"personal"}]`, filepath.Base(main)+"-beck", main))
+	testkit.Write(t, filepath.Join(f.dir, "rows.json"), `[{"id":"old","status":"stopped","status_source":"live"}]`)
+	var out, errb bytes.Buffer
+	if code := run([]string{"beck", "--off", main}, &out, &errb); code != 0 {
+		t.Fatalf("--off: exit %d: %s%s", code, out.String(), errb.String())
+	}
+	if p := testkit.Read(t, profile); !strings.Contains(p, "Beck: off\n") || strings.Contains(p, "Dispatcher:") {
+		t.Errorf("profile:\n%s", p)
+	}
+}
+
+func TestProfileSetRefusesDispatcherAndBeck(t *testing.T) {
+	newBeckFake(t)
+	main := beckRepo(t, dispatcherOn)
+	for _, key := range []string{"dispatcher", "Dispatcher", "beck"} {
+		var out, errb bytes.Buffer
+		if code := run([]string{"profile", "set", key, "off", "--dir", main}, &out, &errb); code == 0 {
+			t.Errorf("%s: exit 0: %s", key, out.String())
+		}
+	}
+	if p := testkit.Read(t, filepath.Join(main, ".horde", "profile.md")); !strings.Contains(p, "Dispatcher: on\n") {
+		t.Errorf("profile changed:\n%s", p)
+	}
+}
+
+// horde init renames a Beck: line in place (value and comment kept); a profile with both keys keeps both
+func TestInitRenamesBeckKey(t *testing.T) {
+	for _, c := range []struct{ name, before, want, action string }{
+		{"rename", "# p\n## Dispatcher\nBeck: on <!-- mine -->\n", "Dispatcher: on <!-- mine -->\n", "renamed key Beck to Dispatcher"},
+		{"both", "# p\n## Dispatcher\nBeck: on\nDispatcher: off\n", "Beck: on\nDispatcher: off\n", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			mainDir, _ := testkit.Repo(t)
+			profile := filepath.Join(mainDir, ".horde", "profile.md")
+			if err := os.MkdirAll(filepath.Dir(profile), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			testkit.Write(t, profile, c.before)
+			actions, err := initRepo(mainDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := testkit.Read(t, profile)
+			if !strings.Contains(got, c.want) || strings.Count(got, "Dispatcher:") != 1 {
+				t.Errorf("profile:\n%s", got)
+			}
+			joined := strings.Join(actions, "\n")
+			if c.action != "" && strings.Count(joined, c.action) != 1 || c.action == "" && strings.Contains(joined, "renamed key") {
+				t.Errorf("actions = %q", actions)
+			}
+			if c.name == "rename" && strings.Contains(got, "Beck:") {
+				t.Errorf("Beck: kept:\n%s", got)
+			}
+		})
+	}
+}
