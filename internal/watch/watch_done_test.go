@@ -255,4 +255,25 @@ func TestWatchUndeliveredDoneNoticeIsDroppedAfter24h(t *testing.T) {
 	}
 }
 
+// A failed agent-deck read on the tick after the notice was queued keeps its offer: the notice is not sent twice.
+func TestWatchDoneNoticeSurvivesADeckReadFailure(t *testing.T) {
+	r, _, _, tip, origin := doneWatchRig(t)
+	squashMerge(t, r, origin, tip)
+	r.tick()
+	if r.sends() != 1 {
+		t.Fatalf("sends=%d", r.sends())
+	}
+	all := testkit.Read(t, filepath.Join(r.fake, "all.json"))
+	if err := os.Remove(filepath.Join(r.fake, "all.json")); err != nil {
+		t.Fatal(err)
+	}
+	r.tick()
+	testkit.Write(t, filepath.Join(r.fake, "all.json"), all)
+	out := r.tick()
+	r.tick()
+	if r.sends() != 1 {
+		t.Fatalf("the notice was sent again after a deck failure: %d sends\n%s", r.sends(), out)
+	}
+}
+
 func repoFileExists(p string) bool { _, err := os.Stat(p); return err == nil }

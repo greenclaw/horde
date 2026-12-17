@@ -294,6 +294,9 @@ func (s *watchState) prune(open []watchEvent, erroredTasks, erroredRepos map[str
 		}
 		if strings.HasPrefix(id, "ex-") {
 			taskDir := s.ExecTasks[id]
+			if _, pending := s.DoneNotices[taskDir]; pending && taskDir != "" { // its task has ship.json by design (watch_done.go)
+				return false
+			}
 			if taskDir != "" {
 				if repo.FileExists(filepath.Join(taskDir, "ship.json")) || repo.FileExists(filepath.Join(taskDir, "closed.json")) {
 					return true
