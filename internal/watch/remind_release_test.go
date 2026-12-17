@@ -166,3 +166,67 @@ func mkdir(t *testing.T, dir string) {
 		t.Fatal(err)
 	}
 }
+
+func TestRemindOnReleaseUntestableCommitDoesNotBlockOthers(t *testing.T) {
+	r, task, shipped := releaseRig(t)
+	if _, err := recordReminder(reminderRow{Kind: kindOnRelease, Repo: r.main, Commit: strings.Repeat("ab", 20), Baseline: "v1.2.3", Text: "lost commit"}); err != nil {
+		t.Fatal(err)
+	}
+	code, out := horde(t, "remind", "--on-release", r.main, "--task", task, "check X in prod")
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+	testkit.Git(t, r.main, "tag", "v1.2.4", shipped)
+	testkit.Git(t, r.main, "push", "-q", "origin", "v1.2.4")
+	_, tick := horde(t, "watch", "--repo", r.main)
+	if !strings.Contains(tick, "cannot tell whether v1.2.4 contains") || r.sends() != 1 || !strings.Contains(r.sent("lead"), "check X in prod") || strings.Contains(r.sent("lead"), "lost commit") {
+		t.Fatalf("sends %d:\n%s\ntick:\n%s", r.sends(), r.sent("lead"), tick)
+	}
+}
+
+func TestRemindOnReleaseClosedOneIsNotFired(t *testing.T) {
+	r, task, shipped := releaseRig(t)
+	_, out := horde(t, "remind", "--on-release", r.main, "--task", task, "check X in prod")
+	id := strings.TrimSpace(out)
+	testkit.Git(t, r.main, "tag", "v1.2.4", shipped)
+	testkit.Git(t, r.main, "push", "-q", "origin", "v1.2.4")
+	r.tick() // the notice is queued
+	r.take(0, "done "+id, "--done", id)
+	r.tick() // its delivery is proven, but the check was closed meanwhile
+	if rows := rmRows(t, r.home); len(rows) != 1 {
+		t.Fatalf("a closed check was recorded fired: %+v", rows)
+	}
+	if len(r.state().ReleasePending) != 0 {
+		t.Errorf("pending kept: %+v", r.state().ReleasePending)
+	}
+}
+
+func TestRemindOnReleasePendingDoesNotBlockNewerReminders(t *testing.T) {
+	r, task, shipped := releaseRig(t)
+	r.sessions() // no lead: the notice stays pending
+	_, out := horde(t, "remind", "--on-release", r.main, "--task", task, "first check")
+	first := strings.TrimSpace(out)
+	testkit.Git(t, r.main, "tag", "v1.2.4", shipped)
+	testkit.Git(t, r.main, "push", "-q", "origin", "v1.2.4")
+	r.tick()
+	if p := r.state().ReleasePending[r.main]; p == nil || len(p.IDs) != 1 {
+		t.Fatalf("pending: %+v", r.state().ReleasePending)
+	}
+	testkit.Git(t, r.main, "commit", "-q", "--allow-empty", "-m", "second change")
+	testkit.Git(t, r.main, "push", "-q", "origin", "HEAD:refs/heads/main")
+	_, out = horde(t, "remind", "--on-release", r.main, "--commit", "HEAD", "second check")
+	second := strings.TrimSpace(out)
+	testkit.Git(t, r.main, "tag", "v1.2.5")
+	testkit.Git(t, r.main, "push", "-q", "origin", "v1.2.5")
+	r.ageRelease()
+	r.tick()
+	r.sessions(fakeSession{"lead", "personal", r.main, "waiting"})
+	r.tick()
+	msg := r.sent("lead")
+	if r.sends() != 1 || !strings.Contains(msg, first) || !strings.Contains(msg, second) {
+		t.Fatalf("sends %d:\n%s", r.sends(), msg)
+	}
+	if out, err := handoverReminders(r.home, nil); err != nil || !strings.Contains(out, "next release: waiting") {
+		t.Errorf("handover %v:\n%s", err, out)
+	}
+}

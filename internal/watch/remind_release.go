@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -166,6 +167,13 @@ func releaseEvents(dir string, state *watchState, say, warn func(string, ...any)
 			waiting = append(waiting, watchEvent{id: reminderID(r)})
 		}
 	}
+	// a reminder closed with horde take --done is neither offered nor recorded fired, even inside a pending notice
+	claims, err := readClaims(dir, waiting)
+	if err != nil {
+		warn("release reminders: claims: %v", err)
+		return nil
+	}
+	maps.DeleteFunc(byID, func(id string, _ reminderRow) bool { return claims[id].DoneAt != nil })
 	for main, p := range state.ReleasePending {
 		if !state.delivered(p.Event) {
 			continue
@@ -187,16 +195,9 @@ func releaseEvents(dir string, state *watchState, say, warn func(string, ...any)
 			delete(state.ReleasePending, main)
 		}
 	}
-	claims, err := readClaims(dir, waiting)
-	if err != nil {
-		warn("release reminders: claims: %v", err)
-		return nil
-	}
 	repos := map[string][]reminderRow{}
-	for id, r := range byID {
-		if claims[id].DoneAt == nil {
-			repos[r.Repo] = append(repos[r.Repo], r)
-		}
+	for _, r := range byID {
+		repos[r.Repo] = append(repos[r.Repo], r)
 	}
 	if state.ReleaseChecked == nil {
 		state.ReleaseChecked = map[string]time.Time{}
@@ -207,20 +208,41 @@ func releaseEvents(dir string, state *watchState, say, warn func(string, ...any)
 			delete(checked, main)
 		}
 	}
+	// a pending notice never stops the hourly read: a reminder recorded later joins it as a new notice
 	for main, rs := range repos {
-		if state.ReleasePending[main] != nil || time.Since(checked[main]) < releaseRecheck {
+		if time.Since(checked[main]) < releaseRecheck {
 			continue
 		}
 		checked[main] = time.Now()
-		tag, ids, err := releasedReminders(main, rs)
+		p := state.ReleasePending[main]
+		if p != nil && state.exhausted(p.Event) {
+			warn("%s: offered to every recipient as often as allowed without a proven delivery; its checks stay waiting (horde remind list)", p.Event)
+		}
+		tag, ids, err := releasedReminders(main, rs, warn)
 		if err != nil {
 			warn("release tags of %s: %v; tried again in an hour", main, err)
 			continue
+		}
+		if p != nil {
+			// the pending notice's checks stay in it with its tag; a send still in flight is left to settle first,
+			// since replacing its notice would lose the record of that delivery
+			if slices.ContainsFunc(state.Sends, func(q queuedSend) bool { return slices.Contains(q.Events, p.Event) }) {
+				continue
+			}
+			for _, id := range p.IDs {
+				if _, open := byID[id]; open && !slices.Contains(ids, id) {
+					ids = append(ids, id)
+				}
+			}
+			tag = p.Tag
 		}
 		if len(ids) == 0 {
 			continue
 		}
 		slices.Sort(ids)
+		if p != nil && slices.Equal(ids, p.IDs) {
+			continue
+		}
 		if state.ReleasePending == nil {
 			state.ReleasePending = map[string]*releasePending{}
 		}
@@ -245,7 +267,9 @@ func releaseEvents(dir string, state *watchState, say, warn func(string, ...any)
 
 // releasedReminders reads origin's newest release and returns it with the reminders it fires: semver-greater than
 // their baseline and containing their commit.
-func releasedReminders(main string, rs []reminderRow) (string, []string, error) {
+// A reminder whose commit git cannot test (gone from the repository, say) is one warn line and stays waiting; the
+// others are still decided.
+func releasedReminders(main string, rs []reminderRow, warn func(string, ...any)) (string, []string, error) {
 	tag, err := newestRelease(main)
 	if err != nil || tag == "" {
 		return "", nil, err
@@ -267,7 +291,7 @@ func releasedReminders(main string, rs []reminderRow) (string, []string, error) 
 		if err == nil {
 			ids = append(ids, reminderID(r))
 		} else if !exitCode1(err) {
-			return "", nil, err
+			warn("%s: cannot tell whether %s contains %s: %v; tried again in an hour", reminderID(r), tag, r.Commit, err)
 		}
 	}
 	return tag, ids, nil
@@ -336,4 +360,18 @@ func releaseRecipients(re releaseEvent, wd *watchDeck, warn func(string, ...any)
 		add(leads)
 	}
 	return out
+}
+
+// exhausted: the event was offered and no recipient may be offered it again, with nothing in flight.
+func (s *watchState) exhausted(id string) bool {
+	offers := s.Offers[id]
+	if len(offers) == 0 || s.delivered(id) {
+		return false
+	}
+	for session, o := range offers {
+		if o.dueOneShot() || s.inFlight(id, session) {
+			return false
+		}
+	}
+	return true
 }
