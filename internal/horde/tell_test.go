@@ -148,12 +148,21 @@ func TestTellSendCommandFailureIsUncertain(t *testing.T) {
 	}
 }
 
-// a registered repository that cannot be read refuses without naming its path
+// a registered repository that cannot be read refuses without naming its path: its unreadable task list gives an
+// os.ReadDir error that names the path
 func TestTellUnreadableRepositoryNamesNoPath(t *testing.T) {
 	fake, main, msg := tellFake(t)
-	broken := filepath.Join(t.TempDir(), "other-side")
-	if err := os.MkdirAll(filepath.Join(broken, ".horde", "tasks"), 0o755); err != nil {
+	broken, _ := testkit.Repo(t)
+	tasks := filepath.Join(broken, ".horde", "tasks")
+	if err := os.MkdirAll(tasks, 0o755); err != nil {
 		t.Fatal(err)
+	}
+	if err := os.Chmod(tasks, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(tasks, 0o755) })
+	if _, err := os.ReadDir(tasks); err == nil || !strings.Contains(err.Error(), broken) {
+		t.Skipf("the task list stays readable here (root?): %v", err)
 	}
 	testkit.Write(t, filepath.Join(os.Getenv("HORDE_HOME"), "repos"), broken+"\n"+main+"\n")
 	var out, errb bytes.Buffer
