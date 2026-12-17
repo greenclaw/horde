@@ -1659,7 +1659,7 @@ func TestWatchExecOfferContinuesOnMainLeadError(t *testing.T) {
 			taskDir:  repo.Canon(taskDir),
 			repoMain: repo.Canon(otherRepo),
 		}},
-		nil,
+		nil, nil,
 		wd, &state,
 		func(string, ...any) {},
 		func(f string, a ...any) { warns = append(warns, fmt.Sprintf(f, a...)) },

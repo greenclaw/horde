@@ -23,6 +23,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"horde/internal/repo"
 )
 
 const (
@@ -233,7 +235,7 @@ func remoteTags(lsRemote string) map[string]string {
 			continue
 		}
 		name, peeled := strings.CutSuffix(name, "^{}")
-		if !semverRe.MatchString(name) {
+		if !repo.SemverRe.MatchString(name) {
 			continue
 		}
 		if _, seen := m[name]; peeled || !seen {
@@ -287,7 +289,7 @@ func release(args []string, out io.Writer) int {
 		case a == "--notes-file" && i+1 < len(args) && args[i+1] != "" && !notesSet: // an empty path (an unset variable) is never "no notes"
 			notes, notesSet = args[i+1], true
 			i++
-		case semverRe.MatchString(a) && version == "":
+		case repo.SemverRe.MatchString(a) && version == "":
 			version = a
 		default:
 			return fail(usage, 64)
@@ -299,7 +301,7 @@ func release(args []string, out io.Writer) int {
 			return fail(usage, 64)
 		}
 	}
-	root, repo, c := rootAndRepo(out)
+	root, slug, c := rootAndRepo(out)
 	if c != 0 {
 		return c
 	}
@@ -339,11 +341,11 @@ func release(args []string, out io.Writer) int {
 			at = append(at, name)
 		}
 	}
-	if t := existingSemverTag(strings.Join(at, "\n")); t != "" {
+	if t := repo.HighestSemver(strings.Join(at, "\n")); t != "" {
 		return fail(fmt.Sprintf("already released %s at %s", t, short), 0)
 	}
 	allTags := strings.Join(all, "\n")
-	highest := existingSemverTag(allTags)
+	highest := repo.HighestSemver(allTags)
 	if highest != "" {
 		n, ok := git("rev-list", "--count", tags[highest]+".."+head)
 		if !ok {
@@ -356,8 +358,8 @@ func release(args []string, out io.Writer) int {
 	}
 	tag := nextSemverTag(allTags)
 	if version != "" {
-		if hv, _ := parseSemver(highest); highest != "" {
-			if v, _ := parseSemver(version); !v.greater(hv) {
+		if hv, _ := repo.ParseSemver(highest); highest != "" {
+			if v, _ := repo.ParseSemver(version); !v.Greater(hv) {
 				return fail("VERSION NOT ABOVE "+highest, 2)
 			}
 		}
@@ -369,7 +371,7 @@ func release(args []string, out io.Writer) int {
 		return fail("LOCAL TAG EXISTS", 2)
 	}
 	fmt.Fprintf(out, "release: creating %s at %s\n", tag, short)
-	ra := []string{"release", "create", tag, "-R", repo, "--target", head, "--title", tag}
+	ra := []string{"release", "create", tag, "-R", slug, "--target", head, "--title", tag}
 	if notes != "" {
 		ra = append(ra, "--notes-file", notes)
 	} else {
@@ -435,68 +437,13 @@ func atHead() string {
 	return ""
 }
 
-var semverRe = regexp.MustCompile(`^v(\d+)\.(\d+)\.(\d+)$`)
-
-type semver struct {
-	major, minor, patch int
-}
-
-func parseSemver(s string) (semver, bool) {
-	m := semverRe.FindStringSubmatch(strings.TrimSpace(s))
-	if m == nil {
-		return semver{}, false
-	}
-	maj, err1 := strconv.Atoi(m[1])
-	min, err2 := strconv.Atoi(m[2])
-	pat, err3 := strconv.Atoi(m[3])
-	if err1 != nil || err2 != nil || err3 != nil {
-		return semver{}, false
-	}
-	return semver{maj, min, pat}, true
-}
-
-func (a semver) greater(b semver) bool {
-	if a.major != b.major {
-		return a.major > b.major
-	}
-	if a.minor != b.minor {
-		return a.minor > b.minor
-	}
-	return a.patch > b.patch
-}
-
-// existingSemverTag returns the highest SemVer tag (^v\d+\.\d+\.\d+$) in lines, or "".
-func existingSemverTag(lines string) string {
-	var best semver
-	found := ""
-	for _, line := range strings.Split(lines, "\n") {
-		line = strings.TrimSpace(line)
-		if v, ok := parseSemver(line); ok {
-			if found == "" || v.greater(best) {
-				best = v
-				found = line
-			}
-		}
-	}
-	return found
-}
-
 // nextSemverTag returns the next patch SemVer tag from newline-separated tags, or v0.1.0 if none exist.
 func nextSemverTag(lines string) string {
-	var best semver
-	found := false
-	for _, line := range strings.Split(lines, "\n") {
-		if v, ok := parseSemver(line); ok {
-			if !found || v.greater(best) {
-				best = v
-				found = true
-			}
-		}
-	}
-	if !found {
+	best, ok := repo.ParseSemver(repo.HighestSemver(lines))
+	if !ok {
 		return "v0.1.0"
 	}
-	return fmt.Sprintf("v%d.%d.%d", best.major, best.minor, best.patch+1)
+	return fmt.Sprintf("v%d.%d.%d", best.Major, best.Minor, best.Patch+1)
 }
 
 type check struct{ Name, State, Bucket string }
