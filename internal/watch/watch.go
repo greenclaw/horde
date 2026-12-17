@@ -426,7 +426,7 @@ func (s *watchState) checkSends(say, warn func(string, ...any)) {
 }
 
 // record notes the outcome of a send to session for each of its events that is still tracked, and logs when
-// that reaches a limit (warn for one-shot ex- events, say for regular events).
+// that reaches a limit (warn for one-shot ex-, ow- and rr- events, say for regular events).
 func (s *watchState) record(events []string, session string, outcome sendOutcome, say, warn func(string, ...any)) {
 	for _, id := range events {
 		o := s.Offers[id][session]
@@ -434,7 +434,7 @@ func (s *watchState) record(events []string, session string, outcome sendOutcome
 			continue
 		}
 		log := say
-		if strings.HasPrefix(id, "ex-") || strings.HasPrefix(id, "ow-") {
+		if strings.HasPrefix(id, "ex-") || strings.HasPrefix(id, "ow-") || strings.HasPrefix(id, "rr-") {
 			log = warn
 		}
 		o.Retry = outcome != arrived

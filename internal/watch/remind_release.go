@@ -35,6 +35,16 @@ type releasePending struct {
 	Event string   `json:"event"`
 	Tag   string   `json:"tag"`
 	IDs   []string `json:"ids"`
+	// Tags: the release of a check merged in from an earlier notice, when older than Tag
+	Tags map[string]string `json:"tags,omitempty"`
+}
+
+// tagOf is the release that fired the check id: its own one from an earlier notice, else the notice's.
+func (p *releasePending) tagOf(id string) string {
+	if t := p.Tags[id]; t != "" {
+		return t
+	}
+	return p.Tag
 }
 
 // releaseEvent is one repository's notice and the task dirs whose leads receive it (none: the repository's leads).
@@ -183,13 +193,13 @@ func releaseEvents(dir string, state *watchState, say, warn func(string, ...any)
 			if _, open := byID[id]; !open {
 				continue // fired already, or gone
 			}
-			if _, err := recordReminder(reminderRow{Kind: kindFired, Ref: id, Tag: p.Tag}); err != nil {
-				warn("%s: cannot record it fired at %s, tried again next tick: %v", id, p.Tag, err)
+			if _, err := recordReminder(reminderRow{Kind: kindFired, Ref: id, Tag: p.tagOf(id)}); err != nil {
+				warn("%s: cannot record it fired at %s, tried again next tick: %v", id, p.tagOf(id), err)
 				ok = false
 				continue
 			}
 			delete(byID, id)
-			say("%s: fired at %s", id, p.Tag)
+			say("%s: fired at %s", id, p.tagOf(id))
 		}
 		if ok {
 			delete(state.ReleasePending, main)
@@ -216,25 +226,35 @@ func releaseEvents(dir string, state *watchState, say, warn func(string, ...any)
 		checked[main] = time.Now()
 		p := state.ReleasePending[main]
 		if p != nil && state.exhausted(p.Event) {
-			warn("%s: offered to every recipient as often as allowed without a proven delivery; its checks stay waiting (horde remind list)", p.Event)
+			warn("%s: offered to each recipient so far as often as allowed without a proven delivery; its checks stay waiting (horde remind list)", p.Event)
 		}
 		tag, ids, err := releasedReminders(main, rs, warn)
 		if err != nil {
 			warn("release tags of %s: %v; tried again in an hour", main, err)
 			continue
 		}
+		var tags map[string]string
 		if p != nil {
-			// the pending notice's checks stay in it with its tag; a send still in flight is left to settle first,
-			// since replacing its notice would lose the record of that delivery
-			if slices.ContainsFunc(state.Sends, func(q queuedSend) bool { return slices.Contains(q.Events, p.Event) }) {
+			// the pending notice's checks stay in it with their own release; the notice names the newest one.
+			// A send still in flight is left to settle first, since replacing its notice would lose the record of
+			// that delivery; a delivered one whose fired rows are not all written yet is finished by the next tick.
+			if state.delivered(p.Event) || slices.ContainsFunc(state.Sends, func(q queuedSend) bool { return slices.Contains(q.Events, p.Event) }) {
 				continue
 			}
 			for _, id := range p.IDs {
-				if _, open := byID[id]; open && !slices.Contains(ids, id) {
+				if _, open := byID[id]; !open {
+					continue
+				}
+				if !slices.Contains(ids, id) {
 					ids = append(ids, id)
 				}
+				if t := p.tagOf(id); t != tag {
+					if tags == nil {
+						tags = map[string]string{}
+					}
+					tags[id] = t
+				}
 			}
-			tag = p.Tag
 		}
 		if len(ids) == 0 {
 			continue
@@ -246,7 +266,7 @@ func releaseEvents(dir string, state *watchState, say, warn func(string, ...any)
 		if state.ReleasePending == nil {
 			state.ReleasePending = map[string]*releasePending{}
 		}
-		state.ReleasePending[main] = &releasePending{Event: "rr-" + repo.Sum(main + "\n" + tag + "\n" + strings.Join(ids, " "))[:10], Tag: tag, IDs: ids}
+		state.ReleasePending[main] = &releasePending{Event: "rr-" + repo.Sum(main + "\n" + tag + "\n" + strings.Join(ids, " "))[:10], Tag: tag, IDs: ids, Tags: tags}
 	}
 	var events []releaseEvent
 	for main, p := range state.ReleasePending {
@@ -322,7 +342,11 @@ func releaseNotice(main string, p *releasePending, due []reminderRow) releaseEve
 			order = append(order, name)
 		}
 		first, _, _ := strings.Cut(r.Text, "\n")
-		groups[name] = append(groups[name], reminderID(r)+" "+capRunes(first, 120))
+		id := reminderID(r)
+		if t := p.tagOf(id); t != p.Tag {
+			id += " (" + t + ")"
+		}
+		groups[name] = append(groups[name], id+" "+capRunes(first, 120))
 	}
 	var parts []string
 	for _, name := range order {

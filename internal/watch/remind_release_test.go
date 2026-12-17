@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -201,6 +202,23 @@ func TestRemindOnReleaseClosedOneIsNotFired(t *testing.T) {
 	}
 }
 
+func TestRemindOnReleaseOfferLimitWarns(t *testing.T) {
+	r, task, shipped := releaseRig(t)
+	horde(t, "remind", "--on-release", r.main, "--task", task, "check")
+	testkit.Git(t, r.main, "tag", "v1.2.4", shipped)
+	testkit.Git(t, r.main, "push", "-q", "origin", "v1.2.4")
+	testkit.Write(t, filepath.Join(r.fake, "fail.lead"), "")
+	var outBuf, errBuf strings.Builder
+	for range 4 {
+		if code := RunWatch([]string{"--repo", r.main}, &outBuf, &errBuf); code != 0 {
+			t.Fatalf("watch exit %d", code)
+		}
+	}
+	if !strings.Contains(errBuf.String(), ": giving up on session lead after 3 failed attempts") {
+		t.Fatalf("stdout=%q stderr=%q", outBuf.String(), errBuf.String())
+	}
+}
+
 func TestRemindOnReleasePendingDoesNotBlockNewerReminders(t *testing.T) {
 	r, task, shipped := releaseRig(t)
 	r.sessions() // no lead: the notice stays pending
@@ -228,5 +246,16 @@ func TestRemindOnReleasePendingDoesNotBlockNewerReminders(t *testing.T) {
 	}
 	if out, err := handoverReminders(r.home, nil); err != nil || !strings.Contains(out, "next release: waiting") {
 		t.Errorf("handover %v:\n%s", err, out)
+	}
+	// each check names the release that holds its commit: the second one's baseline is v1.2.4
+	if !strings.Contains(msg, "v1.2.5 released") || !strings.Contains(msg, first+" (v1.2.4)") {
+		t.Errorf("tags in the notice:\n%s", msg)
+	}
+	r.tick()
+	_, list := horde(t, "remind", "list")
+	for id, tag := range map[string]string{first: "v1.2.4", second: "v1.2.5"} {
+		if !slices.ContainsFunc(strings.Split(list, "\n"), func(l string) bool { return strings.Contains(l, id) && strings.Contains(l, "fired at "+tag) }) {
+			t.Errorf("%s not fired at %s:\n%s", id, tag, list)
+		}
 	}
 }
