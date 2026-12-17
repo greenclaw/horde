@@ -58,6 +58,8 @@ type watchState struct {
 	Offers           map[string]map[string]*watchOffer `json:"offers"`                       // event id, then recipient session id
 	Sends            []queuedSend                      `json:"sends,omitempty"`              // queued, outcome not yet known
 	Resume           map[string]*resumeState           `json:"resume,omitempty"`             // canonical task dir -> its API-overload resumes (watch_resume.go)
+	DoneTried        map[string]time.Time              `json:"done_tried,omitempty"`         // canonical task dir -> its last unproven horde done (watch_done.go)
+	DoneNotices      map[string]doneNotice             `json:"done_notices,omitempty"`       // canonical task dir -> its closed notice until delivered (watch_done.go)
 }
 
 // watchOffer is what one recipient has had of one event.
@@ -221,8 +223,9 @@ func watchTick(main string, say, warn func(string, ...any)) error {
 		warn("cannot read repos registry: %v", repoErr)
 	}
 	repoTasks, erroredRepos, totalOpen := scanOpenTasks(repos, &state, say, warn)
+	totalOpen -= closeMerged(repoTasks, &state, say, warn) // watch_done.go
 	ownerCands := ownerCandidates(repos, &state)
-	if len(events) > 0 || totalOpen > 0 || len(ownerCands) > 0 {
+	if len(events) > 0 || totalOpen > 0 || len(ownerCands) > 0 || len(state.DoneNotices) > 0 {
 		wd, derr := readWatchDeck()
 		if derr != nil {
 			state.prune(allOpen, nil, erroredRepos, true)
@@ -232,6 +235,7 @@ func watchTick(main string, say, warn func(string, ...any)) error {
 			return derr
 		}
 		execs, erroredTasks, wtErrRepos := collectExecutorEvents(repoTasks, wd, &state, say, warn)
+		execs = append(execs, doneEvents(&state, warn)...)
 		maps.Copy(erroredRepos, wtErrRepos)
 		owners := ownerEvents(ownerCands, wd, &state, warn)
 		openAll := slices.Clone(allOpen)
@@ -290,6 +294,9 @@ func (s *watchState) prune(open []watchEvent, erroredTasks, erroredRepos map[str
 		}
 		if strings.HasPrefix(id, "ex-") {
 			taskDir := s.ExecTasks[id]
+			if _, pending := s.DoneNotices[taskDir]; pending && taskDir != "" { // its task has ship.json by design (watch_done.go)
+				return false
+			}
 			if taskDir != "" {
 				if repo.FileExists(filepath.Join(taskDir, "ship.json")) || repo.FileExists(filepath.Join(taskDir, "closed.json")) {
 					return true

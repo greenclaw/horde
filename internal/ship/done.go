@@ -55,10 +55,22 @@ func cleanup(task string, w io.Writer) bool { return cleanupInto(task, "", w) }
 
 // cleanupInto is cleanup with the branch the work reached (horde done --into) as one more proof for the merge.
 func cleanupInto(task, into string, w io.Writer) bool {
+	_, ok := cleanupRun(task, into, false, w)
+	return ok
+}
+
+// CleanupIfMerged is horde done for a caller that must never clean up an unproven task (horde watch): done's merge
+// proof and record, then its cleanup only when ship.json exists after them. recorded: ship.json exists; clean: the
+// cleanup ended "done: ok". Lines as horde done prints them go to w.
+func CleanupIfMerged(task string, w io.Writer) (recorded, clean bool) {
+	return cleanupRun(task, "", true, w)
+}
+
+func cleanupRun(task, into string, onlyMerged bool, w io.Writer) (recorded, clean bool) {
 	say := func(format string, a ...any) { fmt.Fprintf(w, "cleanup: "+format+"\n", a...) }
-	refuse := func(err error) bool {
+	refuse := func(err error) (bool, bool) {
 		fmt.Fprintf(w, "done: left everything: %v\n", err)
-		return false
+		return recorded, false
 	}
 	brief, err := os.ReadFile(filepath.Join(task, "brief.md"))
 	if err != nil {
@@ -66,7 +78,7 @@ func cleanupInto(task, into string, w io.Writer) bool {
 	}
 	if m := report.ModeRe.FindSubmatch(brief); m == nil || string(m[1]) != "session" {
 		fmt.Fprintln(w, "done: subagent task, nothing to clean")
-		return true
+		return false, true
 	}
 	header, _, _ := strings.Cut(string(brief), "\n## ")
 	base := ""
@@ -78,7 +90,13 @@ func cleanupInto(task, into string, w io.Writer) bool {
 		baseSHA = m[1]
 	}
 	// before findLeftover: the record says "merged", whatever the cleanup can still remove
-	recorded := recordMerged(task, baseSHA, base, into, w)
+	wrote := recordMerged(task, baseSHA, base, into, w)
+	if onlyMerged {
+		if _, err := os.Lstat(filepath.Join(task, "ship.json")); err != nil {
+			return false, false
+		}
+		recorded = true
+	}
 	l, err := findLeftover(task, say)
 	if err != nil {
 		return refuse(err)
@@ -88,15 +106,15 @@ func cleanupInto(task, into string, w io.Writer) bool {
 	}
 	l.into = into
 	left := l.remove(base, say)
-	if !recorded {
+	if !wrote {
 		left = append(left, "ship.json record")
 	}
 	if len(left) > 0 {
 		fmt.Fprintln(w, "done: left "+strings.Join(left, ", "))
-		return false
+		return recorded, false
 	}
 	fmt.Fprintln(w, "done: ok")
-	return true
+	return recorded, true
 }
 
 // findLeftover identifies the executor's tree and session and refuses whatever it cannot prove safe to remove.
