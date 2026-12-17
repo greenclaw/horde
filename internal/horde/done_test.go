@@ -75,8 +75,13 @@ fi
 exec "$REAL_GIT" "$@"
 `,
 		"gh": ghHintSh + `echo "gh $*" >> "$FAKE/log"
-[ -z "$FAKE_GH_NOJSON" ] || exit 0
-echo "{\"state\":\"$FAKE_STATE\"}"
+case "$1 $2" in
+"pr list") [ -z "$FAKE_GH_FAIL" ] || { echo "$FAKE_GH_FAIL" >&2; exit 1; }
+  cat "$FAKE/prs.json" 2>/dev/null || echo "[]" ;;
+"repo view") echo '{"owner":{"login":"o"}}' ;;
+*) [ -z "$FAKE_GH_NOJSON" ] || exit 0
+  echo "{\"state\":\"$FAKE_STATE\"}" ;;
+esac
 `,
 		"agent-deck": `echo "agent-deck $*" >> "$FAKE/log"
 [ "$1" != -p ] || shift 2
@@ -108,7 +113,7 @@ fi
 	t.Setenv("FAKE_STATE", "MERGED")
 	t.Setenv("GH_HINT", ghHint)
 	t.Setenv("AGENTDECK_INSTANCE_ID", "lead-1")
-	for _, k := range []string{"FAKE_LIST_FAIL", "FAKE_REMOVE_FAIL", "FAKE_KEEP_TREE", "FAKE_DIRTY_ON_STOP", "FAKE_STOP_FAIL", "FAKE_TMUX_FAIL", "FAKE_TMUX_PANES", "FAKE_TMUX_C_PANES", "FAKE_TMUX_REQUIRE_UNSET", "FAKE_FETCH_ONCE", "FAKE_GH_NOJSON"} {
+	for _, k := range []string{"FAKE_LIST_FAIL", "FAKE_REMOVE_FAIL", "FAKE_KEEP_TREE", "FAKE_DIRTY_ON_STOP", "FAKE_STOP_FAIL", "FAKE_TMUX_FAIL", "FAKE_TMUX_PANES", "FAKE_TMUX_C_PANES", "FAKE_TMUX_REQUIRE_UNSET", "FAKE_FETCH_ONCE", "FAKE_GH_NOJSON", "FAKE_GH_FAIL"} {
 		t.Setenv(k, "")
 	}
 	return r

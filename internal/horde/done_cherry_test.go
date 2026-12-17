@@ -342,7 +342,7 @@ func TestDoneRecordsAgainstOriginAndByPatch(t *testing.T) {
 }
 
 func TestDoneNoRecord(t *testing.T) {
-	const push = "done: no record: the merge is not in origin/main yet; push, then run horde done again\n"
+	const push = "done: no record: the merge is not in origin/main yet; push, then run horde done again; pull request: no merged pull request of feature/task/T1\n"
 	r, _ := cherryRig(t)
 	r.merge()
 	_, out := horde(t, "done", r.task)
