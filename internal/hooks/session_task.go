@@ -9,14 +9,12 @@ import (
 	"strings"
 	"time"
 
+	"horde/internal/executor"
 	"horde/internal/repo"
 	"horde/internal/report"
 )
 
-var (
-	taskBranchRe = regexp.MustCompile(`^(?:feature/)?task/([A-Za-z0-9][A-Za-z0-9._-]*)$`)
-	roundFileRe  = regexp.MustCompile(`^fix-round-([0-9]+)\.md$`)
-)
+var taskBranchRe = regexp.MustCompile(`^(?:feature/)?task/([A-Za-z0-9][A-Za-z0-9._-]*)$`)
 
 // taskBlock is the text a session-start event after a compaction or resume adds in a task worktree: the task id and brief,
 // the branch head, the newest fix round and whether a later claim answered it, the report state. Empty when cwd is not a
@@ -69,7 +67,7 @@ func roundLine(dir string) string {
 	}
 	best, name := -1, ""
 	for _, e := range entries {
-		if m := roundFileRe.FindStringSubmatch(e.Name()); m != nil {
+		if m := executor.FixRoundFile.FindStringSubmatch(e.Name()); m != nil {
 			if n, err := strconv.Atoi(m[1]); err == nil && n > best {
 				best, name = n, e.Name()
 			}
@@ -79,7 +77,10 @@ func roundLine(dir string) string {
 		return ""
 	}
 	path := filepath.Join(dir, name)
-	sent, ok := lastSent(dir, name)
+	sent, ok, err := lastSent(dir, name)
+	if err != nil {
+		return "" // an unreadable sends.jsonl drops the line rather than date the round wrongly
+	}
 	if !ok {
 		fi, err := os.Stat(path)
 		if err != nil {
@@ -88,10 +89,18 @@ func roundLine(dir string) string {
 		sent = fi.ModTime()
 	}
 	var sc report.StopCheck
-	if b, err := os.ReadFile(filepath.Join(dir, "stop-check.json")); err == nil && json.Unmarshal(b, &sc) == nil && sc.OK {
+	b, err := os.ReadFile(filepath.Join(dir, "stop-check.json"))
+	if err != nil && !os.IsNotExist(err) || err == nil && json.Unmarshal(b, &sc) != nil {
+		return "" // an unreadable stop check drops the line: open or answered is unknown
+	}
+	if sc.OK {
+		at, err := time.Parse(time.RFC3339Nano, sc.CheckedAt)
+		if err != nil {
+			return ""
+		}
 		// sends.jsonl rows have whole seconds: a claim in the send's own second may precede it and does not count
 		// (watch's staleClaim reads them the same way).
-		if at, err := time.Parse(time.RFC3339Nano, sc.CheckedAt); err == nil && at.Truncate(time.Second).After(sent.Truncate(time.Second)) {
+		if at.Truncate(time.Second).After(sent.Truncate(time.Second)) {
 			if sc.Head == "" {
 				return "Fix round: " + path + ", answered by a later claim."
 			}
@@ -103,24 +112,37 @@ func roundLine(dir string) string {
 
 // lastSent is the time of the newest message or fix-round row of sends.jsonl whose file is name; a refused or failed
 // attempt sent nothing and does not count.
-func lastSent(dir, name string) (time.Time, bool) {
+// A missing file is no row; an unreadable file, a row that is not JSON or a matching row without a valid time is an error.
+func lastSent(dir, name string) (time.Time, bool, error) {
 	b, err := os.ReadFile(filepath.Join(dir, "sends.jsonl"))
-	if err != nil {
-		return time.Time{}, false
+	if os.IsNotExist(err) {
+		return time.Time{}, false, nil
+	} else if err != nil {
+		return time.Time{}, false, err
 	}
 	var last time.Time
 	found := false
 	for _, l := range strings.Split(string(b), "\n") {
+		if strings.TrimSpace(l) == "" {
+			continue
+		}
 		var row struct{ At, Kind, File, Result string }
-		if json.Unmarshal([]byte(l), &row) != nil || (row.Kind != "message" && row.Kind != "fix-round") || filepath.Base(row.File) != name ||
+		if err := json.Unmarshal([]byte(l), &row); err != nil {
+			return time.Time{}, false, err
+		}
+		if (row.Kind != "message" && row.Kind != "fix-round") || filepath.Base(row.File) != name ||
 			strings.HasPrefix(row.Result, "refused") || strings.HasPrefix(row.Result, "failed") {
 			continue
 		}
-		if at, err := time.Parse(time.RFC3339Nano, row.At); err == nil && (!found || at.After(last)) {
+		at, err := time.Parse(time.RFC3339Nano, row.At)
+		if err != nil {
+			return time.Time{}, false, err
+		}
+		if !found || at.After(last) {
 			last, found = at, true
 		}
 	}
-	return last, found
+	return last, found, nil
 }
 
 func reportLine(dir string) string {

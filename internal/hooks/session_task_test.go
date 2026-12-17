@@ -119,6 +119,31 @@ func TestSessionStartTaskBlock(t *testing.T) {
 		os.Remove(filepath.Join(taskDir, "stop-check.json"))
 		os.Remove(filepath.Join(taskDir, "sends.jsonl"))
 	})
+	t.Run("an unreadable stop check or sends.jsonl drops only the round line", func(t *testing.T) {
+		sc, sends := filepath.Join(taskDir, "stop-check.json"), filepath.Join(taskDir, "sends.jsonl")
+		check := func(name string) {
+			t.Helper()
+			got := sessionStart(t, "compact", tree)
+			if strings.Contains(got, "Fix round:") || !strings.Contains(got, "Report: ") || !strings.Contains(got, "Task T1. Brief:") {
+				t.Errorf("%s: got %q", name, got)
+			}
+		}
+		put(t, sc, "{bad")
+		check("stop-check not JSON")
+		put(t, sc, `{"ok": true, "head": "abc", "checked_at": "yesterday"}`)
+		check("checked_at unparseable")
+		os.Remove(sc)
+		put(t, sends, "{bad\n")
+		check("sends row not JSON")
+		put(t, sends, `{"at":"soon","kind":"message","file":"fix-round-2.md"}`+"\n")
+		check("matching row without a valid time")
+		os.Remove(sends)
+		if err := os.Mkdir(sc, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		check("stop-check unreadable (a directory)")
+		os.Remove(sc)
+	})
 	t.Run("report without a status and unreadable report", func(t *testing.T) {
 		rp := filepath.Join(taskDir, "report.json")
 		put(t, rp, `{"status": ""}`)
