@@ -194,6 +194,11 @@ func TestBeckSettingsContent(t *testing.T) {
 		t.Errorf("excludedCommands = %q", s.Sandbox.ExcludedCommands)
 	}
 	// horde menu is the beck's only way into tmux (an executor's open menu); tmux itself stays sandboxed
+	for _, c := range []string{"horde ask *", "horde answer *", "horde reject *", "horde withdraw *", "horde questions *", "horde questions"} {
+		if !slices.Contains(beckExcluded, c) {
+			t.Errorf("beckExcluded lacks %q", c)
+		}
+	}
 	if !slices.Contains(beckExcluded, "horde menu *") || !slices.Contains(beckExcluded, "horde tell *") || slices.ContainsFunc(beckExcluded, func(c string) bool { return strings.HasPrefix(c, "tmux") }) {
 		t.Errorf("beckExcluded = %q", beckExcluded)
 	}
@@ -206,7 +211,7 @@ func TestBeckSettingsContent(t *testing.T) {
 			}
 		}
 	}
-	if role := testkit.Read(t, p.role); !strings.Contains(role, "horde launch") || !strings.Contains(role, "horde spawn") || !strings.Contains(role, "backend, *.go") {
+	if role := testkit.Read(t, p.role); !strings.Contains(role, "horde launch") || !strings.Contains(role, "horde spawn") || !strings.Contains(role, "backend, *.go") || !strings.Contains(role, "horde ask") || !strings.Contains(role, "horde answer") {
 		t.Errorf("role text: %s", role)
 	}
 }

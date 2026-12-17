@@ -78,5 +78,8 @@ Named subagent (mode `subagent`): Agent call with `subagent_type` (an executor t
 7. Clean up: `horde ship` and `horde close` already run `horde done <task dir>`; when the project ships by its own procedure (`Ship command: none`), `horde watch` runs `horde done` itself once the merge is proven (an unmerged task is tried again every 30 minutes) and tells you; run `horde done <task dir>` yourself when its notice says something was left, to close at once, or when a merged task stays reported in `horde tasks` (watch stays silent while it cannot prove the merge, e.g. gh failing). Read its lines (the last is `done: ok` or `done: left <what>`). Only in the horde repository itself, also `git pull --ff-only` in the main checkout.
 8. A task that will not ship (a probe, a cancelled task, research): `horde close <task dir> <reason>`; otherwise `horde tasks` lists it forever.
 
+## Owner questions
+A question for the owner goes to `horde ask <text>` (`--file <file>` for a backtick or `$(`; `--task`, `--issue` link it) before you put it to them; their answer goes to `horde answer <id> <text>` or `horde reject <id> <option> - <reason>`, and you write the memory line it prints with your own Write tool. `horde questions` is the live list (handover and watch's daily owner notice read it); never restate a question's status from memory. Enforcement: none by code: an owner-facing question in chat cannot be told apart reliably.
+
 ## Blocked by a hook
 Read the deny text; it names the missing piece (model, brief, Methodology, Stage owners, Done when). Fix that, do not work around the hook. A fault in horde itself, a refusal you cannot explain, or an unclear instruction goes into `horde feedback "<what happened, the exact text, what you expected>"`; then continue.
