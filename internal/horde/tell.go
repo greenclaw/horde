@@ -23,6 +23,8 @@ type tellRow struct {
 	Title  string `json:"title"`
 	Tool   string `json:"tool"`
 	Status string `json:"status"`
+	Source string `json:"status_source"`
+	Tmux   string `json:"tmux_session"`
 	Path   string `json:"path"`
 	Claude string `json:"claude_session_id"`
 }
@@ -70,9 +72,12 @@ func runTell(args []string, stdout, stderr io.Writer) int {
 		return fail("%v", err)
 	}
 	cur, err := deck.Run(".", deck.DeckArgs(profile, "session", "current", "--json")...)
-	var me struct{ ID string }
+	var me struct{ ID, Profile string }
 	if err != nil || json.Unmarshal([]byte(cur), &me) != nil || me.ID == "" {
 		return fail("not inside an agent-deck session (agent-deck session current: %v)", err)
+	}
+	if me.Profile != "" && me.Profile != profile { // session current ignores -p: it names the caller's own profile
+		return fail("the calling session is in profile %s, not %s", me.Profile, profile)
 	}
 	list, err := deck.Run(".", deck.DeckArgs(profile, "list", "--json")...)
 	var rows []tellRow
@@ -109,6 +114,11 @@ func runTell(args []string, stdout, stderr io.Writer) int {
 	case t.Status != "running" && t.Status != "waiting" && t.Status != "idle":
 		return fail("%s is not live (status %s)", title, t.Status)
 	}
+	if t.Source != "live" { // a cached or stale status proves nothing: tmux says whether the session exists (deck.Live)
+		if up, err := deck.TmuxHasSession(t.Tmux); err != nil || !up {
+			return fail("%s is not live (status %s from a %q reading, its tmux session %q not found: %v)", title, t.Status, t.Source, t.Tmux, err)
+		}
+	}
 	if why, err := tellExecutor(t); err != nil {
 		return fail("cannot rule out a task executor: %v", err)
 	} else if why != "" {
@@ -140,6 +150,9 @@ func runTell(args []string, stdout, stderr io.Writer) int {
 
 // tellSettle waits up to tellWait for send-status to say landed or failed.
 func tellSettle(profile, sendID string) string {
+	if sendID == "" { // nothing to ask about; a rerun with the same key gets the send_id
+		return "uncertain (agent-deck gave no send_id)"
+	}
 	deadline := time.Now().Add(tellWait)
 	for {
 		st, err := deck.SendStatus(profile, sendID)
@@ -160,7 +173,8 @@ func tellSettle(profile, sendID string) string {
 }
 
 // tellExecutor names why t is a task executor of a registered repository: its title is a task id (the title horde launch
-// gives it), or a task's stop check names its Claude session or its tree (deck.ExecutorSession's rules).
+// gives it), it sits in a worktree on a task's branch (deck.LeadSessions' rule, true before any claim), or a task's stop
+// check names its Claude session or its tree (deck.ExecutorSession's rules).
 func tellExecutor(t tellRow) (string, error) {
 	repos, err := repo.ReadRepos()
 	if err != nil {
@@ -172,6 +186,18 @@ func tellExecutor(t tellRow) (string, error) {
 			continue
 		} else if err != nil {
 			return "", err
+		}
+		wts, err := deck.ListWorktrees(main)
+		if err != nil {
+			return "", err
+		}
+		for _, wt := range wts {
+			id, onTask := strings.CutPrefix(strings.TrimPrefix(wt.Branch, "feature/"), "task/")
+			fi, err := os.Stat(filepath.Join(main, ".horde", "tasks", id))
+			if onTask && err == nil && fi.IsDir() && t.Path != "" &&
+				(repo.SamePath(wt.Path, t.Path) || strings.HasPrefix(repo.RealPath(t.Path), repo.RealPath(wt.Path)+string(filepath.Separator))) {
+				return "task " + id + " of " + main + ", in its worktree " + wt.Path, nil
+			}
 		}
 		for _, d := range dirs {
 			if !d.IsDir() {

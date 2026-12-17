@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"horde/internal/testkit"
 )
@@ -26,12 +27,13 @@ func tellFake(t *testing.T) (fake, main, msg string) {
 		}
 	}
 	testkit.Write(t, filepath.Join(fake, "current.json"), `{"id":"me-1","title":"lead","profile":"personal"}`)
-	testkit.Write(t, filepath.Join(fake, "rows-personal.json"), `[{"id":"me-1","title":"lead","tool":"claude","status":"running"},
-{"id":"peer-1","title":"peer","tool":"claude","status":"idle"},
+	testkit.Write(t, filepath.Join(fake, "rows-personal.json"), `[{"id":"me-1","title":"lead","tool":"claude","status":"running","status_source":"live"},
+{"id":"peer-1","title":"peer","tool":"claude","status":"idle","status_source":"live"},
 {"id":"off-1","title":"sleeper","tool":"claude","status":"stopped"},
-{"id":"ex-1","title":"T7","tool":"claude","status":"waiting"},
-{"id":"agy-1","title":"gem","tool":"antigravity","status":"idle"}]`)
-	testkit.Write(t, filepath.Join(fake, "rows-work.json"), `[{"id":"w-1","title":"elsewhere","tool":"claude","status":"idle"}]`)
+{"id":"ex-1","title":"T7","tool":"claude","status":"waiting","status_source":"live"},
+{"id":"st-1","title":"ghost","tool":"claude","status":"idle","status_source":"cached","tmux_session":"horde-tell-test-no-such-session"},
+{"id":"agy-1","title":"gem","tool":"antigravity","status":"idle","status_source":"live"}]`)
+	testkit.Write(t, filepath.Join(fake, "rows-work.json"), `[{"id":"w-1","title":"elsewhere","tool":"claude","status":"idle","status_source":"live"}]`)
 	testkit.Write(t, filepath.Join(fake, "state"), "landed")
 	testkit.Executable(t, filepath.Join(base, "bin", "agent-deck"), "#!/bin/sh\n"+
 		"[ \"$1\" = -p ] && { p=$2; shift 2; }\n"+
@@ -39,7 +41,7 @@ func tellFake(t *testing.T) (fake, main, msg string) {
 		"\"profile list\") echo '{\"profiles\":[{\"name\":\"personal\"},{\"name\":\"work\"}]}' ;;\n"+
 		"\"session current\") cat \"$FAKE/current.json\" || exit 1 ;;\n"+
 		"\"list --json\") if [ \"$3\" = -all ]; then echo '[]'; else cat \"$FAKE/rows-$p.json\"; fi ;;\n"+
-		"\"session send\") { printf '%s ' \"$@\"; echo; cat; echo; echo ---; } >> \"$FAKE/sent\"; echo '{\"send_id\":\"s-1\"}' ;;\n"+
+		"\"session send\") [ -z \"$FAKE_NOID\" ] || { echo '{}'; exit 0; }; { printf '%s ' \"$@\"; echo; cat; echo; echo ---; } >> \"$FAKE/sent\"; echo '{\"send_id\":\"s-1\"}' ;;\n"+
 		"\"session send-status\") echo \"{\\\"state\\\":\\\"$(cat \"$FAKE/state\")\\\"}\" ;;\n"+
 		"esac\n")
 	t.Setenv("PATH", filepath.Join(base, "bin")+":"+os.Getenv("PATH"))
@@ -97,6 +99,18 @@ func TestTellUncertain(t *testing.T) {
 	}
 }
 
+// no send_id: nothing to poll, so tell answers at once instead of waiting out its window
+func TestTellNoSendIDIsUncertainAtOnce(t *testing.T) {
+	_, _, msg := tellFake(t)
+	t.Setenv("FAKE_NOID", "1")
+	tellWait = time.Hour
+	var out, errb bytes.Buffer
+	code := run([]string{"tell", "peer", "--message-file", msg}, &out, &errb)
+	if code != 1 || !strings.Contains(out.String(), "tell: uncertain (agent-deck gave no send_id)") {
+		t.Errorf("exit %d: %s%s", code, out.String(), errb.String())
+	}
+}
+
 func TestTellRefusals(t *testing.T) {
 	for _, c := range []struct{ title, want string }{
 		{"elsewhere", "not in profile personal"},
@@ -105,6 +119,7 @@ func TestTellRefusals(t *testing.T) {
 		{"sleeper", "is not live (status stopped)"},
 		{"gem", "not claude (tool antigravity)"},
 		{"nobody", "not in profile personal"},
+		{"ghost", "is not live (status idle from a \"cached\" reading"},
 	} {
 		t.Run(c.title, func(t *testing.T) {
 			fake, _, msg := tellFake(t)
@@ -143,5 +158,37 @@ func TestTellRefusesOutsideASessionAndAFileOutsideMain(t *testing.T) {
 	}
 	if code := run([]string{"tell", "peer"}, &out, &errb); code != 64 {
 		t.Errorf("usage: exit %d", code)
+	}
+}
+
+// an executor that has not claimed yet, under another title, is known by its tree on the task branch
+func TestTellRefusesAnUnclaimedExecutorByItsTree(t *testing.T) {
+	fake, main, msg := tellFake(t)
+	wt := filepath.Join(main, ".worktrees", "feature-task-T7")
+	testkit.Git(t, main, "worktree", "add", "-q", "-b", "feature/task/T7", wt)
+	testkit.Write(t, filepath.Join(fake, "rows-personal.json"), `[{"id":"me-1","title":"lead","tool":"claude","status":"running","status_source":"live"},
+{"id":"ad-1","title":"helper","tool":"claude","status":"idle","status_source":"live","path":"`+wt+`"}]`)
+	var out, errb bytes.Buffer
+	code := run([]string{"tell", "helper", "--message-file", msg}, &out, &errb)
+	if code != 1 || !strings.Contains(out.String(), "is a task executor (task T7") {
+		t.Errorf("exit %d: %s%s", code, out.String(), errb.String())
+	}
+	if _, err := os.Stat(filepath.Join(fake, "sent")); err == nil {
+		t.Error("something was sent")
+	}
+}
+
+func TestTellCallerInAnotherProfile(t *testing.T) {
+	fake, _, msg := tellFake(t)
+	testkit.Write(t, filepath.Join(fake, "current.json"), `{"id":"me-1","title":"lead","profile":"work"}`)
+	t.Setenv("AGENTDECK_PROFILE", "personal")
+	var out, errb bytes.Buffer
+	// CallerProfile takes session current's profile, so the call resolves to work, where lead is not listed
+	code := run([]string{"tell", "peer", "--message-file", msg}, &out, &errb)
+	if code != 1 || !strings.Contains(out.String(), "tell: refused") {
+		t.Errorf("exit %d: %s%s", code, out.String(), errb.String())
+	}
+	if _, err := os.Stat(filepath.Join(fake, "sent")); err == nil {
+		t.Error("something was sent")
 	}
 }
