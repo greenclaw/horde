@@ -98,6 +98,21 @@ func (l leftover) prProof(branch, tip, base string) (prMatch, error) {
 	return prMatch{}, errors.New(strings.Join(why, "; "))
 }
 
+// sshHostname is the host ssh connects to for an alias of ~/.ssh/config (git@github-work:o/r.git), read with ssh -G,
+// which connects nowhere; the name as written when ssh cannot tell.
+var sshHostname = func(host string) string {
+	out, err := repo.DoneRun(".", "ssh", "-G", "--", host)
+	if err != nil {
+		return host
+	}
+	for _, line := range strings.Split(out, "\n") {
+		if h, ok := strings.CutPrefix(line, "hostname "); ok && h != "" {
+			return h
+		}
+	}
+	return host
+}
+
 // githubURLRe reads HOST, OWNER and REPO from https://HOST/OWNER/REPO, ssh://[user@]HOST[:port]/OWNER/REPO and
 // [user@]HOST:OWNER/REPO, an optional .git or / at the end.
 var githubURLRe = regexp.MustCompile(`^(?:(?:https?|ssh|git)://(?:[^@/]+@)?([^/:]+)(?::\d+)?/|(?:[^@/]+@)?([^/:]+):)([^/]+)/([^/]+?)(?:\.git)?/?$`)
@@ -114,5 +129,8 @@ func (l leftover) originGitHub() (name, owner string, err error) {
 		return "", "", fmt.Errorf("origin's URL %q names no HOST/OWNER/REPO for gh", url)
 	}
 	host := m[1] + m[2]
+	if !strings.HasPrefix(url, "http") {
+		host = sshHostname(host)
+	}
 	return host + "/" + m[3] + "/" + m[4], m[3], nil
 }

@@ -288,7 +288,12 @@ func (l leftover) deleteBranch(base string, say func(string, ...any)) error {
 		}
 	} else if proof, err = l.inBase(base, tip); err != nil && l.head != "" {
 		if origin, oerr := l.hasOrigin(); oerr == nil && origin { // the pull request proof runs only with an origin
-			m, perr := l.prProof(l.branch, tip, base)
+			// every task branch in one pull request, as recordMerged's ownPRProof requires
+			own := taskBranches(filepath.Base(l.task))
+			if !slices.Contains(own, l.branch) {
+				own = append(own, l.branch)
+			}
+			m, perr := l.ownPRProof(own, base)
 			if perr == nil {
 				proof, err = m.proof(), nil
 			} else {
@@ -314,6 +319,9 @@ func (l leftover) deleteBranch(base string, say func(string, ...any)) error {
 
 func (l leftover) mergedPR(ship ShipRecord, tip string) error {
 	args := []string{"pr", "view", strconv.Itoa(ship.PR), "--json", "state"}
+	if name, _, err := l.originGitHub(); err == nil { // the PR is origin's, whatever gh's default repository is
+		args = append(args, "-R", name)
+	}
 	out, err := repo.DoneRun(l.main, "gh", args...)
 	if err != nil {
 		return err

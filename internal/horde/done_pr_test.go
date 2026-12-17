@@ -81,7 +81,7 @@ func TestDoneSquashMergedPullRequestProvesTheMerge(t *testing.T) {
 	if rec["pr"] != float64(7) || rec["pr_head"] != prHead || rec["proof"] != "pull request pr:#7" || rec["head"] != r.head {
 		t.Errorf("%v", rec)
 	}
-	if log := r.log(); !strings.Contains(log, "gh pr list -R github.com/o/r --head feature/task/T1 --state merged --limit 1000 --json number,headRefOid,baseRefName,mergedAt,headRepositoryOwner") {
+	if log := r.log(); !strings.Contains(log, "gh pr view 7 --json state -R github.com/o/r") || !strings.Contains(log, "gh pr list -R github.com/o/r --head feature/task/T1 --state merged --limit 1000 --json number,headRefOid,baseRefName,mergedAt,headRepositoryOwner") {
 		t.Errorf("%s", log)
 	}
 }
@@ -185,6 +185,21 @@ func TestDoneSquashOriginNotOnGitHubIsNoProof(t *testing.T) {
 	testkit.Git(t, r.main, "remote", "set-url", "origin", bare)
 	code, out := horde(t, "done", r.task)
 	if code != 1 || !r.hasBranch() || strings.Contains(r.log(), "gh pr list") || !strings.Contains(out, "names no HOST/OWNER/REPO for gh") {
+		t.Errorf("%d branch %v\n%s", code, r.hasBranch(), out)
+	}
+}
+
+// Both task branch names exist and the second holds a commit outside the PR: recordMerged records nothing, so
+// deleteBranch must not delete the worktree's branch under the PR proof either.
+func TestDoneSquashSecondTaskBranchOutsideThePullRequestKeepsBoth(t *testing.T) {
+	r, _ := squashRig(t)
+	testkit.Git(t, r.main, "branch", "task/T1", r.branch)
+	clone := filepath.Join(t.TempDir(), "second")
+	testkit.Git(t, r.main, "worktree", "add", "-q", clone, "task/T1")
+	testkit.Git(t, clone, "commit", "-q", "--allow-empty", "-m", "outside")
+	testkit.Git(t, r.main, "worktree", "remove", clone)
+	code, out := horde(t, "done", r.task)
+	if code != 1 || !r.hasBranch() || prShipRec(t, r.task) != nil || !strings.Contains(out, "task/T1 has 1 commit(s) not in pull request pr:#7") {
 		t.Errorf("%d branch %v\n%s", code, r.hasBranch(), out)
 	}
 }
