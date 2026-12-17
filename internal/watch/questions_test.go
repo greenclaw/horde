@@ -297,6 +297,7 @@ func TestQuestionsAskIssueForms(t *testing.T) {
 	for _, in := range []string{
 		"acme/widget/x", "acme/widget/7/", "acme/widget#7/", "widget/7", "a/b/c/7",
 		"https://github.com/acme/widget/pull/7", "https://github.com/acme/widget/issues/7#c", "https://github.com/acme/widget/issues/7//", "http://github.com/acme/widget/issues/7",
+		"https://www.github.com/acme/widget/issues/7", "https://GitHub.com/acme/widget/issues/7", "https://github.com/acme/widget/issues/7?q=1",
 	} {
 		code, out := qrun(t, "ask", "--issue", in, "x?")
 		if code == 0 || !strings.Contains(out, "owner/repo#N, owner/repo/N or https://github.com/owner/repo/issues/N") {
