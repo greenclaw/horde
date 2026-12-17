@@ -1,0 +1,8 @@
+{
+  "session_id": "{{SESSION}}",
+  "transcript_path": "{{TRANSCRIPT}}",
+  "cwd": "{{CWD}}",
+  "hook_event_name": "SessionStart",
+  "source": "resume",
+  "model": "claude-opus-5-5"
+}

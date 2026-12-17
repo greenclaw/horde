@@ -105,6 +105,11 @@ func sessionStartHook(ev map[string]any) string {
 	if keys := profileTodoKeys(filepath.Join(main, ".horde", "profile.md")); len(keys) > 0 {
 		payload.HookSpecificOutput.AdditionalContext += " Its .horde/profile.md still has TODO: " + strings.Join(keys, ", ") + " — fill each or set none (delegate skill, step 1)."
 	}
+	if src := repo.Str(ev, "source"); src == "compact" || src == "resume" {
+		if block := taskBlock(cwd, main); block != "" {
+			payload.HookSpecificOutput.AdditionalContext += "\n\n" + block
+		}
+	}
 	out, err := json.Marshal(payload)
 	if err != nil {
 		return ""
