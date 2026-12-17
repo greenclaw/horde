@@ -547,13 +547,26 @@ func TestDoneWithoutStopCheckRefusesTwoSessions(t *testing.T) {
 	r.untouched("two sessions on the fallback tree", out)
 }
 
-func TestDoneWithoutStopCheckOrShipKeepsBranch(t *testing.T) {
+// Without a stop check (an executor without Claude hooks) the task branch's tip is the head done proves and records.
+func TestDoneWithoutStopCheckRecordsTheBranchTip(t *testing.T) {
 	r := newDoneRig(t)
 	os.Remove(filepath.Join(r.task, "stop-check.json"))
 	testkit.Git(t, r.main, "merge", "-q", "--no-ff", "-m", "merge", r.branch)
 	code, out := horde(t, "done", r.task)
-	if code != 1 || r.hasTree() || !r.hasBranch() || !strings.Contains(out, "no recorded head") || lastOf(out) != "done: left branch "+r.branch {
-		t.Errorf("%d tree %v branch %v\n%s", code, r.hasTree(), r.hasBranch(), out)
+	rec, ok := r.record()
+	if code != 0 || r.hasTree() || r.hasBranch() || !ok || rec.Head != r.head || rec.Proof != "main" {
+		t.Errorf("%d tree %v branch %v record %+v\n%s", code, r.hasTree(), r.hasBranch(), rec, out)
+	}
+}
+
+// A branch whose tip is on the base's first-parent line (fast-forwarded) holds nothing that tells its work from the base's.
+func TestDoneWithoutStopCheckOrOwnWorkKeepsBranch(t *testing.T) {
+	r := newDoneRig(t)
+	os.Remove(filepath.Join(r.task, "stop-check.json"))
+	testkit.Git(t, r.main, "merge", "-q", "--ff-only", r.branch)
+	code, out := horde(t, "done", r.task)
+	if _, ok := r.record(); code != 1 || ok || r.hasTree() || !r.hasBranch() || !strings.Contains(out, "no recorded head") || lastOf(out) != "done: left branch "+r.branch {
+		t.Errorf("%d tree %v branch %v record %v\n%s", code, r.hasTree(), r.hasBranch(), ok, out)
 	}
 }
 

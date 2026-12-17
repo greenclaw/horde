@@ -60,6 +60,7 @@ type watchState struct {
 	Resume           map[string]*resumeState           `json:"resume,omitempty"`             // canonical task dir -> its API-overload resumes (watch_resume.go)
 	DoneTried        map[string]time.Time              `json:"done_tried,omitempty"`         // canonical task dir -> its last unproven horde done (watch_done.go)
 	DoneNotices      map[string]doneNotice             `json:"done_notices,omitempty"`       // canonical task dir -> its closed notice until delivered (watch_done.go)
+	DoneUnproven     map[string]*doneUnproven          `json:"done_unproven,omitempty"`      // canonical task dir -> since when its merge is unproven (watch_done.go)
 }
 
 // watchOffer is what one recipient has had of one event.

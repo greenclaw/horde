@@ -3,7 +3,12 @@ package watch
 // Merged tasks of a repository whose profile says Ship command: none. The lead merges the pull request itself and
 // nothing else runs horde done, so each tick runs done's merge proof for such a task (at most once per doneRetry, as it
 // may call gh and git fetch) and done's cleanup only once that proof wrote ship.json (ship.CleanupIfMerged): an unproven
-// task keeps its session, worktree and branch. The lead gets one ex- notice per closed task.
+// task keeps its session, worktree and branch. The lead gets one ex- notice per closed task, and one per task whose
+// merge stays unproven for unprovenAfter (tries go on).
+//
+// A task without a stop check is tried only when its executor runs without Claude hooks (an agent-deck row naming a
+// tool other than claude) and is not live, and it has a report: a Claude executor writes report.json at its start, so
+// without a stop check it is still working. Its head is the task branch tip (ship.BranchHead), which horde done proves.
 
 import (
 	"errors"
@@ -14,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"horde/internal/deck"
 	"horde/internal/repo"
 	"horde/internal/report"
 	"horde/internal/ship"
@@ -21,12 +27,24 @@ import (
 
 const doneRetry = 30 * time.Minute
 
+// unprovenAfter: a task horde done could not prove merged since this long ago gets one notice to its lead.
+const unprovenAfter = 72 * time.Hour
+
+// doneUnproven is a tried task whose merge is unproven: since the first tick that saw it so, the last reason, and
+// whether its one notice was queued.
+type doneUnproven struct {
+	Since   time.Time `json:"since"`
+	Why     string    `json:"why"`
+	Noticed bool      `json:"noticed,omitempty"`
+}
+
 // doneNotice is the ex- notice of a task this watch closed, kept in the state until one delivery is proven (the task
 // has ship.json by then, so the scan no longer lists it).
 type doneNotice struct {
 	Repo string    `json:"repo"`
 	Text string    `json:"text"`
-	At   time.Time `json:"at"` // when the task was closed: a notice not delivered within doneNoticeTTL is dropped
+	At   time.Time `json:"at"`             // when the notice was queued: a notice not delivered within doneNoticeTTL is dropped
+	Kind string    `json:"kind,omitempty"` // "" a closed task, "unproven" a task whose merge stays unproven
 }
 
 // doneNoticeTTL: a notice no lead took by then (no lead found, every offer used up) is dropped with a warn line, so
@@ -51,27 +69,102 @@ func shipCommandNone(repoMain string) (bool, error) {
 	return ok && strings.EqualFold(repo.Unquote(strings.TrimSpace(v)), "none"), nil
 }
 
-// doneCandidate: a session-mode task whose stop check names a head (the scan already left out ship.json and closed.json).
-func doneCandidate(taskDir string) bool {
+// doneCandidate: a session-mode task (the scan already left out ship.json and closed.json) whose stop check names a
+// head, or, hookless, that has no stop check but a report.
+func doneCandidate(taskDir string) (ok, hookless bool) {
 	brief, err := os.ReadFile(filepath.Join(taskDir, "brief.md"))
 	if err != nil {
-		return false
+		return false, false
 	}
 	if m := report.ModeRe.FindSubmatch(brief); m == nil || string(m[1]) != "session" {
-		return false
+		return false, false
 	}
 	sc, err := report.ReadStopCheck(taskDir)
-	return err == nil && sc.Head != ""
+	if errors.Is(err, os.ErrNotExist) {
+		_, rerr := os.Stat(filepath.Join(taskDir, "report.json"))
+		return rerr == nil, true
+	}
+	return err == nil && sc.Head != "", false
+}
+
+// hooklessIdle: the task's agent-deck sessions (on its worktree, or titled with its id under the main checkout) name a
+// tool other than claude and none is live. No session at all is false: nothing says the executor had no hooks.
+func hooklessIdle(wd *watchDeck, repoMain, id string) (bool, error) {
+	wts, err := wd.repoWorktrees(repoMain)
+	if err != nil {
+		return false, err
+	}
+	tree := ""
+	if wt, err := deck.WorktreeByTask(wts, id); err == nil {
+		tree = wt.Path
+	}
+	under := func(p string) bool {
+		rel, err := filepath.Rel(repo.Canon(repoMain), repo.Canon(filepath.Dir(p)))
+		return err == nil && rel != ".." && !strings.HasPrefix(rel, "../")
+	}
+	found := false
+	for _, s := range wd.sessions {
+		if !(tree != "" && repo.SamePath(s.Path, tree) || s.Title == id && s.Path != "" && under(s.Path)) {
+			continue
+		}
+		if s.Tool == "" || isClaudeSession(s) {
+			return false, nil
+		}
+		live, err := wd.live(s.DeckSession)
+		if err != nil || live {
+			return false, err
+		}
+		found = true
+	}
+	return found, nil
+}
+
+// unproven starts or keeps a tried task's clock and queues its one notice once the clock passes unprovenAfter.
+func (s *watchState) unproven(taskDir, repoCanon, id, why string, say func(string, ...any)) {
+	if s.DoneUnproven == nil {
+		s.DoneUnproven = map[string]*doneUnproven{}
+	}
+	u := s.DoneUnproven[taskDir]
+	if u == nil {
+		u = &doneUnproven{Since: time.Now()}
+		s.DoneUnproven[taskDir] = u
+	}
+	u.Why = why
+	if u.Noticed || time.Since(u.Since) < unprovenAfter {
+		return
+	}
+	u.Noticed = true
+	w := shellWord(taskDir)
+	text := fmt.Sprintf("%s: merge not proven for %d days (horde watch tries every %s): %s. Not merged yet: merge it, horde watch closes it after. "+
+		"Merged into a branch other than the base or default branch: horde done --into <branch> %s. "+
+		"Merged with a rewritten (rebased) head, the recorded head missing from every ref, or work that will not ship: horde close %s <reason>",
+		id, int(time.Since(u.Since).Hours()/24), doneRetry, why, w, w)
+	if s.DoneNotices == nil {
+		s.DoneNotices = map[string]doneNotice{}
+	}
+	s.DoneNotices[taskDir] = doneNotice{Repo: repoCanon, Text: text, At: time.Now(), Kind: "unproven"}
+	say("%s", text)
 }
 
 // closeMerged runs horde done for the merged tasks of Ship command none repositories and takes the closed ones out of
 // repoTasks; it returns how many it took out.
 func closeMerged(repoTasks map[string][]string, state *watchState, say, warn func(string, ...any)) int {
+	ended := func(taskDir string) bool {
+		_, err := os.Stat(taskDir)
+		return errors.Is(err, os.ErrNotExist) || repo.FileExists(filepath.Join(taskDir, "ship.json")) || repo.FileExists(filepath.Join(taskDir, "closed.json"))
+	}
 	for taskDir := range state.DoneTried { // the task ended or went: no more tries
-		if _, err := os.Stat(taskDir); errors.Is(err, os.ErrNotExist) || repo.FileExists(filepath.Join(taskDir, "ship.json")) || repo.FileExists(filepath.Join(taskDir, "closed.json")) {
+		if ended(taskDir) {
 			delete(state.DoneTried, taskDir)
 		}
 	}
+	for taskDir := range state.DoneUnproven {
+		if ended(taskDir) {
+			delete(state.DoneUnproven, taskDir)
+		}
+	}
+	var wd *watchDeck // read once, and only for a hookless task due for a try
+	var wdErr error
 	closed := 0
 	for repoCanon, ids := range repoTasks {
 		if !slices.Contains(state.SeededRepos, repoCanon) { // its first tick seeds it; closing starts on the next one
@@ -91,14 +184,49 @@ func closeMerged(repoTasks map[string][]string, state *watchState, say, warn fun
 		var open []string
 		for _, id := range ids {
 			taskDir := filepath.Join(repoCanon, ".horde", "tasks", id)
-			if !doneCandidate(taskDir) || time.Since(state.DoneTried[taskDir]) < doneRetry {
+			ok, hookless := doneCandidate(taskDir)
+			if !ok || time.Since(state.DoneTried[taskDir]) < doneRetry {
 				open = append(open, id)
 				continue
+			}
+			if hookless {
+				if wd == nil && wdErr == nil {
+					wd, wdErr = readWatchDeck()
+				}
+				idle := false
+				if err := wdErr; err == nil {
+					idle, err = hooklessIdle(wd, repoCanon, id)
+					if err != nil {
+						warn("%s: executor session unknown, merge not tried: %v", id, err)
+					}
+				} else {
+					warn("%s: agent-deck unreadable, merge not tried: %v", id, err)
+				}
+				if !idle {
+					open = append(open, id)
+					continue
+				}
 			}
 			if state.DoneTried == nil {
 				state.DoneTried = map[string]time.Time{}
 			}
 			state.DoneTried[taskDir] = time.Now()
+			if hookless {
+				tip, err := ship.BranchHead(taskDir)
+				if errors.Is(err, ship.ErrNoOwnWork) { // its branch holds nothing to prove: not a candidate
+					open = append(open, id)
+					continue
+				}
+				if why := "no task branch: nothing to prove the merge by"; err != nil || tip == "" {
+					if err != nil {
+						why = repo.CollapseSpace(err.Error())
+					}
+					open = append(open, id)
+					say("%s: merge not proven, tried again in %s: %s", id, doneRetry, why)
+					state.unproven(taskDir, repoCanon, id, why, say)
+					continue
+				}
+			}
 			var out strings.Builder
 			recorded, clean := ship.CleanupIfMerged(taskDir, &out)
 			lines := strings.Split(strings.TrimSpace(out.String()), "\n")
@@ -108,10 +236,12 @@ func closeMerged(repoTasks map[string][]string, state *watchState, say, warn fun
 					warn("%s: merge proven but ship.json not written, tried again in %s: %s", id, doneRetry, why)
 				} else if why := lineWith(lines, "done: no record: "); why != "" {
 					say("%s: merge not proven, tried again in %s: %s", id, doneRetry, why)
+					state.unproven(taskDir, repoCanon, id, why, say)
 				}
 				continue
 			}
 			delete(state.DoneTried, taskDir)
+			delete(state.DoneUnproven, taskDir)
 			closed++
 			proof := lineWith(lines, "done: recorded as merged into ")
 			text := fmt.Sprintf("%s: merged into %s; horde watch ran horde done: session, worktree and branch removed", id, proof)
@@ -149,13 +279,17 @@ func lineWith(lines []string, prefix string) string {
 func doneEvents(state *watchState, warn func(string, ...any)) []execEvent {
 	var evs []execEvent
 	for taskDir, n := range state.DoneNotices {
-		id := "ex-" + repo.Sum(taskDir + "\nwatch-done")[:10]
+		seed, what := taskDir+"\nwatch-done", "closed-task"
+		if n.Kind != "" {
+			seed, what = seed+"-"+n.Kind, n.Kind+"-task"
+		}
+		id := "ex-" + repo.Sum(seed)[:10]
 		if _, err := os.Stat(taskDir); errors.Is(err, os.ErrNotExist) || state.delivered(id) {
 			delete(state.DoneNotices, taskDir)
 			continue
 		}
 		if time.Since(n.At) > doneNoticeTTL {
-			warn("%s: closed-task notice not delivered within %s, dropped: %s", filepath.Base(taskDir), doneNoticeTTL, n.Text)
+			warn("%s: %s notice not delivered within %s, dropped: %s", filepath.Base(taskDir), what, doneNoticeTTL, n.Text)
 			delete(state.DoneNotices, taskDir)
 			continue
 		}
