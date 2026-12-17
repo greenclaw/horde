@@ -11,7 +11,7 @@ rm -rf "$S/before"; mkdir "$S/before"; tar -xf "$S/before.tar" -C "$S/before"
 while IFS= read -r f; do
   now=$f; [ -f "$f" ] || now=/dev/null   # a deleted file removed every line
   diff -a "$S/before$f" "$now" > "$S/d.txt" || [ $? = 1 ]
-  sed -n 's/^< //p' "$S/d.txt" >> "$S/removed.txt"
+  sed -n '/^< [[:space:]]*$/d; s/^< //p' "$S/d.txt" >> "$S/removed.txt"   # blank lines carry nothing
   sed -n 's/^> //p' "$S/d.txt" >> "$S/added.txt"
 done < "$S/all.txt"
 echo "unverified markers added: $(grep -ci 'unverified' "$S/added.txt" || true), without a check: $(grep -i 'unverified' "$S/added.txt" | grep -vc 'check:' || true)"
