@@ -285,7 +285,7 @@ func TestBeckGitDenyRules(t *testing.T) {
 			t.Errorf("role text lacks %q: %s", want, role)
 		}
 	}
-	if !slices.Contains(beckExcluded, "horde sync *") {
+	if !slices.Contains(beckExcluded, "horde sync *") || !slices.Contains(beckExcluded, "horde sync") {
 		t.Errorf("excludedCommands lacks horde sync *")
 	}
 }

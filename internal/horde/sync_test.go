@@ -78,6 +78,14 @@ func TestSyncRefuses(t *testing.T) {
 		{"merge in progress", "MERGE_HEAD is in progress", func(t *testing.T, m string) {
 			testkit.Write(t, filepath.Join(m, ".git", "MERGE_HEAD"), testkit.Git(t, m, "rev-parse", "HEAD")+"\n")
 		}},
+		{"sequencer in progress", "sequencer is in progress", func(t *testing.T, m string) {
+			if err := os.MkdirAll(filepath.Join(m, ".git", "sequencer"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"bisect in progress", "BISECT_LOG is in progress", func(t *testing.T, m string) {
+			testkit.Write(t, filepath.Join(m, ".git", "BISECT_LOG"), "")
+		}},
 		{"repository filter driver", "defines filter.x.clean", func(t *testing.T, m string) {
 			testkit.Git(t, m, "config", "filter.x.clean", "cat")
 		}},

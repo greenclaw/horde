@@ -86,7 +86,7 @@ func syncMain(dir string) (string, error) {
 	if err != nil || branch != def {
 		return "", fmt.Errorf("%s is on %q, not on origin's default branch %s", main, branch, def)
 	}
-	for _, f := range []string{"MERGE_HEAD", "rebase-merge", "rebase-apply", "CHERRY_PICK_HEAD", "REVERT_HEAD"} {
+	for _, f := range []string{"MERGE_HEAD", "rebase-merge", "rebase-apply", "CHERRY_PICK_HEAD", "REVERT_HEAD", "sequencer", "BISECT_LOG"} {
 		p, err := git("rev-parse", "--git-path", f)
 		if err != nil {
 			return "", err
@@ -118,7 +118,12 @@ func syncMain(dir string) (string, error) {
 	if head == tip {
 		return "up to date", nil
 	}
-	if _, err := git("merge-base", "--is-ancestor", "HEAD", remote); err != nil {
+	anc := exec.Command("git", "merge-base", "--is-ancestor", "HEAD", remote)
+	anc.Dir, anc.Env = main, env
+	if err := anc.Run(); err != nil {
+		if ee := (*exec.ExitError)(nil); !errors.As(err, &ee) || ee.ExitCode() != 1 {
+			return "", fmt.Errorf("git merge-base --is-ancestor HEAD %s: %v", remote, err)
+		}
 		return "", fmt.Errorf("HEAD %s is not an ancestor of origin/%s %s (diverged or ahead); nothing changed", head[:7], def, tip[:7])
 	}
 	names, err := git("diff", "--no-renames", "--name-only", "-z", "HEAD", remote)
