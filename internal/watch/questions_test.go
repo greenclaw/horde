@@ -31,8 +31,10 @@ func qrun(t *testing.T, args ...string) (int, string) {
 
 func qask(t *testing.T, args ...string) string {
 	t.Helper()
-	code, out := qrun(t, append([]string{"ask"}, args...)...)
-	id := strings.TrimSpace(out)
+	var so, se strings.Builder
+	code := RunQuestions("ask", args, &so, &se)
+	out := so.String() + se.String()
+	id := strings.TrimSpace(so.String())
 	if code != 0 || !qidRe.MatchString(id) {
 		t.Fatalf("ask %q: exit %d: %q", args, code, out)
 	}
@@ -187,8 +189,21 @@ func TestQuestionsAskOutsideRepoWarns(t *testing.T) {
 	testkit.FbHome(t)
 	t.Chdir(t.TempDir())
 	var out, errb strings.Builder
-	if code := RunQuestions("ask", []string{"where?"}, &out, &errb); code != 0 || !qidRe.MatchString(strings.TrimSpace(out.String())) || !strings.Contains(errb.String(), "--repo") {
+	if code := RunQuestions("ask", []string{"where?"}, &out, &errb); code != 0 || !qidRe.MatchString(strings.TrimSpace(out.String())) || !strings.Contains(errb.String(), "--repo") || !strings.Contains(errb.String(), "not a git repository") {
 		t.Fatalf("exit %d out %q err %q", code, out.String(), errb.String())
+	}
+}
+
+func TestQuestionsAskUnregisteredRepoWarns(t *testing.T) {
+	home, main, _ := qHome(t)
+	var out, errb strings.Builder
+	if code := RunQuestions("ask", []string{"here?"}, &out, &errb); code != 0 || !strings.Contains(errb.String(), "horde init") {
+		t.Fatalf("unregistered: exit %d err %q", code, errb.String())
+	}
+	testkit.Write(t, filepath.Join(home, "repos"), main+"\n")
+	errb.Reset()
+	if code := RunQuestions("ask", []string{"here?"}, &out, &errb); code != 0 || errb.String() != "" {
+		t.Fatalf("registered: exit %d err %q", code, errb.String())
 	}
 }
 
@@ -200,7 +215,7 @@ func TestWatchOwnerLedgerErrorSendsNoPartialNotice(t *testing.T) {
 	}
 	t.Cleanup(func() { os.Chmod(filepath.Join(r.home, "questions.jsonl"), 0o600) })
 	out := r.tick()
-	if r.sends() != 0 || !strings.Contains(out, "owner questions") {
+	if r.sends() != 0 || !strings.Contains(out, "owner questions") || r.ghCalls() != 0 {
 		t.Fatalf("%d sends, tick:\n%s", r.sends(), out)
 	}
 	os.Chmod(filepath.Join(r.home, "questions.jsonl"), 0o600)

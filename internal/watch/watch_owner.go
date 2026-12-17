@@ -185,16 +185,22 @@ func ownerEvents(cands []ownerRepo, wd *watchDeck, state *watchState, warn func(
 		}
 	}
 	for _, c := range cands {
+		name := c.slug
+		if name == "" {
+			name = filepath.Base(c.main)
+		}
 		if ctx.Err() != nil {
-			warn("owner issues: the %s budget is spent, %s and the rest wait for the next tick", ownerBudget, c.slug)
+			warn("owner issues: the %s budget is spent, %s and the rest wait for the next tick", ownerBudget, name)
 			break
 		}
 		leads, err := wd.leadSessions(c.main, warn)
 		if err != nil {
-			warn("owner issues of %s: lead sessions: %v", c.slug, err)
+			warn("owner issues of %s: lead sessions: %v", name, err)
 			continue
 		}
-		if len(leads) == 0 {
+		// no lead, or a ledger that cannot be read (a notice without its questions would mark the day delivered): asked
+		// again after ownerRecheck, and gh is not called for nothing
+		if len(leads) == 0 || qerr != nil {
 			state.OwnerChecked[c.main] = ownerNow()
 			continue
 		}
@@ -209,17 +215,13 @@ func ownerEvents(cands []ownerRepo, wd *watchDeck, state *watchState, warn func(
 			}
 		}
 		state.OwnerChecked[c.main] = ownerNow()
-		if qerr != nil { // a notice without the questions would mark the day delivered: asked again after ownerRecheck
-			continue
-		}
 		qs := open[c.main]
 		if len(issues) == 0 && len(qs) == 0 {
 			continue
 		}
-		name, hint, text := c.slug, "horde questions --repo "+c.main, ownerQuestionsText(qs)
+		hint, text := "horde questions --repo "+c.main, ownerQuestionsText(qs)
 		switch {
 		case c.slug == "":
-			name = filepath.Base(c.main)
 		case len(qs) == 0:
 			hint, text = "gh issue list -R "+c.slug+" --label owner", ownerEventText(c.slug, issues)
 		case len(issues) > 0:

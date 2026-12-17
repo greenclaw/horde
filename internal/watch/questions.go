@@ -140,8 +140,10 @@ func runAsk(args []string, stdout, stderr io.Writer) error {
 		if row.Repo, err = mainOf(d); err != nil {
 			return fmt.Errorf("--repo %s: %v", d, err)
 		}
-	} else if m, err := mainOf("."); err == nil {
-		row.Repo = m
+	}
+	var cwdErr error
+	if _, ok := vals["--repo"]; !ok {
+		row.Repo, cwdErr = mainOf(".")
 	}
 	if t, ok := vals["--task"]; ok {
 		abs, err := filepath.Abs(t)
@@ -161,10 +163,28 @@ func runAsk(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	fmt.Fprintln(stdout, id)
-	if row.Repo == "" {
-		fmt.Fprintf(stderr, "horde: note: %s names no repository (the cwd is in none): no daily owner notice carries it; ask again with --repo <dir> if it belongs to one\n", id)
+	if why := unnoticed(row.Repo, cwdErr); why != "" {
+		fmt.Fprintf(stderr, "horde: note: %s %s: no daily owner notice carries it (horde questions and handover still list it)\n", id, why)
 	}
 	return nil
+}
+
+// unnoticed says why horde watch's owner notice, which reads only registered repositories, never carries a question of
+// repoMain; "" when it does.
+func unnoticed(repoMain string, cwdErr error) string {
+	if repoMain == "" {
+		return fmt.Sprintf("names no repository (the cwd's: %s); ask again with --repo <dir> if it belongs to one", repo.CollapseSpace(cwdErr.Error()))
+	}
+	repos, err := repo.ReadRepos()
+	if err != nil {
+		return fmt.Sprintf("may not reach it: the repos registry cannot be read (%v)", err)
+	}
+	for _, r := range repos {
+		if repo.Canon(r) == repoMain {
+			return ""
+		}
+	}
+	return "names " + repoMain + ", which is not registered (run horde init there)"
 }
 
 func runCloseQuestion(kind string, args []string, stdout io.Writer) error {
