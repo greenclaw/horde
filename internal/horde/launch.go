@@ -272,11 +272,11 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 				branch = out.Branch
 			}
 			return refuse("agent-deck launch timed out after %s; session %s and a worktree for branch %s (under %s/.worktrees) may remain.\n"+
-				"check agent-deck list --json -all, then: agent-deck -p %s session stop %s; agent-deck -p %s remove %s; git -C %s worktree list; git -C %s worktree remove <that worktree>%s",
-				launchTimeout, id, branch, main, profile, id, profile, id, main, main, cleanup)
+				"check agent-deck list --json -all, then: agent-deck -p %s session stop %s; agent-deck -p %s remove %s; git -C %s worktree list; git -C %s worktree remove <that worktree>%s%s",
+				launchTimeout, id, branch, main, profile, id, profile, id, main, main, ownerNote(), cleanup)
 		}
 		if cleanup != "" {
-			cleanup = fmt.Sprintf("\nbranch %s may remain: git -C %s worktree list; remove any worktree on it%s", branch, main, cleanup)
+			cleanup = fmt.Sprintf("\nbranch %s may remain: git -C %s worktree list; remove any worktree on it%s%s", branch, main, ownerNote(), cleanup)
 		}
 		return refuse("agent-deck launch: %v%s", err, cleanup)
 	}
@@ -311,6 +311,7 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 		if out.Path == "" {
 			remove = fmt.Sprintf("git -C %s worktree list; git -C %s worktree remove <that worktree>", main, main)
 		}
+		remove += ownerNote()
 		state := "live with its message"
 		if agy { // its task line is sent only after this check
 			state = "live without its message"
@@ -340,8 +341,8 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 	if agy {
 		if executor.RunSend([]string{dir, launchPath}, stdout, stderr) != 0 {
 			fmt.Fprintf(stderr, "launch: session %s started, its task line is not proven delivered: look at it (agent-deck -p %s session output %s), "+
-				"then horde send %s launch.txt; or clean up: agent-deck -p %s session stop %s; agent-deck -p %s remove %s; git -C %s worktree remove %s%s\n",
-				out.ID, profile, out.ID, dir, profile, out.ID, profile, out.ID, main, out.Path, cleanup)
+				"then horde send %s launch.txt; or clean up: agent-deck -p %s session stop %s; agent-deck -p %s remove %s; git -C %s worktree remove %s%s%s\n",
+				out.ID, profile, out.ID, dir, profile, out.ID, profile, out.ID, main, out.Path, ownerNote(), cleanup)
 			return 1
 		}
 		fmt.Fprintf(stdout, "launch: ok (agy on %s, task line delivered)\n", model)
@@ -374,9 +375,9 @@ func launchBranch(main, base, branch string, stderr io.Writer) (tip string, crea
 			continue
 		}
 		if strings.Contains(stanza, "\nprunable") { // its directory is gone, git still holds the branch for it
-			return "", false, fmt.Sprintf("branch %s is held by the stale worktree entry %s: git -C %s worktree prune", branch, wt, main)
+			return "", false, fmt.Sprintf("branch %s is held by the stale worktree entry %s: git -C %s worktree prune%s", branch, wt, main, ownerNote())
 		}
-		return "", false, fmt.Sprintf("branch %s is checked out in worktree %s: git -C %s worktree remove %s", branch, wt, main, wt)
+		return "", false, fmt.Sprintf("branch %s is checked out in worktree %s: git -C %s worktree remove %s%s", branch, wt, main, wt, ownerNote())
 	}
 	tip, err = repo.GitOut("-C", main, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch)
 	if err != nil {
@@ -441,6 +442,15 @@ func existingSession(profile, id string) string {
 	return ""
 }
 
+// ownerNote follows a git worktree command launch prints: a dispatcher (HORDE_BECK_REPO set) is refused git worktree
+// (beckGitDeny), so the owner runs it.
+func ownerNote() string {
+	if os.Getenv(beckRepoEnv) != "" {
+		return " (a dispatcher cannot run this: ask the owner to run it)"
+	}
+	return ""
+}
+
 // existingWorktree is the refusal for the path agent-deck would create the task's worktree at, already present.
 func existingWorktree(main, path string) string {
 	wts, err := repo.GitOut("-C", main, "worktree", "list", "--porcelain")
@@ -449,7 +459,7 @@ func existingWorktree(main, path string) string {
 	}
 	for _, line := range strings.Split(wts, "\n") {
 		if wt, ok := strings.CutPrefix(line, "worktree "); ok && repo.SamePath(wt, path) { // git lists resolved paths
-			return fmt.Sprintf("worktree %s exists: git -C %s worktree remove %s", wt, main, wt)
+			return fmt.Sprintf("worktree %s exists: git -C %s worktree remove %s%s", wt, main, wt, ownerNote())
 		}
 	}
 	return fmt.Sprintf("worktree path %s exists and is not a git worktree: move it away (trash %s)", path, path)

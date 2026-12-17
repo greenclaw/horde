@@ -184,7 +184,13 @@ func TestBeckSettingsContent(t *testing.T) {
 		"Edit(/" + main + "/.git/worktrees/*/config.worktree)", "Edit(/" + main + "/.git/worktrees/*/config.worktree/**)",
 		"Edit(/" + main + "/.horde/profile.md)", "Edit(/" + beck + "/**)",
 	}
-	if !reflect.DeepEqual(s.Permissions.Deny, wantEdit) {
+	var editDeny []string // the Bash rules are TestBeckGitDenyRules'
+	for _, d := range s.Permissions.Deny {
+		if !strings.HasPrefix(d, "Bash(") {
+			editDeny = append(editDeny, d)
+		}
+	}
+	if !reflect.DeepEqual(editDeny, wantEdit) {
 		t.Errorf("permissions.deny = %q, want %q", s.Permissions.Deny, wantEdit)
 	}
 	if !s.Sandbox.Enabled || !s.Sandbox.FailIfUnavailable || s.Sandbox.AllowUnsandboxedCommands || !s.Sandbox.Network.AllowLocalBinding {
@@ -213,6 +219,94 @@ func TestBeckSettingsContent(t *testing.T) {
 	}
 	if role := testkit.Read(t, p.role); !strings.Contains(role, "horde launch") || !strings.Contains(role, "horde spawn") || !strings.Contains(role, "backend, *.go") || !strings.Contains(role, "horde ask") || !strings.Contains(role, "horde answer") {
 		t.Errorf("role text: %s", role)
+	}
+}
+
+// bashRuleMatches is Claude Code's documented Bash rule match (code.claude.com/docs/en/permissions, read 2026-12-17): a *
+// anywhere stands for any text; ":*" at the end is " *"; a trailing " *" that is the rule's only wildcard also matches the
+// bare command.
+func bashRuleMatches(rule, cmd string) bool {
+	p, ok := strings.CutPrefix(rule, "Bash(")
+	if !ok || !strings.HasSuffix(p, ")") {
+		return false
+	}
+	p = strings.TrimSuffix(p, ")")
+	if s, ok := strings.CutSuffix(p, ":*"); ok {
+		p = s + " *"
+	}
+	if strings.Count(p, "*") == 1 && strings.HasSuffix(p, " *") && cmd == strings.TrimSuffix(p, " *") {
+		return true
+	}
+	var glob func(p, s string) bool
+	glob = func(p, s string) bool {
+		if p == "" {
+			return s == ""
+		}
+		if p[0] == '*' {
+			for i := 0; i <= len(s); i++ {
+				if glob(p[1:], s[i:]) {
+					return true
+				}
+			}
+			return false
+		}
+		return s != "" && p[0] == s[0] && glob(p[1:], s[1:])
+	}
+	return glob(p, cmd)
+}
+
+func TestBeckGitDenyRules(t *testing.T) {
+	newBeckFake(t)
+	main := beckRepo(t, beckOn)
+	p, err := beckPrepare(main, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var s struct{ Permissions struct{ Deny []string } }
+	readJSON(t, p.settings, &s)
+	denied := func(cmd string) bool {
+		return slices.ContainsFunc(s.Permissions.Deny, func(r string) bool { return bashRuleMatches(r, cmd) })
+	}
+	for _, sub := range []string{"merge", "pull", "checkout", "switch", "reset", "rebase", "restore", "stash", "cherry-pick", "revert",
+		"am", "clean", "apply", "rm", "mv", "read-tree", "checkout-index", "worktree", "sparse-checkout", "bisect", "submodule"} {
+		for _, cmd := range []string{"git " + sub, "git " + sub + " x y", "git -C /r " + sub, "git -C /r " + sub + " x"} {
+			if !denied(cmd) {
+				t.Errorf("%q is not denied", cmd)
+			}
+		}
+	}
+	for _, cmd := range []string{"git merge-base --is-ancestor a b", "git -C /r merge-base a b", "git merge-tree --write-tree a b",
+		"git -C /r merge-tree --write-tree a b", "git fetch origin main", "git push -u origin feature/task/X", "git status --porcelain",
+		"git log --oneline -5", "git diff --name-only HEAD origin/main", "git -C /r rev-parse HEAD", "git rev-list --count a..b",
+		"horde sync /r", "git show-ref", "git stash-like"} {
+		if denied(cmd) {
+			t.Errorf("%q is denied", cmd)
+		}
+	}
+	role := testkit.Read(t, p.role)
+	for _, want := range []string{"Never run git merge, pull, checkout, reset or rebase in any tree", "horde sync updates the main checkout",
+		"claude-policy session with horde tell", "never to another peer session"} {
+		if !strings.Contains(role, want) {
+			t.Errorf("role text lacks %q: %s", want, role)
+		}
+	}
+	if !slices.Contains(beckExcluded, "horde sync *") || !slices.Contains(beckExcluded, "horde sync") {
+		t.Errorf("excludedCommands lacks horde sync *")
+	}
+}
+
+func TestBashRuleMatches(t *testing.T) { // the documented examples
+	for _, c := range []struct {
+		rule, cmd string
+		want      bool
+	}{
+		{"Bash(ls *)", "ls", true}, {"Bash(ls *)", "ls -la", true}, {"Bash(ls *)", "lsof", false}, {"Bash(ls*)", "lsof", true},
+		{"Bash(ls:*)", "ls -la", true}, {"Bash(git * main)", "git merge main", true}, {"Bash(git * main)", "git log", false},
+		{"Bash(* --help *)", "npm --help", false}, {"Bash(* --help *)", "npm --help x", true},
+	} {
+		if got := bashRuleMatches(c.rule, c.cmd); got != c.want {
+			t.Errorf("%s vs %q: %v", c.rule, c.cmd, got)
+		}
 	}
 }
 

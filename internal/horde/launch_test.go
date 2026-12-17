@@ -653,3 +653,15 @@ func TestLaunchStripsAgentDeckProfileEnv(t *testing.T) {
 		"-p personal launch ",
 	)
 }
+
+func TestLaunchWorktreeLineNamesOwnerForDispatcher(t *testing.T) {
+	main, wt := testkit.Repo(t)
+	const note = "(a dispatcher cannot run this: ask the owner to run it)"
+	if got := existingWorktree(main, wt); !strings.Contains(got, "worktree remove "+wt) || strings.Contains(got, note) {
+		t.Errorf("without HORDE_BECK_REPO: %s", got)
+	}
+	t.Setenv(beckRepoEnv, main)
+	if got := existingWorktree(main, wt); !strings.Contains(got, "worktree remove "+wt+" "+note) {
+		t.Errorf("with HORDE_BECK_REPO: %s", got)
+	}
+}

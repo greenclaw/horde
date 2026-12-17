@@ -114,7 +114,7 @@ var beckExcluded = []string{
 	"horde report *", "horde ship *", "horde close *", "horde done *", "horde adopt *", "horde tasks *", "horde status *",
 	"horde send *", "horde take *", "horde feedback *", "horde remind *", "horde launch *", "horde spawn *", "horde tell *", "horde digest *", "horde version",
 	"horde ask *", "horde answer *", "horde reject *", "horde withdraw *", "horde questions *", "horde questions",
-	"horde gate *", "horde critique *", "horde review *", "horde model *", "horde profile *", "horde menu *",
+	"horde gate *", "horde critique *", "horde review *", "horde model *", "horde profile *", "horde menu *", "horde sync *", "horde sync",
 	"agent-deck list *", "agent-deck session send *", "agent-deck session output *", "agent-deck session show *",
 	"agent-deck session children *", "agent-deck session current *", "agent-deck inbox drain *",
 	"gh pr create *", "gh pr view *", "gh pr list *", "gh pr checks *", "gh issue *", "gh run view *", "gh run list *",
@@ -253,6 +253,8 @@ func beckPrepare(main string, forceOn bool) (beckPlan, error) {
 		"Commands run outside the sandbox only when the command line starts with them: run horde gate, critique, review, model and ship bare, with an absolute task path, never inside a cd subshell, after a variable assignment or with &.\n"+
 		"Ship through horde ship <task dir> (it pushes the branch, opens the PR and runs the profile's Ship command outside the sandbox); the project's ship script started any other way runs sandboxed and fails.\n"+
 		"A line holding git -C, a backtick or $( stays sandboxed: run git fetch and git push in the tree itself, and give a profile value with a backtick or $( as horde profile set <key> --value-file <file under .horde/>, and a feedback text with a backtick or $(, or a long one, as horde feedback --file <file under .horde/>.\n"+
+		"Never run git merge, pull, checkout, reset or rebase in any tree (the permission rules refuse them): horde sync updates the main checkout.\n"+
+		"A change to a user-level skill (~/.claude/skills), a hook or managed settings goes to the claude-policy session with horde tell; a skill a repository owns (delegate: horde) goes to that repository's dispatcher; never to another peer session.\n"+
 		"An owner question goes to horde ask <text> (horde ask --file <file under .horde/> for a backtick or $() before you put it to the owner; the owner's answer goes to horde answer <id> <text> or horde reject <id> <option> - <reason>, and the memory line it prints you write yourself.\n"+
 		"The owner switches this experiment off with horde dispatcher --off (every dispatcher of this repository; one dispatcher with --name <part>).\n", filepath.Base(main), main, strings.Join(p.code, ", "))
 	return p, repo.WriteAtomic(p.role, []byte(role))
@@ -378,10 +380,29 @@ func beckSettings(main, beckDir string, closed []string) map[string]any {
 			// subcommands already reach GitHub outside the sandbox, so it adds a channel, not a capability.
 			"enableWeakerNetworkIsolation": true,
 		},
-		"permissions": map[string]any{"deny": edit},
+		"permissions": map[string]any{"deny": append(edit, beckGitDeny()...)},
 		// horde spawn refuses the beck's own repository by it
 		"env": map[string]any{beckRepoEnv: main},
 	}
+}
+
+// beckGitSubs are the git subcommands that write a work tree (or its index or HEAD); a dispatcher never runs them
+// (2026-12-17: a sandboxed git merge --ff-only wrote the open entries, was refused on the closed ones and left the main
+// checkout half-updated). horde sync is its way to update the main checkout.
+var beckGitSubs = []string{"merge", "pull", "checkout", "switch", "reset", "rebase", "restore", "stash", "cherry-pick", "revert",
+	"am", "clean", "apply", "rm", "mv", "read-tree", "checkout-index", "worktree", "sparse-checkout", "bisect", "submodule"}
+
+// beckGitDeny are the permissions.deny rules for beckGitSubs: git <sub> (a trailing " *" also matches the bare command),
+// git -C <dir> <sub> with and without arguments (a rule with a middle wildcard matches no bare command). Best effort: a
+// deny rule matches the command text, so git -c k=v <sub> and sh -c '...' pass (probed on Claude Code 2.1.351, 2026-12-17:
+// env git, /usr/bin/git, VAR=x git, timeout, command and compound lines were refused). The space after <sub> keeps git merge-base and
+// git merge-tree allowed; git -C <dir> <other> ... <sub> ... (a word equal to <sub> later on the line) is refused too.
+func beckGitDeny() []string {
+	var out []string
+	for _, s := range beckGitSubs {
+		out = append(out, "Bash(git "+s+" *)", "Bash(git -C * "+s+" *)", "Bash(git -C * "+s+")")
+	}
+	return out
 }
 
 // beckLog appends one row to <data dir>/beck/log.jsonl: when the restriction was launched, switched on or off.
