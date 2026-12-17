@@ -129,8 +129,11 @@ func (l leftover) originGitHub() (name, owner string, err error) {
 		return "", "", fmt.Errorf("origin's URL %q names no HOST/OWNER/REPO for gh", url)
 	}
 	host := m[1] + m[2]
-	if !strings.HasPrefix(url, "http") {
-		host = sshHostname(host)
+	// gh knows github.com, not the hostname an ssh alias resolves to (GitHub's port-443 setup is ssh.github.com)
+	if !strings.HasPrefix(url, "http") && host != "github.com" {
+		if host = sshHostname(host); host == "ssh.github.com" {
+			host = "github.com"
+		}
 	}
 	return host + "/" + m[3] + "/" + m[4], m[3], nil
 }

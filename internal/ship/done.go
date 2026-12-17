@@ -319,8 +319,12 @@ func (l leftover) deleteBranch(base string, say func(string, ...any)) error {
 
 func (l leftover) mergedPR(ship ShipRecord, tip string) error {
 	args := []string{"pr", "view", strconv.Itoa(ship.PR), "--json", "state"}
-	if name, _, err := l.originGitHub(); err == nil { // the PR is origin's, whatever gh's default repository is
-		args = append(args, "-R", name)
+	// a PR horde done recorded (prProof) is origin's, whatever gh's default repository is; horde ship's record names a
+	// PR of gh's default repository, where gh pr create opened it
+	if ship.Command == "horde done" {
+		if name, _, err := l.originGitHub(); err == nil {
+			args = append(args, "-R", name)
+		}
 	}
 	out, err := repo.DoneRun(l.main, "gh", args...)
 	if err != nil {

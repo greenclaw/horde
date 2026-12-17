@@ -29,8 +29,11 @@ func TestOriginGitHubResolvesAnSSHAlias(t *testing.T) {
 	old := sshHostname
 	defer func() { sshHostname = old }()
 	sshHostname = func(h string) string {
-		if h == "github-work" {
+		switch h {
+		case "github-work":
 			return "github.com"
+		case "github-443", "github.com":
+			return "ssh.github.com"
 		}
 		return h
 	}
@@ -39,6 +42,8 @@ func TestOriginGitHubResolvesAnSSHAlias(t *testing.T) {
 		"git@github-work:o/r.git":   "github.com/o/r",
 		"https://github-work/o/r":   "github-work/o/r",
 		"ssh://git@github-work/o/r": "github.com/o/r",
+		"git@github-443:o/r.git":    "github.com/o/r",
+		"git@github.com:o/r.git":    "github.com/o/r",
 	} {
 		if out, err := exec.Command("git", "init", "-q", main).CombinedOutput(); err != nil {
 			t.Fatal(string(out))

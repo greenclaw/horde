@@ -203,3 +203,13 @@ func TestDoneSquashSecondTaskBranchOutsideThePullRequestKeepsBoth(t *testing.T) 
 		t.Errorf("%d branch %v\n%s", code, r.hasBranch(), out)
 	}
 }
+
+// horde ship's record names a PR of gh's default repository (gh pr create opened it there): no -R on its state check.
+func TestDoneShipRecordKeepsGhDefaultRepository(t *testing.T) {
+	r, _ := cherryRig(t)
+	r.shipped(7)
+	code, out := horde(t, "done", r.task)
+	if log := r.log(); code != 0 || !strings.Contains(log, "gh pr view 7 --json state\n") || strings.Contains(log, "-R ") {
+		t.Errorf("%d\n%s\n%s", code, out, log)
+	}
+}
