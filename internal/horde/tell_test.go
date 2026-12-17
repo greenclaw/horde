@@ -1,0 +1,147 @@
+package horde
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"horde/internal/testkit"
+)
+
+// tellFake is a fake agent-deck: rows-<profile>.json answers list --json, current.json session current, a send appends
+// its argv and stdin to sent, and send-status answers $FAKE/state.
+func tellFake(t *testing.T) (fake, main, msg string) {
+	t.Helper()
+	main, _ = testkit.Repo(t)
+	base := t.TempDir()
+	fake = filepath.Join(base, "fake")
+	if err := os.MkdirAll(filepath.Join(main, ".horde", "tasks", "T7"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{fake, filepath.Join(base, "bin")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	testkit.Write(t, filepath.Join(fake, "current.json"), `{"id":"me-1","title":"lead","profile":"personal"}`)
+	testkit.Write(t, filepath.Join(fake, "rows-personal.json"), `[{"id":"me-1","title":"lead","tool":"claude","status":"running"},
+{"id":"peer-1","title":"peer","tool":"claude","status":"idle"},
+{"id":"off-1","title":"sleeper","tool":"claude","status":"stopped"},
+{"id":"ex-1","title":"T7","tool":"claude","status":"waiting"},
+{"id":"agy-1","title":"gem","tool":"antigravity","status":"idle"}]`)
+	testkit.Write(t, filepath.Join(fake, "rows-work.json"), `[{"id":"w-1","title":"elsewhere","tool":"claude","status":"idle"}]`)
+	testkit.Write(t, filepath.Join(fake, "state"), "landed")
+	testkit.Executable(t, filepath.Join(base, "bin", "agent-deck"), "#!/bin/sh\n"+
+		"[ \"$1\" = -p ] && { p=$2; shift 2; }\n"+
+		"case \"$1 $2\" in\n"+
+		"\"profile list\") echo '{\"profiles\":[{\"name\":\"personal\"},{\"name\":\"work\"}]}' ;;\n"+
+		"\"session current\") cat \"$FAKE/current.json\" || exit 1 ;;\n"+
+		"\"list --json\") if [ \"$3\" = -all ]; then echo '[]'; else cat \"$FAKE/rows-$p.json\"; fi ;;\n"+
+		"\"session send\") { printf '%s ' \"$@\"; echo; cat; echo; echo ---; } >> \"$FAKE/sent\"; echo '{\"send_id\":\"s-1\"}' ;;\n"+
+		"\"session send-status\") echo \"{\\\"state\\\":\\\"$(cat \"$FAKE/state\")\\\"}\" ;;\n"+
+		"esac\n")
+	t.Setenv("PATH", filepath.Join(base, "bin")+":"+os.Getenv("PATH"))
+	t.Setenv("FAKE", fake)
+	t.Setenv("HORDE_HOME", filepath.Join(base, "data"))
+	t.Setenv("AGENTDECK_PROFILE", "")
+	if err := os.MkdirAll(filepath.Join(base, "data"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, filepath.Join(base, "data", "repos"), main+"\n")
+	msg = filepath.Join(main, ".horde", "m.md")
+	testkit.Write(t, msg, "please look at the docs\n")
+	t.Chdir(main)
+	old := tellWait
+	tellWait = 0
+	t.Cleanup(func() { tellWait = old })
+	return fake, main, msg
+}
+
+func TestTellDelivers(t *testing.T) {
+	fake, main, msg := tellFake(t)
+	var out, errb bytes.Buffer
+	if code := run([]string{"tell", "peer", "--message-file", msg}, &out, &errb); code != 0 {
+		t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
+	}
+	if !strings.Contains(out.String(), "tell: delivered to peer") {
+		t.Errorf("out = %q", out.String())
+	}
+	sent := testkit.Read(t, filepath.Join(fake, "sent"))
+	if !strings.Contains(sent, "--idempotency-key") || !strings.Contains(sent, "peer-1") ||
+		!strings.Contains(sent, "[horde tell from lead]\nplease look at the docs") {
+		t.Errorf("sent = %q", sent)
+	}
+	log := testkit.Read(t, filepath.Join(os.Getenv("HORDE_HOME"), "tell.jsonl"))
+	if !strings.Contains(log, `"target":"peer"`) || !strings.Contains(log, `"result":"delivered"`) {
+		t.Errorf("tell.jsonl = %q", log)
+	}
+	// the same command again uses the same key, so agent-deck types nothing twice
+	if code := run([]string{"tell", "peer", "--message-file", filepath.Join(main, ".horde", "m.md")}, &out, &errb); code != 0 {
+		t.Fatalf("rerun: exit %d", code)
+	}
+	parts := strings.Split(testkit.Read(t, filepath.Join(fake, "sent")), "---\n")
+	if len(parts) < 2 || strings.SplitN(parts[0], "\n", 2)[0] != strings.SplitN(parts[1], "\n", 2)[0] {
+		t.Errorf("rerun argv differs: %q", parts)
+	}
+}
+
+func TestTellUncertain(t *testing.T) {
+	fake, _, msg := tellFake(t)
+	testkit.Write(t, filepath.Join(fake, "state"), "queued")
+	var out, errb bytes.Buffer
+	code := run([]string{"tell", "peer", "--message-file", msg}, &out, &errb)
+	if code != 1 || !strings.Contains(out.String(), "tell: uncertain (queued); rerun the same command to check, it will not send twice") {
+		t.Errorf("exit %d: %s%s", code, out.String(), errb.String())
+	}
+}
+
+func TestTellRefusals(t *testing.T) {
+	for _, c := range []struct{ title, want string }{
+		{"elsewhere", "not in profile personal"},
+		{"lead", "is the calling session"},
+		{"T7", "task executor"},
+		{"sleeper", "is not live (status stopped)"},
+		{"gem", "not claude (tool antigravity)"},
+		{"nobody", "not in profile personal"},
+	} {
+		t.Run(c.title, func(t *testing.T) {
+			fake, _, msg := tellFake(t)
+			var out, errb bytes.Buffer
+			code := run([]string{"tell", c.title, "--message-file", msg}, &out, &errb)
+			if code != 1 || !strings.Contains(out.String(), "tell: refused") || !strings.Contains(out.String(), c.want) {
+				t.Errorf("exit %d: %s%s", code, out.String(), errb.String())
+			}
+			if strings.Contains(out.String(), "w-1") || strings.Contains(out.String(), "work") {
+				t.Errorf("names another profile's session: %s", out.String())
+			}
+			if _, err := os.Stat(filepath.Join(fake, "sent")); err == nil {
+				t.Error("something was sent")
+			}
+		})
+	}
+}
+
+func TestTellRefusesOutsideASessionAndAFileOutsideMain(t *testing.T) {
+	fake, _, msg := tellFake(t)
+	var out, errb bytes.Buffer
+	outside := filepath.Join(t.TempDir(), "m.md")
+	testkit.Write(t, outside, "x\n")
+	if code := run([]string{"tell", "peer", "--message-file", outside}, &out, &errb); code != 1 || !strings.Contains(out.String(), "outside the main checkout") {
+		t.Errorf("outside file: exit %d: %s", code, out.String())
+	}
+	if err := os.Remove(filepath.Join(fake, "current.json")); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if code := run([]string{"tell", "peer", "--message-file", msg}, &out, &errb); code != 1 || !strings.Contains(out.String(), "tell: refused") {
+		t.Errorf("no session: exit %d: %s", code, out.String())
+	}
+	if _, err := os.Stat(filepath.Join(fake, "sent")); err == nil {
+		t.Error("something was sent")
+	}
+	if code := run([]string{"tell", "peer"}, &out, &errb); code != 64 {
+		t.Errorf("usage: exit %d", code)
+	}
+}

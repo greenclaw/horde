@@ -1,0 +1,211 @@
+package horde
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"horde/internal/deck"
+	"horde/internal/repo"
+)
+
+const tellUsage = "usage: horde tell <session title> --message-file <file under .horde/>"
+
+// tellWait is how long tell waits for agent-deck to prove the message landed: under the 2-minute Bash default.
+var tellWait = 90 * time.Second
+
+type tellRow struct {
+	ID     string `json:"id"`
+	Title  string `json:"title"`
+	Tool   string `json:"tool"`
+	Status string `json:"status"`
+	Path   string `json:"path"`
+	Claude string `json:"claude_session_id"`
+}
+
+// runTell delivers a message file to one live Claude session of the caller's own agent-deck profile. A dispatcher runs it
+// outside its sandbox (beckExcluded), where agent-deck can write its state. Never another profile (work/personal
+// boundary) and never a task executor: executors get messages through horde send, which keeps sends.jsonl and its checks.
+func runTell(args []string, stdout, stderr io.Writer) int {
+	var title, file string
+	for i := 0; i < len(args); i++ {
+		switch a := args[i]; {
+		case a == "--message-file" && i+1 < len(args):
+			i++
+			file = args[i]
+		case strings.HasPrefix(a, "--message-file="):
+			file = strings.TrimPrefix(a, "--message-file=")
+		case strings.HasPrefix(a, "-") || title != "":
+			fmt.Fprintln(stderr, tellUsage)
+			return 64
+		default:
+			title = a
+		}
+	}
+	if title == "" || file == "" {
+		fmt.Fprintln(stderr, tellUsage)
+		return 64
+	}
+	fail := func(format string, a ...any) int {
+		fmt.Fprintf(stdout, "tell: refused: "+format+"\n", a...)
+		return 1
+	}
+	main, err := beckMain(".")
+	if err != nil {
+		return fail("not in a repository: %v", err)
+	}
+	text, err := repo.ReadCheckedFile(main, file, "--message-file")
+	if err != nil {
+		return fail("%v", err)
+	}
+	if strings.TrimSpace(text) == "" {
+		return fail("message file %s is empty", file)
+	}
+	profile, err := deck.CallerProfile("", main, false)
+	if err != nil {
+		return fail("%v", err)
+	}
+	cur, err := deck.Run(".", deck.DeckArgs(profile, "session", "current", "--json")...)
+	var me struct{ ID string }
+	if err != nil || json.Unmarshal([]byte(cur), &me) != nil || me.ID == "" {
+		return fail("not inside an agent-deck session (agent-deck session current: %v)", err)
+	}
+	list, err := deck.Run(".", deck.DeckArgs(profile, "list", "--json")...)
+	var rows []tellRow
+	if err == nil {
+		err = json.Unmarshal([]byte(list), &rows)
+	}
+	if err != nil {
+		return fail("cannot list agent-deck sessions of profile %s: %v", profile, err)
+	}
+	var caller tellRow
+	var found []tellRow
+	for _, r := range rows {
+		if r.ID == me.ID {
+			caller = r
+		}
+		if r.Title == title {
+			found = append(found, r)
+		}
+	}
+	switch {
+	case caller.ID == "":
+		return fail("the calling session %s is not in profile %s", me.ID, profile)
+	case len(found) == 0:
+		return fail("no session titled %q: not in profile %s", title, profile)
+	case len(found) > 1:
+		return fail("%d sessions titled %q in profile %s", len(found), title, profile)
+	}
+	t := found[0]
+	switch {
+	case t.ID == caller.ID:
+		return fail("%s is the calling session", title)
+	case t.Tool != "claude":
+		return fail("%s is not claude (tool %s)", title, t.Tool)
+	case t.Status != "running" && t.Status != "waiting" && t.Status != "idle":
+		return fail("%s is not live (status %s)", title, t.Status)
+	}
+	if why, err := tellExecutor(t); err != nil {
+		return fail("cannot rule out a task executor: %v", err)
+	} else if why != "" {
+		return fail("%s is a task executor (%s): message it with horde send <task dir> <file>", title, why)
+	}
+
+	msg := "[horde tell from " + caller.Title + "]\n" + text
+	sum := repo.Sum(text)
+	key := "horde-tell-" + repo.Sum(caller.ID + "\x00" + t.ID + "\x00" + sum)[:24]
+	result := "uncertain (send failed)"
+	sendID, err := deck.SendQueuedKey(deck.DeckSession{ID: t.ID, Title: t.Title, Profile: profile}, msg, key)
+	if err != nil {
+		result = "failed: " + repo.OneLine(err.Error(), 200)
+	} else {
+		result = tellSettle(profile, sendID)
+	}
+	tellLog(caller, t, profile, sum, result, stderr)
+	switch {
+	case result == "delivered":
+		fmt.Fprintf(stdout, "tell: delivered to %s\n", title)
+		return 0
+	case strings.HasPrefix(result, "failed"):
+		fmt.Fprintf(stdout, "tell: %s\n", result)
+	default:
+		fmt.Fprintf(stdout, "tell: %s; rerun the same command to check, it will not send twice\n", result)
+	}
+	return 1
+}
+
+// tellSettle waits up to tellWait for send-status to say landed or failed.
+func tellSettle(profile, sendID string) string {
+	deadline := time.Now().Add(tellWait)
+	for {
+		st, err := deck.SendStatus(profile, sendID)
+		switch {
+		case err == nil && st.State == "landed":
+			return "delivered"
+		case err == nil && st.State == "failed":
+			return "failed: " + st.Reason
+		}
+		if !time.Now().Before(deadline) {
+			if err != nil {
+				return "uncertain (" + repo.OneLine(err.Error(), 200) + ")"
+			}
+			return "uncertain (" + st.State + ")"
+		}
+		time.Sleep(2 * time.Second)
+	}
+}
+
+// tellExecutor names why t is a task executor of a registered repository: its title is a task id (the title horde launch
+// gives it), or a task's stop check names its Claude session or its tree (deck.ExecutorSession's rules).
+func tellExecutor(t tellRow) (string, error) {
+	repos, err := repo.ReadRepos()
+	if err != nil {
+		return "", err
+	}
+	for _, main := range repos {
+		dirs, err := os.ReadDir(filepath.Join(main, ".horde", "tasks"))
+		if os.IsNotExist(err) {
+			continue
+		} else if err != nil {
+			return "", err
+		}
+		for _, d := range dirs {
+			if !d.IsDir() {
+				continue
+			}
+			if d.Name() == t.Title {
+				return "task " + d.Name() + " of " + main, nil
+			}
+			var sc struct{ Session, Tree string }
+			data, err := os.ReadFile(filepath.Join(main, ".horde", "tasks", d.Name(), "stop-check.json"))
+			if err != nil || json.Unmarshal(data, &sc) != nil {
+				continue // no claim yet: the title rule above is the one that holds
+			}
+			if t.Claude != "" && sc.Session == t.Claude || t.Path != "" && sc.Tree != "" && repo.SamePath(sc.Tree, t.Path) {
+				return "task " + d.Name() + " of " + main, nil
+			}
+		}
+	}
+	return "", nil
+}
+
+func tellLog(caller, t tellRow, profile, sum, result string, stderr io.Writer) {
+	dir, err := repo.DataDir()
+	if err == nil {
+		var line []byte
+		line, err = json.Marshal(map[string]string{"ts": time.Now().UTC().Format(time.RFC3339), "caller": caller.Title,
+			"caller_id": caller.ID, "target": t.Title, "target_id": t.ID, "profile": profile, "file_sha256": sum, "result": result})
+		if err == nil {
+			if err = os.MkdirAll(dir, 0o700); err == nil {
+				err = repo.AppendLine(filepath.Join(dir, "tell.jsonl"), line)
+			}
+		}
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "tell: warning: tell.jsonl not written: %v\n", err)
+	}
+}
