@@ -2,8 +2,12 @@ package horde
 
 import (
 	"bytes"
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -128,6 +132,38 @@ func TestSyncRefuses(t *testing.T) {
 				t.Errorf("sub/ was created")
 			}
 		})
+	}
+}
+
+// TestSyncSandboxedNewPath runs the binary under a macOS sandbox that denies a glob, as beckDenies writes for a Code dirs
+// glob (<main>/*.go): a fast-forward that adds a new top-level .go file must refuse before git writes anything.
+func TestSyncSandboxedNewPath(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("sandbox-exec is macOS only")
+	}
+	if _, err := exec.LookPath("sandbox-exec"); err != nil {
+		t.Skip("no sandbox-exec")
+	}
+	bin := testkit.Binary(t)
+	mainDir, _, oldHead, _ := syncRepo(t)
+	other := filepath.Join(filepath.Dir(mainDir), "other")
+	testkit.Write(t, filepath.Join(other, "new.go"), "package x\n")
+	testkit.Git(t, other, "add", "-A")
+	testkit.Git(t, other, "commit", "-q", "-m", "new.go")
+	testkit.Git(t, other, "push", "-q", "origin", "main")
+	profile := "(version 1)(allow default)(deny file-write* (regex #\"^" + regexp.QuoteMeta(mainDir) + "/[^/]*\\.go$\"))"
+	out, err := exec.Command("sandbox-exec", "-p", profile, bin, "sync", mainDir).CombinedOutput()
+	if ee := (*exec.ExitError)(nil); err == nil || !errors.As(err, &ee) || ee.ExitCode() != 1 || !strings.Contains(string(out), "cannot write new.go") {
+		t.Fatalf("err %v: %s", err, out)
+	}
+	if h := testkit.Git(t, mainDir, "rev-parse", "HEAD"); h != oldHead {
+		t.Errorf("HEAD moved to %s", h)
+	}
+	if s := testkit.Git(t, mainDir, "status", "--porcelain", "--untracked-files=all"); s != "" {
+		t.Errorf("tree changed: %q", s)
+	}
+	if got := testkit.Read(t, filepath.Join(mainDir, "a.txt")); got != "a\n" {
+		t.Errorf("a.txt = %q", got)
 	}
 }
 

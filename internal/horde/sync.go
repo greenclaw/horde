@@ -140,8 +140,10 @@ func syncMain(dir string) (string, error) {
 }
 
 // syncUnwritable names every path (relative to main) the fast-forward would change that this process cannot write: an
-// existing file (a symlink is replaced, so only its directory counts) or the nearest existing directory above it.
-// access(2) answers for the macOS sandbox too (a denyWrite path reads as not writable).
+// existing file (a symlink is replaced, so only its directory counts) and the nearest existing directory above it, by
+// access(2), which the macOS sandbox answers too (a denyWrite path reads as not writable); a path not on disk yet by
+// creating it (its missing directories, then the file with O_EXCL) and removing it again, since a sandbox rule can be a
+// glob (<main>/*.go) or name a path that does not exist, which access(2) on the directory cannot see.
 func syncUnwritable(main string, rel []string) []string {
 	const wOK = 2
 	var bad []string
@@ -163,7 +165,43 @@ func syncUnwritable(main string, rel []string) []string {
 		}
 		if syscall.Access(d, wOK) != nil {
 			bad = append(bad, r)
+			continue
+		}
+		if _, err := os.Lstat(p); errors.Is(err, os.ErrNotExist) && !syncProbeCreate(d, p) {
+			bad = append(bad, r)
 		}
 	}
 	return bad
+}
+
+// syncProbeCreate creates p (a file) and every missing directory between d (which exists) and it, then removes all it
+// created; false when any step fails. ponytail: a kill between create and remove leaves an empty file or directory, which
+// git then names as an untracked file in the way.
+func syncProbeCreate(d, p string) bool {
+	var made []string
+	defer func() {
+		for i := len(made) - 1; i >= 0; i-- {
+			os.Remove(made[i])
+		}
+	}()
+	rel, err := filepath.Rel(d, filepath.Dir(p))
+	if err != nil {
+		return false
+	}
+	cur := d
+	if rel != "." {
+		for _, part := range strings.Split(rel, string(filepath.Separator)) {
+			cur = filepath.Join(cur, part)
+			if err := os.Mkdir(cur, 0o755); err != nil {
+				return false
+			}
+			made = append(made, cur)
+		}
+	}
+	f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return false
+	}
+	made = append(made, p)
+	return f.Close() == nil
 }

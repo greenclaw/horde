@@ -392,8 +392,8 @@ var beckGitSubs = []string{"merge", "pull", "checkout", "switch", "reset", "reba
 
 // beckGitDeny are the permissions.deny rules for beckGitSubs: git <sub> (a trailing " *" also matches the bare command),
 // git -C <dir> <sub> with and without arguments (a rule with a middle wildcard matches no bare command). Best effort: a
-// deny rule matches the command text, not the program, so git -c k=v <sub>, an absolute git path, sh -c and env git pass
-// (Claude Code strips a leading VAR=x, nice, timeout and the like itself). The space after <sub> keeps git merge-base and
+// deny rule matches the command text, so git -c k=v <sub> and sh -c '...' pass (probed on Claude Code 2.1.351, 2026-12-17:
+// env git, /usr/bin/git, VAR=x git, timeout, command and compound lines were refused). The space after <sub> keeps git merge-base and
 // git merge-tree allowed; git -C <dir> <other> ... <sub> ... (a word equal to <sub> later on the line) is refused too.
 func beckGitDeny() []string {
 	var out []string
