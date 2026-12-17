@@ -217,7 +217,7 @@ func TestBeckSettingsContent(t *testing.T) {
 			}
 		}
 	}
-	if role := testkit.Read(t, p.role); !strings.Contains(role, "horde launch") || !strings.Contains(role, "horde spawn") || !strings.Contains(role, "backend, *.go") || !strings.Contains(role, "horde ask") || !strings.Contains(role, "horde answer") {
+	if role := testkit.Read(t, p.role); !strings.Contains(role, "horde launch") || !strings.Contains(role, "horde spawn") || !strings.Contains(role, "backend, *.go") || !strings.Contains(role, "horde ask") || !strings.Contains(role, "horde answer") || !strings.Contains(role, "for a backtick, $( or #") {
 		t.Errorf("role text: %s", role)
 	}
 }
