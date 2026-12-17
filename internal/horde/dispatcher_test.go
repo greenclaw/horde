@@ -67,14 +67,14 @@ func TestDispatcherLaunchTitle(t *testing.T) {
 func TestDispatcherStartRefusesBesideOldTitle(t *testing.T) {
 	for _, c := range []struct{ name, cmd, existing string }{
 		{"dispatcher", "dispatcher", "-beck"}, {"alias", "beck", "-beck"}, {"new title", "beck", "-dispatcher"},
-		{"part", "dispatcher --name cli", "-cli-beck"}, {"spawn", "spawn", "-beck"},
+		{"part", "dispatcher --name cli", "-cli-beck"}, {"spawn", "spawn", "-beck"}, {"spawn part", "spawn --name cli", "-cli-beck"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f, main, msg := spawnRepo(t, dispatcherOn)
 			title := filepath.Base(main) + c.existing
 			testkit.Write(t, filepath.Join(f.dir, "rows.json"), `[{"id":"old-1","title":"`+title+`","status":"stopped"}]`)
 			args := append(strings.Fields(c.cmd), main)
-			if c.cmd == "spawn" {
+			if strings.HasPrefix(c.cmd, "spawn") {
 				args = append(args, "--message-file", msg)
 			}
 			var out, errb bytes.Buffer
@@ -166,7 +166,7 @@ func TestProfileSetRefusesDispatcherAndBeck(t *testing.T) {
 // horde init renames a Beck: line in place (value and comment kept); a profile with both keys keeps both
 func TestInitRenamesBeckKey(t *testing.T) {
 	for _, c := range []struct{ name, before, want, action string }{
-		{"rename", "# p\n## Dispatcher\nBeck: on <!-- mine -->\n", "Dispatcher: on <!-- mine -->\n", "renamed key Beck to Dispatcher"},
+		{"rename", "# p\n## Beck (experiment)\n" + oldBeckComment + "\nBeck: on <!-- mine -->\n", "## Dispatcher (experiment)\n<!-- Code dirs: comma-separated top-level names or globs (*.go), or sub-paths without a glob (.claude/scripts), a dispatcher may not write; every tracked top-level entry goes in Code dirs or Open dirs, and an untracked or ignored entry Open dirs does not list is closed too. Open dirs: what a dispatcher may write; a sub-path (.claude/sessions) opens only itself inside a closed entry. -->\nDispatcher: on <!-- mine -->\n", "renamed key Beck to Dispatcher"},
 		{"both", "# p\n## Dispatcher\nBeck: on\nDispatcher: off\n", "Beck: on\nDispatcher: off\n", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -188,9 +188,22 @@ func TestInitRenamesBeckKey(t *testing.T) {
 			if c.action != "" && strings.Count(joined, c.action) != 1 || c.action == "" && strings.Contains(joined, "renamed key") {
 				t.Errorf("actions = %q", actions)
 			}
-			if c.name == "rename" && strings.Contains(got, "Beck:") {
+			if c.name == "rename" && strings.Contains(strings.ToLower(got), "beck") {
 				t.Errorf("Beck: kept:\n%s", got)
 			}
 		})
+	}
+}
+
+// --on with no session in a profile written before the rename names the key it flipped
+func TestDispatcherFirstOnNamesOldKey(t *testing.T) {
+	newBeckFake(t)
+	main := beckRepo(t, strings.Replace(beckOn, "Beck: on", "Beck: off", 1))
+	var out, errb bytes.Buffer
+	if code := run([]string{"dispatcher", "--on", main}, &out, &errb); code != 0 {
+		t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
+	}
+	if s := out.String(); !strings.Contains(s, "dispatcher: Beck: on in ") || !strings.Contains(s, "dispatcher: Beck is on; no dispatcher session") {
+		t.Errorf("output:\n%s", s)
 	}
 }

@@ -589,13 +589,14 @@ func beckSwitch(main string, on bool, id, part string, force bool, stdout io.Wri
 		return 1
 	}
 	// Beck: is repository-wide: one named beck switched off must not refuse every later start, so --name leaves it as it is
+	key := "Dispatcher"
 	if part == "" {
 		profile := filepath.Join(main, ".horde", "profile.md")
 		data, err := os.ReadFile(profile)
 		if err != nil {
 			return fail("no %s: run horde init first", profile)
 		}
-		key := beckKey(string(data))
+		key = beckKey(string(data))
 		if err := repo.WriteAtomic(profile, []byte(setProfileKey(string(data), key, value))); err != nil {
 			return fail("%v", err)
 		}
@@ -605,7 +606,7 @@ func beckSwitch(main string, on bool, id, part string, force bool, stdout io.Wri
 		if err := beckLog(main, event, "", ""); err != nil {
 			fmt.Fprintf(stdout, "dispatcher: log row not written: %v\n", err)
 		}
-		fmt.Fprintf(stdout, "dispatcher: Dispatcher is on; no dispatcher session was restricted (no dispatcher session titled %s or %s-<part>-dispatcher in %s); start one: horde dispatcher %s\n", beckTitle(main, ""), filepath.Base(main), main, beckQuote(main))
+		fmt.Fprintf(stdout, "dispatcher: %s is on; no dispatcher session was restricted (no dispatcher session titled %s or %s-<part>-dispatcher in %s); start one: horde dispatcher %s\n", key, beckTitle(main, ""), filepath.Base(main), main, beckQuote(main))
 		return 0
 	}
 	for _, s := range sessions {

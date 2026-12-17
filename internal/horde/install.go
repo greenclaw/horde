@@ -49,7 +49,8 @@ func dropRetiredKeys(existing string) (string, []string) {
 }
 
 // renameBeckKey renames the column-0 "Beck:" line of a profile without a "Dispatcher:" line to "Dispatcher:", value and
-// comment kept (the key's name before 2026-12-17); a profile with both keeps both, and Dispatcher: wins (beckKey).
+// comment kept (the key's name before 2026-12-17), and the template's old heading and comment above it when unedited; a
+// profile with both keys keeps both, and Dispatcher: wins (beckKey).
 func renameBeckKey(existing string) (string, bool) {
 	if beckKey(existing) != "Beck" {
 		return existing, false
@@ -58,11 +59,17 @@ func renameBeckKey(existing string) (string, bool) {
 	for i, line := range lines {
 		if rest, ok := strings.CutPrefix(line, "Beck:"); ok {
 			lines[i] = "Dispatcher:" + rest
-			break
+		} else if line == "## Beck (experiment)" {
+			lines[i] = "## Dispatcher (experiment)"
+		} else if line == oldBeckComment {
+			lines[i] = strings.ReplaceAll(line, "a beck may", "a dispatcher may")
 		}
 	}
 	return strings.Join(lines, "\n"), true
 }
+
+// oldBeckComment is the comment under the Beck heading in profile templates before the rename.
+const oldBeckComment = "<!-- Code dirs: comma-separated top-level names or globs (*.go), or sub-paths without a glob (.claude/scripts), a beck may not write; every tracked top-level entry goes in Code dirs or Open dirs, and an untracked or ignored entry Open dirs does not list is closed too. Open dirs: what a beck may write; a sub-path (.claude/sessions) opens only itself inside a closed entry. -->"
 
 // syncProfile appends any required `<Key>:` lines from tmpl that are missing from existing.
 // It leaves existing untouched when it has no `## ` heading and no `<Key>:` line.
