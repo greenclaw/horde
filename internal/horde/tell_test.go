@@ -42,7 +42,7 @@ func tellFake(t *testing.T) (fake, main, msg string) {
 		"\"session current\") cat \"$FAKE/current.json\" || exit 1 ;;\n"+
 		"\"list --json\") if [ \"$3\" = -all ]; then echo '[]'; else cat \"$FAKE/rows-$p.json\"; fi ;;\n"+
 		"\"session send\") [ -z \"$FAKE_NOID\" ] || { echo '{}'; exit 0; }; { printf '%s ' \"$@\"; echo; cat; echo; echo ---; } >> \"$FAKE/sent\"; echo '{\"send_id\":\"s-1\"}' ;;\n"+
-		"\"session send-status\") echo \"{\\\"state\\\":\\\"$(cat \"$FAKE/state\")\\\"}\" ;;\n"+
+		"\"session send-status\") [ -z \"$FAKE_HANG\" ] || exec sleep 30; echo \"{\\\"state\\\":\\\"$(cat \"$FAKE/state\")\\\"}\" ;;\n"+
 		"esac\n")
 	t.Setenv("PATH", filepath.Join(base, "bin")+":"+os.Getenv("PATH"))
 	t.Setenv("FAKE", fake)
@@ -111,6 +111,31 @@ func TestTellNoSendIDIsUncertainAtOnce(t *testing.T) {
 	}
 }
 
+func TestTellFailedNamesTheKey(t *testing.T) {
+	fake, _, msg := tellFake(t)
+	testkit.Write(t, filepath.Join(fake, "state"), "failed")
+	var out, errb bytes.Buffer
+	code := run([]string{"tell", "peer", "--message-file", msg}, &out, &errb)
+	if code != 1 || !strings.Contains(out.String(), "tell: failed") || !strings.Contains(out.String(), "change the text to retry") {
+		t.Errorf("exit %d: %s%s", code, out.String(), errb.String())
+	}
+}
+
+// a hung send-status cannot keep tell past its window: it answers uncertain and still writes its row
+func TestTellBoundsAHungAgentDeck(t *testing.T) {
+	_, _, msg := tellFake(t)
+	t.Setenv("FAKE_HANG", "1")
+	var out, errb bytes.Buffer
+	start := time.Now()
+	code := run([]string{"tell", "peer", "--message-file", msg}, &out, &errb)
+	if code != 1 || !strings.Contains(out.String(), "tell: uncertain (agent-deck did not answer in time)") || time.Since(start) > 20*time.Second {
+		t.Errorf("exit %d after %s: %s%s", code, time.Since(start), out.String(), errb.String())
+	}
+	if log := testkit.Read(t, filepath.Join(os.Getenv("HORDE_HOME"), "tell.jsonl")); !strings.Contains(log, "did not answer in time") {
+		t.Errorf("tell.jsonl = %q", log)
+	}
+}
+
 func TestTellRefusals(t *testing.T) {
 	for _, c := range []struct{ title, want string }{
 		{"elsewhere", "not in profile personal"},
@@ -122,9 +147,12 @@ func TestTellRefusals(t *testing.T) {
 		{"ghost", "is not live (status idle from a \"cached\" reading"},
 	} {
 		t.Run(c.title, func(t *testing.T) {
-			fake, _, msg := tellFake(t)
+			fake, main, msg := tellFake(t)
 			var out, errb bytes.Buffer
 			code := run([]string{"tell", c.title, "--message-file", msg}, &out, &errb)
+			if strings.Contains(out.String(), main) {
+				t.Errorf("names a repository path: %s", out.String())
+			}
 			if code != 1 || !strings.Contains(out.String(), "tell: refused") || !strings.Contains(out.String(), c.want) {
 				t.Errorf("exit %d: %s%s", code, out.String(), errb.String())
 			}
@@ -164,6 +192,7 @@ func TestTellRefusesOutsideASessionAndAFileOutsideMain(t *testing.T) {
 // an executor that has not claimed yet, under another title, is known by its tree on the task branch
 func TestTellRefusesAnUnclaimedExecutorByItsTree(t *testing.T) {
 	fake, main, msg := tellFake(t)
+	testkit.Write(t, filepath.Join(os.Getenv("HORDE_HOME"), "repos"), "") // the caller's own repository, never registered
 	wt := filepath.Join(main, ".worktrees", "feature-task-T7")
 	testkit.Git(t, main, "worktree", "add", "-q", "-b", "feature/task/T7", wt)
 	testkit.Write(t, filepath.Join(fake, "rows-personal.json"), `[{"id":"me-1","title":"lead","tool":"claude","status":"running","status_source":"live"},
@@ -183,7 +212,7 @@ func TestTellCallerInAnotherProfile(t *testing.T) {
 	testkit.Write(t, filepath.Join(fake, "current.json"), `{"id":"me-1","title":"lead","profile":"work"}`)
 	t.Setenv("AGENTDECK_PROFILE", "personal")
 	var out, errb bytes.Buffer
-	// CallerProfile takes session current's profile, so the call resolves to work, where lead is not listed
+	// CallerProfile takes session current's own profile (work), so tell can only reach that one; lead is not listed there
 	code := run([]string{"tell", "peer", "--message-file", msg}, &out, &errb)
 	if code != 1 || !strings.Contains(out.String(), "tell: refused") {
 		t.Errorf("exit %d: %s%s", code, out.String(), errb.String())

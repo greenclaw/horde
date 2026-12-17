@@ -72,12 +72,9 @@ func runTell(args []string, stdout, stderr io.Writer) int {
 		return fail("%v", err)
 	}
 	cur, err := deck.Run(".", deck.DeckArgs(profile, "session", "current", "--json")...)
-	var me struct{ ID, Profile string }
+	var me struct{ ID string }
 	if err != nil || json.Unmarshal([]byte(cur), &me) != nil || me.ID == "" {
 		return fail("not inside an agent-deck session (agent-deck session current: %v)", err)
-	}
-	if me.Profile != "" && me.Profile != profile { // session current ignores -p: it names the caller's own profile
-		return fail("the calling session is in profile %s, not %s", me.Profile, profile)
 	}
 	list, err := deck.Run(".", deck.DeckArgs(profile, "list", "--json")...)
 	var rows []tellRow
@@ -119,7 +116,7 @@ func runTell(args []string, stdout, stderr io.Writer) int {
 			return fail("%s is not live (status %s from a %q reading, its tmux session %q not found: %v)", title, t.Status, t.Source, t.Tmux, err)
 		}
 	}
-	if why, err := tellExecutor(t); err != nil {
+	if why, err := tellExecutor(t, main); err != nil {
 		return fail("cannot rule out a task executor: %v", err)
 	} else if why != "" {
 		return fail("%s is a task executor (%s): message it with horde send <task dir> <file>", title, why)
@@ -128,12 +125,22 @@ func runTell(args []string, stdout, stderr io.Writer) int {
 	msg := "[horde tell from " + caller.Title + "]\n" + text
 	sum := repo.Sum(text)
 	key := "horde-tell-" + repo.Sum(caller.ID + "\x00" + t.ID + "\x00" + sum)[:24]
-	result := "uncertain (send failed)"
-	sendID, err := deck.SendQueuedKey(deck.DeckSession{ID: t.ID, Title: t.Title, Profile: profile}, msg, key)
-	if err != nil {
-		result = "failed: " + repo.OneLine(err.Error(), 200)
-	} else {
-		result = tellSettle(profile, sendID)
+	// one bound for the send and its status checks, each of which may run up to repo.DoneTimeout: past it tell answers
+	// uncertain and writes its row before the 2-minute Bash default kills it (a hung agent-deck child is left to its timeout)
+	done := make(chan string, 1)
+	go func() {
+		sendID, err := deck.SendQueuedKey(deck.DeckSession{ID: t.ID, Title: t.Title, Profile: profile}, msg, key)
+		if err != nil {
+			done <- "failed: " + repo.OneLine(err.Error(), 200)
+			return
+		}
+		done <- tellSettle(profile, sendID)
+	}()
+	var result string
+	select {
+	case result = <-done:
+	case <-time.After(tellWait + 5*time.Second):
+		result = "uncertain (agent-deck did not answer in time)"
 	}
 	tellLog(caller, t, profile, sum, result, stderr)
 	switch {
@@ -141,7 +148,7 @@ func runTell(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "tell: delivered to %s\n", title)
 		return 0
 	case strings.HasPrefix(result, "failed"):
-		fmt.Fprintf(stdout, "tell: %s\n", result)
+		fmt.Fprintf(stdout, "tell: %s; the same text to this session replays this failure for 7 days (the send's key): change the text to retry\n", result)
 	default:
 		fmt.Fprintf(stdout, "tell: %s; rerun the same command to check, it will not send twice\n", result)
 	}
@@ -175,11 +182,12 @@ func tellSettle(profile, sendID string) string {
 // tellExecutor names why t is a task executor of a registered repository: its title is a task id (the title horde launch
 // gives it), it sits in a worktree on a task's branch (deck.LeadSessions' rule, true before any claim), or a task's stop
 // check names its Claude session or its tree (deck.ExecutorSession's rules).
-func tellExecutor(t tellRow) (string, error) {
+func tellExecutor(t tellRow, own string) (string, error) {
 	repos, err := repo.ReadRepos()
 	if err != nil {
 		return "", err
 	}
+	repos = append(repos, own) // a repository horde init never registered still has executors
 	for _, main := range repos {
 		dirs, err := os.ReadDir(filepath.Join(main, ".horde", "tasks"))
 		if os.IsNotExist(err) {
@@ -196,7 +204,7 @@ func tellExecutor(t tellRow) (string, error) {
 			fi, err := os.Stat(filepath.Join(main, ".horde", "tasks", id))
 			if onTask && err == nil && fi.IsDir() && t.Path != "" &&
 				(repo.SamePath(wt.Path, t.Path) || strings.HasPrefix(repo.RealPath(t.Path), repo.RealPath(wt.Path)+string(filepath.Separator))) {
-				return "task " + id + " of " + main + ", in its worktree " + wt.Path, nil
+				return "task " + id + ", in its worktree", nil
 			}
 		}
 		for _, d := range dirs {
@@ -204,7 +212,7 @@ func tellExecutor(t tellRow) (string, error) {
 				continue
 			}
 			if d.Name() == t.Title {
-				return "task " + d.Name() + " of " + main, nil
+				return "task " + d.Name(), nil // no repository path: it may be the other side's
 			}
 			var sc struct{ Session, Tree string }
 			data, err := os.ReadFile(filepath.Join(main, ".horde", "tasks", d.Name(), "stop-check.json"))
@@ -212,7 +220,7 @@ func tellExecutor(t tellRow) (string, error) {
 				continue // no claim yet: the title rule above is the one that holds
 			}
 			if t.Claude != "" && sc.Session == t.Claude || t.Path != "" && sc.Tree != "" && repo.SamePath(sc.Tree, t.Path) {
-				return "task " + d.Name() + " of " + main, nil
+				return "task " + d.Name(), nil // no repository path: it may be the other side's
 			}
 		}
 	}
