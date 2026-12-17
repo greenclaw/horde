@@ -226,19 +226,18 @@ func watchTick(main string, say, warn func(string, ...any)) error {
 	repoTasks, erroredRepos, totalOpen := scanOpenTasks(repos, &state, say, warn)
 	// one agent-deck read serves closeMerged and the tick, unless closeMerged removed sessions or worktrees
 	var shared *watchDeck
+	var sharedErr error // a failed read is not repeated within the tick
 	closedN := closeMerged(repoTasks, &state, func() (*watchDeck, error) {
-		if shared != nil {
-			return shared, nil
+		if shared == nil && sharedErr == nil {
+			shared, sharedErr = readWatchDeck()
 		}
-		var err error
-		shared, err = readWatchDeck()
-		return shared, err
+		return shared, sharedErr
 	}, say, warn) // watch_done.go
 	totalOpen -= closedN
 	ownerCands := ownerCandidates(repos, &state)
 	if len(events) > 0 || totalOpen > 0 || len(ownerCands) > 0 || len(state.DoneNotices) > 0 {
-		wd, derr := shared, error(nil)
-		if wd == nil || closedN > 0 {
+		wd, derr := shared, sharedErr
+		if wd == nil && derr == nil || closedN > 0 {
 			wd, derr = readWatchDeck()
 		}
 		if derr != nil {

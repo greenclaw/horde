@@ -88,7 +88,7 @@ func doneCandidate(taskDir string) (ok, hookless bool) {
 }
 
 // hooklessIdle: the task's agent-deck sessions (ship.TaskSession) name a tool other than claude and none is live.
-// unknown: the task has no session at all, so nothing says the executor had no hooks (horde records no harness of its
+// unknown: the task has no session, or one naming no tool, so nothing says the executor had no hooks (horde records no harness of its
 // own).
 func hooklessIdle(wd *watchDeck, repoMain, id string) (idle, unknown bool, err error) {
 	wts, err := wd.repoWorktrees(repoMain)
@@ -99,19 +99,26 @@ func hooklessIdle(wd *watchDeck, repoMain, id string) (idle, unknown bool, err e
 	if wt, err := deck.WorktreeByTask(wts, id); err == nil {
 		tree = wt.Path
 	}
-	found := false
+	found, noTool := false, false
 	for _, s := range wd.sessions {
 		if !ship.TaskSession(repoMain, tree, id, s.Title, s.Path) {
 			continue
 		}
-		if s.Tool == "" || isClaudeSession(s) {
+		if isClaudeSession(s) {
 			return false, false, nil
+		}
+		if s.Tool == "" { // names no tool: as unknown as no row
+			noTool = true
+			continue
 		}
 		live, err := wd.live(s.DeckSession)
 		if err != nil || live {
 			return false, false, err
 		}
 		found = true
+	}
+	if noTool {
+		return false, true, nil
 	}
 	return found, !found, nil
 }

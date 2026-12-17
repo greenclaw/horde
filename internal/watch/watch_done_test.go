@@ -489,9 +489,20 @@ func TestWatchUnprovenNoticeSurvivesADeckReadFailure(t *testing.T) {
 // A task with no stop check and no agent-deck session at all: its harness is unknown, so it is never tried; watch says
 // so once per 30 minutes.
 func TestWatchSaysWhenATasksHarnessIsUnknown(t *testing.T) {
-	r, taskDir, _, _, origin := agyRig(t)
+	for _, row := range []string{"no row", "a row without a tool"} {
+		t.Run(row, func(t *testing.T) { harnessUnknown(t, row == "no row") })
+	}
+}
+
+func harnessUnknown(t *testing.T, noRow bool) {
+	r, taskDir, tree, _, origin := agyRig(t)
 	mergeCommit(t, r, origin)
-	r.sessionsFull(fakeFullSession{id: "lead-1", title: "my-lead", profile: "personal", path: r.main, status: "waiting"})
+	lead := fakeFullSession{id: "lead-1", title: "my-lead", profile: "personal", path: r.main, status: "waiting"}
+	if noRow {
+		r.sessionsFull(lead)
+	} else {
+		r.sessionsFull(lead, fakeFullSession{id: "exec-1", title: "T1", profile: "personal", path: tree, status: "stopped"})
+	}
 	const line = "T1: no stop check and no agent-deck session names its executor's tool"
 	out := r.tick()
 	if !strings.Contains(out, line) || repoFileExists(filepath.Join(taskDir, "ship.json")) || r.doneGhCalls() != 0 {
@@ -503,6 +514,19 @@ func TestWatchSaysWhenATasksHarnessIsUnknown(t *testing.T) {
 	ageState(t, r, 0)
 	if out = r.tick(); !strings.Contains(out, line) {
 		t.Errorf("not said after 30 minutes:\n%s", out)
+	}
+}
+
+// A failed agent-deck read is made once per tick, however many hookless tasks are due.
+func TestWatchDeckFailureIsReadOncePerTick(t *testing.T) {
+	r, _, _, _, _ := agyRig(t)
+	if err := os.Remove(filepath.Join(r.fake, "all.json")); err != nil {
+		t.Fatal(err)
+	}
+	before := strings.Count(r.deckLog(), " list --json -all")
+	_, out := horde(t, "watch", "--repo", r.main)
+	if n := strings.Count(r.deckLog(), " list --json -all") - before; n != 1 {
+		t.Errorf("%d list -all reads:\n%s", n, out)
 	}
 }
 
