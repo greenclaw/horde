@@ -3,6 +3,7 @@ package ship
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -39,7 +40,13 @@ func (l leftover) prProof(branch, tip, base string) (prMatch, error) {
 	if err := l.ancestor(l.head, tip); err != nil {
 		return prMatch{}, fmt.Errorf("the accepted head %s is not in %s at %s", l.head, branch, tip)
 	}
-	args := []string{"pr", "list", "--head", branch, "--state", "merged", "--json", "number,headRefOid,baseRefName,mergedAt,headRepositoryOwner"}
+	// gh's own repository choice can be an upstream (gh repo set-default); the PRs must be origin's, whose
+	// refs/pull/<n>/head is fetched below
+	repoName, owner, err := l.originGitHub()
+	if err != nil {
+		return prMatch{}, err
+	}
+	args := []string{"pr", "list", "-R", repoName, "--head", branch, "--state", "merged", "--limit", "1000", "--json", "number,headRefOid,baseRefName,mergedAt,headRepositoryOwner"}
 	out, err := repo.DoneRun(l.main, "gh", args...)
 	if err != nil {
 		return prMatch{}, err
@@ -51,27 +58,16 @@ func (l leftover) prProof(branch, tip, base string) (prMatch, error) {
 	if len(prs) == 0 {
 		return prMatch{}, fmt.Errorf("no merged pull request of %s", branch)
 	}
-	// gh pr list --head matches the branch name only, so a fork's pull request of that name is listed too
-	vargs := []string{"repo", "view", "--json", "owner"}
-	if out, err = repo.DoneRun(l.main, "gh", vargs...); err != nil {
-		return prMatch{}, err
-	}
-	var origin struct{ Owner struct{ Login string } }
-	if err := ghJSON(out, &origin, vargs...); err != nil {
-		return prMatch{}, err
-	}
-	if origin.Owner.Login == "" {
-		return prMatch{}, errors.New("gh repo view names no owner")
-	}
-	// ponytail: repo.EffectiveBase's Name is the Base branch or origin's default branch, both accepted here already
+	// repo.EffectiveBase's Name is the Base branch or origin's default branch, both accepted here already; base comes
+	// with its origin/ prefix dropped (cleanupInto)
 	bases := []string{base, l.defaultBranch()}
 	slices.SortStableFunc(prs, func(a, b mergedPRRow) int { return b.MergedAt.Compare(a.MergedAt) }) // newest first
 	var why []string
 	for _, pr := range prs {
 		n := fmt.Sprintf("pr:#%d", pr.Number)
 		switch {
-		case pr.HeadRepositoryOwner.Login != origin.Owner.Login:
-			why = append(why, fmt.Sprintf("%s comes from %s, not %s", n, pr.HeadRepositoryOwner.Login, origin.Owner.Login))
+		case !strings.EqualFold(pr.HeadRepositoryOwner.Login, owner): // --head also lists a fork's PR of that branch name
+			why = append(why, fmt.Sprintf("%s comes from %s, not %s", n, pr.HeadRepositoryOwner.Login, owner))
 			continue
 		case pr.BaseRefName == "" || !slices.Contains(bases, pr.BaseRefName):
 			why = append(why, fmt.Sprintf("%s was merged into %q", n, pr.BaseRefName))
@@ -83,6 +79,9 @@ func (l leftover) prProof(branch, tip, base string) (prMatch, error) {
 		if _, err := repo.DoneRun(l.main, "git", "cat-file", "-e", pr.HeadRefOid+"^{commit}"); err != nil {
 			if _, err := repo.DoneRun(l.main, "git", "fetch", "origin", "refs/pull/"+strconv.Itoa(pr.Number)+"/head"); err != nil {
 				return prMatch{}, fmt.Errorf("%s: %w", n, err)
+			}
+			if _, err := repo.DoneRun(l.main, "git", "cat-file", "-e", pr.HeadRefOid+"^{commit}"); err != nil {
+				return prMatch{}, fmt.Errorf("%s: origin's refs/pull/%d/head does not hold %s", n, pr.Number, pr.HeadRefOid)
 			}
 		}
 		extra, err := repo.DoneRun(l.main, "git", "rev-list", pr.HeadRefOid+".."+tip)
@@ -97,4 +96,23 @@ func (l leftover) prProof(branch, tip, base string) (prMatch, error) {
 		return prMatch{pr.Number, pr.HeadRefOid}, nil
 	}
 	return prMatch{}, errors.New(strings.Join(why, "; "))
+}
+
+// githubURLRe reads HOST, OWNER and REPO from https://HOST/OWNER/REPO, ssh://[user@]HOST[:port]/OWNER/REPO and
+// [user@]HOST:OWNER/REPO, an optional .git or / at the end.
+var githubURLRe = regexp.MustCompile(`^(?:(?:https?|ssh|git)://(?:[^@/]+@)?([^/:]+)(?::\d+)?/|(?:[^@/]+@)?([^/:]+):)([^/]+)/([^/]+?)(?:\.git)?/?$`)
+
+// originGitHub is origin's repository as gh -R takes it (HOST/OWNER/REPO) and its owner, read from the configured
+// URL as written (git applies insteadOf only when it connects).
+func (l leftover) originGitHub() (name, owner string, err error) {
+	url, err := repo.DoneRun(l.main, "git", "config", "--get", "remote.origin.url")
+	if err != nil {
+		return "", "", err
+	}
+	m := githubURLRe.FindStringSubmatch(url)
+	if m == nil {
+		return "", "", fmt.Errorf("origin's URL %q names no HOST/OWNER/REPO for gh", url)
+	}
+	host := m[1] + m[2]
+	return host + "/" + m[3] + "/" + m[4], m[3], nil
 }

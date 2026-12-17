@@ -81,7 +81,7 @@ func TestDoneSquashMergedPullRequestProvesTheMerge(t *testing.T) {
 	if rec["pr"] != float64(7) || rec["pr_head"] != prHead || rec["proof"] != "pull request pr:#7" || rec["head"] != r.head {
 		t.Errorf("%v", rec)
 	}
-	if log := r.log(); !strings.Contains(log, "gh pr list --head feature/task/T1 --state merged --json number,headRefOid,baseRefName,mergedAt,headRepositoryOwner") {
+	if log := r.log(); !strings.Contains(log, "gh pr list -R github.com/o/r --head feature/task/T1 --state merged --limit 1000 --json number,headRefOid,baseRefName,mergedAt,headRepositoryOwner") {
 		t.Errorf("%s", log)
 	}
 }
@@ -164,5 +164,27 @@ func TestDoneWithoutOriginNeverListsPullRequests(t *testing.T) {
 	code, out := horde(t, "done", r.task)
 	if code != 1 || strings.Contains(r.log(), "gh pr list") || strings.Contains(out, "pull request:") {
 		t.Errorf("%d\n%s\n%s", code, out, r.log())
+	}
+}
+
+// origin's refs/pull/<n>/head must hold the head gh names; another commit there proves nothing.
+func TestDoneSquashPullRequestHeadMissingFromOriginIsNoProof(t *testing.T) {
+	r, _ := squashRig(t)
+	r.prs(prRow(7, strings.Repeat("ab", 20), "main", "o"))
+	code, out := horde(t, "done", r.task)
+	if code != 1 || !r.hasBranch() || prShipRec(t, r.task) != nil || !strings.Contains(out, "origin's refs/pull/7/head does not hold "+strings.Repeat("ab", 20)) {
+		t.Errorf("%d branch %v\n%s", code, r.hasBranch(), out)
+	}
+}
+
+// An origin URL gh cannot be pointed at is no proof, and gh is never asked.
+func TestDoneSquashOriginNotOnGitHubIsNoProof(t *testing.T) {
+	r, _ := squashRig(t)
+	dir := testkit.Git(t, r.main, "config", "--get-regexp", "^url\\..*\\.insteadof$")
+	bare := strings.TrimSuffix(strings.TrimPrefix(strings.Fields(dir)[0], "url."), ".insteadof")
+	testkit.Git(t, r.main, "remote", "set-url", "origin", bare)
+	code, out := horde(t, "done", r.task)
+	if code != 1 || !r.hasBranch() || strings.Contains(r.log(), "gh pr list") || !strings.Contains(out, "names no HOST/OWNER/REPO for gh") {
+		t.Errorf("%d branch %v\n%s", code, r.hasBranch(), out)
 	}
 }

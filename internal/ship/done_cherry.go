@@ -320,10 +320,15 @@ func (l leftover) ownPRProof(own []string, base string) (prMatch, error) {
 		if tip == "" {
 			continue
 		}
-		found = true
-		if m, err = l.prProof(b, tip, base); err != nil {
+		next, err := l.prProof(b, tip, base)
+		if err != nil {
 			return prMatch{}, err
 		}
+		// deleteBranch proves its branch by the recorded pull request: every task branch must be in that one
+		if found && next.number != m.number {
+			return prMatch{}, fmt.Errorf("the task's branches are in different pull requests (pr:#%d, pr:#%d)", m.number, next.number)
+		}
+		m, found = next, true
 	}
 	if found {
 		return m, nil

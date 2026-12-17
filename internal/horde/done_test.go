@@ -78,7 +78,6 @@ exec "$REAL_GIT" "$@"
 case "$1 $2" in
 "pr list") [ -z "$FAKE_GH_FAIL" ] || { echo "$FAKE_GH_FAIL" >&2; exit 1; }
   cat "$FAKE/prs.json" 2>/dev/null || echo "[]" ;;
-"repo view") echo '{"owner":{"login":"o"}}' ;;
 *) [ -z "$FAKE_GH_NOJSON" ] || exit 0
   echo "{\"state\":\"$FAKE_STATE\"}" ;;
 esac

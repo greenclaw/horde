@@ -21,6 +21,9 @@ func cherryRig(t *testing.T) (*doneRig, string) {
 	testkit.Git(t, r.main, "remote", "add", "origin", origin)
 	testkit.Git(t, r.main, "push", "-q", "origin", "main")
 	testkit.Git(t, origin, "symbolic-ref", "HEAD", "refs/heads/main")
+	// gh -R needs origin's GitHub name (horde done's pull request proof); git reaches the bare repository through insteadOf
+	testkit.Git(t, r.main, "remote", "set-url", "origin", "git@github.com:o/r.git")
+	testkit.Git(t, r.main, "config", "url."+origin+".insteadOf", "git@github.com:o/r.git")
 	return r, origin
 }
 
