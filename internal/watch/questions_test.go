@@ -173,6 +173,44 @@ func TestQuestionsOrderAndRepoFilter(t *testing.T) {
 	}
 }
 
+func TestQuestionsFlagWordsInTextStayText(t *testing.T) {
+	home, _, _ := qHome(t)
+	id := qask(t, "--issue", "acme/widget#7", "move", "--repo", "flag", "--file", "too?")
+	rows, err := readQuestions(home)
+	if err != nil || len(rows) != 1 || rows[0].ID != id || rows[0].Text != "move --repo flag --file too?" || rows[0].Issue != "acme/widget#7" {
+		t.Fatalf("rows %+v, %v", rows, err)
+	}
+}
+
+func TestQuestionsAskOutsideRepoWarns(t *testing.T) {
+	t.Setenv("AGENTDECK_INSTANCE_ID", "")
+	testkit.FbHome(t)
+	t.Chdir(t.TempDir())
+	var out, errb strings.Builder
+	if code := RunQuestions("ask", []string{"where?"}, &out, &errb); code != 0 || !qidRe.MatchString(strings.TrimSpace(out.String())) || !strings.Contains(errb.String(), "--repo") {
+		t.Fatalf("exit %d out %q err %q", code, out.String(), errb.String())
+	}
+}
+
+func TestWatchOwnerLedgerErrorSendsNoPartialNotice(t *testing.T) {
+	r := ownerRig(t, twoIssues)
+	testkit.Write(t, filepath.Join(r.home, "questions.jsonl"), "")
+	if err := os.Chmod(filepath.Join(r.home, "questions.jsonl"), 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(filepath.Join(r.home, "questions.jsonl"), 0o600) })
+	out := r.tick()
+	if r.sends() != 0 || !strings.Contains(out, "owner questions") {
+		t.Fatalf("%d sends, tick:\n%s", r.sends(), out)
+	}
+	os.Chmod(filepath.Join(r.home, "questions.jsonl"), 0o600)
+	r.age(31 * time.Minute)
+	r.tick()
+	if r.sends() != 1 {
+		t.Fatalf("after the ledger is readable: %d sends", r.sends())
+	}
+}
+
 func TestQuestionsAskFile(t *testing.T) {
 	_, main, wt := qHome(t)
 	if err := os.MkdirAll(filepath.Join(main, ".horde"), 0o755); err != nil {

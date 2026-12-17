@@ -21,7 +21,7 @@ import (
 	"horde/internal/repo"
 )
 
-const questionsUsage = "usage: horde ask <text...> | --file <file> [--repo <dir>] [--task <task dir>] [--issue owner/repo#N]\n" +
+const questionsUsage = "usage: horde ask [--repo <dir>] [--task <task dir>] [--issue owner/repo#N] [--] <text...> | --file <file>\n" +
 	"       horde answer <id> <text...> | --file <file>\n" +
 	"       horde reject <id> <option> - <reason>\n" +
 	"       horde withdraw <id> <reason...>\n" +
@@ -61,7 +61,7 @@ func RunQuestions(cmd string, args []string, stdout, stderr io.Writer) int {
 	var err error
 	switch cmd {
 	case "ask":
-		err = runAsk(args, stdout)
+		err = runAsk(args, stdout, stderr)
 	case "answer", "reject", "withdraw":
 		err = runCloseQuestion(cmd, args, stdout)
 	case "questions":
@@ -82,22 +82,21 @@ func RunQuestions(cmd string, args []string, stdout, stderr io.Writer) int {
 
 var errUsage = errors.New("usage")
 
-// flags takes the named flags (each with one value) from anywhere in args; the rest is the text, in order.
+// takeFlags takes the named flags (each with one value) from the front of args, up to the first other word or "--";
+// the rest is the text, so a flag-like word inside the text stays text.
 func takeFlags(args []string, names ...string) (map[string]string, []string, error) {
 	vals := map[string]string{}
-	var rest []string
-	for i := 0; i < len(args); i++ {
-		if !slices.Contains(names, args[i]) {
-			rest = append(rest, args[i])
-			continue
-		}
+	i := 0
+	for ; i < len(args) && slices.Contains(names, args[i]); i += 2 {
 		if i+1 >= len(args) {
 			return nil, nil, errUsage
 		}
 		vals[args[i]] = args[i+1]
+	}
+	if i < len(args) && args[i] == "--" {
 		i++
 	}
-	return vals, rest, nil
+	return vals, args[i:], nil
 }
 
 // questionText is the text of the words, or of --file (never both).
@@ -124,7 +123,7 @@ func mainOf(dir string) (string, error) {
 	return repo.Canon(filepath.Dir(common)), nil
 }
 
-func runAsk(args []string, stdout io.Writer) error {
+func runAsk(args []string, stdout, stderr io.Writer) error {
 	vals, words, err := takeFlags(args, "--file", "--repo", "--task", "--issue")
 	if err != nil {
 		return err
@@ -162,6 +161,9 @@ func runAsk(args []string, stdout io.Writer) error {
 		return err
 	}
 	fmt.Fprintln(stdout, id)
+	if row.Repo == "" {
+		fmt.Fprintf(stderr, "horde: note: %s names no repository (the cwd is in none): no daily owner notice carries it; ask again with --repo <dir> if it belongs to one\n", id)
+	}
 	return nil
 }
 
@@ -247,6 +249,7 @@ func recordQuestion(row questionRow) (string, error) {
 // appendQuestion appends row under the ledger's lock after check (given the ledger) passes; an ask gets its new id,
 // every row the caller's session title.
 func appendQuestion(dir string, row questionRow, check func(map[string]*question) error) (string, error) {
+	row.Session = callerTitle() // before the lock: agent-deck may be slow
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
@@ -266,7 +269,7 @@ func appendQuestion(dir string, row questionRow, check func(map[string]*question
 		}
 	}
 	now := time.Now()
-	row.TS, row.Session = now.Format(time.RFC3339), callerTitle()
+	row.TS = now.Format(time.RFC3339)
 	if row.Kind == "ask" {
 		for n := 0; row.ID == "" || qs[row.ID] != nil; n++ {
 			row.ID = "q-" + repo.Sum(fmt.Sprintf("%d\n%d\n%s", now.UnixNano(), n, row.Text))[:10]

@@ -194,7 +194,7 @@ func TestBeckSettingsContent(t *testing.T) {
 		t.Errorf("excludedCommands = %q", s.Sandbox.ExcludedCommands)
 	}
 	// horde menu is the beck's only way into tmux (an executor's open menu); tmux itself stays sandboxed
-	for _, c := range []string{"horde ask *", "horde answer *", "horde reject *", "horde withdraw *", "horde questions *"} {
+	for _, c := range []string{"horde ask *", "horde answer *", "horde reject *", "horde withdraw *", "horde questions *", "horde questions"} {
 		if !slices.Contains(beckExcluded, c) {
 			t.Errorf("beckExcluded lacks %q", c)
 		}

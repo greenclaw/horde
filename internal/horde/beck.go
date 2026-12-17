@@ -113,7 +113,7 @@ func beckName(args []string, i int) (part string, next int, ok bool) {
 var beckExcluded = []string{
 	"horde report *", "horde ship *", "horde close *", "horde done *", "horde adopt *", "horde tasks *", "horde status *",
 	"horde send *", "horde take *", "horde feedback *", "horde remind *", "horde launch *", "horde spawn *", "horde digest *", "horde version",
-	"horde ask *", "horde answer *", "horde reject *", "horde withdraw *", "horde questions *",
+	"horde ask *", "horde answer *", "horde reject *", "horde withdraw *", "horde questions *", "horde questions",
 	"horde gate *", "horde critique *", "horde review *", "horde model *", "horde profile *", "horde menu *",
 	"agent-deck list *", "agent-deck session send *", "agent-deck session output *", "agent-deck session show *",
 	"agent-deck session children *", "agent-deck session current *", "agent-deck inbox drain *",

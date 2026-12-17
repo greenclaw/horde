@@ -209,6 +209,9 @@ func ownerEvents(cands []ownerRepo, wd *watchDeck, state *watchState, warn func(
 			}
 		}
 		state.OwnerChecked[c.main] = ownerNow()
+		if qerr != nil { // a notice without the questions would mark the day delivered: asked again after ownerRecheck
+			continue
+		}
 		qs := open[c.main]
 		if len(issues) == 0 && len(qs) == 0 {
 			continue
