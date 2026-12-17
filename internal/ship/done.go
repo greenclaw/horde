@@ -80,15 +80,7 @@ func cleanupRun(task, into string, onlyMerged bool, w io.Writer) (recorded, clea
 		fmt.Fprintln(w, "done: subagent task, nothing to clean")
 		return false, true
 	}
-	header, _, _ := strings.Cut(string(brief), "\n## ")
-	base := ""
-	if m := report.BaseBranchRe.FindStringSubmatch(header); m != nil {
-		base = strings.TrimPrefix(m[1], "origin/")
-	}
-	baseSHA := ""
-	if m := report.BaseRe.FindStringSubmatch(header); m != nil {
-		baseSHA = m[1]
-	}
+	base, baseSHA := briefBaseLine(brief)
 	// before findLeftover: the record says "merged", whatever the cleanup can still remove
 	wrote := recordMerged(task, baseSHA, base, into, w)
 	if onlyMerged {
@@ -104,6 +96,9 @@ func cleanupRun(task, into string, onlyMerged bool, w io.Writer) (recorded, clea
 	if into != "" && slices.Contains(append(taskBranches(filepath.Base(task)), l.branch), into) {
 		return refuse(fmt.Errorf("--into %s is the task's own branch", into))
 	}
+	if l.head == "" { // no stop check: the head done recorded from the task branch, if any (recordMerged)
+		l.head = recordedHead(task)
+	}
 	l.into = into
 	left := l.remove(base, say)
 	if !wrote {
@@ -115,6 +110,27 @@ func cleanupRun(task, into string, onlyMerged bool, w io.Writer) (recorded, clea
 	}
 	fmt.Fprintln(w, "done: ok")
 	return recorded, true
+}
+
+// briefBaseLine is the brief header's Base branch (without origin/) and Base commit; either may be "".
+func briefBaseLine(brief []byte) (base, sha string) {
+	header, _, _ := strings.Cut(string(brief), "\n## ")
+	if m := report.BaseBranchRe.FindStringSubmatch(header); m != nil {
+		base = strings.TrimPrefix(m[1], "origin/")
+	}
+	if m := report.BaseRe.FindStringSubmatch(header); m != nil {
+		sha = m[1]
+	}
+	return base, sha
+}
+
+// recordedHead is the head of the task's ship.json when it is a commit id, else "".
+func recordedHead(task string) string {
+	var rec ShipRecord
+	if data, err := os.ReadFile(filepath.Join(task, "ship.json")); err != nil || json.Unmarshal(data, &rec) != nil || !report.CommitIDRe.MatchString(rec.Head) {
+		return ""
+	}
+	return rec.Head
 }
 
 // findLeftover identifies the executor's tree and session and refuses whatever it cannot prove safe to remove.
