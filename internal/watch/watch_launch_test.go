@@ -321,3 +321,47 @@ func TestWatchQueuedLaunchOtherBranchPrefixTellsTheLead(t *testing.T) {
 		t.Fatalf("no working route %q:\n%s", want, r.sent("lead-1"))
 	}
 }
+
+// lqNotifies counts the switch-on calls of exec-lq's transition records.
+func lqNotifies(r *deckRig) int {
+	return strings.Count(testkit.Read(r.t, filepath.Join(r.fake, "log")), "personal session set-transition-notify exec-lq on\n")
+}
+
+// horde launch starts the executor with -no-transition-notify: the tick that settles the marker on a landed line
+// switches its transition records on, an earlier tick does not.
+func TestWatchQueuedLaunchSwitchesTransitionRecordsOn(t *testing.T) {
+	t.Run("landed", func(t *testing.T) {
+		r, _, _ := launchRig(t, "idle", true)
+		r.status("exec-lq", `{"state":"queued"}`)
+		r.tick()
+		r.tick()
+		if n := lqNotifies(r); n != 0 {
+			t.Fatalf("switched on before the line landed: %d", n)
+		}
+		r.status("exec-lq", `{"state":"landed"}`)
+		r.tick()
+		if n := lqNotifies(r); n != 1 {
+			t.Fatalf("switch-on calls = %d, want 1", n)
+		}
+	})
+	t.Run("in the transcript", func(t *testing.T) {
+		r, _, tr := launchRig(t, "idle", true)
+		testkit.Write(t, tr, `{"type":"user","isSidechain":false,"message":{"role":"user","content":"`+lqLine+`"}}`+"\n")
+		r.tick()
+		if n := lqNotifies(r); n != 1 {
+			t.Fatalf("switch-on calls = %d, want 1", n)
+		}
+	})
+	t.Run("fails", func(t *testing.T) {
+		r, dir, tr := launchRig(t, "idle", true)
+		testkit.Write(t, filepath.Join(r.fake, "notify.fail"), "")
+		testkit.Write(t, tr, `{"type":"user","isSidechain":false,"message":{"role":"user","content":"`+lqLine+`"}}`+"\n")
+		out := r.tick()
+		if !strings.Contains(out, "transition records stay off for LQ1: ") || !strings.Contains(out, "run agent-deck -p personal session set-transition-notify exec-lq on") {
+			t.Fatalf("no warning:\n%s", out)
+		}
+		if _, ok := lqMarker(t, dir); ok {
+			t.Fatal("marker kept")
+		}
+	})
+}

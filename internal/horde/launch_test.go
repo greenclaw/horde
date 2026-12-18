@@ -50,6 +50,7 @@ func launchRepo(t *testing.T, replace ...string) (f *beckFake, main, task string
 	// in front of the beck fake: a launch adds the worktree on the branch, as agent-deck does, and prints its JSON;
 	// FAKE_NOWT=1 creates no worktree; FAKE_LISTFAIL=1 fails agent-deck list; FAKE_QUEUED=1 adds status queued, FAKE_PENDING=1 message_pending true;
 	// FAKE_NOPATH=1 prints JSON with no worktree path; FAKE_ODD=1 prints a line before JSON with no id and a relative path; FAKE_MOVE=1 commits on the branch once the worktree is there;
+	// FAKE_NOTIFYFAIL=1 fails session set-transition-notify;
 	// a "session send" keeps its stdin in sent.txt and answers send.json with exit send.exit; a launch of -c antigravity lists the session as agent-deck does
 	bin := filepath.Join(f.dir, "front")
 	if err := os.MkdirAll(bin, 0o755); err != nil {
@@ -62,6 +63,7 @@ func launchRepo(t *testing.T, replace ...string) (f *beckFake, main, task string
 	testkit.Executable(t, filepath.Join(bin, "agent-deck"), "#!/bin/sh\n"+
 		"c=$1; [ \"$1\" = -p ] && c=$3\n"+
 		"[ \"$c\" = list ] && [ -n \"$FAKE_LISTFAIL\" ] && { echo 'list broke' >&2; exit 1; }\n"+
+		"case \" $* \" in *\" set-transition-notify \"*) [ -z \"$FAKE_NOTIFYFAIL\" ] || { "+beck+" \"$@\"; echo 'notify broke' >&2; exit 1; } ;; esac\n"+
 		"case \" $* \" in *\" session send \"*) "+beck+" \"$@\" </dev/null >/dev/null; cat > \"$FAKE/sent.txt\"; cat \"$FAKE/send.json\"; exit \"$(cat \"$FAKE/send.exit\")\" ;; esac\n"+
 		"[ \"$c\" = launch ] && [ -z \"$FAKE_HANG\" ] || exec "+beck+" \"$@\"\n"+
 		beck+" \"$@\" >/dev/null || exit 1\n"+
@@ -99,10 +101,13 @@ func TestLaunchArgv(t *testing.T) {
 			}
 			want := []string{"launch", "-c", "claude", "-t", "T1", "-w", "task/T1", "-location", "subdirectory",
 				"-message-file", filepath.Join(task, "launch.txt"), "-wrapper", filepath.Join(f.home, ".local", "bin", c.wrap) + " {command}",
-				"-model", c.model, "-effort", c.eff, "-json", main}
+				"-model", c.model, "-effort", c.eff, "-no-transition-notify", "-json", main}
 			calls := f.changes()
 			if len(calls) != 1 || !reflect.DeepEqual(calls[0], want) {
 				t.Errorf("calls = %q\nwant %q", calls, want)
+			}
+			if got := f.notifyAfter(t, "launch"); got != 1 {
+				t.Errorf("set-transition-notify on after the launch: %d calls, want 1: %q", got, f.calls())
 			}
 			if got, want := testkit.Read(t, filepath.Join(task, "launch.txt")), "Task T1: implement. Brief: "+filepath.Join(task, "brief.md")+"\n"; got != want {
 				t.Errorf("launch.txt = %q, want %q", got, want)
@@ -663,5 +668,61 @@ func TestLaunchWorktreeLineNamesOwnerForDispatcher(t *testing.T) {
 	t.Setenv(beckRepoEnv, main)
 	if got := existingWorktree(main, wt); !strings.Contains(got, "worktree remove "+wt+" "+note) {
 		t.Errorf("with HORDE_BECK_REPO: %s", got)
+	}
+}
+
+// notifyCalls counts the "session set-transition-notify new-1 on" calls; notifyAfter fails unless every one comes
+// after the first call whose first word is first.
+func (f *beckFake) notifyCalls() int {
+	n := 0
+	for _, c := range f.calls() {
+		if reflect.DeepEqual(c, []string{"session", "set-transition-notify", "new-1", "on"}) {
+			n++
+		}
+	}
+	return n
+}
+
+func (f *beckFake) notifyAfter(t *testing.T, first ...string) int {
+	t.Helper()
+	seen := false
+	for _, c := range f.calls() {
+		if len(c) >= len(first) && reflect.DeepEqual(c[:len(first)], first) {
+			seen = true
+		}
+		if len(c) > 1 && c[1] == "set-transition-notify" && !seen {
+			t.Errorf("set-transition-notify before %q: %q", first, f.calls())
+		}
+	}
+	return f.notifyCalls()
+}
+
+// The start stays silent: a queued launch and a HEAD mismatch never switch transition records on.
+func TestLaunchKeepsTransitionRecordsOffUnproven(t *testing.T) {
+	for _, env := range []string{"FAKE_QUEUED", "FAKE_PENDING", "FAKE_MOVE"} {
+		t.Run(env, func(t *testing.T) {
+			f, _, task := launchRepo(t)
+			t.Setenv(env, "1")
+			var out, errb bytes.Buffer
+			run([]string{"launch", task, "--harness", "claude"}, &out, &errb)
+			if n := f.notifyCalls(); n != 0 {
+				t.Errorf("set-transition-notify called %d times: %q", n, f.calls())
+			}
+		})
+	}
+}
+
+// A failed switch-on is a warning naming the command; the launch still succeeds.
+func TestLaunchTransitionNotifyFailureWarns(t *testing.T) {
+	f, _, task := launchRepo(t)
+	t.Setenv("FAKE_NOTIFYFAIL", "1")
+	var out, errb bytes.Buffer
+	if code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb); code != 0 || !strings.Contains(out.String(), "launch: ok") {
+		t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
+	}
+	want := "launch: warning: transition records stay off for T1: "
+	cmd := "; run agent-deck -p personal session set-transition-notify new-1 on\n"
+	if !strings.Contains(errb.String(), want) || !strings.Contains(errb.String(), cmd) || f.notifyCalls() != 1 {
+		t.Errorf("stderr %q, calls %q", errb.String(), f.calls())
 	}
 }

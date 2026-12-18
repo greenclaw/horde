@@ -123,6 +123,13 @@ func launchQueued(taskID, taskDir, repoCanon string, wts []deck.WorktreeEntry, w
 		say("%s: queued launch settled, %s removed: %s", taskID, launchMarkerFile, why)
 	}
 	var sess watchSession
+	// the line landed: horde launch kept transition records off until now; a failed switch-on still removes the marker
+	landed := func(why string) {
+		if err := deck.TransitionNotifyOn(sess.Profile, sess.ID, taskID); err != nil {
+			warn("%s: %v", taskID, err)
+		}
+		remove(why)
+	}
 	found := false
 	for _, s := range wd.sessions { // launch stored the id, or the title when agent-deck printed no id
 		if s.Profile == m.Profile && (s.ID == m.Session || s.Title == m.Session) {
@@ -201,7 +208,7 @@ func launchQueued(taskID, taskDir, repoCanon string, wts []deck.WorktreeEntry, w
 		return execEvent{}, false, true
 	}
 	if has {
-		remove("the task line is in the session's transcript")
+		landed("the task line is in the session's transcript")
 		return execEvent{}, false, false
 	}
 	defer save()
@@ -217,7 +224,7 @@ func launchQueued(taskID, taskDir, repoCanon string, wts []deck.WorktreeEntry, w
 			warn("%s: queued launch: send %s: status unreadable, asking again next tick: %v", taskID, m.SendID, err)
 			return notice()
 		case st.State == "landed":
-			remove(fmt.Sprintf("send %s landed", m.SendID))
+			landed(fmt.Sprintf("send %s landed", m.SendID))
 			return execEvent{}, false, false
 		case st.State == "failed": // nothing landed: a new key, since the old one would replay this failed send
 			dead = "failed: " + st.Reason

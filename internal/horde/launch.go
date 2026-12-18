@@ -242,11 +242,13 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 		cleanup = fmt.Sprintf("; then git -C %s branch -D %s (horde created it at %s)", main, branch, tip)
 	}
 
+	// the start stays silent: agent-deck's idle record of a session without its task line reads as a fault to the lead;
+	// records go on once the line is proven delivered (below, horde send of launch.txt, horde watch for a queued launch)
 	argv := []string{"launch", "-c", "claude", "-t", id, "-w", "task/" + id, "-location", "subdirectory",
-		"-message-file", launchPath, "-wrapper", wrapper + " {command}", "-model", model, "-effort", effort, "-json"}
+		"-message-file", launchPath, "-wrapper", wrapper + " {command}", "-model", model, "-effort", effort, "-no-transition-notify", "-json"}
 	if agy { // agent-deck never sees agy's composer behind a wrapper: a -message-file launch waits out its timeout
 		argv = []string{"launch", "-c", "antigravity", "-t", id, "-w", "task/" + id, "-location", "subdirectory",
-			"-wrapper", wrapper + " {command} --dangerously-skip-permissions", "-model", model, "-no-wait", "-json"}
+			"-wrapper", wrapper + " {command} --dangerously-skip-permissions", "-model", model, "-no-wait", "-no-transition-notify", "-json"}
 	}
 	// one nesting level: a launch from a sub-session names that session's parent, else completion events reach nobody
 	if cur, err := deck.Run(".", deck.DeckArgs(profile, "session", "current", "--json")...); err == nil {
@@ -348,6 +350,10 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 		}
 		fmt.Fprintf(stdout, "launch: ok (agy on %s, task line delivered)\n", model)
 		return 0
+	}
+	// agent-deck's launch returns once the message is sent (probed 2026-12-18: status waiting, message_pending false)
+	if err := deck.TransitionNotifyOn(profile, out.ID, id); err != nil {
+		fmt.Fprintf(stderr, "launch: warning: %v\n", err)
 	}
 	fmt.Fprintf(stdout, "launch: ok (%s on %s, effort %s)\n", harness, model, effort)
 	return 0

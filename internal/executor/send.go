@@ -157,6 +157,15 @@ func RunSend(args []string, stdout, stderr io.Writer) int {
 		if proven {
 			code = 0
 			fmt.Fprintf(stdout, "send: %s (%s)\n", row.Result, to)
+			if repo.SamePath(row.File, filepath.Join(dir, "launch.txt")) { // the task line: horde launch kept records off until now
+				title := sess.Title
+				if title == "" {
+					title = filepath.Base(dir)
+				}
+				if err := deck.TransitionNotifyOn(sess.Profile, sess.ID, title); err != nil {
+					fmt.Fprintf(stderr, "send: warning: %v\n", err)
+				}
+			}
 		} else {
 			fmt.Fprintf(stderr, "send: %s (%s); delivery not proven, look before sending again\n", row.Result, to)
 		}

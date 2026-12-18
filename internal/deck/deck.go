@@ -412,6 +412,18 @@ func (s DeckSession) Run(dir string, args ...string) error {
 	return err
 }
 
+// TransitionNotifyOn switches the session's transition records to its parent on. horde launch starts every executor
+// with -no-transition-notify, so its start puts no record in the lead's inbox (probed 2026-12-18, v1.16.45: the flag
+// keeps the record out of the inbox, and a transition after the switch-on gets through); a proven delivery of the task
+// line switches them on. On an already-on session it is harmless. The error is the caller's warning text.
+func TransitionNotifyOn(profile, session, title string) error {
+	if _, err := Run(".", DeckArgs(profile, "session", "set-transition-notify", session, "on")...); err != nil {
+		return fmt.Errorf("transition records stay off for %s: %s; run agent-deck -p %s session set-transition-notify %s on",
+			title, strings.Join(strings.Fields(err.Error()), " "), profile, session)
+	}
+	return nil
+}
+
 type WorktreeEntry struct {
 	Path, Branch string
 }
