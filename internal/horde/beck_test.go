@@ -413,6 +413,49 @@ func TestBeckLaunchArgvAndLog(t *testing.T) {
 	}
 }
 
+func TestBeckWarnsOfOtherLiveCoordinators(t *testing.T) {
+	f := newBeckFake(t)
+	main := beckRepo(t, beckOn)
+	task := filepath.Join(main, ".worktrees", "t1")
+	testkit.Git(t, main, "worktree", "add", "-q", "-b", "feature/task/T1", task)
+	if err := os.MkdirAll(filepath.Join(main, ".horde", "tasks", "T1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, filepath.Join(f.dir, "sessions.json"), fmt.Sprintf(`[
+{"id":"lead1","title":"the-lead","path":%q,"profile":"personal"},
+{"id":"exec1","title":"T1","path":%q,"profile":"personal"},
+{"id":"old1","title":"stopped-lead","path":%q,"profile":"personal"},
+{"id":"other1","title":"elsewhere","path":"/nowhere","profile":"personal"}]`, main, task, main))
+	testkit.Write(t, filepath.Join(f.dir, "rows.json"), `[
+{"id":"lead1","status":"idle","status_source":"live"},
+{"id":"exec1","status":"running","status_source":"live"},
+{"id":"old1","status":"stopped","status_source":"live"},
+{"id":"other1","status":"running","status_source":"live"}]`)
+	t.Setenv("AGENTDECK_INSTANCE_ID", "lead1")
+	var out, errb bytes.Buffer
+	if code := run([]string{"dispatcher", main}, &out, &errb); code != 0 {
+		t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
+	}
+	want := "dispatcher: warning: another coordinator session is live in this repository: the-lead (this session) (lead1, profile personal); retire it (agent-deck -p personal session stop the-lead) or hand its work over to the dispatcher"
+	if n := strings.Count(out.String(), "another coordinator session"); n != 1 || !strings.Contains(out.String(), want) {
+		t.Errorf("want one line %q in:\n%s", want, out.String())
+	}
+	if len(f.launches()) != 1 {
+		t.Errorf("launches = %q", f.launches())
+	}
+}
+
+func TestBeckNoWarningWithoutLiveLead(t *testing.T) {
+	f := newBeckFake(t)
+	main := beckRepo(t, beckOn)
+	testkit.Write(t, filepath.Join(f.dir, "sessions.json"), fmt.Sprintf(`[{"id":"old1","title":"x","path":%q,"profile":"personal"}]`, main))
+	testkit.Write(t, filepath.Join(f.dir, "rows.json"), `[{"id":"old1","status":"stopped","status_source":"live"}]`)
+	var out, errb bytes.Buffer
+	if code := run([]string{"dispatcher", main}, &out, &errb); code != 0 || strings.Contains(out.String(), "warning") {
+		t.Errorf("exit %d: %s%s", code, out.String(), errb.String())
+	}
+}
+
 func TestBeckRefusedLaunchStartsNothing(t *testing.T) {
 	f := newBeckFake(t)
 	main := beckRepo(t, "Beck: off\nCode dirs: backend, *.go\n")
