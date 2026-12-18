@@ -216,12 +216,16 @@ func tellExecutor(t tellRow, own string) (string, error) {
 			if d.Name() == t.Title {
 				return "task " + d.Name(), nil // no repository path: it may be the other side's
 			}
+			if repo.FileExists(filepath.Join(main, ".horde", "tasks", d.Name(), "ship.json")) ||
+				repo.FileExists(filepath.Join(main, ".horde", "tasks", d.Name(), "closed.json")) {
+				continue // a finished task has no executor
+			}
 			var sc struct{ Session, Tree string }
 			data, err := os.ReadFile(filepath.Join(main, ".horde", "tasks", d.Name(), "stop-check.json"))
 			if err != nil || json.Unmarshal(data, &sc) != nil {
 				continue // no claim yet: the title rule above is the one that holds
 			}
-			if t.Claude != "" && sc.Session == t.Claude || t.Path != "" && sc.Tree != "" && repo.SamePath(sc.Tree, t.Path) {
+			if t.Claude != "" && sc.Session == t.Claude || t.Path != "" && sc.Tree != "" && !repo.SamePath(sc.Tree, main) && repo.SamePath(sc.Tree, t.Path) {
 				return "task " + d.Name(), nil // no repository path: it may be the other side's
 			}
 		}
