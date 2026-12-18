@@ -919,6 +919,7 @@ type execEvent struct {
 	claimAt   time.Time // when the stop check of a claim by a Claude executor was made
 	claimAtOK bool
 	sc        report.StopCheck // kind claimed: the stop check claimed
+	noForward bool             // asks for no action: the profile fallback skips it (watch_route.go)
 	srcAt     time.Time        // when its source record (stop check, stall, overload, launch marker, closed task) was made; zero: unknown
 }
 

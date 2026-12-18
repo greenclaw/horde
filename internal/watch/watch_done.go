@@ -45,6 +45,7 @@ type doneNotice struct {
 	Text string    `json:"text"`
 	At   time.Time `json:"at"`             // when the notice was queued: a notice not delivered within doneNoticeTTL is dropped
 	Kind string    `json:"kind,omitempty"` // "" a closed task, "unproven" a task whose merge stays unproven
+	Info bool      `json:"info,omitempty"` // the success line (done removed everything): asks for nothing, so the profile fallback skips it
 }
 
 // doneNoticeTTL: a notice no lead took by then (no lead found, every offer used up) is dropped with a warn line, so
@@ -247,15 +248,17 @@ func closeMerged(repoTasks map[string][]string, state *watchState, readDeck func
 			delete(state.DoneUnproven, taskDir)
 			closed++
 			proof := lineWith(lines, "done: recorded as merged into ")
+			info := true
 			text := fmt.Sprintf("%s: merged into %s; horde watch ran horde done: session, worktree and branch removed", id, proof)
 			if !clean {
+				info = false
 				text = fmt.Sprintf("%s: merged into %s; horde watch ran horde done, which %s; finish it: horde done %s",
 					id, proof, strings.TrimPrefix(lines[len(lines)-1], "done: "), shellWord(taskDir))
 			}
 			if state.DoneNotices == nil {
 				state.DoneNotices = map[string]doneNotice{}
 			}
-			state.DoneNotices[taskDir] = doneNotice{Repo: repoCanon, Text: text, At: time.Now()}
+			state.DoneNotices[taskDir] = doneNotice{Repo: repoCanon, Text: text, At: time.Now(), Info: info}
 			say("%s", text)
 		}
 		if len(open) == 0 {
@@ -297,7 +300,7 @@ func doneEvents(state *watchState, warn func(string, ...any)) []execEvent {
 			continue
 		}
 		ev := watchEvent{id: id, repo: filepath.Base(n.Repo), repoPath: n.Repo, text: n.Text, oneShot: true}
-		evs = append(evs, execEvent{event: ev, kind: "done", taskDir: taskDir, repoMain: n.Repo, srcAt: n.At})
+		evs = append(evs, execEvent{event: ev, kind: "done", taskDir: taskDir, repoMain: n.Repo, srcAt: n.At, noForward: n.Info})
 	}
 	return evs
 }

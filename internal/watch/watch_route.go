@@ -70,7 +70,7 @@ func routeExec(ee execEvent, wd *watchDeck, state *watchState, forward bool, war
 			return execRoute{}, false
 		}
 		// only a live session already offered this event can keep it past the day: otherwise the backlog reads nothing more
-		if !forward || !fresh && !wd.liveOffered(state.Offers[ee.event.id]) {
+		if !forward || ee.noForward || !fresh && !wd.liveOffered(state.Offers[ee.event.id]) {
 			return plain()
 		}
 		// a session already offered this event keeps it (its retries and limits), even once the source is a day old
