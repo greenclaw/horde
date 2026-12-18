@@ -3,6 +3,7 @@ package watch
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -86,6 +87,49 @@ func TestWatchExecOldClaimIsNotForwarded(t *testing.T) {
 	out := r.tick()
 	if r.received("b-lead", id) != 0 || !strings.Contains(out, "and no live non-executor session in") {
 		t.Fatalf("b-lead %d:\n%s", r.received("b-lead", id), out)
+	}
+}
+
+// The success notice of a task watch finished asks for nothing: no fallback. A done-left notice and a claim still go.
+func TestWatchExecDoneSuccessNoticeIsNotForwarded(t *testing.T) {
+	r, _, taskDir := forwardRig(t, time.Now(),
+		fakeFullSession{id: "b-lead", title: "b-lead", profile: "personal", status: "waiting"},
+	)
+	wd, err := readWatchDeck()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var warns []string
+	warn := func(f string, a ...any) { warns = append(warns, fmt.Sprintf(f, a...)) }
+	ee := execEvent{event: watchEvent{id: "ex-done"}, kind: "done", taskDir: repo.Canon(taskDir), repoMain: repo.Canon(r.main), srcAt: time.Now()}
+	if _, ok := routeExec(ee, wd, &watchState{}, true, warn); !ok {
+		t.Fatalf("done-left notice not forwarded: %q", warns)
+	}
+	ee.noForward = true
+	if rt, ok := routeExec(ee, wd, &watchState{}, true, warn); ok {
+		t.Fatalf("success notice forwarded to %+v", rt.sessions)
+	}
+	if !slices.ContainsFunc(warns, func(w string) bool { return strings.Contains(w, "and no live non-executor session in") }) {
+		t.Fatalf("no plain warn line: %q", warns)
+	}
+}
+
+// doneEvents marks only the success notice.
+func TestDoneEventsMarkOnlyTheSuccessNotice(t *testing.T) {
+	d := t.TempDir()
+	st := &watchState{DoneNotices: map[string]doneNotice{
+		d + "/a": {Repo: "r", Text: "x", At: time.Now(), Info: true},
+		d + "/b": {Repo: "r", Text: "y", At: time.Now()},
+	}}
+	for _, n := range []string{"a", "b"} {
+		if err := os.Mkdir(d+"/"+n, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, e := range doneEvents(st, func(string, ...any) {}) {
+		if want := strings.HasSuffix(e.taskDir, "/a"); e.noForward != want {
+			t.Fatalf("%s noForward=%v", e.taskDir, e.noForward)
+		}
 	}
 }
 
