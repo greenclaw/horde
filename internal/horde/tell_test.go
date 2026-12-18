@@ -263,6 +263,27 @@ func TestTellDeliversToALeadInTheMainCheckout(t *testing.T) {
 	}
 }
 
+// each guard alone: a finished task's stop check naming another tree, and an unfinished task's naming the main checkout
+func TestTellEachStopCheckGuardAlone(t *testing.T) {
+	for _, c := range []struct{ name, finished string }{{"finished task", "closed.json"}, {"finished by ship", "ship.json"}, {"main tree only", ""}} {
+		t.Run(c.name, func(t *testing.T) {
+			fake, main, msg := tellFake(t)
+			tree := main
+			if c.finished != "" {
+				tree = filepath.Join(main, ".worktrees", "gone")
+				testkit.Write(t, filepath.Join(main, ".horde", "tasks", "T7", c.finished), `{}`)
+			}
+			testkit.Write(t, filepath.Join(main, ".horde", "tasks", "T7", "stop-check.json"), `{"tree":"`+tree+`"}`)
+			testkit.Write(t, filepath.Join(fake, "rows-personal.json"), `[{"id":"me-1","title":"lead","tool":"claude","status":"running","status_source":"live"},
+{"id":"dp-1","title":"dispatcher","tool":"claude","status":"idle","status_source":"live","path":"`+tree+`"}]`)
+			var out, errb bytes.Buffer
+			if code := run([]string{"tell", "dispatcher", "--message-file", msg}, &out, &errb); code != 0 || !strings.Contains(out.String(), "tell: delivered") {
+				t.Errorf("exit %d: %s%s", code, out.String(), errb.String())
+			}
+		})
+	}
+}
+
 // an unfinished task whose stop check names its worktree is still an executor, found by tree
 func TestTellRefusesAnExecutorByItsStopCheckTree(t *testing.T) {
 	fake, main, msg := tellFake(t)
