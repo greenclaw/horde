@@ -303,12 +303,6 @@ func beckPrepareFirst(main string, forceOn, classify, todoOn bool) (beckPlan, er
 		return p, err
 	}
 	dir = repo.RealPath(dir)
-	// the dispatcher's private caches (beckSettings env): made here with mode 0700 so no other user creates them first
-	for _, sub := range []string{"uv", "go-build"} {
-		if err := os.MkdirAll(filepath.Join(beckCacheDir(main), sub), 0o700); err != nil {
-			return p, err
-		}
-	}
 	p.settings, p.role = filepath.Join(dir, p.id+".json"), filepath.Join(dir, p.id+".md")
 	if strings.ContainsAny(p.settings, " \t") {
 		return p, fmt.Errorf("settings path %s has whitespace: agent-deck stores --settings as a split string", p.settings)
