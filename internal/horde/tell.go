@@ -11,6 +11,7 @@ import (
 
 	"horde/internal/deck"
 	"horde/internal/repo"
+	"horde/internal/report"
 )
 
 const tellUsage = "usage: horde tell <session title> --message-file <file under .horde/>"
@@ -220,6 +221,11 @@ func tellExecutor(t tellRow, own string) (string, error) {
 				repo.FileExists(filepath.Join(main, ".horde", "tasks", d.Name(), "closed.json")) {
 				continue // a finished task has no executor
 			}
+			if bd, err := os.ReadFile(filepath.Join(main, ".horde", "tasks", d.Name(), "brief.md")); err == nil {
+				if m := report.ModeRe.FindStringSubmatch(string(bd)); m != nil && strings.EqualFold(m[1], "subagent") {
+					continue // a subagent runs in its lead's session and tree: the stop check names the lead, never an agent-deck executor
+				}
+			} // an unreadable brief or one without a Mode line keeps the checks below
 			var sc struct{ Session, Tree string }
 			data, err := os.ReadFile(filepath.Join(main, ".horde", "tasks", d.Name(), "stop-check.json"))
 			if err != nil || json.Unmarshal(data, &sc) != nil {

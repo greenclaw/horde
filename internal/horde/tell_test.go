@@ -311,3 +311,34 @@ func TestTellCallerInAnotherProfile(t *testing.T) {
 		t.Error("something was sent")
 	}
 }
+
+// a Mode: subagent task runs in the lead's own session and tree: its stop check names the lead, who is no executor
+func TestTellStopCheckRuleReadsTheBriefMode(t *testing.T) {
+	for _, c := range []struct {
+		name, brief string
+		deliver     bool
+	}{{"subagent", "Mode: subagent\n", true}, {"session", "Mode: session\n", false}, {"no brief", "", false}, {"no mode line", "# Task\n", false}} {
+		for _, by := range []string{"tree", "session"} {
+			t.Run(c.name+" by "+by, func(t *testing.T) {
+				fake, main, msg := tellFake(t)
+				wt := filepath.Join(main, ".worktrees", "lead")
+				dir := filepath.Join(main, ".horde", "tasks", "T7")
+				sc := `{"tree":"` + wt + `"}`
+				if by == "session" {
+					sc = `{"session":"cl-1"}`
+				}
+				testkit.Write(t, filepath.Join(dir, "stop-check.json"), sc)
+				if c.brief != "" {
+					testkit.Write(t, filepath.Join(dir, "brief.md"), "# Task T7\n\n## Run config\n"+c.brief)
+				}
+				testkit.Write(t, filepath.Join(fake, "rows-personal.json"), `[{"id":"me-1","title":"lead","tool":"claude","status":"running","status_source":"live"},
+{"id":"ad-1","title":"peer","tool":"claude","claude_session_id":"cl-1","status":"idle","status_source":"live","path":"`+wt+`"}]`)
+				var out, errb bytes.Buffer
+				code := run([]string{"tell", "peer", "--message-file", msg}, &out, &errb)
+				if c.deliver && (code != 0 || !strings.Contains(out.String(), "tell: delivered")) || !c.deliver && (code != 1 || !strings.Contains(out.String(), "is a task executor (task T7")) {
+					t.Errorf("exit %d: %s%s", code, out.String(), errb.String())
+				}
+			})
+		}
+	}
+}
