@@ -935,6 +935,16 @@ func TestSendLaunchLineSwitchesTransitionRecordsOn(t *testing.T) {
 			}
 		})
 	}
+	t.Run("a copy elsewhere", func(t *testing.T) { // the task line is the text, not the path
+		r := newSendRig(t, "claude")
+		testkit.Write(t, filepath.Join(r.taskDir, "launch.txt"), "Task SD-1: implement.\n")
+		cp := filepath.Join(t.TempDir(), "line.txt")
+		testkit.Write(t, cp, "Task SD-1: implement.")
+		r.looked(0)
+		if code, out, errOut := r.send(r.taskDir, cp); code != 0 || !slices.Equal(r.notifies(), on) {
+			t.Fatalf("exit %d, notifies %q: %q %q", code, r.notifies(), out, errOut)
+		}
+	})
 	t.Run("unproven", func(t *testing.T) {
 		r := newSendRig(t, "claude")
 		testkit.Write(t, filepath.Join(r.taskDir, "launch.txt"), "Task SD-1: implement.\n")

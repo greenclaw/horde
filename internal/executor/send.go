@@ -157,7 +157,8 @@ func RunSend(args []string, stdout, stderr io.Writer) int {
 		if proven {
 			code = 0
 			fmt.Fprintf(stdout, "send: %s (%s)\n", row.Result, to)
-			if repo.SamePath(row.File, filepath.Join(dir, "launch.txt")) { // the task line: horde launch kept records off until now
+			// the task line, by its text (a copy sent by another path counts): horde launch kept records off until now
+			if line, err := os.ReadFile(filepath.Join(dir, "launch.txt")); err == nil && strings.TrimSpace(string(line)) != "" && strings.TrimSpace(string(line)) == strings.TrimSpace(msg) {
 				title := sess.Title
 				if title == "" {
 					title = filepath.Base(dir)
