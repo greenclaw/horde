@@ -29,15 +29,20 @@ func (f *beckFake) rawCalls() [][]string {
 // and list --json -all with -p <an existing profile>, and profile list --json without -p.
 func everyCallNames(t *testing.T, f *beckFake, profile string) {
 	t.Helper()
-	launched := false
+	launched, resolved := false, false
 	for _, c := range f.rawCalls() {
 		tail := c
 		if len(c) > 1 && c[0] == "-p" {
 			tail = c[2:]
 		}
 		j := strings.Join(tail, " ")
-		// the deck read of the other-coordinator warning (deck.ReadDeck) lists every profile through agent-deck's default one, after the resolution too
-		if j == "list --json -all" && len(c) > len(tail) || strings.Join(c, " ") == "profile list --json" || j == "session current --json" && len(c) > len(tail) {
+		resolved = resolved || len(c) > 1 && c[0] == "-p" && c[1] == profile && j != "session current --json" && j != "list --json -all"
+		// after the resolution only the other-coordinator warning's deck read (deck.ReadDeck: profile list, then list --json -all
+		// through agent-deck's default profile, the fake's "default") may name another profile
+		if resolved && j == "list --json -all" && len(c) > 1 && c[1] == "default" || resolved && strings.Join(c, " ") == "profile list --json" {
+			continue
+		}
+		if !resolved && (j == "list --json -all" && len(c) > len(tail) || strings.Join(c, " ") == "profile list --json" || j == "session current --json" && len(c) > len(tail)) {
 			continue
 		}
 		if len(c) < 3 || c[0] != "-p" || c[1] != profile {

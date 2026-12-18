@@ -713,7 +713,7 @@ func beckStart(main, abs, title, profileFlag string, foreign bool, pass []string
 }
 
 // beckWarnLeads prints one warning line per other live coordinator session of main's repository (executors excepted) in
-// profile: two coordinators could brief and integrate the same code. A warning only; a failed read is one line too.
+// profile, the repository's own dispatchers excepted: two coordinators could brief and integrate the same code. A warning only; a failed read is one line too.
 func beckWarnLeads(main, profile string, stdout io.Writer) {
 	d, err := deck.ReadDeck()
 	var leads []deck.DeckSession
@@ -727,6 +727,9 @@ func beckWarnLeads(main, profile string, stdout io.Writer) {
 		return
 	}
 	for _, s := range leads {
+		if isBeckTitle(main, s.Title) { // several dispatchers of one repository (--name) are a supported setup
+			continue
+		}
 		own := ""
 		if s.ID == os.Getenv("AGENTDECK_INSTANCE_ID") {
 			own = " (this session)"

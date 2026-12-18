@@ -445,6 +445,44 @@ func TestBeckWarnsOfOtherLiveCoordinators(t *testing.T) {
 	}
 }
 
+// a foreign lead gets no "(this session)", a second dispatcher is no warning, spawn warns too, a failed deck read is one line
+func TestBeckWarningCases(t *testing.T) {
+	f := newBeckFake(t)
+	main := beckRepo(t, beckOn)
+	testkit.Write(t, filepath.Join(f.dir, "sessions.json"), fmt.Sprintf(`[
+{"id":"lead2","title":"other-lead","path":%q,"profile":"personal"},
+{"id":"disp1","title":%q,"path":%q,"profile":"personal"}]`, main, filepath.Base(main)+"-dispatcher", main))
+	testkit.Write(t, filepath.Join(f.dir, "rows.json"), `[
+{"id":"lead2","status":"idle","status_source":"live"},
+{"id":"disp1","status":"idle","status_source":"live"}]`)
+	t.Setenv("AGENTDECK_INSTANCE_ID", "someone-else")
+	var out, errb bytes.Buffer
+	if code := run([]string{"dispatcher", "--name", "docs", main}, &out, &errb); code != 0 {
+		t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
+	}
+	s := out.String()
+	if strings.Count(s, "another coordinator session") != 1 || !strings.Contains(s, "live in this repository: other-lead (lead2, profile personal)") || strings.Contains(s, "this session") {
+		t.Errorf("output:\n%s", s)
+	}
+	// a failed deck read: one line, the start goes on
+	testkit.Write(t, filepath.Join(f.dir, "sessions.json"), "not json")
+	out.Reset()
+	if code := run([]string{"dispatcher", "--name", "other", main}, &out, &errb); code != 0 || strings.Count(out.String(), "warning: could not list the repository's sessions:") != 1 {
+		t.Errorf("exit %d:\n%s", code, out.String())
+	}
+}
+
+func TestSpawnWarnsOfLiveLead(t *testing.T) {
+	f, main, msg := spawnRepo(t, beckOn)
+	repoSessions(t, f, main, "personal")
+	testkit.Write(t, filepath.Join(f.dir, "rows.json"), `[{"id":"s0","status":"idle","status_source":"live"}]`)
+	t.Setenv("HORDE_BECK_REPO", t.TempDir())
+	var out, errb bytes.Buffer
+	if code := run([]string{"spawn", main, "--message-file", msg}, &out, &errb); code != 0 || strings.Count(out.String(), "another coordinator session is live in this repository: t0 (s0, profile personal)") != 1 {
+		t.Errorf("exit %d: %s%s", code, out.String(), errb.String())
+	}
+}
+
 func TestBeckNoWarningWithoutLiveLead(t *testing.T) {
 	f := newBeckFake(t)
 	main := beckRepo(t, beckOn)
