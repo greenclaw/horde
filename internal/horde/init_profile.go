@@ -128,14 +128,15 @@ func shipCandidates(root string) (candidates []string, hasOrigin bool) {
 // topLevelOpen is the per-entry rule of horde init and of horde dispatcher's classification: ok false for a name
 // safeName refuses (never classified); open for docs, *.md and LICENSE* when they are regular files, and, except for the
 // dispatcher (narrow), .horde, .planning and .claude; every other entry is code (fail closed). The dispatcher's rule is
-// narrow because a dispatcher can create and commit a top-level name after its start and must never open a directory.
-func topLevelOpen(name string, isFile, narrow bool) (open, ok bool) {
+// narrow because a dispatcher can create and commit a top-level name after its start and must never open a directory:
+// docs opens there only as a directory, never as a symlink or submodule a dispatcher could point at code.
+func topLevelOpen(name string, isFile, isDir, narrow bool) (open, ok bool) {
 	if !safeName(name) {
 		return false, false
 	}
 	switch name {
 	case "docs":
-		return true, true
+		return !narrow || isDir, true
 	case ".horde", ".planning", ".claude":
 		if !narrow {
 			return true, true
@@ -155,15 +156,15 @@ func isFileMode(mode string) bool {
 // check names it. .horde is always open and first.
 func topLevelSplit(root string) (code, open []string) {
 	type entry struct {
-		name   string
-		isFile bool
+		name          string
+		isFile, isDir bool
 	}
 	var entries []entry
 	if tree, err := gitZ(root, "ls-tree", "-z", "HEAD"); err == nil {
 		for _, e := range tree {
 			meta, name, _ := strings.Cut(e, "\t")
 			mode, _, _ := strings.Cut(meta, " ")
-			entries = append(entries, entry{name, isFileMode(mode)})
+			entries = append(entries, entry{name, isFileMode(mode), mode == "040000"})
 		}
 	} else if paths, err := gitZ(root, "ls-files", "-z", "-co", "--exclude-standard", "--directory"); err == nil {
 		seen := map[string]bool{}
@@ -174,13 +175,13 @@ func topLevelSplit(root string) (code, open []string) {
 			}
 			seen[n] = true
 			st, err := os.Lstat(filepath.Join(root, n))
-			entries = append(entries, entry{n, err == nil && st.Mode().IsRegular()})
+			entries = append(entries, entry{n, err == nil && st.Mode().IsRegular(), err == nil && st.IsDir()})
 		}
 		sort.Slice(entries, func(i, j int) bool { return entries[i].name < entries[j].name })
 	}
 	open = []string{".horde"}
 	for _, e := range entries {
-		switch isOpen, ok := topLevelOpen(e.name, e.isFile, false); {
+		switch isOpen, ok := topLevelOpen(e.name, e.isFile, e.isDir, false); {
 		case !ok || e.name == ".horde":
 		case isOpen:
 			open = append(open, e.name)

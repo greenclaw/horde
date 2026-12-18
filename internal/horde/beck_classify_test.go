@@ -105,6 +105,8 @@ func TestBeckClassifyRefusalsLeaveProfile(t *testing.T) {
 		want          string
 	}{
 		{"code dirs TODO", "Beck: on\nCode dirs: TODO\n", []string{"tools/x.sh"}, nil, "", "Code dirs is TODO"},
+		{"code dirs TODO with a default", "Beck: on\nCode dirs: TODO (default: backend, *.go)\n", []string{"tools/x.sh"}, nil, "", "Code dirs is TODO"},
+		{"code dirs TODO with a default, --on", "Beck: on\nCode dirs: TODO (default: backend, *.go)\n", []string{"tools/x.sh"}, []string{"--on"}, "", "Code dirs is TODO"},
 		{"unsafe name", beckOn, []string{"a,b/x.sh", "tools/x.sh"}, nil, "", "a,b"},
 		{"command check on the new lists", beckOn + "Ship command: sh NOTES.md\n", []string{"NOTES.md"}, nil, "", "NOTES.md"},
 		{"switch matching no session", beckOn, []string{"tools/x.sh"}, []string{"--on", "--name", "cli"}, "", "no dispatcher session matched"},
@@ -133,6 +135,50 @@ func TestBeckClassifyRefusalsLeaveProfile(t *testing.T) {
 				t.Errorf("classify row written: %s", log)
 			}
 		})
+	}
+}
+
+// a tracked symlink or submodule named docs is not the docs directory: it closes
+func TestBeckDocsOpensOnlyAsDirectory(t *testing.T) {
+	newBeckFake(t)
+	main := beckRepo(t, "Beck: on\nCode dirs: backend, *.go\nOpen dirs: .horde\n")
+	testkit.Git(t, main, "rm", "-rq", "docs")
+	if err := os.Symlink("backend", filepath.Join(main, "docs")); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Git(t, main, "add", "-A")
+	p, err := beckPrepare(main, false, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(p.addCode, []string{"docs"}) || len(p.addOpen) != 0 {
+		t.Errorf("symlinked docs: code %q, open %q", p.addCode, p.addOpen)
+	}
+	if open, ok := topLevelOpen("docs", false, true, true); !open || !ok {
+		t.Errorf("docs directory does not open")
+	}
+	if open, _ := topLevelOpen("docs", false, false, true); open {
+		t.Errorf("docs that is no directory opens")
+	}
+}
+
+// an edit made to profile.md during the run is never overwritten: the write refuses
+func TestBeckClassifyRefusesChangedProfile(t *testing.T) {
+	newBeckFake(t)
+	main := classifyRepo(t, beckOn, "tools/x.sh")
+	p, err := beckPrepare(main, false, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile := filepath.Join(main, ".horde", "profile.md")
+	edited := testkit.Read(t, profile) + "Ship command: none\n"
+	testkit.Write(t, profile, edited)
+	var out bytes.Buffer
+	if err := beckWriteClassified(p, &out); err == nil || !strings.Contains(err.Error(), "changed during this run") {
+		t.Errorf("err = %v", err)
+	}
+	if testkit.Read(t, profile) != edited {
+		t.Errorf("the edit was overwritten")
 	}
 }
 

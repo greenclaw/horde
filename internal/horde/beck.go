@@ -136,6 +136,17 @@ func profileField(text, key string) string {
 	return ""
 }
 
+// profileRawTODO says whether the column-0 "Key:" line's value, comments cut, starts with TODO (a "TODO (default: X)"
+// included, which profileField reads as X).
+func profileRawTODO(text, key string) bool {
+	for _, line := range strings.Split(text, "\n") {
+		if k, v, ok := strings.Cut(line, ":"); ok && k == key {
+			return strings.HasPrefix(strings.TrimSpace(anyCommentRe.ReplaceAllString(v, "")), "TODO")
+		}
+	}
+	return false
+}
+
 // profileFieldValue is a profile value as profileField reads it: comments cut, "TODO (default: X)" read as X.
 func profileFieldValue(v string) string {
 	v = strings.TrimSpace(anyCommentRe.ReplaceAllString(v, ""))
@@ -180,6 +191,7 @@ type beckPlan struct {
 	main, id, settings, role string
 	code                     []string
 	profile, classified      string // classified: the profile text with the new entries, "" when none
+	read                     string // the profile text the classification was made from
 	addCode, addOpen         []string
 }
 
@@ -225,8 +237,12 @@ func beckPrepare(main string, forceOn, classify bool) (beckPlan, error) {
 		return p, err
 	}
 	if len(p.addCode)+len(p.addOpen) > 0 {
+		// "TODO (default: x)" reads as x, but it is still a first setup: classification covers a filled profile only
+		if profileRawTODO(text, "Code dirs") {
+			return p, fmt.Errorf("Code dirs is TODO in %s (its default is not a filled list): fill Code dirs by hand before new entries are classified", profile)
+		}
 		p.code, open = append(p.code, p.addCode...), append(open, p.addOpen...)
-		p.classified = text
+		p.read, p.classified = text, text
 		if len(p.addCode) > 0 {
 			p.classified = setProfileKey(p.classified, "Code dirs", listValue(p.code))
 		}
@@ -431,11 +447,15 @@ func beckWriteClassified(p beckPlan, stdout io.Writer) error {
 	if p.classified == "" {
 		return nil
 	}
+	var lines []string
+	for _, key := range []string{"Code dirs", "Open dirs"} {
+		lines = append(lines, key+": "+profileField(p.classified, key))
+	}
+	// ponytail: a re-read, not a lock; the window left is the read-to-rename of one write
+	if now, err := os.ReadFile(p.profile); err != nil || string(now) != p.read {
+		return fmt.Errorf("%s changed during this run (or cannot be read: %v): nothing written; run horde dispatcher again", p.profile, err)
+	}
 	if err := repo.WriteAtomic(p.profile, []byte(p.classified)); err != nil {
-		var lines []string
-		for _, key := range []string{"Code dirs", "Open dirs"} {
-			lines = append(lines, key+": "+profileField(p.classified, key))
-		}
 		return fmt.Errorf("cannot write %s: %v; add these lines by hand: %s", p.profile, err, strings.Join(lines, "; "))
 	}
 	for _, n := range p.addCode {

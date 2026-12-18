@@ -164,14 +164,15 @@ func beckDenies(main, profile string, code, open []string) ([]string, error) {
 }
 
 // beckUnclassified are the tracked top-level entries (from the index, git ls-files -s) that no top-level Code dirs or
-// Open dirs entry matches, in index order, each with whether the index holds it as a regular file.
-func beckUnclassified(main string, code, open []string) (names []string, isFile map[string]bool, err error) {
+// Open dirs entry matches, in index order, each with whether the index holds it as a regular file or as a directory
+// (tracked paths under it).
+func beckUnclassified(main string, code, open []string) (names []string, isFile, isDir map[string]bool, err error) {
 	files, err := gitZ(main, "ls-files", "-s", "-z")
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	topCode, topOpen := beckTopLevel(code), beckTopLevel(open)
-	isFile = map[string]bool{}
+	isFile, isDir = map[string]bool{}, map[string]bool{}
 	seen := map[string]bool{}
 	for _, f := range files {
 		meta, p, _ := strings.Cut(f, "\t")
@@ -182,17 +183,17 @@ func beckUnclassified(main string, code, open []string) (names []string, isFile 
 		seen[name] = true
 		if !beckMatches(topCode, name) && !beckMatches(topOpen, name) {
 			mode, _, _ := strings.Cut(meta, " ")
-			names, isFile[name] = append(names, name), !inDir && isFileMode(mode)
+			names, isFile[name], isDir[name] = append(names, name), !inDir && isFileMode(mode), inDir
 		}
 	}
-	return names, isFile, nil
+	return names, isFile, isDir, nil
 }
 
 // beckClassify sorts the unclassified tracked top-level entries by horde init's rule, narrowed (topLevelOpen): the
 // names that go to Code dirs and to Open dirs. classify false (horde spawn) or a caller inside a dispatcher
 // (HORDE_BECK_REPO set) refuses as before; so does any entry with a name safeName refuses.
 func beckClassify(main, profile string, code, open []string, classify bool) (addCode, addOpen []string, err error) {
-	names, isFile, err := beckUnclassified(main, code, open)
+	names, isFile, isDir, err := beckUnclassified(main, code, open)
 	if err != nil || len(names) == 0 {
 		return nil, nil, err
 	}
@@ -205,7 +206,7 @@ func beckClassify(main, profile string, code, open []string, classify bool) (add
 	}
 	var unsafe []string
 	for _, n := range names {
-		switch isOpen, ok := topLevelOpen(n, isFile[n], true); {
+		switch isOpen, ok := topLevelOpen(n, isFile[n], isDir[n], true); {
 		case !ok:
 			unsafe = append(unsafe, n)
 		case isOpen:
