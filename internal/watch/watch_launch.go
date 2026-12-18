@@ -156,7 +156,8 @@ func launchQueued(taskID, taskDir, repoCanon string, wts []deck.WorktreeEntry, w
 				taskID, m.Session, m.Profile, taskDir)
 		}
 		ev := watchEvent{id: id, repo: filepath.Base(repoCanon), repoPath: repoCanon, text: text, oneShot: true}
-		return execEvent{event: ev, kind: "launch", taskDir: taskDir, repoMain: repoCanon, execSess: sess, hasExec: found}, true, false
+		at, _ := time.Parse(time.RFC3339Nano, m.TS) // unparseable: zero, never forwarded
+		return execEvent{event: ev, kind: "launch", taskDir: taskDir, repoMain: repoCanon, execSess: sess, hasExec: found, srcAt: at}, true, false
 	}
 	setNotice := func(kind, why string) {
 		if m.Notice != kind {

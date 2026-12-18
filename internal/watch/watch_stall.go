@@ -62,6 +62,7 @@ func stallExecutor(taskID, taskDir, repoCanon string, execSess watchSession, has
 		return ev, false, true
 	}
 	var menuKey, menuText string
+	var menuAt time.Time // when the menu's wait began
 	menuBad := false // an unparseable waiting_since: this tick cannot tell whether a delivered menu notice is still open
 	if row.Substate == "interactive-menu" && row.WaitingSince != "" {
 		since, err := time.Parse(time.RFC3339Nano, row.WaitingSince)
@@ -70,7 +71,7 @@ func stallExecutor(taskID, taskDir, repoCanon string, execSess watchSession, has
 			warn("%s: stall check: waiting_since: %v", taskID, err)
 			menuBad = true
 		case time.Since(since) > stallAfter:
-			menuKey = "menu:" + row.WaitingSince
+			menuKey, menuAt = "menu:"+row.WaitingSince, since
 			menuText = fmt.Sprintf("executor %s waits on a prompt for %d min (agent-deck shows an interactive menu); read it: horde menu %s",
 				taskID, int(time.Since(since).Minutes()), taskDir)
 		}
@@ -79,7 +80,7 @@ func stallExecutor(taskID, taskDir, repoCanon string, execSess watchSession, has
 	p, err := pendingToolUse(row.TranscriptPath)
 	if err != nil {
 		if menuText != "" {
-			return stallEvent(taskDir, menuKey, menuText, repoCanon, execSess), true, false
+			return stallEvent(taskDir, menuKey, menuText, repoCanon, execSess, menuAt), true, false
 		}
 		warn("%s: stall check: transcript not read: %v", taskID, err)
 		return ev, false, true
@@ -90,7 +91,7 @@ func stallExecutor(taskID, taskDir, repoCanon string, execSess watchSession, has
 		if p != nil {
 			menuKey = p.id
 		}
-		return stallEvent(taskDir, menuKey, menuText, repoCanon, execSess), true, false
+		return stallEvent(taskDir, menuKey, menuText, repoCanon, execSess, menuAt), true, false
 	}
 	if p == nil {
 		return ev, false, menuBad
@@ -105,12 +106,12 @@ func stallExecutor(taskID, taskDir, repoCanon string, execSess watchSession, has
 	}
 	text := fmt.Sprintf("executor %s waits on a prompt for %d min: %s %s; open its session and answer, or send it a note when it is free",
 		taskID, int(time.Since(at).Minutes()), p.name, capRunes(repo.CollapseSpace(p.target), 120))
-	return stallEvent(taskDir, p.id, text, repoCanon, execSess), true, false
+	return stallEvent(taskDir, p.id, text, repoCanon, execSess, at), true, false
 }
 
-func stallEvent(taskDir, key, text, repoCanon string, execSess watchSession) execEvent {
+func stallEvent(taskDir, key, text, repoCanon string, execSess watchSession, at time.Time) execEvent {
 	e := watchEvent{id: stallNoticeID(taskDir, key), repo: filepath.Base(repoCanon), repoPath: repoCanon, text: text, oneShot: true}
-	return execEvent{event: e, kind: "prompt", taskDir: taskDir, repoMain: repoCanon, execSess: execSess, hasExec: true}
+	return execEvent{event: e, kind: "prompt", taskDir: taskDir, repoMain: repoCanon, execSess: execSess, hasExec: true, srcAt: at}
 }
 
 // pendingToolUse returns the first tool_use of the last main-chain assistant message that has no tool_result and is

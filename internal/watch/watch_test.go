@@ -203,6 +203,11 @@ func (r *deckRig) age(d time.Duration) {
 			o.Offered = back(o.Offered)
 		}
 	}
+	for _, leads := range s.Offers {
+		for _, o := range leads {
+			o.BlockedSince = back(o.BlockedSince)
+		}
+	}
 	for i := range s.Sends {
 		s.Sends[i].At = back(s.Sends[i].At)
 	}
@@ -919,6 +924,7 @@ type fakeFullSession struct {
 	id, title, profile, path, status string
 	tool, command, parentID, claude  string
 	conversation                     string
+	activity                         string // last_activity_at in the -all listing
 }
 
 func (r *deckRig) sessionsFull(s ...fakeFullSession) {
@@ -945,6 +951,9 @@ func (r *deckRig) sessionsFull(s ...fakeFullSession) {
 		}
 		if x.conversation != "" {
 			allRow["conversation"] = x.conversation
+		}
+		if x.activity != "" {
+			allRow["last_activity_at"] = x.activity
 		}
 		all = append(all, allRow)
 

@@ -64,6 +64,7 @@ type watchState struct {
 	DoneUnproven     map[string]*doneUnproven          `json:"done_unproven,omitempty"`      // canonical task dir -> since when its merge is unproven (watch_done.go)
 	ReleaseChecked   map[string]time.Time              `json:"release_checked,omitempty"`    // main checkout -> its last read of origin's tags (remind_release.go)
 	ReleasePending   map[string]*releasePending        `json:"release_pending,omitempty"`    // main checkout -> its release notice until a delivery is proven
+	NoRoute          map[string]time.Time              `json:"no_route,omitempty"`          // ex- event id -> when "nobody to forward to" was last logged (watch_route.go)
 }
 
 // watchOffer is what one recipient has had of one event.
@@ -72,6 +73,8 @@ type watchOffer struct {
 	Count   int       `json:"count"`            // offers that arrived or may have
 	Failed  int       `json:"failed"`           // attempts that did not arrive
 	Retry   bool      `json:"retry,omitempty"`  // the last attempt is to be repeated without waiting
+
+	BlockedSince time.Time `json:"blocked_since,omitzero"` // first send of a streak a typed draft held back (composer_blocked)
 
 	LeftToDeck bool `json:"left_to_deck,omitempty"` // a Claude child's claim the lead had already seen through agent-deck: never due
 }
@@ -101,7 +104,11 @@ const (
 	arrived  sendOutcome = iota // delivered, or settled without proof either way
 	doubtful                    // may have arrived: counted, and repeated
 	lost                        // nothing was typed: repeated
+	blocked                     // the target's typed draft held it back (composer_blocked): repeated, not failed for blockedFor
 )
+
+// blockedFor: how long sends a typed draft holds back are retried without counting as failed attempts.
+const blockedFor = 24 * time.Hour
 
 // RunWatch exits 64 on wrong flags. A tick otherwise always exits 0: its errors go to stderr, which launchd logs.
 func RunWatch(args []string, stdout, stderr io.Writer) int {
@@ -296,6 +303,7 @@ func execRepoFromTaskDir(taskDir string) string {
 // was shipped/closed. Offers for a task that errored this tick are kept (unless ship.json/closed.json exists).
 func (s *watchState) prune(open []watchEvent, erroredTasks, erroredRepos map[string]bool, keepAllExec bool) {
 	s.forgetOwnerDays()
+	maps.DeleteFunc(s.NoRoute, func(_ string, at time.Time) bool { return time.Since(at) >= noRouteEvery })
 	maps.DeleteFunc(s.Offers, func(id string, _ map[string]*watchOffer) bool {
 		if strings.HasPrefix(id, "ow-") { // not in open: kept for its day and the next
 			_, kept := s.OwnerDays[id]
@@ -408,7 +416,11 @@ func (s *watchState) checkSends(say, warn func(string, ...any)) {
 		case st.State == "failed":
 			warn("send %s to %s failed: %s", q.SendID, q.Session, st.Reason)
 			failed++
-			s.record(q.Events, q.Session, lost, say, warn)
+			outcome := lost
+			if strings.Contains(st.Reason, "composer_blocked") {
+				outcome = blocked
+			}
+			s.record(q.Events, q.Session, outcome, say, warn)
 		case st.State == "uncertain" && age > deliveryWindow:
 			warn("send %s to %s is still uncertain: %s", q.SendID, q.Session, st.Reason)
 			uncertain++
@@ -438,7 +450,15 @@ func (s *watchState) record(events []string, session string, outcome sendOutcome
 			log = warn
 		}
 		o.Retry = outcome != arrived
-		if outcome == lost {
+		if outcome != blocked {
+			o.BlockedSince = time.Time{}
+		} else if o.BlockedSince.IsZero() {
+			o.BlockedSince = time.Now()
+		}
+		if outcome == blocked && time.Since(o.BlockedSince) < blockedFor {
+			continue // the owner is typing there: retried on the next tick, not a failed attempt
+		}
+		if outcome == lost || outcome == blocked {
 			if o.Failed++; o.Failed == maxFailed {
 				log("%s: giving up on session %s after %d failed attempts", id, session, maxFailed)
 			}
@@ -565,6 +585,7 @@ func offerAll(main string, open []watchEvent, claims map[string]takeClaim, execs
 		}
 	}
 
+	whyOf := map[string]string{} // session id + "\x00" + event id -> why it goes there; "" is "repo lead"
 	peeks := map[string]peekResult{}
 	for _, ee := range execs {
 		if slices.Contains(state.Seeded, ee.event.id) || state.delivered(ee.event.id) || claims[ee.event.id].DoneAt != nil || held(ee.event.id) {
@@ -573,13 +594,17 @@ func offerAll(main string, open []watchEvent, claims map[string]takeClaim, execs
 		if ee.kind == "claimed" && staleClaim(ee, state, say, warn) { // watch_claim.go
 			continue
 		}
-		recipients, note, ok := resolveExecRecipients(ee, wd, warn)
+		rt, ok := routeExec(ee, wd, state, true, warn) // watch_route.go
 		if !ok {
 			continue
 		}
+		recipients := rt.sessions
 		ev := ee.event
-		if note != "" {
-			ev.text = fmt.Sprintf("%s (%s)", ev.text, note)
+		if rt.note != "" {
+			ev.text = fmt.Sprintf("%s (%s)", ev.text, rt.note)
+		}
+		if rt.forwarded != "" {
+			ev.text += " " + rt.forwarded
 		}
 		markLeftToDeck := func(parentID string) {
 			o := state.track(ev.id, parentID)
@@ -628,6 +653,7 @@ func offerAll(main string, open []watchEvent, claims map[string]takeClaim, execs
 			}
 			delete(state.GraceSkipped, ev.id)
 			taskByID[ev.id] = ee.taskDir
+			whyOf[s.ID+"\x00"+ev.id] = rt.why
 			addFor(s, ev)
 		}
 	}
@@ -675,8 +701,15 @@ func offerAll(main string, open []watchEvent, claims map[string]takeClaim, execs
 			continue
 		}
 		ids := make([]string, len(due))
+		whys := make([]string, len(due))
 		for i, e := range due {
 			ids[i] = e.id
+			whys[i] = whyOf[s.ID+"\x00"+e.id]
+			if o := state.Offers[e.id][s.ID]; o != nil && o.Retry && !o.BlockedSince.IsZero() {
+				whys[i] = "retry after composer_blocked"
+			} else if whys[i] == "" {
+				whys[i] = "repo lead"
+			}
 		}
 		sends++
 		now := time.Now()
@@ -699,6 +732,9 @@ func offerAll(main string, open []watchEvent, claims map[string]takeClaim, execs
 			offered[id] = true
 		}
 		say("queued %d event(s) for %s (%s, profile %s): exit 0, send_id %s", len(due), s.ID, s.Title, s.Profile, sendID)
+		for i, id := range ids {
+			say("deliver %s -> %s (%s): %s", id, s.Title, s.Profile, whys[i])
+		}
 	}
 	if sends > 0 {
 		say("offered %d event(s): %d of %d send(s) queued", len(offered), queued, sends)
@@ -713,6 +749,7 @@ type watchSession struct {
 	ParentSessionID string `json:"parent_session_id"`
 	Conversation    string `json:"conversation"`
 	ConversationID  string `json:"conversation_id"`
+	LastActivity    string `json:"last_activity_at"` // RFC 3339; picks the profile fallback (watch_route.go)
 }
 
 type watchStatusProfile struct {
@@ -736,14 +773,19 @@ type leadsResult struct {
 // leadSessions is the package function once per repository and tick: its warnings are not repeated and every
 // recipient list of the tick is the same one.
 func (wd *watchDeck) leadSessions(main string, warn func(string, ...any)) ([]deck.DeckSession, error) {
-	key := repo.Canon(main)
+	return wd.leadSessionsIn(main, "", warn)
+}
+
+// leadSessionsIn is leadSessions of one profile ("" for all), cached the same way.
+func (wd *watchDeck) leadSessionsIn(main, profile string, warn func(string, ...any)) ([]deck.DeckSession, error) {
+	key := repo.Canon(main) + "\x00" + profile
 	if c, ok := wd.leads[key]; ok {
 		return c.sessions, c.err
 	}
 	if wd.leads == nil {
 		wd.leads = map[string]leadsResult{}
 	}
-	sessions, err := deck.LeadSessions(main, wd.Deck, warn)
+	sessions, err := deck.LeadSessionsIn(main, profile, wd.Deck, warn)
 	wd.leads[key] = leadsResult{sessions, err}
 	return sessions, err
 }
@@ -877,6 +919,7 @@ type execEvent struct {
 	claimAt   time.Time // when the stop check of a claim by a Claude executor was made
 	claimAtOK bool
 	sc        report.StopCheck // kind claimed: the stop check claimed
+	srcAt     time.Time        // when its source record (stop check, stall, overload, launch marker, closed task) was made; zero: unknown
 }
 
 func isClaudeSession(s watchSession) bool {
@@ -1070,8 +1113,10 @@ func collectExecutorEvents(repoTasks map[string][]string, wd *watchDeck, state *
 					event: ev, kind: "claimed", taskDir: taskDir, repoMain: repoCanon,
 					execSess: execSess, hasExec: hasExec, execErr: execErr != nil, sc: sc,
 				}
+				at, atOK := stopCheckTime(scPath, sc, warn, taskID)
+				ce.srcAt = at
 				if hasExec && isClaudeSession(execSess) {
-					ce.claimAt, ce.claimAtOK = stopCheckTime(scPath, sc, warn, taskID)
+					ce.claimAt, ce.claimAtOK = at, atOK
 				}
 				repoEvents = append(repoEvents, ce)
 			}
@@ -1146,7 +1191,7 @@ func collectExecutorEvents(repoTasks map[string][]string, wd *watchDeck, state *
 							}
 							repoEvents = append(repoEvents, execEvent{
 								event: ev, kind: "stalled", taskDir: taskDir, repoMain: repoCanon,
-								execSess: execSess, hasExec: hasExec,
+								execSess: execSess, hasExec: hasExec, srcAt: mtime,
 							})
 						}
 					}
@@ -1205,96 +1250,6 @@ func briefLeadSession(path string) (string, error) {
 		val = val[:loc[0]]
 	}
 	return strings.TrimSpace(val), nil
-}
-
-func resolveExecRecipients(ee execEvent, wd *watchDeck, warn func(string, ...any)) ([]deck.DeckSession, string, bool) {
-	taskID := filepath.Base(ee.taskDir)
-	leadTitle, err := briefLeadSession(filepath.Join(ee.taskDir, "brief.md"))
-	if err != nil {
-		warn("%s: unreadable brief: %v", taskID, err)
-		return nil, "", false
-	}
-	wts, err := wd.repoWorktrees(ee.repoMain)
-	if err != nil {
-		warn("%s: git worktrees: %v", taskID, err)
-		return nil, "", false
-	}
-	repoProfiles := map[string]bool{}
-	for _, s := range wd.Deck.All {
-		if slices.ContainsFunc(wts, func(wt deck.WorktreeEntry) bool { return s.Path != "" && repo.SamePath(s.Path, wt.Path) }) {
-			repoProfiles[s.Profile] = true
-		}
-	}
-	fallback := func(note string) ([]deck.DeckSession, string, bool) {
-		leads, err := wd.leadSessions(ee.repoMain, warn)
-		if err != nil {
-			warn("%s: fallback lead lookup failed: %v", taskID, err)
-			return nil, "", false
-		}
-		if len(leads) == 0 {
-			warn("%s: %s and no live non-executor session in %s", taskID, note, ee.repoMain)
-			return nil, "", false
-		}
-		return leads, note, true
-	}
-	if leadTitle == "" {
-		return fallback("lead session not found")
-	}
-	var inRepo, other []deck.DeckSession
-	for _, s := range wd.Deck.All {
-		if s.Title != leadTitle {
-			continue
-		}
-		if repoProfiles[s.Profile] {
-			inRepo = append(inRepo, s)
-		} else {
-			other = append(other, s)
-		}
-	}
-	var notLive []string // found in a profile but not live: the note says so instead of "not found"
-	liveOf := func(cands []deck.DeckSession) ([]deck.DeckSession, error) {
-		var live []deck.DeckSession
-		for _, s := range cands {
-			ok, err := wd.live(s)
-			if err != nil {
-				return nil, err
-			}
-			if ok {
-				live = append(live, s)
-			} else {
-				note := fmt.Sprintf("%s (profile %s) %s", s.ID, s.Profile, wd.statusNote(s))
-				notLive = append(notLive, note)
-				warn("%s: lead session %s is not live: %s", taskID, leadTitle, note)
-			}
-		}
-		return live, nil
-	}
-	matches, err := liveOf(inRepo)
-	if err != nil {
-		warn("%s: lead session lookup failed: %v", taskID, err)
-		return nil, "", false
-	}
-	if len(matches) == 1 {
-		return matches, "", true
-	}
-	if len(matches) > 1 {
-		return fallback(fmt.Sprintf("lead session %s ambiguous: %s", leadTitle, sessionsNamed(matches)))
-	}
-	matches, err = liveOf(other)
-	if err != nil {
-		warn("%s: lead session lookup failed: %v", taskID, err)
-		return nil, "", false
-	}
-	if len(matches) == 1 {
-		return matches, "", true
-	}
-	if len(matches) > 1 {
-		return fallback(fmt.Sprintf("lead session %s ambiguous: %s", leadTitle, sessionsNamed(matches)))
-	}
-	if len(notLive) > 0 {
-		return fallback(fmt.Sprintf("lead session %s not live: %s", leadTitle, strings.Join(notLive, "; ")))
-	}
-	return fallback(fmt.Sprintf("lead session %s not found", leadTitle))
 }
 
 // watchKinds are the feedback kinds that are offered; stop-refused and launch-refused are not.
