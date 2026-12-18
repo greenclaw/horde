@@ -246,6 +246,36 @@ func TestTellRefusesAnUnclaimedExecutorByItsTree(t *testing.T) {
 	}
 }
 
+// a lead in the main checkout is no executor: a closed subagent task's stop check names that tree (feedback fb-7abd864521)
+func TestTellDeliversToALeadInTheMainCheckout(t *testing.T) {
+	fake, main, msg := tellFake(t)
+	dir := filepath.Join(main, ".horde", "tasks", "CI-1")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, filepath.Join(dir, "stop-check.json"), `{"session":"old-sub","tree":"`+main+`"}`)
+	testkit.Write(t, filepath.Join(dir, "closed.json"), `{}`)
+	testkit.Write(t, filepath.Join(fake, "rows-personal.json"), `[{"id":"me-1","title":"lead","tool":"claude","status":"running","status_source":"live"},
+{"id":"dp-1","title":"dispatcher","tool":"claude","status":"idle","status_source":"live","path":"`+main+`"}]`)
+	var out, errb bytes.Buffer
+	if code := run([]string{"tell", "dispatcher", "--message-file", msg}, &out, &errb); code != 0 || !strings.Contains(out.String(), "tell: delivered to dispatcher") {
+		t.Errorf("exit %d: %s%s", code, out.String(), errb.String())
+	}
+}
+
+// an unfinished task whose stop check names its worktree is still an executor, found by tree
+func TestTellRefusesAnExecutorByItsStopCheckTree(t *testing.T) {
+	fake, main, msg := tellFake(t)
+	wt := filepath.Join(main, ".worktrees", "other")
+	testkit.Write(t, filepath.Join(main, ".horde", "tasks", "T7", "stop-check.json"), `{"tree":"`+wt+`"}`)
+	testkit.Write(t, filepath.Join(fake, "rows-personal.json"), `[{"id":"me-1","title":"lead","tool":"claude","status":"running","status_source":"live"},
+{"id":"ad-1","title":"helper","tool":"claude","status":"idle","status_source":"live","path":"`+wt+`"}]`)
+	var out, errb bytes.Buffer
+	if code := run([]string{"tell", "helper", "--message-file", msg}, &out, &errb); code != 1 || !strings.Contains(out.String(), "is a task executor (task T7") {
+		t.Errorf("exit %d: %s%s", code, out.String(), errb.String())
+	}
+}
+
 func TestTellCallerInAnotherProfile(t *testing.T) {
 	fake, _, msg := tellFake(t)
 	testkit.Write(t, filepath.Join(fake, "current.json"), `{"id":"me-1","title":"lead","profile":"work"}`)
