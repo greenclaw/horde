@@ -15,6 +15,7 @@ import (
 	"horde/internal/deck"
 	"horde/internal/repo"
 	"horde/internal/report"
+	"horde/internal/ship"
 )
 
 const beckUsage = "usage: horde dispatcher [--name <part>] [--on|--off [--session <id> [--force]]|--settings-only|--profile <agent-deck profile>] [dir] [-- agent-deck launch flags]\n       --name <part> ([a-z0-9-]+) titles the dispatcher <repo>-<part>-dispatcher; with --on/--off it switches that dispatcher only (not with --session or --settings-only)\n       --session names a session whose title is not a dispatcher title of the repository only together with --force\n       horde beck is the old name of horde dispatcher"
@@ -197,6 +198,13 @@ type beckPlan struct {
 	keyOn                    string // the Dispatcher (or Beck) key a first start writes as on; "" when it does not
 }
 
+// beckCacheRoot is the directory the sandbox lets a dispatcher write (probed 2026-12-18); the same form on every platform.
+const beckCacheRoot = "/private/tmp/claude"
+
+func beckCacheDir(main string) string {
+	return filepath.Join(beckCacheRoot, "horde-dispatcher-"+beckID(main))
+}
+
 // beckID names the repository's files in <data dir>/beck.
 func beckID(main string) string {
 	return strings.Trim(report.NonAlnumRe.ReplaceAllString(strings.ToLower(filepath.Base(main)), "-"), "-") + "-" + repo.Sum(main)[:6]
@@ -306,13 +314,17 @@ func beckPrepareFirst(main string, forceOn, classify, todoOn bool) (beckPlan, er
 	if err := repo.WriteAtomic(p.settings, append(out, '\n')); err != nil {
 		return p, err
 	}
+	shipNone := ""
+	if ship.ShipCommandNone(profile) {
+		shipNone = "With Ship command none, push the task branch in its own tree and open the pull request with gh pr create --head <branch>; the project's own ship script runs sandboxed and may fail on git files of other worktrees.\n"
+	}
 	role := fmt.Sprintf("You are the dispatcher of %s (%s), launched by horde dispatcher.\n"+
 		"Product code is closed to you in every tree of this repository (%s, and every untracked entry Open dirs does not list; one created after this start is not covered): the session's sandbox and permission rules refuse any write there, so do not try.\n"+
 		"Hand code changes to executors: write the brief with the delegate skill, then run horde launch <task dir> --harness claude|kimi|agy. No other way of launching an executor is open to you.\n"+
 		"Work for another repository goes to that repository's dispatcher: when none runs, start it with horde spawn <repo dir> --message-file <handover file>.\n"+
 		"A message to another live Claude session of your own agent-deck profile goes as horde tell <title> --message-file <file under .horde/> (raw agent-deck send runs sandboxed and fails); an executor gets messages only through horde send <task dir> <file>.\n"+
 		"Commands run outside the sandbox only when the command line starts with them: run horde gate, critique, review, model and ship bare, with an absolute task path, never inside a cd subshell, after a variable assignment or with &.\n"+
-		"Ship through horde ship <task dir> (it pushes the branch, opens the PR and runs the profile's Ship command outside the sandbox); the project's ship script started any other way runs sandboxed and fails.\n"+
+		"Ship through horde ship <task dir> (it pushes the branch, opens the PR and runs the profile's Ship command outside the sandbox); the project's ship script started any other way runs sandboxed and fails.\n"+shipNone+
 		"A line holding git -C, a backtick or $( stays sandboxed: run git fetch and git push in the tree itself, and give a profile value with a backtick or $( as horde profile set <key> --value-file <file under .horde/>, and a feedback text with a backtick or $(, or a long one, as horde feedback --file <file under .horde/>.\n"+
 		"Never run git merge, pull, checkout, reset or rebase in any tree (the permission rules refuse them): horde sync updates the main checkout.\n"+
 		"A change to a user-level skill (~/.claude/skills), a hook or managed settings goes to the claude-policy session with horde tell; a skill a repository owns (delegate: horde) goes to that repository's dispatcher; never to another peer session.\n"+
@@ -443,7 +455,10 @@ func beckSettings(main, beckDir string, closed []string) map[string]any {
 		},
 		"permissions": map[string]any{"deny": append(edit, beckGitDeny()...)},
 		// horde spawn refuses the beck's own repository by it
-		"env": map[string]any{beckRepoEnv: main},
+		// private caches the sandbox lets it write: uv and go fail on their default ones (2026-12-18); no executor builds from them
+		"env": map[string]any{beckRepoEnv: main,
+			"UV_CACHE_DIR": filepath.Join(beckCacheDir(main), "uv"),
+			"GOCACHE":      filepath.Join(beckCacheDir(main), "go-build")},
 	}
 }
 

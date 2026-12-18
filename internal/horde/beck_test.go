@@ -157,7 +157,7 @@ func TestBeckSettingsContent(t *testing.T) {
 		Env         map[string]string
 	}
 	readJSON(t, p.settings, &s)
-	if !reflect.DeepEqual(s.Env, map[string]string{"HORDE_BECK_REPO": main}) { // horde spawn refuses the beck's own repository by it
+	if s.Env["HORDE_BECK_REPO"] != main || len(s.Env) != 3 { // horde spawn refuses the beck's own repository by it
 		t.Errorf("env = %q", s.Env)
 	}
 	if !slices.Contains(s.Sandbox.ExcludedCommands, "horde spawn *") {

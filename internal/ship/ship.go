@@ -169,6 +169,18 @@ var (
 
 // ShipCommand reads the ship command from the profile; "" means the project has none.
 func ShipCommand(profile string) string {
+	v := shipValue(profile)
+	if strings.EqualFold(v, "none") || strings.HasPrefix(v, "TODO") {
+		return ""
+	}
+	return v
+}
+
+// ShipCommandNone reports an explicit `none` (labelled or quoted forms included); TODO and an absent line are not.
+func ShipCommandNone(profile string) bool { return strings.EqualFold(shipValue(profile), "none") }
+
+// shipValue is the Ship command line's value with comment and quotes stripped, "" when absent.
+func shipValue(profile string) string {
 	data, _ := os.ReadFile(profile)
 	for _, line := range strings.Split(string(data), "\n") {
 		if !strings.HasPrefix(line, "Ship command") {
@@ -185,9 +197,6 @@ func ShipCommand(profile string) string {
 		v = strings.TrimSpace(repo.CommentRe.ReplaceAllString(strings.TrimSpace(v), ""))
 		if len(v) >= 2 && strings.ContainsRune("\"'`", rune(v[0])) && v[len(v)-1] == v[0] {
 			v = strings.TrimSpace(v[1 : len(v)-1])
-		}
-		if v == "" || strings.EqualFold(v, "none") || strings.HasPrefix(v, "TODO") {
-			return ""
 		}
 		return v
 	}
