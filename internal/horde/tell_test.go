@@ -317,7 +317,7 @@ func TestTellStopCheckRuleReadsTheBriefMode(t *testing.T) {
 	for _, c := range []struct {
 		name, brief string
 		deliver     bool
-	}{{"subagent", "Mode: subagent\n", true}, {"session", "Mode: session\n", false}, {"no brief", "", false}, {"no mode line", "# Task\n", false}} {
+	}{{"subagent", "Mode: subagent\n", true}, {"Subagent capitalised", "Mode: Subagent\n", false}, {"session", "Mode: session\n", false}, {"no brief", "", false}, {"no mode line", "# Task\n", false}} {
 		for _, by := range []string{"tree", "session"} {
 			t.Run(c.name+" by "+by, func(t *testing.T) {
 				fake, main, msg := tellFake(t)
@@ -340,5 +340,28 @@ func TestTellStopCheckRuleReadsTheBriefMode(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// a lead on the task branch of its own open subagent task, in a real worktree, is no executor; a session task's executor there is
+func TestTellSubagentTaskBranchWorktree(t *testing.T) {
+	for _, c := range []struct {
+		mode    string
+		deliver bool
+	}{{"subagent", true}, {"session", false}} {
+		t.Run(c.mode, func(t *testing.T) {
+			fake, main, msg := tellFake(t)
+			testkit.Write(t, filepath.Join(os.Getenv("HORDE_HOME"), "repos"), "")
+			wt := filepath.Join(main, ".worktrees", "feature-task-T7")
+			testkit.Git(t, main, "worktree", "add", "-q", "-b", "feature/task/T7", wt)
+			testkit.Write(t, filepath.Join(main, ".horde", "tasks", "T7", "brief.md"), "# Task T7\n\n## Run config\nMode: "+c.mode+"\n")
+			testkit.Write(t, filepath.Join(fake, "rows-personal.json"), `[{"id":"me-1","title":"lead","tool":"claude","status":"running","status_source":"live"},
+{"id":"ad-1","title":"peer","tool":"claude","status":"idle","status_source":"live","path":"`+wt+`"}]`)
+			var out, errb bytes.Buffer
+			code := run([]string{"tell", "peer", "--message-file", msg}, &out, &errb)
+			if c.deliver && (code != 0 || !strings.Contains(out.String(), "tell: delivered")) || !c.deliver && (code != 1 || !strings.Contains(out.String(), "is a task executor (task T7")) {
+				t.Errorf("exit %d: %s%s", code, out.String(), errb.String())
+			}
+		})
 	}
 }

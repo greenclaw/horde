@@ -205,7 +205,7 @@ func tellExecutor(t tellRow, own string) (string, error) {
 		for _, wt := range wts {
 			id, onTask := strings.CutPrefix(strings.TrimPrefix(wt.Branch, "feature/"), "task/")
 			fi, err := os.Stat(filepath.Join(main, ".horde", "tasks", id))
-			if onTask && err == nil && fi.IsDir() && t.Path != "" &&
+			if onTask && err == nil && fi.IsDir() && t.Path != "" && !tellSubagent(main, id) &&
 				(repo.SamePath(wt.Path, t.Path) || strings.HasPrefix(repo.RealPath(t.Path), repo.RealPath(wt.Path)+string(filepath.Separator))) {
 				return "task " + id + ", in its worktree", nil
 			}
@@ -221,11 +221,9 @@ func tellExecutor(t tellRow, own string) (string, error) {
 				repo.FileExists(filepath.Join(main, ".horde", "tasks", d.Name(), "closed.json")) {
 				continue // a finished task has no executor
 			}
-			if bd, err := os.ReadFile(filepath.Join(main, ".horde", "tasks", d.Name(), "brief.md")); err == nil {
-				if m := report.ModeRe.FindStringSubmatch(string(bd)); m != nil && strings.EqualFold(m[1], "subagent") {
-					continue // a subagent runs in its lead's session and tree: the stop check names the lead, never an agent-deck executor
-				}
-			} // an unreadable brief or one without a Mode line keeps the checks below
+			if tellSubagent(main, d.Name()) {
+				continue // a subagent runs in its lead's session and tree: the stop check names the lead, never an agent-deck executor
+			}
 			var sc struct{ Session, Tree string }
 			data, err := os.ReadFile(filepath.Join(main, ".horde", "tasks", d.Name(), "stop-check.json"))
 			if err != nil || json.Unmarshal(data, &sc) != nil {
@@ -237,6 +235,17 @@ func tellExecutor(t tellRow, own string) (string, error) {
 		}
 	}
 	return "", nil
+}
+
+// tellSubagent: the task's brief says Mode: subagent, read as every other ModeRe caller reads it (exactly). An unreadable
+// brief or one without a Mode line is no subagent: the executor checks apply.
+func tellSubagent(main, id string) bool {
+	bd, err := os.ReadFile(filepath.Join(main, ".horde", "tasks", id, "brief.md"))
+	if err != nil {
+		return false
+	}
+	m := report.ModeRe.FindSubmatch(bd)
+	return m != nil && string(m[1]) == "subagent"
 }
 
 func tellLog(caller, t tellRow, profile, sum, result string, stderr io.Writer) {
