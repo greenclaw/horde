@@ -108,6 +108,8 @@ func TestBeckClassifyRefusalsLeaveProfile(t *testing.T) {
 		{"code dirs TODO with a default", "Beck: on\nCode dirs: TODO (default: backend, *.go)\n", []string{"tools/x.sh"}, nil, "", "Code dirs is TODO"},
 		{"code dirs TODO with a default, --on", "Beck: on\nCode dirs: TODO (default: backend, *.go)\n", []string{"tools/x.sh"}, []string{"--on"}, "", "Code dirs is TODO"},
 		{"unsafe name", beckOn, []string{"a,b/x.sh", "tools/x.sh"}, nil, "", "a,b"},
+		{"name the profile reader trims: space", beckOn, []string{" tools/x.sh"}, nil, "", "a name horde cannot list"},
+		{"name the profile reader trims: backtick", beckOn, []string{"`tools`/x.sh"}, nil, "", "a name horde cannot list"},
 		{"command check on the new lists", beckOn + "Ship command: sh NOTES.md\n", []string{"NOTES.md"}, nil, "", "NOTES.md"},
 		{"switch matching no session", beckOn, []string{"tools/x.sh"}, []string{"--on", "--name", "cli"}, "", "no dispatcher session matched"},
 		{"caller is a dispatcher", beckOn, []string{"tools/x.sh"}, nil, "set", "HORDE_BECK_REPO"},
@@ -174,11 +176,25 @@ func TestBeckClassifyRefusesChangedProfile(t *testing.T) {
 	edited := testkit.Read(t, profile) + "Ship command: none\n"
 	testkit.Write(t, profile, edited)
 	var out bytes.Buffer
-	if err := beckWriteClassified(p, &out); err == nil || !strings.Contains(err.Error(), "changed during this run") {
+	if err := beckWriteClassified(p, &out); err == nil || !strings.Contains(err.Error(), "changed during this run") || strings.Contains(err.Error(), "<nil>") {
 		t.Errorf("err = %v", err)
 	}
 	if testkit.Read(t, profile) != edited {
 		t.Errorf("the edit was overwritten")
+	}
+}
+
+// a name git C-quotes without -z (a double quote) classifies and settles: beckDenies reads the index as beckClassify does
+func TestBeckClassifiesQuotedName(t *testing.T) {
+	newBeckFake(t)
+	main := classifyRepo(t, beckOn, "a\"b/x.sh")
+	var out, errb bytes.Buffer
+	if code := run([]string{"dispatcher", "--settings-only", main}, &out, &errb); code != 0 || !strings.Contains(out.String(), "dispatcher: a\"b -> closed (Code dirs)") {
+		t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
+	}
+	out.Reset()
+	if code := run([]string{"dispatcher", "--settings-only", main}, &out, &errb); code != 0 || strings.Contains(out.String(), "->") {
+		t.Errorf("second run: exit %d: %s%s", code, out.String(), errb.String())
 	}
 }
 

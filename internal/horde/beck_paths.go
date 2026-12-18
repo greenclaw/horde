@@ -86,12 +86,12 @@ func beckDenies(main, profile string, code, open []string) ([]string, error) {
 		}
 	}
 	topCode, topOpen := beckTopLevel(code), beckTopLevel(open)
-	files, err := repo.GitOut("-c", "core.quotepath=off", "-C", main, "ls-files")
+	files, err := gitZ(main, "ls-files", "-z") // -z: git C-quotes some names (a double quote) even with core.quotepath=off
 	if err != nil {
 		return nil, err
 	}
 	tracked, unclassified := map[string]bool{}, []string{}
-	for _, f := range strings.Split(files, "\n") {
+	for _, f := range files {
 		name, _, _ := strings.Cut(f, "/")
 		if name == "" || tracked[name] {
 			continue

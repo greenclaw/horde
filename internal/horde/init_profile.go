@@ -126,12 +126,13 @@ func shipCandidates(root string) (candidates []string, hasOrigin bool) {
 }
 
 // topLevelOpen is the per-entry rule of horde init and of horde dispatcher's classification: ok false for a name
-// safeName refuses (never classified); open for docs, *.md and LICENSE* when they are regular files, and, except for the
+// safeName refuses or one with leading or trailing blanks or backticks (never classified); open for docs, *.md and LICENSE* when they are regular files, and, except for the
 // dispatcher (narrow), .horde, .planning and .claude; every other entry is code (fail closed). The dispatcher's rule is
 // narrow because a dispatcher can create and commit a top-level name after its start and must never open a directory:
 // docs opens there only as a directory, never as a symlink or submodule a dispatcher could point at code.
 func topLevelOpen(name string, isFile, isDir, narrow bool) (open, ok bool) {
-	if !safeName(name) {
+	// a name profileList would read back trimmed (blanks, backticks) never settles in a list: refused like an unsafe one
+	if !safeName(name) || strings.Trim(strings.TrimSpace(name), "`") != name {
 		return false, false
 	}
 	switch name {

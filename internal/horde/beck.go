@@ -452,8 +452,10 @@ func beckWriteClassified(p beckPlan, stdout io.Writer) error {
 		lines = append(lines, key+": "+profileField(p.classified, key))
 	}
 	// ponytail: a re-read, not a lock; the window left is the read-to-rename of one write
-	if now, err := os.ReadFile(p.profile); err != nil || string(now) != p.read {
-		return fmt.Errorf("%s changed during this run (or cannot be read: %v): nothing written; run horde dispatcher again", p.profile, err)
+	if now, err := os.ReadFile(p.profile); err != nil {
+		return fmt.Errorf("cannot read %s again before the write: %v: nothing written; add these lines by hand: %s", p.profile, err, strings.Join(lines, "; "))
+	} else if string(now) != p.read {
+		return fmt.Errorf("%s changed during this run: nothing written; run horde dispatcher again", p.profile)
 	}
 	if err := repo.WriteAtomic(p.profile, []byte(p.classified)); err != nil {
 		return fmt.Errorf("cannot write %s: %v; add these lines by hand: %s", p.profile, err, strings.Join(lines, "; "))
