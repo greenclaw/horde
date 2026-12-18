@@ -86,12 +86,12 @@ func beckDenies(main, profile string, code, open []string) ([]string, error) {
 		}
 	}
 	topCode, topOpen := beckTopLevel(code), beckTopLevel(open)
-	files, err := repo.GitOut("-c", "core.quotepath=off", "-C", main, "ls-files")
+	files, err := gitZ(main, "ls-files", "-z") // -z: git C-quotes some names (a double quote) even with core.quotepath=off
 	if err != nil {
 		return nil, err
 	}
 	tracked, unclassified := map[string]bool{}, []string{}
-	for _, f := range strings.Split(files, "\n") {
+	for _, f := range files {
 		name, _, _ := strings.Cut(f, "/")
 		if name == "" || tracked[name] {
 			continue
@@ -161,6 +161,64 @@ func beckDenies(main, profile string, code, open []string) ([]string, error) {
 		add(d)
 	}
 	return deny, nil
+}
+
+// beckUnclassified are the tracked top-level entries (from the index, git ls-files -s) that no top-level Code dirs or
+// Open dirs entry matches, in index order, each with whether the index holds it as a regular file or as a directory
+// (tracked paths under it).
+func beckUnclassified(main string, code, open []string) (names []string, isFile, isDir map[string]bool, err error) {
+	files, err := gitZ(main, "ls-files", "-s", "-z")
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	topCode, topOpen := beckTopLevel(code), beckTopLevel(open)
+	isFile, isDir = map[string]bool{}, map[string]bool{}
+	seen := map[string]bool{}
+	for _, f := range files {
+		meta, p, _ := strings.Cut(f, "\t")
+		name, _, inDir := strings.Cut(p, "/")
+		if name == "" || seen[name] {
+			continue
+		}
+		seen[name] = true
+		if !beckMatches(topCode, name) && !beckMatches(topOpen, name) {
+			mode, _, _ := strings.Cut(meta, " ")
+			names, isFile[name], isDir[name] = append(names, name), !inDir && isFileMode(mode), inDir
+		}
+	}
+	return names, isFile, isDir, nil
+}
+
+// beckClassify sorts the unclassified tracked top-level entries by horde init's rule, narrowed (topLevelOpen): the
+// names that go to Code dirs and to Open dirs. classify false (horde spawn) or a caller inside a dispatcher
+// (HORDE_BECK_REPO set) refuses as before; so does any entry with a name safeName refuses.
+func beckClassify(main, profile string, code, open []string, classify bool) (addCode, addOpen []string, err error) {
+	names, isFile, isDir, err := beckUnclassified(main, code, open)
+	if err != nil || len(names) == 0 {
+		return nil, nil, err
+	}
+	refusal := fmt.Sprintf("top-level entries in neither Code dirs nor Open dirs of %s (a new code dir would stay open): %s", profile, strings.Join(names, ", "))
+	switch {
+	case !classify:
+		return nil, nil, errors.New(refusal)
+	case os.Getenv("HORDE_BECK_REPO") != "":
+		return nil, nil, fmt.Errorf("%s; HORDE_BECK_REPO is set, so the caller is a dispatcher, which never classifies entries: the owner runs horde dispatcher", refusal)
+	}
+	var unsafe []string
+	for _, n := range names {
+		switch isOpen, ok := topLevelOpen(n, isFile[n], isDir[n], true); {
+		case !ok:
+			unsafe = append(unsafe, n)
+		case isOpen:
+			addOpen = append(addOpen, n)
+		default:
+			addCode = append(addCode, n)
+		}
+	}
+	if len(unsafe) > 0 {
+		return nil, nil, fmt.Errorf("top-level entries in neither Code dirs nor Open dirs of %s, with a name horde cannot list in a profile: %s", profile, strings.Join(unsafe, ", "))
+	}
+	return addCode, addOpen, nil
 }
 
 // beckHolds tells whether one of paths lies strictly under d.

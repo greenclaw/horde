@@ -99,7 +99,7 @@ func TestBeckSwitchTwoBecks(t *testing.T) {
 	if p := testkit.Read(t, filepath.Join(main, ".horde", "profile.md")); !strings.Contains(p, "Beck: on\n") {
 		t.Errorf("profile after --off --name:\n%s", p)
 	}
-	if _, err := beckPrepare(main, false); err != nil {
+	if _, err := beckPrepare(main, false, false); err != nil {
 		t.Errorf("a start after --off --name: %v", err)
 	}
 	out.Reset()

@@ -56,7 +56,7 @@ func TestInitFillsProfileUvNoRemote(t *testing.T) {
 	if strings.Contains(got, "\nOther:") {
 		t.Errorf("Other line must be deleted:\n%s", got)
 	}
-	if _, err := beckPrepare(mainDir, false); err != nil {
+	if _, err := beckPrepare(mainDir, false, false); err != nil {
 		t.Errorf("horde beck checks refuse the derived profile: %v", err)
 	}
 	want := "confirm the derived lines Setup, Smoke, Ship command and Reviewer standard of " + profile + " with the owner (horde profile set)"
@@ -247,7 +247,7 @@ func TestInitTODONamesKeepBeckCoverage(t *testing.T) {
 	wantLines(t, got,
 		"Code dirs: src, TODO <!-- derived: every top-level entry that is not docs-like (fail closed) -->",
 		"Open dirs: .horde, TODO.md <!-- derived: docs-like top-level entries and .horde -->")
-	if _, err := beckPrepare(mainDir, false); err != nil {
+	if _, err := beckPrepare(mainDir, false, false); err != nil {
 		t.Errorf("horde beck checks refuse: %v", err)
 	}
 }
