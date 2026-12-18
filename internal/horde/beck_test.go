@@ -142,7 +142,7 @@ func readJSON(t *testing.T, path string, v any) {
 func TestBeckSettingsContent(t *testing.T) {
 	newBeckFake(t)
 	main := beckRepo(t, beckOn)
-	p, err := beckPrepare(main, false)
+	p, err := beckPrepare(main, false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -258,7 +258,7 @@ func bashRuleMatches(rule, cmd string) bool {
 func TestBeckGitDenyRules(t *testing.T) {
 	newBeckFake(t)
 	main := beckRepo(t, beckOn)
-	p, err := beckPrepare(main, false)
+	p, err := beckPrepare(main, false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -357,7 +357,7 @@ func TestBeckRefusals(t *testing.T) {
 				testkit.Write(t, filepath.Join(main, c.extra), "x\n")
 				testkit.Git(t, main, "add", "-A")
 			}
-			if _, err := beckPrepare(main, false); err == nil || !strings.Contains(err.Error(), c.want) {
+			if _, err := beckPrepare(main, false, false); err == nil || !strings.Contains(err.Error(), c.want) {
 				t.Fatalf("err = %v, want it to contain %q", err, c.want)
 			}
 		})
@@ -367,7 +367,7 @@ func TestBeckRefusals(t *testing.T) {
 func TestBeckOpenDirsDefaultHolds(t *testing.T) {
 	newBeckFake(t) // no Open dirs line: docs and .horde are open, so main.go, backend and docs all classify
 	main := beckRepo(t, "Beck: on\nCode dirs: backend, *.go\n")
-	if _, err := beckPrepare(main, false); err != nil {
+	if _, err := beckPrepare(main, false, false); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -627,7 +627,7 @@ func TestBeckSettingsHonourConfigDir(t *testing.T) {
 	main := beckRepo(t, beckOn)
 	cfg := filepath.Join(t.TempDir(), "cfg")
 	t.Setenv("CLAUDE_CONFIG_DIR", cfg)
-	p, err := beckPrepare(main, false)
+	p, err := beckPrepare(main, false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -670,11 +670,11 @@ func TestBeckUserSettingsRefused(t *testing.T) {
 				t.Fatal(err)
 			}
 			testkit.Write(t, path, bad)
-			if _, err := beckPrepare(main, false); err == nil || !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), c.want) {
+			if _, err := beckPrepare(main, false, false); err == nil || !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), c.want) {
 				t.Fatalf("err = %v, want the file %s and %q", err, path, c.want)
 			}
 			testkit.Write(t, path, `{"permissions":{"allow":["Write(//x)"]}}`)
-			if _, err := beckPrepare(main, false); err == nil || !strings.Contains(err.Error(), "Write(//x)") {
+			if _, err := beckPrepare(main, false, false); err == nil || !strings.Contains(err.Error(), "Write(//x)") {
 				t.Errorf("user Write allow: err = %v", err)
 			}
 		})
@@ -696,7 +696,7 @@ func TestBeckUnreadableSettingsRefuse(t *testing.T) {
 		if err := os.Chmod(path, 0); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := beckPrepare(main, false); err == nil || !strings.Contains(err.Error(), "cannot read "+path) {
+		if _, err := beckPrepare(main, false, false); err == nil || !strings.Contains(err.Error(), "cannot read "+path) {
 			t.Errorf("%s: err = %v, want a refusal naming the file", rel, err)
 		}
 		os.Remove(path)
@@ -707,7 +707,7 @@ func TestBeckUnreadableSettingsRefuse(t *testing.T) {
 		t.Fatal(err)
 	}
 	testkit.Write(t, deep, `{"sandbox":{"excludedCommands":["x"]}}`)
-	if _, err := beckPrepare(main, false); err != nil {
+	if _, err := beckPrepare(main, false, false); err != nil {
 		t.Errorf("a settings file two levels under .worktrees is outside the covered depth: %v", err)
 	}
 }
@@ -727,7 +727,7 @@ func TestBeckProjectSettingsRefused(t *testing.T) {
 				t.Fatal(err)
 			}
 			testkit.Write(t, filepath.Join(main, c.path), c.content)
-			_, err := beckPrepare(main, false)
+			_, err := beckPrepare(main, false, false)
 			if err == nil || !strings.Contains(err.Error(), c.want) || !strings.Contains(err.Error(), c.path) {
 				t.Fatalf("err = %v, want the file %s and %q", err, c.path, c.want)
 			}
@@ -739,7 +739,7 @@ func TestBeckProjectSettingsRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	testkit.Write(t, filepath.Join(main, ".claude", "settings.json"), `{"permissions":{"allow":["Bash(ls)"]},"sandbox":{"excludedCommands":[]}}`)
-	if _, err := beckPrepare(main, false); err != nil {
+	if _, err := beckPrepare(main, false, false); err != nil {
 		t.Errorf("harmless project settings refused: %v", err)
 	}
 }
