@@ -126,7 +126,11 @@ func TestDoneEventsMarkOnlyTheSuccessNotice(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, e := range doneEvents(st, func(string, ...any) {}) {
+	evs := doneEvents(st, func(string, ...any) {})
+	if len(evs) != 2 {
+		t.Fatalf("got %d events, want 2", len(evs))
+	}
+	for _, e := range evs {
 		if want := strings.HasSuffix(e.taskDir, "/a"); e.noForward != want {
 			t.Fatalf("%s noForward=%v", e.taskDir, e.noForward)
 		}
