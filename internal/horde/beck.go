@@ -692,6 +692,7 @@ func beckStart(main, abs, title, profileFlag string, foreign bool, pass []string
 	if err := beckWriteClassified(p, stdout); err != nil {
 		return fail("%v", err)
 	}
+	beckWarnLeads(main, profile, stdout)
 	launch := append([]string{"launch", "-c", "claude", "-t", title, "-g", filepath.Base(main),
 		"-model", "opus", "-effort", "high", "-no-parent", "-json", "-extra-arg", "--settings", "-extra-arg", p.settings,
 		"-instructions-file", p.role}, pass...)
@@ -709,6 +710,33 @@ func beckStart(main, abs, title, profileFlag string, foreign bool, pass []string
 	}
 	fmt.Fprintf(stdout, "dispatcher: launched with %s\n", p.settings)
 	return 0
+}
+
+// beckWarnLeads prints one warning line per other live coordinator session of main's repository (executors excepted) in
+// profile, the repository's own dispatchers excepted: two coordinators could brief and integrate the same code. A warning only; a failed read is one line too.
+func beckWarnLeads(main, profile string, stdout io.Writer) {
+	d, err := deck.ReadDeck()
+	var leads []deck.DeckSession
+	if err == nil {
+		leads, err = deck.LeadSessionsIn(main, profile, d, func(f string, a ...any) {
+			fmt.Fprintf(stdout, "dispatcher: warning: %s\n", fmt.Sprintf(f, a...))
+		})
+	}
+	if err != nil {
+		fmt.Fprintf(stdout, "dispatcher: warning: could not list the repository's sessions: %v\n", err)
+		return
+	}
+	for _, s := range leads {
+		if isBeckTitle(main, s.Title) { // several dispatchers of one repository (--name) are a supported setup
+			continue
+		}
+		own := ""
+		if s.ID == os.Getenv("AGENTDECK_INSTANCE_ID") {
+			own = " (this session)"
+		}
+		fmt.Fprintf(stdout, "dispatcher: warning: another coordinator session is live in this repository: %s%s (%s, profile %s); retire it (agent-deck -p %s session stop %s) or hand its work over to the dispatcher\n",
+			s.Title, own, s.ID, s.Profile, s.Profile, s.Title)
+	}
 }
 
 // beckSwitch flips "Beck:" in the profile and moves the repository's beck sessions: on sets --settings and the role text,

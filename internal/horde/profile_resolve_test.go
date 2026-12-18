@@ -37,6 +37,11 @@ func everyCallNames(t *testing.T, f *beckFake, profile string) {
 		}
 		j := strings.Join(tail, " ")
 		resolved = resolved || len(c) > 1 && c[0] == "-p" && c[1] == profile && j != "session current --json" && j != "list --json -all"
+		// after the resolution only the other-coordinator warning's deck read (deck.ReadDeck: profile list, then list --json -all
+		// through agent-deck's default profile, the fake's "default") may name another profile
+		if resolved && j == "list --json -all" && len(c) > 1 && c[1] == "default" || resolved && strings.Join(c, " ") == "profile list --json" {
+			continue
+		}
 		if !resolved && (j == "list --json -all" && len(c) > len(tail) || strings.Join(c, " ") == "profile list --json" || j == "session current --json" && len(c) > len(tail)) {
 			continue
 		}
