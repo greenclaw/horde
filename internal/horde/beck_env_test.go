@@ -31,6 +31,9 @@ func TestBeckRoleShipNone(t *testing.T) {
 		beckOn + "Ship command: merge\n":     false,
 		beckOn + "Ship command: make ship\n": false,
 		beckOn:                               false,
+		beckOn + "Ship command (the lead runs it): none <!-- c -->\n": true,
+		beckOn + "Ship command: \"none\"\n":                           true,
+		beckOn + "Ship command: TODO\n":                               false,
 	} {
 		main := beckRepo(t, profile)
 		p, err := beckPrepare(main, false, false)

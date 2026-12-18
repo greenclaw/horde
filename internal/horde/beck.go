@@ -15,6 +15,7 @@ import (
 	"horde/internal/deck"
 	"horde/internal/repo"
 	"horde/internal/report"
+	"horde/internal/ship"
 )
 
 const beckUsage = "usage: horde dispatcher [--name <part>] [--on|--off [--session <id> [--force]]|--settings-only|--profile <agent-deck profile>] [dir] [-- agent-deck launch flags]\n       --name <part> ([a-z0-9-]+) titles the dispatcher <repo>-<part>-dispatcher; with --on/--off it switches that dispatcher only (not with --session or --settings-only)\n       --session names a session whose title is not a dispatcher title of the repository only together with --force\n       horde beck is the old name of horde dispatcher"
@@ -200,6 +201,10 @@ type beckPlan struct {
 // beckCacheRoot is the directory the sandbox lets a dispatcher write (probed 2026-12-18); the same form on every platform.
 const beckCacheRoot = "/private/tmp/claude"
 
+func beckCacheDir(main string) string {
+	return filepath.Join(beckCacheRoot, "horde-dispatcher-"+beckID(main))
+}
+
 // beckID names the repository's files in <data dir>/beck.
 func beckID(main string) string {
 	return strings.Trim(report.NonAlnumRe.ReplaceAllString(strings.ToLower(filepath.Base(main)), "-"), "-") + "-" + repo.Sum(main)[:6]
@@ -298,6 +303,12 @@ func beckPrepareFirst(main string, forceOn, classify, todoOn bool) (beckPlan, er
 		return p, err
 	}
 	dir = repo.RealPath(dir)
+	// the dispatcher's private caches (beckSettings env): made here with mode 0700 so no other user creates them first
+	for _, sub := range []string{"uv", "go-build"} {
+		if err := os.MkdirAll(filepath.Join(beckCacheDir(main), sub), 0o700); err != nil {
+			return p, err
+		}
+	}
 	p.settings, p.role = filepath.Join(dir, p.id+".json"), filepath.Join(dir, p.id+".md")
 	if strings.ContainsAny(p.settings, " \t") {
 		return p, fmt.Errorf("settings path %s has whitespace: agent-deck stores --settings as a split string", p.settings)
@@ -310,7 +321,7 @@ func beckPrepareFirst(main string, forceOn, classify, todoOn bool) (beckPlan, er
 		return p, err
 	}
 	shipNone := ""
-	if strings.EqualFold(profileField(text, "Ship command"), "none") {
+	if ship.ShipCommandNone(profile) {
 		shipNone = "With Ship command none, push the task branch in its own tree and open the pull request with gh pr create --head <branch>; the project's own ship script runs sandboxed and may fail on git files of other worktrees.\n"
 	}
 	role := fmt.Sprintf("You are the dispatcher of %s (%s), launched by horde dispatcher.\n"+
@@ -452,8 +463,8 @@ func beckSettings(main, beckDir string, closed []string) map[string]any {
 		// horde spawn refuses the beck's own repository by it
 		// private caches the sandbox lets it write: uv and go fail on their default ones (2026-12-18); no executor builds from them
 		"env": map[string]any{beckRepoEnv: main,
-			"UV_CACHE_DIR": filepath.Join(beckCacheRoot, "horde-dispatcher-"+beckID(main), "uv"),
-			"GOCACHE":      filepath.Join(beckCacheRoot, "horde-dispatcher-"+beckID(main), "go-build")},
+			"UV_CACHE_DIR": filepath.Join(beckCacheDir(main), "uv"),
+			"GOCACHE":      filepath.Join(beckCacheDir(main), "go-build")},
 	}
 }
 
