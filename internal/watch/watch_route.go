@@ -69,8 +69,8 @@ func routeExec(ee execEvent, wd *watchDeck, state *watchState, forward bool, war
 			warn("%s: %s and no live non-executor session in %s%s", taskID, note, ee.repoMain, age)
 			return execRoute{}, false
 		}
-		// only a session already offered this event can keep it past the day: without offers the backlog reads nothing more
-		if !forward || !fresh && len(state.Offers[ee.event.id]) == 0 {
+		// only a live session already offered this event can keep it past the day: otherwise the backlog reads nothing more
+		if !forward || !fresh && !wd.liveOffered(state.Offers[ee.event.id]) {
 			return plain()
 		}
 		// a session already offered this event keeps it (its retries and limits), even once the source is a day old
@@ -140,6 +140,19 @@ func routeExec(ee execEvent, wd *watchDeck, state *watchState, forward bool, war
 		return fallback(fmt.Sprintf("lead session %s not live: %s", leadTitle, strings.Join(notLive, "; ")))
 	}
 	return fallback(fmt.Sprintf("lead session %s not found", leadTitle))
+}
+
+// liveOffered says whether a session offers names is live (an earlier fallback pick; the task repository's own leads
+// are not live once the fallback is reached). An unreadable status counts as not live.
+func (wd *watchDeck) liveOffered(offers map[string]*watchOffer) bool {
+	for _, s := range wd.Deck.All {
+		if offers[s.ID] != nil {
+			if ok, _ := wd.live(s); ok {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // profileFallback picks one live non-executor lead of another registered repository in the lead profile: a dispatcher

@@ -120,6 +120,24 @@ func TestWatchExecOldClaimReadsNoOtherRepository(t *testing.T) {
 	}
 }
 
+// The backlog offered only to its own lead, now gone (e.g. given up after composer_blocked), reads no other
+// repository either.
+func TestWatchExecOldClaimOfferedToItsDeadLeadReadsNoOtherRepository(t *testing.T) {
+	r, id, _ := forwardRig(t, time.Now().Add(-25*time.Hour))
+	s := r.state()
+	if s.Offers == nil {
+		s.Offers = map[string]map[string]*watchOffer{}
+	}
+	s.Offers[id] = map[string]*watchOffer{"lead-1": {Failed: 3, Retry: true}}
+	saveTestState(t, r, s)
+	gone := filepath.Join(t.TempDir(), "gone")
+	reg := testkit.Read(t, filepath.Join(r.home, "repos"))
+	testkit.Write(t, filepath.Join(r.home, "repos"), reg+gone+"\n")
+	if out := r.tick(); strings.Contains(out, "profile fallback: lead sessions of") || !strings.Contains(out, "and no live non-executor session in") {
+		t.Fatalf("the backlog read other repositories or lost its warn line:\n%s", out)
+	}
+}
+
 // Only another profile has a live lead: nothing is sent, one warn line per 30 minutes names the event.
 func TestWatchExecNobodyToForwardToWarnsEveryHalfHour(t *testing.T) {
 	r, id, _ := forwardRig(t, time.Now())
