@@ -9,16 +9,20 @@ import (
 )
 
 // unquotedGlob is the first word of a shell command holding *, ? or [ outside single and double quotes, not escaped
-// with a backslash and not inside $(...); the bare test words [, ], [[ and ]] are not globs.
+// with a backslash and not inside $(...), $((...)), `...` or a $ expansion ($?, $*, ${x:-*}); | ; & ( ) split words.
+// A command with [[ or case is skipped: zsh does not expand the patterns there. The bare test words [ and ] are not globs.
 func unquotedGlob(cmd string) string {
+	if strings.Contains(cmd, "[[") || strings.HasPrefix(strings.TrimSpace(cmd), "case ") {
+		return ""
+	}
 	var word strings.Builder
 	var glob, started bool
-	var quote byte
-	depth := 0 // inside $( ... )
+	var quote, subQuote byte // quote: around a word; subQuote: inside $(...) or backticks
+	depth, brace, tick := 0, 0, false
 	first := ""
 	end := func() {
 		if started && glob && first == "" {
-			if w := word.String(); w != "[" && w != "]" && w != "[[" && w != "]]" {
+			if w := word.String(); w != "[" && w != "]" {
 				first = w
 			}
 		}
@@ -28,11 +32,28 @@ func unquotedGlob(cmd string) string {
 	for i := 0; i < len(cmd); i++ {
 		c := cmd[i]
 		switch {
-		case depth > 0:
-			if c == '(' {
+		case subQuote != 0:
+			if c == subQuote {
+				subQuote = 0
+			} else if c == '\\' && subQuote == '"' {
+				i++
+			}
+		case depth > 0 || tick:
+			switch {
+			case c == '\'' || c == '"':
+				subQuote = c
+			case c == '\\':
+				i++
+			case c == '`' && tick:
+				tick = false
+			case c == '(' && depth > 0:
 				depth++
-			} else if c == ')' {
+			case c == ')' && depth > 0:
 				depth--
+			}
+		case brace > 0:
+			if c == '}' {
+				brace--
 			}
 		case quote != 0:
 			word.WriteByte(c)
@@ -50,10 +71,18 @@ func unquotedGlob(cmd string) string {
 		case c == '\'' || c == '"':
 			started, quote = true, c
 			word.WriteByte(c)
-		case c == '$' && i+1 < len(cmd) && cmd[i+1] == '(':
-			started, depth = true, 1
-			i++
-		case c == ' ' || c == '\t':
+		case c == '`':
+			started, tick = true, true
+		case c == '$' && i+1 < len(cmd):
+			started = true
+			switch n := cmd[i+1]; {
+			case n == '(':
+				depth = 1
+			case n == '{':
+				brace = 1
+			}
+			i++ // the char after $ ($? $* $# $1) is no pattern
+		case c == ' ' || c == '\t' || c == '|' || c == ';' || c == '&' || c == '(' || c == ')':
 			end()
 		default:
 			started = true
