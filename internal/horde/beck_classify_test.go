@@ -104,9 +104,6 @@ func TestBeckClassifyRefusalsLeaveProfile(t *testing.T) {
 		env           string
 		want          string
 	}{
-		{"code dirs TODO", "Beck: on\nCode dirs: TODO\n", []string{"tools/x.sh"}, nil, "", "Code dirs is TODO"},
-		{"code dirs TODO with a default", "Beck: on\nCode dirs: TODO (default: backend, *.go)\n", []string{"tools/x.sh"}, nil, "", "Code dirs is TODO"},
-		{"code dirs TODO with a default, --on", "Beck: on\nCode dirs: TODO (default: backend, *.go)\n", []string{"tools/x.sh"}, []string{"--on"}, "", "Code dirs is TODO"},
 		{"unsafe name", beckOn, []string{"a,b/x.sh", "tools/x.sh"}, nil, "", "a,b"},
 		{"name the profile reader trims: space", beckOn, []string{" tools/x.sh"}, nil, "", "a name horde cannot list"},
 		{"name the profile reader trims: backtick", beckOn, []string{"`tools`/x.sh"}, nil, "", "a name horde cannot list"},
@@ -223,6 +220,134 @@ func TestSpawnDoesNotClassify(t *testing.T) {
 	before := testkit.Read(t, profile)
 	var out, errb bytes.Buffer
 	if code := run([]string{"spawn", main, "--message-file", msg}, &out, &errb); code != 1 || !strings.Contains(out.String(), "neither Code dirs nor Open dirs") {
+		t.Errorf("exit %d: %s%s", code, out.String(), errb.String())
+	}
+	if testkit.Read(t, profile) != before || len(f.changes()) != 0 {
+		t.Errorf("spawn changed the profile or launched: %q", f.changes())
+	}
+}
+
+// firstRepo is a repository holding only the given tracked files and an untracked .horde/profile.md.
+func firstRepo(t *testing.T, profile string, files ...string) string {
+	t.Helper()
+	main, _ := testkit.Repo(t)
+	testkit.Git(t, main, "rm", "-q", "a.txt")
+	for _, f := range files {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(main, f)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		testkit.Write(t, filepath.Join(main, f), "x\n")
+	}
+	testkit.Git(t, main, "add", "-A")
+	testkit.Git(t, main, "commit", "-q", "-m", "files")
+	if err := os.MkdirAll(filepath.Join(main, ".horde"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, filepath.Join(main, ".horde", "profile.md"), "# profile\n"+profile)
+	return main
+}
+
+const firstTODO = "Dispatcher: TODO (default: off)\nCode dirs: TODO\nOpen dirs: TODO (default: docs, .horde)\n"
+
+var firstFiles = []string{"lib/x.go", "docs/d.md", "README.md", "conf/c.yml"}
+
+// the owner's first start on a profile horde init synced (every key TODO) classifies every entry, switches the
+// dispatcher on and starts, in one write
+func TestBeckFirstStartClassifiesTODOProfile(t *testing.T) {
+	f := newBeckFake(t)
+	t.Setenv("HORDE_BECK_REPO", "")
+	main := firstRepo(t, firstTODO, firstFiles...)
+	profile := filepath.Join(main, ".horde", "profile.md")
+	var out, errb bytes.Buffer
+	if code := run([]string{"dispatcher", main}, &out, &errb); code != 0 {
+		t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
+	}
+	want := "dispatcher: conf -> closed (Code dirs)\ndispatcher: lib -> closed (Code dirs)\ndispatcher: README.md -> open (Open dirs)\n" +
+		"dispatcher: Dispatcher -> on\ndispatcher: wrote " + profile + "\n"
+	if !strings.Contains(out.String(), want) {
+		t.Errorf("output lacks %q:\n%s", want, out.String())
+	}
+	text := testkit.Read(t, profile)
+	if profileField(text, "Dispatcher") != "on" || profileField(text, "Code dirs") != "conf, lib" || profileField(text, "Open dirs") != ".horde, docs, README.md" {
+		t.Errorf("profile:\n%s", text)
+	}
+	if len(f.launches()) != 1 {
+		t.Errorf("launches = %q", f.launches())
+	}
+	if deny := beckSettingsDeny(t, main); !slices.Contains(deny, main+"/lib") || !slices.Contains(deny, main+"/conf") || slices.Contains(deny, main+"/README.md") {
+		t.Errorf("denyWrite = %q", deny)
+	}
+}
+
+// what still refuses on a first-setup profile, and never writes it: an explicit off, --settings-only on a TODO
+// Dispatcher, a dispatcher caller (with or without entries to classify), horde spawn, and a classification that closes nothing
+func TestBeckFirstStartRefusals(t *testing.T) {
+	cases := []struct {
+		name, profile string
+		files         []string
+		args          []string
+		env           bool
+		want          string
+	}{
+		{"explicit off", strings.Replace(firstTODO, "TODO (default: off)", "Off", 1), firstFiles, nil, false, "Dispatcher is off"},
+		{"settings only", firstTODO, firstFiles, []string{"--settings-only"}, false, "Dispatcher is off"},
+		{"caller is a dispatcher", firstTODO, firstFiles, nil, true, "HORDE_BECK_REPO"},
+		{"caller is a dispatcher, nothing to classify", "Dispatcher: TODO (default: off)\nCode dirs: conf, lib\nOpen dirs: .horde, docs, README.md\n", firstFiles, nil, true, "HORDE_BECK_REPO"},
+		{"nothing closed", firstTODO, []string{"docs/d.md", "README.md"}, nil, false, "nothing closed"},
+		{"code dirs none", strings.Replace(firstTODO, "Code dirs: TODO", "Code dirs: none", 1), firstFiles, nil, false, "nothing closed"},
+		{"code dirs none, --on", strings.Replace(firstTODO, "Code dirs: TODO", "Code dirs: None", 1), firstFiles, []string{"--on"}, false, "nothing closed"},
+		{"nothing closed, --on", firstTODO, []string{"docs/d.md", "README.md"}, []string{"--on"}, false, "nothing closed"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newBeckFake(t)
+			main := firstRepo(t, c.profile, c.files...)
+			t.Setenv("HORDE_BECK_REPO", "")
+			if c.env {
+				t.Setenv("HORDE_BECK_REPO", main)
+			}
+			profile := filepath.Join(main, ".horde", "profile.md")
+			before := testkit.Read(t, profile)
+			var out, errb bytes.Buffer
+			if code := run(append(append([]string{"dispatcher"}, c.args...), main), &out, &errb); code != 1 || !strings.Contains(out.String(), c.want) {
+				t.Fatalf("exit %d, want 1 naming %q: %s%s", code, c.want, out.String(), errb.String())
+			}
+			if testkit.Read(t, profile) != before || len(f.changes()) != 0 {
+				t.Errorf("profile or sessions changed: %q\n%s", f.changes(), testkit.Read(t, profile))
+			}
+			if _, err := os.Stat(filepath.Join(os.Getenv("HORDE_HOME"), "beck", beckID(main)+".json")); c.env && err == nil {
+				t.Errorf("a dispatcher caller wrote the settings file")
+			}
+		})
+	}
+}
+
+// a first start that only switches the key on keeps a bare "Open dirs: TODO" (an empty list written as "" would read
+// as docs, .horde next time) and writes no classify row
+func TestBeckFirstStartKeyOnly(t *testing.T) {
+	newBeckFake(t)
+	t.Setenv("HORDE_BECK_REPO", "")
+	main := firstRepo(t, "Dispatcher: TODO (default: off)\nCode dirs: conf, lib\nOpen dirs: TODO\n", "lib/x.go", "conf/c.yml")
+	var out, errb bytes.Buffer
+	if code := run([]string{"dispatcher", main}, &out, &errb); code != 0 {
+		t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
+	}
+	text := testkit.Read(t, filepath.Join(main, ".horde", "profile.md"))
+	if profileField(text, "Dispatcher") != "on" || !strings.Contains(text, "\nOpen dirs: TODO\n") || strings.Contains(out.String(), "(Open dirs)") {
+		t.Errorf("profile:\n%s\nout:\n%s", text, out.String())
+	}
+	if log, err := os.ReadFile(filepath.Join(os.Getenv("HORDE_HOME"), "beck", "log.jsonl")); err == nil && strings.Contains(string(log), "classify") {
+		t.Errorf("classify row written: %s", log)
+	}
+}
+
+// horde spawn on a first-setup profile keeps beckPrepare's refusal (the owner launched once: the log row is there)
+func TestSpawnFirstSetupRefuses(t *testing.T) {
+	f, main, msg := spawnRepo(t, firstTODO)
+	profile := filepath.Join(main, ".horde", "profile.md")
+	before := testkit.Read(t, profile)
+	var out, errb bytes.Buffer
+	if code := run([]string{"spawn", main, "--message-file", msg}, &out, &errb); code != 1 || !strings.Contains(out.String(), "Dispatcher is off") {
 		t.Errorf("exit %d: %s%s", code, out.String(), errb.String())
 	}
 	if testkit.Read(t, profile) != before || len(f.changes()) != 0 {

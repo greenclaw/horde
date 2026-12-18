@@ -501,15 +501,19 @@ func TestBeckOffAndOn(t *testing.T) {
 	}
 }
 
-func TestBeckOnRefusedChangesNothing(t *testing.T) {
-	f := newBeckFake(t)
+// --on on a TODO Code dirs classifies every tracked entry (a classification that closes nothing refuses:
+// TestBeckFirstStartRefusals)
+func TestBeckOnClassifiesTODOCodeDirs(t *testing.T) {
+	newBeckFake(t)
+	t.Setenv("HORDE_BECK_REPO", "")
 	main := beckRepo(t, "Beck: off\nCode dirs: TODO\n")
 	var out, errb bytes.Buffer
-	if code := run([]string{"beck", "--on", main}, &out, &errb); code != 1 || !strings.Contains(out.String(), "Code dirs is TODO") {
-		t.Errorf("exit %d: %s", code, out.String())
+	if code := run([]string{"beck", "--on", main}, &out, &errb); code != 0 {
+		t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
 	}
-	if !strings.Contains(testkit.Read(t, filepath.Join(main, ".horde", "profile.md")), "Beck: off\n") || len(f.calls()) != 0 {
-		t.Errorf("--on changed something: calls %q", f.calls())
+	text := testkit.Read(t, filepath.Join(main, ".horde", "profile.md"))
+	if profileField(text, "Beck") != "on" || profileField(text, "Code dirs") != "backend, main.go" {
+		t.Errorf("profile:\n%s", text)
 	}
 }
 
