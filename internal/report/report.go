@@ -174,6 +174,18 @@ func bulletChecks(text string) []doneItem {
 	return out
 }
 
+// DoneCommands are the command checks of the brief's Done-when bullets as the ledger matches them, the push check
+// (whose one trailing placeholder is allowed) left out.
+func (b BriefInfo) DoneCommands() []string {
+	var out []string
+	for _, d := range b.doneWhen {
+		if d.Kind == "command" && !isPushCheck(d.Check) {
+			out = append(out, d.Check)
+		}
+	}
+	return out
+}
+
 // placeholderRe is a template placeholder such as <scratch dir>: no space just inside either angle, so the shell
 // redirections of "cmd < in > out" do not match.
 var placeholderRe = regexp.MustCompile(`<[^\s<>](?:[^<>\n]*[^\s<>])?>`)

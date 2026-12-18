@@ -281,6 +281,7 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 		return refuse("agent-deck launch: %v%s", err, cleanup)
 	}
 	reportMissingIDs("launch", main, briefPath, brief.Base, stdout, stderr) // only once a session exists: a refusal prints none
+	reportGlobs("launch", brief, stderr)
 	var out struct {
 		ID      string `json:"id"`
 		Branch  string `json:"worktree_branch"`
