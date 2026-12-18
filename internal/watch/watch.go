@@ -455,12 +455,9 @@ func (s *watchState) record(events []string, session string, outcome sendOutcome
 		} else if o.BlockedSince.IsZero() {
 			o.BlockedSince = time.Now()
 		}
-		if outcome == blocked {
-			if time.Since(o.BlockedSince) < blockedFor {
-				continue // the owner is typing there: retried on the next tick, not a failed attempt
-			}
-			o.BlockedSince = time.Now() // a day of blocked sends is one failed attempt; the next day is a new window
-		}
+		if outcome == blocked && time.Since(o.BlockedSince) < blockedFor {
+			continue // the owner is typing there: retried on the next tick, not a failed attempt
+		} // past the day each blocked send is a failed attempt (brief decision: 24h, then today's three-attempt rule)
 		if outcome == lost || outcome == blocked {
 			if o.Failed++; o.Failed == maxFailed {
 				log("%s: giving up on session %s after %d failed attempts", id, session, maxFailed)

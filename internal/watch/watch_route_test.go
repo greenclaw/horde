@@ -2,6 +2,8 @@ package watch
 
 import (
 	"encoding/json"
+	"fmt"
+	"slices"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -87,6 +89,37 @@ func TestWatchExecOldClaimIsNotForwarded(t *testing.T) {
 	}
 }
 
+// A notice whose source time is unknown (here: srcAt zero) is not forwarded and its warn line says why.
+func TestWatchExecUnknownSourceTimeIsNamed(t *testing.T) {
+	r, _, taskDir := forwardRig(t, time.Now(),
+		fakeFullSession{id: "b-lead", title: "b-lead", profile: "personal", status: "waiting"},
+	)
+	wd, err := readWatchDeck()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var warns []string
+	warn := func(f string, a ...any) { warns = append(warns, fmt.Sprintf(f, a...)) }
+	ee := execEvent{event: watchEvent{id: "ex-unknown"}, kind: "launch", taskDir: repo.Canon(taskDir), repoMain: repo.Canon(r.main)}
+	if rt, ok := routeExec(ee, wd, &watchState{}, true, warn); ok {
+		t.Fatalf("forwarded to %+v", rt.sessions)
+	}
+	if !slices.ContainsFunc(warns, func(w string) bool { return strings.HasSuffix(w, "(source time unknown: not forwarded)") }) {
+		t.Fatalf("warns: %q", warns)
+	}
+}
+
+// The backlog (a day old, never offered) reads no other repository: a broken registry entry adds no warn line.
+func TestWatchExecOldClaimReadsNoOtherRepository(t *testing.T) {
+	r, _, _ := forwardRig(t, time.Now().Add(-25*time.Hour))
+	gone := filepath.Join(t.TempDir(), "gone")
+	reg := testkit.Read(t, filepath.Join(r.home, "repos"))
+	testkit.Write(t, filepath.Join(r.home, "repos"), reg+gone+"\n")
+	if out := r.tick(); strings.Contains(out, "profile fallback: lead sessions of") {
+		t.Fatalf("the backlog read other repositories:\n%s", out)
+	}
+}
+
 // Only another profile has a live lead: nothing is sent, one warn line per 30 minutes names the event.
 func TestWatchExecNobodyToForwardToWarnsEveryHalfHour(t *testing.T) {
 	r, id, _ := forwardRig(t, time.Now())
@@ -137,7 +170,7 @@ func TestWatchComposerBlockedIsRetriedUntilItLands(t *testing.T) {
 	}
 }
 
-// A draft that blocks the lead for a day: then each blocked send is a failed attempt as before.
+// A draft that blocks the lead for a day: then each blocked send is a failed attempt under the three-attempt rule.
 func TestWatchComposerBlockedCountsAfterADay(t *testing.T) {
 	r, id := twoLeads(t, composerBlocked)
 	r.tick()
@@ -145,19 +178,13 @@ func TestWatchComposerBlockedCountsAfterADay(t *testing.T) {
 	if r.to(id, "a").Failed != 0 || r.to(id, "a").BlockedSince.IsZero() {
 		t.Fatalf("%+v", r.to(id, "a"))
 	}
+	r.age(25 * time.Hour)
 	var out strings.Builder
-	for day := 1; day <= 3; day++ { // each day of blocked sends is one failed attempt, and a new window starts
-		r.age(25 * time.Hour)
+	for range 4 {
 		out.WriteString(r.tick())
-		out.WriteString(r.tick())
-		if o := r.to(id, "a"); o.Failed != day {
-			t.Fatalf("day %d: %+v:\n%s", day, o, out.String())
-		}
 	}
-	out.WriteString(r.tick())
-	sends := strings.Count(testkit.Read(t, filepath.Join(r.fake, "log")), "--message-file - a\n")
-	if strings.Count(out.String(), id+": giving up on session a after 3 failed attempts") != 1 || !strings.Contains(out.String(), "deliver "+id+" -> a (default): retry after composer_blocked") {
-		t.Fatalf("%d sends:\n%s", sends, out.String())
+	if r.to(id, "a").Failed != 3 || strings.Count(out.String(), id+": giving up on session a after 3 failed attempts") != 1 {
+		t.Fatalf("%+v:\n%s", r.to(id, "a"), out.String())
 	}
 	if again := r.tick(); strings.Contains(again, "deliver "+id+" -> a") {
 		t.Fatalf("sent after giving up:\n%s", again)

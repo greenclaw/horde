@@ -61,15 +61,22 @@ func routeExec(ee execEvent, wd *watchDeck, state *watchState, forward bool, war
 			return execRoute{sessions: leads, note: note, why: "repo lead"}, true
 		}
 		fresh := !ee.srcAt.IsZero() && time.Since(ee.srcAt) < forwardMaxAge
-		if !forward {
-			warn("%s: %s and no live non-executor session in %s", taskID, note, ee.repoMain)
+		plain := func() (execRoute, bool) {
+			age := ""
+			if forward && ee.srcAt.IsZero() {
+				age = " (source time unknown: not forwarded)"
+			}
+			warn("%s: %s and no live non-executor session in %s%s", taskID, note, ee.repoMain, age)
 			return execRoute{}, false
+		}
+		// only a session already offered this event can keep it past the day: without offers the backlog reads nothing more
+		if !forward || !fresh && len(state.Offers[ee.event.id]) == 0 {
+			return plain()
 		}
 		// a session already offered this event keeps it (its retries and limits), even once the source is a day old
 		s, sticky, why := wd.profileFallback(ee.repoMain, leadTitle, repoProfiles, state.Offers[ee.event.id], warn)
 		if !sticky && !fresh {
-			warn("%s: %s and no live non-executor session in %s", taskID, note, ee.repoMain)
-			return execRoute{}, false
+			return plain()
 		}
 		if why != "" {
 			if _, logged := state.NoRoute[ee.event.id]; !logged {
