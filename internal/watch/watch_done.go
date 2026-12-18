@@ -297,7 +297,7 @@ func doneEvents(state *watchState, warn func(string, ...any)) []execEvent {
 			continue
 		}
 		ev := watchEvent{id: id, repo: filepath.Base(n.Repo), repoPath: n.Repo, text: n.Text, oneShot: true}
-		evs = append(evs, execEvent{event: ev, kind: "done", taskDir: taskDir, repoMain: n.Repo})
+		evs = append(evs, execEvent{event: ev, kind: "done", taskDir: taskDir, repoMain: n.Repo, srcAt: n.At})
 	}
 	return evs
 }

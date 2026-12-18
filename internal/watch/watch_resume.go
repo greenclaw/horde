@@ -82,7 +82,11 @@ func resumeExecutor(taskID, taskDir, repoCanon string, sc report.StopCheck, hasS
 			text:     fmt.Sprintf("%s: executor stopped on an API overload and was not resumed (%s); look: horde status %s", taskID, rs.Notice, taskDir),
 			oneShot:  true,
 		}
-		return execEvent{event: ev, kind: "resume", taskDir: taskDir, repoMain: repoCanon, execSess: execSess, hasExec: true}, true, false
+		at, err := time.Parse(time.RFC3339Nano, rs.ErrorAt)
+		if err != nil {
+			at = rs.FirstSeen
+		}
+		return execEvent{event: ev, kind: "resume", taskDir: taskDir, repoMain: repoCanon, execSess: execSess, hasExec: true, srcAt: at}, true, false
 	}
 	lastFailed := func() bool {
 		o := state.Offers[rs.Last][execSess.ID]
