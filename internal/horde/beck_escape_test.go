@@ -30,7 +30,7 @@ func escapeRepo(t *testing.T, profile string, untracked ...string) string {
 // escapeDenies are the sandbox denyWrite entries and the Edit deny rules of main's beck settings.
 func escapeDenies(t *testing.T, main string) (deny, edit []string) {
 	t.Helper()
-	p, err := beckPrepare(main, false)
+	p, err := beckPrepare(main, false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +122,7 @@ func TestBeckEscapeCommandChecks(t *testing.T) {
 			if err := os.Symlink(filepath.Join(main, ".claude", "scripts", "s.sh"), filepath.Join(main, "backend", "link")); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := beckPrepare(main, false); err == nil || !strings.Contains(err.Error(), c.want) || !strings.Contains(err.Error(), ".claude/scripts/s.sh") {
+			if _, err := beckPrepare(main, false, false); err == nil || !strings.Contains(err.Error(), c.want) || !strings.Contains(err.Error(), ".claude/scripts/s.sh") {
 				t.Fatalf("err = %v, want %q and the path", err, c.want)
 			}
 		})
@@ -133,20 +133,20 @@ func TestBeckEscapeImplicitAndWorktreeTokens(t *testing.T) {
 	newBeckFake(t)
 	// make reads the Makefile without naming it: an Open Makefile refuses
 	main := escapeRepo(t, "Beck: on\nCode dirs: backend, *.go\nOpen dirs: docs, .horde, Makefile\nShip command (x): make -s ship\n", "Makefile")
-	if _, err := beckPrepare(main, false); err == nil || !strings.Contains(err.Error(), "Makefile") {
+	if _, err := beckPrepare(main, false, false); err == nil || !strings.Contains(err.Error(), "Makefile") {
 		t.Fatalf("err = %v", err)
 	}
 	main = escapeRepo(t, "Beck: on\nCode dirs: backend, *.go, Makefile\nOpen dirs: docs, .horde\nShip command (x): make -s ship\n", "Makefile")
-	if _, err := beckPrepare(main, false); err != nil { // a closed Makefile passes, also on a case-insensitive file system
+	if _, err := beckPrepare(main, false, false); err != nil { // a closed Makefile passes, also on a case-insensitive file system
 		t.Fatal(err)
 	}
 	// a path in an executor's tree is closed by the .worktrees/* form of the same entry
 	main = escapeRepo(t, beckOn+"Ship command (x): .worktrees/x/backend/s.sh {pr}\n", ".worktrees/x/backend/s.sh")
-	if _, err := beckPrepare(main, false); err != nil {
+	if _, err := beckPrepare(main, false, false); err != nil {
 		t.Fatal(err)
 	}
 	main = escapeRepo(t, beckOn+"Ship command (x): .worktrees/x/docs/s.sh {pr}\n", ".worktrees/x/docs/s.sh")
-	if _, err := beckPrepare(main, false); err == nil || !strings.Contains(err.Error(), "docs/s.sh") {
+	if _, err := beckPrepare(main, false, false); err == nil || !strings.Contains(err.Error(), "docs/s.sh") {
 		t.Fatalf("an open path in a worktree: err = %v", err)
 	}
 }
@@ -155,29 +155,29 @@ func TestBeckEscapeHooksPath(t *testing.T) {
 	newBeckFake(t)
 	main := escapeRepo(t, "Beck: on\nCode dirs: backend, *.go\nOpen dirs: docs, .horde, hooks\n", "hooks/pre-push")
 	testkit.Git(t, main, "config", "core.hooksPath", "hooks")
-	if _, err := beckPrepare(main, false); err == nil || !strings.Contains(err.Error(), "core.hooksPath") {
+	if _, err := beckPrepare(main, false, false); err == nil || !strings.Contains(err.Error(), "core.hooksPath") {
 		t.Fatalf("err = %v", err)
 	}
 	// the default hooks dir, relative or absolute: beckGitDenies closes it, .git itself stays open
 	for _, hooks := range []string{".git/hooks", filepath.Join(main, ".git", "hooks")} {
 		testkit.Git(t, main, "config", "core.hooksPath", hooks)
-		if _, err := beckPrepare(main, false); err != nil {
+		if _, err := beckPrepare(main, false, false); err != nil {
 			t.Fatalf("core.hooksPath %s: %v", hooks, err)
 		}
 	}
 	// absent at start: the beck could create it before git push runs it
 	testkit.Git(t, main, "config", "core.hooksPath", ".githooks")
-	if _, err := beckPrepare(main, false); err == nil || !strings.Contains(err.Error(), ".githooks") {
+	if _, err := beckPrepare(main, false, false); err == nil || !strings.Contains(err.Error(), ".githooks") {
 		t.Fatalf("an absent hooks dir: err = %v", err)
 	}
 	escapeShip := "Beck: on\nCode dirs: backend, *.go\nOpen dirs: docs, .horde, hooks\nShip command (x): docs/ship.sh {pr} https://example.org/x\n"
 	testkit.Write(t, filepath.Join(main, ".horde", "profile.md"), escapeShip)
 	testkit.Git(t, main, "config", "--unset", "core.hooksPath")
-	if _, err := beckPrepare(main, false); err == nil || !strings.Contains(err.Error(), "docs/ship.sh") {
+	if _, err := beckPrepare(main, false, false); err == nil || !strings.Contains(err.Error(), "docs/ship.sh") {
 		t.Fatalf("an absent Ship command file in an open dir: err = %v", err)
 	}
 	testkit.Write(t, filepath.Join(main, ".horde", "profile.md"), "Beck: on\nCode dirs: backend, *.go, .githooks\nOpen dirs: docs, .horde, hooks\n")
-	if _, err := beckPrepare(main, false); err != nil { // listed, absent: denied by name
+	if _, err := beckPrepare(main, false, false); err != nil { // listed, absent: denied by name
 		t.Fatal(err)
 	}
 	testkit.Git(t, main, "config", "core.hooksPath", ".githooks") // untracked, unlisted: closed by default
@@ -201,7 +201,7 @@ func TestBeckEscapeTrackedUnlistedRefuses(t *testing.T) {
 	newBeckFake(t)
 	main := escapeRepo(t, "Beck: on\nCode dirs: backend/app, *.go\nOpen dirs: docs, .horde\n")
 	// a sub-path does not classify its tracked top-level entry
-	if _, err := beckPrepare(main, false); err == nil || !strings.Contains(err.Error(), "backend") {
+	if _, err := beckPrepare(main, false, false); err == nil || !strings.Contains(err.Error(), "backend") {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -211,14 +211,14 @@ func TestBeckEscapeBadEntries(t *testing.T) {
 		t.Run(e, func(t *testing.T) {
 			newBeckFake(t)
 			main := escapeRepo(t, "Beck: on\nCode dirs: backend, *.go\nOpen dirs: docs, .horde, "+e+"\n")
-			if _, err := beckPrepare(main, false); err == nil || !strings.Contains(err.Error(), e) {
+			if _, err := beckPrepare(main, false, false); err == nil || !strings.Contains(err.Error(), e) {
 				t.Fatalf("err = %v", err)
 			}
 		})
 	}
 	newBeckFake(t)
 	main := escapeRepo(t, "Beck: on\nCode dirs: backend, *.go, .cl*\nOpen dirs: docs, .horde, .claude/sessions\n", ".claude/x")
-	if _, err := beckPrepare(main, false); err == nil || !strings.Contains(err.Error(), ".cl*") {
+	if _, err := beckPrepare(main, false, false); err == nil || !strings.Contains(err.Error(), ".cl*") {
 		t.Fatalf("an Open sub-path under a Code glob: err = %v", err)
 	}
 }

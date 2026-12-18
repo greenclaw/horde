@@ -125,14 +125,28 @@ func shipCandidates(root string) (candidates []string, hasOrigin bool) {
 	return candidates, hasOrigin
 }
 
-// docsLike says whether a top-level entry goes to Open dirs: docs, .horde, .planning, .claude, and *.md and LICENSE*
-// only when they are regular files; every other entry is code (fail closed).
-func docsLike(name string, isFile bool) bool {
-	switch name {
-	case "docs", ".horde", ".planning", ".claude":
-		return true
+// topLevelOpen is the per-entry rule of horde init and of horde dispatcher's classification: ok false for a name
+// safeName refuses (never classified); open for docs, *.md and LICENSE* when they are regular files, and, except for the
+// dispatcher (narrow), .horde, .planning and .claude; every other entry is code (fail closed). The dispatcher's rule is
+// narrow because a dispatcher can create and commit a top-level name after its start and must never open a directory.
+func topLevelOpen(name string, isFile, narrow bool) (open, ok bool) {
+	if !safeName(name) {
+		return false, false
 	}
-	return isFile && (strings.HasSuffix(name, ".md") || strings.HasPrefix(name, "LICENSE"))
+	switch name {
+	case "docs":
+		return true, true
+	case ".horde", ".planning", ".claude":
+		if !narrow {
+			return true, true
+		}
+	}
+	return isFile && (strings.HasSuffix(name, ".md") || strings.HasPrefix(name, "LICENSE")), true
+}
+
+// isFileMode says whether a git mode is a regular-file blob (a symlink, 120000, or a submodule, 160000, is not).
+func isFileMode(mode string) bool {
+	return mode == "100644" || mode == "100755"
 }
 
 // topLevelSplit splits the tracked top-level entries into Code dirs and Open dirs, the entry type from git ls-tree
@@ -149,7 +163,7 @@ func topLevelSplit(root string) (code, open []string) {
 		for _, e := range tree {
 			meta, name, _ := strings.Cut(e, "\t")
 			mode, _, _ := strings.Cut(meta, " ")
-			entries = append(entries, entry{name, mode == "100644" || mode == "100755"})
+			entries = append(entries, entry{name, isFileMode(mode)})
 		}
 	} else if paths, err := gitZ(root, "ls-files", "-z", "-co", "--exclude-standard", "--directory"); err == nil {
 		seen := map[string]bool{}
@@ -166,9 +180,9 @@ func topLevelSplit(root string) (code, open []string) {
 	}
 	open = []string{".horde"}
 	for _, e := range entries {
-		switch {
-		case !safeName(e.name) || e.name == ".horde":
-		case docsLike(e.name, e.isFile):
+		switch isOpen, ok := topLevelOpen(e.name, e.isFile, false); {
+		case !ok || e.name == ".horde":
+		case isOpen:
 			open = append(open, e.name)
 		default:
 			code = append(code, e.name)

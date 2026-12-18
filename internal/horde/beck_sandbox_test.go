@@ -15,7 +15,7 @@ import (
 func TestBeckSettingsSandboxReach(t *testing.T) {
 	newBeckFake(t)
 	main := beckRepo(t, beckOn)
-	p, err := beckPrepare(main, false)
+	p, err := beckPrepare(main, false, false)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -129,12 +129,12 @@ func TestDispatcherOffFindsOldTitle(t *testing.T) {
 func TestDispatcherKeyFallsBackToBeck(t *testing.T) {
 	f := newBeckFake(t)
 	main := beckRepo(t, beckOn)
-	if _, err := beckPrepare(main, false); err != nil {
+	if _, err := beckPrepare(main, false, false); err != nil {
 		t.Errorf("Beck: on alone: %v", err)
 	}
 	profile := filepath.Join(main, ".horde", "profile.md")
 	testkit.Write(t, profile, "# p\nDispatcher: off\n"+beckOn)
-	if _, err := beckPrepare(main, false); err == nil || !strings.Contains(err.Error(), "Dispatcher is off") {
+	if _, err := beckPrepare(main, false, false); err == nil || !strings.Contains(err.Error(), "Dispatcher is off") {
 		t.Errorf("Dispatcher: off beside Beck: on: %v", err)
 	}
 	testkit.Write(t, profile, "# p\n"+beckOn)
