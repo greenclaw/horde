@@ -241,7 +241,8 @@ func beckPrepareFirst(main string, forceOn, classify, todoOn bool) (beckPlan, er
 	if !classify || !profileRawTODO(text, "Code dirs") {
 		p.code = profileList(profileField(text, "Code dirs"))
 	}
-	if !classify && len(p.code) == 0 {
+	// an explicit none is the owner's word, not a first setup: it refuses in every run
+	if (!classify || strings.EqualFold(profileField(text, "Code dirs"), "none")) && len(p.code) == 0 {
 		return p, nothing
 	}
 	open := []string{"docs", ".horde"}

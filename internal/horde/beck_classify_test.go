@@ -294,6 +294,8 @@ func TestBeckFirstStartRefusals(t *testing.T) {
 		{"caller is a dispatcher", firstTODO, firstFiles, nil, true, "HORDE_BECK_REPO"},
 		{"caller is a dispatcher, nothing to classify", "Dispatcher: TODO (default: off)\nCode dirs: conf, lib\nOpen dirs: .horde, docs, README.md\n", firstFiles, nil, true, "HORDE_BECK_REPO"},
 		{"nothing closed", firstTODO, []string{"docs/d.md", "README.md"}, nil, false, "nothing closed"},
+		{"code dirs none", strings.Replace(firstTODO, "Code dirs: TODO", "Code dirs: none", 1), firstFiles, nil, false, "nothing closed"},
+		{"code dirs none, --on", strings.Replace(firstTODO, "Code dirs: TODO", "Code dirs: None", 1), firstFiles, []string{"--on"}, false, "nothing closed"},
 		{"nothing closed, --on", firstTODO, []string{"docs/d.md", "README.md"}, []string{"--on"}, false, "nothing closed"},
 	}
 	for _, c := range cases {
