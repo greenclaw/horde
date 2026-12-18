@@ -43,6 +43,7 @@ case "$1 $2" in
 "session send") for to; do :; done # the session is the last argument
   [ ! -e "$FAKE/fail.$to" ] || { cat >/dev/null; echo "target not running" >&2; exit 1; }
   cat >> "$FAKE/sent.$to"; printf '{"send_id":"s-%s-%s","state":"queued"}\n' "$to" "$(grep -c ' session send ' "$FAKE/log")" ;;
+"session set-transition-notify") [ ! -e "$FAKE/notify.fail" ] || { echo "notify broke" >&2; exit 1; } ;;
 "session send-status") who=${3#s-}; who=${who%-*}
   case "$(cat "$FAKE/status.$who" 2>/dev/null)" in
   "") echo '{"state":"landed"}' ;;

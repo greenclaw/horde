@@ -38,6 +38,7 @@ case "$1 $2" in
 "session send-status") cat "$FAKE/delivery.json" ;;
 "session command") printf '%s\n' "$*" >> "$FAKE/model.log"; [ -f "$FAKE/command.err" ] && cat "$FAKE/command.err" >&2; [ -x "$FAKE/on-command" ] && "$FAKE/on-command"; cat "$FAKE/command.json"; exit "$(cat "$FAKE/command.exit")" ;;
 "session set") exit "$(cat "$FAKE/set.exit")" ;;
+"session set-transition-notify") [ ! -e "$FAKE/notify.fail" ] || { echo 'notify broke' >&2; exit 1; } ;;
 *) exit 2 ;;
 esac
 `)
@@ -900,3 +901,69 @@ func (r *sendRig) deckLogOrEmpty() string {
 
 // shQuote quotes s as one sh word.
 func shQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+
+// notifies are the "session set-transition-notify" calls the fake agent-deck saw.
+func (r *sendRig) notifies() []string {
+	b, _ := os.ReadFile(filepath.Join(r.fake, "deck.log"))
+	var calls []string
+	for _, line := range strings.Split(string(b), "\n") {
+		if strings.Contains(line, "set-transition-notify") {
+			calls = append(calls, line)
+		}
+	}
+	return calls
+}
+
+// horde launch starts every executor with -no-transition-notify: a proven delivery of the task line (launch.txt)
+// switches its transition records on, any other file or an unproven delivery leaves them as they are.
+func TestSendLaunchLineSwitchesTransitionRecordsOn(t *testing.T) {
+	on := []string{"-p personal session set-transition-notify sess-1 on"}
+	for _, tool := range []string{"claude", "antigravity"} {
+		t.Run(tool, func(t *testing.T) {
+			r := newSendRig(t, tool)
+			if tool == "antigravity" {
+				r.answer(0, agyReply)
+			}
+			launch := filepath.Join(r.taskDir, "launch.txt")
+			testkit.Write(t, launch, "Task SD-1: implement. Brief: "+filepath.Join(r.taskDir, "brief.md")+"\n")
+			r.looked(0)
+			if code, out, errOut := r.send(r.taskDir, r.msg); code != 0 || len(r.notifies()) != 0 {
+				t.Fatalf("fix round: exit %d, notifies %q: %q %q", code, r.notifies(), out, errOut)
+			}
+			if code, out, errOut := r.send(r.taskDir, "launch.txt"); code != 0 || !slices.Equal(r.notifies(), on) {
+				t.Fatalf("launch.txt: exit %d, notifies %q, want %q: %q %q", code, r.notifies(), on, out, errOut)
+			}
+		})
+	}
+	t.Run("a copy elsewhere", func(t *testing.T) { // the task line is the text, not the path
+		r := newSendRig(t, "claude")
+		testkit.Write(t, filepath.Join(r.taskDir, "launch.txt"), "Task SD-1: implement.\n")
+		cp := filepath.Join(t.TempDir(), "line.txt")
+		testkit.Write(t, cp, "Task SD-1: implement.")
+		r.looked(0)
+		if code, out, errOut := r.send(r.taskDir, cp); code != 0 || !slices.Equal(r.notifies(), on) {
+			t.Fatalf("exit %d, notifies %q: %q %q", code, r.notifies(), out, errOut)
+		}
+	})
+	t.Run("unproven", func(t *testing.T) {
+		r := newSendRig(t, "claude")
+		testkit.Write(t, filepath.Join(r.taskDir, "launch.txt"), "Task SD-1: implement.\n")
+		r.looked(0)
+		r.delivery(`{"state":"failed","reason":"target not running"}`)
+		if code, _, _ := r.send(r.taskDir, "launch.txt"); code != 1 || len(r.notifies()) != 0 {
+			t.Fatalf("exit %d, notifies %q", code, r.notifies())
+		}
+	})
+	t.Run("switch-on fails", func(t *testing.T) {
+		r := newSendRig(t, "claude")
+		testkit.Write(t, filepath.Join(r.taskDir, "launch.txt"), "Task SD-1: implement.\n")
+		testkit.Write(t, filepath.Join(r.fake, "notify.fail"), "")
+		r.looked(0)
+		code, out, errOut := r.send(r.taskDir, "launch.txt")
+		want := "send: warning: transition records stay off for SD-1: "
+		cmd := "; run agent-deck -p personal session set-transition-notify sess-1 on\n"
+		if code != 0 || !strings.Contains(out, "send: landed") || !strings.Contains(errOut, want) || !strings.Contains(errOut, cmd) {
+			t.Fatalf("exit %d: %q %q", code, out, errOut)
+		}
+	})
+}

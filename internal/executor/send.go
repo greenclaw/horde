@@ -157,6 +157,16 @@ func RunSend(args []string, stdout, stderr io.Writer) int {
 		if proven {
 			code = 0
 			fmt.Fprintf(stdout, "send: %s (%s)\n", row.Result, to)
+			// the task line, by its text (a copy sent by another path counts): horde launch kept records off until now
+			if line, err := os.ReadFile(filepath.Join(dir, "launch.txt")); err == nil && strings.TrimSpace(string(line)) != "" && strings.TrimSpace(string(line)) == strings.TrimSpace(msg) {
+				title := sess.Title
+				if title == "" {
+					title = filepath.Base(dir)
+				}
+				if err := deck.TransitionNotifyOn(sess.Profile, sess.ID, title); err != nil {
+					fmt.Fprintf(stderr, "send: warning: %v\n", err)
+				}
+			}
 		} else {
 			fmt.Fprintf(stderr, "send: %s (%s); delivery not proven, look before sending again\n", row.Result, to)
 		}

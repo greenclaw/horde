@@ -55,9 +55,12 @@ func TestLaunchAgy(t *testing.T) {
 	wt := filepath.Join(main, ".worktrees", "feature-task-T1")
 	want := []string{"launch", "-c", "antigravity", "-t", "T1", "-w", "task/T1", "-location", "subdirectory",
 		"-wrapper", filepath.Join(f.home, ".local", "bin", "ctx-500k") + " {command} --dangerously-skip-permissions",
-		"-model", "gemini-4-neon-high", "-no-wait", "-json", main}
+		"-model", "gemini-4-neon-high", "-no-wait", "-no-transition-notify", "-json", main}
 	if calls := f.changes(); len(calls) == 0 || !reflect.DeepEqual(calls[0], want) {
 		t.Errorf("calls = %q\nwant %q first", calls, want)
+	}
+	if got := f.notifyAfter(t, "session", "send"); got != 1 {
+		t.Errorf("set-transition-notify on after the task line's send: %d calls, want 1: %q", got, f.calls())
 	}
 	keys, trusted := agySettings(t, settingsPath)
 	if string(keys["model"]) != `"Gemini 4 Neon (High)"` || !strings.Contains(string(keys["statusLine"]), `"command"`) {
@@ -216,6 +219,9 @@ func TestLaunchAgyUndelivered(t *testing.T) {
 			t.Errorf("stderr lacks %q: %s", want, errb.String())
 		}
 	}
+	if n := f.notifyCalls(); n != 0 {
+		t.Errorf("set-transition-notify on after an unproven send: %q", f.calls())
+	}
 }
 
 func TestLaunchAgyStripsAgentDeckProfileEnv(t *testing.T) {
@@ -235,7 +241,7 @@ func TestLaunchAgyStripsAgentDeckProfileEnv(t *testing.T) {
 
 // A queued agy launch is unchanged: no launch-queued.json, the lead's resend line (horde watch reads Claude transcripts only).
 func TestLaunchAgyQueuedLeavesNoMarker(t *testing.T) {
-	_, _, task, _ := agyRepo(t, "")
+	f, _, task, _ := agyRepo(t, "")
 	t.Setenv("FAKE_QUEUED", "1")
 	var out, errb bytes.Buffer
 	if code := run([]string{"launch", task, "--harness", "agy"}, &out, &errb); code != 0 ||
@@ -244,5 +250,8 @@ func TestLaunchAgyQueuedLeavesNoMarker(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(task, "launch-queued.json")); err == nil {
 		t.Error("an agy launch wrote launch-queued.json")
+	}
+	if n := f.notifyCalls(); n != 0 {
+		t.Errorf("set-transition-notify on for a queued agy launch: %q", f.calls())
 	}
 }
