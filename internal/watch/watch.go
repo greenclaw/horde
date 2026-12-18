@@ -455,8 +455,11 @@ func (s *watchState) record(events []string, session string, outcome sendOutcome
 		} else if o.BlockedSince.IsZero() {
 			o.BlockedSince = time.Now()
 		}
-		if outcome == blocked && time.Since(o.BlockedSince) < blockedFor {
-			continue // the owner is typing there: retried on the next tick, not a failed attempt
+		if outcome == blocked {
+			if time.Since(o.BlockedSince) < blockedFor {
+				continue // the owner is typing there: retried on the next tick, not a failed attempt
+			}
+			o.BlockedSince = time.Now() // a day of blocked sends is one failed attempt; the next day is a new window
 		}
 		if outcome == lost || outcome == blocked {
 			if o.Failed++; o.Failed == maxFailed {
@@ -1113,10 +1116,11 @@ func collectExecutorEvents(repoTasks map[string][]string, wd *watchDeck, state *
 					event: ev, kind: "claimed", taskDir: taskDir, repoMain: repoCanon,
 					execSess: execSess, hasExec: hasExec, execErr: execErr != nil, sc: sc,
 				}
-				at, atOK := stopCheckTime(scPath, sc, warn, taskID)
-				ce.srcAt = at
 				if hasExec && isClaudeSession(execSess) {
-					ce.claimAt, ce.claimAtOK = at, atOK
+					ce.claimAt, ce.claimAtOK = stopCheckTime(scPath, sc, warn, taskID)
+					ce.srcAt = ce.claimAt
+				} else { // quiet: only a Claude claim's time was ever warned about, and a warning here would repeat every tick
+					ce.srcAt, _ = stopCheckTime(scPath, sc, func(string, ...any) {}, taskID)
 				}
 				repoEvents = append(repoEvents, ce)
 			}

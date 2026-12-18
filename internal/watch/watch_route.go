@@ -60,11 +60,17 @@ func routeExec(ee execEvent, wd *watchDeck, state *watchState, forward bool, war
 		if len(leads) > 0 {
 			return execRoute{sessions: leads, note: note, why: "repo lead"}, true
 		}
-		if !forward || ee.srcAt.IsZero() || time.Since(ee.srcAt) >= forwardMaxAge {
+		fresh := !ee.srcAt.IsZero() && time.Since(ee.srcAt) < forwardMaxAge
+		if !forward {
 			warn("%s: %s and no live non-executor session in %s", taskID, note, ee.repoMain)
 			return execRoute{}, false
 		}
-		s, why := wd.profileFallback(ee.repoMain, leadTitle, repoProfiles, warn)
+		// a session already offered this event keeps it (its retries and limits), even once the source is a day old
+		s, sticky, why := wd.profileFallback(ee.repoMain, leadTitle, repoProfiles, state.Offers[ee.event.id], warn)
+		if !sticky && !fresh {
+			warn("%s: %s and no live non-executor session in %s", taskID, note, ee.repoMain)
+			return execRoute{}, false
+		}
 		if why != "" {
 			if _, logged := state.NoRoute[ee.event.id]; !logged {
 				warn("%s: nobody to forward to (%s: %s and no live non-executor session in %s): %s", ee.event.id, taskID, note, ee.repoMain, why)
@@ -131,8 +137,10 @@ func routeExec(ee execEvent, wd *watchDeck, state *watchState, forward bool, war
 
 // profileFallback picks one live non-executor lead of another registered repository in the lead profile: a dispatcher
 // first, else the newest activity. The lead profile is the profile of the brief's lead rows, else the single profile
-// of the task repository's sessions. why says what is missing when there is none.
-func (wd *watchDeck) profileFallback(taskRepo, leadTitle string, repoProfiles map[string]bool, warn func(string, ...any)) (deck.DeckSession, string) {
+// of the task repository's sessions. A candidate already in offers (an earlier tick's pick) wins over both, so a
+// forwarded notice stays with one session and its attempt limits; sticky says so. why says what is missing when there
+// is none.
+func (wd *watchDeck) profileFallback(taskRepo, leadTitle string, repoProfiles map[string]bool, offers map[string]*watchOffer, warn func(string, ...any)) (deck.DeckSession, bool, string) {
 	profiles := map[string]bool{}
 	for _, s := range wd.Deck.All {
 		if leadTitle != "" && s.Title == leadTitle {
@@ -144,7 +152,7 @@ func (wd *watchDeck) profileFallback(taskRepo, leadTitle string, repoProfiles ma
 		profiles, from = repoProfiles, "the task repository's sessions"
 	}
 	if len(profiles) != 1 {
-		return deck.DeckSession{}, fmt.Sprintf("no single lead profile in %s (%d profiles)", from, len(profiles))
+		return deck.DeckSession{}, false, fmt.Sprintf("no single lead profile in %s (%d profiles)", from, len(profiles))
 	}
 	var profile string
 	for p := range profiles {
@@ -152,7 +160,7 @@ func (wd *watchDeck) profileFallback(taskRepo, leadTitle string, repoProfiles ma
 	}
 	repos, err := repo.ReadRepos()
 	if err != nil {
-		return deck.DeckSession{}, fmt.Sprintf("repos registry unreadable: %v", err)
+		return deck.DeckSession{}, false, fmt.Sprintf("repos registry unreadable: %v", err)
 	}
 	activity := map[string]time.Time{}
 	for _, s := range wd.sessions {
@@ -177,7 +185,9 @@ func (wd *watchDeck) profileFallback(taskRepo, leadTitle string, repoProfiles ma
 		}
 		for _, s := range leads {
 			rank := 0
-			if strings.HasSuffix(s.Title, "-dispatcher") || strings.HasSuffix(s.Title, "-beck") {
+			if offers[s.ID] != nil {
+				rank = 2
+			} else if strings.HasSuffix(s.Title, "-dispatcher") || strings.HasSuffix(s.Title, "-beck") {
 				rank = 1
 			}
 			at := activity[s.Profile+"\x00"+s.ID]
@@ -187,7 +197,7 @@ func (wd *watchDeck) profileFallback(taskRepo, leadTitle string, repoProfiles ma
 		}
 	}
 	if !found {
-		return deck.DeckSession{}, fmt.Sprintf("no live lead of another registered repository in profile %s", profile)
+		return deck.DeckSession{}, false, fmt.Sprintf("no live lead of another registered repository in profile %s", profile)
 	}
-	return best, ""
+	return best, bestRank == 2, ""
 }

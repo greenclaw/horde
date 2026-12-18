@@ -1,6 +1,7 @@
 package watch
 
 import (
+	"encoding/json"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -144,14 +145,94 @@ func TestWatchComposerBlockedCountsAfterADay(t *testing.T) {
 	if r.to(id, "a").Failed != 0 || r.to(id, "a").BlockedSince.IsZero() {
 		t.Fatalf("%+v", r.to(id, "a"))
 	}
-	r.age(25 * time.Hour)
 	var out strings.Builder
-	for range 4 {
+	for day := 1; day <= 3; day++ { // each day of blocked sends is one failed attempt, and a new window starts
+		r.age(25 * time.Hour)
+		out.WriteString(r.tick())
+		out.WriteString(r.tick())
+		if o := r.to(id, "a"); o.Failed != day {
+			t.Fatalf("day %d: %+v:\n%s", day, o, out.String())
+		}
+	}
+	out.WriteString(r.tick())
+	sends := strings.Count(testkit.Read(t, filepath.Join(r.fake, "log")), "--message-file - a\n")
+	if strings.Count(out.String(), id+": giving up on session a after 3 failed attempts") != 1 || !strings.Contains(out.String(), "deliver "+id+" -> a (default): retry after composer_blocked") {
+		t.Fatalf("%d sends:\n%s", sends, out.String())
+	}
+	if again := r.tick(); strings.Contains(again, "deliver "+id+" -> a") {
+		t.Fatalf("sent after giving up:\n%s", again)
+	}
+}
+
+// A forwarded notice stays with the session first picked: a newer dispatcher does not get it while that one fails, and
+// the three-attempt limit ends it.
+func TestWatchExecForwardedNoticeStaysWithItsPick(t *testing.T) {
+	r, id, _ := forwardRig(t, time.Now(),
+		fakeFullSession{id: "b-disp", title: "other-dispatcher", profile: "personal", status: "idle", activity: time.Now().Add(-time.Hour).Format(time.RFC3339)},
+	)
+	r.status("b-disp", `{"state":"failed","reason":"target not running"}`)
+	r.tick()
+	if r.received("b-disp", id) != 1 {
+		t.Fatalf("not forwarded:\n%s", r.sent("b-disp"))
+	}
+	otherWt := r.sessionPath("b-disp")
+	r.sessionsFull(
+		fakeFullSession{id: "lead-1", title: "my-lead", profile: "personal", path: r.main, status: "stopped"},
+		fakeFullSession{id: "b-disp", title: "other-dispatcher", profile: "personal", path: otherWt, status: "idle", activity: time.Now().Add(-time.Hour).Format(time.RFC3339)},
+		fakeFullSession{id: "b-new", title: "new-dispatcher", profile: "personal", path: otherWt, status: "idle", activity: time.Now().Format(time.RFC3339)},
+	)
+	var out strings.Builder
+	for range 5 {
 		out.WriteString(r.tick())
 	}
-	if r.to(id, "a").Failed != 3 || strings.Count(out.String(), id+": giving up on session a after 3 failed attempts") != 1 {
-		t.Fatalf("%+v:\n%s", r.to(id, "a"), out.String())
+	if r.received("b-disp", id) != 3 || r.received("b-new", id) != 0 || r.to(id, "b-disp").Failed != 3 {
+		t.Fatalf("b-disp %d, b-new %d, %+v:\n%s", r.received("b-disp", id), r.received("b-new", id), r.to(id, "b-disp"), out.String())
 	}
+}
+
+// A forwarded notice blocked by a draft is retried on its pick after its source turns a day old.
+func TestWatchExecForwardedBlockedRetryOutlivesTheSourceDay(t *testing.T) {
+	r, id, taskDir := forwardRig(t, time.Now(),
+		fakeFullSession{id: "b-disp", title: "other-dispatcher", profile: "personal", status: "idle"},
+	)
+	r.status("b-disp", composerBlocked)
+	r.tick()
+	sc := report.StopCheck{OK: true, ReportSHA256: "abc123", Head: "deadbeef", CheckedAt: time.Now().Add(-25 * time.Hour).Format(time.RFC3339Nano)}
+	r.writeStopCheck(taskDir, sc)
+	if claimedEventID(repo.Canon(taskDir), sc) != id {
+		t.Fatal("the event id changed with checked_at")
+	}
+	out := r.tick()
+	if r.received("b-disp", id) != 2 || !strings.Contains(out, "deliver "+id+" -> other-dispatcher (personal): retry after composer_blocked") {
+		t.Fatalf("b-disp %d:\n%s", r.received("b-disp", id), out)
+	}
+}
+
+// The source time of a claim no Claude executor made is read quietly: a bad checked_at gets no extra warn line.
+func TestWatchExecNonClaudeClaimTimeIsQuiet(t *testing.T) {
+	r, _ := execRig(t)
+	taskDir := filepath.Join(r.main, ".horde", "tasks", "T1")
+	r.writeStopCheck(taskDir, report.StopCheck{OK: true, ReportSHA256: "abc123", Head: "deadbeef", CheckedAt: "garbage"})
+	// staleClaim (watch_claim.go) has always warned once on an offering tick; collectExecutorEvents adds no second line
+	if out := r.tick(); strings.Count(out, "unparseable stop-check.json checked_at") != 1 {
+		t.Fatalf("warned:\n%s", out)
+	}
+}
+
+// sessionPath is the path the -all listing gives session id.
+func (r *deckRig) sessionPath(id string) string {
+	r.t.Helper()
+	var all []map[string]string
+	if err := json.Unmarshal([]byte(testkit.Read(r.t, filepath.Join(r.fake, "all.json"))), &all); err != nil {
+		r.t.Fatal(err)
+	}
+	for _, s := range all {
+		if s["id"] == id {
+			return s["path"]
+		}
+	}
+	r.t.Fatalf("no session %s", id)
+	return ""
 }
 
 // lineOf is the line of text that holds sub.
