@@ -64,7 +64,7 @@ type watchState struct {
 	DoneUnproven     map[string]*doneUnproven          `json:"done_unproven,omitempty"`      // canonical task dir -> since when its merge is unproven (watch_done.go)
 	ReleaseChecked   map[string]time.Time              `json:"release_checked,omitempty"`    // main checkout -> its last read of origin's tags (remind_release.go)
 	ReleasePending   map[string]*releasePending        `json:"release_pending,omitempty"`    // main checkout -> its release notice until a delivery is proven
-	NoRoute          map[string]time.Time              `json:"no_route,omitempty"`          // ex- event id -> when "nobody to forward to" was last logged (watch_route.go)
+	NoRoute          map[string]time.Time              `json:"no_route,omitempty"`           // ex- event id -> when "nobody to forward to" was last logged (watch_route.go)
 }
 
 // watchOffer is what one recipient has had of one event.

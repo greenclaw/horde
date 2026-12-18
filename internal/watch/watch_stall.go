@@ -63,7 +63,7 @@ func stallExecutor(taskID, taskDir, repoCanon string, execSess watchSession, has
 	}
 	var menuKey, menuText string
 	var menuAt time.Time // when the menu's wait began
-	menuBad := false // an unparseable waiting_since: this tick cannot tell whether a delivered menu notice is still open
+	menuBad := false     // an unparseable waiting_since: this tick cannot tell whether a delivered menu notice is still open
 	if row.Substate == "interactive-menu" && row.WaitingSince != "" {
 		since, err := time.Parse(time.RFC3339Nano, row.WaitingSince)
 		switch {
