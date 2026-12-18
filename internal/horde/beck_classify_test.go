@@ -313,7 +313,29 @@ func TestBeckFirstStartRefusals(t *testing.T) {
 			if testkit.Read(t, profile) != before || len(f.changes()) != 0 {
 				t.Errorf("profile or sessions changed: %q\n%s", f.changes(), testkit.Read(t, profile))
 			}
+			if _, err := os.Stat(filepath.Join(os.Getenv("HORDE_HOME"), "beck", beckID(main)+".json")); c.env && err == nil {
+				t.Errorf("a dispatcher caller wrote the settings file")
+			}
 		})
+	}
+}
+
+// a first start that only switches the key on keeps a bare "Open dirs: TODO" (an empty list written as "" would read
+// as docs, .horde next time) and writes no classify row
+func TestBeckFirstStartKeyOnly(t *testing.T) {
+	newBeckFake(t)
+	t.Setenv("HORDE_BECK_REPO", "")
+	main := firstRepo(t, "Dispatcher: TODO (default: off)\nCode dirs: conf, lib\nOpen dirs: TODO\n", "lib/x.go", "conf/c.yml")
+	var out, errb bytes.Buffer
+	if code := run([]string{"dispatcher", main}, &out, &errb); code != 0 {
+		t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
+	}
+	text := testkit.Read(t, filepath.Join(main, ".horde", "profile.md"))
+	if profileField(text, "Dispatcher") != "on" || !strings.Contains(text, "\nOpen dirs: TODO\n") || strings.Contains(out.String(), "(Open dirs)") {
+		t.Errorf("profile:\n%s\nout:\n%s", text, out.String())
+	}
+	if log, err := os.ReadFile(filepath.Join(os.Getenv("HORDE_HOME"), "beck", "log.jsonl")); err == nil && strings.Contains(string(log), "classify") {
+		t.Errorf("classify row written: %s", log)
 	}
 }
 

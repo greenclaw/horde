@@ -256,11 +256,16 @@ func beckPrepareFirst(main string, forceOn, classify, todoOn bool) (beckPlan, er
 		return p, nothing
 	}
 	if len(p.addCode)+len(p.addOpen) > 0 || p.keyOn != "" {
+		// refused before the settings files are written: a dispatcher never rewrites them for a profile it may not write
+		if os.Getenv("HORDE_BECK_REPO") != "" {
+			return p, fmt.Errorf("HORDE_BECK_REPO is set, so the caller is a dispatcher, which never writes %s: the owner runs horde dispatcher", profile)
+		}
 		p.read, p.classified = text, text
 		if len(p.addCode) > 0 {
 			p.classified = setProfileKey(p.classified, "Code dirs", listValue(p.code))
 		}
-		if openTODO := profileRawTODO(text, "Open dirs"); len(p.addOpen) > 0 || openTODO {
+		// an empty list is not written: "Open dirs:" with no value would read as docs, .horde next time
+		if openTODO := profileRawTODO(text, "Open dirs"); len(p.addOpen) > 0 || openTODO && len(open) > 0 {
 			if i := slices.Index(open, ".horde"); openTODO && i > 0 { // as horde init writes it: .horde first
 				open = append([]string{".horde"}, slices.Delete(open, i, i+1)...)
 			}
@@ -495,6 +500,9 @@ func beckWriteClassified(p beckPlan, stdout io.Writer) error {
 		fmt.Fprintf(stdout, "dispatcher: %s -> on\n", p.keyOn)
 	}
 	fmt.Fprintf(stdout, "dispatcher: wrote %s\n", p.profile)
+	if len(p.addCode)+len(p.addOpen) == 0 { // only the key went on: no classify row, as before
+		return nil
+	}
 	data, err := repo.DataDir()
 	if err == nil {
 		row, _ := json.Marshal(struct {
