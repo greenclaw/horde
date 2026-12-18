@@ -182,7 +182,7 @@ Horde is early. It is built around one developer's setup: macOS, Claude Code, ag
 
 ## Contributing
 
-Issues are welcome. Pull requests from outside are not accepted yet, because a contributor agreement is not set up. To report a vulnerability, see [SECURITY.md](SECURITY.md).
+Issues are welcome; pull requests from outside are not accepted for now. See [CONTRIBUTING.md](CONTRIBUTING.md). To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
 ## License
 
