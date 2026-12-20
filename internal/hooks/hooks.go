@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -303,11 +302,6 @@ func postTool(ev map[string]any) {
 	}
 	if isAgyRunCommand(ev) {
 		code, hasExit, dur, hasDur := parseAgyResult(repo.Str(ev, "result"))
-		if !hasDur {
-			if ms, ok := ev["agy_duration_ms"].(float64); ok && ms > 0 && ms <= 1e12 && !math.IsNaN(ms) && !math.IsInf(ms, 0) {
-				dur, hasDur = time.Duration(ms*float64(time.Millisecond)), true
-			}
-		}
 		if hasDur && dur > 0 {
 			e.TS = e.TS.Add(-dur) // a background agy run fires at completion; date it from its start
 		}
@@ -317,11 +311,6 @@ func postTool(ev map[string]any) {
 				if code != 0 {
 					e.OK = false
 					e.Exit = &code
-				}
-			} else if raw, ok := ev["exit_code"].(float64); ok && !math.IsNaN(raw) && !math.IsInf(raw, 0) && raw >= -1e9 && raw <= 1e9 && raw == math.Trunc(raw) {
-				if n := int(raw); n != 0 {
-					e.OK = false
-					e.Exit = &n
 				}
 			} else {
 				e.OK = false

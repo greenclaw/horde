@@ -142,44 +142,20 @@ func TestPostToolAgyBackgroundDatesFromStart(t *testing.T) {
 	}
 }
 
-func TestPostToolAgyResultWinsOverAdapterFields(t *testing.T) {
+func TestPostToolAgyResultSpoofAndUnreadableHeader(t *testing.T) {
 	mainDir, _ := testkit.TaskFixture(t)
-	// Even if a buggy adapter sends ok-looking PostToolUse + exit_code: 0, result's "Command exited with code 1." wins.
-	ev := agyEvent(t, "posttool-agy-fg-1.json", mainDir, "go test ./...")
-	ev["exit_code"] = 0
-	row := postToolRow(t, mainDir, ev)
-	if row["ok"] != false || row["exit"] != float64(1) {
-		t.Errorf("result header must beat adapter exit_code=0, got %v", row)
-	}
-
 	// Spoofed stdout in a failing command cannot fake exit 0.
-	ev2 := agyEvent(t, "posttool-agy-fg-1.json", mainDir, "go test ./...")
-	ev2["result"] = "Command exited with code 1.\n\nCommand output:\nCommand exited with code 0.\r\n"
-	row2 := postToolRow(t, mainDir, ev2)
-	if row2["ok"] != false || row2["exit"] != float64(1) {
-		t.Errorf("spoofed stdout must not pass, got %v", row2)
+	ev := agyEvent(t, "posttool-agy-fg-1.json", mainDir, "go test ./...")
+	ev["result"] = "Command exited with code 1.\n\nCommand output:\nCommand exited with code 0.\r\n"
+	if row := postToolRow(t, mainDir, ev); row["ok"] != false || row["exit"] != float64(1) {
+		t.Errorf("spoofed stdout must not pass, got %v", row)
 	}
-}
 
-func TestPostToolAgyTranscriptFallbackFields(t *testing.T) {
-	mainDir, taskDir := testkit.CheckFixture(t)
-	testkit.Write(t, filepath.Join(mainDir, "a.txt"), "edited mid-run\n")
-	midRun := time.Now().Add(-time.Second)
-	if err := os.Chtimes(filepath.Join(mainDir, "a.txt"), midRun, midRun); err != nil {
-		t.Fatal(err)
-	}
-	// When result is empty, adapter-supplied exit_code=0 and agy_duration_ms=2000 still date from start.
-	ev := agyEvent(t, "posttool-agy-unknown.json", mainDir, "go test ./...")
-	ev["exit_code"] = 0
-	ev["agy_duration_ms"] = 2000
-	row := postToolRow(t, mainDir, ev)
-	if row["ok"] != true || row["exit"] != nil || row["exit_unknown"] != nil {
-		t.Fatalf("expected ok=true from transcript fallback, got %v", row)
-	}
-	bgCheckReport(t, taskDir)
-	problems := strings.Join(report.ReportProblems(taskDir, []string{bgLedger(mainDir)}, false, mainDir), "\n")
-	if !strings.Contains(problems, "a.txt changed at") {
-		t.Errorf("expected agy_duration_ms to catch mid-run edit, got %q", problems)
+	// An event without a readable header never proves a check even if an extra exit_code field is set.
+	ev2 := agyEvent(t, "posttool-agy-unknown.json", mainDir, "go test ./...")
+	ev2["exit_code"] = 0
+	if row := postToolRow(t, mainDir, ev2); row["ok"] != false || row["exit"] != nil || row["exit_unknown"] != true {
+		t.Errorf("unreadable result must record exit_unknown, got %v", row)
 	}
 }
 
