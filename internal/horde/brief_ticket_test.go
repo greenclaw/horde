@@ -216,3 +216,380 @@ func TestAdoptBoardTicket(t *testing.T) {
 		})
 	}
 }
+
+// setGitHubOrigin points origin at a fake GitHub URL backed by a local bare repo so git fetch never touches the network.
+func setGitHubOrigin(t *testing.T, main, url string) {
+	t.Helper()
+	bare := filepath.Join(t.TempDir(), "origin.git")
+	testkit.Git(t, main, "init", "--bare", "-q", bare)
+	testkit.Git(t, main, "remote", "add", "origin", url)
+	testkit.Git(t, main, "config", "url."+bare+".insteadOf", url)
+}
+
+func addOtherTask(t *testing.T, main, id, ticket, lead string, files map[string]string) string {
+	t.Helper()
+	dir := filepath.Join(main, ".horde", "tasks", id)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	leadPart := ""
+	if lead != "" {
+		leadPart = "     Lead session: " + lead
+	}
+	testkit.Write(t, filepath.Join(dir, "brief.md"), "# Task "+id+": other\nTicket: "+ticket+leadPart+"     Base: main @ abc\n\n## Run config\nMode: session\n\n## Objective\nTicket: t:#99\n")
+	for name, body := range files {
+		testkit.Write(t, filepath.Join(dir, name), body)
+	}
+	return dir
+}
+
+func TestLaunchDuplicateTicket(t *testing.T) {
+	const ghURL = "git@github.com:acme/widget.git"
+	for name, c := range map[string]struct {
+		origin      string
+		myTicket    string
+		otherTicket string
+		otherLead   string
+		otherFiles  map[string]string
+		refused     bool
+		wantKey     string
+		wantLead    string
+	}{
+		"t:#12 vs github link": {
+			origin: ghURL, myTicket: "t:#12",
+			otherTicket: "https://github.com/acme/widget/issues/12", otherLead: "other-lead",
+			refused: true, wantKey: "acme/widget#12", wantLead: "other-lead",
+		},
+		"t:#12 vs github link with slash query fragment": {
+			origin: ghURL, myTicket: "t:#12",
+			otherTicket: "https://github.com/ACME/Widget/issues/12/?ref=x#issuecomment-5", otherLead: "lead-b",
+			refused: true, wantKey: "acme/widget#12", wantLead: "lead-b",
+		},
+		"t:#12 vs owner/repo#12": {
+			origin: ghURL, myTicket: "t:#12",
+			otherTicket: "Acme/Widget#12", otherLead: "lead-b",
+			refused: true, wantKey: "acme/widget#12", wantLead: "lead-b",
+		},
+		"t:#12 with trailing words": {
+			origin: ghURL, myTicket: "t:#12 fix the gate",
+			otherTicket: "https://github.com/acme/widget/issues/12 some words", otherLead: "lead-b",
+			refused: true, wantKey: "acme/widget#12", wantLead: "lead-b",
+		},
+		"multiple tickets compares first only hit": {
+			origin: ghURL, myTicket: "t:#12, t:#13",
+			otherTicket: "t:#12", otherLead: "lead-b",
+			refused: true, wantKey: "acme/widget#12", wantLead: "lead-b",
+		},
+		"multiple tickets compares first only miss": {
+			origin: ghURL, myTicket: "t:#12, t:#13",
+			otherTicket: "t:#13", otherLead: "lead-b",
+			refused: false,
+		},
+		"non-github origin keeps t:#12": {
+			origin: "https://gitlab.example/acme/widget.git", myTicket: "t:#12",
+			otherTicket: "https://github.com/acme/widget/issues/12", otherLead: "lead-b",
+			refused: false,
+		},
+		"non-github origin matches t:#12": {
+			origin: "https://gitlab.example/acme/widget.git", myTicket: "t:#12",
+			otherTicket: "T:#12 extra", otherLead: "lead-b",
+			refused: true, wantKey: "t:#12", wantLead: "lead-b",
+		},
+		"no origin matches t:#12": {
+			myTicket: "t:#12", otherTicket: "t:#12", otherLead: "lead-b",
+			refused: true, wantKey: "t:#12", wantLead: "lead-b",
+		},
+		"ok ship.json passes": {
+			origin: ghURL, myTicket: "t:#12",
+			otherTicket: "https://github.com/acme/widget/issues/12", otherLead: "lead-b",
+			otherFiles: map[string]string{"ship.json": `{"ok": true, "pr": 5}`},
+			refused:    false,
+		},
+		"closed.json passes": {
+			origin: ghURL, myTicket: "t:#12",
+			otherTicket: "https://github.com/acme/widget/issues/12", otherLead: "lead-b",
+			otherFiles: map[string]string{"closed.json": `{"reason": "dup"}`},
+			refused:    false,
+		},
+		"failed ship.json refuses": {
+			origin: ghURL, myTicket: "t:#12",
+			otherTicket: "https://github.com/acme/widget/issues/12", otherLead: "lead-b",
+			otherFiles: map[string]string{"ship.json": `{"ok": false, "last_line": "boom"}`},
+			refused:    true, wantKey: "acme/widget#12", wantLead: "lead-b",
+		},
+		"report.json unshipped refuses": {
+			origin: ghURL, myTicket: "t:#12",
+			otherTicket: "https://github.com/acme/widget/issues/12", otherLead: "lead-b",
+			otherFiles: map[string]string{"report.json": `{"status": "done"}`},
+			refused:    true, wantKey: "acme/widget#12", wantLead: "lead-b",
+		},
+		"pr:#12 does not collide with t:#12": {
+			origin: ghURL, myTicket: "t:#12",
+			otherTicket: "pr:#12", otherLead: "lead-b",
+			refused: false,
+		},
+		"two pr:#12 refuse": {
+			origin: ghURL, myTicket: "pr:#12",
+			otherTicket: "PR:#12", otherLead: "lead-b",
+			refused: true, wantKey: "pr:#12", wantLead: "lead-b",
+		},
+		"two none - why pass": {
+			origin: ghURL, myTicket: "none - spike a",
+			otherTicket: "none - spike a", otherLead: "lead-b",
+			refused: false,
+		},
+		"two none pass": {
+			myTicket: "none", otherTicket: "none", otherLead: "lead-b",
+			refused: false,
+		},
+		"two placeholders pass": {
+			myTicket: "<board link or none>", otherTicket: "<board link or none>", otherLead: "lead-b",
+			refused: false,
+		},
+		"two empty pass": {
+			myTicket: "", otherTicket: "", otherLead: "lead-b",
+			refused: false,
+		},
+		"other repo same number passes": {
+			origin: ghURL, myTicket: "t:#12",
+			otherTicket: "other/repo#12", otherLead: "lead-b",
+			refused: false,
+		},
+		"free text ignores case and collapses spaces": {
+			myTicket: "PROJ-12   bug", otherTicket: "proj-12 bug", otherLead: "lead-b",
+			refused: true, wantKey: "proj-12 bug", wantLead: "lead-b",
+		},
+		"missing lead session": {
+			origin: ghURL, myTicket: "t:#12",
+			otherTicket: "acme/widget#12", otherLead: "",
+			refused: true, wantKey: "acme/widget#12", wantLead: "unknown",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, main, task := launchRepo(t, "Base: ", "Ticket: "+c.myTicket+"     Lead session: lead     Base: ")
+			if c.origin != "" {
+				setGitHubOrigin(t, main, c.origin)
+			}
+			other := addOtherTask(t, main, "OTHER", c.otherTicket, c.otherLead, c.otherFiles)
+			var out, errb bytes.Buffer
+			code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb)
+			if c.refused {
+				want := "launch: refused ticket " + c.wantKey + " is already held by unfinished task OTHER (lead session " + c.wantLead + "): finish it, close it (horde close " + other + " <reason>) or give this brief its own ticket"
+				if code != 1 || !strings.Contains(errb.String(), want) {
+					t.Errorf("exit %d: got %q, want %q", code, errb.String(), want)
+				}
+				if ch := f.changes(); len(ch) != 0 {
+					t.Errorf("agent-deck launched: %q", ch)
+				}
+				for _, p := range []string{filepath.Join(task, "launch.txt"), filepath.Join(main, ".worktrees")} {
+					if _, err := os.Stat(p); err == nil {
+						t.Errorf("refusal created %s", p)
+					}
+				}
+				if b := testkit.Git(t, main, "branch", "--list", "feature/task/T1"); b != "" {
+					t.Errorf("refusal created branch %q", b)
+				}
+				return
+			}
+			if code != 0 || len(f.changes()) == 0 {
+				t.Errorf("exit %d, launched %q: %s%s", code, f.changes(), out.String(), errb.String())
+			}
+		})
+	}
+}
+
+func TestLaunchDuplicateTicketEdgeDirs(t *testing.T) {
+	t.Run("missing brief.md skipped silently", func(t *testing.T) {
+		f, main, task := launchRepo(t, "Base: ", "Ticket: t:#12     Lead session: lead     Base: ")
+		setGitHubOrigin(t, main, "git@github.com:acme/widget.git")
+		if err := os.MkdirAll(filepath.Join(main, ".horde", "tasks", "EMPTY"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		var out, errb bytes.Buffer
+		if code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb); code != 0 || len(f.changes()) == 0 {
+			t.Fatalf("exit %d, launched %q: %s%s", code, f.changes(), out.String(), errb.String())
+		}
+		if strings.Contains(errb.String(), "EMPTY") {
+			t.Errorf("unexpected warning for missing brief.md: %s", errb.String())
+		}
+	})
+
+	t.Run("unreadable brief.md warns on stderr and continues", func(t *testing.T) {
+		f, main, task := launchRepo(t, "Base: ", "Ticket: t:#12     Lead session: lead     Base: ")
+		setGitHubOrigin(t, main, "git@github.com:acme/widget.git")
+		bad := filepath.Join(main, ".horde", "tasks", "BAD", "brief.md")
+		if err := os.MkdirAll(bad, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		var out, errb bytes.Buffer
+		if code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb); code != 0 || len(f.changes()) == 0 {
+			t.Fatalf("exit %d, launched %q: %s%s", code, f.changes(), out.String(), errb.String())
+		}
+		if !strings.Contains(errb.String(), "warning") || !strings.Contains(errb.String(), "BAD") {
+			t.Errorf("expected warning naming BAD on stderr, got %q", errb.String())
+		}
+	})
+
+	t.Run("self dir via symlink is skipped", func(t *testing.T) {
+		f, main, task := launchRepo(t, "Base: ", "Ticket: t:#12     Lead session: lead     Base: ")
+		setGitHubOrigin(t, main, "git@github.com:acme/widget.git")
+		link := filepath.Join(main, ".horde", "tasks", "ALIAS")
+		if err := os.Symlink(task, link); err != nil {
+			t.Fatal(err)
+		}
+		var out, errb bytes.Buffer
+		if code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb); code != 0 || len(f.changes()) == 0 {
+			t.Fatalf("exit %d, launched %q: %s%s", code, f.changes(), out.String(), errb.String())
+		}
+	})
+
+	t.Run("body Ticket line ignored", func(t *testing.T) {
+		f, main, task := launchRepo(t, "Base: ", "Ticket: t:#12     Lead session: lead     Base: ")
+		setGitHubOrigin(t, main, "git@github.com:acme/widget.git")
+		bodyDir := filepath.Join(main, ".horde", "tasks", "BODY")
+		if err := os.MkdirAll(bodyDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		testkit.Write(t, filepath.Join(bodyDir, "brief.md"),
+			"# Task BODY: other\nTicket: none - ok     Lead session: lead-b     Base: main @ abc\n\n## Context\nTicket: t:#12\n")
+		var out, errb bytes.Buffer
+		if code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb); code != 0 || len(f.changes()) == 0 {
+			t.Fatalf("exit %d, launched %q: %s%s", code, f.changes(), out.String(), errb.String())
+		}
+	})
+}
+
+func TestAdoptDuplicateTicket(t *testing.T) {
+	brief := strings.Replace(adoptBrief, "\n\n", "\nTicket: TICKET     Lead session: lead     Base: main @ abc\n\n", 1)
+	for name, c := range map[string]struct {
+		myTicket, otherTicket string
+		otherFiles            map[string]string
+		refused               bool
+		unreadable            bool
+	}{
+		"t:#12 vs github link": {
+			myTicket: "t:#12", otherTicket: "https://github.com/acme/widget/issues/12", refused: true,
+		},
+		"ok ship.json passes": {
+			myTicket: "t:#12", otherTicket: "https://github.com/acme/widget/issues/12",
+			otherFiles: map[string]string{"ship.json": `{"ok": true, "pr": 5}`},
+		},
+		"closed.json passes": {
+			myTicket: "t:#12", otherTicket: "https://github.com/acme/widget/issues/12",
+			otherFiles: map[string]string{"closed.json": `{"reason": "done"}`},
+		},
+		"two none - why pass": {
+			myTicket: "none - reason", otherTicket: "none - reason",
+		},
+		"unreadable brief warns and continues": {
+			myTicket: "t:#12", unreadable: true,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newAdoptRig(t)
+			main := filepath.Dir(filepath.Dir(filepath.Dir(r.task)))
+			setGitHubOrigin(t, main, "git@github.com:acme/widget.git")
+			testkit.Write(t, filepath.Join(r.task, "brief.md"), strings.Replace(brief, "TICKET", c.myTicket, 1))
+			var other string
+			if c.unreadable {
+				if err := os.MkdirAll(filepath.Join(main, ".horde", "tasks", "BAD", "brief.md"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				other = addOtherTask(t, main, "OTHER", c.otherTicket, "other-lead", c.otherFiles)
+			}
+			var out, errb bytes.Buffer
+			code := run([]string{"adopt", r.task, "worker"}, &out, &errb)
+			if c.refused {
+				want := "adopt: refused ticket acme/widget#12 is already held by unfinished task OTHER (lead session other-lead): finish it, close it (horde close " + other + " <reason>) or give this brief its own ticket"
+				if code != 1 || !strings.Contains(out.String(), want) {
+					t.Errorf("exit %d: stdout=%q stderr=%q, want %q", code, out.String(), errb.String(), want)
+				}
+				r.untouched()
+				return
+			}
+			if code != 0 {
+				t.Errorf("exit %d: stdout=%q stderr=%q", code, out.String(), errb.String())
+			}
+			if c.unreadable && (!strings.Contains(errb.String(), "warning") || !strings.Contains(errb.String(), "BAD")) {
+				t.Errorf("expected warning naming BAD on stderr, got %q", errb.String())
+			}
+		})
+	}
+}
+
+func TestTicketKey(t *testing.T) {
+	gh := func() string { return "acme/widget" }
+	noGH := func() string { return "" }
+	cases := []struct {
+		ticket string
+		origin func() string
+		want   string
+	}{
+		{"https://github.com/Owner/Repo/issues/12", gh, "owner/repo#12"},
+		{"https://github.com/Owner/Repo/issues/12/", gh, "owner/repo#12"},
+		{"https://github.com/Owner/Repo/issues/12?foo=bar", gh, "owner/repo#12"},
+		{"https://github.com/Owner/Repo/issues/12#issuecomment-1", gh, "owner/repo#12"},
+		{"https://github.com/Owner/Repo/issues/12/?foo=bar#c", gh, "owner/repo#12"},
+		{"https://github.com/Owner/Repo/issues/12 fix bug", gh, "owner/repo#12"},
+		{"https://github.com/Owner/Repo/issues/12, https://github.com/Owner/Repo/issues/13", gh, "owner/repo#12"},
+		{"https://github.com/Owner/Repo/issues/12; t:#13", gh, "owner/repo#12"},
+		{"https://github.com/Owner/Repo/issues/12/comments", gh, "https://github.com/owner/repo/issues/12/comments"},
+		{"https://github.com/Owner/Repo/pull/12", gh, "https://github.com/owner/repo/pull/12"},
+		{"Owner/Repo#12", gh, "owner/repo#12"},
+		{"Owner/Repo#12 some words", gh, "owner/repo#12"},
+		{"Owner/Repo#12, Owner/Repo#13", gh, "owner/repo#12"},
+		{"Owner/Repo#12; other", gh, "owner/repo#12"},
+		{"Owner/Repo#12: title", gh, "owner/repo#12"},
+		{"t:#12", gh, "acme/widget#12"},
+		{"T:#12 some words", gh, "acme/widget#12"},
+		{"t:#12, t:#13", gh, "acme/widget#12"},
+		{"t:#12", noGH, "t:#12"},
+		{"pr:#12", gh, "pr:#12"},
+		{"PR:#12", gh, "pr:#12"},
+		{"pr:#12, pr:#13", gh, "pr:#12"},
+		{"PROJ-12   extra", gh, "proj-12 extra"},
+		{"PROJ-12, PROJ-13", gh, "proj-12"},
+		{"", gh, ""},
+		{"none", gh, ""},
+		{"NONE", gh, ""},
+		{"none - spike", gh, ""},
+		{"none (why)", gh, ""},
+		{"nonesuch-1", gh, ""},
+		{ticketPlaceholders[0], gh, ""},
+		{ticketPlaceholders[1], gh, ""},
+		{ticketPlaceholders[2], gh, ""},
+	}
+	for _, c := range cases {
+		brief := []byte("# Task T1: x\nTicket: " + c.ticket + "     Lead session: lead     Base: main @ abc\n")
+		if got := ticketKey(brief, c.origin); got != c.want {
+			t.Errorf("ticketKey(%q) = %q, want %q", c.ticket, got, c.want)
+		}
+	}
+	bodyOnly := []byte("# Task T1: x\nBase: main @ abc\n\n## Context\nTicket: t:#12\n")
+	if got := ticketKey(bodyOnly, gh); got != "" {
+		t.Errorf("body Ticket produced %q, want empty", got)
+	}
+}
+
+func TestParseGitHubOrigin(t *testing.T) {
+	for url, want := range map[string]string{
+		"git@github.com:Acme/Widget.git":             "acme/widget",
+		"git@github.com:acme/widget":                 "acme/widget",
+		"https://github.com/Acme/Widget":             "acme/widget",
+		"https://github.com/acme/widget.git/":        "acme/widget",
+		"https://user@github.com/acme/widget.git":    "acme/widget",
+		"ssh://git@github.com:22/Acme/Widget.git":    "acme/widget",
+		"git://github.com/acme/widget.git":           "acme/widget",
+		"https://GitHub.com/acme/widget.git":         "acme/widget",
+		"git@notgithub.com:acme/widget.git":          "",
+		"https://github.com.evil.example/acme/w.git": "",
+		"https://gitlab.com/acme/widget.git":         "",
+		"/tmp/bare/origin.git":                       "",
+		"https://github.com/acme":                    "",
+	} {
+		if got := parseGitHubOrigin(url); got != want {
+			t.Errorf("parseGitHubOrigin(%q) = %q, want %q", url, got, want)
+		}
+	}
+}

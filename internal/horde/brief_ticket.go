@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 
 	"horde/internal/repo"
+	"horde/internal/ship"
 )
 
 var (
@@ -19,6 +21,15 @@ var (
 	ticketReasonRe = regexp.MustCompile(`(?i)^none(?: - (.+)| \((.+)\))$`)
 	// #12, #12 <text>, #12, (#12): a number that says neither which board nor whether it is a pull request
 	ticketBareRe = regexp.MustCompile(`^\(?#([0-9]+)(?:[^0-9]|$)`)
+	// GitHub issue URL, owner/repo#N, and t:#N (trailing words after the reference are ignored)
+	ticketGitHubURLRe = regexp.MustCompile(`(?i)^https://github\.com/([^/\s?#]+)/([^/\s?#]+)/issues/([0-9]+)/?(?:[?#][^\s,;]*)?(?:[\s,;]|$)`)
+	ticketSlugRe      = regexp.MustCompile(`^([^/\s#]+)/([^/\s#]+)#([0-9]+)(?:[\s,;:)]|$)`)
+	ticketShortRe     = regexp.MustCompile(`(?i)^t:#([0-9]+)(?:[\s,;:)]|$)`)
+	// Configured remote.origin.url shapes (same syntax as internal/ship/done_pr.go githubURLRe)
+	githubOriginURLRe = regexp.MustCompile(`^(?:(?:https?|ssh|git)://(?:[^@/]+@)?([^/:]+)(?::\d+)?/|(?:[^@/]+@)?([^/:]+):)([^/]+)/([^/]+?)(?:\.git)?/?$`)
+	// Lead session field in the brief header (matches internal/ship/tasks.go)
+	ticketLeadRe      = regexp.MustCompile(`(?m)Lead session:[ \t]*(.*)`)
+	ticketNextFieldRe = regexp.MustCompile(`\s{2,}\S[^:]*:|\s+Base:`)
 )
 
 // ticketPlaceholders are the brief template's Ticket placeholders, old and current.
@@ -83,4 +94,124 @@ func ticketless(brief []byte) bool {
 		}
 	}
 	return false
+}
+
+// duplicateTicketRefusal refuses a brief whose normalized header Ticket matches another unfinished task
+// in <main>/.horde/tasks. Unreadable briefs of other tasks print one warning line on stderr and are skipped;
+// missing brief.md files are skipped silently.
+func duplicateTicketRefusal(prefix, main, taskDir string, brief []byte, stderr io.Writer) string {
+	var originRead bool
+	var originSlug string
+	origin := func() string {
+		if !originRead {
+			originRead = true
+			originSlug = originGitHubSlug(main)
+		}
+		return originSlug
+	}
+	key := ticketKey(brief, origin)
+	if key == "" {
+		return ""
+	}
+	tasksDir := filepath.Join(main, ".horde", "tasks")
+	entries, err := os.ReadDir(tasksDir)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			fmt.Fprintf(stderr, "%s: warning: cannot read %s: %v\n", prefix, tasksDir, err)
+		}
+		return ""
+	}
+	for _, e := range entries {
+		other := filepath.Join(tasksDir, e.Name())
+		fi, err := os.Stat(other)
+		if err != nil || !fi.IsDir() {
+			continue
+		}
+		if repo.SamePath(other, taskDir) {
+			continue
+		}
+		if _, _, _, finished := ship.TaskState(other); finished {
+			continue
+		}
+		otherBriefPath := filepath.Join(other, "brief.md")
+		otherBrief, err := os.ReadFile(otherBriefPath)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			fmt.Fprintf(stderr, "%s: warning: cannot read %s: %v\n", prefix, otherBriefPath, err)
+			continue
+		}
+		if ticketKey(otherBrief, origin) != key {
+			continue
+		}
+		lead := briefLead(otherBrief)
+		if lead == "" {
+			lead = "unknown"
+		}
+		return fmt.Sprintf("ticket %s is already held by unfinished task %s (lead session %s): finish it, close it (horde close %s <reason>) or give this brief its own ticket", key, e.Name(), lead, other)
+	}
+	return ""
+}
+
+// ticketKey returns the normalized comparison key for a brief's header Ticket, or "" when it is never compared.
+// origin is called only when the value is t:#N.
+func ticketKey(brief []byte, origin func() string) string {
+	v := ticketValue(brief)
+	if v == "" || (len(v) >= 4 && strings.EqualFold(v[:4], "none")) {
+		return ""
+	}
+	for _, p := range ticketPlaceholders {
+		if v == p {
+			return ""
+		}
+	}
+	if m := ticketGitHubURLRe.FindStringSubmatch(v); m != nil {
+		return strings.ToLower(m[1] + "/" + m[2] + "#" + m[3])
+	}
+	if m := ticketSlugRe.FindStringSubmatch(v); m != nil {
+		return strings.ToLower(m[1] + "/" + m[2] + "#" + m[3])
+	}
+	if m := ticketShortRe.FindStringSubmatch(v); m != nil {
+		if origin != nil {
+			if slug := origin(); slug != "" {
+				return slug + "#" + m[1]
+			}
+		}
+		return "t:#" + m[1]
+	}
+	first, _, _ := strings.Cut(v, ",")
+	first, _, _ = strings.Cut(first, ";")
+	return strings.ToLower(strings.Join(strings.Fields(first), " "))
+}
+
+// originGitHubSlug returns lowercase owner/repo when main's configured remote.origin.url is on github.com, else "".
+func originGitHubSlug(main string) string {
+	url, err := repo.DoneRun(main, "git", "config", "--get", "remote.origin.url")
+	if err != nil {
+		return ""
+	}
+	return parseGitHubOrigin(url)
+}
+
+func parseGitHubOrigin(url string) string {
+	m := githubOriginURLRe.FindStringSubmatch(strings.TrimSpace(url))
+	if m == nil || !strings.EqualFold(m[1]+m[2], "github.com") {
+		return ""
+	}
+	return strings.ToLower(m[3] + "/" + m[4])
+}
+
+// briefLead is the Lead session field of a brief's header (the text before the first "## " section); "" when absent.
+func briefLead(brief []byte) string {
+	header, _, _ := bytes.Cut(brief, []byte("\n## "))
+	m := ticketLeadRe.FindSubmatch(header)
+	if m == nil {
+		return ""
+	}
+	val := string(m[1])
+	if loc := ticketNextFieldRe.FindStringIndex(val); loc != nil {
+		val = val[:loc[0]]
+	}
+	return strings.TrimSpace(val)
 }
