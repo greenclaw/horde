@@ -130,9 +130,13 @@ func TestSpawnWakeUnproven(t *testing.T) {
 			if code != 1 || !strings.Contains(out.String(), c.want) || !strings.Contains(out.String(), "not proven") {
 				t.Errorf("exit %d: %s", code, out.String())
 			}
-			_, rest, ok := strings.Cut(out.String(), "agent-deck -p personal session send --queue --json --idempotency-key ")
-			key, rest, _ := strings.Cut(rest, " ")
-			if !ok || !strings.HasPrefix(rest, "--message-file "+msg+" d-1") {
+			const cmd = "agent-deck -p personal session send --queue --json --idempotency-key "
+			i := strings.LastIndex(out.String(), cmd) // the last one: before the wait the first key is printed too
+			if i < 0 {
+				t.Fatalf("no repeat command: %s", out.String())
+			}
+			key, rest, _ := strings.Cut(out.String()[i+len(cmd):], " ")
+			if !strings.HasPrefix(rest, "--message-file "+msg+" d-1") {
 				t.Errorf("no repeat command: %s", out.String())
 			}
 			ch := f.changes()
@@ -142,6 +146,9 @@ func TestSpawnWakeUnproven(t *testing.T) {
 			}
 			if c.sent != strings.Contains(out.String(), "agent-deck -p personal session send-status s-1 --json") {
 				t.Errorf("send-status hint: %s", out.String())
+			}
+			if c.sent == strings.Contains(out.String(), "is queued to start") || c.sent != strings.Contains(out.String(), "started session") {
+				t.Errorf("start told wrong: %s", out.String())
 			}
 			if rows := wakeLogRows(t); len(rows) != 1 {
 				t.Errorf("wake rows = %q", rows)
@@ -204,7 +211,7 @@ func TestSpawnWakeRefusals(t *testing.T) {
 		{"start fails", func(t *testing.T, f *beckFake, main string, p beckPlan, row map[string]any) ([]any, any) {
 			t.Setenv("FAKE_STARTFAIL", "1")
 			return []any{row}, nil
-		}, "already running"},
+		}, "session restart d-1"},
 		{"never launched by the owner", func(t *testing.T, f *beckFake, main string, p beckPlan, row map[string]any) ([]any, any) {
 			if err := os.Remove(filepath.Join(os.Getenv("HORDE_HOME"), "beck", "log.jsonl")); err != nil {
 				t.Fatal(err)
@@ -261,6 +268,32 @@ func TestSpawnRefusesALiveDispatcher(t *testing.T) {
 	}
 }
 
+// the repeat command is out before the wait, so a spawn killed while waiting leaves it; and a live session a wake reached
+// just now is not handed to horde tell without a warning, whose own key would send the order twice
+func TestSpawnWakeKilledWhileWaiting(t *testing.T) {
+	f, main, msg, _, row := wakeSpawn(t, "-dispatcher", "stopped")
+	var out, errb bytes.Buffer
+	if code := run([]string{"spawn", main, "--message-file", msg}, &out, &errb); code != 0 {
+		t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
+	}
+	key, send := strings.Index(out.String(), "--idempotency-key horde-wake-d-1-"), strings.Index(out.String(), "spawn: woke")
+	if key < 0 || key > send {
+		t.Errorf("no repeat command before the result: %s", out.String())
+	}
+	row["status"] = "waiting"
+	writeJSONFile(t, filepath.Join(f.dir, "rows.json"), []any{row})
+	out.Reset()
+	if code := run([]string{"spawn", main, "--message-file", msg}, &out, &errb); code != 1 || !strings.Contains(out.String(), "woke it at ") || !strings.Contains(out.String(), "session output d-1") {
+		t.Errorf("exit %d: %s", code, out.String())
+	}
+	log := filepath.Join(os.Getenv("HORDE_HOME"), "beck", "log.jsonl")
+	testkit.Write(t, log, strings.ReplaceAll(testkit.Read(t, log), time.Now().Format("2006-"), "2001-"))
+	out.Reset()
+	if run([]string{"spawn", main, "--message-file", msg}, &out, &errb); strings.Contains(out.String(), "woke it at ") {
+		t.Errorf("old wake named: %s", out.String())
+	}
+}
+
 // the owner's own start still refuses a stopped session, and names the restart
 func TestDispatcherStartNamesTheRestart(t *testing.T) {
 	for status, want := range map[string]bool{"stopped": true, "running": false} {
@@ -299,7 +332,7 @@ func TestBeckDeniesOtherRepositories(t *testing.T) {
 	}
 	testkit.Write(t, filepath.Join(parent, "file.txt"), "x")
 	target := t.TempDir()
-	for link, to := range map[string]string{"self": main, "up": parent, "dangling": parent + "/gone", "away": target, "again": beside} {
+	for link, to := range map[string]string{"self": main, "up": parent, "indocs": filepath.Join(main, "docs"), "dangling": parent + "/gone", "away": target, "again": beside} {
 		if err := os.Symlink(to, filepath.Join(parent, link)); err != nil {
 			t.Fatal(err)
 		}
@@ -333,11 +366,29 @@ func TestBeckDeniesOtherRepositories(t *testing.T) {
 		if own := filepath.Join(main, "docs"); ok && (own == dir || strings.HasPrefix(own, dir+"/")) {
 			t.Errorf("%q closes %s", r, own)
 		}
-		for _, n := range []string{"file.txt", "dangling"} {
-			if strings.Contains(r, n) {
-				t.Errorf("rule %q", r)
-			}
+		if strings.Contains(r, "dangling") {
+			t.Errorf("rule %q", r)
 		}
+	}
+}
+
+// a registered repository inside main is another repository: closed; main's own worktree inside it is not
+func TestBeckDeniesANestedRepository(t *testing.T) {
+	newBeckFake(t)
+	main := beckRepo(t, beckOn)
+	nested, own := filepath.Join(main, "docs", "nested"), filepath.Join(main, ".worktrees", "x")
+	testkit.Git(t, main, "init", "-q", nested)
+	testkit.Git(t, main, "worktree", "add", "-q", "--detach", own)
+	if err := os.MkdirAll(os.Getenv("HORDE_HOME"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, filepath.Join(os.Getenv("HORDE_HOME"), "repos"), nested+"\n"+own+"\n")
+	deny, err := othersDeny(t, main)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(deny, "Edit(/"+nested+"/**)") || slices.Contains(deny, "Edit(/"+own+"/**)") {
+		t.Errorf("deny = %q", deny)
 	}
 }
 
@@ -347,17 +398,20 @@ func TestBeckKeepsItsOwnDirsOpen(t *testing.T) {
 	main := beckRepo(t, beckOn)
 	parent := filepath.Dir(main)
 	t.Setenv("HOME", parent)
-	for _, d := range []string{".claude/projects", ".local/share/claude-managed-settings", "other"} {
+	for _, d := range []string{".claude/projects", ".local/share/claude-managed-settings", ".local/share/app", ".local/bin", "other"} {
 		if err := os.MkdirAll(filepath.Join(parent, d), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
+	testkit.Write(t, filepath.Join(parent, ".local/env"), "x")
 	deny, err := othersDeny(t, main)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for d, want := range map[string]bool{".claude": false, ".local": false, "other": true} {
-		if got := slices.Contains(deny, "Edit(/"+filepath.Join(parent, d)+"/**)"); got != want {
+	// a directory that holds one of them is closed entry by entry around it
+	for d, want := range map[string]bool{".claude/**": false, ".local/**": false, ".local/share/**": false, ".local/share/claude-managed-settings/**": false,
+		".local/share/app/**": true, ".local/bin/**": true, ".local/env": true, "other/**": true} {
+		if got := slices.Contains(deny, "Edit(/"+filepath.Join(parent, d)+")"); got != want {
 			t.Errorf("%s denied = %v", d, got)
 		}
 	}

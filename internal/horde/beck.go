@@ -438,7 +438,7 @@ func beckSettings(main, beckDir string, closed, others []string) map[string]any 
 	deny = append(deny, profile, beckDir)
 	edit = append(edit, "Edit(/"+profile+")", "Edit(/"+filepath.Join(beckDir, "**")+")")
 	for _, d := range others {
-		edit = append(edit, "Edit(/"+filepath.Join(d, "**")+")")
+		edit = append(edit, "Edit(/"+d+")")
 	}
 	fs := map[string]any{"denyWrite": deny}
 	// Claude Code hides credential files from sandboxed commands; only ~/.ssh is reopened (owner, 2026-12-11), so a sandboxed

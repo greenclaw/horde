@@ -109,11 +109,15 @@ func spawnExisting(p beckPlan, found []beckRow, file string, stdout, stderr io.W
 		return fail("cannot tell whether session %s is live: %v", s.Title, err)
 	}
 	if live {
+		woke := ""
+		if at := spawnWokeAt(s.ID); at != "" { // horde tell has a key of its own: the same order would arrive twice
+			woke = fmt.Sprintf("; horde spawn woke it at %s, so this order may have reached it already: read agent-deck -p %s session output %s first", at, s.profile, s.ID)
+		}
 		// "." and not main: outside a session the target's own profile must not pass for the caller's
 		if own, err := deck.CallerProfile("", ".", false); err != nil || own != s.profile {
-			return fail("session %s is live (state %s) in agent-deck profile %s, which horde tell does not reach from here: the owner must deliver the message", s.Title, s.Status, s.profile)
+			return fail("session %s is live (state %s) in agent-deck profile %s, which horde tell does not reach from here: the owner must deliver the message%s", s.Title, s.Status, s.profile, woke)
 		}
-		return fail("session %s is live (state %s): horde tell %s --message-file %s", s.Title, s.Status, beckQuote(s.Title), beckQuote(file))
+		return fail("session %s is live (state %s): horde tell %s --message-file %s%s", s.Title, s.Status, beckQuote(s.Title), beckQuote(file), woke)
 	}
 	if why := spawnUnrestricted(p, s); why != "" {
 		return fail("session %s (%s, state %s) cannot be woken: %s; the owner sets it right with horde dispatcher --on %s, or removes it", s.Title, s.ID, s.Status, why, beckQuote(p.main))
@@ -125,36 +129,74 @@ func spawnExisting(p beckPlan, found []beckRow, file string, stdout, stderr io.W
 	beckWarnLeads(p.main, s.profile, stdout)
 	out, err := deck.Run(".", deck.DeckArgs(s.profile, "session", "start", s.ID, "--json")...)
 	if err != nil {
-		return fail("session %s (%s) did not start, no message was sent: %v", s.Title, s.ID, err)
+		return fail("session %s (%s) did not start, no message was sent: %v; if its tmux session still runs, the owner decides on agent-deck -p %s session restart %s", s.Title, s.ID, err, s.profile, s.ID)
 	}
 	if err := beckLog(p.main, "wake", s.ID, s.Title); err != nil {
 		fmt.Fprintln(stderr, "horde spawn: log:", err)
 	}
-	fmt.Fprintf(stdout, "spawn: started session %s (%s) with %s\n", s.Title, s.ID, p.settings)
 	// a key of this wake's own: agent-deck replays a key for 7 days, and the same text may be a new order tomorrow
 	key := fmt.Sprintf("horde-wake-%s-%d", s.ID, time.Now().UnixNano())
+	repeat := func() string {
+		return fmt.Sprintf("agent-deck -p %s session send --queue --json --idempotency-key %s --message-file %s %s", s.profile, key, beckQuote(file), s.ID)
+	}
 	var st struct{ Status string }
 	_ = json.Unmarshal([]byte(out), &st) // the send below is the proof; only a queued start needs this answer
-	result, check := "queued: its group is at its session cap, so the message was not sent", ""
-	if st.Status != "queued" {
-		if id, err := deck.SendQueuedKey(s.session(), string(text), key); err != nil {
-			result = "uncertain (agent-deck session send: " + repo.OneLine(err.Error(), 200) + ")"
-		} else {
-			result = tellSettle(s.profile, id)
-			// from another session agent-deck refuses the repeat (its sender tag changes the text), so the state is named too
-			check = fmt.Sprintf("; its state: agent-deck -p %s session send-status %s --json", s.profile, id)
-		}
+	if st.Status == "queued" {
+		fmt.Fprintf(stdout, "spawn: session %s (%s) is queued to start: its group is at its session cap; the message was not sent and is not proven delivered; once the session runs, this command sends it, never twice%s: %s\n",
+			s.Title, s.ID, ownerNote(), repeat())
+		return 1
 	}
-	if result == "delivered" {
+	fmt.Fprintf(stdout, "spawn: started session %s (%s) with %s\n", s.Title, s.ID, p.settings)
+	// before the wait: a caller killed in it still has the key
+	fmt.Fprintf(stdout, "spawn: sending the message; without a result below, repeat it only with this command (horde tell would send it twice)%s: %s\n", ownerNote(), repeat())
+	// one bound for the send and its status checks, as in runTell: each call may run up to repo.DoneTimeout
+	done := make(chan [2]string, 1)
+	go func() {
+		id, err := deck.SendQueuedKey(s.session(), string(text), key)
+		if err != nil {
+			done <- [2]string{"uncertain (agent-deck session send: " + repo.OneLine(err.Error(), 200) + ")"}
+			return
+		}
+		// from another session agent-deck refuses the repeat (its sender tag changes the text), so the state is named too
+		done <- [2]string{tellSettle(s.profile, id), fmt.Sprintf("; its state: agent-deck -p %s session send-status %s --json", s.profile, id)}
+	}()
+	var result [2]string
+	select {
+	case result = <-done:
+	case <-time.After(tellWait + 5*time.Second):
+		result[0] = "uncertain (agent-deck did not answer in time)"
+	}
+	if result[0] == "delivered" {
 		fmt.Fprintf(stdout, "spawn: woke %s, message delivered\n", s.Title)
 		return 0
 	}
-	if strings.HasPrefix(result, "failed") {
+	if strings.HasPrefix(result[0], "failed") {
 		key += "-2" // the first key replays the failure
 	}
-	fmt.Fprintf(stdout, "spawn: the session was started, but the message is not proven delivered: %s; this command repeats it and never sends it twice%s: agent-deck -p %s session send --queue --json --idempotency-key %s --message-file %s %s%s\n",
-		result, ownerNote(), s.profile, key, beckQuote(file), s.ID, check)
+	fmt.Fprintf(stdout, "spawn: the session was started, but the message is not proven delivered: %s; this command repeats it and never sends it twice%s: %s%s\n",
+		result[0], ownerNote(), repeat(), result[1])
 	return 1
+}
+
+// spawnWokeAt is when horde spawn last woke session id, "" when that was over 30 minutes ago (agent-deck's deadline for a
+// queued send: past it the message has landed or failed) or never.
+func spawnWokeAt(id string) string {
+	data, err := repo.DataDir()
+	if err != nil {
+		return ""
+	}
+	log, _ := os.ReadFile(filepath.Join(data, "beck", "log.jsonl")) // beckConsented has just read it
+	at := ""
+	for _, l := range strings.Split(string(log), "\n") {
+		var row struct{ Time, Event, Session string }
+		if json.Unmarshal([]byte(l), &row) != nil || row.Event != "wake" || row.Session != id {
+			continue
+		}
+		if t, err := time.Parse(time.RFC3339, row.Time); err == nil && time.Since(t) < 30*time.Minute {
+			at = row.Time
+		}
+	}
+	return at
 }
 
 // spawnUnrestricted says why a start of s would not run under p's settings and role text, "" when it would. The list row
