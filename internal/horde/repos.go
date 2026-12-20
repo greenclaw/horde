@@ -9,7 +9,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
+	"github.com/greenclaw/horde/internal/deck"
 	"github.com/greenclaw/horde/internal/repo"
 )
 
@@ -106,10 +108,17 @@ func runInit(args []string, stdout, stderr io.Writer) int {
 	printActions(actions, stdout)
 	if errors.Is(statErr, os.ErrNotExist) {
 		// commands and keys: https://github.com/asheshgoplani/agent-deck#quick-start
+		agentDeck, which := "agent-deck", ""
+		profile, choices := deck.PrintedProfile(main)
+		if len(choices) > 0 {
+			agentDeck, which = "agent-deck -p <profile>", "your agent-deck profiles: "+strings.Join(choices, ", ")+"\n"
+		} else if profile != "" {
+			agentDeck += " -p " + beckQuote(profile)
+		}
 		fmt.Fprintf(stdout, "\nnext: start a Claude Code session here in agent-deck (only there does it hear that an executor finished):\n"+
-			"  agent-deck launch %s -c claude\n"+
-			"open it: run agent-deck, pick the session, press Enter (Ctrl+Q detaches), and type, for example:\n"+
-			"  delegate ticket 12\n", beckQuote(main))
+			"  %s launch %s -c claude\n%s"+
+			"open it: run %s, pick the session, press Enter (Ctrl+Q detaches), and type, for example:\n"+
+			"  delegate ticket 12\n", agentDeck, beckQuote(main), which, agentDeck)
 	}
 	return 0
 }

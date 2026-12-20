@@ -182,6 +182,45 @@ func TestInstallInAnotherRepositoryDoesNotLinkItsSkill(t *testing.T) {
 	}
 }
 
+// go install and horde install first, a clone later: horde's own unedited copy gives way to the clone's link.
+func TestInstallInTheCloneReplacesItsOwnCopy(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		touch func(t *testing.T, dst string)
+		want  int
+	}{
+		{"unedited", func(*testing.T, string) {}, 0},
+		{"edited", func(t *testing.T, dst string) { testkit.Write(t, filepath.Join(dst, "SKILL.md"), "my edit\n") }, 1},
+		{"a foreign file beside", func(t *testing.T, dst string) { testkit.Write(t, filepath.Join(dst, "notes.md"), "mine\n") }, 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			binDir, claudeDir := outsideClone(t)
+			if code, out, errb := runInstallT(t, "--dir", binDir, "--claude-dir", claudeDir); code != 0 {
+				t.Fatalf("exit %d, stdout=%q stderr=%q", code, out, errb)
+			}
+			dst := filepath.Join(claudeDir, "skills", "delegate")
+			c.touch(t, dst)
+			before, _ := os.ReadDir(dst)
+			mainDir, _, skillDir := hordeClone(t)
+			t.Chdir(mainDir)
+			code, out, errb := runInstallT(t, "--dir", binDir, "--claude-dir", claudeDir)
+			if code != c.want {
+				t.Fatalf("exit %d, want %d, stdout=%q stderr=%q", code, c.want, out, errb)
+			}
+			link, _ := os.Readlink(dst)
+			if c.want == 0 {
+				if link != skillDir {
+					t.Errorf("link = %q, want %q", link, skillDir)
+				}
+				return
+			}
+			if after, _ := os.ReadDir(dst); link != "" || len(after) != len(before) {
+				t.Errorf("a refused install changed %s: link %q, %v -> %v", dst, link, before, after)
+			}
+		})
+	}
+}
+
 func TestInstallKeepsABinaryOnPath(t *testing.T) {
 	_, claudeDir := outsideClone(t)
 	home := t.TempDir()
@@ -275,8 +314,9 @@ func TestInstallNamesMissingPrograms(t *testing.T) {
 	}
 	all["gh"] = "[ \"$1 $2\" = 'auth status' ] && exit 1; exit 0"
 	fakePath(t, all)
-	if out := install(); len(lines(out)) != 0 || !strings.Contains(out, "gh auth login") {
-		t.Errorf("gh is not logged in, but:\n%s", out)
+	// a failing gh auth status can also mean offline or a stale second account: the line must not claim more
+	if out := install(); len(lines(out)) != 0 || !strings.Contains(out, "gh auth login") || !strings.Contains(out, "offline") || strings.Contains(out, "cannot open") {
+		t.Errorf("gh auth status fails, but:\n%s", out)
 	}
 	all["git"] = "echo 'xcode-select: note: No developer tools were found' >&2; exit 1" // the macOS stub
 	fakePath(t, all)
@@ -286,6 +326,7 @@ func TestInstallNamesMissingPrograms(t *testing.T) {
 }
 
 func TestInitNamesTheNextStep(t *testing.T) {
+	fakePath(t, map[string]string{"git": "PATH='" + os.Getenv("PATH") + "' exec git \"$@\""}) // no agent-deck
 	mainDir, worktree := testkit.Repo(t)
 	init := func(dir string) string {
 		t.Helper()
@@ -303,6 +344,35 @@ func TestInitNamesTheNextStep(t *testing.T) {
 	}
 	if out := init(mainDir); strings.Contains(out, "agent-deck launch") || !strings.Contains(out, "up to date") {
 		t.Errorf("a second init repeats the next step:\n%s", out)
+	}
+}
+
+// With agent-deck profiles on the machine the printed commands name one, never agent-deck's default by silence.
+func TestInitNamesTheProfile(t *testing.T) {
+	for _, c := range []struct {
+		name, env, profiles string
+		want                []string
+	}{
+		{"resolved", "work", "", []string{"agent-deck -p work launch ", "run agent-deck -p work,"}},
+		{"several, unresolved", "", "", []string{"agent-deck -p <profile> launch ", "run agent-deck -p <profile>,", "default, personal, work"}},
+		{"the only one", "", `[{"name":"mine"}]`, []string{"agent-deck -p mine launch "}},
+		{"none yet", "", "null", []string{"  agent-deck launch ", "run agent-deck,"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			newBeckFake(t)
+			mainDir, _ := testkit.Repo(t)
+			t.Setenv("AGENTDECK_PROFILE", c.env)
+			t.Setenv("FAKE_PROFILES", c.profiles)
+			var out, errb strings.Builder
+			if code := run([]string{"init", mainDir}, &out, &errb); code != 0 {
+				t.Fatalf("exit %d: %s", code, errb.String())
+			}
+			for _, w := range c.want {
+				if !strings.Contains(out.String(), w) {
+					t.Errorf("stdout lacks %q:\n%s", w, out.String())
+				}
+			}
+		})
 	}
 }
 

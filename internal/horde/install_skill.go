@@ -39,6 +39,7 @@ type skillPlan struct {
 	dst  string
 	src  string // the clone's skill to link to; "" outside a clone: the embedded files are copied
 	link bool   // dst is a symlink now
+	copy bool   // dst is horde's own unedited copy now, and the link replaces it
 	kept string // why dst stays untouched; "" when it is written
 }
 
@@ -57,6 +58,8 @@ func planSkill(cwd, dst string) (skillPlan, error) {
 	}
 	p.link = fi.Mode()&os.ModeSymlink != 0
 	switch {
+	case inClone && !p.link && ownSkillCopy(dst, true) && repo.FileExists(filepath.Join(dst, "SKILL.md")):
+		p.copy = true // go install came first, the clone later
 	case inClone && !p.link:
 		return p, fmt.Errorf("%s already exists and is not a symlink; move it away to link this clone's skill", dst)
 	case inClone:
@@ -69,7 +72,7 @@ func planSkill(cwd, dst string) (skillPlan, error) {
 		if !repo.FileExists(filepath.Join(dst, "SKILL.md")) {
 			p.kept = "a dead link to " + target
 		}
-	case !ownSkillCopy(dst):
+	case !ownSkillCopy(dst, false):
 		p.kept = "edited, or not written by horde install"
 	}
 	return p, nil
@@ -77,8 +80,8 @@ func planSkill(cwd, dst string) (skillPlan, error) {
 
 // ownSkillCopy reports whether dst is a copy horde install wrote and nobody edited, told as horde init tells its managed
 // files: each skill file there has the checksum its record (installed.json) holds, or is this version's. An empty
-// directory counts; one that holds only other files does not.
-func ownSkillCopy(dst string) bool {
+// directory counts; one that holds only other files does not. With only, any other file beside the skill's says no.
+func ownSkillCopy(dst string, only bool) bool {
 	entries, err := os.ReadDir(dst)
 	if err != nil {
 		return false // a file, or unreadable
@@ -91,6 +94,9 @@ func ownSkillCopy(dst string) bool {
 	for _, e := range entries {
 		want, err := fs.ReadFile(skills.Files, "delegate/"+e.Name())
 		if err != nil && record[e.Name()] == "" {
+			if only && e.Name() != recordName {
+				return false
+			}
 			continue // not a skill file
 		}
 		got, err := os.ReadFile(filepath.Join(dst, e.Name()))
@@ -114,6 +120,11 @@ func (p skillPlan) write(stdout io.Writer) error {
 	if p.src != "" {
 		if p.link {
 			if err := os.Remove(p.dst); err != nil {
+				return err
+			}
+		}
+		if p.copy { // planSkill saw nothing in it but files horde wrote
+			if err := os.RemoveAll(p.dst); err != nil {
 				return err
 			}
 		}

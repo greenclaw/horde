@@ -30,7 +30,7 @@ var neededPrograms = []struct{ name, use, darwin, linux string }{
 		"sudo apt install tmux (Debian, Ubuntu) or sudo dnf install tmux (Fedora)"},
 }
 
-// checkPrograms prints one line per program horde needs and does not find, one when gh is not logged in, and the next
+// checkPrograms prints one line per program horde needs and does not find, one when gh auth status fails, and the next
 // step. Nothing here is an error: the programs may come later.
 func checkPrograms(stdout io.Writer) {
 	works := func(name string, args ...string) bool {
@@ -46,7 +46,7 @@ func checkPrograms(stdout io.Writer) {
 			}
 			fmt.Fprintf(stdout, "missing: %s (%s): %s\n", p.name, p.use, how)
 		} else if p.name == "gh" && !works("gh", "auth", "status") {
-			fmt.Fprintln(stdout, "gh auth status fails, so horde cannot open pull requests: gh auth login")
+			fmt.Fprintln(stdout, "gh auth status fails; horde opens pull requests through gh, so unless you are offline or only an unused account is stale: gh auth login")
 		}
 	}
 	fmt.Fprintln(stdout, "next: cd <your project> && horde init")
