@@ -17,7 +17,7 @@ import (
 const (
 	reviewReached   = "gate: no review required by the brief" // Package review: none, so the review phase ends at once
 	roundUnanswered = "gate: lead decides (fix round 1 delivery unproven: look, then send it again with horde send)"
-	roundNoCommit   = "gate: lead decides (fix round 1 delivery unproven and the claim shows no commit since the send beyond Post-accept paths: read the executor's answers; send the round again with horde send only when it is not in its transcript)"
+	roundNoCommit   = "gate: lead decides (fix round 1 delivery unproven and the claim shows no commit since the send: read the executor's answers; send the round again with horde send only when it is not in its transcript)"
 	riskUnanswered  = "gate: lead decides (risk list delivery unproven: look, then send it again with horde send)"
 )
 
@@ -109,15 +109,15 @@ func TestGateClaimAfterAnUnprovenSend(t *testing.T) {
 	}
 }
 
-// A commit that touches only Post-accept paths, as the lead's horde commit does, is no answer to an unproven round.
-func TestGatePostAcceptCommitIsNoAnswer(t *testing.T) {
+// Any commit since the send answers an unproven round, one of only Post-accept paths too: a docs round has docs answers.
+func TestGatePostAcceptCommitAnswersARound(t *testing.T) {
 	r := newMinorRig(t, "none")
 	profile := filepath.Join(r.mainDir, ".horde", "profile.md")
 	testkit.Write(t, profile, testkit.Read(t, profile)+"Post-accept paths: c.txt\n")
 	r.sendRow(t, riskName, "landed", -2*time.Hour)
 	r.sendRow(t, "fix-round-1.md", "submitted: not seen", -time.Hour)
 	r.claimAt(t, time.Now().Add(-time.Minute), r.commit(t))
-	if code, out, last := r.gate(); code != 3 || last != roundNoCommit {
+	if code, out, last := r.gate(); code != 0 || last != reviewReached {
 		t.Errorf("%d %s", code, out)
 	}
 }

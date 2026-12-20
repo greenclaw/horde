@@ -37,8 +37,8 @@ var (
 	SendPollLimit = 5 * time.Minute
 )
 
-// SendRow is one line of sends.jsonl. at is when the message was in front of the executor, when agent-deck says so
-// (sendAndProve), else the end of the attempt: a claim later than at answers the message, an earlier one does not. head
+// SendRow is one line of sends.jsonl. at is, for a message horde send sent, when it was in front of the executor, when
+// agent-deck says so (sendAndProve); for a row horde watch queued the time of queueing; else the end of the attempt. head
 // is the branch head at the attempt, status_at the time of the status.json it was made on (for a pause: the last one
 // there was); either is empty when unknown.
 type SendRow struct {

@@ -254,12 +254,10 @@ func RunGate(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	if r, ok := lastRound(rows); ok {
 		n := executor.FixRoundFile.FindStringSubmatch(filepath.Base(r.File))[1]
-		// commits of Post-accept paths only may be the lead's (horde commit)
-		moved := r.Head != "" && r.Head != g.head && r.Head != g.claimed && !repo.PostAcceptOnly(g.tree, r.Head, g.claimed, g.globs)
 		switch {
-		case answers(r) && (r.Proven() || moved):
+		case answers(r) && (r.Proven() || r.Head != "" && r.Head != g.head && r.Head != g.claimed):
 		case answers(r): // without a commit nothing shows that the executor saw the round
-			return g.lead("fix round " + n + " delivery unproven and the claim shows no commit since the send beyond Post-accept paths: read the executor's answers; send the round again with horde send only when it is not in its transcript")
+			return g.lead("fix round " + n + " delivery unproven and the claim shows no commit since the send: read the executor's answers; send the round again with horde send only when it is not in its transcript")
 		case !r.Proven(): // it may never arrive: waiting would never end
 			return g.lead("fix round " + n + " delivery unproven: look, then send it again with horde send")
 		default:
