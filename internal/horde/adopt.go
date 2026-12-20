@@ -103,6 +103,9 @@ func runAdopt(args []string, stdout, stderr io.Writer) int {
 	if why := ticketRefusal(main, briefText); why != "" {
 		return refuse("%s", why)
 	}
+	if why := duplicateTicketRefusal("adopt", main, task, briefText, stderr); why != "" {
+		return refuse("%s", why)
+	}
 	for _, name := range []string{"stop-check.json", "report.json"} {
 		if _, err := os.Lstat(filepath.Join(task, name)); err == nil {
 			return refuse("task already has %s", name)
