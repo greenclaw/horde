@@ -21,10 +21,10 @@ var (
 	ticketReasonRe = regexp.MustCompile(`(?i)^none(?: - (.+)| \((.+)\))$`)
 	// #12, #12 <text>, #12, (#12): a number that says neither which board nor whether it is a pull request
 	ticketBareRe = regexp.MustCompile(`^\(?#([0-9]+)(?:[^0-9]|$)`)
-	// GitHub issue URL, owner/repo#N, and t:#N (trailing words after the reference are ignored)
-	ticketGitHubURLRe = regexp.MustCompile(`(?i)^https://github\.com/([^/\s?#]+)/([^/\s?#]+)/issues/([0-9]+)/?(?:[?#][^\s,;]*)?(?:[\s,;]|$)`)
-	ticketSlugRe      = regexp.MustCompile(`^([^/\s#]+)/([^/\s#]+)#([0-9]+)(?:[\s,;:)]|$)`)
-	ticketShortRe     = regexp.MustCompile(`(?i)^t:#([0-9]+)(?:[\s,;:)]|$)`)
+	// GitHub issue URL, [GitHub ]owner/repo#N, and t:#N (trailing text after the reference is ignored)
+	ticketGitHubURLRe = regexp.MustCompile(`(?i)^https?://(?:www\.)?github\.com/([^/\s?#]+)/([^/\s?#]+)/issues/([0-9]+)/?(?:[?#][^\s,;)]*)?(?:[\s,;:).(-]|$)`)
+	ticketSlugRe      = regexp.MustCompile(`(?i)^(?:github\s+)?([^/\s#]+)/([^/\s#]+)#([0-9]+)(?:[^0-9]|$)`)
+	ticketShortRe     = regexp.MustCompile(`(?i)^t:#([0-9]+)(?:[^0-9]|$)`)
 	// Configured remote.origin.url shapes (same syntax as internal/ship/done_pr.go githubURLRe)
 	githubOriginURLRe = regexp.MustCompile(`^(?:(?:https?|ssh|git)://(?:[^@/]+@)?([^/:]+)(?::\d+)?/|(?:[^@/]+@)?([^/:]+):)([^/]+)/([^/]+?)(?:\.git)?/?$`)
 	// Lead session field in the brief header (matches internal/ship/tasks.go)
@@ -116,15 +116,21 @@ func duplicateTicketRefusal(prefix, main, taskDir string, brief []byte, stderr i
 	tasksDir := filepath.Join(main, ".horde", "tasks")
 	entries, err := os.ReadDir(tasksDir)
 	if err != nil {
-		if !errors.Is(err, os.ErrNotExist) {
-			fmt.Fprintf(stderr, "%s: warning: cannot read %s: %v\n", prefix, tasksDir, err)
+		if errors.Is(err, os.ErrNotExist) {
+			return ""
 		}
-		return ""
+		return fmt.Sprintf("cannot read %s to check for duplicate tickets: %v", tasksDir, err)
 	}
 	for _, e := range entries {
 		other := filepath.Join(tasksDir, e.Name())
 		fi, err := os.Stat(other)
-		if err != nil || !fi.IsDir() {
+		if err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				fmt.Fprintf(stderr, "%s: warning: cannot stat %s: %v\n", prefix, other, err)
+			}
+			continue
+		}
+		if !fi.IsDir() {
 			continue
 		}
 		if repo.SamePath(other, taskDir) {
@@ -180,23 +186,51 @@ func ticketKey(brief []byte, origin func() string) string {
 		}
 		return "t:#" + m[1]
 	}
-	first, _, _ := strings.Cut(v, ",")
-	first, _, _ = strings.Cut(first, ";")
-	return strings.ToLower(strings.Join(strings.Fields(first), " "))
+	return strings.ToLower(strings.Join(strings.Fields(v), " "))
 }
 
-// originGitHubSlug returns lowercase owner/repo when main's configured remote.origin.url is on github.com, else "".
+// ticketSSHHostname resolves an SSH host alias via `ssh -G` (no network); tests replace it.
+var ticketSSHHostname = func(host string) string {
+	out, err := repo.DoneRun(".", "ssh", "-G", "--", host)
+	if err != nil {
+		return host
+	}
+	for _, line := range strings.Split(out, "\n") {
+		if h, ok := strings.CutPrefix(line, "hostname "); ok && h != "" {
+			return h
+		}
+	}
+	return host
+}
+
+// originGitHubSlug returns lowercase owner/repo when main's origin remote is on github.com, else "".
+// It checks remote.origin.url first (so url.*.insteadOf test rewrites do not hide github.com), resolves
+// SSH host aliases via ticketSSHHostname, and falls back to git remote get-url origin for insteadOf shorthands.
 func originGitHubSlug(main string) string {
-	url, err := repo.DoneRun(main, "git", "config", "--get", "remote.origin.url")
+	raw, err := repo.DoneRun(main, "git", "config", "--get", "remote.origin.url")
 	if err != nil {
 		return ""
 	}
-	return parseGitHubOrigin(url)
+	if slug := parseGitHubOrigin(raw); slug != "" {
+		return slug
+	}
+	if resolved, err := repo.DoneRun(main, "git", "remote", "get-url", "origin"); err == nil && resolved != raw {
+		return parseGitHubOrigin(resolved)
+	}
+	return ""
 }
 
 func parseGitHubOrigin(url string) string {
-	m := githubOriginURLRe.FindStringSubmatch(strings.TrimSpace(url))
-	if m == nil || !strings.EqualFold(m[1]+m[2], "github.com") {
+	trimmed := strings.TrimSpace(url)
+	m := githubOriginURLRe.FindStringSubmatch(trimmed)
+	if m == nil {
+		return ""
+	}
+	host := m[1] + m[2]
+	if !strings.HasPrefix(strings.ToLower(trimmed), "http") && !strings.EqualFold(host, "github.com") {
+		host = ticketSSHHostname(host)
+	}
+	if !strings.EqualFold(host, "github.com") && !strings.EqualFold(host, "ssh.github.com") {
 		return ""
 	}
 	return strings.ToLower(m[3] + "/" + m[4])

@@ -534,22 +534,37 @@ func TestTicketKey(t *testing.T) {
 		{"https://github.com/Owner/Repo/issues/12 fix bug", gh, "owner/repo#12"},
 		{"https://github.com/Owner/Repo/issues/12, https://github.com/Owner/Repo/issues/13", gh, "owner/repo#12"},
 		{"https://github.com/Owner/Repo/issues/12; t:#13", gh, "owner/repo#12"},
+		{"https://github.com/Owner/Repo/issues/12)", gh, "owner/repo#12"},
+		{"https://github.com/Owner/Repo/issues/12.", gh, "owner/repo#12"},
+		{"https://github.com/Owner/Repo/issues/12(note)", gh, "owner/repo#12"},
+		{"https://github.com/Owner/Repo/issues/12-followup", gh, "owner/repo#12"},
+		{"http://github.com/Owner/Repo/issues/12", gh, "owner/repo#12"},
+		{"https://www.github.com/Owner/Repo/issues/12/", gh, "owner/repo#12"},
 		{"https://github.com/Owner/Repo/issues/12/comments", gh, "https://github.com/owner/repo/issues/12/comments"},
 		{"https://github.com/Owner/Repo/pull/12", gh, "https://github.com/owner/repo/pull/12"},
 		{"Owner/Repo#12", gh, "owner/repo#12"},
+		{"GitHub Owner/Repo#63", gh, "owner/repo#63"},
+		{"GitHub Owner/Repo#63 (+ question from #64)", gh, "owner/repo#63"},
+		{"Owner/Repo#12.", gh, "owner/repo#12"},
+		{"Owner/Repo#12(note)", gh, "owner/repo#12"},
+		{"Owner/Repo#12-x", gh, "owner/repo#12"},
 		{"Owner/Repo#12 some words", gh, "owner/repo#12"},
 		{"Owner/Repo#12, Owner/Repo#13", gh, "owner/repo#12"},
 		{"Owner/Repo#12; other", gh, "owner/repo#12"},
 		{"Owner/Repo#12: title", gh, "owner/repo#12"},
 		{"t:#12", gh, "acme/widget#12"},
+		{"t:#12.", gh, "acme/widget#12"},
+		{"t:#12(note)", gh, "acme/widget#12"},
+		{"t:#12-followup", gh, "acme/widget#12"},
 		{"T:#12 some words", gh, "acme/widget#12"},
 		{"t:#12, t:#13", gh, "acme/widget#12"},
 		{"t:#12", noGH, "t:#12"},
 		{"pr:#12", gh, "pr:#12"},
 		{"PR:#12", gh, "pr:#12"},
-		{"pr:#12, pr:#13", gh, "pr:#12"},
+		{"owner request, part A", gh, "owner request, part a"},
+		{"owner request, part B", gh, "owner request, part b"},
+		{"owner request; part A", gh, "owner request; part a"},
 		{"PROJ-12   extra", gh, "proj-12 extra"},
-		{"PROJ-12, PROJ-13", gh, "proj-12"},
 		{"", gh, ""},
 		{"none", gh, ""},
 		{"NONE", gh, ""},
@@ -573,9 +588,22 @@ func TestTicketKey(t *testing.T) {
 }
 
 func TestParseGitHubOrigin(t *testing.T) {
+	old := ticketSSHHostname
+	defer func() { ticketSSHHostname = old }()
+	ticketSSHHostname = func(host string) string {
+		switch host {
+		case "github.com-work":
+			return "github.com"
+		case "github-443":
+			return "ssh.github.com"
+		}
+		return host
+	}
 	for url, want := range map[string]string{
 		"git@github.com:Acme/Widget.git":             "acme/widget",
 		"git@github.com:acme/widget":                 "acme/widget",
+		"git@github.com-work:Acme/Widget.git":        "acme/widget",
+		"git@github-443:Acme/Widget.git":             "acme/widget",
 		"https://github.com/Acme/Widget":             "acme/widget",
 		"https://github.com/acme/widget.git/":        "acme/widget",
 		"https://user@github.com/acme/widget.git":    "acme/widget",
@@ -591,5 +619,54 @@ func TestParseGitHubOrigin(t *testing.T) {
 		if got := parseGitHubOrigin(url); got != want {
 			t.Errorf("parseGitHubOrigin(%q) = %q, want %q", url, got, want)
 		}
+	}
+}
+
+func TestOriginGitHubSlugInsteadOfShorthand(t *testing.T) {
+	main, _ := testkit.Repo(t)
+	testkit.Git(t, main, "remote", "add", "origin", "gh:Acme/Widget.git")
+	testkit.Git(t, main, "config", "url.git@github.com:.insteadOf", "gh:")
+	if got := originGitHubSlug(main); got != "acme/widget" {
+		t.Errorf("originGitHubSlug shorthand = %q, want %q", got, "acme/widget")
+	}
+}
+
+func TestDuplicateTicketRefusesUnreadableTasksDir(t *testing.T) {
+	main, _ := testkit.Repo(t)
+	tasksDir := filepath.Join(main, ".horde", "tasks")
+	if err := os.MkdirAll(tasksDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Replacing tasksDir with a regular file fails os.ReadDir even as root.
+	if err := os.RemoveAll(tasksDir); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, tasksDir, "not a dir")
+	brief := []byte("# Task T1: x\nTicket: t:#12     Lead session: lead     Base: main @ abc\n")
+	var errb bytes.Buffer
+	why := duplicateTicketRefusal("launch", main, filepath.Join(tasksDir, "T1"), brief, &errb)
+	if !strings.Contains(why, "cannot read") || !strings.Contains(why, tasksDir) {
+		t.Errorf("got %q, want cannot read refusal naming %s", why, tasksDir)
+	}
+}
+
+func TestDuplicateTicketWarnsOnStatError(t *testing.T) {
+	main, _ := testkit.Repo(t)
+	tasksDir := filepath.Join(main, ".horde", "tasks")
+	if err := os.MkdirAll(tasksDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// A symlink loop fails os.Stat with ELOOP (not os.ErrNotExist) on all platforms and users.
+	loop := filepath.Join(tasksDir, "LOOP")
+	if err := os.Symlink(loop, loop); err != nil {
+		t.Fatal(err)
+	}
+	brief := []byte("# Task T1: x\nTicket: t:#12     Lead session: lead     Base: main @ abc\n")
+	var errb bytes.Buffer
+	if why := duplicateTicketRefusal("launch", main, filepath.Join(tasksDir, "T1"), brief, &errb); why != "" {
+		t.Fatalf("unexpected refusal: %q", why)
+	}
+	if !strings.Contains(errb.String(), "warning: cannot stat") || !strings.Contains(errb.String(), "LOOP") {
+		t.Errorf("expected stat warning naming LOOP, got %q", errb.String())
 	}
 }
