@@ -137,6 +137,9 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 	if why := ticketRefusal(main, text); why != "" {
 		return refuse("%s", why)
 	}
+	if why := duplicateTicketRefusal("launch", main, dir, text, stderr); why != "" {
+		return refuse("%s", why)
+	}
 	for _, name := range []string{"stop-check.json", "report.json"} {
 		if _, err := os.Lstat(filepath.Join(dir, name)); err == nil {
 			return refuse("task already has %s", name)
