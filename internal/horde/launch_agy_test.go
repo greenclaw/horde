@@ -45,6 +45,25 @@ func agySettings(t *testing.T, path string) (keys map[string]json.RawMessage, tr
 	return keys, trusted
 }
 
+func TestLaunchAgyWithoutTheMaintainersWrapper(t *testing.T) {
+	f, _, task, _ := agyRepo(t, "")
+	if err := os.Remove(filepath.Join(f.home, ".local", "bin", "ctx-500k")); err != nil {
+		t.Fatal(err)
+	}
+	var out, errb bytes.Buffer
+	if code := run([]string{"launch", task, "--harness", "agy"}, &out, &errb); code != 0 {
+		t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
+	}
+	calls := f.changes()
+	if len(calls) == 0 {
+		t.Fatal("no launch")
+	}
+	i := slices.Index(calls[0], "-wrapper") // agy's own flag needs the wrapper form
+	if i < 0 || calls[0][i+1] != "{command} --dangerously-skip-permissions" {
+		t.Errorf("launch = %q", calls[0])
+	}
+}
+
 func TestLaunchAgy(t *testing.T) {
 	const old = `{"model": "Gemini 4 Neon (High)", "statusLine": {"type": "command"}, "trustedWorkspaces": ["/somewhere", "/else"]}`
 	f, main, task, settingsPath := agyRepo(t, old)

@@ -164,7 +164,10 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return refuse("%v", err)
 	}
-	wrapper := filepath.Join(home, ".local", "bin", "ctx-500k")
+	wrapper := filepath.Join(home, ".local", "bin", "ctx-500k") // the maintainer's own script: no file, no wrapper
+	if !repo.FileExists(wrapper) {
+		wrapper = ""
+	}
 	if harness == "kimi" {
 		if flagModel != "" && flagModel != "k3-256k" {
 			return refuse("kimi runs k3-256k, not %q", flagModel)
@@ -194,7 +197,7 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 	if agy && branch != "feature/task/"+id && branch != "task/"+id { // the task line goes out through horde send's lookup
 		return refuse("agent-deck branch_prefix %q: horde send finds an executor tree only on feature/task/%s or task/%s (deck.WorktreeByTask), so agy's task line could not be sent", prefix, id, id)
 	}
-	profile, err := deck.CallerProfile(profileFlag, main, false)
+	profile, err := deck.CallerProfile(profileFlag, main, false, stderr)
 	if err != nil {
 		return refuse("%v", err)
 	}
@@ -248,10 +251,14 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 	// the start stays silent: agent-deck's idle record of a session without its task line reads as a fault to the lead;
 	// records go on once the line is proven delivered (below, horde send of launch.txt, horde watch for a queued launch)
 	argv := []string{"launch", "-c", "claude", "-t", id, "-w", "task/" + id, "-location", "subdirectory",
-		"-message-file", launchPath, "-wrapper", wrapper + " {command}", "-model", model, "-effort", effort, "-no-transition-notify", "-json"}
+		"-message-file", launchPath}
+	if wrapper != "" {
+		argv = append(argv, "-wrapper", wrapper+" {command}")
+	}
+	argv = append(argv, "-model", model, "-effort", effort, "-no-transition-notify", "-json")
 	if agy { // agent-deck never sees agy's composer behind a wrapper: a -message-file launch waits out its timeout
 		argv = []string{"launch", "-c", "antigravity", "-t", id, "-w", "task/" + id, "-location", "subdirectory",
-			"-wrapper", wrapper + " {command} --dangerously-skip-permissions", "-model", model, "-no-wait", "-no-transition-notify", "-json"}
+			"-wrapper", strings.TrimSpace(wrapper + " {command} --dangerously-skip-permissions"), "-model", model, "-no-wait", "-no-transition-notify", "-json"}
 	}
 	// one nesting level: a launch from a sub-session names that session's parent, else completion events reach nobody
 	if cur, err := deck.Run(".", deck.DeckArgs(profile, "session", "current", "--json")...); err == nil {

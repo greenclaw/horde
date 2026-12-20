@@ -705,7 +705,7 @@ func beckStart(main, abs, title, profileFlag string, foreign bool, pass []string
 		fmt.Fprintln(stdout, p.settings)
 		return 0
 	}
-	profile, err := deck.CallerProfile(profileFlag, main, foreign)
+	profile, err := deck.CallerProfile(profileFlag, main, foreign, stderr)
 	if err != nil {
 		return fail("%v", err)
 	}

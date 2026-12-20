@@ -47,7 +47,7 @@ func newBeckFake(t *testing.T) *beckFake {
 		"\"session current --json\") [ -z \"$FAKE_CURRENT_BROKEN\" ] || { echo 'database is locked' >&2; exit 1; }\n"+
 		"  [ -f \"$FAKE/current.json\" ] || { echo '{\"code\":\"NOT_FOUND\",\"error\":\"not in a tmux session\",\"success\":false}'; exit 1; }\n"+
 		"  cat \"$FAKE/current.json\" ;;\n"+
-		"\"profile list --json\") echo '{\"profiles\":[{\"name\":\"default\"},{\"name\":\"personal\"},{\"name\":\"work\"},{\"name\":\"mine\"},{\"name\":\"moved\"},{\"name\":\"caller\"}]}' ;;\n"+
+		"\"profile list --json\") [ -z \"$FAKE_PROFILES\" ] || { echo \"{\\\"profiles\\\":$FAKE_PROFILES}\"; exit 0; }; echo '{\"profiles\":[{\"name\":\"default\"},{\"name\":\"personal\"},{\"name\":\"work\"},{\"name\":\"mine\"},{\"name\":\"moved\"},{\"name\":\"caller\"}]}' ;;\n"+
 		"\"session show \"*) cat \"$FAKE/show.json\" ;;\n"+
 		"\"session start \"*) [ -z \"$FAKE_STARTFAIL\" ] || { echo 'already running' >&2; exit 1; }; cat \"$FAKE/start.json\" ;;\n"+
 		"\"session send \"*) cat >> \"$FAKE/sent\"; echo '{\"send_id\":\"s-1\"}' ;;\n"+

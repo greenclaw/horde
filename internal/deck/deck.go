@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -115,21 +116,22 @@ func Env() []string { return unprofiledEnv() }
 // CallerProfile is the agent-deck profile a horde command acts in, named on every call it makes with -p (owner's rule
 // 2026-12-13: never agent-deck's default by silence): flag (a --profile value), else the profile agent-deck's database
 // gives the calling session (session current --json), else AGENTDECK_PROFILE, else the one profile of the sessions in main
-// or a tree under it (agent-deck list --json -all). Several such profiles, or none, is an error naming them, or the listed
+// or a tree under it (agent-deck list --json -all), else, with no session there, the only profile agent-deck lists, named
+// in one line on stderr. Several such profiles, or none, is an error naming them, or the listed
 // profiles, and --profile. AGENTDECK_PROFILE comes after session current: a live session of a group moved to another
 // profile keeps the old value until it restarts (2026-12-05). With foreign (horde spawn: main is another repository) the
 // repository's sessions come before the caller's own profile, which is only the fallback when main has no session.
 // Whatever the source, a profile agent-deck does not hold is refused before any call names it: agent-deck creates every
 // profile -p names that it does not know (probed 2026-12-13), and profiles are created only by the owner (2026-12-13).
-func CallerProfile(flag, main string, foreign bool) (string, error) {
-	p, err := resolveProfile(flag, main, foreign)
+func CallerProfile(flag, main string, foreign bool, stderr io.Writer) (string, error) {
+	p, err := resolveProfile(flag, main, foreign, stderr)
 	if err != nil {
 		return "", err
 	}
 	return p, existingProfile(p)
 }
 
-func resolveProfile(flag, main string, foreign bool) (string, error) {
+func resolveProfile(flag, main string, foreign bool, stderr io.Writer) (string, error) {
 	if flag != "" {
 		return flag, nil
 	}
@@ -165,6 +167,14 @@ func resolveProfile(flag, main string, foreign bool) (string, error) {
 			if own, err := ownProfile(); err != nil || own != "" {
 				return own, err
 			}
+		}
+		names, _, err := profiles()
+		if err != nil {
+			return "", fmt.Errorf("cannot list agent-deck profiles: %w", err)
+		}
+		if len(names) == 1 { // nothing to choose from, and said: never agent-deck's default by silence
+			fmt.Fprintf(stderr, "agent-deck has one profile, %s: using it\n", names[0])
+			return names[0], nil
 		}
 		return "", fmt.Errorf("no agent-deck session sits in %s or a tree under it, so its profile is unknown: pass --profile <name> or set AGENTDECK_PROFILE (profiles with sessions: %s; all: agent-deck profile list)", main, strings.Join(all, ", "))
 	}
