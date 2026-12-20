@@ -421,20 +421,28 @@ func TestBeckKeepsItsOwnDirsOpen(t *testing.T) {
 func TestBeckKeepsADirHoldingMainOpen(t *testing.T) {
 	newBeckFake(t)
 	main := beckRepo(t, beckOn)
-	config := filepath.Dir(filepath.Dir(main)) // <config>/<dir>/main
-	t.Setenv("CLAUDE_CONFIG_DIR", config)
-	for _, d := range []string{filepath.Join(config, "projects"), os.Getenv("HORDE_HOME")} {
-		if err := os.MkdirAll(d, 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	testkit.Write(t, filepath.Join(os.Getenv("HORDE_HOME"), "repos"), config+"\n")
-	deny, err := othersDeny(t, main)
-	if err != nil {
+	if err := os.MkdirAll(os.Getenv("HORDE_HOME"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if r := "Edit(/" + filepath.Join(config, "projects") + "/**)"; slices.Contains(deny, r) {
-		t.Errorf("%s closes the config directory's memory", r)
+	// <config>/<dir>/main, then <config>/main, whose neighbours are the config directory's own entries
+	for _, config := range []string{filepath.Dir(filepath.Dir(main)), filepath.Dir(main)} {
+		t.Setenv("CLAUDE_CONFIG_DIR", config)
+		other := filepath.Join(config, "other")
+		if err := os.MkdirAll(filepath.Join(config, "projects"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		testkit.Git(t, main, "init", "-q", other)
+		testkit.Write(t, filepath.Join(os.Getenv("HORDE_HOME"), "repos"), config+"\n"+other+"\n")
+		deny, err := othersDeny(t, main)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r := "Edit(/" + filepath.Join(config, "projects") + "/**)"; slices.Contains(deny, r) {
+			t.Errorf("%s closes the config directory's memory", r)
+		}
+		if r := "Edit(/" + other + "/**)"; !slices.Contains(deny, r) { // a repository in it is still another repository
+			t.Errorf("no %s in %q", r, deny)
+		}
 	}
 }
 

@@ -225,7 +225,8 @@ func beckClassify(main, profile string, code, open []string, classify bool) (add
 // repository in the horde registry and every other directory beside main, symlinks resolved, each once, as <dir>/**. They
 // are read at a start and at --on, so a repository registered later is open until the next one; a repository elsewhere
 // that horde does not know stays open. What the dispatcher itself writes stays open: main (its own lists decide there),
-// Claude Code's config directory with its memory, the premise record and its caches. A directory that holds one of them is
+// Claude Code's config directory with its memory, the premise record and its caches; inside these only another
+// repository's checkout is closed. A directory that holds one of them is
 // closed entry by entry around it, so only a new entry right beside it stays open.
 func beckOthers(main string) ([]string, error) {
 	repos, err := repo.ReadRepos()
@@ -246,17 +247,17 @@ func beckOthers(main string) ([]string, error) {
 			return nil
 		}
 		seen[d] = true
-		if beckContains(main, d) { // inside main only another repository's checkout is closed
-			if m, err := beckMain(d); err != nil || repo.SamePath(m, main) {
-				return nil
-			}
-		}
 		// the exact match first, against every one: a kept path may hold another
 		if slices.ContainsFunc(keep, func(k string) bool { return repo.SamePath(d, k) }) {
 			return nil
 		}
 		if slices.ContainsFunc(keep, func(k string) bool { return beckContains(d, k) }) {
 			return around(d)
+		}
+		if slices.ContainsFunc(keep, func(k string) bool { return beckContains(k, d) }) { // inside one only another repository's checkout is closed
+			if m, err := beckMain(d); err != nil || !repo.SamePath(m, d) {
+				return nil
+			}
 		}
 		// Claude Code reads a rule's path as a gitignore pattern; it takes parentheses as spelled (documented) and documents
 		// no escape for these, and an escaped ? or \ matched nothing (probed 2026-12-20): a rule that fails open
