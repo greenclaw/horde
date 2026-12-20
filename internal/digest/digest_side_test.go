@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"horde/internal/repo"
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/repo"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // both fills every source on both sides; each text of a side carries that side's marker.

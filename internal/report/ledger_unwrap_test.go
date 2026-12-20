@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 func hookWrap(cmd string) string { return "(\n" + cmd + "\n)" }

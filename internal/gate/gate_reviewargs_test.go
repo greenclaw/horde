@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // printedArgs parses the args object of the printed Workflow call.

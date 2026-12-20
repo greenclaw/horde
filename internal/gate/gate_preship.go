@@ -18,8 +18,8 @@ import (
 	"strings"
 	"time"
 
-	"horde/internal/repo"
-	"horde/internal/report"
+	"github.com/greenclaw/horde/internal/repo"
+	"github.com/greenclaw/horde/internal/report"
 )
 
 const recordUsage = "usage: horde gate --record <check> <task dir> pass|fail <file>"

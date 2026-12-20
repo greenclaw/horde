@@ -2,15 +2,15 @@ package horde
 
 import (
 	"encoding/json"
-	"horde/internal/feedback"
+	"github.com/greenclaw/horde/internal/feedback"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
-	"horde/internal/report"
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/report"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // Code Mode's REPL $ calls fire Bash tool events whose tool_use_id starts with "repl_"; the shapes below are

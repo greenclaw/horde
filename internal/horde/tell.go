@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"horde/internal/deck"
-	"horde/internal/repo"
-	"horde/internal/report"
+	"github.com/greenclaw/horde/internal/deck"
+	"github.com/greenclaw/horde/internal/repo"
+	"github.com/greenclaw/horde/internal/report"
 )
 
 const tellUsage = "usage: horde tell <session title> --message-file <file under .horde/>"
@@ -68,7 +68,7 @@ func runTell(args []string, stdout, stderr io.Writer) int {
 	if strings.TrimSpace(text) == "" {
 		return fail("message file %s is empty", file)
 	}
-	profile, err := deck.CallerProfile("", main, false)
+	profile, err := deck.CallerProfile("", main, false, stderr)
 	if err != nil {
 		return fail("%v", err)
 	}

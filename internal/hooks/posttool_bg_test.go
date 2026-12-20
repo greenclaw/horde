@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"horde/internal/report"
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/report"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // autoBGEvent is the PostToolUse event Claude Code 2.1.340 sent for a Bash call it moved to the background after

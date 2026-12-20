@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"horde/internal/report"
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/report"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // bgTranscriptFile holds the probe's transcript lines (Claude Code 2.1.345, 2026-12-11, paths redacted): direct Bash

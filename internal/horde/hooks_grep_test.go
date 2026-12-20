@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 const grepBrief = `# Task T1: x

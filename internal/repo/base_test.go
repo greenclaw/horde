@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // stackedOrigin is a main checkout with a bare origin whose branch A holds commits on top of main (a.txt, plus a2.txt

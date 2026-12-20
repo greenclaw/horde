@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"horde/internal/repo"
+	"github.com/greenclaw/horde/internal/repo"
 )
 
 // managedSettingsDir is the directory of Claude Code's managed-settings.json and managed-settings.d on this OS

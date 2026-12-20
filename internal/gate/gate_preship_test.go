@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"horde/internal/report"
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/report"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // preshipDir is a task dir in a fresh repository whose profile has profile and whose brief has owner as Live smoke.

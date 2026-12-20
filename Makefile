@@ -6,7 +6,7 @@ COMMIT ?= $(shell git rev-parse --short HEAD)
 
 .PHONY: build install test ship-bin
 build:
-	@mkdir -p bin && go build -ldflags "-s -w -X horde/internal/buildinfo.Version=$(VERSION) -X horde/internal/buildinfo.Commit=$(COMMIT)" -o $(BIN) ./cmd/horde
+	@mkdir -p bin && go build -ldflags "-s -w -X github.com/greenclaw/horde/internal/buildinfo.Version=$(VERSION) -X github.com/greenclaw/horde/internal/buildinfo.Commit=$(COMMIT)" -o $(BIN) ./cmd/horde
 test:
 	@go test -timeout 30m ./...
 install: test build

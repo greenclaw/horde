@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 const stallText = "waits on a prompt"

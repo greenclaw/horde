@@ -13,8 +13,8 @@ import (
 	"strings"
 	"time"
 
-	"horde/internal/repo"
-	"horde/internal/report"
+	"github.com/greenclaw/horde/internal/repo"
+	"github.com/greenclaw/horde/internal/report"
 )
 
 type premiseRule struct {

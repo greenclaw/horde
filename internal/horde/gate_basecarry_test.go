@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"horde/internal/gate"
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/gate"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // Issue t:#232: (1) a dev-review-gate task whose head conflicts with origin/<base> gets the merge round before the lead

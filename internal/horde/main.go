@@ -30,8 +30,8 @@
 //	                          keeps the notes recorded so far from ever being offered
 //	horde handover [dir]      read-only successor list from live sources (tasks, reminders, feedback, owner issues)
 //	horde digest              ranked recurring problems of one side (work or personal), read-only
-//	horde install [--dir <bin-dir>] [--claude-dir <claude-dir>] [--print-only]  install binary, link delegate skill, write hooks into the Claude Code user settings (--print-only: print them)
-//	horde version             the commit this binary was built from
+//	horde install [--dir <bin-dir>] [--claude-dir <claude-dir>] [--print-only]  install the binary and the delegate skill, write hooks into the Claude Code user settings (--print-only: print them), name missing programs
+//	horde version             the commit (go install: the module version) this binary was built from
 //	horde hook post-tool|stop|session-start   Claude Code hook handlers (event JSON on stdin)
 package horde
 
@@ -47,14 +47,14 @@ import (
 	"strconv"
 	"strings"
 
-	"horde/internal/digest"
-	"horde/internal/executor"
-	"horde/internal/gate"
-	"horde/internal/hooks"
-	"horde/internal/repo"
-	"horde/internal/report"
-	"horde/internal/ship"
-	"horde/internal/watch"
+	"github.com/greenclaw/horde/internal/digest"
+	"github.com/greenclaw/horde/internal/executor"
+	"github.com/greenclaw/horde/internal/gate"
+	"github.com/greenclaw/horde/internal/hooks"
+	"github.com/greenclaw/horde/internal/repo"
+	"github.com/greenclaw/horde/internal/report"
+	"github.com/greenclaw/horde/internal/ship"
+	"github.com/greenclaw/horde/internal/watch"
 )
 
 //go:embed templates/HORDE.md
@@ -268,7 +268,7 @@ func initRepoAsk(dir string, ask func(tmpl string, lines []derived) []derived) (
 		}
 		actions = append(actions, created)
 		if strings.Contains(content, "<!-- derived:") {
-			actions = append(actions, "confirm the derived lines Setup, Smoke, Ship command and Reviewer standard of "+profile+" with the owner (horde profile set)")
+			actions = append(actions, "confirm the derived lines Setup, Smoke skill or command, Ship command and Reviewer standard of "+profile+" with the owner (horde profile set)")
 		}
 	case err != nil:
 		return nil, err

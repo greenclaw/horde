@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // doneWatchRig: a Ship command none repository with origin on "GitHub" (a bare repository through insteadOf), a fake gh,

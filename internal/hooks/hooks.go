@@ -18,9 +18,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"horde/internal/feedback"
-	"horde/internal/repo"
-	"horde/internal/report"
+	"github.com/greenclaw/horde/internal/feedback"
+	"github.com/greenclaw/horde/internal/repo"
+	"github.com/greenclaw/horde/internal/report"
 )
 
 const (

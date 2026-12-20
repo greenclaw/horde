@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // A symlink at the final component, as one swapped in after the path check would be, is refused by the open itself.

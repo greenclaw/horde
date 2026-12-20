@@ -13,8 +13,8 @@ import (
 	"slices"
 	"strings"
 
-	"horde/internal/deck"
-	"horde/internal/report"
+	"github.com/greenclaw/horde/internal/deck"
+	"github.com/greenclaw/horde/internal/report"
 )
 
 const modelUsage = "usage: horde model <task dir> opus|sonnet|haiku|<agy model id> [reason...]"

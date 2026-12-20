@@ -16,8 +16,8 @@ import (
 	"syscall"
 	"time"
 
-	"horde/internal/repo"
-	"horde/internal/ship"
+	"github.com/greenclaw/horde/internal/repo"
+	"github.com/greenclaw/horde/internal/ship"
 )
 
 const handoverUsage = "usage: horde handover [dir]"

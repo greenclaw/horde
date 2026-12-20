@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // devBrief is a brief whose Package review is dev-review-gate, with the Live smoke owner and Smoke bullet given.

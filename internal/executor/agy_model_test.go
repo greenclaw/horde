@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // agyModelRig: the menu rig's task with an Antigravity session whose pane (pane.txt) is read by a fake tmux; a send

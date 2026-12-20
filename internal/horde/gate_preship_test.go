@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"horde/internal/gate"
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/gate"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // Lead checks before ship: a clean gate stops for each check until the lead records a pass on the head, then ships.

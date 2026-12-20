@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // proseRig is a gate run in the review phase with a fake claude that answers answers in turn, one per run, and keeps

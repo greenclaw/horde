@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"horde/internal/repo"
-	"horde/internal/report"
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/repo"
+	"github.com/greenclaw/horde/internal/report"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // composerBlocked is agent-deck's own reason for a send a typed draft held back (watch log, 2026-12-09).

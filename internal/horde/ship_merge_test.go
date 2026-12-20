@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"horde/internal/ship"
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/ship"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // mergeFixture is shipFixture with Post-accept paths docs/**, a brief whose Base is trunk, a branch trunk at the

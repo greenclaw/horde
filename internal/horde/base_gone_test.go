@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // A task stacked on another task's branch A whose ship merged A into origin's main and deleted it (2026-12-14): gate

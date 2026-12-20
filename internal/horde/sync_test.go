@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // syncRepo is a main checkout (with a worktree) whose origin is one commit ahead: a.txt changed, sub/c.txt added.

@@ -14,7 +14,7 @@ import (
 	"slices"
 	"strings"
 
-	"horde/internal/repo"
+	"github.com/greenclaw/horde/internal/repo"
 )
 
 var (

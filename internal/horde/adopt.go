@@ -13,11 +13,11 @@ import (
 	"strings"
 	"time"
 
-	"horde/internal/deck"
-	"horde/internal/gate"
-	"horde/internal/hooks"
-	"horde/internal/repo"
-	"horde/internal/report"
+	"github.com/greenclaw/horde/internal/deck"
+	"github.com/greenclaw/horde/internal/gate"
+	"github.com/greenclaw/horde/internal/hooks"
+	"github.com/greenclaw/horde/internal/repo"
+	"github.com/greenclaw/horde/internal/report"
 )
 
 const adoptUsage = "usage: horde adopt [--profile <agent-deck profile>] <task dir> <session id or title>"
@@ -133,7 +133,7 @@ func runAdopt(args []string, stdout, stderr io.Writer) int {
 		return refuse("%v", err)
 	}
 
-	profile, err := deck.CallerProfile(profileFlag, main, false)
+	profile, err := deck.CallerProfile(profileFlag, main, false, stderr)
 	if err != nil {
 		return refuse("%v", err)
 	}

@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // treeLine is a ledger row for "go test ./..." run in tree; tree "" writes a row without the field (old binary).

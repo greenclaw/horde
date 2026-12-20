@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"horde/internal/executor"
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/executor"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // Issue #224: a lead's horde commit of Post-accept paths on the accepted head moves the executor's tree; the gate goes

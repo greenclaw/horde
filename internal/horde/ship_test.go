@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"horde/internal/report"
-	"horde/internal/ship"
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/report"
+	"github.com/greenclaw/horde/internal/ship"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // shipFixture is an accepted task T1 in a main checkout whose profile has the given ship command line.
@@ -292,16 +292,17 @@ func TestStopCheckRecordsHeadAndDirty(t *testing.T) {
 }
 
 func TestVersionPrintsCommit(t *testing.T) {
-	if code, out := horde(t, "version"); code != 0 || strings.TrimSpace(out) != "unknown" {
-		t.Errorf("%d %q", code, out)
-	}
 	bin := filepath.Join(t.TempDir(), "horde")
-	if out, err := exec.Command("go", "build", "-ldflags", "-X horde/internal/buildinfo.Commit=abc1234", "-o", bin, "../../cmd/horde").CombinedOutput(); err != nil {
-		t.Fatalf("%v\n%s", err, out)
-	}
-	out, err := exec.Command(bin, "version").Output()
-	if err != nil || strings.TrimSpace(string(out)) != "abc1234" {
-		t.Errorf("%v %q", err, out)
+	for flag, want := range map[string]string{
+		"-buildvcs=false": "unknown", // neither -X nor a module version
+		"-ldflags=-X github.com/greenclaw/horde/internal/buildinfo.Commit=abc1234": "abc1234",
+	} {
+		if out, err := exec.Command("go", "build", flag, "-o", bin, "../../cmd/horde").CombinedOutput(); err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		if out, err := exec.Command(bin, "version").Output(); err != nil || strings.TrimSpace(string(out)) != want {
+			t.Errorf("%s: %v %q, want %q", flag, err, out, want)
+		}
 	}
 }
 

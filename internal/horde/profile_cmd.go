@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"horde/internal/repo"
+	"github.com/greenclaw/horde/internal/repo"
 )
 
 const profileUsage = "usage: horde profile set <key> <value...>|--value-file <file> [--dir <dir>]"

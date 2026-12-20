@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"horde/internal/repo"
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/repo"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // spawnRepo is another repository with a beck profile, a message file outside it, and a cwd in no repository.

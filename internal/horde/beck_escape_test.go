@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // BECK-ESCAPE (2026-12-14): an ignored .claude/ was writable to a beck, and the Ship command horde ship runs

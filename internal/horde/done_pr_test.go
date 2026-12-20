@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // moveMain puts one commit on origin/main through a clone.

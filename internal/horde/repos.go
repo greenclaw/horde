@@ -4,12 +4,14 @@ package horde
 // `horde init` adds its repository; `horde init --all` refreshes every one.
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 
-	"horde/internal/repo"
+	"github.com/greenclaw/horde/internal/deck"
+	"github.com/greenclaw/horde/internal/repo"
 )
 
 // register adds the main checkout of the repository that holds dir, unless it is already listed.
@@ -86,6 +88,13 @@ func runInit(args []string, stdout, stderr io.Writer) int {
 	if f, ok := stdout.(*os.File); ok && isTerminal(f) && isTerminal(os.Stdin) {
 		ask = func(tmpl string, lines []derived) []derived { return askProfile(os.Stdin, stdout, tmpl, lines) }
 	}
+	common, err := repo.CommonDir(dir)
+	if err != nil {
+		fmt.Fprintln(stderr, "horde:", err)
+		return 1
+	}
+	main := filepath.Dir(common)
+	_, statErr := os.Lstat(filepath.Join(main, ".horde", "profile.md"))
 	actions, err := initRepoAsk(dir, ask)
 	if err != nil {
 		printDone(actions, stdout)
@@ -96,6 +105,20 @@ func runInit(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "horde: warning: cannot record the repository in the registry:", err)
 	}
 	printActions(actions, stdout)
+	if errors.Is(statErr, os.ErrNotExist) {
+		// commands and keys: https://github.com/asheshgoplani/agent-deck#quick-start
+		agentDeck := "agent-deck"
+		profile, note := deck.PrintedProfile(main)
+		if note != "" {
+			agentDeck, note = "agent-deck -p "+profile, note+"\n"
+		} else if profile != "" {
+			agentDeck += " -p " + beckQuote(profile)
+		}
+		fmt.Fprintf(stdout, "\nnext: start a Claude Code session here in agent-deck (only there does it hear that an executor finished):\n"+
+			"  %s launch %s -c claude\n%s"+
+			"open it: run %s, pick the session, press Enter (Ctrl+Q detaches), and type, for example:\n"+
+			"  delegate ticket 12\n", agentDeck, beckQuote(main), note, agentDeck)
+	}
 	return 0
 }
 

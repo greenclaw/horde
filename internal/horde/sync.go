@@ -10,7 +10,7 @@ import (
 	"strings"
 	"syscall"
 
-	"horde/internal/repo"
+	"github.com/greenclaw/horde/internal/repo"
 )
 
 const syncUsage = "usage: horde sync [dir]"

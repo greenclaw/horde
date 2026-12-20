@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"horde/internal/executor"
-	"horde/internal/report"
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/executor"
+	"github.com/greenclaw/horde/internal/report"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // treeRig is a task whose one command check is claimed passed; the test runs from the package dir,

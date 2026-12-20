@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // ownerRig is a deckRig whose repository has a GitHub origin, is registered, has one live lead, and has a fake gh

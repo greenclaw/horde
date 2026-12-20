@@ -18,7 +18,7 @@ import (
 	"strings"
 	"time"
 
-	"horde/internal/deck"
+	"github.com/greenclaw/horde/internal/deck"
 )
 
 const keepModelFlag = "--keep-model"

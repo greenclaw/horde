@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 
-	"horde/internal/repo"
+	"github.com/greenclaw/horde/internal/repo"
 )
 
 // trustAgyWorkspace adds the paths to Antigravity's trustedWorkspaces, keeping every other key and entry, so agy opens

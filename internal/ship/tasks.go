@@ -12,9 +12,9 @@ import (
 	"strings"
 	"time"
 
-	"horde/internal/deck"
-	"horde/internal/repo"
-	"horde/internal/report"
+	"github.com/greenclaw/horde/internal/deck"
+	"github.com/greenclaw/horde/internal/repo"
+	"github.com/greenclaw/horde/internal/report"
 )
 
 // TaskState derives a task's state from the files in its directory, first match wins.

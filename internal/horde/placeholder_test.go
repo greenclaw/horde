@@ -7,7 +7,7 @@ import (
 
 	"path/filepath"
 
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 const redBaseSmoke = "- Smoke: `HORDE_HOME=<scratch dir> ./bin/horde init <scratch repo>`\n"

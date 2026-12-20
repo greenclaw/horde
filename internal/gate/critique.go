@@ -14,8 +14,8 @@ import (
 	"strings"
 	"time"
 
-	"horde/internal/repo"
-	"horde/internal/report"
+	"github.com/greenclaw/horde/internal/repo"
+	"github.com/greenclaw/horde/internal/report"
 )
 
 // critique.go: `horde critique` records the plan critique a brief claims (`Plan critique: lead-done (...)`)

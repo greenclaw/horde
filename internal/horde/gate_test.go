@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"horde/internal/gate"
-	"horde/internal/report"
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/gate"
+	"github.com/greenclaw/horde/internal/report"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // gateRig is the send rig with an accepted claim and a fake claude first on PATH. The fake appends one line per run to

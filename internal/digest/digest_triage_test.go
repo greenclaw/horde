@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"horde/internal/feedback"
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/feedback"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // goodAnswer is a structured_output; a rig answer "" leaves the key out of the result.

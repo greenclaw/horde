@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // The delegate skill's before/after check for one-shot agents that write outside a repository.

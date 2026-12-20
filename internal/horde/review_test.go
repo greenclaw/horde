@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"horde/internal/gate"
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/gate"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 const pkgDev = "lead (dev-review-gate)"

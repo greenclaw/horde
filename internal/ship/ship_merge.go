@@ -13,8 +13,8 @@ import (
 	"strings"
 	"time"
 
-	"horde/internal/repo"
-	"horde/internal/report"
+	"github.com/greenclaw/horde/internal/repo"
+	"github.com/greenclaw/horde/internal/report"
 )
 
 // mergeCommand is the reserved Ship command value; every other value is a shell command.

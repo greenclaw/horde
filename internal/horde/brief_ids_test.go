@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 const decisions = "\n## Decisions already made\n- uses `ExistingThing_x` and `pkg.NoSuchThingAnywhere`, not `none`, `opus`, `a b`, `x/y`, `ab.C`, `brief_ids.go`, `CLAUDE.md` or `Foo(x, y)`; calls `reportAll()`, `repo.Lookup(dir)`, not `reportThing(a, b)` or `pkg.CallIt(a/b)`; fields `brief.nosuchfield`, `x.go`; again `NoSuchThingAnywhere`\n```\n## Not a heading\n```\n- `AfterTheFence`\n\n## Scope\n- `OutsideTheSection`\n"

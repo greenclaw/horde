@@ -13,3 +13,12 @@ Pull requests from outside are not accepted for now and will be closed with a po
 To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
 Horde is licensed under AGPL-3.0 (see [LICENSE](LICENSE)).
+
+## Building from source
+
+```bash
+git clone https://github.com/greenclaw/horde.git
+cd horde
+make install        # runs go test, builds bin/horde, copies it to ~/.local/bin/horde
+horde install       # inside the clone it links skills/delegate, so your edits apply at once
+```

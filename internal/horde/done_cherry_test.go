@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"horde/internal/ship"
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/ship"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // cherryRig adds a bare origin holding main, and a clone that moves main on and cherry-picks the task's commits onto it.

@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"horde/internal/executor"
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/executor"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // sendRig is the status rig with an agent-deck that also takes sends: it keeps the text in sent.txt, answers

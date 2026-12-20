@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"horde/internal/report"
-	"horde/internal/ship"
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/report"
+	"github.com/greenclaw/horde/internal/ship"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // queueRig is a main checkout with a bare origin and a fake gh, agent-deck and tmux. The fake gh keeps its pull

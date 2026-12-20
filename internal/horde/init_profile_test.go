@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // commitPaths commits one file per path; a trailing / makes a directory holding x.txt.
@@ -59,7 +59,7 @@ func TestInitFillsProfileUvNoRemote(t *testing.T) {
 	if _, err := beckPrepare(mainDir, false, false); err != nil {
 		t.Errorf("horde beck checks refuse the derived profile: %v", err)
 	}
-	want := "confirm the derived lines Setup, Smoke, Ship command and Reviewer standard of " + profile + " with the owner (horde profile set)"
+	want := "confirm the derived lines Setup, Smoke skill or command, Ship command and Reviewer standard of " + profile + " with the owner (horde profile set)"
 	if !strings.Contains(strings.Join(actions, "\n"), want) {
 		t.Errorf("actions = %q, want %q", actions, want)
 	}
@@ -117,8 +117,36 @@ func TestInitNoTerminalPrintsConfirmLine(t *testing.T) {
 	if code := run([]string{"init", mainDir}, &out, &errb); code != 0 {
 		t.Fatalf("exit %d: %s", code, errb.String())
 	}
-	if !strings.Contains(out.String(), "confirm the derived lines Setup, Smoke, Ship command and Reviewer standard of ") {
+	if !strings.Contains(out.String(), "confirm the derived lines Setup, Smoke skill or command, Ship command and Reviewer standard of ") {
 		t.Errorf("no confirm line:\n%s", out.String())
+	}
+}
+
+// The line horde init prints names keys as horde profile set takes them (2026-12-20: "Smoke" was refused).
+func TestInitConfirmLineNamesSettableKeys(t *testing.T) {
+	mainDir, _ := testkit.Repo(t)
+	var out, errb strings.Builder
+	if code := run([]string{"init", mainDir}, &out, &errb); code != 0 {
+		t.Fatalf("exit %d: %s", code, errb.String())
+	}
+	_, rest, _ := strings.Cut(out.String(), "confirm the derived lines ")
+	names, _, ok := strings.Cut(rest, " of ")
+	keys := strings.Split(strings.ReplaceAll(names, " and ", ", "), ", ")
+	if !ok || len(keys) != 4 {
+		t.Fatalf("keys = %q in:\n%s", keys, out.String())
+	}
+	skill := testkit.Read(t, "../../skills/delegate/SKILL.md")
+	if !strings.Contains(skill, names[:strings.LastIndex(names, " and ")]+" or "+keys[3]+" still marked") {
+		t.Errorf("the delegate skill does not name the same keys: %q", keys)
+	}
+	for _, k := range keys {
+		var out, errb strings.Builder
+		if code := run([]string{"profile", "set", k, "none", "--dir", mainDir}, &out, &errb); code != 0 {
+			t.Errorf("profile set %q none: exit %d: %s%s", k, code, out.String(), errb.String())
+		}
+	}
+	if p := testkit.Read(t, filepath.Join(mainDir, ".horde", "profile.md")); strings.Count(p, "Smoke skill or command:") != 1 {
+		t.Errorf("not one Smoke line:\n%s", p)
 	}
 }
 

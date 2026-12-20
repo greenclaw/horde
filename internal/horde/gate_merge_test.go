@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"horde/internal/gate"
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/gate"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // Before a clean verdict the gate merges the head with origin/<base> in memory: a conflict goes to the executor as a

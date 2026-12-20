@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // newMenuCmdRig is the send menu rig with a fake tmux that serves pane.txt to capture-pane, logs every call to

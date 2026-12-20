@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	"horde/internal/repo"
+	"github.com/greenclaw/horde/internal/repo"
 )
 
 // cleanNotes prints the clean verdict's note lines: how to commit docs after acceptance when the profile has Post-accept

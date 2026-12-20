@@ -38,15 +38,13 @@
   <div class="hero-side">
     <div class="install" role="group" aria-labelledby="install-label">
       <div class="install-head">
-        <span id="install-label">install from source</span>
+        <span id="install-label">install</span>
         <button type="button" class="copy" data-copy="install-cmd" aria-label="Copy the install commands">
           <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5" y="5" width="8" height="8"/><path d="M3 10V3h7"/></svg>
           <span class="copy-label">copy</span>
         </button>
       </div>
-<pre id="install-cmd"><code><span class="p" aria-hidden="true">$ </span>git clone https://github.com/greenclaw/horde.git
-<span class="p" aria-hidden="true">$ </span>cd horde
-<span class="p" aria-hidden="true">$ </span>make install
+<pre id="install-cmd"><code><span class="p" aria-hidden="true">$ </span>go install github.com/greenclaw/horde/cmd/horde@latest
 <span class="p" aria-hidden="true">$ </span>horde install</code></pre>
       <p class="copy-status" role="status" aria-live="polite"></p>
     </div>

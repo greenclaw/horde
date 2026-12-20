@@ -73,26 +73,25 @@ Horde lives in the repository it manages: `.horde/` sits in the main checkout, i
 
 ## Install
 
-Horde is built from source. You need:
+On macOS or Linux, with [Go](https://go.dev/dl/) 1.27.5 or newer:
 
-| Tool | Used for |
+```bash
+go install github.com/greenclaw/horde/cmd/horde@latest
+horde install
+```
+
+`horde: command not found`? Run `"$(go env GOPATH)/bin/horde" install`. To update, run `go install` again, then `"$(go env GOPATH)/bin/horde" install` (a plain `horde` could still be the old copy) and `horde init --all`.
+
+Horde also needs the programs below. `horde install` names each one it does not find, with its install command.
+
+| Program | Used for |
 |---|---|
-| Go 1.27.5 or newer | building (`go.mod`) |
-| git, [gh](https://cli.github.com/) | worktrees, branches, pull requests |
+| git, [gh](https://cli.github.com/) (logged in) | worktrees, branches, pull requests |
 | [Claude Code](https://code.claude.com/docs/en/overview) | the lead, executors, reviewers (`claude -p`) |
 | [agent-deck](https://github.com/asheshgoplani/agent-deck), tmux | launching and messaging executor sessions |
 | sqlite3 | only for `horde status` on Antigravity executors |
 
-```bash
-git clone https://github.com/greenclaw/horde.git
-cd horde
-make install        # runs go test, builds bin/horde, copies it to ~/.local/bin/horde
-horde install       # run inside the clone
-```
-
-`horde install` copies the running binary to `~/.local/bin` (or `--dir`), links `skills/delegate` into `<claude dir>/skills/delegate` and merges the five hooks below into `<claude dir>/settings.json`, where `<claude dir>` is `--claude-dir`, else `$CLAUDE_CONFIG_DIR`, else `~/.claude`. Your other settings and hooks stay; a changed file is backed up next to it first (`settings.json.horde-backup-<UTC time>`), and a second run changes nothing. A settings file that is not a JSON object is left alone (the snippet is printed, exit 1). When your managed settings (the managed settings files, or on macOS a configuration profile) set `allowManagedHooksOnly`, nothing is written and the snippet is printed for your administrator. `--print-only` prints the snippet and leaves the settings alone.
-
-What `horde install` does not give you: the maintainer's separate guard hook that requires a model on `Agent` calls and raw `agent-deck launch` lines and checks the brief of a subagent-mode executor; `horde launch` still checks the brief of a session executor.
+`horde install` writes the `delegate` skill to `<claude dir>/skills/delegate` and merges the five hooks below into `<claude dir>/settings.json` (`<claude dir>` is `--claude-dir`, else `$CLAUDE_CONFIG_DIR`, else `~/.claude`). A binary that is not on your `PATH` is copied to `~/.local/bin` (or `--dir`). Your other settings and hooks stay, a changed settings file is backed up next to it first, and a skill you edited is left alone. It writes no settings, and prints the hooks instead, with `--print-only`, when the settings file is not a JSON object, and when your managed settings set `allowManagedHooksOnly`.
 
 <details>
 <summary>The five hooks it registers</summary>
@@ -110,27 +109,26 @@ A hook never fails a session: its handler swallows its own errors and exits 0, a
 ## Quick start
 
 ```bash
-horde init ~/projects/myapp
+cd ~/projects/myapp
+horde init
 ```
 
-This creates `.horde/` in the main checkout of `~/projects/myapp`: `HORDE.md` (the contract every session reads), `brief-template.md`, `profile.md` (this project's checks, ship command and boundaries) and `tasks/`. It fills what it can detect, such as `go test ./...` for a Go module, and leaves `TODO` lines for the rest. It never touches `CLAUDE.md` or `.gitignore`. Run it again after upgrading Horde; `horde init --all` updates every repository you initialised.
+This creates `.horde/` in the main checkout (the contract every session reads, the brief form, this project's `profile.md` with what it could detect) and never touches `CLAUDE.md` or `.gitignore`. It ends with the one command that starts a Claude Code session there in agent-deck. Open that session and type one sentence:
 
-Then, in a Claude Code session in that repository:
+```
+delegate ticket 12
+```
 
-1. Ask it to delegate a ticket. The `delegate` skill fills the `TODO` lines of `profile.md` with you once, then writes `.horde/tasks/FIX-1/brief.md`.
-2. Launch the executor:
-   ```bash
-   horde launch ~/projects/myapp/.horde/tasks/FIX-1 --harness claude
-   ```
-3. Watch it with `horde status ~/projects/myapp/.horde/tasks/FIX-1`.
-4. When it claims completion, run `horde gate ~/projects/myapp/.horde/tasks/FIX-1`. Repeat after each claim until the last line reads `gate: clean, ready for the lead's ship`.
-5. Ship: `horde ship ~/projects/myapp/.horde/tasks/FIX-1` pushes the branch, opens the pull request, runs the profile's ship command, then removes the executor's session, worktree and branch once the merge is proven. `--keep` skips that cleanup; `horde done` runs it later.
+The session asks you once about the choices `horde init` could not make, writes the brief, launches the executor, checks its claim of done and gates it through the reviews. Then it opens the pull request, or ships it when the profile has a `Ship command` (a repository with a GitHub origin starts with `Ship command: none`). You run none of the task commands yourself.
 
-`horde tasks` lists unfinished tasks; `horde close <task dir> <reason>` ends one that will not ship.
+On a new agent-deck install:
+
+- An executor may stop at a permission prompt in its own session: open that session and answer, or set the permission mode you want in agent-deck's config (`[claude] auto_mode` or `dangerous_mode`, both off by default).
+- For the lead session to wake when an executor finishes, set `[inbox] wake_parents = true` there.
 
 ## Commands
 
-`<task>` is a task directory such as `~/projects/myapp/.horde/tasks/FIX-1`. `horde --help` prints the full syntax.
+From Launch on, the lead session runs these. `<task>` is a task directory such as `~/projects/myapp/.horde/tasks/FIX-1`. `horde --help` prints the full syntax.
 
 <details>
 <summary>All commands, grouped by stage</summary>
@@ -159,7 +157,7 @@ Then, in a Claude Code session in that repository:
 | | `horde take <id>` | claims a delivered notice |
 | | `horde digest` | recurring problems and fix-round statistics from past sessions |
 | Other | `horde dispatcher` | launches an experimental coordinator (the dispatcher) that cannot write product code; `horde beck` is its old name |
-| | `horde version` | the commit the binary was built from |
+| | `horde version` | the release or commit the binary was built from |
 | | `horde hook post-tool\|stop\|session-start` | called by Claude Code hooks, not by you |
 
 </details>

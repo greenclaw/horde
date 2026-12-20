@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 func rmRows(t *testing.T, dir string) []reminderRow {

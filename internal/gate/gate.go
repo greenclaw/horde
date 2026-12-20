@@ -23,9 +23,9 @@ import (
 	"syscall"
 	"time"
 
-	"horde/internal/executor"
-	"horde/internal/repo"
-	"horde/internal/report"
+	"github.com/greenclaw/horde/internal/executor"
+	"github.com/greenclaw/horde/internal/repo"
+	"github.com/greenclaw/horde/internal/report"
 
 	_ "embed"
 )

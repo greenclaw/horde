@@ -16,7 +16,7 @@ import (
 	"strings"
 	"time"
 
-	"horde/internal/executor"
+	"github.com/greenclaw/horde/internal/executor"
 )
 
 var (

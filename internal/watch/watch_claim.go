@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"horde/internal/executor"
+	"github.com/greenclaw/horde/internal/executor"
 )
 
 // answeredBy is the pseudo recipient a stale claim notice is recorded as delivered to.

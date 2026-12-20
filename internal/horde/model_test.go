@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // modelRig is a status rig whose agent-deck also answers "session show", "session command" and "session set".

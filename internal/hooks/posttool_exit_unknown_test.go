@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"horde/internal/report"
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/report"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 var agyTestdataDir, _ = filepath.Abs("testdata")

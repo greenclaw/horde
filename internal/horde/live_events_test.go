@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // Events shaped on the real ones in .horde/tasks/S3-LIVE/live-events/ (ids and paths replaced).

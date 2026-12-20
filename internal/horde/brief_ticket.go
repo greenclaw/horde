@@ -11,8 +11,8 @@ import (
 	"regexp"
 	"strings"
 
-	"horde/internal/repo"
-	"horde/internal/ship"
+	"github.com/greenclaw/horde/internal/repo"
+	"github.com/greenclaw/horde/internal/ship"
 )
 
 var (

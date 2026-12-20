@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 func ledgerLine(t *testing.T, ts time.Time, ok bool, cmd string) string {

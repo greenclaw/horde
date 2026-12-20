@@ -24,7 +24,7 @@ import (
 	"syscall"
 	"time"
 
-	"horde/internal/repo"
+	"github.com/greenclaw/horde/internal/repo"
 )
 
 const (

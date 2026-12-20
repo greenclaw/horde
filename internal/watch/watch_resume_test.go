@@ -3,16 +3,16 @@ package watch
 import (
 	"encoding/json"
 	"fmt"
-	"horde/internal/repo"
+	"github.com/greenclaw/horde/internal/repo"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
-	"horde/internal/executor"
-	"horde/internal/report"
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/executor"
+	"github.com/greenclaw/horde/internal/report"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 const (

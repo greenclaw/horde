@@ -10,8 +10,8 @@ import (
 	"strings"
 	"syscall"
 
-	"horde/internal/repo"
-	"horde/internal/ship"
+	"github.com/greenclaw/horde/internal/repo"
+	"github.com/greenclaw/horde/internal/ship"
 )
 
 // beckGitDenies are written to the main checkout's .git only (a worktree's .git is a file): git push and git fetch run

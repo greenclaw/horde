@@ -6,7 +6,7 @@ import (
 	"syscall"
 	"testing"
 
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 func TestFailedWriteLeavesNoTempFile(t *testing.T) {

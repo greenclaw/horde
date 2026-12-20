@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"horde/internal/deck"
-	"horde/internal/repo"
+	"github.com/greenclaw/horde/internal/deck"
+	"github.com/greenclaw/horde/internal/repo"
 )
 
 const spawnUsage = "usage: horde spawn <repo dir> --message-file <file> [--name <part>] [--profile <agent-deck profile>]  (part: [a-z0-9-]+, title <repo>-<part>-dispatcher)"
@@ -114,7 +114,7 @@ func spawnExisting(p beckPlan, found []beckRow, file string, stdout, stderr io.W
 			woke = fmt.Sprintf("; horde spawn woke it at %s, so this order may have reached it already: read agent-deck -p %s session output %s first", at, s.profile, s.ID)
 		}
 		// "." and not main: outside a session the target's own profile must not pass for the caller's
-		if own, err := deck.CallerProfile("", ".", false); err != nil || own != s.profile {
+		if own, err := deck.CallerProfile("", ".", false, io.Discard); err != nil || own != s.profile {
 			return fail("session %s is live (state %s) in agent-deck profile %s, which horde tell does not reach from here: the owner must deliver the message%s", s.Title, s.Status, s.profile, woke)
 		}
 		return fail("session %s is live (state %s): horde tell %s --message-file %s%s", s.Title, s.Status, beckQuote(s.Title), beckQuote(file), woke)

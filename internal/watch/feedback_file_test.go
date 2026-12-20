@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"horde/internal/feedback"
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/feedback"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // A beck's line holding a backtick or a redirect stays sandboxed, where feedback.jsonl is not writable, so a text with

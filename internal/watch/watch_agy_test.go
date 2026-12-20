@@ -1,7 +1,7 @@
 package watch
 
 import (
-	"horde/internal/repo"
+	"github.com/greenclaw/horde/internal/repo"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 func watchAgyRig(t *testing.T, task string) (r *deckRig, convDir, brief, wt string) {

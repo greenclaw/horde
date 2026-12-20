@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // A plain report check run from the executor's worktree applies the freshness rule as the stop hook does;

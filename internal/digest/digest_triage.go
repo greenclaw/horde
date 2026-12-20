@@ -19,8 +19,8 @@ import (
 	"strings"
 	"time"
 
-	"horde/internal/feedback"
-	"horde/internal/repo"
+	"github.com/greenclaw/horde/internal/feedback"
+	"github.com/greenclaw/horde/internal/repo"
 )
 
 const (

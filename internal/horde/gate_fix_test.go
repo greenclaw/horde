@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"horde/internal/executor"
-	"horde/internal/gate"
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/executor"
+	"github.com/greenclaw/horde/internal/gate"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // The decision step of horde gate: parsing the reports, the fix rounds and the hand-over to the lead.

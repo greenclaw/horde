@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 const launchBrief = `# Task T1: x
@@ -47,6 +47,10 @@ func launchRepo(t *testing.T, replace ...string) (f *beckFake, main, task string
 	}
 	testkit.Write(t, filepath.Join(task, "brief.md"), brief)
 	testkit.Write(t, filepath.Join(f.dir, "current.json"), `{"id":"beck-1","group":"g","profile":"personal"}`)
+	if err := os.MkdirAll(filepath.Join(f.home, ".local", "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Executable(t, filepath.Join(f.home, ".local", "bin", "ctx-500k"), "#!/bin/sh\nexec \"$@\"\n")
 	// in front of the beck fake: a launch adds the worktree on the branch, as agent-deck does, and prints its JSON;
 	// FAKE_NOWT=1 creates no worktree; FAKE_LISTFAIL=1 fails agent-deck list; FAKE_QUEUED=1 adds status queued, FAKE_PENDING=1 message_pending true;
 	// FAKE_NOPATH=1 prints JSON with no worktree path; FAKE_ODD=1 prints a line before JSON with no id and a relative path; FAKE_MOVE=1 commits on the branch once the worktree is there;
@@ -111,6 +115,57 @@ func TestLaunchArgv(t *testing.T) {
 			}
 			if got, want := testkit.Read(t, filepath.Join(task, "launch.txt")), "Task T1: implement. Brief: "+filepath.Join(task, "brief.md")+"\n"; got != want {
 				t.Errorf("launch.txt = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// ctx-500k is the maintainer's own script: without it the harness runs unwrapped; the Kimi wrapper always stays.
+func TestLaunchWithoutTheMaintainersWrapper(t *testing.T) {
+	f, main, task := launchRepo(t)
+	if err := os.Remove(filepath.Join(f.home, ".local", "bin", "ctx-500k")); err != nil {
+		t.Fatal(err)
+	}
+	var out, errb bytes.Buffer
+	if code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb); code != 0 {
+		t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
+	}
+	want := []string{"launch", "-c", "claude", "-t", "T1", "-w", "task/T1", "-location", "subdirectory",
+		"-message-file", filepath.Join(task, "launch.txt"), "-model", "sonnet", "-effort", "medium", "-no-transition-notify", "-json", main}
+	if calls := f.changes(); len(calls) != 1 || !reflect.DeepEqual(calls[0], want) {
+		t.Errorf("calls = %q\nwant %q", calls, want)
+	}
+}
+
+// Outside an agent-deck session, with no session in the repository: agent-deck's only profile is taken and named.
+func TestLaunchTakesTheOnlyProfile(t *testing.T) {
+	for _, c := range []struct {
+		name, profiles, want string
+	}{
+		{"one", `[{"name":"default"}]`, "default"},
+		{"two", `[{"name":"default"},{"name":"work"}]`, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f, _, task := launchRepo(t)
+			if err := os.Remove(filepath.Join(f.dir, "current.json")); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("AGENTDECK_PROFILE", "")
+			t.Setenv("FAKE_PROFILES", c.profiles)
+			var out, errb bytes.Buffer
+			code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb)
+			if c.want == "" {
+				if code != 1 || len(f.changes()) != 0 || !strings.Contains(errb.String(), "pass --profile <name>") {
+					t.Errorf("exit %d, launches %q: %s%s", code, f.changes(), out.String(), errb.String())
+				}
+				return
+			}
+			if code != 0 {
+				t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
+			}
+			everyCallNames(t, f, c.want)
+			if !strings.Contains(errb.String(), "agent-deck has one profile, "+c.want) {
+				t.Errorf("the profile is not named: %s", errb.String())
 			}
 		})
 	}

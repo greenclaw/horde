@@ -18,7 +18,7 @@ import (
 	"strings"
 	"time"
 
-	"horde/internal/repo"
+	"github.com/greenclaw/horde/internal/repo"
 )
 
 var reviewedHeadRe = regexp.MustCompile(`^[0-9a-f]{7,40}$`)

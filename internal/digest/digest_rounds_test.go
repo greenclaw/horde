@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"horde/internal/gate"
+	"github.com/greenclaw/horde/internal/gate"
 )
 
 func roundsTask(t *testing.T, dir string, files map[string]string, times map[string]time.Time) {

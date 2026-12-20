@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"horde/internal/report"
-	"horde/internal/ship"
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/report"
+	"github.com/greenclaw/horde/internal/ship"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 const doneBrief = `# Task T1: x

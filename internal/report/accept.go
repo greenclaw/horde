@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"horde/internal/repo"
+	"github.com/greenclaw/horde/internal/repo"
 )
 
 // ReportStatus reads the executor's status and summary from report.json.

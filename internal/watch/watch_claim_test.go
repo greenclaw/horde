@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
-	"horde/internal/repo"
-	"horde/internal/report"
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/repo"
+	"github.com/greenclaw/horde/internal/report"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // staleRig seeds an empty repo, then writes task T1 with a claim checked at claimAt and the given sends.jsonl text.

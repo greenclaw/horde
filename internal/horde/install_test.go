@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 func TestDeriveProfileEmptyDirDefaults(t *testing.T) {
@@ -140,12 +140,7 @@ func TestDeriveProfileNodeAndShipWatch(t *testing.T) {
 }
 
 func TestInstallBinarySkillAndHooksJSON(t *testing.T) {
-	mainDir, worktree := testkit.Repo(t)
-	skillDir := filepath.Join(mainDir, "skills", "delegate")
-	if err := os.MkdirAll(skillDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	testkit.Write(t, filepath.Join(skillDir, "SKILL.md"), "# delegate\n")
+	_, worktree, skillDir := hordeClone(t)
 
 	fakeBin := filepath.Join(t.TempDir(), "fake-horde")
 	testkit.Write(t, fakeBin, "#!/bin/sh\necho fake\n")
@@ -209,7 +204,7 @@ func TestInstallBinarySkillAndHooksJSON(t *testing.T) {
 		t.Fatalf("stdout missing JSON snippet:\n%s", stdout)
 	}
 	var parsed hooksSnippet
-	if err := json.Unmarshal([]byte(stdout[jsonStart:]), &parsed); err != nil {
+	if err := json.NewDecoder(strings.NewReader(stdout[jsonStart:])).Decode(&parsed); err != nil {
 		t.Fatalf("invalid hooks JSON: %v\n%s", err, stdout[jsonStart:])
 	}
 	if got := parsed.Hooks.SessionStart[0].Hooks[0].Command; got != binDst+" hook session-start" {
@@ -239,7 +234,7 @@ func TestInstallBinarySkillAndHooksJSON(t *testing.T) {
 	}
 }
 
-func TestInstallRejectsBadArgsAndMissingSkill(t *testing.T) {
+func TestInstallRejectsBadArgsAndAForeignSkillInTheClone(t *testing.T) {
 	cases := [][]string{
 		{"install", "--unknown"},
 		{"install", "--dir"},
@@ -273,30 +268,8 @@ func TestInstallRejectsBadArgsAndMissingSkill(t *testing.T) {
 	}
 	defer os.Chdir(oldWD)
 
-	t.Run("missing skill leaves bin untouched", func(t *testing.T) {
-		noSkillRepo, _ := testkit.Repo(t)
-		if err := os.Chdir(noSkillRepo); err != nil {
-			t.Fatal(err)
-		}
-		tmp := t.TempDir()
-		binDir := filepath.Join(tmp, "bin")
-		var out, errb strings.Builder
-		code := run([]string{"install", "--dir", binDir, "--claude-dir", filepath.Join(tmp, "claude")}, &out, &errb)
-		if code != 1 || !strings.Contains(errb.String(), "SKILL.md") {
-			t.Errorf("missing skill: exit %d, stderr=%q", code, errb.String())
-		}
-		if _, err := os.Stat(filepath.Join(binDir, "horde")); !os.IsNotExist(err) {
-			t.Errorf("failed install must not write binary, stat err = %v", err)
-		}
-	})
-
 	t.Run("non-symlink skill dir refused without writing bin", func(t *testing.T) {
-		mainDir, _ := testkit.Repo(t)
-		skillDir := filepath.Join(mainDir, "skills", "delegate")
-		if err := os.MkdirAll(skillDir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		testkit.Write(t, filepath.Join(skillDir, "SKILL.md"), "# delegate\n")
+		mainDir, _, _ := hordeClone(t)
 		if err := os.Chdir(mainDir); err != nil {
 			t.Fatal(err)
 		}
@@ -319,12 +292,7 @@ func TestInstallRejectsBadArgsAndMissingSkill(t *testing.T) {
 	})
 
 	t.Run("relative dir resolves to absolute path in hooks JSON", func(t *testing.T) {
-		mainDir, _ := testkit.Repo(t)
-		skillDir := filepath.Join(mainDir, "skills", "delegate")
-		if err := os.MkdirAll(skillDir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		testkit.Write(t, filepath.Join(skillDir, "SKILL.md"), "# delegate\n")
+		mainDir, _, _ := hordeClone(t)
 		if err := os.Chdir(mainDir); err != nil {
 			t.Fatal(err)
 		}
@@ -340,7 +308,7 @@ func TestInstallRejectsBadArgsAndMissingSkill(t *testing.T) {
 			t.Fatalf("missing JSON in stdout:\n%s", stdout)
 		}
 		var parsed hooksSnippet
-		if err := json.Unmarshal([]byte(stdout[jsonStart:]), &parsed); err != nil {
+		if err := json.NewDecoder(strings.NewReader(stdout[jsonStart:])).Decode(&parsed); err != nil {
 			t.Fatalf("invalid hooks JSON: %v", err)
 		}
 		wantCmd := filepath.Join(mainDir, "rel-bin", "horde") + " hook session-start"

@@ -3,7 +3,7 @@ package watch
 import (
 	"encoding/json"
 	"fmt"
-	"horde/internal/repo"
+	"github.com/greenclaw/horde/internal/repo"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,10 +14,10 @@ import (
 	"time"
 	"unicode"
 
-	"horde/internal/feedback"
-	"horde/internal/hooks"
-	"horde/internal/report"
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/feedback"
+	"github.com/greenclaw/horde/internal/hooks"
+	"github.com/greenclaw/horde/internal/report"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // deckRig is a repository with a lead worktree, a scratch data dir and a fake agent-deck and tmux first on PATH.

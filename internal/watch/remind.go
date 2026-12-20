@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"horde/internal/repo"
+	"github.com/greenclaw/horde/internal/repo"
 )
 
 const remindUsage = "usage: horde remind <YYYY-MM-DD> <text...> | --on-release <repo dir> [--task <task dir>] [--commit <sha>] <text...> | list [--all]"

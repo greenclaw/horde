@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // horde ship reads a head the gate regenerated against the merge-tree result of the accepted head and the base: the

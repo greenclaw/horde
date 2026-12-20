@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // tellFake is a fake agent-deck: rows-<profile>.json answers list --json, current.json session current, a send appends
