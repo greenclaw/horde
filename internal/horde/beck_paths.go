@@ -221,6 +221,101 @@ func beckClassify(main, profile string, code, open []string, classify bool) (add
 	return addCode, addOpen, nil
 }
 
+// beckOthers are the rule paths outside main a dispatcher's file tools may not write: the main checkout of every
+// repository in the horde registry and every other directory beside main, symlinks resolved, each once, as <dir>/**. They
+// are read at a start and at --on, so a repository registered later is open until the next one; a repository elsewhere
+// that horde does not know stays open. What the dispatcher itself writes stays open: main (its own lists decide there),
+// Claude Code's config directory with its memory, the premise record and its caches; inside these only another
+// repository's checkout is closed. A directory that holds one of them is
+// closed entry by entry around it, so only a new entry right beside it stays open.
+func beckOthers(main string) ([]string, error) {
+	repos, err := repo.ReadRepos()
+	if err != nil {
+		reg, _ := repo.ReposFile()
+		return nil, fmt.Errorf("cannot read the horde registry %s: %v: the dispatcher cannot close what it cannot see", reg, err)
+	}
+	keep := append([]string{main, beckCacheDir(main)}, beckConfigDirs()...)
+	if home, err := os.UserHomeDir(); err == nil {
+		keep = append(keep, beckPremise(home))
+	}
+	var out []string
+	seen := map[string]bool{}
+	var around func(dir string) error
+	add := func(d string, isDir bool) error {
+		d = repo.RealPath(d)
+		if seen[d] {
+			return nil
+		}
+		seen[d] = true
+		// the exact match first, against every one: a kept path may hold another
+		if slices.ContainsFunc(keep, func(k string) bool { return repo.SamePath(d, k) }) {
+			return nil
+		}
+		if slices.ContainsFunc(keep, func(k string) bool { return beckContains(d, k) }) {
+			return around(d)
+		}
+		if slices.ContainsFunc(keep, func(k string) bool { return beckContains(k, d) }) { // inside one only another repository's checkout is closed
+			if m, err := beckMain(d); err != nil || !repo.SamePath(m, d) {
+				return nil
+			}
+		}
+		// Claude Code reads a rule's path as a gitignore pattern; it takes parentheses as spelled (documented) and documents
+		// no escape for these, and an escaped ? or \ matched nothing (probed 2026-12-20): a rule that fails open
+		if strings.ContainsAny(d, "*?[]\\\n\r") {
+			return fmt.Errorf("%s cannot be closed to the dispatcher: its path holds one of * ? [ ] \\ or a newline, which a permission rule does not match as spelled; rename or move it", d)
+		}
+		if isDir {
+			d = filepath.Join(d, "**")
+		}
+		out = append(out, d)
+		return nil
+	}
+	// entries adds dir's entries: the directories, and with files the files too
+	entries := func(dir string, files bool) error {
+		list, err := os.ReadDir(dir)
+		if err != nil {
+			return fmt.Errorf("cannot list %s: %v: the dispatcher cannot close what it cannot see", dir, err)
+		}
+		for _, e := range list {
+			p := filepath.Join(dir, e.Name())
+			fi, err := os.Stat(p)
+			if errors.Is(err, os.ErrNotExist) || err == nil && !fi.IsDir() && !files {
+				continue
+			}
+			// a link that cannot be followed for another reason than a missing target is closed, not skipped
+			if err := add(p, err != nil || fi.IsDir()); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	around = func(dir string) error { return entries(dir, true) }
+	for _, r := range repos {
+		if !filepath.IsAbs(r) {
+			return nil, fmt.Errorf("the horde registry names %q, which is not an absolute path: correct the line", r)
+		}
+		if err := add(r, true); err != nil {
+			return nil, err
+		}
+	}
+	if err := entries(filepath.Dir(main), false); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// beckContains tells whether p is dir or lies under it, compared by file identity where both exist.
+func beckContains(dir, p string) bool {
+	for p = repo.RealPath(p); ; p = filepath.Dir(p) {
+		if repo.SamePath(dir, p) {
+			return true
+		}
+		if p == filepath.Dir(p) {
+			return false
+		}
+	}
+}
+
 // beckHolds tells whether one of paths lies strictly under d.
 func beckHolds(d string, paths []string) bool {
 	for _, p := range paths {

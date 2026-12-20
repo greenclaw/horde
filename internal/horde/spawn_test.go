@@ -65,12 +65,12 @@ func TestSpawnTwiceRefusesTheSecond(t *testing.T) {
 	if code := run([]string{"spawn", main, "--message-file", msg}, &out, &errb); code != 0 {
 		t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
 	}
-	for _, state := range []string{"running", "stopped"} {
-		testkit.Write(t, filepath.Join(f.dir, "rows.json"), `[{"id":"new-1","title":"`+filepath.Base(main)+`-beck","status":"`+state+`"}]`)
+	// live: horde tell is named; stopped without the dispatcher settings (no extra args): never started
+	for state, want := range map[string]string{"running": "horde tell " + filepath.Base(main) + "-beck", "stopped": "cannot be woken"} {
+		testkit.Write(t, filepath.Join(f.dir, "rows.json"), `[{"id":"new-1","title":"`+filepath.Base(main)+`-beck","status":"`+state+`","status_source":"live"}]`)
 		out.Reset()
 		code := run([]string{"spawn", main, "--message-file", msg}, &out, &errb)
-		if code != 1 || !strings.Contains(out.String(), "spawn: refused session "+filepath.Base(main)+"-beck exists (state "+state+")") ||
-			!strings.Contains(out.String(), "agent-deck -p personal session send "+filepath.Base(main)+"-beck") {
+		if code != 1 || !strings.Contains(out.String(), "spawn: refused session "+filepath.Base(main)+"-beck") || !strings.Contains(out.String(), want) {
 			t.Errorf("%s: exit %d: %s", state, code, out.String())
 		}
 	}
