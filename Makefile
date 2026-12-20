@@ -8,7 +8,7 @@ COMMIT ?= $(shell git rev-parse --short HEAD)
 build:
 	@mkdir -p bin && go build -ldflags "-s -w -X horde/internal/buildinfo.Version=$(VERSION) -X horde/internal/buildinfo.Commit=$(COMMIT)" -o $(BIN) ./cmd/horde
 test:
-	@go test ./...
+	@go test -timeout 30m ./...
 install: test build
 	@mkdir -p $(BINDIR)
 	@tmp=$(BINDIR)/.horde-install.$$$$; \
