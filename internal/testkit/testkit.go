@@ -418,7 +418,7 @@ func Binary(t *testing.T) string {
 			return
 		}
 		binPath = filepath.Join(dir, "horde")
-		if out, err := exec.Command("go", "build", "-o", binPath, "horde/cmd/horde").CombinedOutput(); err != nil {
+		if out, err := exec.Command("go", "build", "-o", binPath, "github.com/greenclaw/horde/cmd/horde").CombinedOutput(); err != nil {
 			binErr = "go build: " + err.Error() + "\n" + string(out)
 		}
 	})

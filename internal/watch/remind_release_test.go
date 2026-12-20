@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // releaseRig is a deckRig whose repository has a bare origin with tag v1.2.3 at the first commit, one live lead

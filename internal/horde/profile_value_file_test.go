@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // A value with a backtick or $( keeps the whole command line sandboxed (Claude Code's excludedCommands matching,

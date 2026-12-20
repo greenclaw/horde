@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"horde/internal/repo"
+	"github.com/greenclaw/horde/internal/repo"
 )
 
 // prMatch is a merged pull request that proves the task's work reached the base (a squash merge leaves neither

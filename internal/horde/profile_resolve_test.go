@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // rawCalls are the beck fake's logged agent-deck calls as given, a leading "-p <profile>" kept.

@@ -5,7 +5,7 @@ import (
 	"io"
 	"strings"
 
-	"horde/internal/report"
+	"github.com/greenclaw/horde/internal/report"
 )
 
 // unquotedGlob is the first word of a shell command holding *, ? or [ outside single and double quotes, not escaped

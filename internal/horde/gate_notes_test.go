@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // A clean gate names horde commit for the profile's Post-accept paths and says when the brief left the profile's

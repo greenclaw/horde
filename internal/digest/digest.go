@@ -24,7 +24,7 @@ import (
 	"strings"
 	"time"
 
-	"horde/internal/repo"
+	"github.com/greenclaw/horde/internal/repo"
 )
 
 //go:embed templates/triage.md

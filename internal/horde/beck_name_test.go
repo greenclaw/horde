@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // launches are the logged agent-deck launch calls.

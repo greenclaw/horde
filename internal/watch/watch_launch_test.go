@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"horde/internal/repo"
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/repo"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 const lqLine = "Task LQ1: implement. Brief: /x/.horde/tasks/LQ1/brief.md"

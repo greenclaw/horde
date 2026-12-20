@@ -5,7 +5,7 @@ import (
 	"os"
 	"testing"
 
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 func TestMain(m *testing.M) {

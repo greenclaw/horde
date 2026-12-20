@@ -9,7 +9,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"horde/internal/repo"
+	"github.com/greenclaw/horde/internal/repo"
 )
 
 // register adds the main checkout of the repository that holds dir, unless it is already listed.

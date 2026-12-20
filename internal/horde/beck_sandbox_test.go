@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // The beck's sandbox must reach what a beck needs (BECK-SBX, 2026-12-11): SSH keys for git over ssh, the macOS trust

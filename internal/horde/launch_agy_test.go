@@ -11,8 +11,8 @@ import (
 	"strings"
 	"testing"
 
-	"horde/internal/executor"
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/executor"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // agyRepo is launchRepo for an Antigravity brief, with a fake agy that lists models, an Antigravity settings.json

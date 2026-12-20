@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"horde/internal/gate"
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/gate"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // Ship by gate: a clean gate runs `horde ship <task dir>` itself when the profile says so.

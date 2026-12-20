@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // precheckGaps leaves the rig's brief without a Package review line and with a lead-done plan critique that has no

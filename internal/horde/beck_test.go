@@ -11,8 +11,8 @@ import (
 	"strings"
 	"testing"
 
-	"horde/internal/repo"
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/repo"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // beckFake puts a fake agent-deck on PATH that logs every call (one line, arguments joined by \x1f) and answers from

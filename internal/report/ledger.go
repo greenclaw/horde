@@ -12,7 +12,7 @@ import (
 	"syscall"
 	"time"
 
-	"horde/internal/repo"
+	"github.com/greenclaw/horde/internal/repo"
 )
 
 // Entry is one line of a run ledger: a Bash command a session or its subagents ran, and whether it succeeded.

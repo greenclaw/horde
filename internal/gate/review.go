@@ -26,9 +26,9 @@ import (
 	"time"
 	"unicode"
 
-	"horde/internal/executor"
-	"horde/internal/repo"
-	"horde/internal/report"
+	"github.com/greenclaw/horde/internal/executor"
+	"github.com/greenclaw/horde/internal/repo"
+	"github.com/greenclaw/horde/internal/report"
 )
 
 const reviewUsage = "usage: horde review <task dir> <kind> <file>   (kind: reviewer, security, performance, silent-failure, dev-review-gate)"

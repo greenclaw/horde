@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"horde/internal/repo"
+	"github.com/greenclaw/horde/internal/repo"
 )
 
 // baseMergeCarry: the commits from the review head from to the head merge the base in, and the task-side patch is

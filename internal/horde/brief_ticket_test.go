@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 const ticketRefused = "brief Ticket is none but .horde/profile.md names a board (x): give the ticket, or write Ticket: none - <why>"

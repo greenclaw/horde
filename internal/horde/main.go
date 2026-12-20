@@ -47,14 +47,14 @@ import (
 	"strconv"
 	"strings"
 
-	"horde/internal/digest"
-	"horde/internal/executor"
-	"horde/internal/gate"
-	"horde/internal/hooks"
-	"horde/internal/repo"
-	"horde/internal/report"
-	"horde/internal/ship"
-	"horde/internal/watch"
+	"github.com/greenclaw/horde/internal/digest"
+	"github.com/greenclaw/horde/internal/executor"
+	"github.com/greenclaw/horde/internal/gate"
+	"github.com/greenclaw/horde/internal/hooks"
+	"github.com/greenclaw/horde/internal/repo"
+	"github.com/greenclaw/horde/internal/report"
+	"github.com/greenclaw/horde/internal/ship"
+	"github.com/greenclaw/horde/internal/watch"
 )
 
 //go:embed templates/HORDE.md

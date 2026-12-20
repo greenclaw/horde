@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"horde/internal/gate"
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/gate"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // Regenerable: a base conflict limited to the profile's generated file is resolved by the gate itself (base side, the

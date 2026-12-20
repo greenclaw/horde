@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"horde/internal/ship"
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/ship"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // The breaking-change marker, built from parts so commit hooks and scanners do not trip on this file.

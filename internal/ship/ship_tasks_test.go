@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"horde/internal/report"
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/report"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 type shipTasksRig struct {

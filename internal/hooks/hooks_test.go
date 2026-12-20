@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"horde/internal/feedback"
-	"horde/internal/repo"
-	"horde/internal/report"
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/feedback"
+	"github.com/greenclaw/horde/internal/repo"
+	"github.com/greenclaw/horde/internal/report"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // hookRun runs one hook event as `horde hook <name>` does, with input on stdin.

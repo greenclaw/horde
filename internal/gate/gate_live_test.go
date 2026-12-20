@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // Live: HORDE_LIVE_SCHEMA=1 runs one real reviewer (sonnet) through g.review, the argv the gate builds, on a scratch

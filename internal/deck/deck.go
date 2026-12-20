@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"horde/internal/repo"
+	"github.com/greenclaw/horde/internal/repo"
 )
 
 // Deck is one reading of agent-deck: every session of every profile, and each profile's statuses once asked for.

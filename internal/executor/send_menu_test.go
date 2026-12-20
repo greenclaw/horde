@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // menuRig: a task with an executor worktree and a fake agent-deck whose profile row carries substate and

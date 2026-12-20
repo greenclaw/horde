@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"horde/internal/repo"
+	"github.com/greenclaw/horde/internal/repo"
 )
 
 // docsRule is what the profile says about files whose change does not void a check: the Post-accept paths

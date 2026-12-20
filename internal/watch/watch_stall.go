@@ -15,8 +15,8 @@ import (
 	"path/filepath"
 	"time"
 
-	"horde/internal/repo"
-	"horde/internal/report"
+	"github.com/greenclaw/horde/internal/repo"
+	"github.com/greenclaw/horde/internal/report"
 )
 
 const stallAfter = 5 * time.Minute

@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // keptRig builds a repo with a real commit so linked worktrees and branches can be created.

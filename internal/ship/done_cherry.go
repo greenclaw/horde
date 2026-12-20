@@ -12,9 +12,9 @@ import (
 	"strings"
 	"time"
 
-	"horde/internal/deck"
-	"horde/internal/repo"
-	"horde/internal/report"
+	"github.com/greenclaw/horde/internal/deck"
+	"github.com/greenclaw/horde/internal/repo"
+	"github.com/greenclaw/horde/internal/report"
 )
 
 // parseInto takes `--into <branch>` out of the arguments; given is true when the flag was typed (its value may be

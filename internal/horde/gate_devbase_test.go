@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // Feedback fb-799802c2db: with dev-review-gate recorded on the head the gate runs the base check before it hands the

@@ -14,13 +14,13 @@ import (
 	"strings"
 	"time"
 
-	"horde/internal/deck"
-	"horde/internal/executor"
-	"horde/internal/gate"
-	"horde/internal/hooks"
-	"horde/internal/repo"
-	"horde/internal/report"
-	"horde/internal/ship"
+	"github.com/greenclaw/horde/internal/deck"
+	"github.com/greenclaw/horde/internal/executor"
+	"github.com/greenclaw/horde/internal/gate"
+	"github.com/greenclaw/horde/internal/hooks"
+	"github.com/greenclaw/horde/internal/repo"
+	"github.com/greenclaw/horde/internal/report"
+	"github.com/greenclaw/horde/internal/ship"
 )
 
 // launchTimeout bounds agent-deck launch, which waits for the session to be ready before it sends the message.

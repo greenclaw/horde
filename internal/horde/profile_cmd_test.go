@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"horde/internal/repo"
-	"horde/internal/ship"
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/repo"
+	"github.com/greenclaw/horde/internal/ship"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // profileSetRepo is a repository whose profile is text; it returns the main checkout and the profile path.

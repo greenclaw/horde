@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"horde/internal/repo"
+	"github.com/greenclaw/horde/internal/repo"
 )
 
 func TestDigestSamplesStratified(t *testing.T) {

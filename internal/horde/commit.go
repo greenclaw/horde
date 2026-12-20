@@ -13,10 +13,10 @@ import (
 	"strings"
 	"time"
 
-	"horde/internal/deck"
-	"horde/internal/repo"
-	"horde/internal/report"
-	"horde/internal/ship"
+	"github.com/greenclaw/horde/internal/deck"
+	"github.com/greenclaw/horde/internal/repo"
+	"github.com/greenclaw/horde/internal/report"
+	"github.com/greenclaw/horde/internal/ship"
 )
 
 const commitUsage = "usage: horde commit <task dir> -m <message>"

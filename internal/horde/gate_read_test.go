@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // toolCall is one call of a fake transcript: a Bash command or a Read path, whether it succeeded, its output (a patch

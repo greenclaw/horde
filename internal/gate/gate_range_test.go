@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // mergedBaseRig is proseRig after the base moved: origin's main gains c.txt, the executor merges it into its

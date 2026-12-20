@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // installFixture prepares a repository with the delegate skill as cwd, a fake binary and an empty managed settings

@@ -7,10 +7,10 @@ import (
 	"testing"
 	"time"
 
-	"horde/internal/repo"
-	"horde/internal/report"
-	"horde/internal/ship"
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/repo"
+	"github.com/greenclaw/horde/internal/report"
+	"github.com/greenclaw/horde/internal/ship"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 func TestFreshnessIgnoresPostAcceptDocs(t *testing.T) {

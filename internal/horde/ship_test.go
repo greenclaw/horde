@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"horde/internal/report"
-	"horde/internal/ship"
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/report"
+	"github.com/greenclaw/horde/internal/ship"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // shipFixture is an accepted task T1 in a main checkout whose profile has the given ship command line.
@@ -296,7 +296,7 @@ func TestVersionPrintsCommit(t *testing.T) {
 		t.Errorf("%d %q", code, out)
 	}
 	bin := filepath.Join(t.TempDir(), "horde")
-	if out, err := exec.Command("go", "build", "-ldflags", "-X horde/internal/buildinfo.Commit=abc1234", "-o", bin, "../../cmd/horde").CombinedOutput(); err != nil {
+	if out, err := exec.Command("go", "build", "-ldflags", "-X github.com/greenclaw/horde/internal/buildinfo.Commit=abc1234", "-o", bin, "../../cmd/horde").CombinedOutput(); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
 	out, err := exec.Command(bin, "version").Output()

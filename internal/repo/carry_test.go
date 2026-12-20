@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // carryRepo: main has code.go and docs/a.md; the task branch appends to code.go and writes docs/a.md (R); main then

@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"horde/internal/buildinfo"
-	"horde/internal/repo"
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/buildinfo"
+	"github.com/greenclaw/horde/internal/repo"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 func TestInitCreatesLayoutInMainCheckout(t *testing.T) {

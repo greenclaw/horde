@@ -1,5 +1,5 @@
 package main
 
-import "horde/internal/horde"
+import "github.com/greenclaw/horde/internal/horde"
 
 func main() { horde.Main() }

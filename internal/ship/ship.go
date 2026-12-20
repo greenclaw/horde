@@ -16,10 +16,10 @@ import (
 	"strings"
 	"time"
 
-	"horde/internal/buildinfo"
-	"horde/internal/gate"
-	"horde/internal/repo"
-	"horde/internal/report"
+	"github.com/greenclaw/horde/internal/buildinfo"
+	"github.com/greenclaw/horde/internal/gate"
+	"github.com/greenclaw/horde/internal/repo"
+	"github.com/greenclaw/horde/internal/report"
 )
 
 const ShipUsage = "usage: horde ship [--keep] <task> [<pr>]\n       horde ship --check <task>\n       horde ship [--keep] --tasks <task> <task>...\n" +

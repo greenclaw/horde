@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"horde/internal/gate"
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/gate"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // setBriefCritique puts line (a whole brief line, or several) first in the brief's Stage owners section.

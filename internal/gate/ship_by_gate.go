@@ -15,7 +15,7 @@ import (
 	"syscall"
 	"time"
 
-	"horde/internal/repo"
+	"github.com/greenclaw/horde/internal/repo"
 )
 
 // HordePath is the horde binary a clean gate runs; tests point it at a fake, since the test binary is not horde.

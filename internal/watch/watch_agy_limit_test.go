@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"horde/internal/repo"
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/repo"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 func TestWatchStalledAntigravityIncludesLimitLine(t *testing.T) {

@@ -12,10 +12,10 @@ import (
 	"strings"
 	"time"
 
-	"horde/internal/deck"
-	"horde/internal/repo"
-	"horde/internal/report"
-	"horde/internal/ship"
+	"github.com/greenclaw/horde/internal/deck"
+	"github.com/greenclaw/horde/internal/repo"
+	"github.com/greenclaw/horde/internal/report"
+	"github.com/greenclaw/horde/internal/ship"
 )
 
 const beckUsage = "usage: horde dispatcher [--name <part>] [--on|--off [--session <id> [--force]]|--settings-only|--profile <agent-deck profile>] [dir] [-- agent-deck launch flags]\n       --name <part> ([a-z0-9-]+) titles the dispatcher <repo>-<part>-dispatcher; with --on/--off it switches that dispatcher only (not with --session or --settings-only)\n       --session names a session whose title is not a dispatcher title of the repository only together with --force\n       horde beck is the old name of horde dispatcher"

@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // classifyRepo is beckRepo plus the given tracked files (committed or only added: the index is what counts).

@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"horde/internal/executor"
-	"horde/internal/repo"
-	"horde/internal/report"
+	"github.com/greenclaw/horde/internal/executor"
+	"github.com/greenclaw/horde/internal/repo"
+	"github.com/greenclaw/horde/internal/report"
 )
 
 var taskBranchRe = regexp.MustCompile(`^(?:feature/)?task/([A-Za-z0-9][A-Za-z0-9._-]*)$`)

@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 func TestDocsCommandMatching(t *testing.T) {

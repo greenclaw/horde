@@ -11,10 +11,10 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"horde/internal/buildinfo"
-	"horde/internal/feedback"
-	"horde/internal/repo"
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/buildinfo"
+	"github.com/greenclaw/horde/internal/feedback"
+	"github.com/greenclaw/horde/internal/repo"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 func TestFeedbackNoteFromArgsAndStdin(t *testing.T) {

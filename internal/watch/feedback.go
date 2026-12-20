@@ -14,8 +14,8 @@ import (
 	"strconv"
 	"strings"
 
-	"horde/internal/feedback"
-	"horde/internal/repo"
+	"github.com/greenclaw/horde/internal/feedback"
+	"github.com/greenclaw/horde/internal/repo"
 )
 
 func RunFeedback(args []string, stdin io.Reader, stdout, stderr io.Writer) int {

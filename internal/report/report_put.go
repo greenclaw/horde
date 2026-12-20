@@ -8,7 +8,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"horde/internal/repo"
+	"github.com/greenclaw/horde/internal/repo"
 )
 
 const maxReportBytes = 1 << 20

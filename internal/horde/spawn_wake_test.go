@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"horde/internal/repo"
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/repo"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // wakeRow is one agent-deck list row of a dispatcher session of main, as agent-deck prints it.

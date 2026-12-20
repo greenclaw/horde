@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"horde/internal/report"
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/report"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // shipLocal accepts the rig's task, sets the profile's Ship command to command and runs the one-argument ship.

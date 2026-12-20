@@ -17,8 +17,8 @@ import (
 	"strings"
 	"time"
 
-	"horde/internal/deck"
-	"horde/internal/repo"
+	"github.com/greenclaw/horde/internal/deck"
+	"github.com/greenclaw/horde/internal/repo"
 )
 
 const questionsUsage = "usage: horde ask [--repo <dir>] [--task <task dir>] [--issue owner/repo/N] [--] <text...> | --file <file>\n" +

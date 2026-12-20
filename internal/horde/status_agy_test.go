@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"horde/internal/executor"
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/executor"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 func agyRig(t *testing.T, id string) *statusRig {

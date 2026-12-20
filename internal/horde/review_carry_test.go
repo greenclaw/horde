@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"horde/internal/gate"
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/gate"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // A review recorded on R counts for a later head H when every commit of R..H is a non-merge commit touching only the

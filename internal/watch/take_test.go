@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"horde/internal/feedback"
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/feedback"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 func (r *deckRig) claim(id string) takeClaim {

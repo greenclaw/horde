@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"horde/internal/repo"
+	"github.com/greenclaw/horde/internal/repo"
 )
 
 // executablePath returns the path of the running binary; tests override it.

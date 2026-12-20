@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // commitPaths commits one file per path; a trailing / makes a directory holding x.txt.

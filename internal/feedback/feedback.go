@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"horde/internal/buildinfo"
-	"horde/internal/repo"
+	"github.com/greenclaw/horde/internal/buildinfo"
+	"github.com/greenclaw/horde/internal/repo"
 )
 
 // MaxText is the most bytes of text a row keeps; a longer text keeps its full copy in FullTextPath.

@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"horde/internal/feedback"
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/feedback"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 func runHandoverCmd(args ...string) (int, string, string) {

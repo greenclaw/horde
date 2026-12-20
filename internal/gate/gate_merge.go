@@ -18,8 +18,8 @@ import (
 	"syscall"
 	"time"
 
-	"horde/internal/repo"
-	"horde/internal/report"
+	"github.com/greenclaw/horde/internal/repo"
+	"github.com/greenclaw/horde/internal/report"
 )
 
 // MergeRoundHeader heads a merge-only round; it holds no list item, so the round stays merge-only.

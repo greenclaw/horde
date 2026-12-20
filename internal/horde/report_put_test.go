@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 const skeletonLine = "report.json is the unfilled skeleton: fill it (status, summary, stages, done_when), then run horde report check; " + fillLine

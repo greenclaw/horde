@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"horde/internal/repo"
-	"horde/internal/report"
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/repo"
+	"github.com/greenclaw/horde/internal/report"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // peekFake puts a wrapper over the rig's fake agent-deck that answers `inbox peek --json <id>` from

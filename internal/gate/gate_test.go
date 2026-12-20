@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"horde/internal/executor"
-	"horde/internal/report"
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/executor"
+	"github.com/greenclaw/horde/internal/report"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 // minorRig sets up a minimal accepted task with fake claude and agent-deck binaries on PATH.

@@ -13,7 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"horde/internal/repo"
+	"github.com/greenclaw/horde/internal/repo"
 )
 
 const (

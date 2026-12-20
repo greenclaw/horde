@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"horde/internal/testkit"
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 const dispatcherOn = "Dispatcher: on\nCode dirs: backend, *.go\nOpen dirs: docs, .horde\n"
