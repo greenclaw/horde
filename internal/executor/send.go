@@ -56,6 +56,11 @@ type SendRow struct {
 	PaneSHA  string `json:"pane_sha256,omitempty"` // kind menu: sha256 of the pane text shown
 }
 
+// Proven: agent-deck, or the lead for a subagent, says the message reached the executor.
+func (r SendRow) Proven() bool {
+	return r.Result == "landed" || strings.HasPrefix(r.Result, "delivered")
+}
+
 func RunSend(args []string, stdout, stderr io.Writer) int {
 	keep := slices.Contains(args, keepModelFlag)
 	args = slices.DeleteFunc(slices.Clone(args), func(a string) bool { return a == keepModelFlag })
@@ -389,9 +394,10 @@ func findSendExecutor(dir string) (sendExecutor, error) {
 // sendAndProve queues msg and asks agent-deck about it until the answer is final. Only a message seen in the target's
 // transcript ("landed") is proven, as in `horde watch`. at is when the message was in front of the executor: the landing
 // time, or, for a message submitted and never proven, the moment this loop first saw it submitted, never before the
-// submission. It is zero when neither is known: a message that may still wait must not get an early date.
+// submission and kept however the asking ends. It is zero when neither is known: a message that may still wait must not
+// get an early date.
 func sendAndProve(s deck.DeckSession, msg string) (result, sendID string, at time.Time, proven bool) {
-	asked := time.Now()
+	asked := time.Now().Truncate(time.Second) // a transcript may keep whole seconds
 	sendID, err := deck.SendQueued(s, msg)
 	if err != nil {
 		return "failed: " + FoldLines(err.Error()), "", at, false
@@ -412,15 +418,15 @@ func sendAndProve(s deck.DeckSession, msg string) (result, sendID string, at tim
 			}
 			return strings.TrimSuffix(st.State+": "+FoldLines(st.Reason), ": "), sendID, at, false
 		case sendID == "" || errors.As(err, &exit) && exit.ExitCode() == 2: // no answer will come
-			return "uncertain: " + FoldLines(err.Error()), sendID, at, false
+			return "uncertain: " + FoldLines(err.Error()), sendID, submitted, false
 		case time.Now().Before(deadline):
 			if err == nil && st.State == "submitted" && submitted.IsZero() {
 				submitted = time.Now()
 			}
 		case err != nil:
-			return "uncertain: " + FoldLines(err.Error()), sendID, at, false
+			return "uncertain: " + FoldLines(err.Error()), sendID, submitted, false
 		default:
-			return fmt.Sprintf("uncertain: still %s after %s, it may yet arrive", st.State, SendPollLimit), sendID, at, false
+			return fmt.Sprintf("uncertain: still %s after %s, it may yet arrive", st.State, SendPollLimit), sendID, submitted, false
 		}
 	}
 }

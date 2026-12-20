@@ -59,7 +59,8 @@ func short(sha string) string {
 }
 
 // roundLine names the newest fix-round-<N>.md and whether a passing claim came after it was sent (the newest
-// message or fix-round row of sends.jsonl for that file, else the file's mtime).
+// message or fix-round row of sends.jsonl for that file, else the file's mtime). A claim on the head an unproven message
+// was sent on answers nothing: the round may never have arrived, and horde gate gives it to the lead.
 func roundLine(dir string) string {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -77,7 +78,7 @@ func roundLine(dir string) string {
 		return ""
 	}
 	path := filepath.Join(dir, name)
-	sent, ok, err := lastSent(dir, name)
+	row, sent, ok, err := lastSent(dir, name)
 	if err != nil {
 		return "" // an unreadable sends.jsonl drops the line rather than date the round wrongly
 	}
@@ -100,7 +101,8 @@ func roundLine(dir string) string {
 		}
 		// sends.jsonl rows have whole seconds: a claim in the send's own second may precede it and does not count
 		// (watch's staleClaim reads them the same way).
-		if at.Truncate(time.Second).After(sent.Truncate(time.Second)) {
+		unseen := row.Kind == "message" && !row.Proven() && (row.Head == "" || row.Head == sc.Head)
+		if at.Truncate(time.Second).After(sent.Truncate(time.Second)) && !unseen {
 			if sc.Head == "" {
 				return "Fix round: " + path + ", answered by a later claim."
 			}
@@ -110,25 +112,23 @@ func roundLine(dir string) string {
 	return "Fix round: " + path + ", open."
 }
 
-// lastSent is the time of the newest message or fix-round row of sends.jsonl whose file is name; a refused or failed
+// lastSent is the newest message or fix-round row of sends.jsonl whose file is name, and its time; a refused or failed
 // attempt sent nothing and does not count.
 // A missing file is no row; an unreadable file, a row that is not JSON or a matching row without a valid time is an error.
-func lastSent(dir, name string) (time.Time, bool, error) {
+func lastSent(dir, name string) (last executor.SendRow, lastAt time.Time, found bool, err error) {
 	b, err := os.ReadFile(filepath.Join(dir, "sends.jsonl"))
 	if os.IsNotExist(err) {
-		return time.Time{}, false, nil
+		return last, lastAt, false, nil
 	} else if err != nil {
-		return time.Time{}, false, err
+		return last, lastAt, false, err
 	}
-	var last time.Time
-	found := false
 	for _, l := range strings.Split(string(b), "\n") {
 		if strings.TrimSpace(l) == "" {
 			continue
 		}
-		var row struct{ At, Kind, File, Result string }
+		var row executor.SendRow
 		if err := json.Unmarshal([]byte(l), &row); err != nil {
-			return time.Time{}, false, err
+			return last, lastAt, false, err
 		}
 		if (row.Kind != "message" && row.Kind != "fix-round") || filepath.Base(row.File) != name ||
 			strings.HasPrefix(row.Result, "refused") || strings.HasPrefix(row.Result, "failed") {
@@ -136,13 +136,13 @@ func lastSent(dir, name string) (time.Time, bool, error) {
 		}
 		at, err := time.Parse(time.RFC3339Nano, row.At)
 		if err != nil {
-			return time.Time{}, false, err
+			return last, lastAt, false, err
 		}
-		if !found || at.After(last) {
-			last, found = at, true
+		if !found || at.After(lastAt) {
+			last, lastAt, found = row, at, true
 		}
 	}
-	return last, found, nil
+	return last, lastAt, found, nil
 }
 
 func reportLine(dir string) string {

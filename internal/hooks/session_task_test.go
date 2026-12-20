@@ -119,6 +119,23 @@ func TestSessionStartTaskBlock(t *testing.T) {
 		os.Remove(filepath.Join(taskDir, "stop-check.json"))
 		os.Remove(filepath.Join(taskDir, "sends.jsonl"))
 	})
+	t.Run("an unproven round needs a commit to read as answered", func(t *testing.T) { // as horde gate reads it
+		sent := time.Now().Add(-time.Hour).UTC()
+		for _, c := range []struct{ result, head, want string }{
+			{"submitted: not seen", "abcdef0123456789", ", open."},
+			{"submitted: not seen", "", ", open."},
+			{"submitted: not seen", "fedcba9876543210", ", answered by the claim at abcdef012345."},
+			{"landed", "abcdef0123456789", ", answered by the claim at abcdef012345."},
+		} {
+			put(t, filepath.Join(taskDir, "sends.jsonl"), `{"at":"`+sent.Format(time.RFC3339)+`","kind":"message","file":"`+round+`","head":"`+c.head+`","result":"`+c.result+`"}`+"\n")
+			put(t, filepath.Join(taskDir, "stop-check.json"), `{"ok": true, "head": "abcdef0123456789", "checked_at": "`+sent.Add(time.Minute).Format(time.RFC3339Nano)+`"}`)
+			if got := sessionStart(t, "compact", tree); !strings.Contains(got, round+c.want) {
+				t.Errorf("%+v: got %q", c, got)
+			}
+		}
+		os.Remove(filepath.Join(taskDir, "stop-check.json"))
+		os.Remove(filepath.Join(taskDir, "sends.jsonl"))
+	})
 	t.Run("an unreadable stop check or sends.jsonl drops only the round line", func(t *testing.T) {
 		sc, sends := filepath.Join(taskDir, "stop-check.json"), filepath.Join(taskDir, "sends.jsonl")
 		check := func(name string) {

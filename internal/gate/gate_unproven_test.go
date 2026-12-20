@@ -17,7 +17,7 @@ import (
 const (
 	reviewReached   = "gate: no review required by the brief" // Package review: none, so the review phase ends at once
 	roundUnanswered = "gate: lead decides (fix round 1 delivery unproven: look, then send it again with horde send)"
-	roundNoCommit   = "gate: lead decides (fix round 1 delivery unproven and the claim shows no commit since the send: read the executor's answers; send the round again with horde send only when it is not in its transcript)"
+	roundNoCommit   = "gate: lead decides (fix round 1 delivery unproven and the claim shows no commit since the send beyond Post-accept paths: read the executor's answers; send the round again with horde send only when it is not in its transcript)"
 	riskUnanswered  = "gate: lead decides (risk list delivery unproven: look, then send it again with horde send)"
 )
 
@@ -106,6 +106,50 @@ func TestGateClaimAfterAnUnprovenSend(t *testing.T) {
 				t.Error("something was sent again")
 			}
 		})
+	}
+}
+
+// A commit that touches only Post-accept paths, as the lead's horde commit does, is no answer to an unproven round.
+func TestGatePostAcceptCommitIsNoAnswer(t *testing.T) {
+	r := newMinorRig(t, "none")
+	profile := filepath.Join(r.mainDir, ".horde", "profile.md")
+	testkit.Write(t, profile, testkit.Read(t, profile)+"Post-accept paths: c.txt\n")
+	r.sendRow(t, riskName, "landed", -2*time.Hour)
+	r.sendRow(t, "fix-round-1.md", "submitted: not seen", -time.Hour)
+	r.claimAt(t, time.Now().Add(-time.Minute), r.commit(t))
+	if code, out, last := r.gate(); code != 3 || last != roundNoCommit {
+		t.Errorf("%d %s", code, out)
+	}
+}
+
+// An unproven resend says nothing about a list whose delivery was proven before.
+func TestGateUnprovenResendKeepsTheProvenRiskList(t *testing.T) {
+	for name, c := range map[string]struct {
+		claim time.Duration
+		last  string
+	}{
+		"answered":   {-time.Hour, reviewReached},
+		"unanswered": {-3 * time.Hour, "gate: waiting"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newMinorRig(t, "none")
+			r.sendRow(t, riskName, "landed", -2*time.Hour)
+			r.sendRow(t, riskName, "submitted: not seen", -time.Minute)
+			r.claimAt(t, time.Now().Add(c.claim), r.headSHA)
+			if code, out, last := r.gate(); code != 0 || last != c.last {
+				t.Errorf("%d %s", code, out)
+			}
+		})
+	}
+}
+
+// sendRow adds a message row for name, sent on the rig's head at now+in.
+func (r *minorRig) sendRow(t *testing.T, name, result string, in time.Duration) {
+	t.Helper()
+	path := filepath.Join(r.taskDir, name)
+	testkit.Write(t, path, "- [review] F1 | minor | b.txt:1 | x\n")
+	if err := executor.AppendSendRow(r.taskDir, executor.SendRow{At: time.Now().Add(in).UTC().Format(time.RFC3339), Kind: "message", File: path, Head: r.headSHA, Result: result}); err != nil {
+		t.Fatal(err)
 	}
 }
 

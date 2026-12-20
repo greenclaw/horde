@@ -106,17 +106,40 @@ func TestSendWithoutAnArrivalTime(t *testing.T) {
 	}
 }
 
-// A send agent-deck still calls submitted when horde stops asking is uncertain: it keeps the date of that moment.
-func TestSendRowStillSubmittedDatedByVerdict(t *testing.T) {
-	r := statusRig(t, `{"state":"submitted"}`)
-	SendPollLimit = 2500 * time.Millisecond
-	start := time.Now()
-	code, errOut := r.send(r.taskDir, r.msg)
-	row := r.lastRow()
-	if code != 1 || !strings.HasPrefix(row.Result, "uncertain: still submitted") {
-		t.Fatalf("exit %d, row %+v: %q", code, row, errOut)
+// A submission once seen is a fact, however the asking ends: the result is uncertain, the date is the submission's.
+func TestSendSubmittedThenNoAnswer(t *testing.T) {
+	for name, last := range map[string]string{
+		"still submitted at the limit": `{"state":"submitted"}`,
+		"unreadable until the limit":   "{}",
+		"unknown id":                   "", // the fake exits 2
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := statusRig(t, last)
+			testkit.Write(t, filepath.Join(r.fake, "first.json"), `{"state":"submitted"}`)
+			if last == "" {
+				bin := filepath.Join(filepath.Dir(r.fake), "bin", "agent-deck")
+				testkit.Executable(t, bin, strings.Replace(testkit.Read(t, bin), `cat "$FAKE/status.json"; fi`, "exit 2; fi", 1))
+			}
+			SendPollLimit = 2500 * time.Millisecond
+			start := time.Now()
+			result, _, at, proven := sendAndProve(deck.DeckSession{ID: "sess-1", Profile: "personal"}, "x")
+			if proven || !strings.HasPrefix(result, "uncertain: ") || at.Before(start) || at.After(start.Add(2*time.Second)) {
+				t.Errorf("result %q at %s, start %s", result, at, start)
+			}
+		})
 	}
-	if at := rowTime(t, row); at.Before(start.Add(SendPollLimit).Truncate(time.Second)) {
-		t.Errorf("row dated %s, the send started %s", at, start)
+}
+
+// A harness whose transcript keeps whole seconds can land a message "before" the sub-second moment it was asked for.
+func TestSendLandedInWholeSeconds(t *testing.T) {
+	landed := time.Now().UTC().Truncate(time.Second)
+	if time.Since(landed) > 500*time.Millisecond { // the send must be asked for within the same second
+		landed = landed.Add(time.Second)
+		time.Sleep(time.Until(landed.Add(50 * time.Millisecond)))
+	}
+	statusRig(t, `{"state":"landed","landed_at":"`+landed.Format(time.RFC3339)+`"}`)
+	asked := time.Now()
+	if _, _, at, _ := sendAndProve(deck.DeckSession{ID: "sess-1", Profile: "personal"}, "x"); !at.Equal(landed) && asked.Truncate(time.Second).Equal(landed) {
+		t.Errorf("dated %s, want %s", at, landed)
 	}
 }

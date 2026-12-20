@@ -226,9 +226,9 @@ func RunGate(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if bad > 0 {
 		fmt.Fprintf(stdout, "sends.jsonl: %d unreadable row(s) skipped\n", bad)
 	}
-	var risk sentRow
+	var risk sentRow // the last proven delivery, else the last possible one: an unproven resend does not undo a proven one
 	for _, r := range rows {
-		if filepath.Base(r.File) == riskName {
+		if filepath.Base(r.File) == riskName && (r.Proven() || !risk.Proven()) {
 			risk = r
 		}
 	}
@@ -246,7 +246,7 @@ func RunGate(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	answers := func(r sentRow) bool { return claimed.Truncate(time.Second).After(r.at) } // a send row has whole seconds
 	if !answers(risk) {
-		if !proven(risk.SendRow) { // it may never arrive: waiting would never end
+		if !risk.Proven() { // it may never arrive: waiting would never end
 			return g.lead("risk list delivery unproven: look, then send it again with horde send")
 		}
 		fmt.Fprintln(stdout, "waiting for the executor's answers to the risk list\nrisk list: waiting for answers\ngate: waiting")
@@ -254,11 +254,13 @@ func RunGate(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	if r, ok := lastRound(rows); ok {
 		n := executor.FixRoundFile.FindStringSubmatch(filepath.Base(r.File))[1]
+		// commits of Post-accept paths only may be the lead's (horde commit)
+		moved := r.Head != "" && r.Head != g.head && r.Head != g.claimed && !repo.PostAcceptOnly(g.tree, r.Head, g.claimed, g.globs)
 		switch {
-		case answers(r) && (proven(r.SendRow) || r.Head != "" && r.Head != g.head && r.Head != g.claimed):
+		case answers(r) && (r.Proven() || moved):
 		case answers(r): // without a commit nothing shows that the executor saw the round
-			return g.lead("fix round " + n + " delivery unproven and the claim shows no commit since the send: read the executor's answers; send the round again with horde send only when it is not in its transcript")
-		case !proven(r.SendRow): // it may never arrive: waiting would never end
+			return g.lead("fix round " + n + " delivery unproven and the claim shows no commit since the send beyond Post-accept paths: read the executor's answers; send the round again with horde send only when it is not in its transcript")
+		case !r.Proven(): // it may never arrive: waiting would never end
 			return g.lead("fix round " + n + " delivery unproven: look, then send it again with horde send")
 		default:
 			fmt.Fprintf(stdout, "waiting for the executor's answers to %s\ngate: waiting for the fix round\n", filepath.Base(r.File))
@@ -495,11 +497,6 @@ type sentRow struct {
 	at time.Time
 }
 
-// proven: agent-deck, or the lead for a subagent, says the message reached the executor.
-func proven(r executor.SendRow) bool {
-	return r.Result == "landed" || strings.HasPrefix(r.Result, "delivered")
-}
-
 // deliveredRows are the messages of sends.jsonl that reached the executor (or, for a fix round or the risk list, may
 // have), oldest first, and how many rows could not be read: a line that is not JSON, or a delivered message whose time
 // does not parse. A row is written at the verdict and dated by the arrival, so two sends at once can be out of order.
@@ -514,7 +511,7 @@ func deliveredRows(dir string) (rows []sentRow, bad int, err error) {
 		case strings.TrimSpace(line) == "":
 		case json.Unmarshal([]byte(line), &r) != nil:
 			bad++
-		case r.Kind == "message" && (proven(r) || maySent(r)):
+		case r.Kind == "message" && (r.Proven() || maySent(r)):
 			at, err := time.Parse(time.RFC3339, r.At)
 			if err != nil {
 				bad++
