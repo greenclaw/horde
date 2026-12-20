@@ -275,6 +275,28 @@ func TestInstallCopiesABinaryOffPath(t *testing.T) {
 	}
 }
 
+// The README's update: the new binary in GOPATH/bin, off PATH, is run by its path and replaces the older copy that the
+// first install put on PATH.
+func TestInstallUpdatesTheCopyOnPath(t *testing.T) {
+	_, claudeDir := outsideClone(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	local := filepath.Join(home, ".local", "bin")
+	t.Setenv("PATH", local)
+	gobin := t.TempDir()
+	bin := filepath.Join(gobin, "horde")
+	executablePath = func() (string, error) { return bin, nil } // installFixture restores it
+	for _, version := range []string{"old", "new"} {
+		testkit.Write(t, bin, version)
+		if code, out, errb := runInstallT(t, "--claude-dir", claudeDir); code != 0 {
+			t.Fatalf("%s: exit %d, stdout=%q stderr=%q", version, code, out, errb)
+		}
+		if got := testkit.Read(t, filepath.Join(local, "horde")); got != version {
+			t.Errorf("the horde on PATH is %q, want %q", got, version)
+		}
+	}
+}
+
 func TestInstallNamesMissingPrograms(t *testing.T) {
 	binDir, claudeDir := outsideClone(t)
 	install := func() string {
@@ -357,6 +379,8 @@ func TestInitNamesTheProfile(t *testing.T) {
 		{"several, unresolved", "", "", []string{"agent-deck -p <profile> launch ", "run agent-deck -p <profile>,", "default, personal, work"}},
 		{"the only one", "", `[{"name":"mine"}]`, []string{"agent-deck -p mine launch "}},
 		{"none yet", "", "null", []string{"  agent-deck launch ", "run agent-deck,"}},
+		// a failed read is not "no profile yet": without -p the session would land in the default one, unsaid
+		{"unreadable", "", "broken", []string{"agent-deck -p <profile> launch ", "run agent-deck -p <profile>,", "could not be read", "invalid character"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			newBeckFake(t)

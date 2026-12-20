@@ -80,7 +80,7 @@ go install github.com/greenclaw/horde/cmd/horde@latest
 horde install
 ```
 
-`horde: command not found`? Run `"$(go env GOPATH)/bin/horde" install`. To update, run both commands again, then `horde init --all`.
+`horde: command not found`? Run `"$(go env GOPATH)/bin/horde" install`. To update, run `go install` again, then `"$(go env GOPATH)/bin/horde" install` (a plain `horde` could still be the old copy) and `horde init --all`.
 
 Horde also needs the programs below. `horde install` names each one it does not find, with its install command.
 
@@ -120,6 +120,11 @@ delegate ticket 12
 ```
 
 The session asks you once about the choices `horde init` could not make, writes the brief, launches the executor, checks its claim of done and gates it through the reviews. Then it opens the pull request, or ships it when the profile has a `Ship command` (a repository with a GitHub origin starts with `Ship command: none`). You run none of the task commands yourself.
+
+On a new agent-deck install:
+
+- An executor may stop at a permission prompt in its own session: open that session and answer, or set the permission mode you want in agent-deck's config (`[claude] auto_mode` or `dangerous_mode`, both off by default).
+- For the lead session to wake when an executor finishes, set `[inbox] wake_parents = true` there.
 
 ## Commands
 

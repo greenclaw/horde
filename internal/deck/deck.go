@@ -132,17 +132,21 @@ func CallerProfile(flag, main string, foreign bool, stderr io.Writer) (string, e
 }
 
 // PrintedProfile is the -p argument for an agent-deck command horde prints for a person to run in main: the profile
-// CallerProfile finds, "<profile>" with the names to choose from when it finds none, and "" while agent-deck has no
-// profile or cannot be asked (not installed yet): its first launch makes the default one.
-func PrintedProfile(main string) (profile string, choices []string) {
+// CallerProfile finds; "<profile>" with a line for the person when they must choose one, because CallerProfile finds none
+// or the profiles cannot be read; "" while agent-deck is not installed or has no profile: its first launch makes the
+// default one.
+func PrintedProfile(main string) (profile, note string) {
 	names, _, err := profiles()
-	if err != nil || len(names) == 0 {
-		return "", nil
+	switch {
+	case errors.Is(err, exec.ErrNotFound) || err == nil && len(names) == 0:
+		return "", ""
+	case err != nil:
+		return "<profile>", "your agent-deck profiles could not be read: " + repo.OneLine(err.Error(), 200)
 	}
 	if p, err := CallerProfile("", main, false, io.Discard); err == nil {
-		return p, nil
+		return p, ""
 	}
-	return "<profile>", names
+	return "<profile>", "your agent-deck profiles: " + strings.Join(names, ", ")
 }
 
 func resolveProfile(flag, main string, foreign bool, stderr io.Writer) (string, error) {
