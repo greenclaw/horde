@@ -37,8 +37,10 @@ var (
 	SendPollLimit = 5 * time.Minute
 )
 
-// SendRow is one line of sends.jsonl. head is the branch head at the attempt, status_at the time of the status.json
-// it was made on (for a pause: the last one there was); either is empty when unknown.
+// SendRow is one line of sends.jsonl. at is when the message was in front of the executor, when agent-deck says so
+// (sendAndProve), else the end of the attempt: a claim later than at answers the message, an earlier one does not. head
+// is the branch head at the attempt, status_at the time of the status.json it was made on (for a pause: the last one
+// there was); either is empty when unknown.
 type SendRow struct {
 	At       string `json:"at"`
 	Kind     string `json:"kind"` // message, pause, model, fix-round or menu
@@ -143,12 +145,13 @@ func RunSend(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 	}
+	var at time.Time
 	if err == nil {
 		var proven bool
 		if meta.Tool == "antigravity" {
 			row.Result, proven = sendDirect(sess, msg)
 		} else {
-			row.Result, row.SendID, proven = sendAndProve(sess, msg)
+			row.Result, row.SendID, at, proven = sendAndProve(sess, msg)
 		}
 		to := "session " + sess.ID
 		if row.SendID != "" {
@@ -171,7 +174,10 @@ func RunSend(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "send: %s (%s); delivery not proven, look before sending again\n", row.Result, to)
 		}
 	}
-	row.At = time.Now().UTC().Format(time.RFC3339)
+	if at.IsZero() {
+		at = time.Now()
+	}
+	row.At = at.UTC().Format(time.RFC3339)
 	if err := AppendSendRow(dir, row); err != nil {
 		fmt.Fprintln(stderr, "horde: sends.jsonl not written:", err)
 	}
@@ -381,27 +387,40 @@ func findSendExecutor(dir string) (sendExecutor, error) {
 }
 
 // sendAndProve queues msg and asks agent-deck about it until the answer is final. Only a message seen in the target's
-// transcript ("landed") is proven, as in `horde watch`.
-func sendAndProve(s deck.DeckSession, msg string) (result, sendID string, proven bool) {
+// transcript ("landed") is proven, as in `horde watch`. at is when the message was in front of the executor: the landing
+// time, or, for a message submitted and never proven, the moment this loop first saw it submitted, never before the
+// submission. It is zero when neither is known: a message that may still wait must not get an early date.
+func sendAndProve(s deck.DeckSession, msg string) (result, sendID string, at time.Time, proven bool) {
+	asked := time.Now()
 	sendID, err := deck.SendQueued(s, msg)
 	if err != nil {
-		return "failed: " + FoldLines(err.Error()), "", false
+		return "failed: " + FoldLines(err.Error()), "", at, false
 	}
+	var submitted time.Time
 	for deadline := time.Now().Add(SendPollLimit); ; time.Sleep(SendPollEvery) {
 		st, err := deck.SendStatus(s.Profile, sendID)
 		var exit *exec.ExitError
 		switch {
 		case err == nil && st.State == "landed":
-			return st.State, sendID, true
+			if landed, perr := time.Parse(time.RFC3339, st.LandedAt); perr == nil && !landed.Before(asked) { // an earlier one is another message's
+				at = landed
+			}
+			return st.State, sendID, at, true
 		case err == nil && (st.State == "failed" || st.State == "uncertain" || st.Settled):
-			return strings.TrimSuffix(st.State+": "+FoldLines(st.Reason), ": "), sendID, false
+			if st.State == "submitted" {
+				at = submitted
+			}
+			return strings.TrimSuffix(st.State+": "+FoldLines(st.Reason), ": "), sendID, at, false
 		case sendID == "" || errors.As(err, &exit) && exit.ExitCode() == 2: // no answer will come
-			return "uncertain: " + FoldLines(err.Error()), sendID, false
+			return "uncertain: " + FoldLines(err.Error()), sendID, at, false
 		case time.Now().Before(deadline):
+			if err == nil && st.State == "submitted" && submitted.IsZero() {
+				submitted = time.Now()
+			}
 		case err != nil:
-			return "uncertain: " + FoldLines(err.Error()), sendID, false
+			return "uncertain: " + FoldLines(err.Error()), sendID, at, false
 		default:
-			return fmt.Sprintf("uncertain: still %s after %s, it may yet arrive", st.State, SendPollLimit), sendID, false
+			return fmt.Sprintf("uncertain: still %s after %s, it may yet arrive", st.State, SendPollLimit), sendID, at, false
 		}
 	}
 }

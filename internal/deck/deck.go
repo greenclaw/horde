@@ -580,6 +580,9 @@ type SendState struct {
 	State   string `json:"state"` // queued, typing, typed, uncertain, submitted, landed or failed
 	Reason  string `json:"reason"`
 	Settled bool   `json:"settled"` // typed or submitted will not change any more
+	// LandedAt is the time of the transcript row a landed message became. sent_at is not read: agent-deck v1.16.46 writes
+	// it before the process that types starts, so it can be long before the message is in the session.
+	LandedAt string `json:"landed_at"`
 }
 
 func SendStatus(profile, sendID string) (SendState, error) {
