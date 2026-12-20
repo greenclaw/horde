@@ -140,10 +140,10 @@ func TestSpawnName(t *testing.T) {
 	if l := f.launches(); len(l) != 1 || l[0][4] != base+"-site-dispatcher" {
 		t.Errorf("launches = %q", l)
 	}
-	testkit.Write(t, filepath.Join(f.dir, "rows.json"), `[{"id":"b2","title":"`+base+`-site-beck","status":"idle"}]`)
+	testkit.Write(t, filepath.Join(f.dir, "rows.json"), `[{"id":"b2","title":"`+base+`-site-beck","status":"idle","status_source":"live"}]`)
 	out.Reset()
 	if code := run([]string{"spawn", main, "--message-file", msg, "--name", "site"}, &out, &errb); code != 1 ||
-		!strings.Contains(out.String(), "session "+base+"-site-beck exists") || !strings.Contains(out.String(), "agent-deck -p personal session send "+base+"-site-beck") {
+		!strings.Contains(out.String(), "session "+base+"-site-beck is live") || !strings.Contains(out.String(), "horde tell "+base+"-site-beck") {
 		t.Errorf("existing part beck: exit %d: %s", code, out.String())
 	}
 	if code := run([]string{"spawn", main, "--message-file", msg, "--name", "Bad"}, &out, &errb); code != 64 {

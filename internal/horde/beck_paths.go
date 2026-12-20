@@ -221,6 +221,65 @@ func beckClassify(main, profile string, code, open []string, classify bool) (add
 	return addCode, addOpen, nil
 }
 
+// beckOthers are the directories outside main a dispatcher's file tools may not write: the main checkout of every
+// repository in the horde registry and every other directory beside main, symlinks resolved, each once. They are read at a
+// start and at --on, so a repository registered later is open until the next one; a repository elsewhere that horde does
+// not know stays open. A directory that is or holds main, or one the dispatcher itself writes (Claude Code's config
+// directory with its memory, the premise record, its caches), is left out: a rule on it would close them too.
+func beckOthers(main string) ([]string, error) {
+	dirs, err := repo.ReadRepos()
+	if err != nil {
+		reg, _ := repo.ReposFile()
+		return nil, fmt.Errorf("cannot read the horde registry %s: %v: the dispatcher cannot close what it cannot see", reg, err)
+	}
+	parent := filepath.Dir(main)
+	entries, err := os.ReadDir(parent)
+	if err != nil {
+		return nil, fmt.Errorf("cannot list %s: %v: the dispatcher cannot close what it cannot see", parent, err)
+	}
+	for _, e := range entries {
+		p := filepath.Join(parent, e.Name())
+		// a link that cannot be followed for another reason than a missing target is closed, not skipped
+		if fi, err := os.Stat(p); errors.Is(err, os.ErrNotExist) || err == nil && !fi.IsDir() {
+			continue
+		}
+		dirs = append(dirs, p)
+	}
+	keep := append([]string{main, beckCacheDir(main)}, beckConfigDirs()...)
+	if home, err := os.UserHomeDir(); err == nil {
+		keep = append(keep, beckPremise(home))
+	}
+	var out []string
+	for _, d := range dirs {
+		if !filepath.IsAbs(d) {
+			return nil, fmt.Errorf("the horde registry names %q, which is not an absolute path: correct the line", d)
+		}
+		d = repo.RealPath(d)
+		if slices.Contains(out, d) || slices.ContainsFunc(keep, func(k string) bool { return beckContains(d, k) }) {
+			continue
+		}
+		// Claude Code reads a rule's path as a gitignore pattern; it takes parentheses as spelled (documented) and documents
+		// no escape for these, and an escaped ? or \ matched nothing (probed 2026-12-20): a rule that fails open
+		if strings.ContainsAny(d, "*?[]\\\n\r") {
+			return nil, fmt.Errorf("%s cannot be closed to the dispatcher: its path holds one of * ? [ ] \\ or a newline, which a permission rule does not match as spelled; rename or move it", d)
+		}
+		out = append(out, d)
+	}
+	return out, nil
+}
+
+// beckContains tells whether p is dir or lies under it, compared by file identity where both exist.
+func beckContains(dir, p string) bool {
+	for p = repo.RealPath(p); ; p = filepath.Dir(p) {
+		if repo.SamePath(dir, p) {
+			return true
+		}
+		if p == filepath.Dir(p) {
+			return false
+		}
+	}
+}
+
 // beckHolds tells whether one of paths lies strictly under d.
 func beckHolds(d string, paths []string) bool {
 	for _, p := range paths {

@@ -18,7 +18,8 @@ import (
 // beckFake puts a fake agent-deck on PATH that logs every call (one line, arguments joined by \x1f) and answers from
 // files in its directory: sessions.json (list --json -all), rows.json (list --json), current.json (session current; without
 // it, agent-deck's NOT_FOUND answer outside a session; FAKE_CURRENT_BROKEN=1 fails it otherwise); profile list knows
-// default, personal, work, mine, moved and caller.
+// default, personal, work, mine, moved and caller. session show answers show.json, session start start.json, session send
+// keeps its stdin in sent and send-status answers the state in state.
 type beckFake struct {
 	t         *testing.T
 	dir, home string
@@ -47,6 +48,10 @@ func newBeckFake(t *testing.T) *beckFake {
 		"  [ -f \"$FAKE/current.json\" ] || { echo '{\"code\":\"NOT_FOUND\",\"error\":\"not in a tmux session\",\"success\":false}'; exit 1; }\n"+
 		"  cat \"$FAKE/current.json\" ;;\n"+
 		"\"profile list --json\") echo '{\"profiles\":[{\"name\":\"default\"},{\"name\":\"personal\"},{\"name\":\"work\"},{\"name\":\"mine\"},{\"name\":\"moved\"},{\"name\":\"caller\"}]}' ;;\n"+
+		"\"session show \"*) cat \"$FAKE/show.json\" ;;\n"+
+		"\"session start \"*) [ -z \"$FAKE_STARTFAIL\" ] || { echo 'already running' >&2; exit 1; }; cat \"$FAKE/start.json\" ;;\n"+
+		"\"session send \"*) cat >> \"$FAKE/sent\"; echo '{\"send_id\":\"s-1\"}' ;;\n"+
+		"\"session send-status \"*) echo \"{\\\"state\\\":\\\"$(cat \"$FAKE/state\")\\\"}\" ;;\n"+
 		"launch*) [ -z \"$FAKE_HANG\" ] || { [ \"$FAKE_HANG\" != json ] || echo '{\"worktree_branch\":\"prefix/task/T1\"}'; exec sleep 30; }; echo '{\"id\":\"new-1\"}' ;;\n"+
 		"esac\n")
 	t.Setenv("PATH", filepath.Dir(bin)+":"+os.Getenv("PATH"))
@@ -103,7 +108,7 @@ func assertNoProfileEnv(t *testing.T, envlogPath string, wantSubstr ...string) {
 func (f *beckFake) changes() [][]string {
 	var out [][]string
 	for _, c := range f.calls() {
-		if c[0] == "launch" || len(c) > 1 && c[0] == "session" && (c[1] == "set" || c[1] == "restart") {
+		if c[0] == "launch" || len(c) > 1 && c[0] == "session" && (c[1] == "set" || c[1] == "restart" || c[1] == "start" || c[1] == "send") {
 			out = append(out, c)
 		}
 	}
@@ -183,6 +188,7 @@ func TestBeckSettingsContent(t *testing.T) {
 		"Edit(/" + main + "/.git/config.worktree)", "Edit(/" + main + "/.git/config.worktree/**)",
 		"Edit(/" + main + "/.git/worktrees/*/config.worktree)", "Edit(/" + main + "/.git/worktrees/*/config.worktree/**)",
 		"Edit(/" + main + "/.horde/profile.md)", "Edit(/" + beck + "/**)",
+		"Edit(/" + filepath.Dir(main) + "/wt/**)", // the directory beside main
 	}
 	var editDeny []string // the Bash rules are TestBeckGitDenyRules'
 	for _, d := range s.Permissions.Deny {
