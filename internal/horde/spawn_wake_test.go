@@ -417,6 +417,27 @@ func TestBeckKeepsItsOwnDirsOpen(t *testing.T) {
 	}
 }
 
+// a kept path may hold another one: a checkout inside a registered Claude config directory leaves that directory open
+func TestBeckKeepsADirHoldingMainOpen(t *testing.T) {
+	newBeckFake(t)
+	main := beckRepo(t, beckOn)
+	config := filepath.Dir(filepath.Dir(main)) // <config>/<dir>/main
+	t.Setenv("CLAUDE_CONFIG_DIR", config)
+	for _, d := range []string{filepath.Join(config, "projects"), os.Getenv("HORDE_HOME")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	testkit.Write(t, filepath.Join(os.Getenv("HORDE_HOME"), "repos"), config+"\n")
+	deny, err := othersDeny(t, main)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := "Edit(/" + filepath.Join(config, "projects") + "/**)"; slices.Contains(deny, r) {
+		t.Errorf("%s closes the config directory's memory", r)
+	}
+}
+
 func TestBeckOthersRefusals(t *testing.T) {
 	for _, name := range []string{"a*b", "a?b", "a[1]", `a\b`} {
 		newBeckFake(t)

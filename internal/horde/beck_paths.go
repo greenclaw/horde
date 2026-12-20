@@ -251,13 +251,12 @@ func beckOthers(main string) ([]string, error) {
 				return nil
 			}
 		}
-		for _, k := range keep {
-			if repo.SamePath(d, k) {
-				return nil
-			}
-			if beckContains(d, k) {
-				return around(d)
-			}
+		// the exact match first, against every one: a kept path may hold another
+		if slices.ContainsFunc(keep, func(k string) bool { return repo.SamePath(d, k) }) {
+			return nil
+		}
+		if slices.ContainsFunc(keep, func(k string) bool { return beckContains(d, k) }) {
+			return around(d)
 		}
 		// Claude Code reads a rule's path as a gitignore pattern; it takes parentheses as spelled (documented) and documents
 		// no escape for these, and an escaped ? or \ matched nothing (probed 2026-12-20): a rule that fails open
