@@ -17,14 +17,15 @@ import (
 
 // Entry is one line of a run ledger: a Bash command a session or its subagents ran, and whether it succeeded.
 type Entry struct {
-	TS    time.Time `json:"ts"`
-	Agent string    `json:"agent"`
-	OK    bool      `json:"ok"`
-	Exit  *int      `json:"exit,omitempty"`
-	Cmd   string    `json:"cmd"`
-	ID    string    `json:"id,omitempty"`   // tool_use_id: the failure and the completion events of one call share it
-	BG    bool      `json:"bg,omitempty"`   // ran in the background: its exit code was not known when the event fired
-	Tree  string    `json:"tree,omitempty"` // root of the checkout the shell's cwd was in; empty in old rows
+	TS          time.Time `json:"ts"`
+	Agent       string    `json:"agent"`
+	OK          bool      `json:"ok"`
+	Exit        *int      `json:"exit,omitempty"`
+	ExitUnknown bool      `json:"exit_unknown,omitempty"` // exit code could not be determined: never proves a check
+	Cmd         string    `json:"cmd"`
+	ID          string    `json:"id,omitempty"`   // tool_use_id: the failure and the completion events of one call share it
+	BG          bool      `json:"bg,omitempty"`   // ran in the background: its exit code was not known when the event fired
+	Tree        string    `json:"tree,omitempty"` // root of the checkout the shell's cwd was in; empty in old rows
 	// Transcript is the session transcript of a bg row, where Claude Code records the call's end (ledger_bg.go).
 	Transcript string `json:"transcript,omitempty"`
 	bgWhy      string // why a bg row proves nothing: set by resolveBackground
@@ -304,9 +305,11 @@ func shellWords(s string) []string {
 type proof struct {
 	passedAt                       time.Time // newest passing run as its own command
 	failed, piped, hidden, chained bool
+	unknown                        bool   // ran with an unknown exit code
 	bg                             bool   // ran only in the background
 	bgWhy                          string // why the newest such run proves nothing
 	lastFailed                     bool   // failed after its newest pass
+	lastUnknown                    bool   // newest deciding run had an unknown exit code
 	otherTree                      string // a tree other than the checked one where the check ran (set only when nothing counted)
 	failedExit                     *int   // exit of the newest deciding failure; nil means no exit was recorded
 	closest                        string // closest normalised command recorded in the checked tree
@@ -345,8 +348,11 @@ func sameTree(rowTree, tree string) bool {
 }
 
 // runPassed compares the recorded exit with the brief's expectation. Successful rows of older ledgers have no exit
-// field, so OK remains their proof only for the default expectation of zero.
+// field, so OK remains their proof only for the default expectation of zero. An ExitUnknown row never passes.
 func runPassed(e Entry, expected int) bool {
+	if e.ExitUnknown {
+		return false
+	}
 	if e.Exit != nil {
 		return *e.Exit == expected
 	}
@@ -383,22 +389,35 @@ func proofOf(entries []Entry, check, tree string, expected int, waiveTree bool, 
 	want := normalise(check)
 	wantTokens := shellWords(want)
 	var p proof
-	failedIDs := map[string]bool{} // a failing line cancels every passing line of the same call, wherever it sits
+	failedIDs := map[string]bool{}  // a failing line cancels every passing line of the same call, wherever it sits
+	unknownIDs := map[string]bool{} // an unknown-exit line cancels every passing line of the same call
 	var other, wrapper string
 	var wrapperTS time.Time // the newest row whose directory wrapper hid the check
 	var compound string     // the newest row of the checked tree holding the push alias beside other commands
 	var compoundTS time.Time
 	for _, e := range entries {
-		if !runPassed(e, expected) && e.ID != "" && !(e.BG && e.OK && e.Exit == nil) {
+		if e.ID == "" {
+			continue
+		}
+		if e.ExitUnknown {
+			unknownIDs[e.ID] = true
+		} else if !runPassed(e, expected) && !(e.BG && e.OK && e.Exit == nil) {
 			failedIDs[e.ID] = true
 		}
 	}
-	var newestAt time.Time // newest run that decides: a failure, or a pass as its own command; ties go to the later line
-	newestFailed := false
-	decide := func(e Entry, passed bool) {
+	type newestKind int
+	const (
+		newestNone newestKind = iota
+		newestPassed
+		newestFailed
+		newestUnknown
+	)
+	var newestAt time.Time // newest run that decides: a failure, an unknown-exit run, or a pass as its own command; ties go to the later line
+	newest := newestNone
+	decide := func(e Entry, kind newestKind) {
 		if !e.TS.Before(newestAt) {
-			newestAt, newestFailed = e.TS, !passed
-			if !passed {
+			newestAt, newest = e.TS, kind
+			if kind == newestFailed {
 				p.failedExit = e.Exit
 				if p.failedExit == nil && e.OK {
 					p.failedExit = new(int)
@@ -421,7 +440,8 @@ func proofOf(entries []Entry, check, tree string, expected int, waiveTree bool, 
 	}
 	for _, e := range entries {
 		failedCall := e.ID != "" && failedIDs[e.ID]
-		passed := runPassed(e, expected) && !failedCall
+		unknownCall := e.ID != "" && unknownIDs[e.ID]
+		passed := runPassed(e, expected) && !failedCall && !unknownCall
 		segs := splitSegments(hookUnwrap(e.Cmd))
 		evals := evalSegments(segs, e.Tree, tree, waiveTree)
 		last := -1
@@ -463,18 +483,21 @@ func proofOf(entries []Entry, check, tree string, expected int, waiveTree bool, 
 				considerClosest(ev.cmd, e.TS)
 			case expected != 0 && (len(segs) != 1 || s.text != want):
 				p.chained = true
+			case e.ExitUnknown || (unknownCall && !failedCall):
+				p.unknown = true
+				decide(e, newestUnknown)
 			case e.BG && e.OK && e.Exit == nil && !failedCall:
 				p.bg = true // no completion with exit 0 for it in its transcript (resolveBackground)
 				p.bgWhy = e.bgWhy
 			case !passed:
 				p.failed = true
-				decide(e, false)
+				decide(e, newestFailed)
 			case e.BG:
 				p.bg = true
 			case s.group != last:
 				p.hidden = true
 			default:
-				decide(e, true)
+				decide(e, newestPassed)
 				if e.TS.After(p.passedAt) {
 					p.passedAt = e.TS
 				}
@@ -489,9 +512,13 @@ func proofOf(entries []Entry, check, tree string, expected int, waiveTree bool, 
 			}
 		}
 	}
-	// The newest run decides: a pass at or before the newest failure proves nothing.
-	if newestFailed {
+	// The newest run decides: a pass at or before the newest failure or unknown-exit run proves nothing.
+	switch newest {
+	case newestFailed:
 		p.lastFailed = !p.passedAt.IsZero()
+		p.passedAt = time.Time{}
+	case newestUnknown:
+		p.lastUnknown = !p.passedAt.IsZero() || p.failed
 		p.passedAt = time.Time{}
 	}
 	if p.passedAt.IsZero() {
@@ -508,6 +535,10 @@ func proofProblem(pr proof, i int, check string, expected int) string {
 	var why string
 	noExactRun := false
 	switch {
+	case pr.lastUnknown && expected != 0:
+		why = fmt.Sprintf("its last run had an unknown exit code (expected %d); run it again as its own command", expected)
+	case pr.lastUnknown:
+		why = "its last run had an unknown exit code; run it again as its own command"
 	case pr.lastFailed && expected != 0 && pr.failedExit != nil:
 		why = fmt.Sprintf("its last run exited %d, expected %d; run it again after fixing", *pr.failedExit, expected)
 	case pr.lastFailed && expected != 0:
@@ -520,6 +551,10 @@ func proofProblem(pr proof, i int, check string, expected int) string {
 		why = fmt.Sprintf("ran only without a recorded exit code, expected %d; run it again as its own command", expected)
 	case pr.failed:
 		why = "ran only and failed; fix the cause and run it again as its own command"
+	case pr.unknown && expected != 0:
+		why = fmt.Sprintf("ran, but its exit code is unknown (expected %d); run it again as its own command", expected)
+	case pr.unknown:
+		why = "ran, but its exit code is unknown; run it again as its own command"
 	case pr.chained:
 		why = "ran only inside a chain, which hides which command set the exit code; run it as its own command"
 	case pr.bg:

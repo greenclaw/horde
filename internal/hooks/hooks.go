@@ -29,8 +29,15 @@ const (
 )
 
 var (
-	exitRe   = regexp.MustCompile(`Exit code (\d+)`)
-	LaunchRe = regexp.MustCompile(`^\s*(?:(?:\[agent-deck from:[^\]]*\]|<teammate-message\b(?:"[^"]*"|'[^']*'|[^>"'])*>)\s*)*Task ([A-Za-z0-9][A-Za-z0-9._-]*):`)
+	exitRe        = regexp.MustCompile(`Exit code (-?\d+)`)
+	LaunchRe      = regexp.MustCompile(`^\s*(?:(?:\[agent-deck from:[^\]]*\]|<teammate-message\b(?:"[^"]*"|'[^']*'|[^>"'])*>)\s*)*Task ([A-Za-z0-9][A-Za-z0-9._-]*):`)
+	agyDurationRe = regexp.MustCompile(`^Duration:\s+([0-9]+(?:\.[0-9]+)?(?:ns|us|µs|ms|s|m|h)(?:[0-9]+(?:\.[0-9]+)?(?:ns|us|µs|ms|s|m|h))*)$`)
+	agyExitRe     = regexp.MustCompile(`^Command exited with code (-?\d+)\.$`)
+)
+
+const (
+	agyTruncPrefix  = "The tool's output was truncated due to being too long."
+	agyTruncPreview = "Here is a preview with the middle of the output truncated:"
 )
 
 // exit1Meaning is the Bash tool's returnCodeInterpretation vocabulary for the grep family's exit 1, which
@@ -288,11 +295,77 @@ func postTool(ev map[string]any) {
 		n, _ := strconv.Atoi(m[1])
 		e.Exit = &n
 	}
+	if unknown, _ := ev["exit_unknown"].(bool); unknown {
+		e.OK = false
+		e.Exit = nil
+		e.ExitUnknown = true
+	}
+	if isAgyRunCommand(ev) {
+		code, hasExit, dur, hasDur := parseAgyResult(repo.Str(ev, "result"))
+		if hasDur && dur > 0 {
+			e.TS = e.TS.Add(-dur) // a background agy run fires at completion; date it from its start
+		}
+		// Never promote an already-failed, interrupted, or exit_unknown event to ok.
+		if hook == "PostToolUse" && e.OK && !e.ExitUnknown {
+			if hasExit {
+				if code != 0 {
+					e.OK = false
+					e.Exit = &code
+				}
+			} else {
+				e.OK = false
+				e.Exit = nil
+				e.ExitUnknown = true
+			}
+		}
+	}
 	if d, ok := callDuration(ev); e.BG && ok { // no hook event fires at its end: report check reads it from the transcript (report/ledger_bg.go)
 		e.Transcript = repo.Str(ev, "transcript_path")
 		e.TS = e.TS.Add(-d) // a bg run dates from the call's start; without a known start it never proves a check
 	}
 	_ = report.AppendLedger(filepath.Join(main, ".horde", "ledger", session+".jsonl"), e)
+}
+
+// isAgyRunCommand reports whether ev came from Antigravity's run_command PostToolUse hook.
+func isAgyRunCommand(ev map[string]any) bool {
+	return repo.Str(ev, "hookEventName") == "PostToolUse" && repo.Str(ev, "toolCall", "name") == "run_command"
+}
+
+// parseAgyResult parses the header lines of Antigravity's run_command result string (before any command output):
+// optional truncation wrapper, optional "Duration: <go duration>" line (background runs), and
+// "Command exited with code <N>.".
+func parseAgyResult(result string) (code int, hasExit bool, dur time.Duration, hasDur bool) {
+	if result == "" {
+		return 0, false, 0, false
+	}
+	lines := strings.Split(strings.ReplaceAll(result, "\r\n", "\n"), "\n")
+	i := 0
+	if strings.HasPrefix(lines[0], agyTruncPrefix) {
+		i = 1
+		for i < len(lines) && lines[i] == "" {
+			i++
+		}
+		if i >= len(lines) || !strings.HasPrefix(lines[i], agyTruncPreview) {
+			return 0, false, 0, false
+		}
+		i++
+	}
+	if i < len(lines) {
+		if dm := agyDurationRe.FindStringSubmatch(lines[i]); dm != nil {
+			if d, err := time.ParseDuration(dm[1]); err == nil && d >= 0 {
+				dur, hasDur = d, true
+			}
+			i++
+		}
+	}
+	if i < len(lines) {
+		if em := agyExitRe.FindStringSubmatch(lines[i]); em != nil {
+			if n, err := strconv.Atoi(em[1]); err == nil {
+				return n, true, dur, hasDur
+			}
+		}
+	}
+	return 0, false, dur, hasDur
 }
 
 // callDuration is how long the call ran before this event: duration_ms, else the timeout after which it moved to the
