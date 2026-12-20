@@ -31,6 +31,7 @@ var (
 	// Lead session field in the brief header (matches internal/ship/tasks.go)
 	ticketLeadRe      = regexp.MustCompile(`(?m)Lead session:[ \t]*(.*)`)
 	ticketNextFieldRe = regexp.MustCompile(`\s{2,}\S[^:]*:|\s+Base:`)
+	ticketBaseEndRe   = regexp.MustCompile(`(?:^|\s+)Base:`)
 )
 
 // ticketPlaceholders are the brief template's Ticket placeholders, old and current.
@@ -169,7 +170,7 @@ func duplicateTicketRefusal(prefix, main, taskDir string, brief []byte, stderr i
 // origin is called only when the value is t:#N.
 func ticketKey(brief []byte, origin func() string) string {
 	v := ticketValue(brief)
-	if loc := ticketNextFieldRe.FindStringIndex(v); loc != nil {
+	if loc := ticketBaseEndRe.FindStringIndex(v); loc != nil {
 		v = strings.TrimSpace(v[:loc[0]])
 	}
 	if v == "" || (len(v) >= 4 && strings.EqualFold(v[:4], "none")) {

@@ -598,6 +598,21 @@ func TestTicketKey(t *testing.T) {
 	if got := ticketKey(noLeadList, gh); got != "proj-12" {
 		t.Errorf("free-text list without Lead session = %q, want %q", got, "proj-12")
 	}
+	noLeadEmpty := []byte("# Task T1: x\nTicket:     Base: main @ abc\n")
+	if got := ticketKey(noLeadEmpty, gh); got != "" {
+		t.Errorf("empty ticket without Lead session = %q, want empty", got)
+	}
+	for ticket, want := range map[string]string{
+		"GitHub  https://github.com/o/r/issues/12": "github https://github.com/o/r/issues/12",
+		"GitHub  https://github.com/o/r/issues/13": "github https://github.com/o/r/issues/13",
+		"Fix  spacing: part A":                     "fix spacing: part a",
+		"Fix  spacing: part B":                     "fix spacing: part b",
+	} {
+		b := []byte("# Task T1: x\nTicket: " + ticket + "     Lead session: lead     Base: main @ abc\n")
+		if got := ticketKey(b, gh); got != want {
+			t.Errorf("ticketKey(%q) = %q, want %q", ticket, got, want)
+		}
+	}
 }
 
 func TestParseGitHubOrigin(t *testing.T) {
