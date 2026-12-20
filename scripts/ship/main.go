@@ -140,7 +140,34 @@ func shipRun(args []string, out io.Writer) (code int) {
 		}
 		if o, e, c := run("gh", margs...); c != 0 {
 			fmt.Fprint(out, o, e)
-			return fail("MERGE FAILED", 2)
+			// A lost reply after GitHub already merged the PR should not stop the install; re-read state without merging again.
+			state, so, answered := gh(stateRe, stateArgs...)
+			if state == "" {
+				if answered {
+					fmt.Fprintln(out, unusable(stateArgs, so))
+				}
+				say("could not read the state of pr:#%s; rerunning the same command is safe (a merged pull request is taken from there)", pr)
+				return fail("MERGE FAILED", 2)
+			}
+			if state != "MERGED" {
+				return fail("MERGE FAILED", 2)
+			}
+			if wantHead := os.Getenv("HORDE_PR_HEAD"); wantHead != "" {
+				headArgs := []string{"pr", "view", pr, "-R", repo, "--json", "headRefOid", "-q", ".headRefOid"}
+				gotHead, ho, answered := gh(shaRe, headArgs...)
+				if gotHead == "" {
+					if answered {
+						fmt.Fprintln(out, unusable(headArgs, ho))
+					}
+					say("could not read the head of pr:#%s to check HORDE_PR_HEAD %s; check the merged head before rerunning", pr, wantHead)
+					return fail("MERGE FAILED", 2)
+				}
+				if gotHead != wantHead {
+					say("pr:#%s is merged at head %s, not HORDE_PR_HEAD %s", pr, gotHead, wantHead)
+					return fail("MERGE FAILED", 2)
+				}
+			}
+			say("the merge command failed, but pr:#%s is merged: going on", pr)
 		}
 	}
 	say("checking that the merge is in origin/main")

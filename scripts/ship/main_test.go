@@ -29,10 +29,18 @@ case "$*" in
   s=CLEAN; [ "$m" = CONFLICTING ] && s=DIRTY
   case "$m" in FAIL) exit 1;; GARBAGE) echo "not json";; *) echo "{\"mergeable\":\"$m\",\"mergeStateStatus\":\"$s\"}";; esac;;
 "repo view"*) [ -n "$FAKE_REPO_FAIL" ] && exit 1; echo "${FAKE_REPO:-o/r}";;
-*"--json state"*) [ -n "$FAKE_NET_FAIL" ] && exit 1; echo "$FAKE_STATE";;
+*"--json state"*) [ -n "$FAKE_NET_FAIL" ] && exit 1
+  if [ -n "$FAKE_STATE_SEQ" ]; then
+    n=$(cat "$FAKE_DIR/sn" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$FAKE_DIR/sn"
+    set -- $FAKE_STATE_SEQ; [ $n -gt $# ] && n=$#; eval st=\${$n}
+    case "$st" in FAIL) exit 1;; EMPTY) echo;; *) echo "$st";; esac
+  else
+    echo "$FAKE_STATE"
+  fi;;
+*"--json headRefOid"*) [ -n "$FAKE_HEAD_FAIL" ] && exit 1; echo "$FAKE_HEAD";;
 *mergeCommit*) n=$(cat "$FAKE_DIR/shan" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$FAKE_DIR/shan"
   [ "$n" -le "${FAKE_SHA_LATE:-0}" ] && { echo; exit 0; }; echo "$FAKE_SHA";;
-"pr merge"*) exit ${FAKE_MERGE_RC:-0};;
+"pr merge"*) [ -n "$FAKE_MERGE_OUT" ] && echo "$FAKE_MERGE_OUT"; [ -n "$FAKE_MERGE_ERR" ] && echo "$FAKE_MERGE_ERR" >&2; exit ${FAKE_MERGE_RC:-0};;
 "release create"*) echo "$3 $7" >> "$FAKE_DIR/released"; exit ${FAKE_RELEASE_RC:-0};;
 "pr checks"*)
   n=$(cat "$FAKE_DIR/n" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$FAKE_DIR/n"
@@ -104,6 +112,11 @@ func newRig(t *testing.T) *rig {
 	t.Setenv("FAKE_DIR", dir)
 	t.Setenv("FAKE_ROOT", filepath.Join(dir, "root"))
 	t.Setenv("FAKE_STATE", "OPEN")
+	t.Setenv("FAKE_STATE_SEQ", "")
+	t.Setenv("FAKE_HEAD", "")
+	t.Setenv("FAKE_HEAD_FAIL", "")
+	t.Setenv("FAKE_MERGE_OUT", "")
+	t.Setenv("FAKE_MERGE_ERR", "")
 	t.Setenv("FAKE_MERGEABLE", "MERGEABLE") // successive answers of the mergeable view, space-separated; the last repeats
 	t.Setenv("FAKE_SHA", "abc1234def0000000000000000000000000000ab")
 	t.Setenv("FAKE_REPO", "")
@@ -326,6 +339,120 @@ func TestMergeFails(t *testing.T) {
 	r.do(2, "MERGE FAILED")
 	if r.count("git -C") != 0 {
 		t.Error("went on after a failed merge")
+	}
+}
+
+func TestMergeFailsButPRIsMergedGoesOn(t *testing.T) {
+	r := newRig(t)
+	t.Setenv("FAKE_MERGE_RC", "1")
+	t.Setenv("FAKE_MERGE_OUT", "merge stdout")
+	t.Setenv("FAKE_MERGE_ERR", "connection reset by peer")
+	t.Setenv("FAKE_STATE_SEQ", "OPEN MERGED")
+	out := r.do(0, "DONE")
+	if !strings.Contains(out, "merge stdout") || !strings.Contains(out, "connection reset by peer") {
+		t.Errorf("merge output dropped:\n%s", out)
+	}
+	if !strings.Contains(out, "the merge command failed, but pr:#7 is merged: going on") {
+		t.Errorf("missing recheck line:\n%s", out)
+	}
+	if r.count("gh pr merge") != 1 || r.count("gh pr view 7 -R o/r --json state -q .state") != 2 {
+		t.Errorf("unexpected gh calls:\n%s", strings.Join(r.calls(), "\n"))
+	}
+	if !strings.Contains(out, "installing") || r.count("make ") != 1 {
+		t.Errorf("did not install:\n%s", out)
+	}
+}
+
+func TestMergeFailsAndPRStillNotMerged(t *testing.T) {
+	for _, st := range []string{"OPEN", "CLOSED"} {
+		t.Run(st, func(t *testing.T) {
+			r := newRig(t)
+			t.Setenv("FAKE_MERGE_RC", "1")
+			t.Setenv("FAKE_MERGE_ERR", "graph error")
+			t.Setenv("FAKE_STATE_SEQ", "OPEN "+st)
+			out := r.do(2, "MERGE FAILED")
+			if !strings.Contains(out, "graph error") {
+				t.Errorf("merge output dropped:\n%s", out)
+			}
+			if r.count("gh pr merge") != 1 || r.count("gh pr view 7 -R o/r --json state -q .state") != 2 || r.count("git -C") != 0 {
+				t.Errorf("unexpected calls:\n%s", strings.Join(r.calls(), "\n"))
+			}
+		})
+	}
+}
+
+func TestMergeFailsAndStateCannotBeRead(t *testing.T) {
+	for name, val := range map[string]string{"exit nonzero": "FAIL", "unusable": "EMPTY"} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t)
+			t.Setenv("FAKE_MERGE_RC", "1")
+			t.Setenv("FAKE_MERGE_ERR", "eof")
+			t.Setenv("FAKE_STATE_SEQ", "OPEN "+val)
+			out := r.do(2, "MERGE FAILED")
+			lines := strings.Split(strings.TrimSpace(out), "\n")
+			if len(lines) < 2 {
+				t.Fatalf("too few lines:\n%s", out)
+			}
+			before := lines[len(lines)-2]
+			if !strings.Contains(before, "could not read the state") || !strings.Contains(before, "rerunning the same command is safe") {
+				t.Errorf("line before MERGE FAILED:\n%q\nfull:\n%s", before, out)
+			}
+			if name == "unusable" && !strings.Contains(out, "gh pr view 7 -R o/r --json state -q .state gave no usable answer") {
+				t.Errorf("unusable answer not named:\n%s", out)
+			}
+			if !strings.Contains(out, "eof") || r.count("gh pr merge") != 1 || r.count("gh pr view 7 -R o/r --json state -q .state") != 6 || r.count("git -C") != 0 {
+				t.Errorf("unexpected output or calls:\n%s\ncalls:\n%s", out, strings.Join(r.calls(), "\n"))
+			}
+		})
+	}
+}
+
+func TestMergeFailsMergedChecksExpectedHead(t *testing.T) {
+	want := "1111111111111111111111111111111111111111"
+	other := "2222222222222222222222222222222222222222"
+	t.Run("matches", func(t *testing.T) {
+		r := newRig(t)
+		t.Setenv("HORDE_PR_HEAD", want)
+		t.Setenv("FAKE_MERGE_RC", "1")
+		t.Setenv("FAKE_STATE_SEQ", "OPEN MERGED")
+		t.Setenv("FAKE_HEAD", want)
+		out := r.do(0, "DONE")
+		if !strings.Contains(out, "the merge command failed, but pr:#7 is merged: going on") || r.count("gh pr merge") != 1 || r.count("make ") != 1 {
+			t.Errorf("%s\ncalls:\n%s", out, strings.Join(r.calls(), "\n"))
+		}
+	})
+	t.Run("differs", func(t *testing.T) {
+		r := newRig(t)
+		t.Setenv("HORDE_PR_HEAD", want)
+		t.Setenv("FAKE_MERGE_RC", "1")
+		t.Setenv("FAKE_STATE_SEQ", "OPEN MERGED")
+		t.Setenv("FAKE_HEAD", other)
+		out := r.do(2, "MERGE FAILED")
+		if strings.Contains(out, "going on") || !strings.Contains(out, want) || !strings.Contains(out, other) {
+			t.Errorf("expected both heads and no going-on:\n%s", out)
+		}
+		if r.count("gh pr merge") != 1 || r.count("git -C") != 0 {
+			t.Errorf("calls:\n%s", strings.Join(r.calls(), "\n"))
+		}
+	})
+	for name, env := range map[string][2]string{"unreadable": {"FAKE_HEAD_FAIL", "1"}, "unusable": {"FAKE_HEAD", "not-a-sha"}} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t)
+			t.Setenv("HORDE_PR_HEAD", want)
+			t.Setenv("FAKE_MERGE_RC", "1")
+			t.Setenv("FAKE_STATE_SEQ", "OPEN MERGED")
+			t.Setenv(env[0], env[1])
+			out := r.do(2, "MERGE FAILED")
+			if strings.Contains(out, "going on") || !strings.Contains(out, "could not read the head of pr:#7 to check HORDE_PR_HEAD "+want) {
+				t.Errorf("%s:\n%s", name, out)
+			}
+			if name == "unusable" && !strings.Contains(out, "gh pr view 7 -R o/r --json headRefOid -q .headRefOid gave no usable answer") {
+				t.Errorf("unusable head answer not named:\n%s", out)
+			}
+			if r.count("gh pr merge") != 1 || r.count("gh pr view 7 -R o/r --json headRefOid -q .headRefOid") != 5 || r.count("git -C") != 0 {
+				t.Errorf("calls:\n%s", strings.Join(r.calls(), "\n"))
+			}
+		})
 	}
 }
 
