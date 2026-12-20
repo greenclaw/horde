@@ -2,6 +2,7 @@ package horde
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -561,6 +562,10 @@ func TestTicketKey(t *testing.T) {
 		{"t:#12", noGH, "t:#12"},
 		{"pr:#12", gh, "pr:#12"},
 		{"PR:#12", gh, "pr:#12"},
+		{"pr:#12, pr:#13", gh, "pr:#12"},
+		{"PROJ-12, PROJ-13", gh, "proj-12"},
+		{"PROJ-12; PROJ-13", gh, "proj-12"},
+		{"https://linear.app/team/ENG-1, https://linear.app/team/ENG-2", gh, "https://linear.app/team/eng-1"},
 		{"owner request, part A", gh, "owner request, part a"},
 		{"owner request, part B", gh, "owner request, part b"},
 		{"owner request; part A", gh, "owner request; part a"},
@@ -585,19 +590,29 @@ func TestTicketKey(t *testing.T) {
 	if got := ticketKey(bodyOnly, gh); got != "" {
 		t.Errorf("body Ticket produced %q, want empty", got)
 	}
+	noLead := []byte("# Task T1: x\nTicket: PROJ-12     Base: main @ abc\n")
+	if got := ticketKey(noLead, gh); got != "proj-12" {
+		t.Errorf("free-text ticket without Lead session = %q, want %q", got, "proj-12")
+	}
+	noLeadList := []byte("# Task T1: x\nTicket: PROJ-12, PROJ-13     Base: main @ abc\n")
+	if got := ticketKey(noLeadList, gh); got != "proj-12" {
+		t.Errorf("free-text list without Lead session = %q, want %q", got, "proj-12")
+	}
 }
 
 func TestParseGitHubOrigin(t *testing.T) {
 	old := ticketSSHHostname
 	defer func() { ticketSSHHostname = old }()
-	ticketSSHHostname = func(host string) string {
+	ticketSSHHostname = func(host string) (string, error) {
 		switch host {
 		case "github.com-work":
-			return "github.com"
+			return "github.com", nil
 		case "github-443":
-			return "ssh.github.com"
+			return "ssh.github.com", nil
+		case "ssh-broken":
+			return host, errors.New("ssh -G failed")
 		}
-		return host
+		return host, nil
 	}
 	for url, want := range map[string]string{
 		"git@github.com:Acme/Widget.git":             "acme/widget",
@@ -616,9 +631,12 @@ func TestParseGitHubOrigin(t *testing.T) {
 		"/tmp/bare/origin.git":                       "",
 		"https://github.com/acme":                    "",
 	} {
-		if got := parseGitHubOrigin(url); got != want {
-			t.Errorf("parseGitHubOrigin(%q) = %q, want %q", url, got, want)
+		if got, err := parseGitHubOrigin(url); got != want || err != nil {
+			t.Errorf("parseGitHubOrigin(%q) = (%q, %v), want (%q, nil)", url, got, err, want)
 		}
+	}
+	if got, err := parseGitHubOrigin("git@ssh-broken:Acme/Widget.git"); got != "" || err == nil {
+		t.Errorf("parseGitHubOrigin broken ssh = (%q, %v), want (\"\", error)", got, err)
 	}
 }
 
@@ -626,8 +644,32 @@ func TestOriginGitHubSlugInsteadOfShorthand(t *testing.T) {
 	main, _ := testkit.Repo(t)
 	testkit.Git(t, main, "remote", "add", "origin", "gh:Acme/Widget.git")
 	testkit.Git(t, main, "config", "url.git@github.com:.insteadOf", "gh:")
-	if got := originGitHubSlug(main); got != "acme/widget" {
-		t.Errorf("originGitHubSlug shorthand = %q, want %q", got, "acme/widget")
+	if got, err := originGitHubSlug(main); got != "acme/widget" || err != nil {
+		t.Errorf("originGitHubSlug shorthand = (%q, %v), want (%q, nil)", got, err, "acme/widget")
+	}
+}
+
+func TestDuplicateTicketWarnsOnOriginResolutionError(t *testing.T) {
+	old := ticketSSHHostname
+	defer func() { ticketSSHHostname = old }()
+	ticketSSHHostname = func(host string) (string, error) {
+		return host, errors.New("ssh -G boom")
+	}
+	main, _ := testkit.Repo(t)
+	testkit.Git(t, main, "remote", "add", "origin", "git@ssh-broken:Acme/Widget.git")
+	tasksDir := filepath.Join(main, ".horde", "tasks")
+	if err := os.MkdirAll(tasksDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	addOtherTask(t, main, "OTHER", "https://github.com/acme/widget/issues/12", "lead-b", nil)
+	brief := []byte("# Task T1: x\nTicket: t:#12     Lead session: lead     Base: main @ abc\n")
+	var errb bytes.Buffer
+	_ = duplicateTicketRefusal("launch", main, filepath.Join(tasksDir, "T1"), brief, &errb)
+	if !strings.Contains(errb.String(), "launch: warning: cannot resolve origin remote") || !strings.Contains(errb.String(), "ssh -G boom") {
+		t.Errorf("expected origin resolution warning on stderr, got %q", errb.String())
+	}
+	if strings.Count(errb.String(), "cannot resolve origin remote") != 1 {
+		t.Errorf("expected exactly one origin warning, got %q", errb.String())
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -105,7 +106,11 @@ func duplicateTicketRefusal(prefix, main, taskDir string, brief []byte, stderr i
 	origin := func() string {
 		if !originRead {
 			originRead = true
-			originSlug = originGitHubSlug(main)
+			var err error
+			originSlug, err = originGitHubSlug(main)
+			if err != nil {
+				fmt.Fprintf(stderr, "%s: warning: cannot resolve origin remote for t:#N comparison: %v\n", prefix, err)
+			}
 		}
 		return originSlug
 	}
@@ -164,6 +169,9 @@ func duplicateTicketRefusal(prefix, main, taskDir string, brief []byte, stderr i
 // origin is called only when the value is t:#N.
 func ticketKey(brief []byte, origin func() string) string {
 	v := ticketValue(brief)
+	if loc := ticketNextFieldRe.FindStringIndex(v); loc != nil {
+		v = strings.TrimSpace(v[:loc[0]])
+	}
 	if v == "" || (len(v) >= 4 && strings.EqualFold(v[:4], "none")) {
 		return ""
 	}
@@ -186,54 +194,79 @@ func ticketKey(brief []byte, origin func() string) string {
 		}
 		return "t:#" + m[1]
 	}
+	if i := strings.IndexAny(v, ",;"); i >= 0 {
+		if first := strings.TrimSpace(v[:i]); first != "" && !strings.ContainsAny(first, " \t") {
+			v = first
+		}
+	}
 	return strings.ToLower(strings.Join(strings.Fields(v), " "))
 }
 
 // ticketSSHHostname resolves an SSH host alias via `ssh -G` (no network); tests replace it.
-var ticketSSHHostname = func(host string) string {
+var ticketSSHHostname = func(host string) (string, error) {
 	out, err := repo.DoneRun(".", "ssh", "-G", "--", host)
 	if err != nil {
-		return host
+		return host, err
 	}
 	for _, line := range strings.Split(out, "\n") {
 		if h, ok := strings.CutPrefix(line, "hostname "); ok && h != "" {
-			return h
+			return h, nil
 		}
 	}
-	return host
+	return host, nil
 }
 
 // originGitHubSlug returns lowercase owner/repo when main's origin remote is on github.com, else "".
 // It checks remote.origin.url first (so url.*.insteadOf test rewrites do not hide github.com), resolves
 // SSH host aliases via ticketSSHHostname, and falls back to git remote get-url origin for insteadOf shorthands.
-func originGitHubSlug(main string) string {
+// Absent origin (git config exit 1) and non-GitHub remotes return ("", nil); command failures return an error.
+func originGitHubSlug(main string) (string, error) {
 	raw, err := repo.DoneRun(main, "git", "config", "--get", "remote.origin.url")
 	if err != nil {
-		return ""
+		var ee *exec.ExitError
+		if errors.As(err, &ee) && ee.ExitCode() == 1 {
+			return "", nil
+		}
+		return "", fmt.Errorf("git config --get remote.origin.url: %w", err)
 	}
-	if slug := parseGitHubOrigin(raw); slug != "" {
-		return slug
+	slug, resErr := parseGitHubOrigin(raw)
+	if slug != "" {
+		return slug, nil
 	}
-	if resolved, err := repo.DoneRun(main, "git", "remote", "get-url", "origin"); err == nil && resolved != raw {
-		return parseGitHubOrigin(resolved)
+	resolved, err := repo.DoneRun(main, "git", "remote", "get-url", "origin")
+	if err != nil {
+		if resErr == nil {
+			resErr = fmt.Errorf("git remote get-url origin: %w", err)
+		}
+		return "", resErr
 	}
-	return ""
+	if resolved != raw {
+		slug, err2 := parseGitHubOrigin(resolved)
+		if slug != "" {
+			return slug, nil
+		}
+		if resErr == nil {
+			resErr = err2
+		}
+	}
+	return "", resErr
 }
 
-func parseGitHubOrigin(url string) string {
+func parseGitHubOrigin(url string) (string, error) {
 	trimmed := strings.TrimSpace(url)
 	m := githubOriginURLRe.FindStringSubmatch(trimmed)
 	if m == nil {
-		return ""
+		return "", nil
 	}
 	host := m[1] + m[2]
+	var sshErr error
 	if !strings.HasPrefix(strings.ToLower(trimmed), "http") && !strings.EqualFold(host, "github.com") {
-		host = ticketSSHHostname(host)
+		host, sshErr = ticketSSHHostname(host)
 	}
 	if !strings.EqualFold(host, "github.com") && !strings.EqualFold(host, "ssh.github.com") {
-		return ""
+		return "", sshErr
 	}
-	return strings.ToLower(m[3] + "/" + m[4])
+	return strings.ToLower(m[3] + "/" + m[4]), nil
 }
 
 // briefLead is the Lead session field of a brief's header (the text before the first "## " section); "" when absent.
