@@ -129,7 +129,31 @@ func shipRun(args []string, out io.Writer) (code int) {
 		}
 		return unreachable()
 	}
-	if state != "MERGED" {
+	checkHead := func(failMsg string, failCode int) int {
+		wantHead := os.Getenv("HORDE_PR_HEAD")
+		if wantHead == "" {
+			return 0
+		}
+		headArgs := []string{"pr", "view", pr, "-R", repo, "--json", "headRefOid", "-q", ".headRefOid"}
+		gotHead, ho, answered := gh(shaRe, headArgs...)
+		if gotHead == "" {
+			if answered {
+				fmt.Fprintln(out, unusable(headArgs, ho))
+			}
+			say("could not read the head of pr:#%s to check HORDE_PR_HEAD %s; rerunning the same command is safe (a merged pull request is checked against HORDE_PR_HEAD)", pr, wantHead)
+			return fail(failMsg, failCode)
+		}
+		if gotHead != wantHead {
+			say("pr:#%s is merged at head %s, not HORDE_PR_HEAD %s", pr, gotHead, wantHead)
+			return fail("MERGE FAILED", 2)
+		}
+		return 0
+	}
+	if state == "MERGED" {
+		if c := checkHead("GH UNREACHABLE", 3); c != 0 {
+			return c
+		}
+	} else {
 		if c := waitForChecks(pr, repo, out); c != 0 {
 			return c
 		}
@@ -152,20 +176,8 @@ func shipRun(args []string, out io.Writer) (code int) {
 			if state != "MERGED" {
 				return fail("MERGE FAILED", 2)
 			}
-			if wantHead := os.Getenv("HORDE_PR_HEAD"); wantHead != "" {
-				headArgs := []string{"pr", "view", pr, "-R", repo, "--json", "headRefOid", "-q", ".headRefOid"}
-				gotHead, ho, answered := gh(shaRe, headArgs...)
-				if gotHead == "" {
-					if answered {
-						fmt.Fprintln(out, unusable(headArgs, ho))
-					}
-					say("could not read the head of pr:#%s to check HORDE_PR_HEAD %s; check the merged head before rerunning", pr, wantHead)
-					return fail("MERGE FAILED", 2)
-				}
-				if gotHead != wantHead {
-					say("pr:#%s is merged at head %s, not HORDE_PR_HEAD %s", pr, gotHead, wantHead)
-					return fail("MERGE FAILED", 2)
-				}
+			if c := checkHead("MERGE FAILED", 2); c != 0 {
+				return c
 			}
 			say("the merge command failed, but pr:#%s is merged: going on", pr)
 		}

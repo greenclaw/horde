@@ -454,6 +454,42 @@ func TestMergeFailsMergedChecksExpectedHead(t *testing.T) {
 			}
 		})
 	}
+	t.Run("rerun already merged differs", func(t *testing.T) {
+		r := newRig(t)
+		t.Setenv("HORDE_PR_HEAD", want)
+		t.Setenv("FAKE_STATE", "MERGED")
+		t.Setenv("FAKE_HEAD", other)
+		out := r.do(2, "MERGE FAILED")
+		if !strings.Contains(out, want) || !strings.Contains(out, other) {
+			t.Errorf("expected both heads:\n%s", out)
+		}
+		if r.count("gh pr merge") != 0 || r.count("git -C") != 0 || r.count("make ") != 0 {
+			t.Errorf("calls:\n%s", strings.Join(r.calls(), "\n"))
+		}
+	})
+	t.Run("rerun already merged matches", func(t *testing.T) {
+		r := newRig(t)
+		t.Setenv("HORDE_PR_HEAD", want)
+		t.Setenv("FAKE_STATE", "MERGED")
+		t.Setenv("FAKE_HEAD", want)
+		r.do(0, "DONE")
+		if r.count("gh pr merge") != 0 || r.count("gh pr view 7 -R o/r --json headRefOid -q .headRefOid") != 1 || r.count("make ") != 1 {
+			t.Errorf("calls:\n%s", strings.Join(r.calls(), "\n"))
+		}
+	})
+	t.Run("rerun already merged unreadable", func(t *testing.T) {
+		r := newRig(t)
+		t.Setenv("HORDE_PR_HEAD", want)
+		t.Setenv("FAKE_STATE", "MERGED")
+		t.Setenv("FAKE_HEAD_FAIL", "1")
+		out := r.do(3, "GH UNREACHABLE")
+		if !strings.Contains(out, "could not read the head of pr:#7 to check HORDE_PR_HEAD "+want) {
+			t.Errorf("%s", out)
+		}
+		if r.count("gh pr merge") != 0 || r.count("gh pr view 7 -R o/r --json headRefOid -q .headRefOid") != 5 || r.count("git -C") != 0 {
+			t.Errorf("calls:\n%s", strings.Join(r.calls(), "\n"))
+		}
+	})
 }
 
 func TestMergeCommitNotInOriginMain(t *testing.T) {
