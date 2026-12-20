@@ -268,7 +268,7 @@ func initRepoAsk(dir string, ask func(tmpl string, lines []derived) []derived) (
 		}
 		actions = append(actions, created)
 		if strings.Contains(content, "<!-- derived:") {
-			actions = append(actions, "confirm the derived lines Setup, Smoke, Ship command and Reviewer standard of "+profile+" with the owner (horde profile set)")
+			actions = append(actions, "confirm the derived lines Setup, Smoke skill or command, Ship command and Reviewer standard of "+profile+" with the owner (horde profile set)")
 		}
 	case err != nil:
 		return nil, err
