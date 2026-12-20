@@ -16,12 +16,7 @@ import (
 // directory; it returns the bin dir and the claude dir to pass.
 func installFixture(t *testing.T) (binDir, claudeDir, managed string) {
 	t.Helper()
-	mainDir, _ := testkit.Repo(t)
-	skillDir := filepath.Join(mainDir, "skills", "delegate")
-	if err := os.MkdirAll(skillDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	testkit.Write(t, filepath.Join(skillDir, "SKILL.md"), "# delegate\n")
+	mainDir, _, _ := hordeClone(t)
 	fakeBin := filepath.Join(t.TempDir(), "fake-horde")
 	testkit.Write(t, fakeBin, "bin")
 	origExe := executablePath

@@ -4,6 +4,7 @@ package horde
 // `horde init` adds its repository; `horde init --all` refreshes every one.
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -86,6 +87,13 @@ func runInit(args []string, stdout, stderr io.Writer) int {
 	if f, ok := stdout.(*os.File); ok && isTerminal(f) && isTerminal(os.Stdin) {
 		ask = func(tmpl string, lines []derived) []derived { return askProfile(os.Stdin, stdout, tmpl, lines) }
 	}
+	common, err := repo.CommonDir(dir)
+	if err != nil {
+		fmt.Fprintln(stderr, "horde:", err)
+		return 1
+	}
+	main := filepath.Dir(common)
+	_, statErr := os.Lstat(filepath.Join(main, ".horde", "profile.md"))
 	actions, err := initRepoAsk(dir, ask)
 	if err != nil {
 		printDone(actions, stdout)
@@ -96,6 +104,13 @@ func runInit(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "horde: warning: cannot record the repository in the registry:", err)
 	}
 	printActions(actions, stdout)
+	if errors.Is(statErr, os.ErrNotExist) {
+		// commands and keys: https://github.com/asheshgoplani/agent-deck#quick-start
+		fmt.Fprintf(stdout, "\nnext: start a Claude Code session here in agent-deck (only there does it hear that an executor finished):\n"+
+			"  agent-deck launch %s -c claude\n"+
+			"open it: run agent-deck, pick the session, press Enter (Ctrl+Q detaches), and type, for example:\n"+
+			"  delegate ticket 12\n", beckQuote(main))
+	}
 	return 0
 }
 

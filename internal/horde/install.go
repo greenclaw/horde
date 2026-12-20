@@ -2,7 +2,6 @@ package horde
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -315,25 +314,6 @@ func writeAtomicExec(path string, data []byte) error {
 	return repo.WriteAtomicMode(path, data, 0o755)
 }
 
-// findDelegateSkill locates <main>/skills/delegate from cwd by walking up to the git checkout's main root.
-func findDelegateSkill(cwd string) (string, bool) {
-	if !filepath.IsAbs(cwd) {
-		return "", false
-	}
-	for d := filepath.Clean(cwd); ; d = filepath.Dir(d) {
-		if main, found := repo.CheckoutAt(d); found {
-			skillDir := filepath.Join(main, "skills", "delegate")
-			if repo.FileExists(filepath.Join(skillDir, "SKILL.md")) {
-				return skillDir, true
-			}
-			return "", false
-		}
-		if filepath.Dir(d) == d {
-			return "", false
-		}
-	}
-}
-
 type hookCmd struct {
 	Type    string `json:"type"`
 	Command string `json:"command"`
@@ -371,7 +351,7 @@ func runInstall(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "horde:", err)
 		return 1
 	}
-	printOnly := false
+	printOnly, dirGiven := false, false
 
 	for i := 0; i < len(args); i++ {
 		a := args[i]
@@ -382,9 +362,9 @@ func runInstall(args []string, stdout, stderr io.Writer) int {
 				return 64
 			}
 			i++
-			binDir = args[i]
+			binDir, dirGiven = args[i], true
 		case strings.HasPrefix(a, "--dir="):
-			binDir = strings.TrimPrefix(a, "--dir=")
+			binDir, dirGiven = strings.TrimPrefix(a, "--dir="), true
 		case a == "--claude-dir":
 			if i+1 >= len(args) {
 				fmt.Fprintln(stderr, cliUsage)
@@ -420,25 +400,23 @@ func runInstall(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "horde:", err)
 		return 1
 	}
-	skillSrc, ok := findDelegateSkill(cwd)
-	if !ok {
-		fmt.Fprintf(stderr, "horde: skills/delegate/SKILL.md not found from %s; run horde install inside the horde repository\n", cwd)
-		return 1
-	}
-	skillDst := filepath.Join(claudeDir, "skills", "delegate")
-	skillExisted := false
-	if fi, err := os.Lstat(skillDst); err == nil {
-		if fi.Mode()&os.ModeSymlink == 0 {
-			fmt.Fprintf(stderr, "horde: %s already exists and is not a symlink\n", skillDst)
-			return 1
-		}
-		skillExisted = true
-	} else if !errors.Is(err, os.ErrNotExist) {
+	skill, err := planSkill(cwd, filepath.Join(claudeDir, "skills", "delegate"))
+	if err != nil {
 		fmt.Fprintln(stderr, "horde:", err)
 		return 1
 	}
 
+	exe, err := executablePath()
+	if err != nil {
+		fmt.Fprintln(stderr, "horde:", err)
+		return 1
+	}
 	binDst := filepath.Join(binDir, "horde")
+	// after go install the binary already sits where the shell finds it: a second copy would only go stale
+	stays := !dirGiven && filepath.Base(exe) == "horde" && onPath(filepath.Dir(exe))
+	if stays {
+		binDst = filepath.Clean(exe)
+	}
 	snippet := hordeHooks(binDst)
 	snippetJSON, err := json.MarshalIndent(snippet, "", "  ")
 	if err != nil {
@@ -464,42 +442,28 @@ func runInstall(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
-	exe, err := executablePath()
-	if err != nil {
-		fmt.Fprintln(stderr, "horde:", err)
-		return 1
-	}
-	binData, err := os.ReadFile(exe)
-	if err != nil {
-		fmt.Fprintln(stderr, "horde:", err)
-		return 1
-	}
-	if err := os.MkdirAll(binDir, 0o755); err != nil {
-		fmt.Fprintln(stderr, "horde:", err)
-		return 1
-	}
-	if err := writeAtomicExec(binDst, binData); err != nil {
-		fmt.Fprintln(stderr, "horde:", err)
-		return 1
-	}
-
-	if err := os.MkdirAll(filepath.Dir(skillDst), 0o755); err != nil {
-		fmt.Fprintln(stderr, "horde:", err)
-		return 1
-	}
-	if skillExisted {
-		if err := os.Remove(skillDst); err != nil {
+	if stays {
+		fmt.Fprintf(stdout, "binary stays at:  %s\n", binDst)
+	} else {
+		binData, err := os.ReadFile(exe)
+		if err != nil {
 			fmt.Fprintln(stderr, "horde:", err)
 			return 1
 		}
+		if err := os.MkdirAll(binDir, 0o755); err != nil {
+			fmt.Fprintln(stderr, "horde:", err)
+			return 1
+		}
+		if err := writeAtomicExec(binDst, binData); err != nil {
+			fmt.Fprintln(stderr, "horde:", err)
+			return 1
+		}
+		fmt.Fprintf(stdout, "installed binary: %s\n", binDst)
 	}
-	if err := os.Symlink(skillSrc, skillDst); err != nil {
+	if err := skill.write(stdout); err != nil {
 		fmt.Fprintln(stderr, "horde:", err)
 		return 1
 	}
-
-	fmt.Fprintf(stdout, "installed binary: %s\n", binDst)
-	fmt.Fprintf(stdout, "installed skill:  %s -> %s\n", skillDst, skillSrc)
 	for _, f := range unreadable {
 		fmt.Fprintf(stdout, "managed settings %s cannot be read, so whether it allows user hooks is unknown\n", f)
 	}
@@ -523,5 +487,10 @@ func runInstall(args []string, stdout, stderr io.Writer) int {
 		}
 		fmt.Fprintln(stdout, remoteNotChecked)
 	}
+	fmt.Fprintln(stdout)
+	if note := pathNote(binDst); note != "" {
+		fmt.Fprintln(stdout, note)
+	}
+	checkPrograms(stdout)
 	return 0
 }

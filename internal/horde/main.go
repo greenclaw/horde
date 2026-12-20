@@ -30,8 +30,8 @@
 //	                          keeps the notes recorded so far from ever being offered
 //	horde handover [dir]      read-only successor list from live sources (tasks, reminders, feedback, owner issues)
 //	horde digest              ranked recurring problems of one side (work or personal), read-only
-//	horde install [--dir <bin-dir>] [--claude-dir <claude-dir>] [--print-only]  install binary, link delegate skill, write hooks into the Claude Code user settings (--print-only: print them)
-//	horde version             the commit this binary was built from
+//	horde install [--dir <bin-dir>] [--claude-dir <claude-dir>] [--print-only]  install the binary and the delegate skill, write hooks into the Claude Code user settings (--print-only: print them), name missing programs
+//	horde version             the commit (go install: the module version) this binary was built from
 //	horde hook post-tool|stop|session-start   Claude Code hook handlers (event JSON on stdin)
 package horde
 
