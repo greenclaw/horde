@@ -36,7 +36,7 @@ func TestPostToolExitUnknownRecorded(t *testing.T) {
 			"session_id": "REDACTED-SESSION", "cwd": mainDir,
 			"hook_event_name": "PostToolUseFailure", "tool_name": "Bash", "tool_use_id": "call_u1",
 			"tool_input": map[string]any{"command": "go test ./...", "run_in_background": false},
-			"error": "Exit code unknown", "exit_unknown": true,
+			"error":      "Exit code unknown", "exit_unknown": true,
 		}},
 		{"PostToolUse with exit_unknown still fails safe", map[string]any{
 			"session_id": "REDACTED-SESSION", "cwd": mainDir,
@@ -49,7 +49,7 @@ func TestPostToolExitUnknownRecorded(t *testing.T) {
 			"session_id": "REDACTED-SESSION", "cwd": mainDir,
 			"hook_event_name": "PostToolUseFailure", "tool_name": "Bash", "tool_use_id": "call_u3",
 			"tool_input": map[string]any{"command": "go test ./...", "run_in_background": false},
-			"error": "Exit code 1", "exit_unknown": true,
+			"error":      "Exit code 1", "exit_unknown": true,
 		}},
 		{"agy event with unanchored exit line in result", func() map[string]any {
 			ev := agyEvent(t, "posttool-agy-unknown.json", mainDir, "go test ./...")
