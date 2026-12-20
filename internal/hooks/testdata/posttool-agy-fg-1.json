@@ -1,0 +1,33 @@
+{
+ "artifactDirectoryPath": "/REDACTED/brain/REDACTED-SESSION",
+ "conversationId": "REDACTED-SESSION",
+ "cwd": "/REDACTED/cwd",
+ "error": "Exit code 1",
+ "hookEventName": "PostToolUse",
+ "lastUserInput": "Task T1: implement. Brief: /REDACTED/brief.md",
+ "modelName": "gemini-4-neon-high",
+ "result": "Command exited with code 1.\n\nCommand output:\nprobe-fg-1\r\n",
+ "rootConversationId": "REDACTED-SESSION",
+ "stepIdx": 23,
+ "toolCall": {
+  "args": {
+   "CommandLine": "go test ./...",
+   "WaitMsBeforeAsync": 5000,
+   "toolSummary": "Probe foreground exit 1"
+  },
+  "id": "call_fg_1",
+  "name": "run_command"
+ },
+ "transcriptPath": "/REDACTED/brain/REDACTED-SESSION/.system_generated/logs/transcript_full.jsonl",
+ "workspacePaths": [
+  "/REDACTED/cwd"
+ ],
+ "session_id": "REDACTED-SESSION",
+ "hook_event_name": "PostToolUseFailure",
+ "tool_name": "Bash",
+ "tool_use_id": "call_fg_1",
+ "tool_input": {
+  "command": "go test ./...",
+  "run_in_background": false
+ }
+}

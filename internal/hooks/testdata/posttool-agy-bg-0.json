@@ -1,0 +1,36 @@
+{
+ "artifactDirectoryPath": "/REDACTED/brain/REDACTED-SESSION",
+ "conversationId": "REDACTED-SESSION",
+ "cwd": "/REDACTED/cwd",
+ "error": "",
+ "hookEventName": "PostToolUse",
+ "lastUserInput": "Task T1: implement. Brief: /REDACTED/brief.md",
+ "modelName": "gemini-4-neon-high",
+ "result": "Duration: 2s\nCommand exited with code 0.\n\nCommand output:\nprobe-bg-0\r\n",
+ "rootConversationId": "REDACTED-SESSION",
+ "stepIdx": 25,
+ "toolCall": {
+  "args": {
+   "CommandLine": "go test ./...",
+   "WaitMsBeforeAsync": 500,
+   "toolSummary": "Probe background exit 0"
+  },
+  "id": "call_bg_0",
+  "name": "run_command"
+ },
+ "transcriptPath": "/REDACTED/brain/REDACTED-SESSION/.system_generated/logs/transcript_full.jsonl",
+ "workspacePaths": [
+  "/REDACTED/cwd"
+ ],
+ "session_id": "REDACTED-SESSION",
+ "hook_event_name": "PostToolUse",
+ "tool_name": "Bash",
+ "tool_use_id": "call_bg_0",
+ "tool_input": {
+  "command": "go test ./...",
+  "run_in_background": false
+ },
+ "tool_response": {
+  "interrupted": false
+ }
+}

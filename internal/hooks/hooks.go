@@ -29,7 +29,7 @@ const (
 )
 
 var (
-	exitRe   = regexp.MustCompile(`Exit code (\d+)`)
+	exitRe   = regexp.MustCompile(`Exit code (-?\d+)`)
 	LaunchRe = regexp.MustCompile(`^\s*(?:(?:\[agent-deck from:[^\]]*\]|<teammate-message\b(?:"[^"]*"|'[^']*'|[^>"'])*>)\s*)*Task ([A-Za-z0-9][A-Za-z0-9._-]*):`)
 )
 
@@ -287,6 +287,11 @@ func postTool(ev map[string]any) {
 	if m := exitRe.FindStringSubmatch(first); m != nil {
 		n, _ := strconv.Atoi(m[1])
 		e.Exit = &n
+	}
+	if unknown, _ := ev["exit_unknown"].(bool); unknown {
+		e.OK = false
+		e.Exit = nil
+		e.ExitUnknown = true
 	}
 	if d, ok := callDuration(ev); e.BG && ok { // no hook event fires at its end: report check reads it from the transcript (report/ledger_bg.go)
 		e.Transcript = repo.Str(ev, "transcript_path")

@@ -1,0 +1,34 @@
+{
+ "artifactDirectoryPath": "/REDACTED/brain/REDACTED-SESSION",
+ "conversationId": "REDACTED-SESSION",
+ "cwd": "/REDACTED/cwd",
+ "error": "Exit code unknown",
+ "exit_unknown": true,
+ "hookEventName": "PostToolUse",
+ "lastUserInput": "Task T1: implement. Brief: /REDACTED/brief.md",
+ "modelName": "gemini-4-neon-high",
+ "result": "",
+ "rootConversationId": "REDACTED-SESSION",
+ "stepIdx": 29,
+ "toolCall": {
+  "args": {
+   "CommandLine": "go test ./...",
+   "WaitMsBeforeAsync": 5000,
+   "toolSummary": "Probe unknown exit"
+  },
+  "id": "call_unknown",
+  "name": "run_command"
+ },
+ "transcriptPath": "/REDACTED/brain/REDACTED-SESSION/.system_generated/logs/transcript_full.jsonl",
+ "workspacePaths": [
+  "/REDACTED/cwd"
+ ],
+ "session_id": "REDACTED-SESSION",
+ "hook_event_name": "PostToolUseFailure",
+ "tool_name": "Bash",
+ "tool_use_id": "call_unknown",
+ "tool_input": {
+  "command": "go test ./...",
+  "run_in_background": false
+ }
+}
