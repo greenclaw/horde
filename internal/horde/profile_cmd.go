@@ -149,6 +149,11 @@ func runProfile(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, "profile: refused", err)
 		return 1
 	}
+	// horde profile runs outside the dispatcher's sandbox: without this it would rewrite another repository's profile
+	if own := os.Getenv(beckRepoEnv); own != "" && !repo.SamePath(own, main) {
+		fmt.Fprintf(stdout, "profile: refused %s is not your repository (%s is %s): its own dispatcher or the owner sets its profile\n", main, beckRepoEnv, own)
+		return 1
+	}
 	if valueFile {
 		if value, err = repo.ReadCheckedFile(main, rest[3], "--value-file"); err != nil {
 			fmt.Fprintln(stdout, "profile: refused", err)

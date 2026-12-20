@@ -307,7 +307,11 @@ func beckPrepareFirst(main string, forceOn, classify, todoOn bool) (beckPlan, er
 	if strings.ContainsAny(p.settings, " \t") {
 		return p, fmt.Errorf("settings path %s has whitespace: agent-deck stores --settings as a split string", p.settings)
 	}
-	out, err := json.MarshalIndent(beckSettings(main, dir, deny), "", "  ")
+	others, err := beckOthers(main)
+	if err != nil {
+		return p, err
+	}
+	out, err := json.MarshalIndent(beckSettings(main, dir, deny, others), "", "  ")
 	if err != nil {
 		return p, err
 	}
@@ -321,7 +325,7 @@ func beckPrepareFirst(main string, forceOn, classify, todoOn bool) (beckPlan, er
 	role := fmt.Sprintf("You are the dispatcher of %s (%s), launched by horde dispatcher.\n"+
 		"Product code is closed to you in every tree of this repository (%s, and every untracked entry Open dirs does not list; one created after this start is not covered): the session's sandbox and permission rules refuse any write there, so do not try.\n"+
 		"Hand code changes to executors: write the brief with the delegate skill, then run horde launch <task dir> --harness claude|kimi|agy. No other way of launching an executor is open to you.\n"+
-		"Work for another repository goes to that repository's dispatcher: when none runs, start it with horde spawn <repo dir> --message-file <handover file>.\n"+
+		"Work for another repository goes to that repository's dispatcher: when none runs, start it (or wake a stopped one) with horde spawn <repo dir> --message-file <handover file>; the files of other repositories are closed to you.\n"+
 		"A message to another live Claude session of your own agent-deck profile goes as horde tell <title> --message-file <file under .horde/> (raw agent-deck send runs sandboxed and fails); an executor gets messages only through horde send <task dir> <file>.\n"+
 		"Commands run outside the sandbox only when the command line starts with them: run horde gate, critique, review, model and ship bare, with an absolute task path, never inside a cd subshell, after a variable assignment or with &.\n"+
 		"Ship through horde ship <task dir> (it pushes the branch, opens the PR and runs the profile's Ship command outside the sandbox); the project's ship script started any other way runs sandboxed and fails.\n"+shipNone+
@@ -406,8 +410,9 @@ func beckMatches(entries []string, name string) bool {
 // beckSettings is the --settings file: the closed entries (beckDenies) are denied in the main checkout and in every
 // worktree under .worktrees/ (the sandbox covers Bash and what it starts, the Edit deny rules cover Edit, Write and
 // NotebookEdit), and so are the main checkout's git hooks and config and the restriction's own inputs: the profile and
-// <data dir>/beck.
-func beckSettings(main, beckDir string, closed []string) map[string]any {
+// <data dir>/beck. others (beckOthers) are closed to the file tools only: the sandbox's write list already refuses a shell
+// write there.
+func beckSettings(main, beckDir string, closed, others []string) map[string]any {
 	var deny, edit []string
 	for _, tree := range []string{main, filepath.Join(main, ".worktrees", "*")} {
 		for _, e := range closed {
@@ -432,6 +437,9 @@ func beckSettings(main, beckDir string, closed []string) map[string]any {
 	profile := filepath.Join(main, ".horde", "profile.md")
 	deny = append(deny, profile, beckDir)
 	edit = append(edit, "Edit(/"+profile+")", "Edit(/"+filepath.Join(beckDir, "**")+")")
+	for _, d := range others {
+		edit = append(edit, "Edit(/"+d+")")
+	}
 	fs := map[string]any{"denyWrite": deny}
 	// Claude Code hides credential files from sandboxed commands; only ~/.ssh is reopened (owner, 2026-12-11), so a sandboxed
 	// git over ssh finds its keys and config. The other credential directories stay hidden: never credentials preset none.
@@ -440,7 +448,7 @@ func beckSettings(main, beckDir string, closed []string) map[string]any {
 		// the premise check's record (claude-managed-settings' SessionStart hook asks until it exists; BECK-PREMISE,
 		// 2026-12-13): that one file, never its directory, which also holds pipe-guard.jsonl. A single-file entry also
 		// lets the write create the file (probed on Claude Code 2.1.346).
-		fs["allowWrite"] = []string{filepath.Join(home, ".local", "share", "claude-managed-settings", "premise-check.json")}
+		fs["allowWrite"] = []string{beckPremise(home)}
 	}
 	return map[string]any{
 		"sandbox": map[string]any{
@@ -460,6 +468,11 @@ func beckSettings(main, beckDir string, closed []string) map[string]any {
 			"UV_CACHE_DIR": filepath.Join(beckCacheDir(main), "uv"),
 			"GOCACHE":      filepath.Join(beckCacheDir(main), "go-build")},
 	}
+}
+
+// beckPremise is the one file under home the sandbox lets a dispatcher write.
+func beckPremise(home string) string {
+	return filepath.Join(home, ".local", "share", "claude-managed-settings", "premise-check.json")
 }
 
 // beckGitSubs are the git subcommands that write a work tree (or its index or HEAD); a dispatcher never runs them
@@ -699,10 +712,20 @@ func beckStart(main, abs, title, profileFlag string, foreign bool, pass []string
 	// agent-deck silently drops a launch whose title exists (any state): a handover would be lost behind exit 0; a beck
 	// started before the rename still runs under its old title, and a second coordinator must not join it
 	old := strings.TrimSuffix(title, "-dispatcher") + "-beck"
-	for _, t := range []string{title, old} {
-		if m := existingSession(profile, t); m != "" {
-			return fail("%s; to hand work to a running dispatcher, agent-deck -p %s session send %s instead", m, profile, t)
+	found, err := beckTitled(profile, title, old)
+	if err != nil {
+		return fail("%v", err)
+	}
+	if foreign && len(found) > 0 { // horde spawn: pass is -message-file <file>
+		return spawnExisting(p, found, pass[1], stdout, stderr, fail)
+	}
+	for _, s := range found {
+		restart := ""
+		if live, err := s.live(); err == nil && !live {
+			restart = fmt.Sprintf("; to start it again, agent-deck -p %s session restart %s", profile, beckQuote(s.Title))
 		}
+		return fail("session %s exists (state %s): agent-deck -p %s session stop %s; agent-deck -p %s remove %s; to hand work to a running dispatcher, agent-deck -p %s session send %s instead%s",
+			s.Title, s.Status, profile, s.Title, profile, s.Title, profile, s.Title, restart)
 	}
 	if err := beckWriteClassified(p, stdout); err != nil {
 		return fail("%v", err)
@@ -725,6 +748,43 @@ func beckStart(main, abs, title, profileFlag string, foreign bool, pass []string
 	}
 	fmt.Fprintf(stdout, "dispatcher: launched with %s\n", p.settings)
 	return 0
+}
+
+// beckRow is a session as agent-deck -p <profile> list --json gives it.
+type beckRow struct {
+	ID        string   `json:"id"`
+	Title     string   `json:"title"`
+	Path      string   `json:"path"`
+	Tool      string   `json:"tool"`
+	Status    string   `json:"status"`
+	ExtraArgs []string `json:"extra_args"`
+	profile   string
+}
+
+func (r beckRow) session() deck.DeckSession {
+	return deck.DeckSession{ID: r.ID, Title: r.Title, Path: r.Path, Profile: r.profile}
+}
+
+// live asks deck.Live, which reads the profile's statuses itself.
+func (r beckRow) live() (bool, error) {
+	return (&deck.Deck{Profiles: map[string]deck.DeckProfile{}}).Live(r.session())
+}
+
+// beckTitled are the sessions of profile, in any state, with one of titles.
+func beckTitled(profile string, titles ...string) ([]beckRow, error) {
+	out, err := deck.Run(".", deck.DeckArgs(profile, "list", "--json")...)
+	var rows []beckRow
+	if err == nil {
+		err = json.Unmarshal([]byte(out), &rows)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("cannot list agent-deck sessions: %v", err)
+	}
+	rows = slices.DeleteFunc(rows, func(r beckRow) bool { return !slices.Contains(titles, r.Title) })
+	for i := range rows {
+		rows[i].profile = profile
+	}
+	return rows, nil
 }
 
 // beckWarnLeads prints one warning line per other live coordinator session of main's repository (executors excepted) in

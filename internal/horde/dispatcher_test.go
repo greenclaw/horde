@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -79,8 +80,11 @@ func TestDispatcherStartRefusesBesideOldTitle(t *testing.T) {
 			}
 			var out, errb bytes.Buffer
 			code := run(args, &out, &errb)
-			if code != 1 || !strings.Contains(out.String(), "refused session "+title+" exists (state stopped)") ||
-				!strings.Contains(out.String(), "session send "+title) {
+			want := []string{"refused session " + title + " exists (state stopped)", "session send " + title, "session restart " + title}
+			if strings.HasPrefix(c.cmd, "spawn") { // spawn wakes a stopped session, but only one with the dispatcher settings
+				want = []string{"refused session " + title + " (old-1, state stopped) cannot be woken"}
+			}
+			if code != 1 || slices.ContainsFunc(want, func(w string) bool { return !strings.Contains(out.String(), w) }) {
 				t.Errorf("exit %d: %s%s", code, out.String(), errb.String())
 			}
 			if got := f.launches(); len(got) != 0 {
