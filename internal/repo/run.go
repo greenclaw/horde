@@ -102,9 +102,13 @@ func StdoutReason(b []byte) string {
 	return OneLine(lines[len(lines)-1], 200)
 }
 
-// ClaudeEnv is this process's environment without AGENTDECK_ variables, for every claude -p horde starts: with the
-// caller's AGENTDECK_INSTANCE_ID the run's hooks report as the caller's session and its Stop hook drains that
-// session's inbox (2026-12-13).
+// ClaudeEnv is this process's environment without AGENTDECK_ variables and with ENGRAM_DISABLE=1 (replacing any caller
+// value), for every claude -p horde starts: with the caller's AGENTDECK_INSTANCE_ID the run's hooks report as the
+// caller's session and its Stop hook drains that session's inbox (2026-12-13); ENGRAM_DISABLE=1 silences engram's
+// ambient hooks so headless runs neither receive recalled notes nor crowd the curation queue (2026-12-20).
 func ClaudeEnv() []string {
-	return slices.DeleteFunc(os.Environ(), func(v string) bool { return strings.HasPrefix(v, "AGENTDECK_") })
+	env := slices.DeleteFunc(os.Environ(), func(v string) bool {
+		return strings.HasPrefix(v, "AGENTDECK_") || strings.HasPrefix(v, "ENGRAM_DISABLE=")
+	})
+	return append(env, "ENGRAM_DISABLE=1")
 }
