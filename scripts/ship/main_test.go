@@ -1307,7 +1307,10 @@ func TestInterruptedPullRequestRunLookupIsNoProof(t *testing.T) {
 	if why := untestedByPR("root", "o/r", mergeSha, prHead, &strings.Builder{}); why == "" {
 		t.Error("an interrupted lookup counts as proof")
 	}
-	ctx, cancel = context.WithCancel(context.Background())
+	c2, cancel2 := context.WithCancel(context.Background())
+	defer cancel2()
+	ctx = c2
+	sleep = func(time.Duration) { cancel2() }
 	r.do(3, "INTERRUPTED")
 	r.madeOnly("")
 }
