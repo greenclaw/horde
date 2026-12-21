@@ -1,9 +1,10 @@
 // ship: horde's own ship command. Usage (from the main checkout): make ship-bin, then bin/horde-ship <pr>
 // (not `go run`: it turns every non-zero exit of the program into 1, and the exit code carries failure 2 versus unknown 3)
 //
-// Waits for the checks of a pull request, merges it, installs origin/main from a clean scratch worktree and proves that the
-// installed binary is that commit. A ship tags nothing: bin/horde-ship --release [--notes-file <file>] [vX.Y.Z] tags
-// origin/main and creates one GitHub release for everything merged since the highest v* tag. The last line is DONE on success. Exit codes: 0 done, 2 a real failure, 3 nothing
+// Waits for the checks of a pull request, merges it, waits for the CI run of the origin/main commit it installs, installs that
+// commit from a clean scratch worktree (with the local tests only when CI gave no result) and proves that the installed
+// binary is that commit. A ship tags nothing: bin/horde-ship --release [--notes-file <file>] [vX.Y.Z] tags
+// origin/main and creates one GitHub release for everything merged since the highest v* tag. The last line is DONE on success. Exit codes: 0 done, 2 a real failure (MAIN CHECKS FAILED: merged, not installed), 3 nothing
 // merged (GitHub unreachable, no checks, timeout, a PR that conflicts with its base). It changes the main checkout only by a clean --ff-only fast-forward of main to the shipped commit.
 package main
 
@@ -31,6 +32,7 @@ const (
 	pollEvery     = 15 * time.Second
 	retryEvery    = 20 * time.Second
 	noChecksLimit = 5 * time.Minute
+	mainRunLimit  = 15 * time.Minute // CI on a push to main took 2-3 minutes (2026-12); past this the local tests are the faster answer
 	sayEvery      = time.Minute
 	maxFailures   = 5
 )
@@ -204,6 +206,10 @@ func shipRun(args []string, out io.Writer) (code int) {
 	if _, _, c := run("git", "-C", root, "merge-base", "--is-ancestor", sha, head); c != 0 {
 		return fail("MERGE NOT IN MAIN", 2)
 	}
+	target := installTarget(repo, head, out)
+	if target == "" {
+		return fail("MAIN CHECKS FAILED", 2)
+	}
 	wt, err := os.MkdirTemp("", "horde-ship-")
 	if err != nil {
 		return fail("WORKTREE FAILED", 2)
@@ -215,8 +221,8 @@ func shipRun(args []string, out io.Writer) (code int) {
 	if _, _, c := run("git", "-C", root, "worktree", "add", "-q", "--detach", wt, head); c != 0 {
 		return fail("WORKTREE FAILED", 2)
 	}
-	say("installing origin/main from a clean worktree")
-	if o, e, c := run("make", "-C", wt, "install"); c != 0 {
+	say("installing origin/main from a clean worktree (make %s)", target)
+	if o, e, c := run("make", "-C", wt, target); c != 0 {
 		fmt.Fprint(out, o, e)
 		return fail("INSTALL FAILED", 2)
 	}
@@ -652,4 +658,95 @@ func waitForChecks(pr, repo string, out io.Writer) int {
 		}
 	}
 	return 3 // interrupted
+}
+
+// mainRun is one run in the answer of `gh run list --json headSha,status,conclusion,url`.
+type mainRun struct{ HeadSha, Status, Conclusion, URL string }
+
+// runVerdict reads the newest run (gh lists it first) of that answer: passed, failed, noresult (it ended without testing
+// the commit: cancelled, skipped, ...), pending, none (no run yet) or unknown (unparsable, a run of another commit, an
+// unknown status).
+func runVerdict(stdout, head string) (string, mainRun) {
+	var rs []mainRun
+	if !ghJSON(stdout, &rs) {
+		return "unknown", mainRun{}
+	}
+	if len(rs) == 0 {
+		return "none", mainRun{}
+	}
+	r := rs[0]
+	if r.HeadSha != head {
+		return "unknown", r
+	}
+	switch r.Status {
+	case "queued", "in_progress", "requested", "waiting", "pending":
+		return "pending", r
+	case "completed":
+		switch r.Conclusion {
+		case "success":
+			return "passed", r
+		case "failure", "timed_out":
+			return "failed", r
+		case "":
+			return "unknown", r
+		}
+		return "noresult", r
+	}
+	return "unknown", r
+}
+
+// installTarget waits for the CI run of exactly the commit head on the push to main and returns the make target that
+// installs it: install-only when CI passed, install (with the local tests) when CI gave no result, "" when CI failed or
+// the ship was interrupted. The pull request is merged by now, so a missing result never ends the ship.
+func installTarget(slug, head string, out io.Writer) string {
+	args := []string{"run", "list", "-R", slug, "--workflow", "ci.yml", "--branch", "main", "--event", "push", "--commit", head, "--json", "headSha,status,conclusion,url"}
+	local := func(why string) string {
+		fmt.Fprintf(out, "ship: %s; installing with the local tests\n", why)
+		return "install"
+	}
+	start := now()
+	lastSay := start.Add(-sayEvery)
+	unknown := 0
+	for ctx.Err() == nil {
+		o, _, c := run("gh", args...)
+		v, r := runVerdict(o, head)
+		if c != 0 {
+			v = "unknown"
+		}
+		elapsed := now().Sub(start)
+		waiting, wait := "", pollEvery
+		switch v {
+		case "passed":
+			fmt.Fprintf(out, "ship: CI passed on %s: %s\n", head, r.URL)
+			return "install-only"
+		case "failed":
+			fmt.Fprintf(out, "ship: the CI run of %s on main ended %s: %s (merged, not installed)\n", head, r.Conclusion, r.URL)
+			return ""
+		case "noresult":
+			return local(fmt.Sprintf("the CI run of %s ended %s (%s)", head, r.Conclusion, r.URL))
+		case "none":
+			unknown = 0
+			if elapsed >= noChecksLimit {
+				return local(fmt.Sprintf("no CI run of %s after %s", head, elapsed.Round(time.Second)))
+			}
+			waiting = "the CI run of " + head + " to start"
+		case "pending":
+			unknown = 0
+			waiting = "the CI run of " + head + " to finish"
+		default:
+			if unknown++; unknown >= maxFailures {
+				return local(strings.TrimPrefix(unusable(args, o), "ship: "))
+			}
+			waiting, wait = "a readable answer from GitHub", retryEvery
+		}
+		if elapsed >= mainRunLimit {
+			return local(fmt.Sprintf("the CI run of %s is still not finished after %s", head, elapsed.Round(time.Second)))
+		}
+		if now().Sub(lastSay) >= sayEvery {
+			fmt.Fprintf(out, "ship: waiting for %s (%s elapsed)\n", waiting, elapsed.Round(time.Second))
+			lastSay = now()
+		}
+		sleep(wait)
+	}
+	return "" // interrupted: ship() prints it and sets the exit code
 }

@@ -40,6 +40,10 @@ case "$*" in
 *"--json headRefOid"*) [ -n "$FAKE_HEAD_FAIL" ] && exit 1; echo "$FAKE_HEAD";;
 *mergeCommit*) n=$(cat "$FAKE_DIR/shan" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$FAKE_DIR/shan"
   [ "$n" -le "${FAKE_SHA_LATE:-0}" ] && { echo; exit 0; }; echo "$FAKE_SHA";;
+"run list"*)
+  n=$(cat "$FAKE_DIR/rn" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$FAKE_DIR/rn"
+  f="$FAKE_DIR/runs.$n"; [ -f "$f" ] || f="$FAKE_DIR/runs.last"
+  a=$(cat "$f"); [ "$a" = FAIL ] && exit 1; echo "$a";;
 "pr merge"*) [ -n "$FAKE_MERGE_OUT" ] && echo "$FAKE_MERGE_OUT"; [ -n "$FAKE_MERGE_ERR" ] && echo "$FAKE_MERGE_ERR" >&2; exit ${FAKE_MERGE_RC:-0};;
 "release create"*) echo "$3 $7" >> "$FAKE_DIR/released"; exit ${FAKE_RELEASE_RC:-0};;
 "pr checks"*)
@@ -128,6 +132,7 @@ func newRig(t *testing.T) *rig {
 	t.Setenv("HORDE_PR_HEAD", "")
 	t.Setenv("SHIP_WAIT_SECONDS", "")
 	r.checks(`[{"name":"test","state":"SUCCESS","bucket":"pass"}]`)
+	r.runs(ciRun("completed", "success"))
 	oldSleep, oldNow := sleep, now
 	sleep = func(d time.Duration) { r.sleeps = append(r.sleeps, d); r.now = r.now.Add(d) }
 	now = func() time.Time { return r.now }
@@ -136,15 +141,26 @@ func newRig(t *testing.T) *rig {
 }
 
 // checks sets the answers of successive `gh pr checks` calls; the last one repeats.
-func (r *rig) checks(answers ...string) {
-	os.Remove(filepath.Join(r.dir, "n"))
+func (r *rig) checks(answers ...string) { r.answers("checks", "n", answers) }
+
+// runs sets the answers of successive `gh run list` calls (FAIL: the call exits 1); the last one repeats.
+func (r *rig) runs(answers ...string) { r.answers("runs", "rn", answers) }
+
+func (r *rig) answers(kind, counter string, answers []string) {
+	os.Remove(filepath.Join(r.dir, counter))
 	for i, a := range answers {
-		name := fmt.Sprintf("checks.%d", i+1)
-		os.WriteFile(filepath.Join(r.dir, name), []byte(a), 0o644)
+		os.WriteFile(filepath.Join(r.dir, fmt.Sprintf("%s.%d", kind, i+1)), []byte(a), 0o644)
 		if i == len(answers)-1 {
-			os.WriteFile(filepath.Join(r.dir, "checks.last"), []byte(a), 0o644)
+			os.WriteFile(filepath.Join(r.dir, kind+".last"), []byte(a), 0o644)
 		}
 	}
+}
+
+const ciURL = "https://github.com/o/r/actions/runs/11"
+
+// ciRun is the answer of `gh run list` for the commit the rig's origin/main names.
+func ciRun(status, conclusion string) string {
+	return fmt.Sprintf(`[{"conclusion":%q,"headSha":"9f8e7d6000","status":%q,"url":%q}]`, conclusion, status, ciURL)
 }
 
 func (r *rig) calls() []string {
@@ -1101,6 +1117,112 @@ func TestGhJSONTakesTheDocument(t *testing.T) {
 		var v struct{ A int }
 		if ghJSON(in, &v) {
 			t.Errorf("%s: read %+v", name, v)
+		}
+	}
+}
+
+// madeOnly fails unless make ran exactly once, with that target ("" for no make at all).
+func (r *rig) madeOnly(target string) {
+	r.t.Helper()
+	var got []string
+	for _, l := range r.calls() {
+		if f := strings.Fields(l); len(f) > 0 && f[0] == "make" {
+			got = append(got, strings.Join(f[3:], " "))
+		}
+	}
+	if strings.Join(got, ",") != target {
+		r.t.Errorf("make targets %q, want %q", got, target)
+	}
+}
+
+const runList = "gh run list -R o/r --workflow ci.yml --branch main --event push --commit 9f8e7d6000 "
+
+// CI passed on the commit: it is installed without the local tests. The run asked for is that of the commit installed
+// (origin/main, resolved once), not of the PR's merge commit, which another merge may have overtaken.
+func TestMainRunPassedInstallsWithoutTests(t *testing.T) {
+	r := newRig(t)
+	r.runs("[]", ciRun("queued", ""), ciRun("in_progress", ""), ciRun("completed", "success"))
+	out := r.do(0, "DONE")
+	r.madeOnly("install-only")
+	if r.count(runList) != 4 || r.count("gh run") != 4 || !strings.Contains(out, "CI passed on 9f8e7d6000: "+ciURL) {
+		t.Errorf("%s\ncalls:\n%s", out, strings.Join(r.calls(), "\n"))
+	}
+	if len(r.sleeps) != 3 || r.sleeps[0] != 15*time.Second || !strings.Contains(out, "ship: waiting for the CI run of 9f8e7d6000 to start (") {
+		t.Errorf("sleeps %v:\n%s", r.sleeps, out)
+	}
+}
+
+func TestMainRunFailedInstallsNothing(t *testing.T) {
+	for _, c := range []string{"failure", "timed_out"} {
+		t.Run(c, func(t *testing.T) {
+			r := newRig(t)
+			r.runs(ciRun("in_progress", ""), ciRun("completed", c))
+			out := r.do(2, "MAIN CHECKS FAILED")
+			r.madeOnly("")
+			if !strings.Contains(out, c) || !strings.Contains(out, ciURL) || r.count("horde ") != 0 || r.count("gh pr merge") != 1 {
+				t.Errorf("%s\ncalls:\n%s", out, strings.Join(r.calls(), "\n"))
+			}
+		})
+	}
+}
+
+// Without a readable result the local tests decide, as before: one line says why, and no path ends with exit 3.
+func TestMainRunWithoutResultInstallsWithLocalTests(t *testing.T) {
+	other := strings.ReplaceAll(ciRun("completed", "success"), "9f8e7d6000", "1111111000")
+	for name, c := range map[string]struct {
+		answers []string
+		why     string
+		calls   int // 0: bounded by the clock below
+		min     time.Duration
+	}{
+		"no run":             {[]string{"[]"}, "no CI run of 9f8e7d6000 after 5m0s", 0, 5 * time.Minute},
+		"unreachable":        {[]string{"FAIL"}, "gave no usable answer", 5, 80 * time.Second},
+		"unusable":           {[]string{"not json"}, "gave no usable answer", 5, 80 * time.Second},
+		"another commit":     {[]string{other}, "gave no usable answer", 5, 80 * time.Second},
+		"unknown status":     {[]string{ciRun("strange", "")}, "gave no usable answer", 5, 80 * time.Second},
+		"no conclusion":      {[]string{ciRun("completed", "")}, "gave no usable answer", 5, 80 * time.Second},
+		"cancelled":          {[]string{ciRun("completed", "cancelled")}, "ended cancelled (" + ciURL + ")", 1, 0},
+		"skipped":            {[]string{ciRun("completed", "skipped")}, "ended skipped (" + ciURL + ")", 1, 0},
+		"pending":            {[]string{ciRun("in_progress", "")}, "still not finished after 15m0s", 0, 15 * time.Minute},
+		"failures, then run": {[]string{"FAIL", "FAIL", "FAIL", "FAIL", ciRun("queued", ""), "FAIL", "FAIL", "FAIL", "FAIL", ciRun("completed", "cancelled")}, "ended cancelled", 10, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t)
+			r.runs(c.answers...)
+			out := r.do(0, "DONE")
+			r.madeOnly("install")
+			if n := strings.Count(out, "installing with the local tests"); n != 1 || !strings.Contains(out, c.why) {
+				t.Errorf("%d fallback lines, want one with %q:\n%s", n, c.why, out)
+			}
+			if n := r.count(runList); c.calls != 0 && n != c.calls {
+				t.Errorf("%d calls, want %d", n, c.calls)
+			}
+			if got := r.now.Sub(time.Unix(1_000_000, 0)); got < c.min || (c.min > 0 && got > c.min+time.Minute) {
+				t.Errorf("waited %v, want about %v", got, c.min)
+			}
+		})
+	}
+}
+
+// The local tests still guard the fallback: a failure there installs nothing.
+func TestMainRunMissingAndLocalTestsFail(t *testing.T) {
+	r := newRig(t)
+	r.runs(ciRun("completed", "cancelled"))
+	t.Setenv("FAKE_MAKE_RC", "2")
+	r.do(2, "INSTALL FAILED")
+	r.madeOnly("install")
+}
+
+// The real Makefile: install runs the tests, install-only does not; both build and copy.
+func TestMakefileInstallTargets(t *testing.T) {
+	for target, tests := range map[string]bool{"install": true, "install-only": false} {
+		o, err := exec.Command("make", "-n", "-C", "../..", target).CombinedOutput()
+		if err != nil {
+			t.Fatalf("make -n %s: %v\n%s", target, err, o)
+		}
+		out := string(o)
+		if strings.Contains(out, "go test") != tests || !strings.Contains(out, "go build") || !strings.Contains(out, "installed: ") {
+			t.Errorf("make -n %s:\n%s", target, out)
 		}
 	}
 }
