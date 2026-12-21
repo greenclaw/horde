@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -41,6 +42,7 @@ case "$*" in
 *"--json headRefOid"*) [ -n "$FAKE_HEAD_FAIL" ] && exit 1; echo "$FAKE_HEAD";;
 *mergeCommit*) n=$(cat "$FAKE_DIR/shan" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$FAKE_DIR/shan"
   [ "$n" -le "${FAKE_SHA_LATE:-0}" ] && { echo; exit 0; }; echo "$FAKE_SHA";;
+"run list"*"--event pull_request"*) a=$FAKE_PR_RUN; [ "$a" = FAIL ] && { echo "HTTP 502" >&2; exit 1; }; echo "$a";;
 "run list"*)
   n=$(cat "$FAKE_DIR/rn" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$FAKE_DIR/rn"
   f="$FAKE_DIR/runs.$n"; [ -f "$f" ] || f="$FAKE_DIR/runs.last"
@@ -59,7 +61,7 @@ const fakeGit = `#!/bin/sh
 echo "git $*" >> "$FAKE_LOG"
 [ "$1" = -C ] && shift 2
 case "$1" in
-rev-parse) case "$*" in *git-common-dir*) echo "$FAKE_ROOT/.git";; *--short*) echo "$FAKE_SHORT";; *"origin/main^{commit}"*) [ -n "$FAKE_RESOLVE_ERR" ] && { echo "$FAKE_RESOLVE_ERR" >&2; exit 128; }; echo "$FAKE_MAIN";; *--verify*) eval last=\${$#}; name=${last%"^{commit}"}; name=${name#refs/tags/}
+rev-parse) case "$*" in *git-common-dir*) echo "$FAKE_ROOT/.git";; *--short*) echo "$FAKE_SHORT";; *"^{tree}"*) [ -z "$FAKE_PR_HEAD" ] && { echo "fatal: ambiguous argument" >&2; exit 128; }; printf '%s\n' "$FAKE_PR_HEAD" "$FAKE_MAIN_TREE" "$FAKE_PR_TREE";; *"origin/main^{commit}"*) [ -n "$FAKE_RESOLVE_ERR" ] && { echo "$FAKE_RESOLVE_ERR" >&2; exit 128; }; echo "$FAKE_MAIN";; *--verify*) eval last=\${$#}; name=${last%"^{commit}"}; name=${name#refs/tags/}
   for p in $FAKE_LOCAL_TAGS; do [ "${p%%=*}" = "$name" ] && { echo "${p#*=}"; exit 0; }; done; exit 1;; esac;;
 ls-remote) [ -n "$FAKE_LSREMOTE_FAIL" ] && { echo "fatal: could not read from remote" >&2; exit 128; }
   for t in $(printf '%s\n' "$FAKE_TAGS"); do printf 'c-%s\trefs/tags/%s\n' "$t" "$t"; done
@@ -71,7 +73,7 @@ fetch) n=$(cat "$FAKE_DIR/fetchn" 2>/dev/null || echo 0); n=$((n+1)); echo $n > 
   [ "$n" -ge "${FAKE_FETCH_FAIL_FROM:-999}" ] && { echo "${FAKE_FETCH_ERR:-fatal: unable to access origin}" >&2; exit 1; }
   case " $* " in *" -q "*) ;; *) [ -n "$FAKE_FETCH_ERR" ] && echo "$FAKE_FETCH_ERR" >&2;; esac # like git: no ref status line under -q
   exit ${FAKE_FETCH_RC:-0};;
-merge-base) case "$*" in *"is-ancestor main "*) exit ${FAKE_FF_RC:-0};; *" main") exit ${FAKE_BEHIND_RC:-0};; *) exit ${FAKE_INMAIN_RC:-0};; esac;;
+merge-base) case "$*" in *"^1 "*) exit ${FAKE_HELD_RC:-0};; *"is-ancestor main "*) exit ${FAKE_FF_RC:-0};; *" main") exit ${FAKE_BEHIND_RC:-0};; *) exit ${FAKE_INMAIN_RC:-0};; esac;;
 symbolic-ref) echo "${FAKE_BRANCH:-main}";;
 status) printf '%s' "$FAKE_DIRTY";;
 merge) [ -n "$FAKE_FF_HANG" ] && exec sleep 30; [ -n "$FAKE_FF_ERR" ] && { echo "$FAKE_FF_ERR" >&2; exit 1; }; exit 0;;
@@ -130,6 +132,11 @@ func newRig(t *testing.T) *rig {
 	t.Setenv("FAKE_MAIN", "9f8e7d6000")
 	t.Setenv("FAKE_SHORT", "9f8e7d6")
 	t.Setenv("FAKE_VERSION", "9f8e7d6")
+	t.Setenv("FAKE_PR_HEAD", "") // the merge commit's second parent; empty: it cannot be read
+	t.Setenv("FAKE_PR_TREE", "")
+	t.Setenv("FAKE_HELD_RC", "")
+	t.Setenv("FAKE_MAIN_TREE", "")
+	t.Setenv("FAKE_PR_RUN", "[]") // the answer of every `gh run list --event pull_request` (FAIL: the call exits 1)
 	t.Setenv("HORDE_PR_HEAD", "")
 	t.Setenv("SHIP_WAIT_SECONDS", "")
 	r.checks(`[{"name":"test","state":"SUCCESS","bucket":"pass"}]`)
@@ -1203,6 +1210,121 @@ func TestMainRunWithoutResultInstallsWithLocalTests(t *testing.T) {
 			}
 		})
 	}
+}
+
+const (
+	mergeSha  = "9f8e7d6000000000000000000000000000000000"
+	prHead    = "3333333333333333333333333333333333333333"
+	prURL     = "https://github.com/o/r/actions/runs/22"
+	prRunList = "gh run list -R o/r --workflow ci.yml --event pull_request --commit " + prHead + " "
+)
+
+func prRun(head, status, conclusion string) string {
+	return fmt.Sprintf(`[{"conclusion":%q,"headSha":%q,"status":%q,"url":%q}]`, conclusion, head, status, prURL)
+}
+
+// mergeRun is ciRun for the commit proved installs.
+func mergeRun(status, conclusion string) string {
+	return strings.ReplaceAll(ciRun(status, conclusion), "9f8e7d6000", mergeSha)
+}
+
+// proved makes the merge add nothing to a pull request head whose own CI run passed.
+func (r *rig) proved() {
+	for k, v := range map[string]string{"FAKE_MAIN": mergeSha, "FAKE_SHA": mergeSha, "FAKE_HEAD": prHead, "FAKE_PR_HEAD": prHead, "FAKE_PR_TREE": "t1", "FAKE_MAIN_TREE": "t1", "FAKE_PR_RUN": prRun(prHead, "completed", "success")} {
+		r.t.Setenv(k, v)
+	}
+}
+
+// The pull request's run tested the very files to install: no run on main is asked for, also on a rerun after the merge.
+func TestTreeProvedByThePullRequestSkipsMainRun(t *testing.T) {
+	for _, state := range []string{"OPEN", "MERGED"} {
+		t.Run(state, func(t *testing.T) {
+			r := newRig(t)
+			r.proved()
+			t.Setenv("FAKE_STATE", state)
+			r.runs(mergeRun("in_progress", ""))
+			out := r.do(0, "DONE")
+			r.madeOnly("install-only")
+			if r.count(prRunList) != 1 || r.count("gh run") != 1 || len(r.sleeps) != 0 || strings.Count(out, prURL) != 1 {
+				t.Errorf("sleeps %v\n%s\ncalls:\n%s", r.sleeps, out, strings.Join(r.calls(), "\n"))
+			}
+			// the fake git answers whatever revisions are asked, so the revisions that decide the skip are checked here
+			git := "git -C " + filepath.Join(r.dir, "root") + " "
+			for _, call := range []string{
+				"rev-parse " + mergeSha + "^2^{commit} " + mergeSha + "^{tree} " + prHead + "^{tree}",
+				"merge-base --is-ancestor " + mergeSha + "^1 " + mergeSha + "^2",
+			} {
+				if !slices.Contains(r.calls(), git+call) {
+					t.Errorf("no call %q in:\n%s", git+call, strings.Join(r.calls(), "\n"))
+				}
+			}
+		})
+	}
+}
+
+// Anything short of that proof waits for the run on main, and one line says why; that run alone then decides.
+func TestTreeNotProvedByThePullRequestWaitsOnMain(t *testing.T) {
+	for name, c := range map[string]struct {
+		env, val string
+		prCalls  int
+		why      string
+	}{
+		"trees differ":           {"FAKE_MAIN_TREE", "t2", 0, "differ"},
+		"head did not hold main": {"FAKE_HELD_RC", "1", 0, "does not confirm that " + prHead + " already held main"},
+		"ancestry unknown":       {"FAKE_HELD_RC", "128", 0, "does not confirm"},
+		"main moved on":          {"FAKE_SHA", "abc1234def0000000000000000000000000000ab", 0, "not the merge commit of pr:#7"},
+		"merge of another head":  {"FAKE_PR_HEAD", "5555555555555555555555555555555555555555", 0, "not a merge of " + prHead},
+		"head unreadable":        {"FAKE_HEAD_FAIL", "1", 0, "head of the pull request cannot be read"},
+		"tree unreadable":        {"FAKE_PR_HEAD", "", 0, "cannot be read"},
+		"no run":                 {"FAKE_PR_RUN", "[]", 1, "(no CI run of " + prHead + "): waiting"},
+		"head unusable":          {"FAKE_HEAD", "not-a-sha", 0, `gh pr view 7 -R o/r --json headRefOid -q .headRefOid gave no usable answer: "hint: `},
+		"run failed":             {"FAKE_PR_RUN", prRun(prHead, "completed", "failure"), 1, "ended failure (" + prURL + ")"},
+		"run cancelled":          {"FAKE_PR_RUN", prRun(prHead, "completed", "cancelled"), 1, "ended cancelled (" + prURL + ")"},
+		"run pending":            {"FAKE_PR_RUN", prRun(prHead, "in_progress", ""), 1, "not finished"},
+		"run of other commit":    {"FAKE_PR_RUN", prRun("4444444444444444444444444444444444444444", "completed", "success"), 5, "gave no usable answer"},
+		"call fails":             {"FAKE_PR_RUN", "FAIL", 5, "HTTP 502"},
+		"unusable":               {"FAKE_PR_RUN", "not json", 5, "gave no usable answer"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t)
+			r.proved()
+			t.Setenv(c.env, c.val)
+			r.runs(mergeRun("in_progress", ""), mergeRun("completed", "success"))
+			out := r.do(0, "DONE")
+			r.madeOnly("install-only")
+			if r.count("gh run list -R o/r --workflow ci.yml --event pull_request") != c.prCalls || r.count(strings.Replace(runList, "9f8e7d6000", mergeSha, 1)) != 2 {
+				t.Errorf("calls:\n%s", strings.Join(r.calls(), "\n"))
+			}
+			if !strings.Contains(out, c.why) || strings.Count(out, "waiting for CI on main") != 1 || !strings.Contains(out, "CI passed on "+mergeSha+": "+ciURL) {
+				t.Errorf("want a line with %q:\n%s", c.why, out)
+			}
+			r.runs(mergeRun("completed", "failure"))
+			os.Remove(r.log)
+			r.do(2, "MAIN CHECKS FAILED")
+			r.madeOnly("")
+		})
+	}
+}
+
+// A signal while the pull request's run is read proves nothing: the lookup says so itself, and nothing is installed.
+func TestInterruptedPullRequestRunLookupIsNoProof(t *testing.T) {
+	r := newRig(t)
+	r.proved()
+	t.Setenv("FAKE_PR_RUN", "FAIL")
+	old := ctx
+	c, cancel := context.WithCancel(context.Background())
+	ctx = c
+	t.Cleanup(func() { cancel(); ctx = old })
+	sleep = func(time.Duration) { cancel() } // newRig's cleanup restores it
+	if why := untestedByPR("root", "o/r", mergeSha, prHead, &strings.Builder{}); why == "" {
+		t.Error("an interrupted lookup counts as proof")
+	}
+	c2, cancel2 := context.WithCancel(context.Background())
+	defer cancel2()
+	ctx = c2
+	sleep = func(time.Duration) { cancel2() }
+	r.do(3, "INTERRUPTED")
+	r.madeOnly("")
 }
 
 // A signal during the wait on main is no CI failure: the output says the PR is merged and the last line is INTERRUPTED.
