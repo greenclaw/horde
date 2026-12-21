@@ -90,6 +90,9 @@ type sessionStartOutput struct {
 }
 
 func sessionStartHook(ev map[string]any) string {
+	if os.Getenv("HORDE_HEADLESS") == "1" { // a claude -p horde started (repo.ClaudeEnv): it does no ticket work
+		return ""
+	}
 	cwd := repo.Str(ev, "cwd")
 	if cwd == "" {
 		wd, err := os.Getwd()

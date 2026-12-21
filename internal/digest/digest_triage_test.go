@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -367,9 +368,13 @@ func TestTriageRunHasNoAgentDeckEnv(t *testing.T) {
 	if out, code := r.triage(); code != 0 {
 		t.Fatalf("exit %d: %s", code, out)
 	}
-	for _, l := range strings.Split(testkit.Read(t, filepath.Join(r.fake, "env")), "\n") {
+	env := strings.Split(testkit.Read(t, filepath.Join(r.fake, "env")), "\n")
+	for _, l := range env {
 		if strings.HasPrefix(l, "AGENTDECK_") {
 			t.Errorf("claude -p saw %s", l)
 		}
+	}
+	if !slices.Contains(env, "HORDE_HEADLESS=1") {
+		t.Error("claude -p did not see HORDE_HEADLESS=1")
 	}
 }

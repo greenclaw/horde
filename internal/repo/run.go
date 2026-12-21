@@ -102,13 +102,21 @@ func StdoutReason(b []byte) string {
 	return OneLine(lines[len(lines)-1], 200)
 }
 
-// ClaudeEnv is this process's environment without AGENTDECK_ variables and with ENGRAM_DISABLE=1 (replacing any caller
+// headlessEnv is what ClaudeEnv sets: ENGRAM_DISABLE=1 silences engram's ambient hooks, so headless runs neither receive
+// recalled notes nor crowd the curation queue (2026-12-20); CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 keeps out the project's
+// MEMORY.md and HORDE_HEADLESS=1 the pointer of horde hook session-start, text for sessions that write code (2026-12-21).
+// Never PONYTAIL_DEFAULT_MODE=off: it deletes the plugin's state file, which every open session shares (2026-12-21).
+var headlessEnv = []string{"ENGRAM_DISABLE=1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1", "HORDE_HEADLESS=1"}
+
+// ClaudeEnv is this process's environment without AGENTDECK_ variables and with headlessEnv (replacing any caller
 // value), for every claude -p horde starts: with the caller's AGENTDECK_INSTANCE_ID the run's hooks report as the
-// caller's session and its Stop hook drains that session's inbox (2026-12-13); ENGRAM_DISABLE=1 silences engram's
-// ambient hooks so headless runs neither receive recalled notes nor crowd the curation queue (2026-12-20).
+// caller's session and its Stop hook drains that session's inbox (2026-12-13).
 func ClaudeEnv() []string {
 	env := slices.DeleteFunc(os.Environ(), func(v string) bool {
-		return strings.HasPrefix(v, "AGENTDECK_") || strings.HasPrefix(v, "ENGRAM_DISABLE=")
+		return strings.HasPrefix(v, "AGENTDECK_") || slices.ContainsFunc(headlessEnv, func(h string) bool {
+			key, _, _ := strings.Cut(h, "=")
+			return strings.HasPrefix(v, key+"=")
+		})
 	})
-	return append(env, "ENGRAM_DISABLE=1")
+	return append(env, headlessEnv...)
 }
