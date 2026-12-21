@@ -55,6 +55,7 @@ func TestWatchStaleClaimOlderOrRefusedSendStillOffers(t *testing.T) {
 		`{"at":"` + after + `","kind":"message","file":"/x/fix-round-2.md","result":"refused: executor committed"}` + "\n" +
 		`{"at":"` + after + `","kind":"resume","result":"landed"}` + "\n" +
 		`{"at":"` + after + `","kind":"model","result":"switched"}` + "\n" +
+		`{"at":"` + after + `","kind":"compact","file":"/x/fix-round-2.md","result":"compacted","context_tokens":250000}` + "\n" +
 		`{"at":"` + after + `","kind":"pause","result":"landed"}` + "\n"
 	r, id := staleRig(t, claimAt, sends)
 	out := r.tick()

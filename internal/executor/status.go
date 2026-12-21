@@ -1208,6 +1208,43 @@ func sessionContext(sess deck.DeckSession, meta StatusProfileRow, rowErr error) 
 		}
 		return "unknown: tool is unknown"
 	}
+	c, err := readSessionContext(sess, meta)
+	if err != nil {
+		return fmt.Sprintf("unknown: %v", err)
+	}
+	total, known := c.tokens()
+	switch {
+	case c.compacted && !known:
+		return "unknown: compacted since the last call, size not recorded"
+	case c.compacted:
+		return fmt.Sprintf("%d (after a compaction)", total)
+	case !known:
+		return "unknown: no assistant usage in transcript"
+	}
+	return fmt.Sprintf("%d (input=%d cache_read=%d cache_write=%d)", total, c.usage.Input, c.usage.CacheRead, c.usage.CacheWrite)
+}
+
+// transcriptContext is what a Claude transcript says about the context of its main chain.
+type transcriptContext struct {
+	usage      *assistantUsage // of the last call
+	compacted  bool            // a compaction came after that call, so usage is stale
+	boundaries int             // compactions so far
+	postTokens *int            // context after the last compaction; nil when its row does not say
+	trigger    string          // of the last compaction: manual or auto
+}
+
+// tokens is the context now; false when unknown.
+func (c transcriptContext) tokens() (int, bool) {
+	switch {
+	case c.compacted && c.postTokens != nil:
+		return *c.postTokens, true
+	case c.compacted || c.usage == nil:
+		return 0, false
+	}
+	return c.usage.Input + c.usage.CacheRead + c.usage.CacheWrite, true
+}
+
+func readSessionContext(sess deck.DeckSession, meta StatusProfileRow) (transcriptContext, error) {
 	trPath := meta.TranscriptPath
 	if trPath == "" && sess.Claude != "" {
 		home, _ := os.UserHomeDir()
@@ -1219,43 +1256,44 @@ func sessionContext(sess deck.DeckSession, meta StatusProfileRow, rowErr error) 
 		}
 	}
 	if trPath == "" {
-		return "unknown: transcript path is unknown"
+		return transcriptContext{}, errors.New("transcript path is unknown")
 	}
-	usage, found, err := lastAssistantUsage(trPath)
-	if err != nil {
-		return fmt.Sprintf("unknown: %v", err)
-	}
-	if !found {
-		return "unknown: no assistant usage in transcript"
-	}
-	total := usage.Input + usage.CacheRead + usage.CacheWrite
-	return fmt.Sprintf("%d (input=%d cache_read=%d cache_write=%d)", total, usage.Input, usage.CacheRead, usage.CacheWrite)
-}
-
-func lastAssistantUsage(path string) (assistantUsage, bool, error) {
-	var last assistantUsage
-	found := false
-	buf := make([]byte, 1<<20)
-	err := repo.EachLine(path, buf, func(line []byte) bool {
-		if !bytes.Contains(line, []byte(`"assistant"`)) || !bytes.Contains(line, []byte(`"usage"`)) {
+	var c transcriptContext
+	boundaryAt := ""
+	err := repo.EachLine(trPath, make([]byte, 1<<20), func(line []byte) bool {
+		call := bytes.Contains(line, []byte(`"assistant"`)) && bytes.Contains(line, []byte(`"usage"`))
+		if !call && !bytes.Contains(line, []byte(`"compact_boundary"`)) {
 			return true
 		}
 		var row struct {
 			Type        string `json:"type"`
+			Subtype     string `json:"subtype"`
+			Timestamp   string `json:"timestamp"` // UTC, one fixed form: it sorts as text
 			IsSidechain bool   `json:"isSidechain"`
 			Message     struct {
 				Model string          `json:"model"`
 				Usage *assistantUsage `json:"usage"`
 			} `json:"message"`
+			Compact struct {
+				PostTokens *int   `json:"postTokens"`
+				Trigger    string `json:"trigger"`
+			} `json:"compactMetadata"`
 		}
-		if json.Unmarshal(line, &row) != nil || row.Type != "assistant" || row.IsSidechain || row.Message.Usage == nil || row.Message.Model == "<synthetic>" {
+		if json.Unmarshal(line, &row) != nil || row.IsSidechain {
 			return true
 		}
-		last = *row.Message.Usage
-		found = true
+		switch {
+		case row.Type == "system" && row.Subtype == "compact_boundary":
+			c.compacted, c.postTokens, c.trigger = true, row.Compact.PostTokens, row.Compact.Trigger
+			boundaryAt = row.Timestamp
+			c.boundaries++
+		case row.Timestamp < boundaryAt: // a message the compaction kept, written again with its old time and no real usage
+		case row.Type == "assistant" && row.Message.Usage != nil && row.Message.Model != "<synthetic>":
+			c.usage, c.compacted = row.Message.Usage, false
+		}
 		return true
 	})
-	return last, found, err
+	return c, err
 }
 
 func writeStatusOutput(w io.Writer, v statusView) {

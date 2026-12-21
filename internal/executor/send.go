@@ -13,6 +13,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -43,17 +44,18 @@ var (
 // there was); either is empty when unknown.
 type SendRow struct {
 	At       string `json:"at"`
-	Kind     string `json:"kind"` // message, pause, model, fix-round or menu
+	Kind     string `json:"kind"` // message, pause, model, compact, fix-round or menu
 	File     string `json:"file"`
 	Head     string `json:"head"`
 	StatusAt string `json:"status_at"`
 	Result   string `json:"result"`
 	SendID   string `json:"send_id"`
-	Model    string `json:"model,omitempty"`       // kind model: the model switched to
-	Reason   string `json:"reason,omitempty"`      // kind model: the lead's reason
-	By       string `json:"by,omitempty"`          // kind fix-round: who wrote the round (gate)
-	Key      string `json:"key,omitempty"`         // kind menu: the key sent (a digit or Escape); empty when the menu was only shown
-	PaneSHA  string `json:"pane_sha256,omitempty"` // kind menu: sha256 of the pane text shown
+	Model    string `json:"model,omitempty"`          // kind model: the model switched to
+	Reason   string `json:"reason,omitempty"`         // kind model: the lead's reason
+	By       string `json:"by,omitempty"`             // kind fix-round: who wrote the round (gate)
+	Key      string `json:"key,omitempty"`            // kind menu: the key sent (a digit or Escape); empty when the menu was only shown
+	PaneSHA  string `json:"pane_sha256,omitempty"`    // kind menu: sha256 of the pane text shown
+	Context  int    `json:"context_tokens,omitempty"` // kind compact: the context before it
 }
 
 // Proven: agent-deck, or the lead for a subagent, says the message reached the executor.
@@ -113,41 +115,31 @@ func RunSend(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		row.Result = "refused: " + FoldLines(err.Error())
 		fmt.Fprintf(stderr, "horde: send %s\n", row.Result)
-	} else if !pause && !keep && escalates(row.File, msg, meta) && !alreadySwitched(dir) {
-		if why := switchToOpus(dir, sess, row, stderr); why != "" {
-			fmt.Fprintf(stderr, "horde: send refused: model switch to opus not proven (%s); send again, or pass %s to send on the current model\n", why, keepModelFlag)
-			return 1
-		}
-		fmt.Fprintf(stdout, "send: session %s switched to opus\n", sess.ID)
-		// The switch can take minutes: a commit that landed meanwhile is a head the lead never saw, and /model can
-		// leave a picker or prompt open.
-		v, lookErr := freshStatus(dir)
-		if lookErr == nil && v.head == row.Head {
-			if err := menuOpen(dir, sess, v.row); err != nil {
-				row.Result = "refused: " + FoldLines(err.Error())
-				fmt.Fprintf(stderr, "horde: send %s\n", row.Result)
-				row.At = time.Now().UTC().Format(time.RFC3339)
-				if err := AppendSendRow(dir, row); err != nil {
-					fmt.Fprintln(stderr, "horde: sends.jsonl not written:", err)
-				}
+	} else if !pause {
+		if old, ok := needsCompact(row.File, sess, meta); ok {
+			// horde gate traps these signals, so the send reads them itself: an interrupt is no failed compaction
+			ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+			defer stop()
+			compactSession(ctx, dir, sess, meta, row, old, stdout, stderr) // before the model switch, which rewrites the whole context
+			if ctx.Err() == nil && !lookAgain(dir, sess, row, "compaction", stdout, stderr) {
 				return 1
 			}
+			if ctx.Err() != nil {
+				refuseSend(dir, row, errors.New("interrupted during the compaction"),
+					"; /compact may still be running in the session, send again after it ends", stderr) // only the agent-deck client was stopped
+				return 1
+			}
+			stop()
 		}
-		if lookErr != nil || v.head != row.Head {
-			why, next := "a commit landed during the model switch", "; the status above is fresh, read it and send again"
-			showStatus(dir, v, &row, stdout)
-			if lookErr != nil {
-				why, next, row.StatusAt = lookErr.Error(), "", ""
-			} else if err := recordStatus(dir, v, &row); err != nil {
-				why, next = err.Error(), ""
+		if !keep && escalates(row.File, msg, meta) && !alreadySwitched(dir) {
+			if why := switchToOpus(dir, sess, row, stderr); why != "" {
+				fmt.Fprintf(stderr, "horde: send refused: model switch to opus not proven (%s); send again, or pass %s to send on the current model\n", why, keepModelFlag)
+				return 1
 			}
-			row.Result = "refused: " + FoldLines(why)
-			fmt.Fprintf(stderr, "horde: send %s%s\n", row.Result, next)
-			row.At = time.Now().UTC().Format(time.RFC3339)
-			if err := AppendSendRow(dir, row); err != nil {
-				fmt.Fprintln(stderr, "horde: sends.jsonl not written:", err)
+			fmt.Fprintf(stdout, "send: session %s switched to opus\n", sess.ID)
+			if !lookAgain(dir, sess, row, "model switch", stdout, stderr) {
+				return 1
 			}
-			return 1
 		}
 	}
 	var at time.Time
@@ -187,6 +179,40 @@ func RunSend(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "horde: sends.jsonl not written:", err)
 	}
 	return code
+}
+
+// lookAgain checks the executor afresh after a slash command (during names it), which can take minutes: a commit that
+// landed meanwhile is a head the lead never saw, and the command can leave a picker or prompt open. False when either
+// refuses the send; the refusal is said and recorded.
+func lookAgain(dir string, sess deck.DeckSession, row SendRow, during string, stdout, stderr io.Writer) bool {
+	v, err := freshStatus(dir)
+	next := ""
+	switch {
+	case err != nil:
+		showStatus(dir, v, &row, stdout)
+		row.StatusAt = ""
+	case v.head != row.Head:
+		showStatus(dir, v, &row, stdout)
+		if err = recordStatus(dir, v, &row); err == nil {
+			err, next = errors.New("a commit landed during the "+during), "; the status above is fresh, read it and send again"
+		}
+	default:
+		if err = menuOpen(dir, sess, v.row); err == nil {
+			return true
+		}
+	}
+	refuseSend(dir, row, err, next, stderr)
+	return false
+}
+
+// refuseSend says and records that the send stops here; next is what to do about it.
+func refuseSend(dir string, row SendRow, why error, next string, stderr io.Writer) {
+	row.Result = "refused: " + FoldLines(why.Error())
+	fmt.Fprintf(stderr, "horde: send %s%s\n", row.Result, next)
+	row.At = time.Now().UTC().Format(time.RFC3339)
+	if err := AppendSendRow(dir, row); err != nil {
+		fmt.Fprintln(stderr, "horde: sends.jsonl not written:", err)
+	}
 }
 
 func SendFileText(file string) (string, error) {

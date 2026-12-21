@@ -99,7 +99,8 @@ func TestSessionStartTaskBlock(t *testing.T) {
 		sent := time.Now().Add(-time.Hour).UTC()
 		put(t, filepath.Join(taskDir, "sends.jsonl"),
 			`{"at":"`+sent.Format(time.RFC3339)+`","kind":"fix-round","file":"`+round+`"}`+"\n"+
-				`{"at":"`+sent.Add(-time.Hour).Format(time.RFC3339)+`","kind":"message","file":"fix-round-2.md"}`+"\n")
+				`{"at":"`+sent.Add(-time.Hour).Format(time.RFC3339)+`","kind":"message","file":"fix-round-2.md"}`+"\n"+
+				`{"at":"`+sent.Add(time.Hour).Format(time.RFC3339)+`","kind":"compact","file":"`+round+`","result":"compacted"}`+"\n") // no send: the claim still answers
 		put(t, filepath.Join(taskDir, "stop-check.json"), `{"ok": true, "head": "abcdef0123456789", "checked_at": "`+sent.Add(time.Minute).Format(time.RFC3339Nano)+`"}`)
 		defer os.Remove(filepath.Join(taskDir, "stop-check.json"))
 		got := sessionStart(t, "compact", tree)

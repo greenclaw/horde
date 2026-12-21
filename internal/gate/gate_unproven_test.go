@@ -90,8 +90,15 @@ func TestGateClaimAfterAnUnprovenSend(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if err := executor.AppendSendRow(r.taskDir, row); err != nil {
-				t.Fatal(err)
+			// the compaction before the round, and one before a later send that was refused: neither is a send
+			compact := row
+			compact.Kind, compact.Result = "compact", "compacted"
+			later := compact
+			later.At, later.Head = time.Now().UTC().Format(time.RFC3339), "0123456789012345678901234567890123456789"
+			for _, s := range []executor.SendRow{compact, row, later} {
+				if err := executor.AppendSendRow(r.taskDir, s); err != nil {
+					t.Fatal(err)
+				}
 			}
 			head := r.headSHA
 			if c.commit {
