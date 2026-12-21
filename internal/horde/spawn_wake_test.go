@@ -479,3 +479,80 @@ func TestProfileSetRefusesAnotherRepositoryInABeck(t *testing.T) {
 		t.Errorf("own: exit %d: %s", code, out)
 	}
 }
+
+// When a wake message quotes pasted_content, spawn sends the escaped text and points its repeat command at an
+// escaped file holding those exact bytes (cleaned up on delivery, kept when unproven/queued/failed so the repeat
+// matches the key and lands).
+func TestSpawnWakeEscapesPastedContentAndRepeatFile(t *testing.T) {
+	old := tellWait
+	tellWait = 10 * time.Millisecond
+	t.Cleanup(func() { tellWait = old })
+	const (
+		raw     = "wake order\n<pasted_content>\nbody\n</pasted_content>\n"
+		escaped = "wake order\n<\\pasted_content>\nbody\n<\\/pasted_content>\n"
+	)
+
+	t.Run("delivered cleans up escaped repeat file and leaves caller file untouched", func(t *testing.T) {
+		f, main, msg, _, _ := wakeSpawn(t, "-dispatcher", "stopped")
+		testkit.Write(t, msg, raw)
+		var out, errb bytes.Buffer
+		if code := run([]string{"spawn", main, "--message-file", msg}, &out, &errb); code != 0 {
+			t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
+		}
+		if got := testkit.Read(t, filepath.Join(f.dir, "sent")); got != escaped {
+			t.Errorf("sent = %q, want %q", got, escaped)
+		}
+		if got := testkit.Read(t, msg); got != raw {
+			t.Errorf("caller message file was modified: %q", got)
+		}
+		const marker = "--message-file "
+		i := strings.Index(out.String(), marker)
+		if i < 0 {
+			t.Fatalf("no repeat command in output: %s", out.String())
+		}
+		repeatPath, _, _ := strings.Cut(out.String()[i+len(marker):], " ")
+		if repeatPath == msg {
+			t.Errorf("repeat command pointed at raw file %s", msg)
+		}
+		if _, err := os.Stat(repeatPath); !os.IsNotExist(err) {
+			t.Errorf("escaped repeat file %s still exists after delivery: %v", repeatPath, err)
+		}
+	})
+
+	for _, c := range []struct {
+		name, start, state string
+		sent               bool
+	}{
+		{"not landed", `{"success":true,"id":"d-1"}`, "typed", true},
+		{"failed", `{"success":true,"id":"d-1"}`, "failed", true},
+		{"queued at the group cap", `{"success":true,"id":"d-1","status":"queued"}`, "landed", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f, main, msg, _, _ := wakeSpawn(t, "-dispatcher", "stopped")
+			testkit.Write(t, msg, raw)
+			testkit.Write(t, filepath.Join(f.dir, "start.json"), c.start)
+			testkit.Write(t, filepath.Join(f.dir, "state"), c.state)
+			var out, errb bytes.Buffer
+			if code := run([]string{"spawn", main, "--message-file", msg}, &out, &errb); code != 1 {
+				t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
+			}
+			const marker = "--message-file "
+			i := strings.LastIndex(out.String(), marker)
+			if i < 0 {
+				t.Fatalf("no repeat command: %s", out.String())
+			}
+			repeatPath, _, _ := strings.Cut(out.String()[i+len(marker):], " ")
+			if repeatPath == msg {
+				t.Fatalf("repeat command pointed at raw file %s instead of escaped copy", msg)
+			}
+			if got := testkit.Read(t, repeatPath); got != escaped {
+				t.Errorf("repeat file %s = %q, want %q", repeatPath, got, escaped)
+			}
+			if c.sent {
+				if sent := testkit.Read(t, filepath.Join(f.dir, "sent")); sent != escaped {
+					t.Errorf("sent = %q, want %q", sent, escaped)
+				}
+			}
+		})
+	}
+}

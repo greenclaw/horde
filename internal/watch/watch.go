@@ -744,7 +744,6 @@ func offerAll(main string, open []watchEvent, claims map[string]takeClaim, execs
 
 type watchSession struct {
 	deck.DeckSession
-	Tool            string `json:"tool"`
 	Command         string `json:"command"`
 	ParentSessionID string `json:"parent_session_id"`
 	Conversation    string `json:"conversation"`

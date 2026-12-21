@@ -131,7 +131,7 @@ func runTell(args []string, stdout, stderr io.Writer) int {
 	// uncertain and writes its row before the 2-minute Bash default kills it (a hung agent-deck child is left to its timeout)
 	done := make(chan string, 1)
 	go func() {
-		sendID, err := deck.SendQueuedKey(deck.DeckSession{ID: t.ID, Title: t.Title, Profile: profile}, msg, key)
+		sendID, err := deck.SendQueuedKey(deck.DeckSession{ID: t.ID, Title: t.Title, Tool: t.Tool, Profile: profile}, msg, key)
 		if err != nil {
 			// agent-deck may or may not have stored the key: a rerun replays the stored send or sends anew, either way once
 			done <- "uncertain (agent-deck session send: " + repo.OneLine(err.Error(), 200) + ")"
