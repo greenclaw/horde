@@ -35,7 +35,7 @@ f=$(mktemp "$FAKE/prompt.XXXXXX")
 cat > "$f"
 if grep -q 'most likely wrong' "$f"; then k=risk; else k=$(sed -n 's/.*as the \([a-z-]*\) reviewer.*/\1/p' "$f" | head -1); fi
 mv "$f" "$f.$k"
-echo "$k deck=${AGENTDECK_INSTANCE_ID:-unset} dir=$(pwd -P) $*" > "$f.log"
+echo "$k deck=${AGENTDECK_INSTANCE_ID:-unset} headless=${HORDE_HEADLESS:-unset} nomemory=${CLAUDE_CODE_DISABLE_AUTO_MEMORY:-unset} dir=$(pwd -P) $*" > "$f.log"
 cat "$f.log" >> "$FAKE/claude.log" # one write: a long line echoed by two runs at once interleaves
 [ -f "$FAKE/fail-$k" ] && { echo boom >&2; exit 1; }
 [ -f "$FAKE/slow-$k" ] && { (sleep 2; touch "$FAKE/late-$k") & exec sleep 30; }
@@ -218,7 +218,7 @@ func TestGateRunsOnePhasePerRun(t *testing.T) {
 		t.Errorf("%+v", row)
 	}
 	runs := r.runs()
-	if len(runs) != 1 || !strings.HasPrefix(runs[0], "risk deck=unset dir="+r.worktree+" -p --model opus --effort medium ") {
+	if len(runs) != 1 || !strings.HasPrefix(runs[0], "risk deck=unset headless=1 nomemory=1 dir="+r.worktree+" -p --model opus --effort medium ") {
 		t.Fatalf("%q", runs)
 	}
 	for _, want := range []string{"--tools Read,Grep,Glob,Bash ", "--permission-mode dontAsk", "--setting-sources  ", "Bash(git diff:*)", "Bash(git diff*--output*)",

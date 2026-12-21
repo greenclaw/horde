@@ -46,6 +46,23 @@ func plainContext(mainDir string) string {
 	return "This repository uses horde, a delegation contract. Read " + filepath.Join(mainDir, ".horde", "HORDE.md") + " at ticket take-up and before you hand work to another agent or session, and use the `delegate` skill."
 }
 
+// A headless run horde starts (repo.ClaudeEnv) gets no pointer and no task block; any other value changes nothing.
+func TestSessionStartHeadless(t *testing.T) {
+	mainDir, tree := taskTree(t, "feature/task/T1")
+	put(t, filepath.Join(mainDir, ".horde", "tasks", "T1", "brief.md"), "# Task T1\n")
+	for _, src := range []string{"startup", "compact"} {
+		t.Setenv("HORDE_HEADLESS", "0")
+		if got := sessionStart(t, src, tree); !strings.HasPrefix(got, plainContext(mainDir)) {
+			t.Errorf("%s with HORDE_HEADLESS=0: got %q", src, got)
+		}
+		t.Setenv("HORDE_HEADLESS", "1")
+		ev := strings.ReplaceAll(testkit.Read(t, filepath.Join("testdata", "session-start-"+src+".json")), "{{CWD}}", tree)
+		if code, out := hookRun(t, "session-start", ev); code != 0 || out != "" {
+			t.Errorf("%s with HORDE_HEADLESS=1: (%d, %q), want (0, \"\")", src, code, out)
+		}
+	}
+}
+
 func TestSessionStartTaskBlock(t *testing.T) {
 	mainDir, tree := taskTree(t, "feature/task/T1")
 	taskDir := filepath.Join(mainDir, ".horde", "tasks", "T1")
