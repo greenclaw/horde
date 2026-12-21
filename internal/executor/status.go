@@ -1230,6 +1230,7 @@ type transcriptContext struct {
 	compacted  bool            // a compaction came after that call, so usage is stale
 	boundaries int             // compactions so far
 	postTokens *int            // context after the last compaction; nil when its row does not say
+	trigger    string          // of the last compaction: manual or auto
 }
 
 // tokens is the context now; false when unknown.
@@ -1258,6 +1259,7 @@ func readSessionContext(sess deck.DeckSession, meta StatusProfileRow) (transcrip
 		return transcriptContext{}, errors.New("transcript path is unknown")
 	}
 	var c transcriptContext
+	boundaryAt := ""
 	err := repo.EachLine(trPath, make([]byte, 1<<20), func(line []byte) bool {
 		call := bytes.Contains(line, []byte(`"assistant"`)) && bytes.Contains(line, []byte(`"usage"`))
 		if !call && !bytes.Contains(line, []byte(`"compact_boundary"`)) {
@@ -1266,13 +1268,15 @@ func readSessionContext(sess deck.DeckSession, meta StatusProfileRow) (transcrip
 		var row struct {
 			Type        string `json:"type"`
 			Subtype     string `json:"subtype"`
+			Timestamp   string `json:"timestamp"` // UTC, one fixed form: it sorts as text
 			IsSidechain bool   `json:"isSidechain"`
 			Message     struct {
 				Model string          `json:"model"`
 				Usage *assistantUsage `json:"usage"`
 			} `json:"message"`
 			Compact struct {
-				PostTokens *int `json:"postTokens"`
+				PostTokens *int   `json:"postTokens"`
+				Trigger    string `json:"trigger"`
 			} `json:"compactMetadata"`
 		}
 		if json.Unmarshal(line, &row) != nil || row.IsSidechain {
@@ -1280,8 +1284,10 @@ func readSessionContext(sess deck.DeckSession, meta StatusProfileRow) (transcrip
 		}
 		switch {
 		case row.Type == "system" && row.Subtype == "compact_boundary":
-			c.compacted, c.postTokens = true, row.Compact.PostTokens
+			c.compacted, c.postTokens, c.trigger = true, row.Compact.PostTokens, row.Compact.Trigger
+			boundaryAt = row.Timestamp
 			c.boundaries++
+		case row.Timestamp < boundaryAt: // a message the compaction kept, written again with its old time and no real usage
 		case row.Type == "assistant" && row.Message.Usage != nil && row.Message.Model != "<synthetic>":
 			c.usage, c.compacted = row.Message.Usage, false
 		}

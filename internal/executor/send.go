@@ -13,6 +13,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -116,10 +117,18 @@ func RunSend(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "horde: send %s\n", row.Result)
 	} else if !pause {
 		if old, ok := needsCompact(row.File, sess, meta); ok {
-			compactSession(dir, sess, meta, row, old, stdout, stderr) // before the model switch, which rewrites the whole context
-			if !lookAgain(dir, sess, row, "compaction", stdout, stderr) {
+			// horde gate traps these signals, so the send reads them itself: an interrupt is no failed compaction
+			ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+			defer stop()
+			compactSession(ctx, dir, sess, meta, row, old, stdout, stderr) // before the model switch, which rewrites the whole context
+			if ctx.Err() == nil && !lookAgain(dir, sess, row, "compaction", stdout, stderr) {
 				return 1
 			}
+			if ctx.Err() != nil {
+				refuseSend(dir, row, errors.New("interrupted during the compaction"), "", stderr)
+				return 1
+			}
+			stop()
 		}
 		if !keep && escalates(row.File, msg, meta) && !alreadySwitched(dir) {
 			if why := switchToOpus(dir, sess, row, stderr); why != "" {
@@ -191,13 +200,18 @@ func lookAgain(dir string, sess deck.DeckSession, row SendRow, during string, st
 			return true
 		}
 	}
-	row.Result = "refused: " + FoldLines(err.Error())
+	refuseSend(dir, row, err, next, stderr)
+	return false
+}
+
+// refuseSend says and records that the send stops here; next is what to do about it.
+func refuseSend(dir string, row SendRow, why error, next string, stderr io.Writer) {
+	row.Result = "refused: " + FoldLines(why.Error())
 	fmt.Fprintf(stderr, "horde: send %s%s\n", row.Result, next)
 	row.At = time.Now().UTC().Format(time.RFC3339)
 	if err := AppendSendRow(dir, row); err != nil {
 		fmt.Fprintln(stderr, "horde: sends.jsonl not written:", err)
 	}
-	return false
 }
 
 func SendFileText(file string) (string, error) {

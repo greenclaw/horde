@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/greenclaw/horde/internal/testkit"
@@ -273,6 +275,49 @@ func TestSendCompactsBeforeTheModelSwitch(t *testing.T) {
 	iCompact, iModel, iSend := strings.Index(log, compactCall), strings.Index(log, "session command sess-1 /model opus"), strings.Index(log, sendCall)
 	if iCompact < 0 || iModel < iCompact || iSend < iModel {
 		t.Fatalf("want /compact, /model, send:\n%s", log)
+	}
+}
+
+// horde gate traps the signals a Ctrl-C sends: a send stopped during its compaction must not go on to deliver the round.
+func TestSendInterruptedDuringCompaction(t *testing.T) {
+	trapped := make(chan os.Signal, 1)
+	signal.Notify(trapped, syscall.SIGTERM) // as the gate does, so the signal does not end the process
+	defer signal.Stop(trapped)
+	r := newCompactRig(t, "claude", "opus", usageLine(250000))
+	testkit.Executable(t, filepath.Join(r.fake, "on-compact"), fmt.Sprintf("#!/bin/sh\nkill -TERM %d\nexec sleep 3\n", os.Getpid()))
+	r.round(1, "- [review] x\n")
+	code, _, errOut := r.run(r.taskDir, "fix-round-1.md")
+	if code != 1 || r.sent() || !strings.Contains(errOut, "horde: send refused: interrupted during the compaction\n") {
+		t.Fatalf("exit %d, sent %v, stderr %q", code, r.sent(), errOut)
+	}
+	rows := r.rows()
+	if len(rows) != 2 || rows[0]["kind"] != "compact" || rows[0]["result"] != "failed: interrupted" ||
+		rows[1]["kind"] != "message" || rows[1]["result"] != "refused: interrupted during the compaction" {
+		t.Errorf("rows %v", rows)
+	}
+}
+
+// An automatic compaction that ran meanwhile is not this attempt's: its size is not reported as the result.
+func TestSendDoesNotReportAnAutoCompactionAsItsOwn(t *testing.T) {
+	r := newCompactRig(t, "claude", "opus", usageLine(250000))
+	testkit.Write(t, filepath.Join(r.fake, "boundary"), boundaryLine(`{"trigger":"auto","postTokens":23000}`))
+	r.round(1, "- [review] x\n")
+	if code, out, errOut := r.run(r.taskDir, "fix-round-1.md"); code != 0 || !strings.Contains(out, "compacted (context 250000 tokens before)\n") {
+		t.Fatalf("exit %d: %s%s", code, out, errOut)
+	}
+}
+
+// Claude Code writes the messages a compaction kept again after its boundary row, with their old times.
+func TestContextIgnoresMessagesKeptByACompaction(t *testing.T) {
+	at := func(line, ts string) string { return strings.Replace(line, "{", `{"timestamp":"`+ts+`",`, 1) }
+	boundary := at(boundaryLine(`{"trigger":"auto","postTokens":23000}`), "2026-12-21T10:00:00.000Z")
+	kept := at(usageLine(250000), "2026-12-21T09:59:00.000Z")
+	zero := at(`{"type":"assistant","message":{"model":"claude-opus-5-6","usage":{"input_tokens":0}}}`+"\n", "2026-12-21T09:59:30.000Z")
+	r := newCompactRig(t, "claude", "opus", kept+boundary+kept+zero)
+	r.round(1, "- [review] x\n")
+	code, out, errOut := r.run(r.taskDir, "fix-round-1.md")
+	if code != 0 || !strings.Contains(out, "context: 23000 (after a compaction)\n") || strings.Contains(r.log(), "/compact") {
+		t.Fatalf("exit %d: %s%s\n%s", code, out, errOut, r.log())
 	}
 }
 

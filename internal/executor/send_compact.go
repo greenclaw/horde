@@ -5,6 +5,7 @@ package executor
 // never stops the round.
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"path/filepath"
@@ -38,18 +39,22 @@ func needsCompact(file string, sess deck.DeckSession, r StatusProfileRow) (c tra
 	return c, known && n > compactOver
 }
 
-// compactSession compacts sess, says how it went and records the attempt with the send's file and head.
-func compactSession(dir string, sess deck.DeckSession, meta StatusProfileRow, row SendRow, old transcriptContext, stdout, stderr io.Writer) {
+// compactSession compacts sess, says how it went and records the attempt with the send's file and head. The end of ctx
+// (an interrupt) stops it.
+func compactSession(ctx context.Context, dir string, sess deck.DeckSession, meta StatusProfileRow, row SendRow, old transcriptContext, stdout, stderr io.Writer) {
 	before, _ := old.tokens()
-	why := runSlashCommand(sess, compactLimit, compactCommand, "--json", "--wait-idle", compactWaitIdle, "--timeout", compactTimeout)
+	why := runSlashCommand(ctx, sess, compactLimit, compactCommand, "--json", "--wait-idle", compactWaitIdle, "--timeout", compactTimeout)
+	if ctx.Err() != nil {
+		why = "interrupted"
+	}
 	row.Kind, row.Context, row.Result = "compact", before, "compacted"
 	if why != "" {
 		row.Result = "failed: " + why
 		fmt.Fprintf(stderr, "send: warning: not compacted (%s)\n", why)
 	} else {
 		size := fmt.Sprintf("%d tokens before", before)
-		// only a boundary row this attempt added tells the size after it
-		if now, err := readSessionContext(sess, meta); err == nil && now.boundaries > old.boundaries && now.postTokens != nil {
+		// only a boundary row this attempt added, no automatic one, tells the size after it
+		if now, err := readSessionContext(sess, meta); err == nil && now.boundaries > old.boundaries && now.trigger == "manual" && now.postTokens != nil {
 			size = fmt.Sprintf("%d -> %d tokens", before, *now.postTokens)
 		}
 		fmt.Fprintf(stdout, "send: session %s compacted (context %s)\n", sess.ID, size)
