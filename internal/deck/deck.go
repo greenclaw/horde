@@ -399,14 +399,14 @@ func SendQueued(s DeckSession, msg string) (string, error) { return SendQueuedKe
 
 // SendQueuedKey is SendQueued with agent-deck's --idempotency-key when key is not empty: a repeat with the same key
 // and text returns the first send_id and types nothing (for 7 days after that send ends, a failed one included).
-// For Claude targets (Tool "" or "claude"), literal pasted_content tags are escaped as Claude Code stores them in its
-// transcript so agent-deck's transcript match succeeds; any caller-computed idempotency key stays unchanged.
+// For Claude targets, literal pasted_content tags are escaped as Claude Code stores them in its transcript so
+// agent-deck's transcript match succeeds; any caller-computed idempotency key stays unchanged.
 func SendQueuedKey(s DeckSession, msg, key string) (string, error) {
 	if s.Profile == "" {
 		return "", fmt.Errorf("agent-deck session %s: refused, its row names no profile", s.ID)
 	}
-	if s.Tool == "" || s.Tool == "claude" {
-		msg = escapePastedContentTag(msg)
+	if escaped := escapePastedContentTag(msg); escaped != msg && isClaudeTarget(s) {
+		msg = escaped
 	}
 	args := DeckArgs(s.Profile, "session", "send", "--queue", "--json", "--message-file", "-")
 	if key != "" {
@@ -428,6 +428,29 @@ func SendQueuedKey(s DeckSession, msg, key string) (string, error) {
 	}
 	_ = json.Unmarshal(out.Bytes(), &r) // queued all the same: without an id its status check gives up and counts it
 	return r.SendID, nil
+}
+
+// isClaudeTarget reports whether s runs Claude Code. Callers that did not populate s.Tool (or embedded DeckSession
+// behind their own Tool field) resolve the tool via `agent-deck session show` only when the message holds a
+// pasted_content tag; an unknown or failed lookup returns false so non-Claude targets never get stray backslashes.
+func isClaudeTarget(s DeckSession) bool {
+	if s.Tool != "" {
+		return s.Tool == "claude"
+	}
+	if s.ID == "" {
+		return false
+	}
+	out, err := Run(".", DeckArgs(s.Profile, "session", "show", s.ID, "--json")...)
+	if err != nil {
+		return false
+	}
+	var row struct {
+		Tool string `json:"tool"`
+	}
+	if json.Unmarshal([]byte(out), &row) != nil {
+		return false
+	}
+	return row.Tool == "claude"
 }
 
 const pastedContentTag = "pasted_content"
