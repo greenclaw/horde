@@ -1,9 +1,9 @@
 // ship: horde's own ship command. Usage (from the main checkout): make ship-bin, then bin/horde-ship <pr>
 // (not `go run`: it turns every non-zero exit of the program into 1, and the exit code carries failure 2 versus unknown 3)
 //
-// Waits for the checks of a pull request, merges it, waits for the CI run of the origin/main commit it installs, installs that
-// commit from a clean scratch worktree (with the local tests only when CI gave no result) and proves that the installed
-// binary is that commit. A ship tags nothing: bin/horde-ship --release [--notes-file <file>] [vX.Y.Z] tags
+// Waits for the checks of a pull request, merges it, waits for the CI run of the origin/main commit it installs
+// (not when the pull request's own run already tested those very files), installs that commit from a clean scratch worktree
+// (with the local tests only when CI gave no result) and proves that the installed binary is that commit. A ship tags nothing: bin/horde-ship --release [--notes-file <file>] [vX.Y.Z] tags
 // origin/main and creates one GitHub release for everything merged since the highest v* tag. The last line is DONE on success. Exit codes: 0 done, 2 a real failure (MAIN CHECKS FAILED: merged, not installed), 3 nothing
 // merged (GitHub unreachable, no checks, timeout, a PR that conflicts with its base). It changes the main checkout only by a clean --ff-only fast-forward of main to the shipped commit.
 package main
@@ -131,12 +131,12 @@ func shipRun(args []string, out io.Writer) (code int) {
 		}
 		return unreachable()
 	}
+	headArgs := []string{"pr", "view", pr, "-R", repo, "--json", "headRefOid", "-q", ".headRefOid"}
 	checkHead := func(failMsg string, failCode int) int {
 		wantHead := os.Getenv("HORDE_PR_HEAD")
 		if wantHead == "" {
 			return 0
 		}
-		headArgs := []string{"pr", "view", pr, "-R", repo, "--json", "headRefOid", "-q", ".headRefOid"}
 		gotHead, ho, answered := gh(shaRe, headArgs...)
 		if gotHead == "" {
 			if answered {
@@ -206,7 +206,17 @@ func shipRun(args []string, out io.Writer) (code int) {
 	if _, _, c := run("git", "-C", root, "merge-base", "--is-ancestor", sha, head); c != 0 {
 		return fail("MERGE NOT IN MAIN", 2)
 	}
-	target := installTarget(repo, head, out)
+	target, why := "install-only", "it is not the merge commit of pr:#"+pr
+	if head == sha {
+		prHead, _, _ := gh(shaRe, headArgs...)
+		why = untestedByPR(root, repo, head, prHead, out)
+	}
+	if why != "" {
+		if ctx.Err() == nil {
+			say("no pull request run vouches for %s (%s): waiting for CI on main", head, why)
+		}
+		target = installTarget(repo, head, out)
+	}
 	if ctx.Err() != nil {
 		say("interrupted while waiting for CI on main: pr:#%s is merged but not installed; rerun the same command", pr)
 		return 3
@@ -711,58 +721,105 @@ func withoutHint(stderr string) string {
 	return strings.Join(keep, "\n")
 }
 
+// untestedByPR says why the pull request's own CI run did not test exactly the files of head, its merge commit; "" when it
+// passed on them. That run tests prHead merged with main as it was then, so equal trees are not enough (a commit made and
+// reverted on main while the pull request was open leaves none): prHead must also have held the main it was merged into.
+// Accepted limit: a main force-pushed while the pull request was open passes these checks with a run that tested the old main.
+func untestedByPR(root, slug, head, prHead string, out io.Writer) string {
+	if prHead == "" {
+		return "the head of the pull request cannot be read"
+	}
+	o, _, c := run("git", "-C", root, "rev-parse", head+"^2^{commit}", head+"^{tree}", prHead+"^{tree}")
+	f := strings.Fields(o)
+	switch {
+	case c != 0 || len(f) != 3:
+		return "the trees of the merge and of " + prHead + " cannot be read"
+	case f[0] != prHead:
+		return "it is not a merge of " + prHead
+	case f[1] != f[2]:
+		return "its files differ from those of " + prHead
+	}
+	if _, _, c := run("git", "-C", root, "merge-base", "--is-ancestor", head+"^1", head+"^2"); c != 0 {
+		return "git does not confirm that " + prHead + " already held main"
+	}
+	v, r, why := awaitRun(slug, prHead, []string{"--event", "pull_request"}, false, out)
+	switch v {
+	case "passed":
+		fmt.Fprintf(out, "ship: CI passed on %s, the pull request's head with the same files as %s: %s\n", prHead, head, r.URL)
+		return ""
+	case "failed":
+		return fmt.Sprintf("the CI run of %s ended %s (%s)", prHead, r.Conclusion, r.URL)
+	}
+	return why
+}
+
 // installTarget waits for the CI run of exactly the commit head on the push to main and returns the make target that
 // installs it: install-only when CI passed, install (with the local tests) when CI gave no result, "" when CI failed or
 // the ship was interrupted. The pull request is merged by now, so a missing result never ends the ship.
 func installTarget(slug, head string, out io.Writer) string {
-	args := []string{"run", "list", "-R", slug, "--workflow", "ci.yml", "--branch", "main", "--event", "push", "--commit", head, "--json", "headSha,status,conclusion,url"}
-	local := func(why string) string {
-		fmt.Fprintf(out, "ship: %s; installing with the local tests\n", why)
-		return "install"
+	v, r, why := awaitRun(slug, head, []string{"--branch", "main", "--event", "push"}, true, out)
+	switch v {
+	case "passed":
+		fmt.Fprintf(out, "ship: CI passed on %s: %s\n", head, r.URL)
+		return "install-only"
+	case "failed":
+		fmt.Fprintf(out, "ship: the CI run of %s on main ended %s: %s (merged, not installed)\n", head, r.Conclusion, r.URL)
+		return ""
+	case "":
+		return "" // interrupted: ship() prints it and sets the exit code
 	}
+	fmt.Fprintf(out, "ship: %s; installing with the local tests\n", why)
+	return "install"
+}
+
+// awaitRun reads the ci.yml run of head that filter selects until it has a verdict: passed, failed, "" when interrupted,
+// anything else means no result; why is empty only for passed and failed. An unreadable answer is asked again; wait says whether a run that is
+// missing or not finished is waited for.
+func awaitRun(slug, head string, filter []string, wait bool, out io.Writer) (v string, r mainRun, why string) {
+	args := append([]string{"run", "list", "-R", slug, "--workflow", "ci.yml"}, filter...)
+	args = append(args, "--commit", head, "--json", "headSha,status,conclusion,url")
 	start := now()
 	lastSay := start.Add(-sayEvery)
 	unknown := 0
 	for ctx.Err() == nil {
 		o, e, c := run("gh", args...)
-		v, r := runVerdict(o, head)
+		v, r = runVerdict(o, head)
 		if c != 0 { // the reason is on stderr only
 			v, o = "unknown", withoutHint(e)
 		}
 		elapsed := now().Sub(start)
-		waiting, wait := "", pollEvery
+		waiting, pause := "", pollEvery
 		switch v {
-		case "passed":
-			fmt.Fprintf(out, "ship: CI passed on %s: %s\n", head, r.URL)
-			return "install-only"
-		case "failed":
-			fmt.Fprintf(out, "ship: the CI run of %s on main ended %s: %s (merged, not installed)\n", head, r.Conclusion, r.URL)
-			return ""
+		case "passed", "failed":
+			return v, r, ""
 		case "noresult":
-			return local(fmt.Sprintf("the CI run of %s ended %s (%s)", head, r.Conclusion, r.URL))
+			return v, r, fmt.Sprintf("the CI run of %s ended %s (%s)", head, r.Conclusion, r.URL)
 		case "none":
 			unknown = 0
-			if elapsed >= noChecksLimit {
-				return local(fmt.Sprintf("no CI run of %s after %s", head, elapsed.Round(time.Second)))
+			if !wait || elapsed >= noChecksLimit {
+				return v, r, fmt.Sprintf("no CI run of %s after %s", head, elapsed.Round(time.Second))
 			}
 			waiting = "the CI run of " + head + " to start"
 		case "pending":
 			unknown = 0
+			if !wait {
+				return v, r, fmt.Sprintf("the CI run of %s is not finished (%s)", head, r.URL)
+			}
 			waiting = "the CI run of " + head + " to finish"
 		default:
 			if unknown++; unknown >= maxFailures {
-				return local(strings.TrimPrefix(unusable(args, o), "ship: "))
+				return v, r, strings.TrimPrefix(unusable(args, o), "ship: ")
 			}
-			waiting, wait = "a readable answer from GitHub", retryEvery
+			waiting, pause = "a readable answer from GitHub", retryEvery
 		}
 		if elapsed >= mainRunLimit {
-			return local(fmt.Sprintf("the CI run of %s is still not finished after %s", head, elapsed.Round(time.Second)))
+			return v, r, fmt.Sprintf("the CI run of %s is still not finished after %s", head, elapsed.Round(time.Second))
 		}
 		if now().Sub(lastSay) >= sayEvery {
 			fmt.Fprintf(out, "ship: waiting for %s (%s elapsed)\n", waiting, elapsed.Round(time.Second))
 			lastSay = now()
 		}
-		sleep(wait)
+		sleep(pause)
 	}
-	return "" // interrupted: ship() prints it and sets the exit code
+	return "", r, "interrupted"
 }
