@@ -44,7 +44,7 @@ case "$*" in
 "run list"*)
   n=$(cat "$FAKE_DIR/rn" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$FAKE_DIR/rn"
   f="$FAKE_DIR/runs.$n"; [ -f "$f" ] || f="$FAKE_DIR/runs.last"
-  a=$(cat "$f"); [ "$a" = FAIL ] && exit 1; echo "$a";;
+  a=$(cat "$f"); [ "$a" = FAIL ] && { echo "HTTP 404: workflow ci.yml not found" >&2; exit 1; }; echo "$a";;
 "pr merge"*) [ -n "$FAKE_MERGE_OUT" ] && echo "$FAKE_MERGE_OUT"; [ -n "$FAKE_MERGE_ERR" ] && echo "$FAKE_MERGE_ERR" >&2; exit ${FAKE_MERGE_RC:-0};;
 "release create"*) echo "$3 $7" >> "$FAKE_DIR/released"; exit ${FAKE_RELEASE_RC:-0};;
 "pr checks"*)
@@ -1177,7 +1177,7 @@ func TestMainRunWithoutResultInstallsWithLocalTests(t *testing.T) {
 		min     time.Duration
 	}{
 		"no run":             {[]string{"[]"}, "no CI run of 9f8e7d6000 after 5m0s", 0, 5 * time.Minute},
-		"unreachable":        {[]string{"FAIL"}, "gave no usable answer", 5, 80 * time.Second},
+		"call fails":         {[]string{"FAIL"}, `gave no usable answer: "HTTP 404: workflow ci.yml not found"; installing`, 5, 80 * time.Second},
 		"unusable":           {[]string{"not json"}, "gave no usable answer", 5, 80 * time.Second},
 		"another commit":     {[]string{other}, "gave no usable answer", 5, 80 * time.Second},
 		"unknown status":     {[]string{ciRun("strange", "")}, "gave no usable answer", 5, 80 * time.Second},
@@ -1231,7 +1231,7 @@ func TestMainRunMissingAndLocalTestsFail(t *testing.T) {
 	r.madeOnly("install")
 }
 
-// The real Makefile: install runs the tests, install-only does not; both build and copy.
+// The real Makefile: install runs the tests before it builds, install-only does not run them; both build and copy.
 func TestMakefileInstallTargets(t *testing.T) {
 	for target, tests := range map[string]bool{"install": true, "install-only": false} {
 		o, err := exec.Command("make", "-n", "-C", "../..", target).CombinedOutput()
@@ -1239,7 +1239,7 @@ func TestMakefileInstallTargets(t *testing.T) {
 			t.Fatalf("make -n %s: %v\n%s", target, err, o)
 		}
 		out := string(o)
-		if strings.Contains(out, "go test") != tests || !strings.Contains(out, "go build") || !strings.Contains(out, "installed: ") {
+		if strings.Contains(out, "go test") != tests || strings.Index(out, "go test") > strings.Index(out, "go build") || !strings.Contains(out, "go build") || !strings.Contains(out, "installed: ") {
 			t.Errorf("make -n %s:\n%s", target, out)
 		}
 	}

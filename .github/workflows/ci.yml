@@ -28,12 +28,15 @@ jobs:
       - name: go vet
         run: go vet ./...
       - name: go test
+        if: runner.os != 'macOS'
         run: go test -timeout 30m ./...
-      - name: macOS-only tests ran, none skipped
-        if: runner.os == 'macOS'  # Linux skips them, so this run is their only one before horde-ship installs
+      - name: go test, no test skipped
+        if: runner.os == 'macOS'  # what macOS skips ran nowhere, and horde-ship installs on this run's word
+        shell: bash  # with pipefail
         run: |
-          out=$(go test -count=1 -v -run '^(TestSyncSandboxedNewPath|TestInstallManagedPlist|TestStopRecognisesBriefPathInAnotherLetterCase)$' ./internal/horde) || { echo "$out"; exit 1; }
-          echo "$out"
-          test "$(echo "$out" | grep -c '^--- PASS: ')" = 3
+          go test -timeout 30m -v ./... | tee "$RUNNER_TEMP/test.log"
+          if grep -e '--- SKIP: ' "$RUNNER_TEMP/test.log" | grep -vE ' (TestLiveEscalation|TestLiveReviewerSchema) '; then
+            echo "skipped on macOS (only the opt-in HORDE_LIVE_* tests may skip)"; exit 1
+          fi
       - name: go build
         run: go build ./...

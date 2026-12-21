@@ -9,11 +9,15 @@ build:
 	@mkdir -p bin && go build -ldflags "-s -w -X github.com/greenclaw/horde/internal/buildinfo.Version=$(VERSION) -X github.com/greenclaw/horde/internal/buildinfo.Commit=$(COMMIT)" -o $(BIN) ./cmd/horde
 test:
 	@go test -timeout 30m ./...
-install: test
-# install-only skips the tests: bin/horde-ship uses it for a commit CI passed on
-install install-only: build
-	@mkdir -p $(BINDIR)
-	@tmp=$(BINDIR)/.horde-install.$$$$; \
-	cp $(BIN) $$tmp && mv -f $$tmp $(BINDIR)/horde || { rm -f $$tmp; exit 1; } && echo "installed: $(BINDIR)/horde"
+define COPY
+@mkdir -p $(BINDIR)
+@tmp=$(BINDIR)/.horde-install.$$$$; \
+cp $(BIN) $$tmp && mv -f $$tmp $(BINDIR)/horde || { rm -f $$tmp; exit 1; } && echo "installed: $(BINDIR)/horde"
+endef
+install: test build
+	$(COPY)
+# no tests: bin/horde-ship uses it for a commit CI passed on
+install-only: build
+	$(COPY)
 ship-bin:
 	@mkdir -p bin && go build -o bin/horde-ship ./scripts/ship

@@ -699,6 +699,18 @@ func runVerdict(stdout, head string) (string, mainRun) {
 	return "unknown", r
 }
 
+// withoutHint drops gh's "hint: ..." block (its first line and the indented ones) from stderr: it would fill the bytes
+// unusable shows and hide the error.
+func withoutHint(stderr string) string {
+	var keep []string
+	for _, line := range strings.Split(stderr, "\n") {
+		if strings.TrimSpace(line) != "" && !strings.HasPrefix(line, " ") && !strings.HasPrefix(line, "hint: ") {
+			keep = append(keep, line)
+		}
+	}
+	return strings.Join(keep, "\n")
+}
+
 // installTarget waits for the CI run of exactly the commit head on the push to main and returns the make target that
 // installs it: install-only when CI passed, install (with the local tests) when CI gave no result, "" when CI failed or
 // the ship was interrupted. The pull request is merged by now, so a missing result never ends the ship.
@@ -712,10 +724,10 @@ func installTarget(slug, head string, out io.Writer) string {
 	lastSay := start.Add(-sayEvery)
 	unknown := 0
 	for ctx.Err() == nil {
-		o, _, c := run("gh", args...)
+		o, e, c := run("gh", args...)
 		v, r := runVerdict(o, head)
-		if c != 0 {
-			v = "unknown"
+		if c != 0 { // the reason is on stderr only
+			v, o = "unknown", withoutHint(e)
 		}
 		elapsed := now().Sub(start)
 		waiting, wait := "", pollEvery
