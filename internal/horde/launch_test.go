@@ -450,7 +450,6 @@ func TestWorktreeBranchPrefix(t *testing.T) {
 		"[Worktree]\nbranch_prefix = \"me/\"\n":                                                 "me/",
 		"[worktree]\nauto_cleanup = false # branch_prefix = \"no/\"\nbranch_prefix = \"me/\"\n": "me/",
 		"[worktree]\nold_branch_prefix = \"no/\"\npath_template = \"branch_prefix = x\"\n":      "feature/",
-		"worktree = { auto_cleanup = false } # branch_prefix = \"no/\"\n":                       "feature/",
 		"fork = { branch_prefix = \"f/\" }\n[other]\nbranch_prefix = \"no/\"\n":                 "feature/",
 		"bad = [worktree]\n[worktree]\nbranch_prefix = 'lit/'\n":                                "lit/",
 	} {
@@ -499,7 +498,7 @@ func TestLaunchBranchTakesAgentDecksPrefix(t *testing.T) {
 	}
 }
 
-// Each of these forms sets branch_prefix "me/" (the first four probed 2026-12-21 with agent-deck v1.16.46); horde reads
+// Each of these forms but the last sets branch_prefix "me/" (the first four probed 2026-12-21 with agent-deck v1.16.46); horde reads
 // only the plain one, so it must refuse them, not take the default.
 func TestWorktreeBranchPrefixRefusesOtherTOMLForms(t *testing.T) {
 	f := newBeckFake(t)
@@ -509,6 +508,8 @@ func TestWorktreeBranchPrefixRefusesOtherTOMLForms(t *testing.T) {
 		"[worktree]\n\"branch_prefix\" = \"me/\"\n",
 		"[worktree]\nBranch_Prefix = \"me/\"\n",
 		"worktree = { auto_cleanup = false, \"branch_prefix\" = \"me/\" }\n",
+		"worktree = { path_template = \"a#b\", branch_prefix = \"me/\" }\n",
+		"worktree = { auto_cleanup = false } # branch_prefix = \"no/\"\n", // unset, but refused: the accepted false refusal
 	} {
 		f.config(body)
 		if got, err := worktreeBranchPrefix("personal"); err == nil || !strings.Contains(err.Error(), "cannot read agent-deck's branch prefix") {

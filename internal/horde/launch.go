@@ -415,8 +415,9 @@ func launchBranch(main, base, branch string, stderr io.Writer) (tip string, crea
 
 var (
 	// worktree.branch_prefix in any spelling (dotted, quoted, inline table; agent-deck's TOML reader ignores case), matched on
-	// the line behind its table's name, so a comment, a longer key and another table's key never match
-	branchPrefixKeyRe = regexp.MustCompile(`(?i)^["']?worktree["']?\s*(?:\.\s*|=\s*\{(?:[^#]*[\s,])?)["']?branch_prefix["']?\s*=`)
+	// the line behind its table's name, so a comment, a longer key and another table's key never match; an inline table matches
+	// on the word alone
+	branchPrefixKeyRe = regexp.MustCompile(`(?i)^["']?worktree["']?\s*(?:\.\s*["']?branch_prefix["']?\s*=|=\s*\{.*branch_prefix)`)
 	branchPrefixRe    = regexp.MustCompile(`^branch_prefix\s*=\s*(?:"([^"\\]*)"|'([^']*)')\s*(?:#.*)?$`)
 )
 
@@ -424,8 +425,9 @@ var (
 // itself uses: it prints the prefix nowhere, but config get names that file (probed 2026-12-21, v1.16.46). A failed call,
 // an answer without the path, a file or a branch_prefix line it cannot read is an error, so the launch stops before horde
 // creates a branch of another name; a file that does not exist sets no prefix.
-// ponytail: a line scan of one TOML key (basic and literal strings, no escapes; another spelling of the key refuses), until
-// agent-deck prints the prefix
+// ponytail: a line scan of one TOML key (basic and literal strings, no escapes; another spelling of the key refuses, and so
+// does an inline worktree table with the word branch_prefix anywhere after it, a trailing comment included: a false refusal,
+// but never a wrong branch), until agent-deck prints the prefix
 func worktreeBranchPrefix(profile string) (string, error) {
 	args := deck.DeckArgs(profile, "config", "get", "theme", "--json") // any key does: the answer's path is the file
 	out, err := deck.Run(".", args...)
