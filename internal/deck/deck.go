@@ -451,7 +451,7 @@ func EscapePastedContentTag(msg string) string {
 			j++
 		}
 		end := j + len(pastedContentTag)
-		if end > len(msg) || !equalFoldASCII(msg[j:end], pastedContentTag) {
+		if end > len(msg) || !strings.EqualFold(msg[j:end], pastedContentTag) {
 			continue
 		}
 		if end < len(msg) && isTagIdentByte(msg[end]) {
@@ -473,22 +473,6 @@ func EscapePastedContentTag(msg string) string {
 
 func isTagIdentByte(c byte) bool {
 	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-'
-}
-
-func equalFoldASCII(s, lower string) bool {
-	if len(s) != len(lower) {
-		return false
-	}
-	for i := 0; i < len(lower); i++ {
-		c := s[i]
-		if c >= 'A' && c <= 'Z' {
-			c += 'a' - 'A'
-		}
-		if c != lower[i] {
-			return false
-		}
-	}
-	return true
 }
 
 // DeckSession is one row of `agent-deck list --json -all`, which names the profile and gives no status.
