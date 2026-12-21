@@ -2015,3 +2015,29 @@ func TestWatchExecClaimedGaveUpNamesTreeAndSession(t *testing.T) {
 		t.Fatalf("watch notice missing refused claim hint %q:\n%s", wantHint, msg)
 	}
 }
+
+// watchSession inherits deck.DeckSession.Tool without shadowing, so a Claude lead gets escaped pasted_content tags
+// while a non-Claude lead (e.g. codex) receives the text byte for byte unchanged.
+func TestWatchEscapesPastedContentOnlyForClaude(t *testing.T) {
+	r := newDeckRig(t)
+	r.sessionsFull(
+		fakeFullSession{id: "lead-claude", title: "lead-claude", profile: "personal", path: r.main, status: "waiting", tool: "claude"},
+		fakeFullSession{id: "lead-codex", title: "lead-codex", profile: "personal", path: r.main, status: "waiting", tool: "codex"},
+	)
+	r.tick() // seed
+
+	if err := feedback.RecordFeedback(feedback.FeedbackRow{Kind: "note", Repo: r.main, Text: "check <pasted_content> and </pasted_content>"}); err != nil {
+		t.Fatal(err)
+	}
+	r.tick()
+
+	gotClaude := r.sent("lead-claude")
+	if !strings.Contains(gotClaude, `<`+`\pasted_content>`) || !strings.Contains(gotClaude, `<`+`\/pasted_content>`) {
+		t.Errorf("claude lead should receive escaped tags, got:\n%s", gotClaude)
+	}
+	gotCodex := r.sent("lead-codex")
+	if !strings.Contains(gotCodex, `<pasted_content>`) || !strings.Contains(gotCodex, `</pasted_content>`) ||
+		strings.Contains(gotCodex, `<\pasted_content>`) || strings.Contains(gotCodex, `<\/pasted_content>`) {
+		t.Errorf("codex lead should receive raw unescaped tags, got:\n%s", gotCodex)
+	}
+}

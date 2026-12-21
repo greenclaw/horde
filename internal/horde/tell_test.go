@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/greenclaw/horde/internal/repo"
 	"github.com/greenclaw/horde/internal/testkit"
 )
 
@@ -363,5 +364,28 @@ func TestTellSubagentTaskBranchWorktree(t *testing.T) {
 				t.Errorf("exit %d: %s%s", code, out.String(), errb.String())
 			}
 		})
+	}
+}
+
+func TestTellEscapesPastedContentAndKeepsKey(t *testing.T) {
+	fake, _, msg := tellFake(t)
+	raw := "line 1\nquote <pasted_content> and </pasted_content>\n"
+	testkit.Write(t, msg, raw)
+	var out, errb bytes.Buffer
+	if code := run([]string{"tell", "peer", "--message-file", msg}, &out, &errb); code != 0 {
+		t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
+	}
+	sent := testkit.Read(t, filepath.Join(fake, "sent"))
+	if !strings.Contains(sent, `quote <\pasted_content> and <\/pasted_content>`) {
+		t.Errorf("sent text should be escaped, got:\n%s", sent)
+	}
+	if strings.Contains(sent, "<pasted_content>") || strings.Contains(sent, "</pasted_content>") {
+		t.Errorf("sent text still holds raw tag:\n%s", sent)
+	}
+	// ReadCheckedFile trims one trailing newline; the key hashes that unescaped text (not the escaped text).
+	trimmed := strings.TrimSuffix(raw, "\n")
+	wantKey := "horde-tell-" + repo.Sum("me-1\x00peer-1\x00" + repo.Sum(trimmed))[:24]
+	if !strings.Contains(sent, "--idempotency-key "+wantKey+" ") {
+		t.Errorf("idempotency key changed: want %s in:\n%s", wantKey, sent)
 	}
 }

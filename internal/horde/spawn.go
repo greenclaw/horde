@@ -126,18 +126,35 @@ func spawnExisting(p beckPlan, found []beckRow, file string, stdout, stderr io.W
 	if err != nil {
 		return fail("message file: %v", err)
 	}
+	// a key of this wake's own: agent-deck replays a key for 7 days, and the same text may be a new order tomorrow
+	key := fmt.Sprintf("horde-wake-%s-%d", s.ID, time.Now().UnixNano())
+	repeatFile := file
+	if escaped := deck.EscapePastedContentTag(string(text)); escaped != string(text) {
+		data, err := repo.DataDir()
+		if err == nil {
+			dir := filepath.Join(data, "beck")
+			if err = os.MkdirAll(dir, 0o700); err == nil {
+				repeatFile = filepath.Join(dir, key+".txt")
+				err = os.WriteFile(repeatFile, []byte(escaped), 0o600)
+			}
+		}
+		if err != nil {
+			return fail("cannot write escaped wake message: %v", err)
+		}
+	}
 	beckWarnLeads(p.main, s.profile, stdout)
 	out, err := deck.Run(".", deck.DeckArgs(s.profile, "session", "start", s.ID, "--json")...)
 	if err != nil {
+		if repeatFile != file {
+			_ = os.Remove(repeatFile)
+		}
 		return fail("session %s (%s) did not start, no message was sent: %v; if its tmux session still runs, the owner decides on agent-deck -p %s session restart %s", s.Title, s.ID, err, s.profile, s.ID)
 	}
 	if err := beckLog(p.main, "wake", s.ID, s.Title); err != nil {
 		fmt.Fprintln(stderr, "horde spawn: log:", err)
 	}
-	// a key of this wake's own: agent-deck replays a key for 7 days, and the same text may be a new order tomorrow
-	key := fmt.Sprintf("horde-wake-%s-%d", s.ID, time.Now().UnixNano())
 	repeat := func() string {
-		return fmt.Sprintf("agent-deck -p %s session send --queue --json --idempotency-key %s --message-file %s %s", s.profile, key, beckQuote(file), s.ID)
+		return fmt.Sprintf("agent-deck -p %s session send --queue --json --idempotency-key %s --message-file %s %s", s.profile, key, beckQuote(repeatFile), s.ID)
 	}
 	var st struct{ Status string }
 	_ = json.Unmarshal([]byte(out), &st) // the send below is the proof; only a queued start needs this answer
@@ -150,9 +167,11 @@ func spawnExisting(p beckPlan, found []beckRow, file string, stdout, stderr io.W
 	// before the wait: a caller killed in it still has the key
 	fmt.Fprintf(stdout, "spawn: sending the message; without a result below, repeat it only with this command (horde tell would send it twice)%s: %s\n", ownerNote(), repeat())
 	// one bound for the send and its status checks, as in runTell: each call may run up to repo.DoneTimeout
+	sess := s.session()
+	sess.Tool = s.Tool
 	done := make(chan [2]string, 1)
 	go func() {
-		id, err := deck.SendQueuedKey(s.session(), string(text), key)
+		id, err := deck.SendQueuedKey(sess, string(text), key)
 		if err != nil {
 			done <- [2]string{"uncertain (agent-deck session send: " + repo.OneLine(err.Error(), 200) + ")"}
 			return
@@ -167,6 +186,9 @@ func spawnExisting(p beckPlan, found []beckRow, file string, stdout, stderr io.W
 		result[0] = "uncertain (agent-deck did not answer in time)"
 	}
 	if result[0] == "delivered" {
+		if repeatFile != file {
+			_ = os.Remove(repeatFile)
+		}
 		fmt.Fprintf(stdout, "spawn: woke %s, message delivered\n", s.Title)
 		return 0
 	}
