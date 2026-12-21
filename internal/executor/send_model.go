@@ -91,11 +91,11 @@ func switchModel(dir string, sess deck.DeckSession, model, reason string, stderr
 
 // switchRow runs the switch and records its attempt. A failed persist step is only a warning.
 func switchRow(dir string, sess deck.DeckSession, row SendRow, model string, stderr interface{ Write([]byte) (int, error) }) string {
-	why := runModelCommand(sess, model)
+	why := runSlashCommand(sess, switchTimeout, "/model "+model, "--json", "--wait-idle", switchWaitIdle)
 	row.Kind, row.Model, row.SendID = "model", model, ""
 	if why == "" {
 		row.Result = "switched"
-		if out, errOut, err := deckRun(sess, "session", "set", sess.ID, "model", model); err != nil {
+		if out, errOut, err := deckRun(sess, switchTimeout, "session", "set", sess.ID, "model", model); err != nil {
 			f := FoldLines(err.Error() + ": " + out + errOut)
 			row.Result += "; set failed: " + f
 			fmt.Fprintln(stderr, "horde: warning: session set model "+model+" failed:", f)
@@ -110,9 +110,10 @@ func switchRow(dir string, sess deck.DeckSession, row SendRow, model string, std
 	return why
 }
 
-// runModelCommand returns "" when agent-deck's verdict says the switch succeeded, else why not.
-func runModelCommand(sess deck.DeckSession, model string) string {
-	out, errOut, err := deckRun(sess, "session", "command", sess.ID, "/model "+model, "--json", "--wait-idle", switchWaitIdle)
+// runSlashCommand runs a slash command in sess through agent-deck and returns "" when its verdict says the command
+// succeeded, else why not.
+func runSlashCommand(sess deck.DeckSession, limit time.Duration, command string, opts ...string) string {
+	out, errOut, err := deckRun(sess, limit, append([]string{"session", "command", sess.ID, command}, opts...)...)
 	var v struct {
 		OK    *bool  `json:"ok"`
 		Error string `json:"error"`
@@ -131,9 +132,9 @@ func runModelCommand(sess deck.DeckSession, model string) string {
 	return "verdict is not ok: " + FoldLines(out+errOut)
 }
 
-// deckRun runs agent-deck in sess's profile and returns stdout and stderr apart.
-func deckRun(sess deck.DeckSession, args ...string) (stdout, stderr string, err error) {
-	ctx, cancel := context.WithTimeout(context.Background(), switchTimeout)
+// deckRun runs agent-deck in sess's profile, for at most limit, and returns stdout and stderr apart.
+func deckRun(sess deck.DeckSession, limit time.Duration, args ...string) (stdout, stderr string, err error) {
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "agent-deck", deck.DeckArgs(sess.Profile, args...)...)
 	cmd.Env = deck.Env()
@@ -142,6 +143,9 @@ func deckRun(sess deck.DeckSession, args ...string) (stdout, stderr string, err 
 	err = cmd.Run()
 	if errors.Is(err, exec.ErrWaitDelay) {
 		err = nil
+	}
+	if err != nil && ctx.Err() != nil {
+		err = fmt.Errorf("no answer within %s: %w", limit, err)
 	}
 	return out.String(), errOut.String(), err
 }
