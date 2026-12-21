@@ -414,7 +414,7 @@ func launchBranch(main, base, branch string, stderr io.Writer) (tip string, crea
 }
 
 var (
-	branchPrefixKeyRe = regexp.MustCompile(`^branch_prefix\s*=`)
+	branchPrefixKeyRe = regexp.MustCompile(`(?i)branch_prefix["']?\s*=`) // any spelling of the key: agent-deck's TOML reader ignores case
 	branchPrefixRe    = regexp.MustCompile(`^branch_prefix\s*=\s*(?:"([^"\\]*)"|'([^']*)')\s*(?:#.*)?$`)
 )
 
@@ -422,7 +422,8 @@ var (
 // itself uses: it prints the prefix nowhere, but config get names that file (probed 2026-12-21, v1.16.46). A failed call,
 // an answer without the path, a file or a branch_prefix line it cannot read is an error, so the launch stops before horde
 // creates a branch of another name; a file that does not exist sets no prefix.
-// ponytail: a line scan of one TOML key (basic and literal strings, no escapes), until agent-deck prints the prefix
+// ponytail: a line scan of one TOML key (basic and literal strings, no escapes; another spelling of the key refuses), until
+// agent-deck prints the prefix
 func worktreeBranchPrefix(profile string) (string, error) {
 	args := deck.DeckArgs(profile, "config", "get", "theme", "--json") // any key does: the answer's path is the file
 	out, err := deck.Run(".", args...)
@@ -430,7 +431,8 @@ func worktreeBranchPrefix(profile string) (string, error) {
 		return "", fmt.Errorf("cannot ask agent-deck for its config file: %w", err)
 	}
 	var answer struct{ Path string }
-	if err := json.Unmarshal([]byte(out), &answer); err != nil || !filepath.IsAbs(answer.Path) {
+	// text agent-deck printed before its JSON is skipped, as in its launch answer
+	if err := json.NewDecoder(strings.NewReader(out[max(strings.Index(out, "{"), 0):])).Decode(&answer); err != nil || !filepath.IsAbs(answer.Path) {
 		return "", fmt.Errorf("agent-deck %s: no config file path in %q", strings.Join(args, " "), repo.OneLine(out, 200))
 	}
 	path := answer.Path
@@ -445,11 +447,11 @@ func worktreeBranchPrefix(profile string) (string, error) {
 			section, _, _ = strings.Cut(strings.ReplaceAll(line, " ", ""), "]")
 			continue
 		}
-		if section != "[worktree" || !branchPrefixKeyRe.MatchString(line) {
+		if section == "[fork" || strings.HasPrefix(line, "#") || !branchPrefixKeyRe.MatchString(line) { // [fork] has a key of that name
 			continue
 		}
 		m := branchPrefixRe.FindStringSubmatch(line)
-		if m == nil {
+		if m == nil || section != "[worktree" { // a dotted or quoted key, an inline table: refused, never taken as unset
 			return "", fmt.Errorf("cannot read agent-deck's branch prefix in %s: %s", path, line)
 		}
 		return os.ExpandEnv(m[1] + m[2]), nil
