@@ -226,17 +226,17 @@ func RunGate(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if bad > 0 {
 		fmt.Fprintf(stdout, "sends.jsonl: %d unreadable row(s) skipped\n", bad)
 	}
-	var riskAt time.Time
+	var risk sentRow // the last proven delivery, else the last possible one: an unproven resend does not undo a proven one
 	for _, r := range rows {
-		if filepath.Base(r.File) == riskName {
-			riskAt = r.at
+		if filepath.Base(r.File) == riskName && (r.Proven() || !risk.Proven()) {
+			risk = r
 		}
 	}
-	if riskAt.IsZero() && bad > 0 { // one of them may be the delivery: never send the list twice
+	if risk.at.IsZero() && bad > 0 { // one of them may be the delivery: never send the list twice
 		fmt.Fprintf(stdout, "risk list: failed (sends.jsonl has %d unreadable row(s), one may be its delivery; repair or remove them)\ngate: incomplete (risk list: sends.jsonl unreadable)\n", bad)
 		return 2
 	}
-	if riskAt.IsZero() {
+	if risk.at.IsZero() {
 		fmt.Fprintf(stdout, "gate: phase risk list, head %.7s\n", g.head)
 		return g.riskPhase()
 	}
@@ -244,17 +244,26 @@ func RunGate(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if err != nil {
 		return refuse("stop-check.json has no readable checked_at; the executor must claim completion again")
 	}
-	if !claimed.Truncate(time.Second).After(riskAt) { // a send row has whole seconds
+	answers := func(r sentRow) bool { return claimed.Truncate(time.Second).After(r.at) } // a send row has whole seconds
+	if !answers(risk) {
+		if !risk.Proven() { // it may never arrive: waiting would never end
+			return g.lead("risk list delivery unproven: look, then send it again with horde send")
+		}
 		fmt.Fprintln(stdout, "waiting for the executor's answers to the risk list\nrisk list: waiting for answers\ngate: waiting")
 		return 0
 	}
-	if r, ok := lastRound(rows); ok && !claimed.Truncate(time.Second).After(r.at) {
-		if r.Result != "landed" && !strings.HasPrefix(r.Result, "delivered") { // it may never arrive: waiting would never end
-			fmt.Fprintf(stdout, "gate: lead decides (fix round %s delivery unproven: look, then send it again with horde send)\n", executor.FixRoundFile.FindStringSubmatch(filepath.Base(r.File))[1])
-			return 3
+	if r, ok := lastRound(rows); ok {
+		n := executor.FixRoundFile.FindStringSubmatch(filepath.Base(r.File))[1]
+		switch {
+		case answers(r) && (r.Proven() || r.Head != "" && r.Head != g.head && r.Head != g.claimed):
+		case answers(r): // without a commit nothing shows that the executor saw the round
+			return g.lead("fix round " + n + " delivery unproven and the claim shows no commit since the send: read the executor's answers; send the round again with horde send only when it is not in its transcript")
+		case !r.Proven(): // it may never arrive: waiting would never end
+			return g.lead("fix round " + n + " delivery unproven: look, then send it again with horde send")
+		default:
+			fmt.Fprintf(stdout, "waiting for the executor's answers to %s\ngate: waiting for the fix round\n", filepath.Base(r.File))
+			return 0
 		}
-		fmt.Fprintf(stdout, "waiting for the executor's answers to %s\ngate: waiting for the fix round\n", filepath.Base(r.File))
-		return 0
 	}
 	fmt.Fprintf(stdout, "gate: phase review, head %.7s\n", g.head)
 	return g.reviewPhase(kinds, model, rows, bad)
@@ -486,8 +495,9 @@ type sentRow struct {
 	at time.Time
 }
 
-// deliveredRows are the messages of sends.jsonl that reached the executor (or, for a fix round, may have), oldest first, and how many rows could not be
-// read: a line that is not JSON, or a delivered message whose time does not parse.
+// deliveredRows are the messages of sends.jsonl that reached the executor (or, for a fix round or the risk list, may
+// have), oldest first, and how many rows could not be read: a line that is not JSON, or a delivered message whose time
+// does not parse. A row is written at the verdict and dated by the arrival, so two sends at once can be out of order.
 func deliveredRows(dir string) (rows []sentRow, bad int, err error) {
 	data, err := os.ReadFile(filepath.Join(dir, "sends.jsonl"))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -499,7 +509,7 @@ func deliveredRows(dir string) (rows []sentRow, bad int, err error) {
 		case strings.TrimSpace(line) == "":
 		case json.Unmarshal([]byte(line), &r) != nil:
 			bad++
-		case r.Kind == "message" && (r.Result == "landed" || strings.HasPrefix(r.Result, "delivered") || maySent(r)):
+		case r.Kind == "message" && (r.Proven() || maySent(r)):
 			at, err := time.Parse(time.RFC3339, r.At)
 			if err != nil {
 				bad++
@@ -508,6 +518,7 @@ func deliveredRows(dir string) (rows []sentRow, bad int, err error) {
 			rows = append(rows, sentRow{r, at})
 		}
 	}
+	slices.SortStableFunc(rows, func(a, b sentRow) int { return a.at.Compare(b.at) })
 	return rows, bad, nil
 }
 

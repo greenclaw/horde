@@ -81,6 +81,18 @@ func (r *minorRig) markRiskDelivered(t *testing.T) {
 
 func (r *minorRig) fakeDeckInterruptOnSend(t *testing.T) {
 	t.Helper()
+	r.fakeDeck(t, `"session send")
+	touch "$FAKE/sending"
+	i=0
+	while [ ! -f "$FAKE/sent-sig" ] && [ $i -lt 100 ]; do sleep 0.05; i=$((i+1)); done
+	echo "interrupted" >&2
+	exit 1
+	;;`)
+}
+
+// fakeDeck puts an agent-deck on PATH that knows the executor's live session; send is its case branches for a send.
+func (r *minorRig) fakeDeck(t *testing.T, send string) {
+	t.Helper()
 	put := func(name string, row map[string]string) {
 		b, err := json.Marshal([]map[string]string{row})
 		if err != nil {
@@ -95,13 +107,7 @@ if [ "$1" = "-p" ]; then shift 2; fi
 case "$1 $2" in
 `+testkit.DeckProfileCase+`"list --json") if [ "$3" = "-all" ]; then cat "$FAKE/all.json"; else cat "$FAKE/profile.json"; fi ;;
 "session output") echo ready ;;
-"session send")
-	touch "$FAKE/sending"
-	i=0
-	while [ ! -f "$FAKE/sent-sig" ] && [ $i -lt 100 ]; do sleep 0.05; i=$((i+1)); done
-	echo "interrupted" >&2
-	exit 1
-	;;
+`+send+`
 *) exit 2 ;;
 esac
 `)

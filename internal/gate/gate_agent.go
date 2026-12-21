@@ -823,10 +823,12 @@ func (g *gateRun) sendRound(path string, n int, sent string, failed func(string)
 	return 0
 }
 
-// maySent: a fix round whose send was neither refused nor failed (uncertain, say) may have reached the executor, so it
-// counts as sent: its number is taken, it counts toward the round limit and its file is never rewritten.
+// maySent: a fix round or risk list whose send was neither refused nor failed (uncertain, say) may have reached the
+// executor, so it counts as sent: the gate does not send it again, and a round's number is taken, it counts toward the
+// round limit and its file is never rewritten.
 func maySent(r executor.SendRow) bool {
-	return executor.FixRoundFile.MatchString(filepath.Base(r.File)) && !strings.HasPrefix(r.Result, "refused") && !strings.HasPrefix(r.Result, "failed")
+	name := filepath.Base(r.File)
+	return (name == riskName || executor.FixRoundFile.MatchString(name)) && !strings.HasPrefix(r.Result, "refused") && !strings.HasPrefix(r.Result, "failed")
 }
 
 // lastRound is the last fix-round file that reached the executor, whoever wrote it.
