@@ -299,24 +299,8 @@ func TestBeckGitDenyRules(t *testing.T) {
 			t.Errorf("%q is denied", cmd)
 		}
 	}
-	role := testkit.Read(t, p.role)
-	for _, want := range []string{"Never run git merge, pull, checkout, reset or rebase in any tree", "horde sync updates the main checkout",
-		"claude-policy session with horde tell", "never to another peer session"} {
-		if !strings.Contains(role, want) {
-			t.Errorf("role text lacks %q: %s", want, role)
-		}
-	}
-	if !slices.Contains(beckExcluded, "horde sync *") || !slices.Contains(beckExcluded, "horde sync") {
-		t.Errorf("excludedCommands lacks horde sync *")
-	}
-}
-
-// git runs the program these options name, and git fetch and git push run outside the sandbox (t:#284). The shortest
-// spellings git 2.54.0 accepts are --upl (fetch), --rece and --e (push).
-func TestBeckGitDenyProgramOptions(t *testing.T) {
-	denied := func(cmd string) bool {
-		return slices.ContainsFunc(beckGitDeny(), func(r string) bool { return bashRuleMatches(r, cmd) })
-	}
+	// git runs the program these options name, and git fetch and git push run outside the sandbox (t:#284). The shortest
+	// spellings git 2.54.0 accepts are --upl (fetch), --rece and --e (push).
 	for sub, opts := range map[string][]string{"fetch": {"--upl", "--upload-pack"}, "push": {"--rece", "--receive-pack", "--e", "--exec"}} {
 		for _, o := range opts {
 			for _, cmd := range []string{"git " + sub + " " + o + "=true .", "git " + sub + " " + o + " true .",
@@ -334,6 +318,16 @@ func TestBeckGitDenyProgramOptions(t *testing.T) {
 		if denied(cmd) {
 			t.Errorf("%q is denied", cmd)
 		}
+	}
+	role := testkit.Read(t, p.role)
+	for _, want := range []string{"Never run git merge, pull, checkout, reset or rebase in any tree", "horde sync updates the main checkout",
+		"claude-policy session with horde tell", "never to another peer session"} {
+		if !strings.Contains(role, want) {
+			t.Errorf("role text lacks %q: %s", want, role)
+		}
+	}
+	if !slices.Contains(beckExcluded, "horde sync *") || !slices.Contains(beckExcluded, "horde sync") {
+		t.Errorf("excludedCommands lacks horde sync *")
 	}
 }
 

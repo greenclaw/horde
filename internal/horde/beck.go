@@ -490,6 +490,7 @@ var beckGitSubs = []string{"merge", "pull", "checkout", "switch", "reset", "reba
 // git fetch and git push run outside the sandbox (beckExcluded), so their options that name a program to run are denied
 // too (observed 2026-12-20: git fetch --upload-pack='<command>' . ran it). Each prefix is the shortest abbreviation git
 // 2.54.0 accepts, so the longer spellings and --opt=value match as well. No git -C form: such a line stays sandboxed.
+// Claude Code 2.1.353 also refused a double-quoted --upload-pack= and one split by a backslash (probed 2026-12-21).
 func beckGitDeny() []string {
 	var out []string
 	for _, s := range beckGitSubs {
