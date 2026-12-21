@@ -299,6 +299,26 @@ func TestBeckGitDenyRules(t *testing.T) {
 			t.Errorf("%q is denied", cmd)
 		}
 	}
+	// git runs the program these options name, and git fetch and git push run outside the sandbox (t:#284). The shortest
+	// spellings git 2.54.0 accepts are --upl (fetch), --rece and --e (push).
+	for sub, opts := range map[string][]string{"fetch": {"--upl", "--upload-pack"}, "push": {"--rece", "--receive-pack", "--e", "--exec"}} {
+		for _, o := range opts {
+			for _, cmd := range []string{"git " + sub + " " + o + "=true .", "git " + sub + " " + o + " true .",
+				"git " + sub + " --prune " + o + "=true origin", "git " + sub + " origin " + o + " true"} {
+				if !denied(cmd) {
+					t.Errorf("%q is not denied", cmd)
+				}
+			}
+		}
+	}
+	for _, cmd := range []string{"git fetch", "git fetch .", "git fetch origin", "git fetch origin main", "git fetch --prune origin",
+		"git fetch --update-head-ok origin main", "git fetch origin fix--upload-pack", "git push", "git push -u origin feature/task/X",
+		"git push --force-with-lease origin feature/task/X", "git push --recurse-submodules=check origin main",
+		"git push origin fix--exec", "git push origin fix--receive-pack", "git push origin --delete old"} {
+		if denied(cmd) {
+			t.Errorf("%q is denied", cmd)
+		}
+	}
 	role := testkit.Read(t, p.role)
 	for _, want := range []string{"Never run git merge, pull, checkout, reset or rebase in any tree", "horde sync updates the main checkout",
 		"claude-policy session with horde tell", "never to another peer session"} {
