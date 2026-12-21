@@ -207,6 +207,10 @@ func shipRun(args []string, out io.Writer) (code int) {
 		return fail("MERGE NOT IN MAIN", 2)
 	}
 	target := installTarget(repo, head, out)
+	if ctx.Err() != nil {
+		say("interrupted while waiting for CI on main: pr:#%s is merged but not installed; rerun the same command", pr)
+		return 3
+	}
 	if target == "" {
 		return fail("MAIN CHECKS FAILED", 2)
 	}

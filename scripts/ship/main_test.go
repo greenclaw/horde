@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -1201,6 +1202,23 @@ func TestMainRunWithoutResultInstallsWithLocalTests(t *testing.T) {
 				t.Errorf("waited %v, want about %v", got, c.min)
 			}
 		})
+	}
+}
+
+// A signal during the wait on main is no CI failure: the output says the PR is merged and the last line is INTERRUPTED.
+func TestInterruptedMainRunWaitIsNoFailedCheck(t *testing.T) {
+	r := newRig(t)
+	t.Setenv("FAKE_STATE", "MERGED")
+	r.runs(ciRun("in_progress", ""))
+	old := ctx
+	c, cancel := context.WithCancel(context.Background())
+	ctx = c
+	t.Cleanup(func() { cancel(); ctx = old })
+	sleep = func(time.Duration) { cancel() } // newRig's cleanup restores it
+	out := r.do(3, "INTERRUPTED")
+	r.madeOnly("")
+	if strings.Contains(out, "MAIN CHECKS FAILED") || !strings.Contains(out, "pr:#7 is merged but not installed; rerun the same command") {
+		t.Errorf("%s", out)
 	}
 }
 

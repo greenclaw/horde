@@ -29,5 +29,11 @@ jobs:
         run: go vet ./...
       - name: go test
         run: go test -timeout 30m ./...
+      - name: macOS-only tests ran, none skipped
+        if: runner.os == 'macOS'  # Linux skips them, so this run is their only one before horde-ship installs
+        run: |
+          out=$(go test -count=1 -v -run '^(TestSyncSandboxedNewPath|TestInstallManagedPlist|TestStopRecognisesBriefPathInAnotherLetterCase)$' ./internal/horde) || { echo "$out"; exit 1; }
+          echo "$out"
+          test "$(echo "$out" | grep -c '^--- PASS: ')" = 3
       - name: go build
         run: go build ./...
