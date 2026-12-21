@@ -724,7 +724,9 @@ func withoutHint(stderr string) string {
 // untestedByPR says why the pull request's own CI run did not test exactly the files of head, its merge commit; "" when it
 // passed on them. That run tests prHead merged with main as it was then, so equal trees are not enough (a commit made and
 // reverted on main while the pull request was open leaves none): prHead must also have held the main it was merged into.
-// Accepted limit: a main force-pushed while the pull request was open passes these checks with a run that tested the old main.
+// Accepted limits: a main force-pushed while the pull request was open passes these checks with a run that tested the old
+// main; and a run names no base, so one of the same head against another base (a pull request retargeted to main, or a
+// second one) is taken for the run against main.
 func untestedByPR(root, slug, head, prHead string, out io.Writer) string {
 	if prHead == "" {
 		return "the head of the pull request cannot be read"
