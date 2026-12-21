@@ -287,7 +287,7 @@ func TestSendInterruptedDuringCompaction(t *testing.T) {
 	testkit.Executable(t, filepath.Join(r.fake, "on-compact"), fmt.Sprintf("#!/bin/sh\nkill -TERM %d\nexec sleep 3\n", os.Getpid()))
 	r.round(1, "- [review] x\n")
 	code, _, errOut := r.run(r.taskDir, "fix-round-1.md")
-	if code != 1 || r.sent() || !strings.Contains(errOut, "horde: send refused: interrupted during the compaction\n") {
+	if code != 1 || r.sent() || !strings.Contains(errOut, "horde: send refused: interrupted during the compaction; /compact may still be running in the session, send again after it ends\n") {
 		t.Fatalf("exit %d, sent %v, stderr %q", code, r.sent(), errOut)
 	}
 	rows := r.rows()

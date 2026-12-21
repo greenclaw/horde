@@ -125,7 +125,8 @@ func RunSend(args []string, stdout, stderr io.Writer) int {
 				return 1
 			}
 			if ctx.Err() != nil {
-				refuseSend(dir, row, errors.New("interrupted during the compaction"), "", stderr)
+				refuseSend(dir, row, errors.New("interrupted during the compaction"),
+					"; /compact may still be running in the session, send again after it ends", stderr) // only the agent-deck client was stopped
 				return 1
 			}
 			stop()
