@@ -486,10 +486,18 @@ var beckGitSubs = []string{"merge", "pull", "checkout", "switch", "reset", "reba
 // deny rule matches the command text, so git -c k=v <sub> and sh -c '...' pass (probed on Claude Code 2.1.351, 2026-12-17:
 // env git, /usr/bin/git, VAR=x git, timeout, command and compound lines were refused). The space after <sub> keeps git merge-base and
 // git merge-tree allowed; git -C <dir> <other> ... <sub> ... (a word equal to <sub> later on the line) is refused too.
+//
+// git fetch and git push run outside the sandbox (beckExcluded), so their options that name a program to run are denied
+// too (observed 2026-12-20: git fetch --upload-pack='<command>' . ran it). Each prefix is the shortest abbreviation git
+// 2.54.0 accepts, so the longer spellings and --opt=value match as well. No git -C form: such a line stays sandboxed.
 func beckGitDeny() []string {
 	var out []string
 	for _, s := range beckGitSubs {
 		out = append(out, "Bash(git "+s+" *)", "Bash(git -C * "+s+" *)", "Bash(git -C * "+s+")")
+	}
+	for _, o := range []string{"fetch --upl", "push --rece", "push --e"} {
+		sub, opt, _ := strings.Cut(o, " ")
+		out = append(out, "Bash(git "+sub+" "+opt+"*)", "Bash(git "+sub+" * "+opt+"*)")
 	}
 	return out
 }
