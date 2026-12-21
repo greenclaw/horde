@@ -112,10 +112,7 @@ func TestLaunchAgyRefusesWhatTheSendWouldRefuse(t *testing.T) {
 	want := map[string]string{"branch prefix": "agent-deck branch_prefix \"me/\"", "stale status.json": "status.json is an earlier executor's look at 0123456"}
 	for name, setup := range map[string]func(f *beckFake, task string){
 		"branch prefix": func(f *beckFake, task string) {
-			if err := os.MkdirAll(filepath.Join(f.home, ".agent-deck"), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			testkit.Write(t, filepath.Join(f.home, ".agent-deck", "config.toml"), "[worktree]\nbranch_prefix = \"me/\"\n")
+			f.config("[worktree]\nbranch_prefix = \"me/\"\n")
 		},
 		"stale status.json": func(f *beckFake, task string) {
 			testkit.Write(t, filepath.Join(task, "status.json"), `{"at":"2026-12-01T00:00:00Z","head":"0123456789abcdef0123456789abcdef01234567"}`)
