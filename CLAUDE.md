@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+Guidance for Claude Code when working in this repository.
 
 ## What this is
 
@@ -15,13 +15,13 @@ Nothing pushed to GitHub (code, tests, docs, commit messages, branch names, issu
 ## Checks and build
 
 ```bash
-go vet ./... && go test ./...        # tests and vet (see .horde/profile.md for full lint)
+go vet ./... && go test ./...  # tests + vet (.horde/profile.md has full lint)
 go test -run TestBareRepository ./...  # one test
-make build                           # builds bin/horde from ./cmd/horde in the working tree
-make install                         # tests, build, copy to ~/.local/bin/horde (the `horde` on PATH)
+make build                     # builds bin/horde from ./cmd/horde
+make install                   # tests, build, copy to ~/.local/bin/horde
 ```
 
-`horde` is the installed copy; it lags the code until `make install`. To try uncommitted changes, run `bin/horde ...`. Run `horde --help` (`internal/horde/main.go`) for CLI subcommands.
+`horde` lags uncommitted code until `make install`; test changes with `bin/horde ...` (`horde --help` in `internal/horde/main.go`).
 
 ## Conventions and boundaries
 
@@ -38,7 +38,8 @@ make install                         # tests, build, copy to ~/.local/bin/horde 
 
 ## Package guides
 
-Read the guide for every package you touch, review, or call into (gate reviewers and non-Claude harnesses do not load nested files automatically):
+Put package notes in that package's `CLAUDE.md` and routine behaviour in Go doc comments; this file stays <= 8192 characters (`TestCoreClaudeMD`, `internal/horde/claude_md_test.go`).
+Read each package's guide when touching, reviewing, or calling it (gate reviewers and other harnesses do not load nested files):
 
 - `internal/horde/CLAUDE.md`: `init`, `install`, `dispatcher`/`beck`, `profile set`, `launch`, `spawn`, `tell`, `sync`, `adopt`, `commit`.
 - `internal/repo/CLAUDE.md`: shared git, profile, checked-file, effective-base, semver, merge/carry and process helpers.
