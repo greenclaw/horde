@@ -10,7 +10,11 @@ permissions:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false  # a failure on one system must not hide the result on the other
+      matrix:
+        os: [ubuntu-latest, macos-latest]  # some tests need macOS: horde-ship installs without local tests on this run's word
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -24,6 +28,15 @@ jobs:
       - name: go vet
         run: go vet ./...
       - name: go test
-        run: go test ./...
+        if: runner.os != 'macOS'
+        run: go test -timeout 30m ./...
+      - name: go test, no test skipped
+        if: runner.os == 'macOS'  # what macOS skips ran nowhere, and horde-ship installs on this run's word
+        shell: bash  # with pipefail
+        run: |
+          go test -timeout 30m -v ./... | tee "$RUNNER_TEMP/test.log"
+          if grep -e '--- SKIP: ' "$RUNNER_TEMP/test.log" | grep -vE ' (TestLiveEscalation|TestLiveReviewerSchema) '; then
+            echo "skipped on macOS (only the opt-in HORDE_LIVE_* tests may skip)"; exit 1
+          fi
       - name: go build
         run: go build ./...
