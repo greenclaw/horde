@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -1247,6 +1248,16 @@ func TestTreeProvedByThePullRequestSkipsMainRun(t *testing.T) {
 			if r.count(prRunList) != 1 || r.count("gh run") != 1 || len(r.sleeps) != 0 || strings.Count(out, prURL) != 1 {
 				t.Errorf("sleeps %v\n%s\ncalls:\n%s", r.sleeps, out, strings.Join(r.calls(), "\n"))
 			}
+			// the fake git answers whatever revisions are asked, so the revisions that decide the skip are checked here
+			git := "git -C " + filepath.Join(r.dir, "root") + " "
+			for _, call := range []string{
+				"rev-parse " + mergeSha + "^2^{commit} " + mergeSha + "^{tree} " + prHead + "^{tree}",
+				"merge-base --is-ancestor " + mergeSha + "^1 " + mergeSha + "^2",
+			} {
+				if !slices.Contains(r.calls(), git+call) {
+					t.Errorf("no call %q in:\n%s", git+call, strings.Join(r.calls(), "\n"))
+				}
+			}
 		})
 	}
 }
@@ -1265,7 +1276,8 @@ func TestTreeNotProvedByThePullRequestWaitsOnMain(t *testing.T) {
 		"merge of another head":  {"FAKE_PR_HEAD", "5555555555555555555555555555555555555555", 0, "not a merge of " + prHead},
 		"head unreadable":        {"FAKE_HEAD_FAIL", "1", 0, "head of the pull request cannot be read"},
 		"tree unreadable":        {"FAKE_PR_HEAD", "", 0, "cannot be read"},
-		"no run":                 {"FAKE_PR_RUN", "[]", 1, "no CI run of " + prHead},
+		"no run":                 {"FAKE_PR_RUN", "[]", 1, "(no CI run of " + prHead + "): waiting"},
+		"head unusable":          {"FAKE_HEAD", "not-a-sha", 0, `gh pr view 7 -R o/r --json headRefOid -q .headRefOid gave no usable answer: "hint: `},
 		"run failed":             {"FAKE_PR_RUN", prRun(prHead, "completed", "failure"), 1, "ended failure (" + prURL + ")"},
 		"run cancelled":          {"FAKE_PR_RUN", prRun(prHead, "completed", "cancelled"), 1, "ended cancelled (" + prURL + ")"},
 		"run pending":            {"FAKE_PR_RUN", prRun(prHead, "in_progress", ""), 1, "not finished"},

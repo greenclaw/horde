@@ -208,7 +208,10 @@ func shipRun(args []string, out io.Writer) (code int) {
 	}
 	target, why := "install-only", "it is not the merge commit of pr:#"+pr
 	if head == sha {
-		prHead, _, _ := gh(shaRe, headArgs...)
+		prHead, o, answered := gh(shaRe, headArgs...)
+		if prHead == "" && answered {
+			fmt.Fprintln(out, unusable(headArgs, o))
+		}
 		why = untestedByPR(root, repo, head, prHead, out)
 	}
 	if why != "" {
@@ -798,7 +801,10 @@ func awaitRun(slug, head string, filter []string, wait bool, out io.Writer) (v s
 			return v, r, fmt.Sprintf("the CI run of %s ended %s (%s)", head, r.Conclusion, r.URL)
 		case "none":
 			unknown = 0
-			if !wait || elapsed >= noChecksLimit {
+			if !wait {
+				return v, r, "no CI run of " + head
+			}
+			if elapsed >= noChecksLimit {
 				return v, r, fmt.Sprintf("no CI run of %s after %s", head, elapsed.Round(time.Second))
 			}
 			waiting = "the CI run of " + head + " to start"
