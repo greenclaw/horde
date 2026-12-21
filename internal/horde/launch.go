@@ -414,7 +414,9 @@ func launchBranch(main, base, branch string, stderr io.Writer) (tip string, crea
 }
 
 var (
-	branchPrefixKeyRe = regexp.MustCompile(`(?i)branch_prefix["']?\s*=`) // any spelling of the key: agent-deck's TOML reader ignores case
+	// worktree.branch_prefix in any spelling (dotted, quoted, inline table; agent-deck's TOML reader ignores case), matched on
+	// the line behind its table's name, so a comment, a longer key and another table's key never match
+	branchPrefixKeyRe = regexp.MustCompile(`(?i)^["']?worktree["']?\s*(?:\.\s*|=\s*\{(?:[^#]*[\s,])?)["']?branch_prefix["']?\s*=`)
 	branchPrefixRe    = regexp.MustCompile(`^branch_prefix\s*=\s*(?:"([^"\\]*)"|'([^']*)')\s*(?:#.*)?$`)
 )
 
@@ -444,14 +446,15 @@ func worktreeBranchPrefix(profile string) (string, error) {
 	for _, line := range strings.Split(string(data), "\n") {
 		line = strings.TrimSpace(line)
 		if strings.HasPrefix(line, "[") {
-			section, _, _ = strings.Cut(strings.ReplaceAll(line, " ", ""), "]")
+			section, _, _ = strings.Cut(strings.NewReplacer("[", "", " ", "", `"`, "", "'", "").Replace(line), "]")
+			section += "."
 			continue
 		}
-		if section == "[fork" || strings.HasPrefix(line, "#") || !branchPrefixKeyRe.MatchString(line) { // [fork] has a key of that name
+		if !branchPrefixKeyRe.MatchString(section + line) {
 			continue
 		}
 		m := branchPrefixRe.FindStringSubmatch(line)
-		if m == nil || section != "[worktree" { // a dotted or quoted key, an inline table: refused, never taken as unset
+		if m == nil { // a dotted or quoted key, an inline table: refused, never taken as unset
 			return "", fmt.Errorf("cannot read agent-deck's branch prefix in %s: %s", path, line)
 		}
 		return os.ExpandEnv(m[1] + m[2]), nil

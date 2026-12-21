@@ -441,12 +441,18 @@ func TestWorktreeBranchPrefix(t *testing.T) {
 		t.Errorf("no config: %q %v", got, err)
 	}
 	for body, want := range map[string]string{
-		"[worktree]\n# branch_prefix = \"off/\"\n":                             "feature/",
-		"[fork]\nbranch_prefix = \"f/\"\n[worktree]\n  auto_cleanup = false\n": "feature/",
-		"[worktree]\n  branch_prefix = \"me/\"\n":                              "me/",
-		"[worktree]\nbranch_prefix = \"\"\n":                                   "",
-		"[worktree] # agent-deck worktrees\nbranch_prefix = 'me/' # mine\n":    "me/",
-		"bad = [worktree]\n[worktree]\nbranch_prefix = 'lit/'\n":               "lit/",
+		"[worktree]\n# branch_prefix = \"off/\"\n":                                              "feature/",
+		"[fork]\nbranch_prefix = \"f/\"\n[worktree]\n  auto_cleanup = false\n":                  "feature/",
+		"[worktree]\n  branch_prefix = \"me/\"\n":                                               "me/",
+		"[worktree]\nbranch_prefix = \"\"\n":                                                    "",
+		"[worktree] # agent-deck worktrees\nbranch_prefix = 'me/' # mine\n":                     "me/",
+		"[\"worktree\"]\nbranch_prefix = \"me/\"\n":                                             "me/",
+		"[Worktree]\nbranch_prefix = \"me/\"\n":                                                 "me/",
+		"[worktree]\nauto_cleanup = false # branch_prefix = \"no/\"\nbranch_prefix = \"me/\"\n": "me/",
+		"[worktree]\nold_branch_prefix = \"no/\"\npath_template = \"branch_prefix = x\"\n":      "feature/",
+		"worktree = { auto_cleanup = false } # branch_prefix = \"no/\"\n":                       "feature/",
+		"fork = { branch_prefix = \"f/\" }\n[other]\nbranch_prefix = \"no/\"\n":                 "feature/",
+		"bad = [worktree]\n[worktree]\nbranch_prefix = 'lit/'\n":                                "lit/",
 	} {
 		f.config(body)
 		if got, err := worktreeBranchPrefix("personal"); got != want || err != nil {
@@ -502,7 +508,7 @@ func TestWorktreeBranchPrefixRefusesOtherTOMLForms(t *testing.T) {
 		"worktree = { branch_prefix = \"me/\" }\n",
 		"[worktree]\n\"branch_prefix\" = \"me/\"\n",
 		"[worktree]\nBranch_Prefix = \"me/\"\n",
-		"[\"worktree\"]\nbranch_prefix = \"me/\"\n",
+		"worktree = { auto_cleanup = false, \"branch_prefix\" = \"me/\" }\n",
 	} {
 		f.config(body)
 		if got, err := worktreeBranchPrefix("personal"); err == nil || !strings.Contains(err.Error(), "cannot read agent-deck's branch prefix") {
