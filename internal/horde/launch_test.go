@@ -436,12 +436,9 @@ func TestLaunchReadsOddLaunchOutput(t *testing.T) {
 }
 
 func TestWorktreeBranchPrefix(t *testing.T) {
-	home := t.TempDir()
-	if got, err := worktreeBranchPrefix(home); got != "feature/" || err != nil {
+	f := newBeckFake(t)
+	if got, err := worktreeBranchPrefix("personal"); got != "feature/" || err != nil {
 		t.Errorf("no config: %q %v", got, err)
-	}
-	if err := os.MkdirAll(filepath.Join(home, ".agent-deck"), 0o755); err != nil {
-		t.Fatal(err)
 	}
 	for body, want := range map[string]string{
 		"[fork]\nbranch_prefix = \"f/\"\n[worktree]\n  auto_cleanup = false\n": "feature/",
@@ -450,34 +447,75 @@ func TestWorktreeBranchPrefix(t *testing.T) {
 		"[worktree] # agent-deck worktrees\nbranch_prefix = 'me/' # mine\n":    "me/",
 		"bad = [worktree]\n[worktree]\nbranch_prefix = 'lit/'\n":               "lit/",
 	} {
-		testkit.Write(t, filepath.Join(home, ".agent-deck", "config.toml"), body)
-		if got, err := worktreeBranchPrefix(home); got != want || err != nil {
+		f.config(body)
+		if got, err := worktreeBranchPrefix("personal"); got != want || err != nil {
 			t.Errorf("%q: got %q %v, want %q", body, got, err, want)
 		}
 	}
 	for _, line := range []string{"branch_prefix = \"a\\\\b/\"", "branch_prefix = me/", "branch_prefix = '''x/'''"} {
-		testkit.Write(t, filepath.Join(home, ".agent-deck", "config.toml"), "[worktree]\n"+line+"\n")
-		if _, err := worktreeBranchPrefix(home); err == nil || !strings.Contains(err.Error(), line) {
+		f.config("[worktree]\n" + line + "\n")
+		if _, err := worktreeBranchPrefix("personal"); err == nil || !strings.Contains(err.Error(), line) {
 			t.Errorf("%q: err %v", line, err)
 		}
 	}
 }
 
+// The prefix comes from the file agent-deck names, not from ~/.agent-deck/config.toml, and a branch that already starts
+// with it stays as it is, as in agent-deck (probed 2026-12-21, v1.16.46: branch_prefix "task/" gives task/T1).
+func TestLaunchBranchTakesAgentDecksPrefix(t *testing.T) {
+	for prefix, want := range map[string]string{"me/": "me/task/T1", "": "task/T1", "task/": "task/T1", "feature/": "feature/task/T1"} {
+		t.Run(prefix, func(t *testing.T) {
+			f, main, task := launchRepo(t)
+			if err := os.MkdirAll(filepath.Join(f.home, ".agent-deck"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			testkit.Write(t, filepath.Join(f.home, ".agent-deck", "config.toml"), "[worktree]\nbranch_prefix = \"legacy/\"\n")
+			f.config("[worktree]\nbranch_prefix = \"" + prefix + "\"\n")
+			var out, errb bytes.Buffer
+			run([]string{"launch", task, "--harness", "claude"}, &out, &errb) // the fake adds only feature/ trees: the exit is not this test's
+			if b := testkit.Git(t, main, "branch", "--list", "--format=%(refname:short)", "*task/T1"); b != want {
+				t.Errorf("branch %q, want %q: %s", b, want, errb.String())
+			}
+			if ch := f.changes(); len(ch) != 1 || !strings.Contains(strings.Join(ch[0], " "), "-w task/T1 ") {
+				t.Errorf("calls %q", ch)
+			}
+		})
+	}
+}
+
 func TestLaunchRefusesAnUnreadableBranchPrefix(t *testing.T) {
-	f, main, task := launchRepo(t)
-	if err := os.MkdirAll(filepath.Join(f.home, ".agent-deck"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	testkit.Write(t, filepath.Join(f.home, ".agent-deck", "config.toml"), "[worktree]\nbranch_prefix = me/\n")
-	var out, errb bytes.Buffer
-	if code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb); code != 1 || !strings.Contains(errb.String(), "branch_prefix = me/") {
-		t.Errorf("exit %d: %s%s", code, out.String(), errb.String())
-	}
-	if ch := f.changes(); len(ch) != 0 {
-		t.Errorf("agent-deck launched: %q", ch)
-	}
-	if b := testkit.Git(t, main, "branch", "--list", "*task/T1"); b != "" {
-		t.Errorf("branch created: %q", b)
+	const call = "agent-deck -p personal config get theme --json"
+	for name, c := range map[string]struct {
+		setup func(f *beckFake)
+		want  string
+	}{
+		"line":       {func(f *beckFake) { f.config("[worktree]\nbranch_prefix = me/\n") }, "branch_prefix = me/"},
+		"call fails": {func(f *beckFake) { f.t.Setenv("FAKE_CONFIGFAIL", "1") }, call},
+		"not JSON":   {func(f *beckFake) { testkit.Write(f.t, filepath.Join(f.dir, "config.json"), "theme = dark\n") }, call},
+		"no path":    {func(f *beckFake) { testkit.Write(f.t, filepath.Join(f.dir, "config.json"), "{\"key\":\"theme\"}\n") }, call},
+		"relative path": {func(f *beckFake) {
+			testkit.Write(f.t, filepath.Join(f.dir, "config.json"), "{\"path\":\"config.toml\"}\n")
+		}, call},
+		"unreadable file": {func(f *beckFake) { // a directory: unreadable for root too
+			if err := os.Mkdir(filepath.Join(f.dir, "config.toml"), 0o755); err != nil {
+				f.t.Fatal(err)
+			}
+		}, "config.toml"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, main, task := launchRepo(t)
+			c.setup(f)
+			var out, errb bytes.Buffer
+			if code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb); code != 1 || !strings.Contains(errb.String(), c.want) {
+				t.Errorf("exit %d, want %q: %s%s", code, c.want, out.String(), errb.String())
+			}
+			if ch := f.changes(); len(ch) != 0 {
+				t.Errorf("agent-deck launched: %q", ch)
+			}
+			if b := testkit.Git(t, main, "branch", "--list", "*task/T1"); b != "" {
+				t.Errorf("branch created: %q", b)
+			}
+		})
 	}
 }
 

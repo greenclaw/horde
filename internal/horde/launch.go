@@ -183,12 +183,19 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
-	// agent-deck reuses a branch of this name made beforehand (probed 2026-12-07); the post-launch check catches a change
-	prefix, err := worktreeBranchPrefix(home)
+	profile, err := deck.CallerProfile(profileFlag, main, false, stderr)
 	if err != nil {
 		return refuse("%v", err)
 	}
-	branch := prefix + "task/" + id
+	// agent-deck reuses a branch of this name made beforehand (probed 2026-12-07); the post-launch check catches a change
+	prefix, err := worktreeBranchPrefix(profile)
+	if err != nil {
+		return refuse("%v", err)
+	}
+	branch := "task/" + id
+	if !strings.HasPrefix(branch, prefix) { // agent-deck adds no prefix the branch already has (probed 2026-12-21)
+		branch = prefix + branch
+	}
 	for _, word := range brief.PushBranches() { // the ledger proves the push only on the tree's own branch
 		if word != branch {
 			return refuse("the Done-when push check names %s, but the task branch is %s: write git push -u origin %s or git push -u origin <your task branch>", word, branch, branch)
@@ -196,10 +203,6 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 	}
 	if agy && branch != "feature/task/"+id && branch != "task/"+id { // the task line goes out through horde send's lookup
 		return refuse("agent-deck branch_prefix %q: horde send finds an executor tree only on feature/task/%s or task/%s (deck.WorktreeByTask), so agy's task line could not be sent", prefix, id, id)
-	}
-	profile, err := deck.CallerProfile(profileFlag, main, false, stderr)
-	if err != nil {
-		return refuse("%v", err)
 	}
 	// agent-deck silently drops a session whose title or worktree already exists (any state), so it never launches one
 	if msg := existingSession(profile, id); msg != "" {
@@ -415,12 +418,26 @@ var (
 	branchPrefixRe    = regexp.MustCompile(`^branch_prefix\s*=\s*(?:"([^"\\]*)"|'([^']*)')\s*(?:#.*)?$`)
 )
 
-// worktreeBranchPrefix is agent-deck's [worktree] branch_prefix from its config.toml, "feature/" when unset; a
-// branch_prefix line it cannot read is an error, so the launch stops before horde creates a branch of another name.
-// ponytail: a line scan of one TOML key (basic and literal strings, no escapes); reads only ~/.agent-deck/config.toml
-func worktreeBranchPrefix(home string) (string, error) {
-	path := filepath.Join(home, ".agent-deck", "config.toml")
-	data, _ := os.ReadFile(path)
+// worktreeBranchPrefix is agent-deck's [worktree] branch_prefix, "feature/" when unset, from the config file agent-deck
+// itself uses: it prints the prefix nowhere, but config get names that file (probed 2026-12-21, v1.16.46). A failed call,
+// an answer without the path, a file or a branch_prefix line it cannot read is an error, so the launch stops before horde
+// creates a branch of another name; a file that does not exist sets no prefix.
+// ponytail: a line scan of one TOML key (basic and literal strings, no escapes), until agent-deck prints the prefix
+func worktreeBranchPrefix(profile string) (string, error) {
+	args := deck.DeckArgs(profile, "config", "get", "theme", "--json") // any key does: the answer's path is the file
+	out, err := deck.Run(".", args...)
+	if err != nil {
+		return "", fmt.Errorf("cannot ask agent-deck for its config file: %w", err)
+	}
+	var answer struct{ Path string }
+	if err := json.Unmarshal([]byte(out), &answer); err != nil || !filepath.IsAbs(answer.Path) {
+		return "", fmt.Errorf("agent-deck %s: no config file path in %q", strings.Join(args, " "), repo.OneLine(out, 200))
+	}
+	path := answer.Path
+	data, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("cannot read agent-deck's config file: %w", err)
+	}
 	section := ""
 	for _, line := range strings.Split(string(data), "\n") {
 		line = strings.TrimSpace(line)

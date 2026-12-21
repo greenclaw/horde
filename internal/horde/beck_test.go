@@ -19,7 +19,8 @@ import (
 // files in its directory: sessions.json (list --json -all), rows.json (list --json), current.json (session current; without
 // it, agent-deck's NOT_FOUND answer outside a session; FAKE_CURRENT_BROKEN=1 fails it otherwise); profile list knows
 // default, personal, work, mine, moved and caller. session show answers show.json, session start start.json, session send
-// keeps its stdin in sent and send-status answers the state in state.
+// keeps its stdin in sent and send-status answers the state in state. config get theme names config.toml in the fake's
+// directory (config, below), or answers config.json; FAKE_CONFIGFAIL=1 fails it.
 type beckFake struct {
 	t         *testing.T
 	dir, home string
@@ -48,6 +49,9 @@ func newBeckFake(t *testing.T) *beckFake {
 		"  [ -f \"$FAKE/current.json\" ] || { echo '{\"code\":\"NOT_FOUND\",\"error\":\"not in a tmux session\",\"success\":false}'; exit 1; }\n"+
 		"  cat \"$FAKE/current.json\" ;;\n"+
 		"\"profile list --json\") [ -z \"$FAKE_PROFILES\" ] || { echo \"{\\\"profiles\\\":$FAKE_PROFILES}\"; exit 0; }; echo '{\"profiles\":[{\"name\":\"default\"},{\"name\":\"personal\"},{\"name\":\"work\"},{\"name\":\"mine\"},{\"name\":\"moved\"},{\"name\":\"caller\"}]}' ;;\n"+
+		"\"config get theme\") [ -z \"$FAKE_CONFIGFAIL\" ] || { echo 'unknown command config' >&2; exit 1; }\n"+
+		"  [ ! -f \"$FAKE/config.json\" ] || { cat \"$FAKE/config.json\"; exit 0; }\n"+
+		"  echo \"{\\\"key\\\":\\\"theme\\\",\\\"path\\\":\\\"$FAKE/config.toml\\\"}\" ;;\n"+
 		"\"session show \"*) cat \"$FAKE/show.json\" ;;\n"+
 		"\"session start \"*) [ -z \"$FAKE_STARTFAIL\" ] || { echo 'already running' >&2; exit 1; }; cat \"$FAKE/start.json\" ;;\n"+
 		"\"session send \"*) cat >> \"$FAKE/sent\"; echo '{\"send_id\":\"s-1\"}' ;;\n"+
@@ -61,6 +65,12 @@ func newBeckFake(t *testing.T) *beckFake {
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
 	t.Setenv("AGENTDECK_PROFILE", "personal") // the profile every call names unless a test sets another
 	return f
+}
+
+// config writes the config file agent-deck names as its own: at neither of its real paths, so a path horde assumes fails.
+func (f *beckFake) config(body string) {
+	f.t.Helper()
+	testkit.Write(f.t, filepath.Join(f.dir, "config.toml"), body)
 }
 
 // calls are the logged agent-deck calls, a leading "-p <profile>" cut off.
