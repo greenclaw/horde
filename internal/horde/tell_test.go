@@ -384,7 +384,7 @@ func TestTellEscapesPastedContentAndKeepsKey(t *testing.T) {
 	}
 	// ReadCheckedFile trims one trailing newline; the key hashes that unescaped text (not the escaped text).
 	trimmed := strings.TrimSuffix(raw, "\n")
-	wantKey := "horde-tell-" + repo.Sum("me-1\x00peer-1\x00"+repo.Sum(trimmed))[:24]
+	wantKey := "horde-tell-" + repo.Sum("me-1\x00peer-1\x00" + repo.Sum(trimmed))[:24]
 	if !strings.Contains(sent, "--idempotency-key "+wantKey+" ") {
 		t.Errorf("idempotency key changed: want %s in:\n%s", wantKey, sent)
 	}
