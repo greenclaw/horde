@@ -399,9 +399,14 @@ func SendQueued(s DeckSession, msg string) (string, error) { return SendQueuedKe
 
 // SendQueuedKey is SendQueued with agent-deck's --idempotency-key when key is not empty: a repeat with the same key
 // and text returns the first send_id and types nothing (for 7 days after that send ends, a failed one included).
+// For Claude targets (Tool "" or "claude"), literal pasted_content tags are escaped as Claude Code stores them in its
+// transcript so agent-deck's transcript match succeeds; any caller-computed idempotency key stays unchanged.
 func SendQueuedKey(s DeckSession, msg, key string) (string, error) {
 	if s.Profile == "" {
 		return "", fmt.Errorf("agent-deck session %s: refused, its row names no profile", s.ID)
+	}
+	if s.Tool == "" || s.Tool == "claude" {
+		msg = escapePastedContentTag(msg)
 	}
 	args := DeckArgs(s.Profile, "session", "send", "--queue", "--json", "--message-file", "-")
 	if key != "" {
@@ -425,12 +430,74 @@ func SendQueuedKey(s DeckSession, msg, key string) (string, error) {
 	return r.SendID, nil
 }
 
+const pastedContentTag = "pasted_content"
+
+// escapePastedContentTag escapes literal pasted_content tags the way Claude Code does when storing a user message in
+// its transcript (probed 2026-12-21, Claude Code 2.1.353): any '<' not already followed by '\', followed by zero or
+// more non-[A-Za-z0-9_<>-] bytes and ASCII case-insensitive "pasted_content" not followed by [A-Za-z0-9_-], gets a '\'
+// immediately after '<'. Already-escaped tags and messages without the tag are returned byte for byte unchanged.
+func escapePastedContentTag(msg string) string {
+	var b strings.Builder
+	last := 0
+	for i := 0; i < len(msg); i++ {
+		if msg[i] != '<' {
+			continue
+		}
+		j := i + 1
+		if j < len(msg) && msg[j] == '\\' {
+			continue
+		}
+		for j < len(msg) && msg[j] != '<' && msg[j] != '>' && !isTagIdentByte(msg[j]) {
+			j++
+		}
+		end := j + len(pastedContentTag)
+		if end > len(msg) || !equalFoldASCII(msg[j:end], pastedContentTag) {
+			continue
+		}
+		if end < len(msg) && isTagIdentByte(msg[end]) {
+			continue
+		}
+		if b.Len() == 0 {
+			b.Grow(len(msg) + 4)
+		}
+		b.WriteString(msg[last : i+1])
+		b.WriteByte('\\')
+		last = i + 1
+	}
+	if last == 0 {
+		return msg
+	}
+	b.WriteString(msg[last:])
+	return b.String()
+}
+
+func isTagIdentByte(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-'
+}
+
+func equalFoldASCII(s, lower string) bool {
+	if len(s) != len(lower) {
+		return false
+	}
+	for i := 0; i < len(lower); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != lower[i] {
+			return false
+		}
+	}
+	return true
+}
+
 // DeckSession is one row of `agent-deck list --json -all`, which names the profile and gives no status.
 type DeckSession struct {
 	ID      string `json:"id"`
 	Title   string `json:"title"`
 	Path    string `json:"path"`
 	Claude  string `json:"claude_session_id"`
+	Tool    string `json:"tool"`
 	Profile string `json:"profile"`
 }
 
