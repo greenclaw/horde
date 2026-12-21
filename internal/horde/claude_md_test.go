@@ -2,6 +2,7 @@ package horde
 
 import (
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -39,23 +40,35 @@ func checkCoreClaudeMD(root string) []string {
 	}
 
 	existing := make(map[string]bool)
-	for _, pattern := range []string{
-		filepath.Join(root, "internal", "*", "CLAUDE.md"),
-		filepath.Join(root, "scripts", "*", "CLAUDE.md"),
-	} {
-		matches, err := filepath.Glob(pattern)
+	walkErr := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
-			errs = append(errs, fmt.Sprintf("glob %s: %v", pattern, err))
-			continue
+			errs = append(errs, fmt.Sprintf("walk %s: %v", p, err))
+			return nil
 		}
-		for _, m := range matches {
-			rel, err := filepath.Rel(root, m)
-			if err != nil {
-				errs = append(errs, fmt.Sprintf("rel %s: %v", m, err))
-				continue
+		if d.IsDir() {
+			switch d.Name() {
+			case ".git", ".worktrees", ".horde", "testdata":
+				return filepath.SkipDir
 			}
-			existing[filepath.ToSlash(rel)] = true
+			return nil
 		}
+		if d.Name() != "CLAUDE.md" {
+			return nil
+		}
+		rel, err := filepath.Rel(root, p)
+		if err != nil {
+			errs = append(errs, fmt.Sprintf("rel %s: %v", p, err))
+			return nil
+		}
+		rel = filepath.ToSlash(rel)
+		if rel == "CLAUDE.md" {
+			return nil
+		}
+		existing[rel] = true
+		return nil
+	})
+	if walkErr != nil {
+		errs = append(errs, fmt.Sprintf("walk %s: %v", root, walkErr))
 	}
 
 	var existingList []string
@@ -147,22 +160,28 @@ func TestCoreClaudeMD(t *testing.T) {
 
 	t.Run("map_mismatch", func(t *testing.T) {
 		dir := t.TempDir()
-		for _, sub := range []string{"internal/alpha", "scripts/beta"} {
+		for _, sub := range []string{"internal/alpha", "scripts/beta", "cmd/horde", "internal/alpha/deep"} {
 			if err := os.MkdirAll(filepath.Join(dir, sub), 0o755); err != nil {
 				t.Fatal(err)
 			}
 		}
 		testkit.Write(t, filepath.Join(dir, "internal", "alpha", "CLAUDE.md"), "# alpha\n")
 		testkit.Write(t, filepath.Join(dir, "scripts", "beta", "CLAUDE.md"), "# beta\n")
+		testkit.Write(t, filepath.Join(dir, "cmd", "horde", "CLAUDE.md"), "# cmd\n")
+		testkit.Write(t, filepath.Join(dir, "internal", "alpha", "deep", "CLAUDE.md"), "# deep\n")
 		testkit.Write(t, filepath.Join(dir, "CLAUDE.md"),
 			"## Package guides\n\n- `internal/alpha/CLAUDE.md`: ok.\n- `internal/missing/CLAUDE.md`: gone.\n")
 		errs := checkCoreClaudeMD(dir)
 		joined := strings.Join(errs, "\n")
-		if !strings.Contains(joined, "scripts/beta/CLAUDE.md") {
-			t.Errorf("expected missing existing file error, got:\n%s", joined)
-		}
-		if !strings.Contains(joined, "internal/missing/CLAUDE.md") {
-			t.Errorf("expected nonexistent named file error, got:\n%s", joined)
+		for _, want := range []string{
+			"scripts/beta/CLAUDE.md",
+			"cmd/horde/CLAUDE.md",
+			"internal/alpha/deep/CLAUDE.md",
+			"internal/missing/CLAUDE.md",
+		} {
+			if !strings.Contains(joined, want) {
+				t.Errorf("expected error mentioning %s, got:\n%s", want, joined)
+			}
 		}
 	})
 }

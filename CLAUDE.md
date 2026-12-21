@@ -32,9 +32,9 @@ make install                   # tests, build, copy to ~/.local/bin/horde
 - `docs/index.html` and `docs/site/` (CSS with the inlined font, one vanilla JS file): the GitHub Pages site, static, no build step, no external requests; `docs/assets/` holds the README pictures it reuses.
 - `skills/delegate/SKILL.md`: the lead's procedure; symlinked from `~/.claude/skills/delegate` in a clone, else copied from the binary (`skills/skills.go` embeds it); `oneshot-before.sh` and `oneshot-after.sh` beside it check one-shot agents writing outside a repo (disjoint file lists, snapshot to undo from, no removed line lost).
 - Horde's own hooks (session-start, post-tool, stop) are written by `horde install`. Hooks cannot be added in a project's `.claude/settings.json` on this machine: managed settings set `allowManagedHooksOnly: true`. The maintainer's other hooks are NOT here: they live in `~/projects/claude-managed-settings/hooks` (`guard-agent-model.py` for model/brief checks, `horde-session.py` for SessionStart); the owner installs them with `claude-policy`. An outside user does not get the model-required check on Agent calls and raw agent-deck launches, nor the brief check for subagent executors; `horde launch` still checks session executors' briefs.
-- `.horde/` in this repo is horde installed on itself; task briefs and reports of its own development are in `.horde/tasks/` (not tracked).
+- `.horde/` in this repo is horde installed on itself (its contract applies: lead briefs and accepts by report; executor implements, fresh reviewer reviews); `.horde/tasks/` is not tracked.
 - Owner's standing decisions for horde: changes apply automatically and only important ones are asked about; horde never writes to the global `~/.claude/CLAUDE.md`; no arbitrary size caps, measure always-loaded text and hook latency instead.
-- Design documents (`synthesis.md`, `delegation-recommendation.md`): where they disagree, `delegation-recommendation.md` wins. Rule numbering differs: R1–R8 in one file are not R1–R8 in the other (cite as "synthesis R7" or "recommendation R2"). Missing inputs (four group files, two Hermes research files) are not in this directory; a quote cannot be checked locally, re-fetch the URL from the source index instead. Editing rules are in `synthesis.md` ("Method and rules of this file") and `delegation-recommendation.md` (top rules); diagrams are Mermaid and redraw only what the text states.
+- Design documents (`synthesis.md`, `delegation-recommendation.md`): where they disagree, `delegation-recommendation.md` wins; check its §8 unverified points against current Claude Code docs before building on them. Rule numbering differs: R1–R8 in one file are not R1–R8 in the other (cite as "synthesis R7" or "recommendation R2"). Four group files and two Hermes files are not here; a quote cannot be checked locally, re-fetch the URL from the source index instead. Editing rules are in `synthesis.md` ("Method and rules of this file") and `delegation-recommendation.md` (top rules); diagrams are Mermaid and redraw only what the text states.
 
 ## Package guides
 
@@ -42,14 +42,14 @@ Put package notes in that package's `CLAUDE.md` and routine behaviour in Go doc 
 Read each package's guide when touching, reviewing, or calling it (gate reviewers and other harnesses do not load nested files):
 
 - `internal/horde/CLAUDE.md`: `init`, `install`, `dispatcher`/`beck`, `profile set`, `launch`, `spawn`, `tell`, `sync`, `adopt`, `commit`.
-- `internal/repo/CLAUDE.md`: shared git, profile, checked-file, effective-base, semver, merge/carry and process helpers.
-- `internal/deck/CLAUDE.md`: `agent-deck`/`tmux` wrapper, `-p` profiles, liveness, queued sends, transition notify, worktrees.
-- `internal/report/CLAUDE.md`: `report new|put|check`, ledger, wrappers, freshness, docs exemption, bg rows, `--accept`.
+- `internal/repo/CLAUDE.md`: git, profile, checked-file, effective-base, semver, merge/carry, process helpers.
+- `internal/deck/CLAUDE.md`: `agent-deck`/`tmux`, `-p` profiles, liveness, queued sends, transition notify, worktrees.
+- `internal/report/CLAUDE.md`: `report`, ledger, wrappers, freshness, docs exemption, bg rows, `--accept`.
 - `internal/hooks/CLAUDE.md`: `hook post-tool|stop|session-start` and compact/resume task block.
-- `internal/feedback/CLAUDE.md`: append-only feedback store (`feedback.jsonl`, 4000-byte cut, `<id>.txt` copy).
-- `internal/executor/CLAUDE.md`: `status`, `send`, `model` (Claude/Antigravity), `menu`, fix-round rules, Antigravity limits.
-- `internal/gate/CLAUDE.md`: `gate`, `--record`, `review`, `critique`, agents, schema/parsing, base check, regenerable merge, `Ship by gate`.
+- `internal/feedback/CLAUDE.md`: feedback store (`feedback.jsonl`, 4000-byte cut, `<id>.txt`).
+- `internal/executor/CLAUDE.md`: `status` (`sqlite3`), `send`, `model`, `menu`, fix-round rules, Antigravity limits.
+- `internal/gate/CLAUDE.md`: `gate`, `--record`, `review`, `critique`, agents, schema, base/regen merge, `Ship by gate`.
 - `internal/ship/CLAUDE.md`: `ship`, `--tasks`, `ship_merge`, PR text checks, `done`, `tasks`, `close`, `version`.
-- `internal/watch/CLAUDE.md`: `watch`, `take`, `remind` (`--on-release`), `feedback` CLI, `ask`/`answer`/`reject`/`withdraw`/`questions`, `handover`.
-- `internal/digest/CLAUDE.md`: `digest`, `--triage`, `--plist`, refusal parsing, work/personal boundary, fix-round table.
-- `scripts/ship/CLAUDE.md`: `bin/horde-ship` (`<pr>` and `--release`), `ghLine`/`ghJSON`, fake `gh` tests.
+- `internal/watch/CLAUDE.md`: `watch`, `take`, `remind`, `feedback` CLI, `ask`/`answer`/`reject`/`withdraw`/`questions`, `handover`.
+- `internal/digest/CLAUDE.md`: `digest`, `--triage`, `--plist`, refusals, work/personal boundary, fix-round table.
+- `scripts/ship/CLAUDE.md`: `bin/horde-ship` (`<pr>`, `--release`), `ghLine`/`ghJSON`, fake `gh`.
