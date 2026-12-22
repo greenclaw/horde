@@ -33,6 +33,7 @@ Regenerable: none <!-- <repo-relative path> -> <command>: one generated file the
 Dispatcher: off
 Code dirs: TODO
 Open dirs: docs, .horde
+Docker: none <!-- clean-up <pattern>[, <pattern>...]: horde docker list, stop and remove work on the containers and images whose own name (an image's without its tag) matches, e.g. clean-up myapp-*, myapp_*; * is the only wildcard, does not cross a /, and needs at least 4 characters before it; compose puts its project name in front of what it creates; Docker is shared by every project here, so only the owner sets this; a running dispatcher learns it at its next start or horde dispatcher --on -->
 
 ## Review
 Reviewer standard (what counts as a defect here): TODO path, e.g. .claude/backend-guides.md

@@ -17,10 +17,11 @@ const profileUsage = "usage: horde profile set <key> <value...>|--value-file <fi
 
 // profileRefused are the normalised keys a beck must not set: the restriction's own inputs, Ship command, which horde
 // ship runs unsandboxed through sh -c, Post-accept paths, whose globs let commits after acceptance ship without review,
-// and Regenerable, whose command horde gate runs unsandboxed. Ship command none or merge and Regenerable none run no
-// command, Post-accept paths none only narrows: these are let through.
+// Regenerable, whose command horde gate runs unsandboxed, and Docker, whose patterns say what horde docker may remove.
+// Ship command none or merge and Regenerable none run no command, Post-accept paths none and Docker none only narrow:
+// these are let through.
 // A key is refused when its normalised form starts with one of them.
-var profileRefused = []string{"dispatcher", "beck", "code dirs", "open dirs", "ship command", "post-accept paths", "regenerable"}
+var profileRefused = []string{"dispatcher", "beck", "code dirs", "open dirs", "ship command", "post-accept paths", "regenerable", "docker"}
 
 // profileMarkRe is the indent and the list markers before a key (repo.ProfileLine skips one marker; every one is cut here,
 // so "- - Ship command" is still refused).
@@ -42,7 +43,7 @@ func profileSetRefusal(key, value string) string {
 		return "a value must be non-empty without a newline"
 	}
 	n := profileNorm(key)
-	if n == "ship command" && (value == "none" || value == "merge") || value == "none" && (n == "regenerable" || n == "post-accept paths") {
+	if n == "ship command" && (value == "none" || value == "merge") || value == "none" && (n == "regenerable" || n == "post-accept paths" || n == "docker") {
 		return ""
 	}
 	for _, r := range profileRefused {
@@ -54,6 +55,8 @@ func profileSetRefusal(key, value string) string {
 				return "Post-accept paths: widening it lets commits made after acceptance ship without review; the owner sets it"
 			case "regenerable":
 				return "Regenerable: horde gate runs its command outside the sandbox; the owner sets it"
+			case "docker":
+				return "Docker: its patterns say which containers and images a dispatcher may remove; the owner sets it"
 			}
 			return key + " defines the dispatcher's own restriction: the owner sets it"
 		}

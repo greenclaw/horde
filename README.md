@@ -151,6 +151,7 @@ From Launch on, the lead session runs these. `<task>` is a task directory such a
 | | `horde ship --tasks <task> <task>...` | merges several accepted tasks into one integration PR |
 | | `horde done <task>` | removes a merged task's session, worktree and branch |
 | | `horde close <task> <reason>` | ends a task that will not ship |
+| | `horde docker list\|stop\|remove [<name>...]` | cleans up the project's own containers and images, by the name patterns the profile's `Docker` key allows |
 | Improve | `horde feedback <text>` | records a problem with Horde itself |
 | | `horde remind <YYYY-MM-DD> <text>` | a dated check, offered when due |
 | | `horde watch --repo <dir>` | one tick: delivers feedback, reminders and executor notices to live leads |
