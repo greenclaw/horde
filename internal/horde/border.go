@@ -136,7 +136,9 @@ func borderRefusal(p tellPlan, deadline time.Time) string {
 	case line > 0:
 		return fmt.Sprintf("line %d of the message names a path under protected_dir of %s", line, borderFile)
 	}
-	if err := askOwner(p, deadline); err != nil {
+	caption := fmt.Sprintf("From: %s (profile %s)\nTo: %s (profile %s)\n%d characters, %d lines: scroll to read all of it.",
+		p.caller.Title, p.from, p.target.Title, p.to, utf8.RuneCountInString(p.text), 1+strings.Count(p.text, "\n"))
+	if err := askOwner("May this message leave the protected agent-deck profile?", caption, p.text, dialogLimit, crossReserve, deadline); err != nil {
 		return fmt.Sprintf("the owner did not say yes to this message: %v", err)
 	}
 	return ""
@@ -262,7 +264,7 @@ func plainPath(line string) string {
 	}, line), "/")
 }
 
-// borderDialog shows argv (sender, receiver, text, seconds) in a macOS alert and prints yes, no or timeout. The text is an
+// borderDialog shows argv (title, caption, text, seconds) in a macOS alert and prints yes, no or timeout. The text is an
 // argument, never part of the script, in a scrolling view: display dialog has none. No comes first, so it is the
 // default. Only a click reaches Yes: it takes no keyboard focus (Tab and Space) and no shortcut; and a Yes as the window
 // comes up (1.5 s from the call, about a second of it visible) is a click meant for something else: early, not a yes.
@@ -272,8 +274,8 @@ function run(argv) {
   const app = $.NSApplication.sharedApplication;
   app.setActivationPolicy($.NSApplicationActivationPolicyAccessory);
   const alert = $.NSAlert.alloc.init;
-  alert.messageText = 'May this message leave the protected agent-deck profile?';
-  alert.informativeText = 'From: ' + argv[0] + '\nTo: ' + argv[1] + '\n' + Array.from(argv[2]).length + ' characters, ' + argv[2].split('\n').length + ' lines: scroll to read all of it.';
+  alert.messageText = argv[0];
+  alert.informativeText = argv[1];
   alert.addButtonWithTitle('No');
   alert.addButtonWithTitle('Yes');
   const frame = $.NSMakeRect(0, 0, 640, 360);
@@ -302,27 +304,28 @@ function run(argv) {
 `
 
 // askOwner is nil only when the owner pressed Yes in a macOS dialog that shows the whole text: outside the terminal, since
-// an agent can type into any tmux pane. No answer within dialogLimit, a closed dialog, no GUI session and any error are a no.
-func askOwner(p tellPlan, deadline time.Time) error {
+// an agent can type into any tmux pane. No answer within limit, a closed dialog, no GUI session and any error are a no; so
+// is a deadline that leaves less than limit and reserve, the time the caller needs after a late yes.
+func askOwner(title, caption, text string, limit, reserve time.Duration, deadline time.Time) error {
 	switch {
 	case borderOS != "darwin":
 		return errors.New("the dialog needs macOS")
-	case !utf8.ValidString(p.text):
+	case !utf8.ValidString(title + caption + text):
 		return errors.New("the text is not valid UTF-8, the dialog would show another one")
-	case time.Until(deadline) < dialogLimit+crossReserve:
+	case time.Until(deadline) < limit+reserve:
 		return errors.New("the checks left too little time to ask")
 	}
-	// the dialog ends itself at dialogLimit; the context is for one that does not
-	ctx, cancel := context.WithTimeout(context.Background(), dialogLimit+3*time.Second)
+	// the dialog ends itself at limit; the context is for one that does not
+	ctx, cancel := context.WithTimeout(context.Background(), limit+3*time.Second)
 	defer cancel()
 	var out bytes.Buffer
 	cmd := exec.CommandContext(ctx, "osascript", "-l", "JavaScript", "-e", borderDialog, "--",
-		p.caller.Title+" (profile "+p.from+")", p.target.Title+" (profile "+p.to+")", p.text, strconv.Itoa(int(dialogLimit.Seconds())))
+		title, caption, text, strconv.Itoa(int(limit.Seconds())))
 	cmd.Stdout, cmd.WaitDelay = &out, time.Second
 	err := cmd.Run()
 	switch answer := strings.TrimSpace(out.String()); {
 	case ctx.Err() != nil || err == nil && answer == "timeout":
-		return fmt.Errorf("no answer within %s", dialogLimit)
+		return fmt.Errorf("no answer within %s", limit)
 	case err != nil:
 		return errors.New("the dialog failed")
 	case answer == "yes":

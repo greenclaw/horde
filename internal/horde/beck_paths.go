@@ -11,7 +11,6 @@ import (
 	"syscall"
 
 	"github.com/greenclaw/horde/internal/repo"
-	"github.com/greenclaw/horde/internal/ship"
 )
 
 // beckGitDenies are written to the main checkout's .git only (a worktree's .git is a file): git push and git fetch run
@@ -190,18 +189,19 @@ func beckUnclassified(main string, code, open []string) (names []string, isFile,
 }
 
 // beckClassify sorts the unclassified tracked top-level entries by horde init's rule, narrowed (topLevelOpen): the
-// names that go to Code dirs and to Open dirs. classify false (horde spawn) or a caller inside a dispatcher
-// (HORDE_BECK_REPO set) refuses as before; so does any entry with a name safeName refuses.
-func beckClassify(main, profile string, code, open []string, classify bool) (addCode, addOpen []string, err error) {
+// names that go to Code dirs and to Open dirs. A mode without classify (horde spawn) or a caller inside a dispatcher
+// (HORDE_BECK_REPO set; horde allow excepted, whose plan the owner sees first) refuses as before; so does any entry with
+// a name safeName refuses.
+func beckClassify(main, profile string, code, open []string, m beckMode) (addCode, addOpen []string, err error) {
 	names, isFile, isDir, err := beckUnclassified(main, code, open)
 	if err != nil || len(names) == 0 {
 		return nil, nil, err
 	}
 	refusal := fmt.Sprintf("top-level entries in neither Code dirs nor Open dirs of %s (a new code dir would stay open): %s", profile, strings.Join(names, ", "))
 	switch {
-	case !classify:
+	case !m.classify:
 		return nil, nil, errors.New(refusal)
-	case os.Getenv("HORDE_BECK_REPO") != "":
+	case os.Getenv("HORDE_BECK_REPO") != "" && !m.window:
 		return nil, nil, fmt.Errorf("%s; HORDE_BECK_REPO is set, so the caller is a dispatcher, which never classifies entries: the owner runs horde dispatcher", refusal)
 	}
 	var unsafe []string
@@ -398,10 +398,10 @@ var beckImplicit = map[string][]string{
 
 // beckCommandCheck refuses a start when a program horde runs outside the beck's sandbox lives where the beck can write:
 // every token of the Ship command and the Regenerable command, and core.hooksPath, that names a path inside main must
-// be denied, the path and the directory holding it.
-func beckCommandCheck(main, profile string, data []byte, deny []string) error {
+// be denied, the path and the directory holding it. shipCommand and data are the profile's, whose path profile names.
+func beckCommandCheck(main, profile, shipCommand string, data []byte, deny []string) error {
 	type cmd struct{ key, change, text string }
-	cmds := []cmd{{"Ship command", "Ship command in " + profile, ship.ShipCommand(profile)}}
+	cmds := []cmd{{"Ship command", "Ship command in " + profile, shipCommand}}
 	regen, err := repo.ParseRegenerable(data)
 	if err != nil {
 		return fmt.Errorf("Regenerable in %s: %v: the dispatcher cannot tell what horde gate runs", profile, err)
