@@ -860,7 +860,7 @@ func (r beckRow) session() deck.DeckSession {
 
 // live asks deck.Live, which reads the profile's statuses itself.
 func (r beckRow) live() (bool, error) {
-	return (&deck.Deck{Profiles: map[string]deck.DeckProfile{}}).Live(r.session())
+	return (&deck.Deck{Profiles: map[string]deck.DeckProfile{}, Reread: true}).Live(r.session())
 }
 
 // beckTitled are the sessions of profile, in any state, with one of titles.

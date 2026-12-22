@@ -321,6 +321,7 @@ func prepareSend(dir string, row *SendRow, anyway bool, stdout io.Writer) (sess 
 		return sess, meta, fmt.Errorf("the executor committed since its last report and your last look (%.7s -> %.7s)"+movedNext, seen[0], v.head)
 	}
 	sess, r := v.sess, v.row
+	// no Reread: collecting the status above already settled a live error
 	d := &deck.Deck{Profiles: map[string]deck.DeckProfile{sess.Profile: {Rows: map[string]deck.DeckRow{sess.ID: r.DeckRow}}}}
 	live, err := d.Live(sess)
 	switch {

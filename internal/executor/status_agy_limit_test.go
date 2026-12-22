@@ -57,6 +57,7 @@ case "$1 $2" in
     `+testkit.CatWithSelf(`"$FAKE/all.json"`)+`
   else
     cat "$FAKE/profile.json"
+    [ ! -f "$FAKE/next.json" ] || mv "$FAKE/next.json" "$FAKE/profile.json"
   fi
   ;;
 "session output")

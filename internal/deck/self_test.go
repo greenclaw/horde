@@ -72,3 +72,36 @@ func TestCheckOwnRow(t *testing.T) {
 		t.Errorf("outside a session: %v", err)
 	}
 }
+
+func TestLiveReadsAnErrorAgain(t *testing.T) {
+	old := ErrorRereadWait
+	ErrorRereadWait = 0
+	t.Cleanup(func() { ErrorRereadWait = old })
+	row := func(status string) string {
+		return `[{"id":"s1","status":"` + status + `","status_source":"live"}]`
+	}
+	for name, c := range map[string]struct {
+		lists  []string
+		reread bool
+		live   bool
+		reads  string
+	}{
+		"error once then running":  {[]string{row("error"), row("running")}, true, true, "2"},
+		"error every time":         {[]string{row("error")}, true, false, "4"},
+		"stopped is believed":      {[]string{row("stopped"), row("running")}, true, false, "1"},
+		"a failed reading is none": {[]string{row("error"), "nonsense", row("idle")}, true, true, "3"},
+		"watch never rereads":      {[]string{row("error"), row("running")}, false, false, "1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := fakeListDeck(t, "[]", c.lists...)
+			d := &Deck{Profiles: map[string]DeckProfile{}, Reread: c.reread}
+			live, err := d.Live(DeckSession{ID: "s1", Profile: "personal"})
+			if err != nil || live != c.live {
+				t.Fatalf("live = %v, %v, want %v", live, err, c.live)
+			}
+			if got := strings.TrimSpace(testkit.Read(t, filepath.Join(dir, "n"))); got != c.reads {
+				t.Errorf("reads = %s, want %s", got, c.reads)
+			}
+		})
+	}
+}
