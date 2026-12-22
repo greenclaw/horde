@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -627,10 +628,49 @@ func nothingCommitted(taskDir, cwd, head string) []string {
 	var r struct {
 		ChangedFiles []any `json:"changed_files"`
 	}
-	if data, err := os.ReadFile(filepath.Join(taskDir, "report.json")); err != nil || json.Unmarshal(data, &r) != nil || len(r.ChangedFiles) == 0 {
+	if data, err := os.ReadFile(filepath.Join(taskDir, "report.json")); err != nil || json.Unmarshal(data, &r) != nil {
+		return nil
+	}
+	// .horde/ is never committed, so files there ask for no commit; taskDir is <main>/.horde/tasks/<ID>
+	horde := repo.Canon(filepath.Dir(filepath.Dir(taskDir)))
+	if !slices.ContainsFunc(r.ChangedFiles, func(e any) bool { return !underHorde(e, horde) }) {
 		return nil
 	}
 	return []string{fmt.Sprintf("nothing committed: head %.7s has no commit beyond Base %s but the report lists changed files; commit your work on the task branch and claim again (move scratch files to %s or delete them)", head, base, taskDir)}
+}
+
+// underHorde reports whether a changed_files entry names a file under .horde/: relative, or absolute under the main
+// checkout's (horde). An entry of another shape does not.
+func underHorde(entry any, horde string) bool {
+	s, ok := entry.(string)
+	if !ok {
+		return false
+	}
+	s = strings.TrimSpace(s)
+	if i := strings.LastIndex(s, " ("); i > 0 && strings.HasSuffix(s, ")") {
+		s = s[:i] // a note after the name: "x.py (log)"
+	}
+	p := filepath.Clean(s)
+	var rel string
+	if filepath.IsAbs(p) {
+		// the deepest part that exists is resolved: the file may be gone
+		for dir, tail := p, ""; dir != filepath.Dir(dir); dir, tail = filepath.Dir(dir), filepath.Join(filepath.Base(dir), tail) {
+			if r, err := filepath.EvalSymlinks(dir); err == nil {
+				p = filepath.Join(r, tail)
+				break
+			}
+		}
+		var err error
+		if rel, err = filepath.Rel(horde, p); err != nil || rel == "." || !filepath.IsLocal(rel) {
+			return false
+		}
+	} else {
+		var under bool
+		if rel, under = strings.CutPrefix(p, ".horde"+string(filepath.Separator)); !under {
+			return false
+		}
+	}
+	return !strings.ContainsAny(rel, " \t\n,;") // one string may name several files: that counts
 }
 
 // cachedTask answers "which task is this key an executor of" from the cache, or from the transcript the first time.

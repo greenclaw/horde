@@ -24,7 +24,7 @@ func TestClaudeEnvDropsAgentDeck(t *testing.T) {
 // Every variable that keeps session text out of a headless run is set exactly once, whatever the caller has.
 func TestClaudeEnvSetsHeadlessVars(t *testing.T) {
 	for key, want := range map[string]string{
-		"ENGRAM_DISABLE":                  "1",
+		"COGSCRIBE_DISABLE":               "1",
 		"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
 		"HORDE_HEADLESS":                  "1",
 	} {

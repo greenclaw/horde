@@ -244,7 +244,7 @@
     ["Launch", "horde adopt <task dir> <session id or title>", "makes a fresh Claude session you started the executor; refuses an incomplete brief or a task that already has an executor"],
     ["Watch", "horde status <task dir>", "session state, last output, commits, report check, fix rounds"],
     ["Watch", "horde tasks [--all] [--lead <title>] [dir]", "unfinished tasks, one line each; --lead keeps one lead's tasks"],
-    ["Watch", "horde send <task dir> <file> | --pause <task dir>", "sends the executor a fix round or a message; prints its status first and refuses once if it committed since your last look"],
+    ["Watch", "horde send <task dir> <file> | --pause <task dir>", "sends the executor a fix round or a message; prints its status first; a fix round is refused once if it committed since your last look (--anyway sends it)"],
     ["Watch", "horde model <task dir> opus|sonnet|haiku|<agy model id> [reason...]", "switches a running Claude or Antigravity executor's model"],
     ["Accept", "horde report new|put|check <task> ...", "report skeleton, hand-in, validation; check --accept is the lead's acceptance"],
     ["Accept", "horde gate [--reviewer-model sonnet|opus] <task dir> | --risk-delivered <task dir>", "acceptance, risk list, reviewers, fix rounds"],

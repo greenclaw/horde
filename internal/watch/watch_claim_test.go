@@ -47,6 +47,16 @@ func TestWatchStaleClaimAnsweredByAFixRoundIsNotSent(t *testing.T) {
 	}
 }
 
+// A note sent over a moved head (t:#310) is a message row like any other: after the claim it answers it.
+func TestWatchStaleClaimAnsweredByANoteOverAMovedHead(t *testing.T) {
+	claimAt := time.Now().Add(-10 * time.Minute)
+	at := claimAt.Add(2 * time.Minute).UTC().Format(time.RFC3339)
+	r, _ := staleRig(t, claimAt, `{"at":"`+at+`","kind":"message","file":"/x/note.md","head":"0123456789","result":"landed"}`+"\n")
+	if out := r.tick(); r.sends() != 0 || !strings.Contains(out, "note.md") {
+		t.Fatalf("a claim answered by a note was sent:\n%s", out)
+	}
+}
+
 func TestWatchStaleClaimOlderOrRefusedSendStillOffers(t *testing.T) {
 	claimAt := time.Now().Add(-10 * time.Minute)
 	before := claimAt.Add(-2 * time.Minute).UTC().Format(time.RFC3339)
