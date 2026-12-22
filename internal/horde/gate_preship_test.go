@@ -1,10 +1,12 @@
 package horde
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/greenclaw/horde/internal/gate"
 	"github.com/greenclaw/horde/internal/testkit"
@@ -174,5 +176,103 @@ func TestShipCommandSeesTaskDirAndHead(t *testing.T) {
 	_, taskDir, head := shipFixture(t, shipLabel+"echo task=$HORDE_TASK_DIR head=$HORDE_HEAD; echo DONE")
 	if code, out := horde(t, "ship", taskDir, "7"); code != 0 || !strings.Contains(out, "task="+taskDir+" head="+head+"\n") {
 		t.Fatalf("%d %s", code, out)
+	}
+}
+
+// A pass made on an earlier head counts for the claimed one when the later commits touch only Post-accept paths: the
+// record moves to the claimed head, by which a ship command reads it (HORDE_HEAD), and keeps the head it was made on.
+// Any other change, the check docs and a fail are not carried.
+func TestGateLeadCheckCarry(t *testing.T) {
+	const post = "Post-accept paths: docs/**\n"
+	docs := func(r *gateRig) { r.commitFiles("docs: a", "docs/a.md"); r.commitFiles("docs: b", "docs/b.md") }
+	for _, c := range []struct {
+		name, check, result, post string
+		later                     func(r *gateRig)
+		carried                   bool
+	}{
+		{"docs-only commits", "smoke", "pass", post, docs, true},
+		{"code file in the same commit", "smoke", "pass", post, func(r *gateRig) { r.commitFiles("feat: c", "docs/a.md", "c.go") }, false},
+		{"merge", "smoke", "pass", post, func(r *gateRig) {
+			branch := testkit.Git(r.t, r.worktree, "branch", "--show-current")
+			testkit.Git(r.t, r.worktree, "checkout", "-q", "-b", "side", r.baseSHA)
+			r.commitFiles("docs: side", "docs/side.md")
+			testkit.Git(r.t, r.worktree, "checkout", "-q", branch)
+			testkit.Git(r.t, r.worktree, "merge", "-q", "--no-ff", "-m", "merge side", "side")
+			r.headSHA = r.treeHead()
+		}, false},
+		{"rebased head", "smoke", "pass", post, func(r *gateRig) {
+			testkit.Git(r.t, r.worktree, "commit", "-q", "--amend", "-m", "feat: b again")
+			r.commitFiles("docs: a", "docs/a.md")
+		}, false},
+		{"the check docs", "docs", "pass", post, docs, false},
+		{"a fail", "smoke", "fail", post, docs, false},
+		{"no Post-accept paths", "smoke", "pass", "", docs, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newShipGateRig(t, shipOn+"Lead checks before ship: "+c.check+"\n"+c.post)
+			r.setBrief("session", "none")
+			r.answered()
+			made := r.headSHA
+			r.mustRecord(c.check, c.result, "notes\n")
+			c.later(r)
+			r.claim(3 * time.Second)
+			code, out, last := r.gate()
+			var rec gate.PreshipRecord
+			if err := json.Unmarshal([]byte(testkit.Read(t, filepath.Join(r.taskDir, "preship", c.check+".json"))), &rec); err != nil {
+				t.Fatal(err)
+			}
+			line := "lead check smoke: carried over from " + made[:7] + " (later commits touch only Post-accept paths)\n"
+			if !c.carried {
+				if code != 3 || !strings.Contains(last, "its "+c.result+" record is on "+made[:7]+", not the head;") || strings.Contains(out, "carried over") || r.shipLog() != "" || rec.Head != made {
+					t.Fatalf("%d %s\n%+v", code, out, rec)
+				}
+				return
+			}
+			if code != 0 || last != "gate: shipped (pr:#7)" || strings.Count(out, line) != 1 || rec.Head != r.headSHA || rec.MadeOn != made {
+				t.Fatalf("%d %s\n%+v", code, out, rec)
+			}
+			// a second docs commit: the line and the record still name the head the check ran on
+			r.commitFiles("docs: c", "docs/c.md")
+			r.claim(4 * time.Second)
+			if code, out, _ := r.gate(); code != 0 || strings.Count(out, line) != 1 {
+				t.Fatalf("second carry: %d %s", code, out)
+			}
+			if got := testkit.Read(t, filepath.Join(r.taskDir, "preship", "smoke.json")); !strings.Contains(got, `"head": "`+r.headSHA+`"`) || !strings.Contains(got, `"made_on": "`+made+`"`) {
+				t.Fatalf("second carry: %s", got)
+			}
+		})
+	}
+}
+
+// hordeCommit commits name (content: the name) as the lead does, with horde commit --from, and returns the new tip;
+// r.headSHA stays the claimed head.
+func (r *gateRig) hordeCommit(name string) string {
+	r.t.Helper()
+	from := r.t.TempDir()
+	if err := os.MkdirAll(filepath.Dir(filepath.Join(from, name)), 0o755); err != nil {
+		r.t.Fatal(err)
+	}
+	testkit.Write(r.t, filepath.Join(from, name), name+"\n")
+	if code, out := horde(r.t, "commit", r.taskDir, "-m", "docs: lead", "--from", from); code != 0 {
+		r.t.Fatalf("horde commit: %d %s", code, out)
+	}
+	return r.treeHead()
+}
+
+// The lead's horde commit after the smoke, without a new claim: the pass stays on the claimed head and counts.
+func TestGateLeadCheckCarryOverHordeCommit(t *testing.T) {
+	r := newShipGateRig(t, shipOn+"Lead checks before ship: smoke\nPost-accept paths: docs/**\n")
+	r.setBrief("session", "none")
+	r.answered()
+	r.mustRecord("smoke", "pass", "ok\n")
+	before := testkit.Read(t, filepath.Join(r.taskDir, "preship", "smoke.json"))
+	time.Sleep(1100 * time.Millisecond) // the commit lands in a later second than the record
+	r.hordeCommit("docs/a.md")
+	code, out, last := r.gate()
+	if code != 0 || last != "gate: shipped (pr:#7)" || !strings.Contains(out, "lead check smoke: carried over from "+r.headSHA[:7]+" (later commits touch only Post-accept paths)\n") {
+		t.Fatalf("%d %s", code, out)
+	}
+	if got := testkit.Read(t, filepath.Join(r.taskDir, "preship", "smoke.json")); got != before {
+		t.Errorf("the record on the claimed head changed: %s", got)
 	}
 }

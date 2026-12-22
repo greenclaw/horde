@@ -32,7 +32,8 @@ type PreshipRecord struct {
 	Check  string `json:"check"`
 	Result string `json:"result"` // pass or fail
 	Head   string `json:"head"`
-	File   string `json:"file"` // the lead's notes, absolute
+	MadeOn string `json:"made_on,omitempty"` // the head the check ran on, when the gate carried the pass to Head
+	File   string `json:"file"`              // the lead's notes, absolute
 	SHA256 string `json:"sha256"`
 	TS     string `json:"ts"`
 }
@@ -119,9 +120,14 @@ func (g *gateRun) preship(delivered []sentRow, bad int) (code int, stop bool) {
 		rec, err := readPreship(g.dir, c)
 		// a record on the claimed head carries to the merge a regeneration made from it, and a pass recorded after the
 		// tip's commit to the tip of the lead's Post-accept-only commits (horde gate --record keeps a pass there on the
-		// claimed head; an older pass never saw those paths, a fail on the tip is recorded on the tip)
+		// claimed head, a fail on the tip is recorded on the tip); an older pass, on the claimed head or one before it,
+		// never saw those paths and counts by passCarries, which leaves out the check docs
 		onHead := rec.Head == g.head || rec.Head != "" && rec.Head == g.claimed &&
 			(g.regenTo == g.head || g.postTo == g.head && rec.Result == "pass" && g.after(rec.TS))
+		if err == nil && (!onHead || rec.MadeOn != "") && passCarries(g.tree, c, rec, g.claimed, g.globs) {
+			onHead = true
+			err = g.carryPass(c, &rec)
+		}
 		switch {
 		case err != nil:
 			return g.lead("lead check " + c + ": " + repo.OneLine(err.Error(), 200)), true

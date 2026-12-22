@@ -9,6 +9,30 @@ import (
 	"github.com/greenclaw/horde/internal/repo"
 )
 
+// postAcceptWhy is why a review or a lead check pass of an earlier head stands when repo.PostAcceptOnly holds.
+const postAcceptWhy = "later commits touch only Post-accept paths"
+
+// passCarries reports whether rec, a pass of the lead check on its head, stands for claimed too: every later commit is a
+// non-merge touching only Post-accept paths. Never for the check docs: such a commit changes what it checked. A base
+// merge carries no check, unlike a review: a smoke of the old base proves nothing about the merge.
+func passCarries(tree, check string, rec PreshipRecord, claimed string, globs []string) bool {
+	return rec.Result == "pass" && check != "docs" && repo.PostAcceptOnly(tree, rec.Head, claimed, globs)
+}
+
+// carryPass says that rec was carried over and moves its record to the claimed head, the HORDE_HEAD by which a project's
+// ship command reads it; made_on keeps the head the check ran on.
+func (g *gateRun) carryPass(check string, rec *PreshipRecord) error {
+	if rec.MadeOn == "" {
+		rec.MadeOn = rec.Head
+	}
+	fmt.Fprintf(g.stdout, "lead check %s: carried over from %.7s (%s)\n", check, rec.MadeOn, postAcceptWhy)
+	if rec.Head == g.claimed {
+		return nil
+	}
+	rec.Head = g.claimed
+	return repo.WriteJSONMode(filepath.Join(g.dir, "preship", check+".json"), rec, 0o600)
+}
+
 // baseMergeCarry: the commits from the review head from to the head merge the base in, and the task-side patch is
 // unchanged outside the Post-accept paths (repo.BaseMergeCarry, which horde ship's ReviewGate uses too). origin's base
 // is fetched as the base check fetches it. A git error carries nothing and is one warning line per review head.

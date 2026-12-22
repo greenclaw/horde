@@ -720,7 +720,7 @@ func (g *gateRun) carries(kind string, prev *reviewRow) string {
 	case g.regenCarry(prev):
 		return "the gate's regenerated merge of it, regen.json"
 	case repo.PostAcceptOnly(g.tree, prev.Head, g.head, g.globs):
-		return "later commits touch only Post-accept paths"
+		return postAcceptWhy
 	case g.baseMergeCarry(prev.Head):
 		return "base merge; task patch unchanged outside Post-accept paths"
 	}
