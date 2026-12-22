@@ -553,7 +553,7 @@ type orphan struct{ name, run, job string }
 
 // lostJobs reads the cancelled checks of cs, without those in done (rerun already: GitHub may still show the old state);
 // ok is false unless every other one is an Actions job that never ran: cancelled, with no runner name and no steps.
-func lostJobs(slug string, cs []check, done map[string]bool) (lost []orphan, ok bool) {
+func lostJobs(slug string, cs []check, done map[string]bool, out io.Writer) (lost []orphan, ok bool) {
 	type job struct {
 		ID         int64
 		Conclusion string
@@ -575,9 +575,14 @@ func lostJobs(slug string, cs []check, done map[string]bool) (lost []orphan, ok 
 		}
 		jobs, asked := runs[m[1]]
 		if !asked {
-			o, _, code := run("gh", "api", "repos/"+slug+"/actions/runs/"+m[1]+"/jobs?filter=all&per_page=100")
+			args := []string{"api", "repos/" + slug + "/actions/runs/" + m[1] + "/jobs?filter=all&per_page=100"}
+			o, e, code := run("gh", args...)
 			var a struct{ Jobs []job }
-			if code != 0 || !ghJSON(o, &a) {
+			if code != 0 || !ghJSON(o, &a) || len(a.Jobs) == 0 {
+				if code != 0 { // the reason is on stderr only
+					o = withoutHint(e)
+				}
+				fmt.Fprintln(out, unusable(args, o))
 				return nil, false
 			}
 			jobs, runs[m[1]] = a.Jobs, a.Jobs
@@ -717,7 +722,7 @@ func waitForChecks(pr, repo string, out io.Writer) int {
 			fmt.Fprintln(out, "CHECKS FAILED")
 			return 2
 		case "cancelled":
-			lost, ok := lostJobs(repo, cs, rerun)
+			lost, ok := lostJobs(repo, cs, rerun, out)
 			if !ok {
 				fmt.Fprintln(out, "CHECKS CANCELLED")
 				return 2
@@ -739,13 +744,20 @@ func waitForChecks(pr, repo string, out io.Writer) int {
 				waiting = "the other jobs of run " + j.run + " to finish"
 				break
 			}
+			var names []string // --failed reruns them all, so all are named
+			for _, l := range lost {
+				if l.run == j.run {
+					names = append(names, l.name)
+				}
+			}
+			which := strings.Join(names, ", ")
 			if reruns == maxReruns {
-				fmt.Fprintf(out, "ship: no runner took job %s of run %s: giving up after %d reruns\n", j.name, j.run, reruns)
+				fmt.Fprintf(out, "ship: no runner took job %s of run %s: giving up after %d reruns\n", which, j.run, reruns)
 				fmt.Fprintln(out, "CHECKS CANCELLED")
 				return 2
 			}
 			reruns++
-			fmt.Fprintf(out, "ship: no runner took job %s of run %s: rerun %d of %d\n", j.name, j.run, reruns, maxReruns)
+			fmt.Fprintf(out, "ship: no runner took job %s of run %s: rerun %d of %d\n", which, j.run, reruns, maxReruns)
 			for _, l := range lost {
 				if l.run == j.run {
 					awaited[l.run+"/"+l.name] = l.job // before the command: GitHub may take it and still report an error

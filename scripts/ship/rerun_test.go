@@ -173,3 +173,38 @@ func TestOldStateDoesNotHideAnUnreadableView(t *testing.T) {
 	r.jobs(jobsOf(lostJob(1)))
 	r.do(3, "GH UNREACHABLE")
 }
+
+func TestEveryJobWithoutRunnerIsNamed(t *testing.T) {
+	r := newRig(t)
+	mac := strings.Replace(cancelledCheck(5, 2), `"test"`, `"mac"`, 1)
+	both := strings.Replace(passed, "]", `,{"name":"mac","state":"SUCCESS","bucket":"pass","link":"https://github.com/o/r/actions/runs/5/job/101"}]`, 1)
+	r.checks(list(cancelledCheck(5, 1), mac), both)
+	r.jobs(jobsOf(lostJob(1), lostJob(2)))
+	out := r.do(0, "DONE")
+	if r.count(rerunCall) != 1 || !strings.Contains(out, "no runner took job test, mac of run 5: rerun 1 of 5") {
+		t.Errorf("%s\n%v", out, r.calls())
+	}
+}
+
+// An answer that cannot be used is named, so it does not read like a job that had a runner.
+func TestUnusableJobsAnswerIsNamed(t *testing.T) {
+	const call = "ship: gh api repos/o/r/actions/runs/5/jobs?filter=all&per_page=100 gave no usable answer: "
+	for name, tc := range map[string]struct{ answer, want string }{
+		"not json":    {"not json", "not json"},
+		"no jobs":     {`{"message":"Not Found"}`, "Not Found"},
+		"call failed": {"", "HTTP 403"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t)
+			t.Setenv("GH_HINT", "") // the hint would fill the bytes the line shows
+			r.checks(list(cancelledCheck(5, 1)))
+			if tc.answer != "" {
+				r.jobs(tc.answer)
+			}
+			out := r.do(2, "CHECKS CANCELLED")
+			if !strings.Contains(out, call) || !strings.Contains(out, tc.want) {
+				t.Errorf("%s", out)
+			}
+		})
+	}
+}
