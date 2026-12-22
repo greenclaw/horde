@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/greenclaw/horde/internal/gate"
 	"github.com/greenclaw/horde/internal/testkit"
@@ -323,6 +324,21 @@ func TestGateRegenLeadCheckRecordRerunShips(t *testing.T) {
 	pa, _ := readShip(t, filepath.Join(r.taskDir, "ship.json"))["post_accept"].(map[string]any)
 	if pa == nil || pa["regenerated"] != "gen.txt" || pa["from"] != claimed || pa["to"] != head {
 		t.Errorf("post_accept: %v", pa)
+	}
+}
+
+// A smoke pass before docs-only commits reaches the merge the gate regenerates from the new claim, as a pass on that
+// claim does.
+func TestGateRegenCarriesAnOlderLeadCheckPass(t *testing.T) {
+	r, _ := newRegenRig(t, regenScript, map[string]string{"gen.txt": "base\n"}, "Lead checks before ship: smoke\nPost-accept paths: docs/**\n")
+	made := r.headSHA
+	r.mustRecord("smoke", "pass", "ok\n")
+	r.commitFiles("docs: a", "docs/a.md")
+	r.claim(3 * time.Second)
+	code, out, last := r.gate()
+	if code != 0 || last != "gate: shipped (pr:#7)" || !strings.Contains(out, "\ngate: regenerated gen.txt (merge of origin/main, "+r.treeHead()[:7]+")\n") ||
+		!strings.Contains(out, "lead check smoke: carried over from "+made[:7]+" (later commits touch only Post-accept paths)\n") {
+		t.Fatalf("%d %s", code, out)
 	}
 }
 

@@ -15,8 +15,8 @@ const postAcceptWhy = "later commits touch only Post-accept paths"
 
 // passCarries reports whether rec, a pass of the lead check, stands for claimed too: every commit after the head it ran
 // on (made_on, else head) is a non-merge touching only Post-accept paths. Never for the check docs: such a commit
-// changes what it checked. A base merge carries no check, unlike a review: a smoke of the old base proves nothing about
-// the merge.
+// changes what it checked. A base merge before claimed carries no check, unlike a review: a smoke of the old base proves
+// nothing about the merge. The gate's own regenerated merge of claimed takes the pass as it takes a record on claimed.
 func passCarries(tree, check string, rec PreshipRecord, claimed string, globs []string) bool {
 	return rec.Result == "pass" && check != "docs" && repo.PostAcceptOnly(tree, rec.madeOn(), claimed, globs)
 }
