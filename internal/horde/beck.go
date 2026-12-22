@@ -747,8 +747,13 @@ func beckStart(main, abs, title, profileFlag string, foreign bool, pass []string
 		if live, err := s.live(); err == nil && !live {
 			restart = fmt.Sprintf("; to start it again, agent-deck -p %s session restart %s", profile, beckQuote(s.Title))
 		}
-		return fail("session %s exists (state %s): agent-deck -p %s session stop %s; agent-deck -p %s remove %s; to hand work to a running dispatcher, agent-deck -p %s session send %s instead%s",
-			s.Title, s.Status, profile, s.Title, profile, s.Title, profile, s.Title, restart)
+		send := fmt.Sprintf("agent-deck -p %s session send %s", profile, s.Title)
+		// from a session of another profile, or of one that cannot be read, never the raw send: it passes no border check
+		if own, err := deck.SessionProfile(); err != nil || own != "" && own != profile {
+			send = crossTell(s.Title, profile, "<file under .horde/>")
+		}
+		return fail("session %s exists (state %s): agent-deck -p %s session stop %s; agent-deck -p %s remove %s; to hand work to a running dispatcher, %s instead%s",
+			s.Title, s.Status, profile, s.Title, profile, s.Title, send, restart)
 	}
 	if err := beckWriteClassified(p, stdout); err != nil {
 		return fail("%v", err)

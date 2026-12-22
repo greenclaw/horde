@@ -114,6 +114,9 @@ func borderRefusal(p tellPlan, deadline time.Time) string {
 	if !plainTitle(p.caller.Title) || !plainTitle(p.target.Title) { // one leaves in the first line, both stand in the dialog
 		return "the title of one of the two sessions is over 200 characters or holds a line break or another control character"
 	}
+	if line, r := hiddenAt(p.text); line > 0 {
+		return fmt.Sprintf("line %d of the message holds an invisible or direction-changing character (U+%04X), which the owner and the receiver would not see: take it out", line, r)
+	}
 	if n := utf8.RuneCountInString(p.text); n > b.MaxChars {
 		return fmt.Sprintf("the message has %d characters, max_chars of %s allows %d", n, borderFile, b.MaxChars)
 	}
@@ -142,8 +145,27 @@ func borderRefusal(p tellPlan, deadline time.Time) string {
 // plainTitle: one line, no control or invisible formatting character (a direction mark reorders the line), of sane length.
 func plainTitle(title string) bool {
 	return utf8.RuneCountInString(title) <= 200 && !strings.ContainsFunc(title, func(r rune) bool {
-		return unicode.In(r, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp)
+		return unicode.In(r, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp) || hidden(r)
 	})
+}
+
+// joiners are the invisible characters ordinary emoji need: the zero width joiner and the text and emoji styles.
+const joiners = "\u200d\ufe0e\ufe0f"
+
+// hidden tells whether r shows nothing or reorders what is around it: such text reaches a model but not the owner's eye.
+func hidden(r rune) bool {
+	return !strings.ContainsRune("\t\r\n"+joiners, r) && unicode.In(r, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp,
+		unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector)
+}
+
+// hiddenAt is the first line of text with a hidden character and that character, 0 when there is none.
+func hiddenAt(text string) (int, rune) {
+	i := strings.IndexFunc(text, hidden)
+	if i < 0 {
+		return 0, 0
+	}
+	r, _ := utf8.DecodeRuneInString(text[i:])
+	return 1 + strings.Count(text[:i], "\n"), r
 }
 
 // shares tells whether path lies in a shared main checkout or a worktree of it, by the git directory it belongs to, read
@@ -226,13 +248,18 @@ func (b border) namedAt(text string) (int, error) {
 
 var percentRe, slashRe = regexp.MustCompile("%[0-9a-fA-F]{2}"), regexp.MustCompile("/(\\.?/)+")
 
-// plainPath is line with percent codes decoded, quotes and backslashes dropped, and // and /./ read as one slash.
+// plainPath is line with percent codes decoded, quotes, backslashes and joiners dropped, and // and /./ read as one slash.
 func plainPath(line string) string {
 	line = percentRe.ReplaceAllStringFunc(line, func(c string) string {
 		n, _ := strconv.ParseUint(c[1:], 16, 8)
 		return string([]byte{byte(n)})
 	})
-	return slashRe.ReplaceAllString(strings.NewReplacer("\"", "", "'", "", "`", "", "\\", "").Replace(line), "/")
+	return slashRe.ReplaceAllString(strings.Map(func(r rune) rune {
+		if strings.ContainsRune("\"'`\\"+joiners, r) {
+			return -1
+		}
+		return r
+	}, line), "/")
 }
 
 // borderDialog shows argv (sender, receiver, text, seconds) in a macOS alert and prints yes, no or timeout. The text is an

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/greenclaw/horde/internal/repo"
 	"github.com/greenclaw/horde/internal/testkit"
 )
 
@@ -346,6 +347,89 @@ func TestCrossRerunAfterUncertainAsksNobody(t *testing.T) {
 	if code, out := cross("peer", "personal", msg); code != 1 || !strings.Contains(out, "the answer was No") {
 		t.Errorf("after delivery: exit %d: %s", code, out)
 	}
+}
+
+// a send without a send_id may have been stored: the rerun asks the owner again, and its refusal says what a No does not undo
+func TestCrossRerunWithoutASendIDSaysWhatANoDoesNotUndo(t *testing.T) {
+	fake, _, msg := crossFake(t, true)
+	bin := filepath.Join(filepath.Dir(fake), "bin", "agent-deck")
+	testkit.Executable(t, bin, strings.Replace(testkit.Read(t, bin), "#!/bin/sh\n", "#!/bin/sh\ncase \"$*\" in *'session send '*) exit 1 ;; esac\n", 1))
+	const recall = "does not recall"
+	if code, out := cross("peer", "personal", msg); code != 1 || !strings.Contains(out, "tell: uncertain (") || !strings.Contains(out, "asks the owner again") || !strings.Contains(out, recall) {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+	t.Setenv("FAKE_ANSWER", "no")
+	for range 2 { // the refusal in between does not settle it
+		code, out := cross("peer", "personal", msg)
+		rows := tellRows(t)
+		if code != 1 || !strings.Contains(out, "the answer was No") || !strings.Contains(out, recall) || !strings.Contains(rows[len(rows)-1]["result"], recall) {
+			t.Errorf("exit %d: %s", code, out)
+		}
+	}
+	testkit.Write(t, msg, "another text\n")
+	if code, out := cross("peer", "personal", msg); code != 1 || strings.Contains(out, recall) {
+		t.Errorf("another text: exit %d: %s", code, out)
+	}
+}
+
+// the 7 days of a send_id count from its first row: reruns that only ask about it do not keep it alive
+func TestCrossSendIDAgesFromItsFirstRow(t *testing.T) {
+	_, _, msg := crossFake(t, true)
+	text := testkit.Read(t, msg)
+	p := tellPlan{caller: tellRow{ID: "w-1"}, target: tellRow{ID: "peer-1"}, from: "work", to: "personal", text: text, crossing: true}
+	log := filepath.Join(os.Getenv("HORDE_HOME"), "tell.jsonl")
+	row := func(days int, result, id string) string {
+		data, err := json.Marshal(map[string]string{"ts": time.Now().UTC().AddDate(0, 0, -days).Format(time.RFC3339), "caller_id": "w-1", "target_id": "peer-1",
+			"caller_profile": "work", "profile": "personal", "file_sha256": repo.Sum(text), "result": result, "send_id": id})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data) + "\n"
+	}
+	for _, c := range []struct {
+		name, rows, id string
+		maybe          bool
+	}{
+		{"fresh", row(6, "sending", "") + row(6, "uncertain (queued)", "s1") + row(1, "uncertain (queued)", "s1"), "s1", true},
+		{"asked about again and again", row(8, "sending", "") + row(8, "uncertain (queued)", "s1") + row(3, "uncertain (queued)", "s1") + row(0, "uncertain (queued)", "s1"), "", false},
+		{"sent anew", row(8, "sending", "") + row(8, "uncertain (queued)", "s1") + row(1, "sending", "") + row(1, "uncertain (queued)", "s2"), "s2", true},
+		{"killed while sending", row(1, "sending", ""), "", true},
+		{"settled", row(1, "sending", "") + row(1, "uncertain (queued)", "s1") + row(0, "delivered", "s1"), "", false},
+	} {
+		testkit.Write(t, log, c.rows)
+		if id, maybe := tellUnsettled(p); id != c.id || maybe != c.maybe {
+			t.Errorf("%s: %q, %v", c.name, id, maybe)
+		}
+	}
+}
+
+// a character the owner cannot see in the dialog refuses, both ways; plain emoji and line ends pass
+func TestCrossRefusesHiddenCharacters(t *testing.T) {
+	for name, r := range map[string]string{"tag": "\U000e0041", "bidi override": "\u202e", "isolate": "\u2066", "zero width space": "\u200b", "word joiner": "\u2060",
+		"byte order mark": "\ufeff", "hangul filler": "\u3164", "variation selector 17": "\U000e0100", "variation selector 1": "\ufe00", "escape": "\x1b", "line separator": "\u2028"} {
+		for _, leaving := range []bool{true, false} {
+			fake, _, msg := crossFake(t, leaving)
+			testkit.Write(t, msg, "first\nsee "+r+"this\n")
+			title, from, to := "elsewhere", "personal", "work"
+			if leaving {
+				title, from, to = "peer", "work", "personal"
+			}
+			code, out := cross(title, to, msg)
+			refusedCrossing(t, fake, code, out, "line 2 of the message holds an invisible", from, to)
+			if exists(filepath.Join(fake, "asked")) || strings.Contains(out, r) {
+				t.Errorf("%s: asked, or the character told: %q", name, out)
+			}
+		}
+	}
+	_, _, msg := crossFake(t, true)
+	testkit.Write(t, msg, "a\tb\r\n\u2764\ufe0f \U0001f469\u200d\U0001f4bb Привет, שלום\n")
+	if code, out := cross("peer", "personal", msg); code != 0 {
+		t.Errorf("emoji: exit %d: %s", code, out)
+	}
+	fake, _, msg := crossFake(t, true)
+	testkit.Write(t, msg, "see /secret/si\u200dde/x and /sec\ufe0fret/side\n")
+	code, out := cross("peer", "personal", msg)
+	refusedCrossing(t, fake, code, out, "line 1 of the message names a path", "work", "personal")
 }
 
 // what agent-deck says about a send may hold a path of the other side or the text itself: a crossing tells neither
@@ -747,6 +831,28 @@ func TestDispatcherRefusesAMessageAcrossProfiles(t *testing.T) {
 			if code := run(args, &out, &errb); code != 0 {
 				t.Errorf("%q: exit %d: %s", args, code, out.String())
 			}
+		}
+	}
+}
+
+// a start that finds the dispatcher there names the way to hand it work: raw inside one profile, horde tell across two
+func TestDispatcherExistsNamesHordeTellAcrossProfiles(t *testing.T) {
+	for _, c := range []struct {
+		current string
+		raw     bool
+	}{{`{"id":"me","profile":"work"}`, false}, {`{"id":"me","profile":"personal"}`, true}, {"", true}} {
+		f := newBeckFake(t)
+		main := beckRepo(t, beckOn)
+		title := filepath.Base(main) + "-dispatcher"
+		testkit.Write(t, filepath.Join(f.dir, "rows.json"), `[{"id":"d-1","title":"`+title+`","tool":"claude","status":"idle","path":"`+main+`"}]`)
+		if c.current != "" {
+			testkit.Write(t, filepath.Join(f.dir, "current.json"), c.current)
+		}
+		var out, errb bytes.Buffer
+		code := run([]string{"dispatcher", "--profile", "personal", main}, &out, &errb)
+		raw, tell := strings.Contains(out.String(), "session send"), strings.Contains(out.String(), "horde tell "+title+" --profile personal --message-file ")
+		if code != 1 || raw != c.raw || tell == c.raw || len(f.changes()) != 0 {
+			t.Errorf("%q: exit %d: %s%s", c.current, code, out.String(), errb.String())
 		}
 	}
 }

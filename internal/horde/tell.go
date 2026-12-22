@@ -39,6 +39,7 @@ type tellPlan struct {
 	text           string // read once: what was checked and shown is what is sent
 	crossing       bool   // from and to differ
 	sendID         string // a crossing's earlier send of the same text that was not settled: asked about, never sent again
+	maybeSent      bool   // a crossing's same text was handed to agent-deck before and may have arrived
 }
 
 // signed is the message as the receiver gets it.
@@ -118,6 +119,9 @@ func runTell(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	if refused != "" {
+		if p.maybeSent {
+			refused += "; an earlier attempt handed this same text to agent-deck, so it may have arrived or still arrive: this refusal does not recall it"
+		}
 		fmt.Fprintf(stdout, "tell: refused: %s\n", refused)
 		if p.crossing {
 			tellWarn(tellLog(p, "refused: "+refused), stderr)
@@ -180,6 +184,8 @@ func runTell(args []string, stdout, stderr io.Writer) int {
 		return 0
 	case strings.HasPrefix(result, "failed"):
 		fmt.Fprintf(stdout, "tell: %s; the same text to this session replays this failure for 7 days (the send's key): change the text to retry\n", result)
+	case p.crossing && p.sendID == "":
+		fmt.Fprintf(stdout, "tell: %s; the message may have been stored: rerun the same command to check, it will not send twice, but it runs every check again and, where a Yes is needed, asks the owner again; a No then does not recall this send\n", result)
 	default:
 		fmt.Fprintf(stdout, "tell: %s; rerun the same command to check, it will not send twice\n", result)
 	}
@@ -258,6 +264,10 @@ func tellPrepare(title, file, profile string, deadline time.Time, known func(tel
 		return fail("%d sessions titled %q in profile %s", len(found), title, p.to)
 	}
 	p.target = found[0]
+	sendID := ""
+	if p.crossing {
+		sendID, p.maybeSent = tellUnsettled(p)
+	}
 	known(p)
 	t := p.target
 	switch {
@@ -283,7 +293,7 @@ func tellPrepare(title, file, profile string, deadline time.Time, known func(tel
 		return fail("%s is a task executor (%s): message it with horde send <task dir> <file>", title, why)
 	}
 	if p.crossing {
-		if p.sendID = tellUnsettled(p); p.sendID != "" {
+		if p.sendID = sendID; sendID != "" {
 			return p, "" // checked and, where needed, allowed by the owner at that send
 		}
 		if why := borderRefusal(p, deadline); why != "" {
@@ -392,29 +402,37 @@ func tellSubagent(main, id string) bool {
 	return m != nil && string(m[1]) == "subagent"
 }
 
-// tellUnsettled is the send_id of p's text sent from and to the same sessions whose last result was uncertain, "" when
-// there is none or it is over 7 days old (agent-deck forgets a send then).
-func tellUnsettled(p tellPlan) string {
+// tellUnsettled looks up what became of p's text sent before from and to the same sessions, unless it was delivered or
+// failed: the send_id to ask about, "" when agent-deck gave none, and whether that text was handed to agent-deck at all.
+// Both count for 7 days (agent-deck forgets a send then) from the send, not from a rerun that only asked about it.
+func tellUnsettled(p tellPlan) (id string, maybeSent bool) {
 	dir, err := repo.DataDir()
 	if err != nil {
-		return ""
+		return "", false
 	}
 	data, _ := os.ReadFile(filepath.Join(dir, "tell.jsonl")) // unreadable: a full attempt, whose own row then refuses
-	id := ""
+	var idAt, sentAt time.Time                               // of the first row with id, of the last send
 	for _, l := range strings.Split(string(data), "\n") {
 		var r map[string]string
 		if json.Unmarshal([]byte(l), &r) != nil || r["caller_id"] != p.caller.ID || r["target_id"] != p.target.ID || r["file_sha256"] != repo.Sum(p.text) ||
 			r["caller_profile"] != p.from || r["profile"] != p.to {
 			continue
 		}
-		switch at, err := time.Parse(time.RFC3339, r["ts"]); {
+		at, _ := time.Parse(time.RFC3339, r["ts"]) // unreadable: long ago
+		switch {
 		case r["result"] == "delivered" || strings.HasPrefix(r["result"], "failed"):
-			id = ""
-		case r["send_id"] != "" && err == nil && time.Since(at) < 7*24*time.Hour:
-			id = r["send_id"]
+			id, sentAt = "", time.Time{}
+		case r["result"] == "sending":
+			sentAt = at
+		case r["send_id"] != "" && r["send_id"] != id:
+			id, idAt = r["send_id"], at
 		}
 	}
-	return id
+	const kept = 7 * 24 * time.Hour
+	if time.Since(idAt) >= kept {
+		id = ""
+	}
+	return id, time.Since(sentAt) < kept
 }
 
 // tellLog appends p's row to tell.jsonl: profile is the target's; a crossing also names caller_profile and, once sent, the
