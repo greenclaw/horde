@@ -339,8 +339,9 @@ func TestRemindOnReleasePrefixDefaults(t *testing.T) {
 
 func TestRemindOnReleaseLabelledKey(t *testing.T) {
 	for name, line := range map[string]string{
-		"simple": "Release tags (backend): backend-v <!-- comment -->",
-		"nested": "Release tags (backend (py)): backend-v <!-- comment -->",
+		"simple":       "Release tags (backend): backend-v <!-- comment -->",
+		"nested":       "Release tags (backend (py)): backend-v <!-- comment -->",
+		"spaced colon": "Release tags (backend) : backend-v <!-- comment -->",
 	} {
 		t.Run(name, func(t *testing.T) {
 			r, task, shipped := releaseRig(t)
