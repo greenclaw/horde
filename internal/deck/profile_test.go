@@ -40,6 +40,12 @@ func TestProfileCountsSessionsInOutsideWorktrees(t *testing.T) {
 			t.Setenv("PATH", filepath.Join(dir, "bin")+string(os.PathListSeparator)+os.Getenv("PATH"))
 			t.Setenv("AGENTDECK_PROFILE", "")
 
+			// "." is horde spawn's way to ask with no repository: no session is "here", wherever the command runs
+			t.Chdir(main)
+			if p, err := CallerProfile("", ".", false, io.Discard); err == nil {
+				t.Errorf("with main \".\": got %q, want a refusal between two profiles", p)
+			}
+
 			got, err := CallerProfile("", main, false, io.Discard)
 			if got != tc.want && tc.refuse == "" || tc.refuse == "" && err != nil || tc.refuse != "" && (err == nil || !strings.Contains(err.Error(), tc.refuse)) {
 				t.Errorf("got %q, %v", got, err)

@@ -205,7 +205,8 @@ func inRepo(path, root string) bool {
 	if path == root || strings.HasPrefix(path, root+string(filepath.Separator)) {
 		return true
 	}
-	if _, err := os.Stat(path); err != nil {
+	// a relative root ("." from horde spawn) names no repository: it must not match by the current directory
+	if _, err := os.Stat(path); err != nil || !filepath.IsAbs(root) {
 		return false
 	}
 	at, _ := repo.MainCheckout(path) // false only says it has no .horde

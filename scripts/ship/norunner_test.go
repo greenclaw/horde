@@ -51,8 +51,48 @@ func TestFailedMainRunThatRanSomethingElseStaysFailed(t *testing.T) {
 			}
 			out := r.do(2, "MAIN CHECKS FAILED")
 			r.madeOnly("")
-			if !strings.Contains(out, tc.say) || r.count("gh api") != 1 {
+			calls := 1
+			if tc.say != "" { // an unusable answer is asked again
+				calls = maxFailures
+			}
+			if !strings.Contains(out, tc.say) || r.count("gh api") != calls || tc.say != "" && strings.Count(out, tc.say) != 1 {
 				t.Errorf("%s\n%v", out, r.calls())
+			}
+		})
+	}
+}
+
+// One transient failure of the jobs call must not leave a merged commit uninstalled.
+func TestJobsOfAFailedMainRunAreAskedAgain(t *testing.T) {
+	r := newRig(t)
+	r.runs(ciRun("completed", "failure"))
+	r.jobs("not json", jobsOf(doneJob("success"), unstarted))
+	r.do(0, "DONE")
+	r.madeOnly("install")
+}
+
+func TestUnstartedJobWithoutNameIsNoResult(t *testing.T) {
+	r := newRig(t)
+	r.runs(ciRun("completed", "failure"))
+	r.jobs(jobsOf(doneJob("success"), `{"id":2,"conclusion":"cancelled","runner_name":"","steps":[]}`))
+	r.do(0, "DONE")
+	r.madeOnly("install")
+}
+
+func TestRunURLOfAFailedMainRun(t *testing.T) {
+	for url, tc := range map[string]struct {
+		code       int
+		last, says string
+	}{
+		ciURL + "/attempts/2":                     {0, "DONE", "no runner took job macos"},
+		"https://ghe.example/o/r/actions/runs/11": {2, "MAIN CHECKS FAILED", "cannot read the run id from https://ghe.example/o/r/actions/runs/11"},
+	} {
+		t.Run(tc.last, func(t *testing.T) {
+			r := newRig(t)
+			r.runs(strings.Replace(ciRun("completed", "failure"), ciURL, url, 1))
+			r.jobs(jobsOf(doneJob("success"), unstarted))
+			if out := r.do(tc.code, tc.last); !strings.Contains(out, tc.says) {
+				t.Errorf("%s", out)
 			}
 		})
 	}

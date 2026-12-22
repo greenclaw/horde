@@ -563,9 +563,9 @@ func (j job) neverRan() bool {
 	return j.Conclusion == "cancelled" && j.RunnerName == "" && j.Steps != nil && len(*j.Steps) == 0
 }
 
-// runJobs reads the jobs of an Actions run (filter latest: of its newest attempt; all: of every attempt) and names an
-// unusable answer itself. total is GitHub's count, above len(jobs) when the answer holds only a part.
-func runJobs(slug, id, filter string, out io.Writer) (jobs []job, total int, ok bool) {
+// runJobs reads the jobs of an Actions run (filter latest: of its newest attempt; all: of every attempt); why names an
+// unusable answer and is "" otherwise. total is GitHub's count, above len(jobs) when the answer holds only a part.
+func runJobs(slug, id, filter string) (jobs []job, total int, why string) {
 	args := []string{"api", "repos/" + slug + "/actions/runs/" + id + "/jobs?filter=" + filter + "&per_page=100"}
 	o, e, code := run("gh", args...)
 	var a struct {
@@ -576,39 +576,50 @@ func runJobs(slug, id, filter string, out io.Writer) (jobs []job, total int, ok 
 		if code != 0 { // the reason is on stderr only
 			o = withoutHint(e)
 		}
-		fmt.Fprintln(out, unusable(args, o))
-		return nil, 0, false
+		return nil, 0, unusable(args, o)
 	}
-	return a.Jobs, a.Total, true
+	return a.Jobs, a.Total, ""
 }
 
-var runURLRe = regexp.MustCompile(`^https://github\.com/[^/]+/[^/]+/actions/runs/(\d+)$`)
+var runURLRe = regexp.MustCompile(`^https://github\.com/[^/]+/[^/]+/actions/runs/(\d+)(?:/attempts/\d+)?$`)
 
 // noRunner names the jobs no runner took of a run that ended failure, when every other job of it succeeded or was
-// skipped: nothing that ran failed, so the run is no result (2026-12-22). "" otherwise, and for jobs it cannot read in full.
-func noRunner(slug string, r mainRun, out io.Writer) string {
+// skipped: nothing that ran failed, so the run is no result (2026-12-22). None otherwise, and for jobs it cannot read in
+// full; an unusable answer is asked again like any other of gh's.
+func noRunner(slug string, r mainRun, out io.Writer) (lost []string) {
+	if r.Conclusion != "failure" {
+		return nil
+	}
 	m := runURLRe.FindStringSubmatch(r.URL)
-	if r.Conclusion != "failure" || m == nil {
-		return ""
+	if m == nil {
+		fmt.Fprintf(out, "ship: cannot read the run id from %s, so its jobs are not checked\n", r.URL)
+		return nil
 	}
-	jobs, total, ok := runJobs(slug, m[1], "latest", out)
-	if !ok {
-		return ""
+	var jobs []job
+	for n := 1; ctx.Err() == nil; n++ {
+		var total int
+		var why string
+		if jobs, total, why = runJobs(slug, m[1], "latest"); why == "" && total != len(jobs) {
+			why = fmt.Sprintf("ship: the jobs of run %s gave no usable answer: %d of %d listed", m[1], len(jobs), total)
+		}
+		if why == "" {
+			break
+		}
+		if n >= maxFailures {
+			fmt.Fprintln(out, why)
+			return nil
+		}
+		sleep(retryEvery)
 	}
-	if total != len(jobs) {
-		fmt.Fprintf(out, "ship: the jobs of run %s gave no usable answer: %d of %d listed\n", m[1], len(jobs), total)
-		return ""
-	}
-	var lost []string
 	for _, j := range jobs {
 		switch {
 		case j.neverRan():
 			lost = append(lost, j.Name)
 		case j.Conclusion != "success" && j.Conclusion != "skipped":
-			return ""
+			return nil
 		}
 	}
-	return strings.Join(lost, ", ")
+	return lost
 }
 
 // orphan is a cancelled check whose job no runner took.
@@ -631,8 +642,9 @@ func lostJobs(slug string, cs []check, done map[string]bool, out io.Writer) (los
 		}
 		jobs, asked := runs[m[1]]
 		if !asked {
-			var read bool
-			if jobs, _, read = runJobs(slug, m[1], "all", out); !read {
+			var why string
+			if jobs, _, why = runJobs(slug, m[1], "all"); why != "" {
+				fmt.Fprintln(out, why)
 				return nil, false
 			}
 			runs[m[1]] = jobs
@@ -959,8 +971,8 @@ func installTarget(slug, head string, out io.Writer) string {
 		fmt.Fprintf(out, "ship: CI passed on %s: %s\n", head, r.URL)
 		return "install-only"
 	case "failed":
-		if names := noRunner(slug, r, out); names != "" {
-			fmt.Fprintf(out, "ship: no runner took job %s of the CI run of %s on main (%s); installing with the local tests\n", names, head, r.URL)
+		if lost := noRunner(slug, r, out); len(lost) > 0 {
+			fmt.Fprintf(out, "ship: no runner took job %s of the CI run of %s on main (%s); installing with the local tests\n", strings.Join(lost, ", "), head, r.URL)
 			return "install"
 		}
 		fmt.Fprintf(out, "ship: the CI run of %s on main ended %s: %s (merged, not installed)\n", head, r.Conclusion, r.URL)
