@@ -18,7 +18,7 @@ const profileUsage = "usage: horde profile set <key> <value...>|--value-file <fi
 // profileRefused are the normalised keys a beck must not set: the restriction's own inputs, Ship command, which horde
 // ship runs unsandboxed through sh -c, Post-accept paths, whose globs let commits after acceptance ship without review,
 // and Regenerable, whose command horde gate runs unsandboxed. Ship command none or merge and Regenerable none run no
-// command and are let through.
+// command, Post-accept paths none only narrows: these are let through.
 // A key is refused when its normalised form starts with one of them.
 var profileRefused = []string{"dispatcher", "beck", "code dirs", "open dirs", "ship command", "post-accept paths", "regenerable"}
 
@@ -42,7 +42,7 @@ func profileSetRefusal(key, value string) string {
 		return "a value must be non-empty without a newline"
 	}
 	n := profileNorm(key)
-	if n == "ship command" && (value == "none" || value == "merge") || n == "regenerable" && value == "none" {
+	if n == "ship command" && (value == "none" || value == "merge") || value == "none" && (n == "regenerable" || n == "post-accept paths") {
 		return ""
 	}
 	for _, r := range profileRefused {
