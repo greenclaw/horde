@@ -15,6 +15,7 @@
 //	horde launch <task> --harness claude|kimi|agy [--profile <p>]  launch a task's executor session (the only launch open to a dispatcher)
 //	horde sync [dir]  fast-forward the main checkout to origin's default branch when that is safe (the dispatcher's way to update it)
 //	horde docker list|stop|remove [<name>...]  the project's own containers, images, volumes and networks, by the profile's Docker patterns (open to a dispatcher)
+//	horde profile set <key> <value...>|--value-file <file> [--dir <dir>]  set one profile key; one that widens what an agent may do asks the owner in a window
 //	horde spawn <repo dir> --message-file <file> [--name <part>] [--profile <p>]  start the dispatcher of another repository with a first message
 //	                            `--session <title>` instead starts a stopped session there that is no dispatcher again (owner's consent needed for both)
 //	horde allow <repo dir>...   ask the owner in one window to let this session start dispatchers and stopped sessions there (`--sessions-only`: the repositories after it, stopped sessions only); `--revoke <repo dir>...` ends a consent, `--list` prints what counts

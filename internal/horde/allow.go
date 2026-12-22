@@ -131,6 +131,32 @@ func callingSession(stderr io.Writer) (profile string, me tellRow, rows []tellRo
 	return profile, rows[i], rows, nil
 }
 
+// askingSession is callingSession, with an empty me outside a session (a terminal). A session that cannot be told is an
+// error, unless nothing in the environment says that there is one: agent-deck may not be installed or hold no profile.
+func askingSession(stderr io.Writer) (profile string, me tellRow, err error) {
+	switch own, err := deck.SessionProfile(); {
+	case err != nil && (os.Getenv("AGENTDECK_INSTANCE_ID") != "" || os.Getenv(beckRepoEnv) != ""):
+		return "", me, err
+	case err != nil || own == "":
+		return "", me, nil
+	}
+	profile, me, _, err = callingSession(stderr)
+	return profile, me, err
+}
+
+// otherProfile tells whether a session of main (in its main checkout or a worktree of it, which may lie elsewhere) belongs to
+// another agent-deck profile than profile. Nothing of that profile may be named.
+func otherProfile(main, profile string, all []deck.DeckSession) bool {
+	return slices.ContainsFunc(all, func(s deck.DeckSession) bool {
+		if s.Path == "" || s.Profile == profile {
+			return false
+		}
+		p := repo.RealPath(s.Path)
+		at, _ := repo.MainCheckout(p)
+		return p == main || strings.HasPrefix(p, main+string(filepath.Separator)) || at != "" && repo.SamePath(at, main)
+	})
+}
+
 // runAllow asks the owner once, in a window outside the terminal, whether the calling session may start dispatchers and
 // stopped sessions in a list of repositories, and sets those repositories up as the window showed. The window is the
 // consent: a dispatcher may run this (beckExcluded), since nothing is written before the owner's click. Threat model as
@@ -382,15 +408,8 @@ func allowResolve(repos []allowRepo, stderr io.Writer) (profile string, me tellR
 		if mine != "" && repo.SamePath(mine, r.main) {
 			return "", me, fmt.Errorf("%s is your own repository (the calling session sits there)", r.arg)
 		}
-		for _, s := range all { // nothing of another profile is named
-			if s.Path == "" || s.Profile == profile {
-				continue
-			}
-			p := repo.RealPath(s.Path)
-			at, _ := repo.MainCheckout(p) // a worktree may lie outside the main checkout
-			if p == r.main || strings.HasPrefix(p, r.main+string(filepath.Separator)) || at != "" && repo.SamePath(at, r.main) {
-				return "", me, fmt.Errorf("%s belongs to another agent-deck profile than this session's", r.arg)
-			}
+		if otherProfile(r.main, profile, all) {
+			return "", me, fmt.Errorf("%s belongs to another agent-deck profile than this session's", r.arg)
 		}
 	}
 	return profile, me, nil
