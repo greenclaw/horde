@@ -6,10 +6,11 @@ import (
 	"testing"
 )
 
-const passed = `[{"name":"test","state":"SUCCESS","bucket":"pass"}]`
+// passed lists the rerun job under its new id.
+const passed = `[{"name":"test","state":"SUCCESS","bucket":"pass","link":"https://github.com/o/r/actions/runs/5/job/100"}]`
 
 func cancelledCheck(run, job int) string {
-	return fmt.Sprintf(`{"name":"test%d","state":"CANCELLED","bucket":"cancel","link":"https://github.com/o/r/actions/runs/%d/job/%d"}`, job, run, job)
+	return fmt.Sprintf(`{"name":"test","state":"CANCELLED","bucket":"cancel","link":"https://github.com/o/r/actions/runs/%d/job/%d"}`, run, job)
 }
 
 func lostJob(job int) string {
@@ -35,7 +36,7 @@ func TestJobWithoutRunnerIsRerunThenGreen(t *testing.T) {
 	r.checks(list(cancelledCheck(5, 1)), passed)
 	r.jobs(jobsOf(lostJob(1)))
 	out := r.do(0, "DONE")
-	if r.count(rerunCall) != 1 || !strings.Contains(out, "no runner took job test1 of run 5: rerun 1 of 5") {
+	if r.count(rerunCall) != 1 || !strings.Contains(out, "no runner took job test of run 5: rerun 1 of 5") {
 		t.Errorf("%s\n%v", out, r.calls())
 	}
 }
@@ -133,4 +134,42 @@ func TestFailedRerunCommandCountsAndIsRetried(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The command can fail after GitHub took the rerun: the old job is then of an older attempt, not a new cancellation.
+func TestRerunAcceptedDespiteAnErrorIsWaitedOut(t *testing.T) {
+	r := newRig(t)
+	t.Setenv("FAKE_RERUN_FAIL", "1")
+	old := list(cancelledCheck(5, 1))
+	r.checks(old, old, passed)
+	r.jobs(jobsOf(lostJob(1)), jobsOf(`{"id":1,"run_attempt":1,"conclusion":"cancelled","runner_name":"","steps":[]}`, `{"id":100,"run_attempt":2,"conclusion":null,"steps":[]}`))
+	r.do(0, "DONE")
+	if r.count(rerunCall) != 1 {
+		t.Errorf("%v", r.calls())
+	}
+}
+
+// The other checks are green while GitHub lists neither the old job nor the new one: nothing is merged on that.
+func TestUnlistedRerunJobIsNotGreen(t *testing.T) {
+	for name, fails := range map[string]string{"accepted": "0", "accepted with an error": "1"} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t)
+			t.Setenv("FAKE_RERUN_FAIL", fails)
+			other := `{"name":"lint","state":"SUCCESS","bucket":"pass","link":"https://github.com/o/r/actions/runs/6/job/7"}`
+			r.checks(list(cancelledCheck(5, 1), other), list(other), list(other), passed)
+			r.jobs(jobsOf(lostJob(1)))
+			r.do(0, "DONE")
+			if r.count("gh pr checks") != 4 {
+				t.Errorf("%v", r.calls())
+			}
+		})
+	}
+}
+
+func TestOldStateDoesNotHideAnUnreadableView(t *testing.T) {
+	r := newRig(t)
+	t.Setenv("FAKE_MERGEABLE", "MERGEABLE FAIL")
+	r.checks(list(cancelledCheck(5, 1)))
+	r.jobs(jobsOf(lostJob(1)))
+	r.do(3, "GH UNREACHABLE")
 }

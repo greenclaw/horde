@@ -559,6 +559,7 @@ func lostJobs(slug string, cs []check, done map[string]bool) (lost []orphan, ok 
 		Conclusion string
 		RunnerName string `json:"runner_name"`
 		Steps      *[]any
+		Attempt    int `json:"run_attempt"`
 	}
 	runs := map[string][]job{}
 	for _, c := range cs {
@@ -574,7 +575,7 @@ func lostJobs(slug string, cs []check, done map[string]bool) (lost []orphan, ok 
 		}
 		jobs, asked := runs[m[1]]
 		if !asked {
-			o, _, code := run("gh", "api", "repos/"+slug+"/actions/runs/"+m[1]+"/jobs?per_page=100")
+			o, _, code := run("gh", "api", "repos/"+slug+"/actions/runs/"+m[1]+"/jobs?filter=all&per_page=100")
 			var a struct{ Jobs []job }
 			if code != 0 || !ghJSON(o, &a) {
 				return nil, false
@@ -582,12 +583,29 @@ func lostJobs(slug string, cs []check, done map[string]bool) (lost []orphan, ok 
 			jobs, runs[m[1]] = a.Jobs, a.Jobs
 		}
 		i := slices.IndexFunc(jobs, func(j job) bool { return strconv.FormatInt(j.ID, 10) == m[2] })
+		// a job of an older attempt was rerun already, also by a command that reported an error
+		if i >= 0 && slices.ContainsFunc(jobs, func(j job) bool { return j.Attempt > jobs[i].Attempt }) {
+			continue
+		}
 		if i < 0 || jobs[i].Conclusion != "cancelled" || jobs[i].RunnerName != "" || jobs[i].Steps == nil || len(*jobs[i].Steps) != 0 {
 			return nil, false
 		}
 		lost = append(lost, orphan{c.Name, m[1], m[2]})
 	}
 	return lost, true
+}
+
+// unlisted drops from awaited (run id and check name to the old job id) every check cs lists with another job, and
+// returns how many are left: GitHub can show neither the old nor the new one for a moment after a rerun.
+func unlisted(cs []check, awaited map[string]string) int {
+	for _, c := range cs {
+		if m := jobLinkRe.FindStringSubmatch(c.Link); m != nil {
+			if key := m[1] + "/" + c.Name; awaited[key] != m[2] {
+				delete(awaited, key)
+			}
+		}
+	}
+	return len(awaited)
 }
 
 // running says whether a check of the Actions run id is still pending: gh refuses to rerun such a run.
@@ -667,6 +685,7 @@ func waitForChecks(pr, repo string, out io.Writer) int {
 	lastSay := start.Add(-sayEvery)
 	unknown := 0
 	reruns, rerun := 0, map[string]bool{} // rerun holds the job ids already rerun
+	awaited := map[string]string{}        // the checks a rerun was asked for and GitHub does not list anew yet
 	for ctx.Err() == nil {
 		// UNKNOWN (still computing) is no conflict; an unreadable mergeable answer counts like unreadable checks,
 		// except that a real failure of the checks still shows
@@ -682,22 +701,35 @@ func waitForChecks(pr, repo string, out io.Writer) int {
 		if !viewOK && v != "failed" && v != "cancelled" && v != "nopass" {
 			v = "unknown"
 		}
+		var cs []check
+		ghJSON(o, &cs) // an unreadable answer is already "unknown"
+		if unlisted(cs, awaited) > 0 && (v == "green" || v == "nopass") {
+			v = "unlisted"
+		}
 		waiting := ""
 		switch v {
+		case "unlisted":
+			unknown = 0
+			waiting = "GitHub to list the rerun jobs"
 		case "green":
 			return 0
 		case "failed":
 			fmt.Fprintln(out, "CHECKS FAILED")
 			return 2
 		case "cancelled":
-			var cs []check
-			ghJSON(o, &cs) // verdict has read it
 			lost, ok := lostJobs(repo, cs, rerun)
 			if !ok {
 				fmt.Fprintln(out, "CHECKS CANCELLED")
 				return 2
 			}
-			unknown = 0
+			// an old state can linger for the whole limit: an unreadable view still counts
+			if viewOK {
+				unknown = 0
+			} else if unknown++; unknown >= maxFailures {
+				fmt.Fprintln(out, unusable(viewArgs(pr, repo), viewOut))
+				fmt.Fprintln(out, "GH UNREACHABLE")
+				return 3
+			}
 			if len(lost) == 0 {
 				waiting = "GitHub to show the rerun"
 				break
@@ -714,6 +746,11 @@ func waitForChecks(pr, repo string, out io.Writer) int {
 			}
 			reruns++
 			fmt.Fprintf(out, "ship: no runner took job %s of run %s: rerun %d of %d\n", j.name, j.run, reruns, maxReruns)
+			for _, l := range lost {
+				if l.run == j.run {
+					awaited[l.run+"/"+l.name] = l.job // before the command: GitHub may take it and still report an error
+				}
+			}
 			if o, e, c := run("gh", "run", "rerun", j.run, "-R", repo, "--failed"); c != 0 {
 				fmt.Fprint(out, o, e)
 				waiting = "the next try of the rerun"
