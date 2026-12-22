@@ -5,12 +5,15 @@ package horde
 // that horde ship would accept; it stages and commits in that one tree and never pushes.
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/greenclaw/horde/internal/deck"
@@ -178,8 +181,14 @@ func runCommit(args []string, stdout, stderr io.Writer) int {
 		}
 		return refuse("%s in %s failed, %s: %s", what, tree, restored, why)
 	}
+	ctx := context.Background()
 	if lead != nil {
-		if err := lead.write(); err != nil {
+		// Ctrl-C reaches git too: its failure, or ctx before the commit, puts the files back; once git has committed, a signal
+		// changes nothing
+		var stop context.CancelFunc
+		ctx, stop = signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+		defer stop()
+		if err := lead.write(ctx); err != nil {
 			return failed("writing the files", err)
 		}
 	}
@@ -193,9 +202,17 @@ func runCommit(args []string, stdout, stderr io.Writer) int {
 		if err := lead.staged(tree, head); err != nil {
 			return failed("git add", err)
 		}
+		if err := ctx.Err(); err != nil {
+			return failed("git add", fmt.Errorf("interrupted: %w", err))
+		}
 	}
 	// no hook runs (commitGitConfig, --no-verify); stdin is /dev/null, so a prompt fails instead of waiting
 	if _, err := repo.DoneRunFor(commitTimeout, nil, tree, "git", "commit", "-q", "--no-verify", "-m", msg); err != nil {
+		// git can fail after it moved HEAD: the old files would then be edits over the new commit
+		if now, herr := repo.GitOut("-C", tree, "rev-parse", "HEAD"); lead != nil && herr == nil && now != head {
+			return refuse("git commit in %s failed after HEAD moved from %.12s to %.12s, nothing is put back; look at that commit and git status there (%s): %s",
+				tree, head, now, strings.Join(paths, ", "), report.FirstLine(err.Error()))
+		}
 		return failed("git commit", err)
 	}
 	tip, _ := repo.GitOut("-C", tree, "rev-parse", "HEAD")

@@ -6,6 +6,7 @@ package horde
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -33,10 +34,16 @@ type leadFiles struct {
 	files   []leadFile
 	made    []string
 	written []leadFile
+	stray   []string // temporary files a failed write could not remove
 }
 
 // planFrom reads every file under from and checks it against the globs and the tree; it changes nothing.
 func planFrom(from, tree string, globs []string) (*leadFiles, error) {
+	if flagged, err := gitFlagged(tree); err != nil {
+		return nil, err
+	} else if len(flagged) > 0 {
+		return nil, fmt.Errorf("%s: flagged assume-unchanged or skip-worktree, so git status cannot say the tree is clean", strings.Join(flagged, ", "))
+	}
 	files, err := readFrom(from)
 	if err != nil {
 		return nil, err
@@ -162,6 +169,22 @@ func (l *leadFiles) target(f *leadFile) error {
 	return nil
 }
 
+// gitFlagged is the tracked files flagged assume-unchanged or skip-worktree: git status and git add pass over an edit of
+// one, and restoring the index with read-tree would drop the flag.
+func gitFlagged(tree string) ([]string, error) {
+	out, err := exec.Command("git", "-C", tree, "ls-files", "-v", "-z").Output()
+	if err != nil {
+		return nil, fmt.Errorf("git ls-files in %s: %w", tree, err)
+	}
+	var flagged []string
+	for _, e := range strings.Split(string(out), "\x00") { // "<tag> <path>": H plain, S skip-worktree, lower case assume-unchanged
+		if e != "" && !strings.HasPrefix(e, "H ") {
+			flagged = append(flagged, e[2:])
+		}
+	}
+	return flagged, nil
+}
+
 // gitIgnored is those of rels git ignores in the tree; a tracked file is never ignored.
 func gitIgnored(tree string, rels []string) ([]string, error) {
 	if len(rels) == 0 {
@@ -195,15 +218,18 @@ func (l *leadFiles) paths() []string {
 	return out
 }
 
-// write puts the files into the tree and stops at the first failure; undo takes back what it did.
-func (l *leadFiles) write() error {
+// write puts the files into the tree and stops at the first failure or when ctx is done; undo takes back what it did.
+func (l *leadFiles) write(ctx context.Context) error {
 	for _, d := range l.dirs {
-		if err := l.tree.Mkdir(d, 0o755); err != nil {
+		if err := l.in(d, func(dir *os.Root, name string) error { return dir.Mkdir(name, 0o755) }); err != nil {
 			return err
 		}
 		l.made = append(l.made, d)
 	}
 	for _, f := range l.files {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if err := l.replace(f.rel, f.data, f.mode); err != nil {
 			return err
 		}
@@ -212,48 +238,95 @@ func (l *leadFiles) write() error {
 	return nil
 }
 
-// replace writes a temporary file beside rel and renames it over rel: a failure leaves rel as it was, and another
-// name (hard link) of the old file keeps its content.
-func (l *leadFiles) replace(rel string, data []byte, mode fs.FileMode) error {
-	tmp := path.Join(path.Dir(rel), fmt.Sprintf(".horde-commit-%d.tmp", os.Getpid()))
-	w, err := l.tree.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+// in calls do with rel's directory, opened component by component, and rel's name in it: a component the executor
+// swapped for a symlink since the check is an error (os.Root alone follows one that stays inside the tree), and a later
+// swap no longer matters.
+func (l *leadFiles) in(rel string, do func(dir *os.Root, name string) error) error {
+	dir, err := l.tree.OpenRoot(".")
 	if err != nil {
 		return err
 	}
-	_, err = w.Write(data)
-	err = errors.Join(err, w.Chmod(mode), w.Close()) // Chmod: the umask does not count
-	if err == nil {
-		err = l.tree.Rename(tmp, rel)
+	defer func() { dir.Close() }()
+	parts := strings.Split(rel, "/")
+	for i, part := range parts[:len(parts)-1] {
+		info, err := dir.Lstat(part)
+		if err != nil {
+			return fmt.Errorf("%s: %w", rel, err)
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("%s in the tree is no longer a directory", path.Join(parts[:i+1]...))
+		}
+		next, err := dir.OpenRoot(part)
+		if err != nil {
+			return fmt.Errorf("%s: %w", rel, err)
+		}
+		dir.Close()
+		dir = next
+		if opened, err := dir.Stat("."); err != nil || !os.SameFile(info, opened) {
+			return fmt.Errorf("%s in the tree changed while it was opened", path.Join(parts[:i+1]...))
+		}
 	}
-	if err != nil {
-		return errors.Join(err, l.tree.Remove(tmp))
+	if err := do(dir, parts[len(parts)-1]); err != nil {
+		return fmt.Errorf("%s: %w", rel, err)
 	}
 	return nil
 }
 
-// undo puts the written files back, removes the created ones and their directories, and names what it could not.
+// replace writes a temporary file beside rel and renames it over rel: a failure leaves rel as it was, and another
+// name (hard link) of the old file keeps its content. A temporary file it cannot remove goes to l.stray.
+func (l *leadFiles) replace(rel string, data []byte, mode fs.FileMode) error {
+	return l.in(rel, func(dir *os.Root, name string) error {
+		tmp := fmt.Sprintf(".horde-commit-%d.tmp", os.Getpid())
+		w, err := dir.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if err != nil {
+			return err
+		}
+		_, err = w.Write(data)
+		err = errors.Join(err, w.Chmod(mode), w.Close()) // Chmod: the umask does not count
+		if err == nil {
+			err = dir.Rename(tmp, name)
+		}
+		if err != nil && dir.Remove(tmp) != nil {
+			l.stray = append(l.stray, path.Join(path.Dir(rel), tmp))
+		}
+		return err
+	})
+}
+
+// remove removes rel; one already gone is no error.
+func (l *leadFiles) remove(rel string) error {
+	err := l.in(rel, func(dir *os.Root, name string) error { return dir.Remove(name) })
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
+// undo puts the written files back, removes the created ones, their directories and stray temporary files, and names
+// what it could not.
 func (l *leadFiles) undo() (left []string) {
 	for _, f := range slices.Backward(l.written) {
 		var err error
 		if f.exists {
 			err = l.replace(f.rel, f.old, f.mode)
-		} else if err = l.tree.Remove(f.rel); errors.Is(err, fs.ErrNotExist) {
-			err = nil
+		} else {
+			err = l.remove(f.rel)
 		}
 		if err != nil {
 			left = append(left, f.rel)
 		}
 	}
-	for _, d := range slices.Backward(l.made) {
-		if err := l.tree.Remove(d); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			left = append(left, d)
+	slices.Reverse(l.made) // children first
+	for _, rel := range slices.Concat(l.stray, l.made) {
+		if l.remove(rel) != nil {
+			left = append(left, rel)
 		}
 	}
 	return left
 }
 
-// staged checks that the index differs from head in exactly the files written: git add skips a file flagged
-// assume-unchanged, and one that differs only in line ends git normalizes, without a word.
+// staged checks that the index differs from head in exactly the files written: git add skips a file
+// that differs only in line ends git normalizes without a word.
 func (l *leadFiles) staged(tree, head string) error {
 	out, err := exec.Command("git", "-C", tree, "diff-index", "--cached", "--name-only", "-z", "--no-renames", head).Output()
 	if err != nil {

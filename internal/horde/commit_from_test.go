@@ -1,10 +1,12 @@
 package horde
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -52,7 +54,7 @@ func (r *doneRig) snapshot() string {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	return b.String() + testkit.Git(r.t, r.tree, "ls-files", "-s") + "\n" + testkit.Git(r.t, r.tree, "rev-parse", "HEAD")
+	return b.String() + testkit.Git(r.t, r.tree, "ls-files", "-s") + "\n" + testkit.Git(r.t, r.tree, "ls-files", "-v") + "\n" + testkit.Git(r.t, r.tree, "rev-parse", "HEAD")
 }
 
 // commitDocs puts docs files on the task branch past the accepted head, as an earlier horde commit would.
@@ -155,8 +157,15 @@ func TestCommitFromRefusals(t *testing.T) {
 			r.commitDocs(map[string]string{"docs/d/x.md": "x\n"})
 		}},
 		{"parent is a file", "docs/a.md in the tree is not a directory", map[string]string{"docs/a.md/x.md": "lead\n"}, nil},
-		{"flagged assume-unchanged", "files are restored", ok, func(t *testing.T, r *doneRig, _ string) {
+		{"line ends only", "its index and files are restored", map[string]string{"docs/a.md": "tree\r\n"}, func(t *testing.T, r *doneRig, _ string) {
+			r.commitDocs(map[string]string{"docs/.gitattributes": "*.md text\n"})
+		}},
+		{"assume-unchanged, equal on disk", "docs/a.md: flagged assume-unchanged or skip-worktree", map[string]string{"docs/a.md": "lead\n", "docs/b.md": "lead\n"}, func(t *testing.T, r *doneRig, _ string) {
 			testkit.Git(t, r.tree, "update-index", "--assume-unchanged", "docs/a.md")
+			r.put(map[string]string{"docs/a.md": "lead\n"})
+		}},
+		{"skip-worktree elsewhere", "b.txt: flagged assume-unchanged or skip-worktree", ok, func(t *testing.T, r *doneRig, _ string) {
+			testkit.Git(t, r.tree, "update-index", "--skip-worktree", "b.txt")
 		}},
 	}
 	for _, tc := range cases {
@@ -265,15 +274,134 @@ func TestCommitFromFailureRestoresTheTree(t *testing.T) {
 		r := commitRig(t, commitProfile)
 		r.commitDocs(map[string]string{"docs/a.md": "tree\n"})
 		docs := filepath.Join(r.tree, "docs")
-		bin := t.TempDir()
-		testkit.Executable(t, filepath.Join(bin, "git"), "#!/bin/sh\ncase \"$*\" in \"commit -q\"*) chmod 555 '"+docs+"'; echo broke >&2; exit 1 ;; esac\nexec \"$REAL_GIT\" \"$@\"\n")
-		t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+		fakeGit(t, `"commit -q"*`, "chmod 555 '"+docs+"'; echo broke >&2; exit 1")
 		t.Cleanup(func() { _ = os.Chmod(docs, 0o755) }) // #nosec G302 -- so TempDir can be removed
 		code, out := horde(t, "commit", r.task, "-m", "docs: x", "--from", fromDir(t, map[string]string{"docs/a.md": "lead\n"}))
 		if code != 1 || !strings.Contains(out, "left changed: docs/a.md") || strings.Contains(out, "files are restored") {
 			t.Errorf("%d %s", code, out)
 		}
 	})
+}
+
+// fakeGit runs script for the git calls whose arguments match the shell pattern, before or instead of the real git.
+func fakeGit(t *testing.T, pattern, script string) {
+	t.Helper()
+	bin := t.TempDir()
+	testkit.Executable(t, filepath.Join(bin, "git"), "#!/bin/sh\ncase \"$*\" in "+pattern+") "+script+" ;; esac\nexec \"$REAL_GIT\" \"$@\"\n")
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+}
+
+// git commit can fail after it moved HEAD: putting the old files back would leave them as edits over the new commit.
+func TestCommitFromKeepsACommitThatFailedLate(t *testing.T) {
+	r := commitRig(t, commitProfile)
+	r.commitDocs(map[string]string{"docs/a.md": "tree\n"})
+	before := testkit.Git(t, r.tree, "rev-parse", "HEAD")
+	fakeGit(t, `"commit -q"*`, `"$REAL_GIT" "$@"; echo late >&2; exit 1`)
+	code, out := horde(t, "commit", r.task, "-m", "docs: x", "--from", fromDir(t, map[string]string{"docs/a.md": "lead\n"}))
+	tip := testkit.Git(t, r.tree, "rev-parse", "HEAD")
+	if tip == before {
+		t.Fatal("the fake did not commit")
+	}
+	if code != 1 || !strings.Contains(out, "HEAD moved") || !strings.Contains(out, tip[:12]) || strings.Contains(out, "restored") {
+		t.Errorf("%d %s", code, out)
+	}
+	if st := testkit.Git(t, r.tree, "status", "--porcelain"); st != "" {
+		t.Errorf("the new commit's tree is dirty: %s", st)
+	}
+}
+
+// An interrupt before git commit finished puts everything back instead of ending the process halfway.
+func TestCommitFromInterruptRestores(t *testing.T) {
+	for name, f := range map[string][2]string{
+		"during add":    {`*" add -A "*`, `kill -INT $PPID; sleep 0.3`},
+		"during commit": {`"commit -q"*`, `kill -INT $PPID; sleep 0.3; exit 130`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := commitRig(t, commitProfile)
+			r.commitDocs(map[string]string{"docs/a.md": "tree\n"})
+			before := r.snapshot()
+			fakeGit(t, f[0], f[1])
+			code, out := horde(t, "commit", r.task, "-m", "docs: x", "--from", fromDir(t, map[string]string{"docs/a.md": "lead\n", "docs/n/b.md": "new\n"}))
+			if code != 1 || !strings.Contains(out, "its index and files are restored") {
+				t.Errorf("%d %s", code, out)
+			}
+			if after := r.snapshot(); after != before {
+				t.Errorf("changed:\n%s\nwas:\n%s", after, before)
+			}
+		})
+	}
+}
+
+// A directory the executor swaps for a symlink inside the tree after the check is not followed, by write or by undo.
+func TestCommitFromDirectorySwappedAfterTheCheck(t *testing.T) {
+	r := commitRig(t, commitProfile)
+	r.commitDocs(map[string]string{"docs/sub/a.md": "tree\n", "docs/other/a.md": "other\n"})
+	sub, other := filepath.Join(r.tree, "docs/sub"), filepath.Join(r.tree, "docs/other/a.md")
+	swap := func() {
+		t.Helper()
+		if err := os.Rename(sub, sub+".moved"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("other", sub); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, late := range map[string]bool{"before write": false, "before undo": true} {
+		l, err := planFrom(fromDir(t, map[string]string{"docs/sub/a.md": "lead\n"}), r.tree, []string{"docs/**"})
+		if err != nil {
+			t.Fatal(name, err)
+		}
+		if !late {
+			swap()
+		}
+		err = l.write(t.Context())
+		if late {
+			if err != nil {
+				t.Fatal(name, err)
+			}
+			swap()
+			if left := l.undo(); !slices.Equal(left, []string{"docs/sub/a.md"}) {
+				t.Errorf("%s: left %q", name, left)
+			}
+		} else if err == nil || !strings.Contains(err.Error(), "docs/sub in the tree is no longer a directory") {
+			t.Errorf("%s: %v", name, err)
+		}
+		l.tree.Close()
+		if got := testkit.Read(t, other); got != "other\n" {
+			t.Errorf("%s: written through: %q", name, got)
+		}
+		if err := errors.Join(os.Remove(sub), os.Rename(sub+".moved", sub)); err != nil {
+			t.Fatal(err)
+		}
+		testkit.Git(t, r.tree, "checkout", "-q", "--", "docs/sub/a.md")
+	}
+}
+
+// A temporary file a failed write could not remove is retried by undo, and named when it stays.
+func TestCommitFromUndoNamesAStrayTemporaryFile(t *testing.T) {
+	r := commitRig(t, commitProfile)
+	r.commitDocs(map[string]string{"docs/a.md": "tree\n"})
+	l, err := planFrom(fromDir(t, map[string]string{"docs/a.md": "lead\n"}), r.tree, []string{"docs/**"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.tree.Close()
+	docs := filepath.Join(r.tree, "docs")
+	r.put(map[string]string{"docs/.horde-commit-1.tmp": "x"})
+	l.stray = []string{"docs/.horde-commit-1.tmp"}
+	if err := os.Chmod(docs, 0o555); err != nil { // #nosec G302 -- a directory the removal must fail in
+		t.Fatal(err)
+	}
+	left := l.undo()
+	if err := os.Chmod(docs, 0o755); err != nil { // #nosec G302 -- back to what it was
+		t.Fatal(err)
+	}
+	if !slices.Equal(left, l.stray) {
+		t.Errorf("left %q", left)
+	}
+	if left := l.undo(); len(left) != 0 || testkit.Git(t, r.tree, "status", "--porcelain") != "" {
+		t.Errorf("second undo left %q", left)
+	}
 }
 
 func TestCommitFromUsage(t *testing.T) {
