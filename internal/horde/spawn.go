@@ -1,7 +1,6 @@
 package horde
 
 import (
-	"bufio"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -15,7 +14,7 @@ import (
 	"github.com/greenclaw/horde/internal/repo"
 )
 
-const spawnUsage = "usage: horde spawn <repo dir> --message-file <file> [--name <part>] [--profile <agent-deck profile>]  (part: [a-z0-9-]+, title <repo>-<part>-dispatcher)"
+const spawnUsage = "usage: horde spawn <repo dir> --message-file <file> [--name <part>] [--profile <agent-deck profile>]  (part: [a-z0-9-]+, title <repo>-<part>-dispatcher)\n       horde spawn <repo dir> --session <title> --message-file <file under .horde/>  start a stopped session that is no dispatcher again and give it the message"
 
 // beckRepoEnv names the main checkout of the beck a command runs in; the beck's settings set it (beckSettings).
 const beckRepoEnv = "HORDE_BECK_REPO"
@@ -26,7 +25,7 @@ const beckRepoEnv = "HORDE_BECK_REPO"
 // unrestricted session. The own-repository check holds because the sandbox exemption matches only a command line that
 // starts with horde spawn: a prefix that unsets or overrides HORDE_BECK_REPO runs sandboxed, where agent-deck fails.
 func runSpawn(args []string, stdout, stderr io.Writer) int {
-	var dir, msg, part, profile string
+	var dir, msg, part, profile, session string
 	for i := 0; i < len(args); i++ {
 		if p, next, ok := beckName(args, i); ok {
 			if p == "" || part != "" {
@@ -42,6 +41,11 @@ func runSpawn(args []string, stdout, stderr io.Writer) int {
 			msg = args[i]
 		case strings.HasPrefix(a, "--message-file="):
 			msg = strings.TrimPrefix(a, "--message-file=")
+		case a == "--session" && i+1 < len(args) && args[i+1] != "" && session == "":
+			i++
+			session = args[i]
+		case strings.HasPrefix(a, "--session=") && a != "--session=" && session == "":
+			session = strings.TrimPrefix(a, "--session=")
 		case a == "--profile" && i+1 < len(args) && args[i+1] != "" && !strings.HasPrefix(args[i+1], "-"):
 			i++
 			profile = args[i]
@@ -54,7 +58,7 @@ func runSpawn(args []string, stdout, stderr io.Writer) int {
 			dir = a
 		}
 	}
-	if dir == "" || msg == "" {
+	if dir == "" || msg == "" || session != "" && (part != "" || profile != "") {
 		fmt.Fprintln(stderr, spawnUsage)
 		return 64
 	}
@@ -70,11 +74,11 @@ func runSpawn(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail("%v", err)
 	}
-	if own := os.Getenv(beckRepoEnv); own != "" && repo.SamePath(own, main) {
-		return fail("%s is your own repository (%s): hand the work to an executor with horde launch", main, beckRepoEnv)
+	if why := spawnOwn(main); why != "" {
+		return fail("%s is your own repository (%s): hand the work to an executor with horde launch", main, why)
 	}
-	if cwd, err := beckMain("."); err == nil && repo.SamePath(cwd, main) { // run from a tree of that repository
-		return fail("%s is your own repository (the current directory): hand the work to an executor with horde launch", main)
+	if session != "" {
+		return spawnSession(main, session, msg, stdout, stderr, fail)
 	}
 	if msg, err = filepath.Abs(msg); err != nil {
 		return fail("%v", err)
@@ -90,6 +94,86 @@ func runSpawn(args []string, stdout, stderr io.Writer) int {
 	}
 	// beckStart hands an existing session of the title to spawnExisting
 	return beckStart(main, abs, beckTitle(main, part), profile, true, []string{"-message-file", msg}, false, stdout, stderr, fail)
+}
+
+// spawnOwn says by what main is the caller's own repository, "" when it is another one.
+func spawnOwn(main string) string {
+	if own := os.Getenv(beckRepoEnv); own != "" && repo.SamePath(own, main) {
+		return beckRepoEnv
+	}
+	if cwd, err := beckMain("."); err == nil && repo.SamePath(cwd, main) { // run from a tree of that repository
+		return "the current directory"
+	}
+	return ""
+}
+
+// spawnSession is horde spawn --session: it starts the stopped session of main titled title, no dispatcher and no task
+// executor, and gives it the message in file with horde tell's first line. agent-deck session start keeps the session's
+// settings and conversation (probed 2026-12-22, v1.16.46: conversation, model, effort, wrapper, extra args and a worktree
+// path; the queued message landed). Only sessions of the caller's own agent-deck profile are looked at, and no refusal
+// names where another one sits.
+func spawnSession(main, title, file string, stdout, stderr io.Writer, fail func(string, ...any) int) int {
+	if c, _, err := beckConsent(main); err != nil {
+		return fail("%v", err)
+	} else if c.scope == "" {
+		return fail("the owner has not allowed starting sessions in %s: horde allow --sessions-only %s asks", main, beckQuote(main))
+	}
+	if isBeckTitle(main, title) {
+		return fail("%s is a dispatcher title: horde spawn %s --message-file %s, without --session", title, beckQuote(main), beckQuote(file))
+	}
+	own, err := beckMain(".")
+	if err != nil {
+		return fail("not in a repository: %v", err)
+	}
+	text, err := repo.ReadCheckedFile(own, file, "--message-file")
+	if err != nil {
+		return fail("%v", err)
+	}
+	if strings.TrimSpace(text) == "" {
+		return fail("message file %s is empty", file)
+	}
+	profile, me, rows, err := callingSession(stderr)
+	if err != nil {
+		return fail("%v", err)
+	}
+	rows = slices.DeleteFunc(rows, func(r tellRow) bool { return r.Title != title })
+	switch {
+	case len(rows) == 0:
+		return fail("no session titled %q in this session's agent-deck profile", title)
+	case len(rows) > 1:
+		return fail("%d sessions titled %q in this session's agent-deck profile", len(rows), title)
+	}
+	t := rows[0]
+	fi, err := os.Stat(t.Path)
+	if at, _ := repo.MainCheckout(repo.RealPath(t.Path)); err != nil || !fi.IsDir() || at == "" || !repo.SamePath(at, main) {
+		return fail("session %s does not sit in %s or a worktree of it, or its directory is gone", title, main)
+	}
+	if t.Tool != "claude" {
+		return fail("session %s is not claude (tool %s)", title, t.Tool)
+	}
+	if why, err := tellExecutor(t, main); err != nil {
+		return fail("cannot rule out that %s is a task executor: a registered repository's task list or worktrees could not be read", title)
+	} else if why != "" {
+		return fail("session %s is a task executor (%s): its lead messages it with horde send", title, why)
+	}
+	s := beckRow{ID: t.ID, Title: t.Title, Path: t.Path, Tool: t.Tool, Status: t.Status, profile: profile}
+	live, err := s.live()
+	if err != nil {
+		return fail("cannot tell whether session %s is live: %v", title, err)
+	}
+	if live {
+		return fail("session %s is live (state %s): horde tell %s --message-file %s%s", title, t.Status, beckQuote(title), beckQuote(file), spawnWoke(s))
+	}
+	return spawnWake(main, s, tellPlan{caller: me, text: text}.signed(), "", "its own settings and conversation", stdout, stderr, fail)
+}
+
+// spawnWoke warns that horde spawn woke s a moment ago: horde tell has a key of its own, so the same order would arrive twice.
+func spawnWoke(s beckRow) string {
+	at := spawnWokeAt(s.ID)
+	if at == "" {
+		return ""
+	}
+	return fmt.Sprintf("; horde spawn woke it at %s, so this order may have reached it already: read agent-deck -p %s session output %s first", at, s.profile, s.ID)
 }
 
 // spawnExisting is horde spawn where the beck's session exists already. A live one is refused (horde tell is the way to
@@ -110,10 +194,7 @@ func spawnExisting(p beckPlan, found []beckRow, file string, crossing bool, stdo
 		return fail("cannot tell whether session %s is live: %v", s.Title, err)
 	}
 	if live {
-		woke := ""
-		if at := spawnWokeAt(s.ID); at != "" { // horde tell has a key of its own: the same order would arrive twice
-			woke = fmt.Sprintf("; horde spawn woke it at %s, so this order may have reached it already: read agent-deck -p %s session output %s first", at, s.profile, s.ID)
-		}
+		woke := spawnWoke(s)
 		if crossing {
 			return fail("session %s is live (state %s) in agent-deck profile %s, another one than this session's: %s%s", s.Title, s.Status, s.profile, crossTell(s.Title, s.profile, file), woke)
 		}
@@ -133,10 +214,17 @@ func spawnExisting(p beckPlan, found []beckRow, file string, crossing bool, stdo
 	if err != nil {
 		return fail("message file: %v", err)
 	}
+	beckWarnLeads(p.main, s.profile, stdout)
+	return spawnWake(p.main, s, string(text), file, p.settings, stdout, stderr, fail)
+}
+
+// spawnWake starts s, a session of main that is not live, and sends it text. file holds exactly text, "" when no file does;
+// with says what the session runs with.
+func spawnWake(main string, s beckRow, text, file, with string, stdout, stderr io.Writer, fail func(string, ...any) int) int {
 	// a key of this wake's own: agent-deck replays a key for 7 days, and the same text may be a new order tomorrow
 	key := fmt.Sprintf("horde-wake-%s-%d", s.ID, time.Now().UnixNano())
 	repeatFile := file
-	if escaped := deck.EscapePastedContentTag(string(text)); escaped != string(text) {
+	if escaped := deck.EscapePastedContentTag(text); escaped != text || file == "" {
 		data, err := repo.DataDir()
 		if err == nil {
 			dir := filepath.Join(data, "beck")
@@ -146,10 +234,9 @@ func spawnExisting(p beckPlan, found []beckRow, file string, crossing bool, stdo
 			}
 		}
 		if err != nil {
-			return fail("cannot write escaped wake message: %v", err)
+			return fail("cannot write the wake message for a repeat: %v", err)
 		}
 	}
-	beckWarnLeads(p.main, s.profile, stdout)
 	out, err := deck.Run(".", deck.DeckArgs(s.profile, "session", "start", s.ID, "--json")...)
 	if err != nil {
 		if repeatFile != file {
@@ -157,7 +244,7 @@ func spawnExisting(p beckPlan, found []beckRow, file string, crossing bool, stdo
 		}
 		return fail("session %s (%s) did not start, no message was sent: %v; if its tmux session still runs, the owner decides on agent-deck -p %s session restart %s", s.Title, s.ID, err, s.profile, s.ID)
 	}
-	if err := beckLog(p.main, "wake", s.ID, s.Title); err != nil {
+	if err := beckLog(main, "wake", s.ID, s.Title); err != nil {
 		fmt.Fprintln(stderr, "horde spawn: log:", err)
 	}
 	repeat := func() string {
@@ -170,7 +257,7 @@ func spawnExisting(p beckPlan, found []beckRow, file string, crossing bool, stdo
 			s.Title, s.ID, ownerNote(), repeat())
 		return 1
 	}
-	fmt.Fprintf(stdout, "spawn: started session %s (%s) with %s\n", s.Title, s.ID, p.settings)
+	fmt.Fprintf(stdout, "spawn: started session %s (%s) with %s\n", s.Title, s.ID, with)
 	// before the wait: a caller killed in it still has the key
 	fmt.Fprintf(stdout, "spawn: sending the message; without a result below, repeat it only with this command (horde tell would send it twice)%s: %s\n", ownerNote(), repeat())
 	// one bound for the send and its status checks, as in runTell: each call may run up to repo.DoneTimeout
@@ -178,7 +265,7 @@ func spawnExisting(p beckPlan, found []beckRow, file string, crossing bool, stdo
 	sess.Tool = s.Tool
 	done := make(chan [2]string, 1)
 	go func() {
-		id, err := deck.SendQueuedKey(sess, string(text), key)
+		id, err := deck.SendQueuedKey(sess, text, key)
 		if err != nil {
 			done <- [2]string{"uncertain (agent-deck session send: " + repo.OneLine(err.Error(), 200) + ")"}
 			return
@@ -250,7 +337,19 @@ func spawnUnrestricted(p beckPlan, s beckRow) string {
 	case !slices.Equal(s.ExtraArgs, []string{"--settings", p.settings}):
 		return fmt.Sprintf("its extra args are %q, not --settings %s", s.ExtraArgs, p.settings)
 	}
-	out, err := deck.Run(".", deck.DeckArgs(s.profile, "session", "show", s.ID, "--json")...)
+	files, err := s.instructions()
+	if err != nil {
+		return err.Error()
+	}
+	if !slices.Equal(files, []string{p.role}) {
+		return fmt.Sprintf("its instructions files are %q, not the one instructions file %s", files, p.role)
+	}
+	return ""
+}
+
+// instructions are the paths of the session's instructions files.
+func (r beckRow) instructions() ([]string, error) {
+	out, err := deck.Run(".", deck.DeckArgs(r.profile, "session", "show", r.ID, "--json")...)
 	var show struct {
 		ID           string `json:"id"`
 		Instructions []struct {
@@ -260,42 +359,32 @@ func spawnUnrestricted(p beckPlan, s beckRow) string {
 	if err == nil {
 		err = json.Unmarshal([]byte(out), &show)
 	}
-	if err != nil || show.ID != s.ID {
-		return fmt.Sprintf("agent-deck session show gave no readable answer for it (id %q, error %v)", show.ID, err)
+	if err != nil || show.ID != r.ID {
+		return nil, fmt.Errorf("agent-deck session show gave no readable answer for it (id %q, error %v)", show.ID, err)
 	}
-	if len(show.Instructions) != 1 || show.Instructions[0].Path != p.role {
-		return fmt.Sprintf("its instructions files are %+v, not the one instructions file %s", show.Instructions, p.role)
+	var files []string
+	for _, f := range show.Instructions {
+		files = append(files, f.Path)
 	}
-	return ""
+	return files, nil
 }
 
-// beckConsented is nil when the owner launched a beck in main or switched one on there before: a "launch" or "on" row for
-// main in <data dir>/beck/log.jsonl. Only horde outside a beck's sandbox writes that file (the beck settings deny it), and
-// spawn writes its own launch row only after this check, so a repository a beck made itself (git init plus a profile saying
-// Beck: on) never passes: its profile is the beck's word, not the owner's.
+// beckConsented is nil when the owner's consent for dispatchers in main counts now (beckConsent). Only horde outside a
+// beck's sandbox writes its rows (the beck settings deny it), and spawn writes its own launch row only after this check, so
+// a repository a beck made itself (git init plus a profile saying Dispatcher: on) never passes: its profile is the beck's
+// word, not the owner's.
 func beckConsented(main string) error {
-	data, err := repo.DataDir()
-	if err != nil {
+	c, path, err := beckConsent(main)
+	ask := fmt.Sprintf("the owner starts a dispatcher with horde dispatcher %s, or says yes to horde allow %s", beckQuote(main), beckQuote(main))
+	switch {
+	case err != nil:
 		return err
+	case c.scope == "dispatcher":
+		return nil
+	case c.scope != "":
+		return fmt.Errorf("the owner allowed only stopped sessions in %s (horde spawn --session), no dispatcher: %s", main, ask)
+	case c.revoked:
+		return fmt.Errorf("the consent for %s was revoked: %s", main, ask)
 	}
-	path := filepath.Join(data, "beck", "log.jsonl")
-	f, err := os.Open(path)
-	if err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	if err == nil {
-		defer f.Close()
-		sc := bufio.NewScanner(f)
-		sc.Buffer(make([]byte, 0, 64*1024), 1<<20)
-		for sc.Scan() {
-			var row struct{ Repo, Event string }
-			if json.Unmarshal(sc.Bytes(), &row) == nil && (row.Event == "launch" || row.Event == "on") && row.Repo == main {
-				return nil
-			}
-		}
-		if err := sc.Err(); err != nil {
-			return fmt.Errorf("%s: %v", path, err)
-		}
-	}
-	return fmt.Errorf("the owner never launched a dispatcher in %s (no launch or on row in %s): the owner starts its first dispatcher with horde dispatcher %s", main, path, main)
+	return fmt.Errorf("the owner never launched a dispatcher in %s (no launch, on or allow row in %s): %s", main, path, ask)
 }

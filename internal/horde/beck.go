@@ -114,7 +114,7 @@ func beckName(args []string, i int) (part string, next int, ok bool) {
 // a backtick or $( goes through horde profile set --value-file, a feedback text through horde feedback --file.
 var beckExcluded = []string{
 	"horde report *", "horde ship *", "horde close *", "horde done *", "horde adopt *", "horde tasks *", "horde status *",
-	"horde send *", "horde take *", "horde feedback *", "horde remind *", "horde launch *", "horde spawn *", "horde tell *", "horde digest *", "horde version",
+	"horde send *", "horde take *", "horde feedback *", "horde remind *", "horde launch *", "horde spawn *", "horde allow *", "horde tell *", "horde digest *", "horde version",
 	"horde ask *", "horde answer *", "horde reject *", "horde withdraw *", "horde questions *", "horde questions",
 	"horde gate *", "horde critique *", "horde review *", "horde model *", "horde profile *", "horde menu *", "horde sync *", "horde sync",
 	"agent-deck list *", "agent-deck session send *", "agent-deck session output *", "agent-deck session show *",
@@ -196,6 +196,21 @@ type beckPlan struct {
 	read                     string // the profile text the classification was made from
 	addCode, addOpen         []string
 	keyOn                    string // the Dispatcher (or Beck) key a first start writes as on; "" when it does not
+	key, keyValue            string // the profile's Dispatcher (or Beck) key and its value before the run
+	open                     []string
+	settingsText, roleText   []byte    // what writeSettings puts into settings and role
+	fresh                    []derived // the profile lines horde init will write first; nil when the profile exists
+	window, yes              bool      // made for horde allow's window (beckMode.window); the owner said yes to it
+}
+
+// beckMode is what a run lets beckPlanFirst do.
+type beckMode struct {
+	forceOn  bool // skips the "Dispatcher: on" check (--on validates before it flips the key)
+	classify bool // the owner's start, --on and horde allow, never horde spawn: sorts the tracked top-level entries neither list names into the lists (beckClassify) instead of refusing, a TODO Code dirs read as an empty list
+	todoOn   bool // the owner's launching start only: reads a TODO Dispatcher key as on and plans its write as on
+	// horde allow only: the plan is shown to the owner before anything is written, so a dispatcher may ask for one, and a
+	// repository without a profile is planned with the one horde init would write
+	window bool
 }
 
 // beckCacheRoot is the directory the sandbox lets a dispatcher write (probed 2026-12-18); the same form on every platform.
@@ -219,45 +234,65 @@ func beckMain(dir string) (string, error) {
 	return repo.RealPath(filepath.Dir(common)), nil
 }
 
-// beckPrepare checks the profile and the tree, then regenerates the settings and role files. forceOn skips the
-// "Beck: on" check (--on validates before it flips the key). classify (the owner's start and --on, never horde spawn)
-// sorts the tracked top-level entries neither list names into the lists (beckClassify) instead of refusing, a TODO
-// Code dirs read as an empty list; the checks run on the new lists, and the caller writes them with beckWriteClassified.
+// beckPrepare checks the profile and the tree, then regenerates the settings and role files (beckMode has the flags); a
+// classification is written by the caller, with beckWriteClassified.
 func beckPrepare(main string, forceOn, classify bool) (beckPlan, error) {
-	return beckPrepareFirst(main, forceOn, classify, false)
+	return beckPrepareFirst(main, beckMode{forceOn: forceOn, classify: classify})
 }
 
-// beckPrepareFirst is beckPrepare where todoOn (the owner's launching start only) reads a TODO Dispatcher key as on and
-// plans its write as on.
-func beckPrepareFirst(main string, forceOn, classify, todoOn bool) (beckPlan, error) {
-	p := beckPlan{main: main, id: beckID(main)}
+// beckPrepareFirst is beckPlanFirst and the write of the settings and role files.
+func beckPrepareFirst(main string, m beckMode) (beckPlan, error) {
+	p, err := beckPlanFirst(main, m)
+	if err != nil {
+		return p, err
+	}
+	return p, p.writeSettings()
+}
+
+// beckPlanFirst runs every check on the profile and the tree, on the lists as a classification leaves them, and writes
+// nothing (a profile that does not exist yet passes through a temporary file, since internal/ship reads files).
+func beckPlanFirst(main string, m beckMode) (beckPlan, error) {
+	p := beckPlan{main: main, id: beckID(main), window: m.window}
 	profile := filepath.Join(main, ".horde", "profile.md")
 	p.profile = profile
+	shipFile := profile
 	data, err := os.ReadFile(profile)
+	if m.window && errors.Is(err, os.ErrNotExist) {
+		p.fresh = deriveLines(main)
+		data = []byte(applyDerived(profileMD, p.fresh))
+		dir, terr := os.MkdirTemp("", "horde-plan-")
+		if terr != nil {
+			return p, terr
+		}
+		defer os.RemoveAll(dir)
+		shipFile = filepath.Join(dir, "profile.md")
+		err = os.WriteFile(shipFile, data, 0o600)
+	}
 	if err != nil {
 		return p, fmt.Errorf("no %s: run horde init first", profile)
 	}
 	text := string(data)
 	key := beckKey(text)
-	if todoOn && profileRawTODO(text, key) {
+	p.key, p.keyValue = key, profileField(text, key)
+	if m.todoOn && profileRawTODO(text, key) {
 		p.keyOn = key
-	} else if !forceOn && !strings.EqualFold(profileField(text, key), "on") {
+	} else if !m.forceOn && !strings.EqualFold(p.keyValue, "on") {
 		return p, fmt.Errorf("%s is off in %s: run horde dispatcher --on", key, profile)
 	}
 	nothing := fmt.Errorf("Code dirs is TODO or empty in %s: a dispatcher with nothing closed is the old coordinator", profile)
 	// a classifying run reads a TODO Code dirs (its "(default: x)" too) as empty: every tracked entry is classified
-	if !classify || !profileRawTODO(text, "Code dirs") {
+	if !m.classify || !profileRawTODO(text, "Code dirs") {
 		p.code = profileList(profileField(text, "Code dirs"))
 	}
 	// an explicit none is the owner's word, not a first setup: it refuses in every run
-	if (!classify || strings.EqualFold(profileField(text, "Code dirs"), "none")) && len(p.code) == 0 {
+	if (!m.classify || strings.EqualFold(profileField(text, "Code dirs"), "none")) && len(p.code) == 0 {
 		return p, nothing
 	}
 	open := []string{"docs", ".horde"}
 	if v := profileField(text, "Open dirs"); v != "" {
 		open = profileList(v)
 	}
-	if p.addCode, p.addOpen, err = beckClassify(main, profile, p.code, open, classify); err != nil {
+	if p.addCode, p.addOpen, err = beckClassify(main, profile, p.code, open, m); err != nil {
 		return p, err
 	}
 	p.code, open = append(p.code, p.addCode...), append(open, p.addOpen...)
@@ -266,7 +301,7 @@ func beckPrepareFirst(main string, forceOn, classify, todoOn bool) (beckPlan, er
 	}
 	if len(p.addCode)+len(p.addOpen) > 0 || p.keyOn != "" {
 		// refused before the settings files are written: a dispatcher never rewrites them for a profile it may not write
-		if os.Getenv("HORDE_BECK_REPO") != "" {
+		if os.Getenv("HORDE_BECK_REPO") != "" && !m.window {
 			return p, fmt.Errorf("HORDE_BECK_REPO is set, so the caller is a dispatcher, which never writes %s: the owner runs horde dispatcher", profile)
 		}
 		p.read, p.classified = text, text
@@ -284,11 +319,12 @@ func beckPrepareFirst(main string, forceOn, classify, todoOn bool) (beckPlan, er
 			p.classified = setProfileKey(p.classified, p.keyOn, "on")
 		}
 	}
+	p.open = open
 	deny, err := beckDenies(main, profile, p.code, open)
 	if err != nil {
 		return p, err
 	}
-	if err := beckCommandCheck(main, profile, data, deny); err != nil {
+	if err := beckCommandCheck(main, profile, ship.ShipCommand(shipFile), data, deny); err != nil {
 		return p, err
 	}
 	if err := beckProjectSettings(main); err != nil {
@@ -298,11 +334,7 @@ func beckPrepareFirst(main string, forceOn, classify, todoOn bool) (beckPlan, er
 	if err != nil {
 		return p, err
 	}
-	dir := filepath.Join(data2, "beck")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return p, err
-	}
-	dir = repo.RealPath(dir)
+	dir := repo.RealPath(filepath.Join(data2, "beck"))
 	p.settings, p.role = filepath.Join(dir, p.id+".json"), filepath.Join(dir, p.id+".md")
 	if strings.ContainsAny(p.settings, " \t") {
 		return p, fmt.Errorf("settings path %s has whitespace: agent-deck stores --settings as a split string", p.settings)
@@ -315,17 +347,15 @@ func beckPrepareFirst(main string, forceOn, classify, todoOn bool) (beckPlan, er
 	if err != nil {
 		return p, err
 	}
-	if err := repo.WriteAtomic(p.settings, append(out, '\n')); err != nil {
-		return p, err
-	}
+	p.settingsText = append(out, '\n')
 	shipNone := ""
-	if ship.ShipCommandNone(profile) {
+	if ship.ShipCommandNone(shipFile) {
 		shipNone = "With Ship command none, push the task branch in its own tree and open the pull request with gh pr create --head <branch>; the project's own ship script runs sandboxed and may fail on git files of other worktrees.\n"
 	}
-	role := fmt.Sprintf("You are the dispatcher of %s (%s), launched by horde dispatcher.\n"+
+	p.roleText = fmt.Appendf(nil, "You are the dispatcher of %s (%s), launched by horde dispatcher.\n"+
 		"Product code is closed to you in every tree of this repository (%s, and every untracked entry Open dirs does not list; one created after this start is not covered): the session's sandbox and permission rules refuse any write there, so do not try.\n"+
 		"Hand code changes to executors: write the brief with the delegate skill, then run horde launch <task dir> --harness claude|kimi|agy. No other way of launching an executor is open to you.\n"+
-		"Work for another repository goes to that repository's dispatcher: when none runs, start it (or wake a stopped one) with horde spawn <repo dir> --message-file <handover file>; the files of other repositories are closed to you.\n"+
+		"Work for another repository goes to that repository's dispatcher: when none runs, start it (or wake a stopped one) with horde spawn <repo dir> --message-file <handover file>; the files of other repositories are closed to you. Where the owner has not allowed it yet, horde allow <repo dir>... [--sessions-only <repo dir>...] asks the owner once, in a window; a stopped session that is no dispatcher starts again with horde spawn <repo dir> --session <title> --message-file <file under .horde/>.\n"+
 		"A message to another live Claude session of your own agent-deck profile goes as horde tell <title> --message-file <file under .horde/> (raw agent-deck send runs sandboxed and fails), of another profile with --profile <p> added; an executor gets messages only through horde send <task dir> <file>.\n"+
 		"Commands run outside the sandbox only when the command line starts with them: run horde gate, critique, review, model and ship bare, with an absolute task path, never inside a cd subshell, after a variable assignment or with &.\n"+
 		"Ship through horde ship <task dir> (it pushes the branch, opens the PR and runs the profile's Ship command outside the sandbox); the project's ship script started any other way runs sandboxed and fails.\n"+shipNone+
@@ -334,7 +364,21 @@ func beckPrepareFirst(main string, forceOn, classify, todoOn bool) (beckPlan, er
 		"A change to a user-level skill (~/.claude/skills), a hook or managed settings goes to the claude-policy session with horde tell; a skill a repository owns (delegate: horde) goes to that repository's dispatcher; never to another peer session.\n"+
 		"An owner question goes to horde ask <text> (horde ask --file <file under .horde/> for a backtick, $( or #) before you put it to the owner; the owner's answer goes to horde answer <id> <text> or horde reject <id> <option> - <reason>, and the memory line it prints you write yourself.\n"+
 		"The owner switches this experiment off with horde dispatcher --off (every dispatcher of this repository; one dispatcher with --name <part>).\n", filepath.Base(main), main, strings.Join(p.code, ", "))
-	return p, repo.WriteAtomic(p.role, []byte(role))
+	return p, nil
+}
+
+// writeSettings writes the plan's settings and role files, those of a plan made for the owner's window only after the yes.
+func (p beckPlan) writeSettings() error {
+	if p.window && !p.yes {
+		return errors.New("the owner has not said yes: nothing written")
+	}
+	if err := os.MkdirAll(filepath.Dir(p.settings), 0o700); err != nil {
+		return err
+	}
+	if err := repo.WriteAtomic(p.settings, p.settingsText); err != nil {
+		return err
+	}
+	return repo.WriteAtomic(p.role, p.roleText)
 }
 
 // beckConfigDirs are the Claude Code user-scope directories whose settings the beck must not write or inherit: the default
@@ -510,7 +554,10 @@ func beckWriteClassified(p beckPlan, stdout io.Writer) error {
 	if p.classified == "" {
 		return nil
 	}
-	if os.Getenv("HORDE_BECK_REPO") != "" {
+	if p.window && !p.yes {
+		return errors.New("the owner has not said yes: nothing written")
+	}
+	if os.Getenv("HORDE_BECK_REPO") != "" && !p.yes {
 		return fmt.Errorf("HORDE_BECK_REPO is set, so the caller is a dispatcher, which never writes %s: the owner runs horde dispatcher", p.profile)
 	}
 	var lines []string
@@ -703,7 +750,7 @@ func beckStart(main, abs, title, profileFlag string, foreign bool, pass []string
 	if abs != main && !strings.HasPrefix(abs, filepath.Join(main, ".worktrees")+string(filepath.Separator)) {
 		return fail("a dispatcher runs in the main checkout or a tree under %s/.worktrees, not in %s", main, abs)
 	}
-	p, err := beckPrepareFirst(main, false, !foreign, !foreign && !settingsOnly)
+	p, err := beckPrepareFirst(main, beckMode{classify: !foreign, todoOn: !foreign && !settingsOnly})
 	if err != nil {
 		return fail("%v", err)
 	}
@@ -809,6 +856,12 @@ func (r beckRow) live() (bool, error) {
 
 // beckTitled are the sessions of profile, in any state, with one of titles.
 func beckTitled(profile string, titles ...string) ([]beckRow, error) {
+	rows, err := beckRows(profile)
+	return slices.DeleteFunc(rows, func(r beckRow) bool { return !slices.Contains(titles, r.Title) }), err
+}
+
+// beckRows are the sessions of profile, in any state.
+func beckRows(profile string) ([]beckRow, error) {
 	out, err := deck.Run(".", deck.DeckArgs(profile, "list", "--json")...)
 	var rows []beckRow
 	if err == nil {
@@ -817,7 +870,6 @@ func beckTitled(profile string, titles ...string) ([]beckRow, error) {
 	if err != nil {
 		return nil, fmt.Errorf("cannot list agent-deck sessions: %v", err)
 	}
-	rows = slices.DeleteFunc(rows, func(r beckRow) bool { return !slices.Contains(titles, r.Title) })
 	for i := range rows {
 		rows[i].profile = profile
 	}
@@ -851,6 +903,27 @@ func beckWarnLeads(main, profile string, stdout io.Writer) {
 	}
 }
 
+// beckSetKey sets the profile's Dispatcher (or Beck) key to value and returns its name.
+func beckSetKey(main, value string, stdout io.Writer) (string, error) {
+	profile := filepath.Join(main, ".horde", "profile.md")
+	data, err := os.ReadFile(profile)
+	if err != nil {
+		return "", fmt.Errorf("no %s: run horde init first", profile)
+	}
+	key := beckKey(string(data))
+	if err := repo.WriteAtomic(profile, []byte(setProfileKey(string(data), key, value))); err != nil {
+		return "", err
+	}
+	fmt.Fprintf(stdout, "dispatcher: %s: %s in %s\n", key, value, profile)
+	return key, nil
+}
+
+// beckRestrict gives session s the settings and role text of p; they take effect at its next start.
+func beckRestrict(s deck.DeckSession, p beckPlan) error {
+	return errors.Join(s.Run(".", "session", "set", s.ID, "extra-args", "--", "--settings", p.settings),
+		s.Run(".", "session", "set", s.ID, "instructions-file", p.role))
+}
+
 // beckSwitch flips "Beck:" in the profile and moves the repository's beck sessions: on sets --settings and the role text,
 // off clears both (agent-deck session set), then a live session restarts and its conversation continues.
 func beckSwitch(main string, on bool, id, part string, force bool, stdout io.Writer, fail func(string, ...any) int) int {
@@ -880,16 +953,9 @@ func beckSwitch(main string, on bool, id, part string, force bool, stdout io.Wri
 	// Beck: is repository-wide: one named beck switched off must not refuse every later start, so --name leaves it as it is
 	key := "Dispatcher"
 	if part == "" {
-		profile := filepath.Join(main, ".horde", "profile.md")
-		data, err := os.ReadFile(profile)
-		if err != nil {
-			return fail("no %s: run horde init first", profile)
-		}
-		key = beckKey(string(data))
-		if err := repo.WriteAtomic(profile, []byte(setProfileKey(string(data), key, value))); err != nil {
+		if key, err = beckSetKey(main, value, stdout); err != nil {
 			return fail("%v", err)
 		}
-		fmt.Fprintf(stdout, "dispatcher: %s: %s in %s\n", key, value, profile)
 	}
 	if firstOn {
 		if err := beckLog(main, event, "", ""); err != nil {
@@ -899,12 +965,13 @@ func beckSwitch(main string, on bool, id, part string, force bool, stdout io.Wri
 		return 0
 	}
 	for _, s := range sessions {
-		extra, instr := []string{"session", "set", s.ID, "extra-args", ""}, []string{"session", "set", s.ID, "instructions-file", ""}
-		if on {
-			extra, instr = []string{"session", "set", s.ID, "extra-args", "--", "--settings", p.settings}, []string{"session", "set", s.ID, "instructions-file", p.role}
-		}
 		live, lerr := d.Live(s)
-		err := errors.Join(s.Run(".", extra...), s.Run(".", instr...), lerr)
+		var err error
+		if on {
+			err = errors.Join(beckRestrict(s, p), lerr)
+		} else {
+			err = errors.Join(s.Run(".", "session", "set", s.ID, "extra-args", ""), s.Run(".", "session", "set", s.ID, "instructions-file", ""), lerr)
+		}
 		if err == nil && live {
 			err = s.Run(".", "session", "restart", "--force", s.ID)
 		}

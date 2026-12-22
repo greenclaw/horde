@@ -157,6 +157,7 @@ From Launch on, the lead session runs these. `<task>` is a task directory such a
 | | `horde take <id>` | claims a delivered notice |
 | | `horde digest` | recurring problems and fix-round statistics from past sessions |
 | Other | `horde dispatcher` | launches an experimental coordinator (the dispatcher) that cannot write product code; `horde beck` is its old name |
+| | `horde allow <repo dir>...` | asks you once, in a window, to let the calling session start dispatchers and stopped sessions in those repositories; `--revoke` ends it, `--list` shows what counts |
 | | `horde version` | the release or commit the binary was built from |
 | | `horde hook post-tool\|stop\|session-start` | called by Claude Code hooks, not by you |
 

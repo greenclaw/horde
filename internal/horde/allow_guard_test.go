@@ -1,0 +1,92 @@
+package horde
+
+import (
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/greenclaw/horde/internal/testkit"
+)
+
+// Each of the three refusals to a dispatcher (HORDE_BECK_REPO set) holds for every caller but horde allow, and a plan made
+// for the window writes nothing before the yes, whoever asks.
+func TestDispatcherNeverClassifiesOrWritesOutsideAllow(t *testing.T) {
+	newBeckFake(t)
+	unlisted, listed := beckRepo(t, beckOffNew), beckRepo(t, "Dispatcher: TODO\nCode dirs: backend, main.go\nOpen dirs: docs, .horde\n")
+	unlistedOn := beckRepo(t, strings.Replace(beckOffNew, "off", "on", 1))
+	plain, err := beckPlanFirst(unlisted, beckMode{forceOn: true, classify: true}) // planned by the owner, written by a dispatcher
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HORDE_BECK_REPO", t.TempDir())
+	before := tree(t, unlisted, unlistedOn, listed)
+	if _, err := beckPlanFirst(unlisted, beckMode{forceOn: true, classify: true}); err == nil || !strings.Contains(err.Error(), "never classifies entries") {
+		t.Errorf("beckClassify: %v", err)
+	}
+	if _, err := beckPrepareFirst(listed, beckMode{classify: true, todoOn: true}); err == nil || !strings.Contains(err.Error(), "never writes") {
+		t.Errorf("beckPrepareFirst: %v", err)
+	}
+	if err := beckWriteClassified(plain, io.Discard); err == nil || !strings.Contains(err.Error(), "never writes") {
+		t.Errorf("beckWriteClassified: %v", err)
+	}
+	for _, args := range [][]string{{"dispatcher", unlistedOn}, {"dispatcher", "--on", unlisted}, {"dispatcher", "--settings-only", unlistedOn}, {"dispatcher", listed}} {
+		if code, out := hordeRun(args...); code != 1 || !strings.Contains(out, "HORDE_BECK_REPO is set") {
+			t.Errorf("%q: exit %d: %s", args, code, out)
+		}
+	}
+	for _, env := range []string{os.Getenv("HORDE_BECK_REPO"), ""} {
+		t.Setenv("HORDE_BECK_REPO", env)
+		shown, err := beckPlanFirst(unlisted, beckMode{forceOn: true, classify: true, window: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := beckWriteClassified(shown, io.Discard); err == nil || !strings.Contains(err.Error(), "has not said yes") {
+			t.Errorf("env %q, profile without a yes: %v", env, err)
+		}
+		if err := shown.writeSettings(); err == nil || !strings.Contains(err.Error(), "has not said yes") {
+			t.Errorf("env %q, settings without a yes: %v", env, err)
+		}
+	}
+	if tree(t, unlisted, unlistedOn, listed) != before || exists(filepath.Join(os.Getenv("HORDE_HOME"), "beck")) {
+		t.Error("something was written")
+	}
+}
+
+func TestAllowRunsOutsideTheSandbox(t *testing.T) {
+	if !slices.Contains(beckExcluded, "horde allow *") {
+		t.Error("horde allow stays sandboxed")
+	}
+	if allowLimit >= 110*time.Second || allowDialog != 90*time.Second || allowDialog+allowReserve >= allowLimit {
+		t.Errorf("limits: %s, %s, %s", allowLimit, allowDialog, allowReserve)
+	}
+}
+
+// hung checks end in a refusal, a hung step after the yes in a line that says so
+func TestAllowIsBounded(t *testing.T) {
+	oldLimit, oldDialog, oldReserve := allowLimit, allowDialog, allowReserve
+	t.Cleanup(func() { allowLimit, allowDialog, allowReserve = oldLimit, oldDialog, oldReserve })
+	for _, late := range []bool{false, true} {
+		f, _ := allowFake(t)
+		allowLimit, allowDialog, allowReserve = 6*time.Second, time.Second, time.Second
+		main := beckRepo(t, beckOffNew)
+		deck := filepath.Join(filepath.Dir(f.dir), "bin", "agent-deck")
+		if late {
+			t.Setenv("FAKE_DURING", "rm -f '"+deck+"'; printf '#!/bin/sh\\nexec sleep 20\\n' > '"+deck+"'; chmod +x '"+deck+"'")
+		} else {
+			testkit.Executable(t, deck, "#!/bin/sh\nexec sleep 20\n")
+		}
+		start := time.Now()
+		code, out := hordeRun("allow", main)
+		want := map[bool]string{false: "too little time", true: "not finished in time"}[late]
+		if took := time.Since(start); code != 1 || !strings.Contains(out, want) || took > 12*time.Second {
+			t.Errorf("late %v: exit %d after %s: %s", late, code, took, out)
+		}
+		if consentRows(t) != "" {
+			t.Errorf("late %v: rows %s", late, consentRows(t))
+		}
+	}
+}
