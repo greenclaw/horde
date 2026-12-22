@@ -43,7 +43,7 @@ type consent struct {
 
 // beckConsents reads the consents: a launch or on row (the owner started or switched on a dispatcher there) and an allow row
 // (the owner's yes in horde allow's window) give one, for exactly the path in the row; a revoke row ends all before it. The
-// spawn and wake rows of horde spawn give none: they rest on a consent.
+// spawn, wake and restart rows of horde spawn give none: they rest on a consent.
 func beckConsents() (map[string]consent, string, error) {
 	data, err := repo.DataDir()
 	if err != nil {

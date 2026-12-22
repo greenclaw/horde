@@ -368,7 +368,7 @@ func beckPlanFirst(main string, m beckMode) (beckPlan, error) {
 	p.roleText = fmt.Appendf(nil, "You are the dispatcher of %s (%s), launched by horde dispatcher.\n"+
 		"Product code is closed to you in every tree of this repository (%s, and every untracked entry Open dirs does not list; one created after this start is not covered): the session's sandbox and permission rules refuse any write there, so do not try.\n"+
 		"Hand code changes to executors: write the brief with the delegate skill, then run horde launch <task dir> --harness claude|kimi|agy. No other way of launching an executor is open to you.\n"+
-		"Work for another repository goes to that repository's dispatcher: when none runs, start it (or wake a stopped one) with horde spawn <repo dir> --message-file <handover file>; the files of other repositories are closed to you. Where the owner has not allowed it yet, horde allow <repo dir>... [--sessions-only <repo dir>...] asks the owner once, in a window; a stopped session that is no dispatcher starts again with horde spawn <repo dir> --session <title> --message-file <file under .horde/>.\n"+
+		"Work for another repository goes to that repository's dispatcher: when none runs, start it (or wake a stopped one) with horde spawn <repo dir> --message-file <handover file>; the files of other repositories are closed to you. Where the owner has not allowed it yet, horde allow <repo dir>... [--sessions-only <repo dir>...] asks the owner once, in a window; a stopped session that is no dispatcher starts again with horde spawn <repo dir> --session <title> --message-file <file under .horde/>. A live one that must take new settings restarts with --restart added to either command (refused while it is busy).\n"+
 		"A profile key only the owner may set (Docker, Post-accept paths, Regenerable, Ship command, Code dirs, Open dirs) you propose with horde profile set <key> <value> [--dir <repo dir>]: it asks the owner in a window; do not ask them to edit the file.\n"+
 		"A message to another live Claude session of your own agent-deck profile goes as horde tell <title> --message-file <file under .horde/> (raw agent-deck send runs sandboxed and fails), of another profile with --profile <p> added; an executor gets messages only through horde send <task dir> <file>.\n"+
 		"Commands run outside the sandbox only when the command line starts with them: run horde gate, critique, review, model and ship bare, with an absolute task path, never inside a cd subshell, after a variable assignment or with &.\n"+
@@ -753,13 +753,13 @@ func runBeck(args []string, stdout, stderr io.Writer) int {
 	case "--on":
 		return beckSwitch(main, true, session, part, force, stdout, fail)
 	}
-	return beckStart(main, abs, beckTitle(main, part), profile, false, pass, mode == "--settings-only", stdout, stderr, fail)
+	return beckStart(main, abs, beckTitle(main, part), profile, false, false, pass, mode == "--settings-only", stdout, stderr, fail)
 }
 
 // beckStart checks the tree and the profile, writes the settings and launches the beck of main titled title in abs with the
 // extra agent-deck flags pass (or only prints the settings path), in the agent-deck profile deck.CallerProfile resolves
-// from profileFlag (foreign: main is another repository, horde spawn). Shared by horde beck and horde spawn.
-func beckStart(main, abs, title, profileFlag string, foreign bool, pass []string, settingsOnly bool, stdout, stderr io.Writer, fail func(string, ...any) int) int {
+// from profileFlag (foreign: main is another repository, horde spawn; restart: its --restart). Shared by horde beck and horde spawn.
+func beckStart(main, abs, title, profileFlag string, foreign, restart bool, pass []string, settingsOnly bool, stdout, stderr io.Writer, fail func(string, ...any) int) int {
 	abs = repo.RealPath(abs)
 	if abs != main && !strings.HasPrefix(abs, filepath.Join(main, ".worktrees")+string(filepath.Separator)) {
 		return fail("a dispatcher runs in the main checkout or a tree under %s/.worktrees, not in %s", main, abs)
@@ -798,7 +798,7 @@ func beckStart(main, abs, title, profileFlag string, foreign bool, pass []string
 		return fail("%v", err)
 	}
 	if foreign && len(found) > 0 { // horde spawn: pass is -message-file <file>
-		return spawnExisting(p, found, pass[1], crossing, stdout, stderr, fail)
+		return spawnExisting(p, found, pass[1], crossing, restart, stdout, stderr, fail)
 	}
 	if crossing {
 		return spawnCrossing(title, profile, pass[1], fail)
@@ -859,6 +859,7 @@ type beckRow struct {
 	Path      string   `json:"path"`
 	Tool      string   `json:"tool"`
 	Status    string   `json:"status"`
+	Substate  string   `json:"substate"`
 	ExtraArgs []string `json:"extra_args"`
 	profile   string
 }

@@ -53,6 +53,7 @@ func newBeckFake(t *testing.T) *beckFake {
 		"  [ ! -f \"$FAKE/config.json\" ] || { cat \"$FAKE/config.json\"; exit 0; }\n"+
 		"  echo \"{\\\"key\\\":\\\"theme\\\",\\\"path\\\":\\\"$FAKE/config.toml\\\"}\" ;;\n"+
 		"\"session show \"*) cat \"$FAKE/show.json\" ;;\n"+
+		"\"session restart \"*) [ -z \"$FAKE_RESTARTFAIL\" ] || { echo 'no such session' >&2; exit 1; }; [ ! -f \"$FAKE/restart.json\" ] || cat \"$FAKE/restart.json\" ;;\n"+
 		"\"session start \"*) [ -z \"$FAKE_STARTFAIL\" ] || { echo 'already running' >&2; exit 1; }; cat \"$FAKE/start.json\" ;;\n"+
 		"\"session send \"*) cat >> \"$FAKE/sent\"; echo '{\"send_id\":\"s-1\"}' ;;\n"+
 		"\"session send-status \"*) echo \"{\\\"state\\\":\\\"$(cat \"$FAKE/state\")\\\"}\" ;;\n"+
