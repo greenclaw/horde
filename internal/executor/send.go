@@ -1,7 +1,8 @@
 package executor
 
-// Send: `horde send` collects and prints the executor's status itself, then sends unless the branch head is one the
-// lead has not seen: neither that of the previous status.json nor that of the last accepted report (stop-check.json).
+// Send: `horde send` collects and prints the executor's status itself, then sends. A fix round is refused when the branch
+// head is one the lead has not seen (neither that of the previous status.json nor that of the last accepted report,
+// stop-check.json) unless --anyway is given; any other message goes with a note.
 // A pause request needs no look. Every attempt, a refused one too, adds a row to <task dir>/sends.jsonl.
 
 import (
@@ -28,8 +29,9 @@ import (
 )
 
 const (
-	sendUsage = "usage: horde send [--keep-model] <task dir> <file> | --pause <task dir>"
-	pauseText = "Pause: finish the command you are running, then stop and report your state (last commit, what is done, what is left). Do not start new work until the lead answers."
+	anywayFlag = "--anyway"
+	sendUsage  = "usage: horde send [--keep-model] [--anyway] <task dir> <file> | --pause <task dir>"
+	pauseText  = "Pause: finish the command you are running, then stop and report your state (last commit, what is done, what is left). Do not start new work until the lead answers."
 )
 
 // How long a queued send is asked about. agent-deck watches a typed message for two minutes before it settles it.
@@ -65,7 +67,8 @@ func (r SendRow) Proven() bool {
 
 func RunSend(args []string, stdout, stderr io.Writer) int {
 	keep := slices.Contains(args, keepModelFlag)
-	args = slices.DeleteFunc(slices.Clone(args), func(a string) bool { return a == keepModelFlag })
+	anyway := slices.Contains(args, anywayFlag)
+	args = slices.DeleteFunc(slices.Clone(args), func(a string) bool { return a == keepModelFlag || a == anywayFlag })
 	pause := len(args) == 2 && args[0] == "--pause"
 	if len(args) != 2 || !pause && strings.HasPrefix(args[0], "-") || strings.HasPrefix(args[1], "-") {
 		fmt.Fprintln(stderr, sendUsage)
@@ -73,6 +76,10 @@ func RunSend(args []string, stdout, stderr io.Writer) int {
 	}
 	if keep && (pause || !FixRoundFile.MatchString(filepath.Base(args[1]))) {
 		fmt.Fprintln(stderr, "horde: "+keepModelFlag+" goes with a fix-round-<N>.md file")
+		return 64
+	}
+	if anyway && (pause || !FixRoundFile.MatchString(filepath.Base(args[1]))) { // nothing else waits for a moved head
+		fmt.Fprintln(stderr, "horde: "+anywayFlag+" goes with a fix-round-<N>.md file")
 		return 64
 	}
 	task, file := args[0], args[1]
@@ -110,7 +117,7 @@ func RunSend(args []string, stdout, stderr io.Writer) int {
 		err = DecisionNote(dir, row.File)
 	}
 	if err == nil {
-		sess, meta, err = prepareSend(dir, &row, stdout)
+		sess, meta, err = prepareSend(dir, &row, anyway, stdout)
 	}
 	if err != nil {
 		row.Result = "refused: " + FoldLines(err.Error())
@@ -121,7 +128,7 @@ func RunSend(args []string, stdout, stderr io.Writer) int {
 			ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 			defer stop()
 			compactSession(ctx, dir, sess, meta, row, old, stdout, stderr) // before the model switch, which rewrites the whole context
-			if ctx.Err() == nil && !lookAgain(dir, sess, row, "compaction", stdout, stderr) {
+			if ctx.Err() == nil && !lookAgain(dir, sess, &row, anyway, "compaction", stdout, stderr) {
 				return 1
 			}
 			if ctx.Err() != nil {
@@ -137,7 +144,7 @@ func RunSend(args []string, stdout, stderr io.Writer) int {
 				return 1
 			}
 			fmt.Fprintf(stdout, "send: session %s switched to opus\n", sess.ID)
-			if !lookAgain(dir, sess, row, "model switch", stdout, stderr) {
+			if !lookAgain(dir, sess, &row, anyway, "model switch", stdout, stderr) {
 				return 1
 			}
 		}
@@ -182,27 +189,43 @@ func RunSend(args []string, stdout, stderr io.Writer) int {
 }
 
 // lookAgain checks the executor afresh after a slash command (during names it), which can take minutes: a commit that
-// landed meanwhile is a head the lead never saw, and the command can leave a picker or prompt open. False when either
-// refuses the send; the refusal is said and recorded.
-func lookAgain(dir string, sess deck.DeckSession, row SendRow, during string, stdout, stderr io.Writer) bool {
+// landed meanwhile is a head the lead never saw (with anyway only a note, and row takes the new head), and the command
+// can leave a picker or prompt open. False when the send is refused; the refusal is said and recorded.
+func lookAgain(dir string, sess deck.DeckSession, row *SendRow, anyway bool, during string, stdout, stderr io.Writer) bool {
 	v, err := freshStatus(dir)
 	next := ""
 	switch {
 	case err != nil:
-		showStatus(dir, v, &row, stdout)
+		showStatus(dir, v, row, stdout)
 		row.StatusAt = ""
-	case v.head != row.Head:
-		showStatus(dir, v, &row, stdout)
-		if err = recordStatus(dir, v, &row); err == nil {
-			err, next = errors.New("a commit landed during the "+during), "; the status above is fresh, read it and send again"
-		}
-	default:
+	case v.head == row.Head:
 		if err = menuOpen(dir, sess, v.row); err == nil {
 			return true
 		}
+	case anyway && v.head != "unknown":
+		old := row.Head
+		showStatus(dir, v, row, stdout)
+		if err = menuOpen(dir, sess, v.row); err == nil {
+			if err = recordStatus(dir, v, row); err == nil {
+				movedNote(stdout, old, v.head)
+				return true
+			}
+		}
+	default:
+		showStatus(dir, v, row, stdout)
+		if err = recordStatus(dir, v, row); err == nil {
+			err, next = errors.New("a commit landed during the "+during), movedNext
+		}
 	}
-	refuseSend(dir, row, err, next, stderr)
+	refuseSend(dir, *row, err, next, stderr)
 	return false
+}
+
+// movedNext is what a lead does about a fix round refused over a moved head.
+const movedNext = "; the status above is fresh, read it and send again, or " + anywayFlag
+
+func movedNote(stdout io.Writer, old, head string) {
+	fmt.Fprintf(stdout, "send: note: the executor committed since your last look (%.7s -> %.7s)\n", old, head)
 }
 
 // refuseSend says and records that the send stops here; next is what to do about it.
@@ -277,8 +300,9 @@ func recordStatus(dir string, v statusView, row *SendRow) error {
 }
 
 // prepareSend returns the executor's session and its tool, or why nothing may be sent. A message needs a fresh status,
-// a branch head the lead has seen (or no seen head at all) and a live session; a pause needs only the session.
-func prepareSend(dir string, row *SendRow, stdout io.Writer) (sess deck.DeckSession, meta StatusProfileRow, err error) {
+// and a live session, and a fix round without anyway also a branch head the lead has seen (or no seen head at all):
+// its findings were written against that head. A pause needs only the session.
+func prepareSend(dir string, row *SendRow, anyway bool, stdout io.Writer) (sess deck.DeckSession, meta StatusProfileRow, err error) {
 	if row.Kind == "pause" {
 		return preparePause(dir, row)
 	}
@@ -289,11 +313,12 @@ func prepareSend(dir string, row *SendRow, stdout io.Writer) (sess deck.DeckSess
 		return sess, meta, lookErr
 	}
 	row.StatusAt = time.Now().UTC().Format(time.RFC3339)
-	if len(seen) > 0 && !slices.Contains(seen, v.head) {
+	moved := len(seen) > 0 && !slices.Contains(seen, v.head)
+	if moved && !anyway && FixRoundFile.MatchString(filepath.Base(row.File)) {
 		if err := recordStatus(dir, v, row); err != nil {
 			return sess, meta, err
 		}
-		return sess, meta, fmt.Errorf("the executor committed since its last report and your last look (%.7s -> %.7s); the status above is fresh, read it and send again", seen[0], v.head)
+		return sess, meta, fmt.Errorf("the executor committed since its last report and your last look (%.7s -> %.7s)"+movedNext, seen[0], v.head)
 	}
 	sess, r := v.sess, v.row
 	d := &deck.Deck{Profiles: map[string]deck.DeckProfile{sess.Profile: {Rows: map[string]deck.DeckRow{sess.ID: r.DeckRow}}}}
@@ -309,6 +334,9 @@ func prepareSend(dir string, row *SendRow, stdout io.Writer) (sess deck.DeckSess
 	}
 	if err := recordStatus(dir, v, row); err != nil {
 		return sess, meta, err
+	}
+	if moved { // said only of a send that goes on
+		movedNote(stdout, seen[0], v.head)
 	}
 	return sess, r, nil
 }

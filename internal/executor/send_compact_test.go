@@ -237,7 +237,7 @@ func TestSendHeadMovesDuringCompaction(t *testing.T) {
 	r.onCompact(commit)
 	r.round(1, "- [review] x\n")
 	code, _, errOut := r.run(r.taskDir, "fix-round-1.md")
-	want := "horde: send refused: a commit landed during the compaction; the status above is fresh, read it and send again\n"
+	want := "horde: send refused: a commit landed during the compaction; the status above is fresh, read it and send again, or --anyway\n"
 	if code != 1 || errOut != want || r.sent() {
 		t.Fatalf("exit %d, sent %v, stderr %q", code, r.sent(), errOut)
 	}
@@ -261,6 +261,22 @@ func TestSendHeadMovesDuringCompaction(t *testing.T) {
 	code, _, errOut = r.run(r.taskDir, "fix-round-1.md")
 	if code != 1 || r.sent() || !strings.Contains(errOut, "not compacted (a dialog is open)") || !strings.Contains(errOut, "horde: send refused: the executor waits on a prompt") {
 		t.Fatalf("a menu after a failed compaction: exit %d, sent %v, stderr %q", code, r.sent(), errOut)
+	}
+}
+
+// With --anyway a commit that lands during the compaction is a note, not a refusal.
+func TestSendAnywayHeadMovesDuringCompaction(t *testing.T) {
+	r := newCompactRig(t, "claude", "opus", usageLine(250000))
+	wt := testkit.Git(t, filepath.Dir(r.taskDir), "worktree", "list", "--porcelain")
+	tree, _, _ := strings.Cut(wt[strings.LastIndex(wt, "worktree ")+len("worktree "):], "\n")
+	r.onCompact(fmt.Sprintf("git -C '%s' -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m during-compaction", tree))
+	r.round(1, "- [review] x\n")
+	code, out, errOut := r.run("--anyway", r.taskDir, "fix-round-1.md")
+	if code != 0 || errOut != "" || !r.sent() || !strings.Contains(out, "send: note: the executor committed since your last look (") {
+		t.Fatalf("exit %d: %q %q", code, out, errOut)
+	}
+	if rows := r.rows(); len(rows) != 2 || rows[1]["head"] != testkit.Git(t, tree, "rev-parse", "HEAD") {
+		t.Fatalf("rows %v", rows)
 	}
 }
 
