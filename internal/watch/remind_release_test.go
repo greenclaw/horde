@@ -338,22 +338,29 @@ func TestRemindOnReleasePrefixDefaults(t *testing.T) {
 }
 
 func TestRemindOnReleaseLabelledKey(t *testing.T) {
-	r, task, shipped := releaseRig(t)
-	testkit.Write(t, filepath.Join(r.main, ".horde", "profile.md"), "# p\nRelease tags (backend): backend-v <!-- comment -->\n")
-	testkit.Git(t, r.main, "tag", "backend-v1.0.0", "HEAD~1")
-	testkit.Git(t, r.main, "push", "-q", "origin", "backend-v1.0.0")
-	code, out := horde(t, "remind", "--on-release", r.main, "--task", task, "labelled")
-	if code != 0 {
-		t.Fatalf("exit %d: %s", code, out)
-	}
-	if rows := rmRows(t, r.home); len(rows) != 1 || rows[0].Baseline != "backend-v1.0.0" {
-		t.Fatalf("rows: %+v", rows)
-	}
-	testkit.Git(t, r.main, "tag", "backend-v1.0.1", shipped)
-	testkit.Git(t, r.main, "push", "-q", "origin", "backend-v1.0.1")
-	r.tick()
-	if r.sends() != 1 || !strings.Contains(r.sent("lead"), "backend-v1.0.1") {
-		t.Fatalf("sends %d:\n%s", r.sends(), r.sent("lead"))
+	for name, line := range map[string]string{
+		"simple": "Release tags (backend): backend-v <!-- comment -->",
+		"nested": "Release tags (backend (py)): backend-v <!-- comment -->",
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, task, shipped := releaseRig(t)
+			testkit.Write(t, filepath.Join(r.main, ".horde", "profile.md"), "# p\n"+line+"\n")
+			testkit.Git(t, r.main, "tag", "backend-v1.0.0", "HEAD~1")
+			testkit.Git(t, r.main, "push", "-q", "origin", "backend-v1.0.0")
+			code, out := horde(t, "remind", "--on-release", r.main, "--task", task, "labelled")
+			if code != 0 {
+				t.Fatalf("exit %d: %s", code, out)
+			}
+			if rows := rmRows(t, r.home); len(rows) != 1 || rows[0].Baseline != "backend-v1.0.0" {
+				t.Fatalf("rows: %+v", rows)
+			}
+			testkit.Git(t, r.main, "tag", "backend-v1.0.1", shipped)
+			testkit.Git(t, r.main, "push", "-q", "origin", "backend-v1.0.1")
+			r.tick()
+			if r.sends() != 1 || !strings.Contains(r.sent("lead"), "backend-v1.0.1") {
+				t.Fatalf("sends %d:\n%s", r.sends(), r.sent("lead"))
+			}
+		})
 	}
 }
 

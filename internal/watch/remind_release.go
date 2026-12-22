@@ -166,10 +166,10 @@ func releaseTagPrefix(main string) (string, error) {
 	rest := strings.TrimSpace(strings.TrimPrefix(repo.CommentRe.ReplaceAllString(line, ""), "Release tags"))
 	if strings.HasPrefix(rest, "(") {
 		var closed bool
-		if _, rest, closed = strings.Cut(rest, ")"); !closed {
+		if _, rest, closed = strings.Cut(rest, "):"); !closed {
 			return "", fmt.Errorf("Release tags: unclosed label parenthesis in %q", line)
 		}
-		rest = strings.TrimSpace(rest)
+		rest = ":" + rest
 	}
 	if !strings.HasPrefix(rest, ":") {
 		return "v", nil
