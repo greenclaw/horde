@@ -234,6 +234,39 @@ func TestStopRefusesNothingCommitted(t *testing.T) {
 	}
 }
 
+// Entries under the main checkout's .horde/ are never committed, so they ask for no commit (t:#308).
+func TestNothingCommittedIgnoresHordeFiles(t *testing.T) {
+	mainDir, wt, taskDir, base := stopRig(t, "session")
+	abs := filepath.Join(mainDir, ".horde", "tasks", "T1", "probe.py")
+	for name, c := range map[string]struct {
+		changed []any
+		refused bool
+	}{
+		"relative":                   {[]any{".horde/tasks/T1/probe.py", "./.horde/x (log)"}, false},
+		"absolute":                   {[]any{abs}, false},
+		"beside a product file":      {[]any{abs, "new.go"}, true},
+		"leaves .horde":              {[]any{".horde/../new.go"}, true},
+		"absolute outside":           {[]any{filepath.Join(wt, "new.go")}, true},
+		"a name that only starts so": {[]any{".horde-notes.md"}, true},
+		"not a string":               {[]any{map[string]any{"path": ".horde/x"}}, true},
+	} {
+		testkit.Write(t, filepath.Join(taskDir, "report.json"), testkit.JsonLine(t, map[string]any{"changed_files": c.changed}))
+		if got := nothingCommitted(taskDir, wt, base); (len(got) > 0) != c.refused {
+			t.Errorf("%s: %q", name, got)
+		}
+	}
+}
+
+// The whole stop check accepts a claim on Base whose only changed file lies under .horde/.
+func TestStopAcceptsHordeOnlyChangesAtBase(t *testing.T) {
+	mainDir, wt, taskDir, _ := stopRig(t, "session", ".horde/tasks/T1/probe.py")
+	testkit.Write(t, filepath.Join(taskDir, "probe.py"), "x\n")
+	out := stopIn(t, mainDir, wt)
+	if sc, ok := readStopCheck(t, taskDir); out != "" || !ok || !sc.OK {
+		t.Fatalf("want accepted: %q", out)
+	}
+}
+
 func TestStopGaveUpRecordsTreeAndSession(t *testing.T) {
 	t.Run("worktree root and subdir", func(t *testing.T) {
 		for _, sub := range []string{"", filepath.Join("nested", "dir")} {
