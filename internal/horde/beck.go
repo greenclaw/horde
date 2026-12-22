@@ -330,7 +330,7 @@ func beckPrepareFirst(main string, forceOn, classify, todoOn bool) (beckPlan, er
 		"Product code is closed to you in every tree of this repository (%s, and every untracked entry Open dirs does not list; one created after this start is not covered): the session's sandbox and permission rules refuse any write there, so do not try.\n"+
 		"Hand code changes to executors: write the brief with the delegate skill, then run horde launch <task dir> --harness claude|kimi|agy. No other way of launching an executor is open to you.\n"+
 		"Work for another repository goes to that repository's dispatcher: when none runs, start it (or wake a stopped one) with horde spawn <repo dir> --message-file <handover file>; the files of other repositories are closed to you.\n"+
-		"A message to another live Claude session of your own agent-deck profile goes as horde tell <title> --message-file <file under .horde/> (raw agent-deck send runs sandboxed and fails); an executor gets messages only through horde send <task dir> <file>.\n"+
+		"A message to another live Claude session of your own agent-deck profile goes as horde tell <title> --message-file <file under .horde/> (raw agent-deck send runs sandboxed and fails), of another profile with --profile <p> added; an executor gets messages only through horde send <task dir> <file>.\n"+
 		"Commands run outside the sandbox only when the command line starts with them: run horde gate, critique, review, model and ship bare, with an absolute task path, never inside a cd subshell, after a variable assignment or with &.\n"+
 		"Ship through horde ship <task dir> (it pushes the branch, opens the PR and runs the profile's Ship command outside the sandbox); the project's ship script started any other way runs sandboxed and fails.\n"+shipNone+docker+
 		"A line holding git -C, a backtick or $( stays sandboxed: run git fetch and git push in the tree itself, and give a profile value with a backtick or $( as horde profile set <key> --value-file <file under .horde/>, and a feedback text with a backtick or $(, or a long one, as horde feedback --file <file under .horde/>.\n"+
@@ -722,6 +722,17 @@ func beckStart(main, abs, title, profileFlag string, foreign bool, pass []string
 	if err != nil {
 		return fail("%v", err)
 	}
+	crossing := false // the calling session is in another profile: a message to there goes only through horde tell
+	if foreign || beckMessage(pass) {
+		own, err := deck.SessionProfile()
+		if err != nil {
+			return fail("%v", err)
+		}
+		crossing = own != "" && own != profile
+	}
+	if crossing && !foreign {
+		return fail("a message for a dispatcher in agent-deck profile %s, another one than this session's: start it without the message, then: %s", profile, crossTell(title, profile, "<file under .horde/>"))
+	}
 	// agent-deck silently drops a launch whose title exists (any state): a handover would be lost behind exit 0; a beck
 	// started before the rename still runs under its old title, and a second coordinator must not join it
 	old := strings.TrimSuffix(title, "-dispatcher") + "-beck"
@@ -730,15 +741,23 @@ func beckStart(main, abs, title, profileFlag string, foreign bool, pass []string
 		return fail("%v", err)
 	}
 	if foreign && len(found) > 0 { // horde spawn: pass is -message-file <file>
-		return spawnExisting(p, found, pass[1], stdout, stderr, fail)
+		return spawnExisting(p, found, pass[1], crossing, stdout, stderr, fail)
+	}
+	if crossing {
+		return spawnCrossing(title, profile, pass[1], fail)
 	}
 	for _, s := range found {
 		restart := ""
 		if live, err := s.live(); err == nil && !live {
 			restart = fmt.Sprintf("; to start it again, agent-deck -p %s session restart %s", profile, beckQuote(s.Title))
 		}
-		return fail("session %s exists (state %s): agent-deck -p %s session stop %s; agent-deck -p %s remove %s; to hand work to a running dispatcher, agent-deck -p %s session send %s instead%s",
-			s.Title, s.Status, profile, s.Title, profile, s.Title, profile, s.Title, restart)
+		send := fmt.Sprintf("agent-deck -p %s session send %s", profile, s.Title)
+		// from a session of another profile, or of one that cannot be read, never the raw send: it passes no border check
+		if own, err := deck.SessionProfile(); err != nil || own != "" && own != profile {
+			send = crossTell(s.Title, profile, "<file under .horde/>")
+		}
+		return fail("session %s exists (state %s): agent-deck -p %s session stop %s; agent-deck -p %s remove %s; to hand work to a running dispatcher, %s instead%s",
+			s.Title, s.Status, profile, s.Title, profile, s.Title, send, restart)
 	}
 	if err := beckWriteClassified(p, stdout); err != nil {
 		return fail("%v", err)
@@ -761,6 +780,15 @@ func beckStart(main, abs, title, profileFlag string, foreign bool, pass []string
 	}
 	fmt.Fprintf(stdout, "dispatcher: launched with %s\n", p.settings)
 	return 0
+}
+
+// beckMessage tells whether agent-deck launch flags carry a first message.
+// ponytail: agent-deck's own message flags; a prompt hidden in -c, -cmd or -extra-arg needs a cheating caller.
+func beckMessage(flags []string) bool {
+	return slices.ContainsFunc(flags, func(f string) bool {
+		name, _, _ := strings.Cut(f, "=")
+		return strings.HasPrefix(name, "-") && slices.Contains([]string{"m", "message", "message-file", "startup-query"}, strings.TrimLeft(name, "-"))
+	})
 }
 
 // beckRow is a session as agent-deck -p <profile> list --json gives it.

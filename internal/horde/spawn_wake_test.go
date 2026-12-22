@@ -259,7 +259,7 @@ func TestSpawnRefusesALiveDispatcher(t *testing.T) {
 		testkit.Write(t, filepath.Join(f.dir, "current.json"), `{"id":"me","profile":"work"}`) // the caller is in another profile
 		out.Reset()
 		code = run([]string{"spawn", main, "--message-file", msg, "--profile", "personal"}, &out, &errb)
-		if code != 1 || strings.Contains(out.String(), "horde tell "+title) || !strings.Contains(out.String(), "profile personal") || !strings.Contains(out.String(), "owner") {
+		if code != 1 || !strings.Contains(out.String(), "horde tell "+title+" --profile personal --message-file ") {
 			t.Errorf("%s, other profile: exit %d: %s", status, code, out.String())
 		}
 		if ch := f.changes(); len(ch) != 0 {
