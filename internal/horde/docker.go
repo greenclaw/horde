@@ -202,10 +202,20 @@ func dockerPatterns(profile string) ([]string, error) {
 		if star := strings.IndexByte(p, '*'); !dockerPatternRe.MatchString(p) || star >= 0 && star < 4 {
 			return nil, fmt.Errorf("Docker: bad pattern %q: a name of letters, digits, _ . / - with * as the only wildcard and at least 4 characters before the first *", p)
 		}
+		literal, _, glob := strings.Cut(p, "*")
+		for _, shared := range dockerSharedNames {
+			if strings.HasPrefix(literal, shared) || glob && strings.HasPrefix(shared, literal) {
+				return nil, fmt.Errorf("Docker: pattern %q matches what other projects own: every project's task worktree is named %s<ID>, and compose names things after the directory; put this project's own name in front", p, shared)
+			}
+		}
 		out = append(out, p)
 	}
 	return out, nil
 }
+
+// dockerSharedNames start the directory name of a task worktree in every project (agent-deck's default branch prefix, and none).
+// ponytail: two literals, not worktreeBranchPrefix, which starts agent-deck on every call; another prefix is not caught.
+var dockerSharedNames = []string{"feature-task-", "task-"}
 
 // dockerOwn tells whether name (a container's, or an image's repository without the tag) is this project's. A * does not
 // cross a "/": shop-* is not shop-x/tool, a repository under another account.

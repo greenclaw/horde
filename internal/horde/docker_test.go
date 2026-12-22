@@ -302,6 +302,24 @@ func TestDockerProfileKey(t *testing.T) {
 			t.Errorf("%q: docker called: %q", c.value, all)
 		}
 	}
+	// every project's task worktree is feature-task-<ID> (task-<ID> without a branch prefix), and compose names things after it
+	for _, v := range []string{"feature-task-*", "task-*", "feature-task-one_db", "shop-*, feature-task-1-*", "feature-*", "task*"} {
+		fake, _ := dockerFake(t, "clean-up "+v)
+		for _, args := range [][]string{{"list"}, {"stop", "shop-web-1"}, {"remove", "shop-old"}} {
+			if code, out := docker(args...); code != 1 || !strings.Contains(out, "docker: refused Docker:") || !strings.Contains(out, "every project's task worktree") {
+				t.Errorf("%q %q: exit %d: %s", v, args, code, out)
+			}
+		}
+		if all, _ := dockerCalls(t, fake); len(all) > 0 {
+			t.Errorf("%q: docker called: %q", v, all)
+		}
+	}
+	for _, v := range []string{"shop-feature-task-*", "tasks-*", "features*"} {
+		dockerFake(t, "clean-up "+v)
+		if code, out := docker("list"); code != 0 {
+			t.Errorf("%q: exit %d: %s", v, code, out)
+		}
+	}
 	dockerFake(t, "clean-up shop-old, shop-web* <!-- the owner's -->")
 	if code, out := docker("list"); code != 0 || !strings.Contains(out, "shop-old") || strings.Contains(out, "shop-idle") {
 		t.Errorf("exit %d: %s", code, out)
