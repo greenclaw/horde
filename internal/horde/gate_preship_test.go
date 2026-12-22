@@ -302,6 +302,7 @@ func TestGateLeadCheckCarry(t *testing.T) {
 // r.headSHA stays the claimed head.
 func (r *gateRig) hordeCommit(name string) string {
 	r.t.Helper()
+	gitIdentity(r.t)
 	from := r.t.TempDir()
 	if err := os.MkdirAll(filepath.Dir(filepath.Join(from, name)), 0o755); err != nil {
 		r.t.Fatal(err)
