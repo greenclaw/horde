@@ -19,7 +19,7 @@ func TestGateCleanNotes(t *testing.T) {
 	code, out, last := r.gate()
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	want := []string{
-		"gate: note: docs edits after acceptance (docs/**, *.md) go in with horde commit " + r.taskDir + " -m <message>",
+		"gate: note: docs edits after acceptance (docs/**, *.md) go in with horde commit " + r.taskDir + " -m <message> --from <dir> (<dir>: the edited copies, laid out as the repository)",
 		"gate: note: the brief narrows Tests; the profile's full command (go test ./...) did not run on " + r.headSHA[:7],
 		"gate: clean, ready for the lead's ship",
 	}

@@ -1,7 +1,7 @@
 package horde
 
-// horde commit <task dir> -m <message>: commits the lead's post-accept edits in the task's tree, where a hook refuses
-// the lead's own git commit. Only paths the profile's Post-accept paths name, only on the accepted head or a descendant
+// horde commit <task dir> -m <message> [--from <dir>]: commits the lead's post-accept edits in the task's tree, where a
+// hook refuses the lead's own git commit, or with --from puts the lead's files there first (commit_from.go). Only paths the profile's Post-accept paths name, only on the accepted head or a descendant
 // that horde ship would accept; it stages and commits in that one tree and never pushes.
 
 import (
@@ -19,17 +19,11 @@ import (
 	"github.com/greenclaw/horde/internal/ship"
 )
 
-const commitUsage = "usage: horde commit <task dir> -m <message>"
+const commitUsage = "usage: horde commit <task dir> -m <message> [--from <dir>]"
 
 func runCommit(args []string, stdout, stderr io.Writer) int {
-	var task, msg string
-	switch {
-	case len(args) == 3 && args[1] == "-m":
-		task, msg = args[0], args[2]
-	case len(args) == 3 && args[0] == "-m":
-		msg, task = args[1], args[2]
-	}
-	if task == "" || strings.HasPrefix(task, "-") {
+	task, msg, from, ok := commitArgs(args)
+	if !ok {
 		fmt.Fprintln(stderr, commitUsage)
 		return 64
 	}
@@ -138,8 +132,19 @@ func runCommit(args []string, stdout, stderr io.Writer) int {
 	if len(nested) > 0 {
 		return refuse("%s: a nested repository or submodule; horde commit commits none", strings.Join(nested, ", "))
 	}
+	var lead *leadFiles
+	if from != "" {
+		if len(paths) > 0 {
+			return refuse("the tree %s is not clean (%s); --from commits the lead's files only", tree, strings.Join(paths, ", "))
+		}
+		if lead, err = planFrom(from, tree, globs); err != nil {
+			return refuse("%s", report.FirstLine(err.Error()))
+		}
+		defer lead.tree.Close()
+		paths = lead.paths()
+	}
 	if len(paths) == 0 {
-		return refuse("no changes in %s", tree)
+		return refuse("no changes in %s; put the edited copies into a directory laid out as the repository and add --from <dir>", tree)
 	}
 	if len(outside) > 0 {
 		verb, allowed := "is", "none"
@@ -158,11 +163,25 @@ func runCommit(args []string, stdout, stderr io.Writer) int {
 		return refuse("the index of %s cannot be saved (unmerged paths?): %s", tree, report.FirstLine(err.Error()))
 	}
 	failed := func(what string, err error) int {
-		why := report.FirstLine(err.Error())
+		why, restored := report.FirstLine(err.Error()), "its index is restored"
+		if lead != nil {
+			restored = "its index and files are restored"
+			if left := lead.undo(); len(left) > 0 {
+				restored = "restoring its files failed too, left changed: " + strings.Join(left, ", ")
+			}
+		}
 		if _, rerr := repo.GitOut("-C", tree, "read-tree", index); rerr != nil {
+			if lead != nil {
+				index += " (" + strings.Replace(restored, "index and files are", "files are", 1) + ")"
+			}
 			return refuse("%s in %s failed (%s), and restoring its index to tree %s failed too: %s", what, tree, why, index, report.FirstLine(rerr.Error()))
 		}
-		return refuse("%s in %s failed, its index is restored: %s", what, tree, why)
+		return refuse("%s in %s failed, %s: %s", what, tree, restored, why)
+	}
+	if lead != nil {
+		if err := lead.write(); err != nil {
+			return failed("writing the files", err)
+		}
 	}
 	// literal pathspecs: a path with glob characters stages itself only
 	add := exec.Command("git", "-C", tree, "--literal-pathspecs", "add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul")
@@ -170,13 +189,46 @@ func runCommit(args []string, stdout, stderr io.Writer) int {
 	if b, err := add.CombinedOutput(); err != nil {
 		return failed("git add", fmt.Errorf("%v: %s", err, strings.TrimSpace(string(b))))
 	}
+	if lead != nil {
+		if err := lead.staged(tree, head); err != nil {
+			return failed("git add", err)
+		}
+	}
 	// no hook runs (commitGitConfig, --no-verify); stdin is /dev/null, so a prompt fails instead of waiting
 	if _, err := repo.DoneRunFor(commitTimeout, nil, tree, "git", "commit", "-q", "--no-verify", "-m", msg); err != nil {
 		return failed("git commit", err)
 	}
 	tip, _ := repo.GitOut("-C", tree, "rev-parse", "HEAD")
 	fmt.Fprintf(stdout, "committed %.12s on %s: %d path(s); not pushed\n", tip, wt.Branch, len(paths))
+	if lead != nil {
+		stat, err := numstat(tree, head, tip)
+		if err != nil {
+			fmt.Fprintf(stderr, "horde: commit: committed, but its line counts cannot be read: %s\n", report.FirstLine(err.Error()))
+		}
+		fmt.Fprint(stdout, stat)
+	}
 	return 0
+}
+
+// commitArgs reads one task dir, one -m and at most one --from, in any order.
+func commitArgs(args []string) (task, msg, from string, ok bool) {
+	vals := map[string]string{}
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		_, dup := vals[a]
+		switch {
+		case (a == "-m" || a == "--from") && i+1 < len(args) && !dup:
+			i++
+			vals[a] = args[i]
+		case task == "" && !strings.HasPrefix(a, "-"):
+			task = a
+		default:
+			return "", "", "", false
+		}
+	}
+	msg, hasMsg := vals["-m"]
+	from, hasFrom := vals["--from"]
+	return task, msg, from, task != "" && hasMsg && (from != "" || !hasFrom)
 }
 
 // commitTimeout bounds git commit.

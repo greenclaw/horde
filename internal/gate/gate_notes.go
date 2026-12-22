@@ -21,7 +21,7 @@ func (g *gateRun) cleanNotes(profile []byte) {
 			if os.Getenv("HORDE_BECK_REPO") != "" { // beckRepoEnv in internal/horde: horde commit refuses in a beck
 				fmt.Fprintf(g.stdout, "gate: note: docs edits after acceptance (%s) go to the executor as a fix round with a - [docs] line (horde commit is refused in a dispatcher)\n", paths)
 			} else {
-				fmt.Fprintf(g.stdout, "gate: note: docs edits after acceptance (%s) go in with horde commit %s -m <message>\n", paths, repo.Canon(dir))
+				fmt.Fprintf(g.stdout, "gate: note: docs edits after acceptance (%s) go in with horde commit %s -m <message> --from <dir> (<dir>: the edited copies, laid out as the repository)\n", paths, repo.Canon(dir))
 			}
 		}
 	}
