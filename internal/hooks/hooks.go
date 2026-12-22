@@ -646,12 +646,31 @@ func underHorde(entry any, horde string) bool {
 	if !ok {
 		return false
 	}
-	p := filepath.Clean(strings.TrimSpace(s))
-	if filepath.IsAbs(p) {
-		rel, err := filepath.Rel(horde, repo.Canon(p))
-		return err == nil && rel != "." && filepath.IsLocal(rel)
+	s = strings.TrimSpace(s)
+	if i := strings.LastIndex(s, " ("); i > 0 && strings.HasSuffix(s, ")") {
+		s = s[:i] // a note after the name: "x.py (log)"
 	}
-	return strings.HasPrefix(p, ".horde"+string(filepath.Separator))
+	p := filepath.Clean(s)
+	var rel string
+	if filepath.IsAbs(p) {
+		// the deepest part that exists is resolved: the file may be gone
+		for dir, tail := p, ""; dir != filepath.Dir(dir); dir, tail = filepath.Dir(dir), filepath.Join(filepath.Base(dir), tail) {
+			if r, err := filepath.EvalSymlinks(dir); err == nil {
+				p = filepath.Join(r, tail)
+				break
+			}
+		}
+		var err error
+		if rel, err = filepath.Rel(horde, p); err != nil || rel == "." || !filepath.IsLocal(rel) {
+			return false
+		}
+	} else {
+		var under bool
+		if rel, under = strings.CutPrefix(p, ".horde"+string(filepath.Separator)); !under {
+			return false
+		}
+	}
+	return !strings.ContainsAny(rel, " \t\n,;") // one string may name several files: that counts
 }
 
 // cachedTask answers "which task is this key an executor of" from the cache, or from the transcript the first time.

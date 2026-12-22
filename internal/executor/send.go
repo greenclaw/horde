@@ -205,9 +205,9 @@ func lookAgain(dir string, sess deck.DeckSession, row *SendRow, anyway bool, dur
 	case anyway && v.head != "unknown":
 		old := row.Head
 		showStatus(dir, v, row, stdout)
-		movedNote(stdout, old, v.head)
 		if err = menuOpen(dir, sess, v.row); err == nil {
 			if err = recordStatus(dir, v, row); err == nil {
+				movedNote(stdout, old, v.head)
 				return true
 			}
 		}
@@ -320,9 +320,6 @@ func prepareSend(dir string, row *SendRow, anyway bool, stdout io.Writer) (sess 
 		}
 		return sess, meta, fmt.Errorf("the executor committed since its last report and your last look (%.7s -> %.7s)"+movedNext, seen[0], v.head)
 	}
-	if moved {
-		movedNote(stdout, seen[0], v.head)
-	}
 	sess, r := v.sess, v.row
 	d := &deck.Deck{Profiles: map[string]deck.DeckProfile{sess.Profile: {Rows: map[string]deck.DeckRow{sess.ID: r.DeckRow}}}}
 	live, err := d.Live(sess)
@@ -337,6 +334,9 @@ func prepareSend(dir string, row *SendRow, anyway bool, stdout io.Writer) (sess 
 	}
 	if err := recordStatus(dir, v, row); err != nil {
 		return sess, meta, err
+	}
+	if moved { // said only of a send that goes on
+		movedNote(stdout, seen[0], v.head)
 	}
 	return sess, r, nil
 }

@@ -396,9 +396,9 @@ func TestSendNoteOverAnUnseenCommitToADeadSession(t *testing.T) {
 	r.session("claude", "error", "live")
 	note := filepath.Join(t.TempDir(), "note.md")
 	testkit.Write(t, note, "one more thing\n")
-	code, _, errOut := r.send(r.taskDir, note)
-	if code != 1 || !strings.Contains(errOut, "is not live") || len(r.sends()) != 0 || r.statusHead() != seen {
-		t.Fatalf("exit %d: %q %v", code, errOut, r.sends())
+	code, out, errOut := r.send(r.taskDir, note)
+	if code != 1 || !strings.Contains(errOut, "is not live") || len(r.sends()) != 0 || r.statusHead() != seen || strings.Contains(out, "send: note:") {
+		t.Fatalf("exit %d: %q %q %v", code, out, errOut, r.sends())
 	}
 }
 

@@ -238,6 +238,10 @@ func TestStopRefusesNothingCommitted(t *testing.T) {
 func TestNothingCommittedIgnoresHordeFiles(t *testing.T) {
 	mainDir, wt, taskDir, base := stopRig(t, "session")
 	abs := filepath.Join(mainDir, ".horde", "tasks", "T1", "probe.py")
+	link := filepath.Join(t.TempDir(), "main")
+	if err := os.Symlink(mainDir, link); err != nil {
+		t.Fatal(err)
+	}
 	for name, c := range map[string]struct {
 		changed []any
 		refused bool
@@ -249,6 +253,10 @@ func TestNothingCommittedIgnoresHordeFiles(t *testing.T) {
 		"absolute outside":           {[]any{filepath.Join(wt, "new.go")}, true},
 		"a name that only starts so": {[]any{".horde-notes.md"}, true},
 		"not a string":               {[]any{map[string]any{"path": ".horde/x"}}, true},
+		"two files in one string":    {[]any{".horde/x.py, new.go"}, true},
+		"two files, a space":         {[]any{".horde/x.py new.go"}, true},
+		"two files, notes":           {[]any{".horde/x.py (log), new.go (code)"}, true},
+		"gone, by a symlinked main":  {[]any{filepath.Join(link, ".horde", "gone", "x"), filepath.Join(link, ".horde", "x (log)")}, false},
 	} {
 		testkit.Write(t, filepath.Join(taskDir, "report.json"), testkit.JsonLine(t, map[string]any{"changed_files": c.changed}))
 		if got := nothingCommitted(taskDir, wt, base); (len(got) > 0) != c.refused {
