@@ -1,4 +1,4 @@
-<!-- horde-version: 18 -->
+<!-- horde-version: 19 -->
 # Task <ID>: <one-line objective>
 Ticket: <board link or t:#N, or none; with a Board in the profile: none - <why>>     Lead session: <agent-deck title>     Base: <branch> @ <short sha>
 
@@ -31,7 +31,7 @@ Decision this informs: <decision> - <which result changes it>
 <Research or measurement: the question to answer, the stop condition ("done when you can say ..."), the list of configurations or cases to measure, each planned run with the hypothesis it isolates, report after each stage; anything beyond that needs the lead's ok.>
 
 ## Decisions already made (do not revisit; if one is wrong, stop and report)
-- ...
+- ... <!-- a decision that lets work go on after an error, or refuses earlier than usual: name what must still stop it (lost database connection, lost lock, time limit) and what the refusal itself tells an outsider; code cannot judge a decision (2026-12-21: a "one row fails, go on" rule swallowed lost database sessions; a refusal before the password check showed that a login exists) -->
 
 ## Scope
 Write: <paths>
