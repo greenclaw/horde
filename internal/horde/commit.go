@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/greenclaw/horde/internal/deck"
+	"github.com/greenclaw/horde/internal/executor"
 	"github.com/greenclaw/horde/internal/repo"
 	"github.com/greenclaw/horde/internal/report"
 	"github.com/greenclaw/horde/internal/ship"
@@ -212,6 +213,7 @@ func runCommit(args []string, stdout, stderr io.Writer) int {
 			return failed("git add", fmt.Errorf("interrupted: %w", err))
 		}
 	}
+	seen := executor.SeenHead(dir, head)
 	// no hook runs (commitGitConfig, --no-verify); stdin is /dev/null, so a prompt fails instead of waiting
 	if _, err := repo.DoneRunFor(commitTimeout, nil, tree, "git", "commit", "-q", "--no-verify", "-m", msg); err != nil {
 		// git can fail after it moved HEAD: the old files would then be edits over the new commit
@@ -223,6 +225,13 @@ func runCommit(args []string, stdout, stderr io.Writer) int {
 	}
 	tip, _ := repo.GitOut("-C", tree, "rev-parse", "HEAD")
 	fmt.Fprintf(stdout, "committed %.12s on %s: %d path(s); not pushed\n", tip, wt.Branch, len(paths))
+	// the lead has seen its own commit, so horde send must not hold a fix round over it; an executor's commit under it (seen
+	// false) or beside it (another parent) stays unseen
+	if parent, err := repo.GitOut("-C", tree, "rev-parse", "--verify", "-q", tip+"^"); seen && err == nil && parent == head {
+		if err := executor.RecordSeenHead(dir, tip, wt.Branch); err != nil {
+			fmt.Fprintf(stderr, "horde: commit: committed, but status.json is not written, so horde send will refuse the next fix round once: %s\n", report.FirstLine(err.Error()))
+		}
+	}
 	if lead != nil {
 		stat, err := numstat(tree, head, tip)
 		if err != nil {
