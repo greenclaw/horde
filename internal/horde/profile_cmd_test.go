@@ -96,6 +96,27 @@ func TestProfileSetRegenerableForms(t *testing.T) {
 	}
 }
 
+// none only narrows what may change after acceptance, so a beck may set it; every other value stays refused.
+func TestProfileSetPostAcceptNone(t *testing.T) {
+	for _, before := range []string{"# p\nPost-accept paths: docs/** <!-- kept -->\n", "# p\n"} {
+		main, p := profileSetRepo(t, before)
+		t.Setenv(beckRepoEnv, main)
+		for _, key := range []string{"Post-accept paths", "Post-accept paths (docs/**)"} {
+			if code, out := profileSet(main, key, "none"); code != 0 {
+				t.Fatalf("%s: exit %d: %s", key, code, out)
+			}
+			if got := repo.ParsePostAcceptPaths([]byte(testkit.Read(t, p))); len(got) != 0 {
+				t.Errorf("%s: the readers take %q", key, got)
+			}
+		}
+		for _, v := range []string{"docs/**", "None", "none, docs/**"} {
+			if code, out := profileSet(main, "Post-accept paths", v); code != 1 || !strings.Contains(out, "refused Post-accept paths") {
+				t.Errorf("%q: exit %d: %s", v, code, out)
+			}
+		}
+	}
+}
+
 func TestProfileSetAppendsMissingKey(t *testing.T) {
 	main, p := profileSetRepo(t, profileMD)
 	if code, out := profileSet(main, "Lint", "make lint", "semgrep"); code != 0 {
