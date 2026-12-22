@@ -20,6 +20,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -36,6 +37,9 @@ const (
 	sayEvery      = time.Minute
 	maxFailures   = 5
 )
+
+// maxReruns bounds, per call, the reruns of jobs no runner took (2026-12-22).
+const maxReruns = 5
 
 // mergeTimeout bounds the fast-forward of the main checkout; a variable so a test can shorten it.
 var mergeTimeout = 30 * time.Second
@@ -508,9 +512,9 @@ func nextSemverTag(lines string) string {
 	return fmt.Sprintf("v%d.%d.%d", best.Major, best.Minor, best.Patch+1)
 }
 
-type check struct{ Name, State, Bucket string }
+type check struct{ Name, State, Bucket, Link string }
 
-// verdict reads the answer of `gh pr checks --json name,state,bucket` (exit codes 0, 1 and 8 all carry it).
+// verdict reads the answer of `gh pr checks --json name,state,bucket,link` (exit codes 0, 1 and 8 all carry it).
 // green, failed, cancelled, pending, none (no check reported yet), nopass (every check skipped) or unknown (unparsable, an unknown bucket).
 func verdict(stdout, stderr string) (string, int) {
 	var cs []check
@@ -542,6 +546,58 @@ func verdict(stdout, stderr string) (string, int) {
 	return "unknown", 0
 }
 
+var jobLinkRe = regexp.MustCompile(`^https://github\.com/[^/]+/[^/]+/actions/runs/(\d+)/job/(\d+)$`)
+
+// orphan is a cancelled check whose job no runner took.
+type orphan struct{ name, run, job string }
+
+// lostJobs reads the cancelled checks of cs, without those in done (rerun already: GitHub may still show the old state);
+// ok is false unless every other one is an Actions job that never ran: cancelled, with no runner name and no steps.
+func lostJobs(slug string, cs []check, done map[string]bool) (lost []orphan, ok bool) {
+	type job struct {
+		ID         int64
+		Conclusion string
+		RunnerName string `json:"runner_name"`
+		Steps      *[]any
+	}
+	runs := map[string][]job{}
+	for _, c := range cs {
+		if c.Bucket != "cancel" {
+			continue
+		}
+		m := jobLinkRe.FindStringSubmatch(c.Link)
+		if m == nil {
+			return nil, false
+		}
+		if done[m[2]] {
+			continue
+		}
+		jobs, asked := runs[m[1]]
+		if !asked {
+			o, _, code := run("gh", "api", "repos/"+slug+"/actions/runs/"+m[1]+"/jobs?per_page=100")
+			var a struct{ Jobs []job }
+			if code != 0 || !ghJSON(o, &a) {
+				return nil, false
+			}
+			jobs, runs[m[1]] = a.Jobs, a.Jobs
+		}
+		i := slices.IndexFunc(jobs, func(j job) bool { return strconv.FormatInt(j.ID, 10) == m[2] })
+		if i < 0 || jobs[i].Conclusion != "cancelled" || jobs[i].RunnerName != "" || jobs[i].Steps == nil || len(*jobs[i].Steps) != 0 {
+			return nil, false
+		}
+		lost = append(lost, orphan{c.Name, m[1], m[2]})
+	}
+	return lost, true
+}
+
+// running says whether a check of the Actions run id is still pending: gh refuses to rerun such a run.
+func running(cs []check, id string) bool {
+	return slices.ContainsFunc(cs, func(c check) bool {
+		m := jobLinkRe.FindStringSubmatch(c.Link)
+		return c.Bucket == "pending" && m != nil && m[1] == id
+	})
+}
+
 // mergeable reads the PR's mergeable and mergeStateStatus; ok is false when gh fails or the answer is unreadable.
 // raw is gh's stdout.
 func mergeable(pr, repo string) (m, status, raw string, ok bool) {
@@ -558,7 +614,7 @@ func viewArgs(pr, repo string) []string {
 }
 
 func checksArgs(pr, repo string) []string {
-	return []string{"pr", "checks", pr, "-R", repo, "--json", "name,state,bucket"}
+	return []string{"pr", "checks", pr, "-R", repo, "--json", "name,state,bucket,link"}
 }
 
 var (
@@ -600,7 +656,8 @@ func unusable(args []string, stdout string) string {
 	return fmt.Sprintf("ship: gh %s gave no usable answer: %q", strings.Join(args, " "), stdout[:min(len(stdout), 200)])
 }
 
-// waitForChecks polls until the checks are green (0) or returns the exit code of the failure; the whole wait has one deadline.
+// waitForChecks polls until the checks are green (0) or returns the exit code of the failure; the whole wait has one
+// deadline, which starts anew after a rerun of jobs no runner took.
 func waitForChecks(pr, repo string, out io.Writer) int {
 	limit := 30 * time.Minute
 	if s, err := strconv.Atoi(os.Getenv("SHIP_WAIT_SECONDS")); err == nil && s > 0 {
@@ -609,6 +666,7 @@ func waitForChecks(pr, repo string, out io.Writer) int {
 	start := now()
 	lastSay := start.Add(-sayEvery)
 	unknown := 0
+	reruns, rerun := 0, map[string]bool{} // rerun holds the job ids already rerun
 	for ctx.Err() == nil {
 		// UNKNOWN (still computing) is no conflict; an unreadable mergeable answer counts like unreadable checks,
 		// except that a real failure of the checks still shows
@@ -632,8 +690,41 @@ func waitForChecks(pr, repo string, out io.Writer) int {
 			fmt.Fprintln(out, "CHECKS FAILED")
 			return 2
 		case "cancelled":
-			fmt.Fprintln(out, "CHECKS CANCELLED")
-			return 2
+			var cs []check
+			ghJSON(o, &cs) // verdict has read it
+			lost, ok := lostJobs(repo, cs, rerun)
+			if !ok {
+				fmt.Fprintln(out, "CHECKS CANCELLED")
+				return 2
+			}
+			unknown = 0
+			if len(lost) == 0 {
+				waiting = "GitHub to show the rerun"
+				break
+			}
+			j := lost[0] // one run per poll
+			if running(cs, j.run) {
+				waiting = "the other jobs of run " + j.run + " to finish"
+				break
+			}
+			if reruns == maxReruns {
+				fmt.Fprintf(out, "ship: no runner took job %s of run %s: giving up after %d reruns\n", j.name, j.run, reruns)
+				fmt.Fprintln(out, "CHECKS CANCELLED")
+				return 2
+			}
+			reruns++
+			fmt.Fprintf(out, "ship: no runner took job %s of run %s: rerun %d of %d\n", j.name, j.run, reruns, maxReruns)
+			if o, e, c := run("gh", "run", "rerun", j.run, "-R", repo, "--failed"); c != 0 {
+				fmt.Fprint(out, o, e)
+				waiting = "the next try of the rerun"
+				break
+			}
+			for _, l := range lost {
+				if l.run == j.run {
+					rerun[l.job] = true
+				}
+			}
+			start, waiting = now(), "the rerun of run "+j.run
 		case "nopass":
 			fmt.Fprintln(out, "NO PASSING CHECK")
 			return 3
