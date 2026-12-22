@@ -261,6 +261,7 @@ func TestWatchOneMessagePerLiveLead(t *testing.T) {
 		fakeSession{"elsewhere", "personal", t.TempDir(), "running"},
 		fakeSession{"subdir", "personal", sub, "running"},
 	)
+	r.errorSeen("errored")
 	one, two := r.note("first note"), r.note("second note")
 	if err := feedback.RecordFeedback(feedback.FeedbackRow{Kind: "stop-refused", Repo: r.main, Text: "refusal text"}); err != nil {
 		t.Fatal(err)
@@ -402,6 +403,7 @@ func TestWatchLostClaimIsReofferedAfter2h(t *testing.T) {
 				t.Fatalf("within 2h: %d sends", r.sends())
 			}
 			r.age(3 * time.Hour)
+			r.errorSeen("h") // read only when it is in error
 			r.tick()
 			if r.sends() != c.want {
 				t.Fatalf("after 2h: %d sends, want %d", r.sends(), c.want)
@@ -626,6 +628,7 @@ func TestWatchRecipientLiveness(t *testing.T) {
 			r.alive("lead")
 		}
 		r.note("x")
+		r.errorSeen("lead")
 		out := r.tick()
 		if r.sends() != c.want {
 			t.Errorf("%s, tmux %v: %d sends:\n%s", c.status, c.tmux, r.sends(), out)
@@ -1319,6 +1322,7 @@ func TestWatchExecLeadNotLiveWarns(t *testing.T) {
 	)
 	dir := r.writeBrief(r.main, "NL1", "far-lead")
 	r.writeStopCheck(dir, report.StopCheck{OK: true, Tree: wt, Session: "cc-nl1", ReportSHA256: "n1", Head: "h1"})
+	r.errorSeen("lead-d")
 	out := r.tick()
 	if !strings.Contains(out, "NL1: lead session far-lead is not live: lead-d (profile default) status error (live)") {
 		t.Fatalf("no not-live warning:\n%s", out)

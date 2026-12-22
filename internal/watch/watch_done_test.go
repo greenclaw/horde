@@ -395,6 +395,7 @@ func TestWatchTaskWithoutABranchGoesStraightToTheNotice(t *testing.T) {
 		fakeFullSession{id: "lead-1", title: "my-lead", profile: "personal", path: r.main, status: "waiting"},
 		fakeFullSession{id: "exec-1", title: "T1", profile: "personal", path: gone, status: "error", tool: "antigravity"},
 	)
+	r.errorSeen("exec-1")
 	out := r.tick()
 	if r.sends() != 0 || !strings.Contains(out, "T1: merge not proven") {
 		t.Fatalf("first tick: sends %d:\n%s", r.sends(), out)

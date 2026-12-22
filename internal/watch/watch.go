@@ -65,6 +65,40 @@ type watchState struct {
 	ReleaseChecked   map[string]time.Time              `json:"release_checked,omitempty"`    // main checkout -> its last read of origin's tags (remind_release.go)
 	ReleasePending   map[string]*releasePending        `json:"release_pending,omitempty"`    // main checkout -> its release notice until a delivery is proven
 	NoRoute          map[string]time.Time              `json:"no_route,omitempty"`           // ex- event id -> when "nobody to forward to" was last logged (watch_route.go)
+	ErrorSeen        map[string]errorSeen              `json:"error_seen,omitempty"`         // session id -> its live "error" readings
+}
+
+// errorSeen is one session's unbroken run of live "error" readings: the tick times of the first and the last one.
+type errorSeen struct {
+	First time.Time `json:"first"`
+	Last  time.Time `json:"last"`
+}
+
+// errorConfirmAfter keeps two ticks close together (one LaunchAgent per repository, one state file) from being two
+// readings; past errorForget without a reading the run is broken.
+var errorConfirmAfter = time.Minute
+
+const errorForget = 30 * time.Minute
+
+// errorStands is deck.Deck.ErrorStands for the tick started at tick: nested claude runs write their end under an
+// executor's id (2026-12-22), so an error is believed only when an earlier tick read it too.
+func (s *watchState) errorStands(tick time.Time) func(string, bool) bool {
+	return func(id string, isError bool) bool {
+		if !isError {
+			delete(s.ErrorSeen, id)
+			return false
+		}
+		seen, ok := s.ErrorSeen[id]
+		if !ok || tick.Sub(seen.Last) > errorForget {
+			seen = errorSeen{First: tick}
+		}
+		seen.Last = tick
+		if s.ErrorSeen == nil {
+			s.ErrorSeen = map[string]errorSeen{}
+		}
+		s.ErrorSeen[id] = seen
+		return seen.First.Before(tick) && tick.Sub(seen.First) >= errorConfirmAfter
+	}
 }
 
 // watchOffer is what one recipient has had of one event.
@@ -236,11 +270,19 @@ func watchTick(main string, say, warn func(string, ...any)) error {
 	}
 	repoTasks, erroredRepos, totalOpen := scanOpenTasks(repos, &state, say, warn)
 	// one agent-deck read serves closeMerged and the tick, unless closeMerged removed sessions or worktrees
+	stands := state.errorStands(time.Now())
+	readDeck := func() (*watchDeck, error) {
+		wd, err := readWatchDeck()
+		if wd != nil {
+			wd.Deck.ErrorStands = stands
+		}
+		return wd, err
+	}
 	var shared *watchDeck
 	var sharedErr error // a failed read is not repeated within the tick
 	closedN := closeMerged(repoTasks, &state, func() (*watchDeck, error) {
 		if shared == nil && sharedErr == nil {
-			shared, sharedErr = readWatchDeck()
+			shared, sharedErr = readDeck()
 		}
 		return shared, sharedErr
 	}, say, warn) // watch_done.go
@@ -249,7 +291,7 @@ func watchTick(main string, say, warn func(string, ...any)) error {
 	if len(events) > 0 || totalOpen > 0 || len(ownerCands) > 0 || len(state.DoneNotices) > 0 || len(releases) > 0 {
 		wd, derr := shared, sharedErr
 		if wd == nil && derr == nil || closedN > 0 {
-			wd, derr = readWatchDeck()
+			wd, derr = readDeck()
 		}
 		if derr != nil {
 			state.prune(allOpen, nil, erroredRepos, true)
@@ -303,6 +345,7 @@ func execRepoFromTaskDir(taskDir string) string {
 // was shipped/closed. Offers for a task that errored this tick are kept (unless ship.json/closed.json exists).
 func (s *watchState) prune(open []watchEvent, erroredTasks, erroredRepos map[string]bool, keepAllExec bool) {
 	s.forgetOwnerDays()
+	maps.DeleteFunc(s.ErrorSeen, func(_ string, e errorSeen) bool { return time.Since(e.Last) > errorForget })
 	maps.DeleteFunc(s.NoRoute, func(_ string, at time.Time) bool { return time.Since(at) >= noRouteEvery })
 	maps.DeleteFunc(s.Offers, func(id string, _ map[string]*watchOffer) bool {
 		if strings.HasPrefix(id, "ow-") { // not in open: kept for its day and the next
@@ -819,6 +862,16 @@ func (wd *watchDeck) loadProfile(profile string) watchStatusProfile {
 	}
 	var rows []executor.StatusProfileRow
 	if err := json.Unmarshal([]byte(out), &rows); err != nil {
+		p := watchStatusProfile{err: err}
+		wd.statusProfs[profile] = p
+		wd.Deck.Profiles[profile] = deck.DeckProfile{Err: err}
+		return p
+	}
+	ids := make([]string, len(rows))
+	for i, r := range rows {
+		ids[i] = r.ID
+	}
+	if err := deck.CheckOwnRow(profile, ids); err != nil {
 		p := watchStatusProfile{err: err}
 		wd.statusProfs[profile] = p
 		wd.Deck.Profiles[profile] = deck.DeckProfile{Err: err}

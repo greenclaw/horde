@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,12 +26,15 @@ type Deck struct {
 	// Reread: Live asks again about a live "error" status (SettleError) before believing it. ReadDeck sets it; horde
 	// watch builds its own Deck without it, so its loop never waits: its next tick is the second reading.
 	Reread bool
+	// ErrorStands, when set (horde watch, which never waits), is told every live status it reads and answers whether an
+	// "error" is to be believed: without it one is, once the rereads are spent.
+	ErrorStands func(id string, isError bool) bool
 }
 
 type DeckProfile struct {
-	Rows    map[string]DeckRow
-	Err     error
-	settled bool // the rereads are spent: several sessions in error cost one wait per profile, not one each
+	Rows  map[string]DeckRow
+	Err   error
+	stood map[string]bool // in error in every reading of a spent reread: several such sessions cost one wait per profile
 }
 
 // DeckRow is one row of a profile's `agent-deck list --json`. status_source says how fresh status is: "live" was just
@@ -51,12 +55,18 @@ var ErrorRereadWait = 3 * time.Second
 
 const errorRereads = 3
 
-// SettleError is row, or, while it is a live error, the first of up to errorRereads new readings that is not one. A
-// failed reading is no answer and leaves row as it was.
-func SettleError[R interface{ LiveError() bool }](row R, read func() (R, error)) R {
+// ErrorStatus is a row that says "error", however old the reading.
+func (r DeckRow) ErrorStatus() bool { return r.Status == "error" }
+
+// SettleError is row, or, while it is a live error, the first of up to errorRereads new readings whose status is not
+// "error". A failed reading is no answer, and neither is a stored "error": both leave row as it was.
+func SettleError[R interface {
+	LiveError() bool
+	ErrorStatus() bool
+}](row R, read func() (R, error)) R {
 	for i := 0; i < errorRereads && row.LiveError(); i++ {
 		time.Sleep(ErrorRereadWait)
-		if next, err := read(); err == nil {
+		if next, err := read(); err == nil && (next.LiveError() || !next.ErrorStatus()) {
 			row = next
 		}
 	}
@@ -82,7 +92,7 @@ func CheckOwnRow(profile string, ids []string) error {
 }
 
 func selfNotListed(self string) error {
-	return fmt.Errorf("agent-deck list does not show this session itself (%s): a sandboxed command cannot read agent-deck; run the horde command alone on its line, without a pipe, ; or a variable", self)
+	return fmt.Errorf("agent-deck list does not show this session itself (%s): either a sandboxed command cannot read agent-deck (run the horde command alone on its line, without a pipe, ; or a variable) or the session was removed (for a cleanup from it: env -u AGENTDECK_INSTANCE_ID horde done <task dir>)", self)
 }
 
 func ReadDeck() (*Deck, error) {
@@ -356,28 +366,42 @@ func (d *Deck) Live(s DeckSession) (bool, error) {
 		return false, fmt.Errorf("statuses of profile %s: %w", s.Profile, p.Err)
 	}
 	r, listed := p.Rows[s.ID]
-	if listed && r.LiveError() && d.Reread && !p.settled {
-		reads := 0
+	if listed && r.LiveError() && d.Reread && !p.stood[s.ID] {
+		errored := liveErrors(p.Rows)
 		r = SettleError(r, func() (DeckRow, error) {
-			reads++
 			next := readProfile(s.Profile)
 			row, ok := next.Rows[s.ID]
 			if !ok {
 				return row, errors.Join(next.Err, errors.New("session not listed in profile"))
 			}
-			p = next
+			now := liveErrors(next.Rows)
+			maps.DeleteFunc(errored, func(id string, _ bool) bool { return !now[id] })
+			next.stood, p = p.stood, next
 			return row, nil
 		})
-		p.settled = reads == errorRereads
+		if r.LiveError() {
+			p.stood = errored
+		}
 		d.Profiles[s.Profile] = p
 	}
 	switch {
 	case !listed:
 		return false, nil
 	case r.StatusSource == "live":
-		return r.Status != "stopped" && r.Status != "error", nil
+		stands := d.ErrorStands == nil || d.ErrorStands(s.ID, r.Status == "error")
+		return r.Status != "stopped" && (r.Status != "error" || !stands), nil
 	}
 	return TmuxHasSession(r.TmuxSession)
+}
+
+func liveErrors(rows map[string]DeckRow) map[string]bool {
+	ids := map[string]bool{}
+	for id, r := range rows {
+		if r.LiveError() {
+			ids[id] = true
+		}
+	}
+	return ids
 }
 
 func readProfile(profile string) DeckProfile {
