@@ -309,13 +309,13 @@ func TestRemindOnReleasePrefixedTags(t *testing.T) {
 
 func TestRemindOnReleasePrefixDefaults(t *testing.T) {
 	for name, profile := range map[string]string{
-		"no key":      "# p\n## Ship\nShip command: none\n",
-		"none":        "# p\nRelease tags: none <!-- comment -->\n",
-		"None":        "# p\nRelease tags: None\n",
-		"TODO":        "# p\nRelease tags: TODO\n",
-		"synced TODO": "# p\nRelease tags: TODO (default: v <!-- comment -->)\n",
-		"list marker": "# p\n- Release tags: none\n",
-		"other key":   "# p\nRelease tags note: something\n",
+		"no key":       "# p\n## Ship\nShip command: none\n",
+		"none":         "# p\nRelease tags: none <!-- comment -->\n",
+		"None":         "# p\nRelease tags: None\n",
+		"TODO":         "# p\nRelease tags: TODO\n",
+		"synced TODO":  "# p\nRelease tags: TODO (default: v <!-- comment -->)\n",
+		"list marker":  "# p\n- Release tags: none\n",
+		"spaced colon": "# p\nRelease tags : none\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			r, task, shipped := releaseRig(t)
@@ -339,27 +339,42 @@ func TestRemindOnReleasePrefixDefaults(t *testing.T) {
 
 func TestRemindOnReleaseLabelledKey(t *testing.T) {
 	for name, line := range map[string]string{
-		"simple":       "Release tags (backend): backend-v <!-- comment -->",
-		"nested":       "Release tags (backend (py)): backend-v <!-- comment -->",
-		"spaced colon": "Release tags (backend) : backend-v <!-- comment -->",
+		"simple":              "Release tags (backend): backend-v <!-- comment -->",
+		"nested":              "Release tags (backend (py)): backend-v <!-- comment -->",
+		"spaced colon":        "Release tags (backend) : backend-v <!-- comment -->",
+		"nested spaced colon": "Release tags (backend (py)) : backend-v <!-- comment -->",
+		"unclosed":            "Release tags (backend: backend-v",
+		"other suffix":        "Release tags note: something",
 	} {
 		t.Run(name, func(t *testing.T) {
 			r, task, shipped := releaseRig(t)
 			testkit.Write(t, filepath.Join(r.main, ".horde", "profile.md"), "# p\n"+line+"\n")
-			testkit.Git(t, r.main, "tag", "backend-v1.0.0", "HEAD~1")
-			testkit.Git(t, r.main, "push", "-q", "origin", "backend-v1.0.0")
-			code, out := horde(t, "remind", "--on-release", r.main, "--task", task, "labelled")
-			if code != 0 {
-				t.Fatalf("exit %d: %s", code, out)
+			var out, errb strings.Builder
+			code := RunRemind([]string{"--on-release", r.main, "--task", task, "labelled"}, &out, &errb)
+			errLines := strings.Split(strings.TrimSpace(errb.String()), "\n")
+			if code == 0 || len(errLines) != 1 || !strings.Contains(errLines[0], line) || !strings.Contains(errLines[0], "Release tags: <prefix>") {
+				t.Fatalf("command: exit %d, stdout=%q, stderr=%q", code, out.String(), errb.String())
 			}
-			if rows := rmRows(t, r.home); len(rows) != 1 || rows[0].Baseline != "backend-v1.0.0" {
-				t.Fatalf("rows: %+v", rows)
+			if rows := rmRows(t, r.home); len(rows) != 0 {
+				t.Errorf("refusal wrote rows: %+v", rows)
 			}
-			testkit.Git(t, r.main, "tag", "backend-v1.0.1", shipped)
-			testkit.Git(t, r.main, "push", "-q", "origin", "backend-v1.0.1")
-			r.tick()
-			if r.sends() != 1 || !strings.Contains(r.sent("lead"), "backend-v1.0.1") {
-				t.Fatalf("sends %d:\n%s", r.sends(), r.sent("lead"))
+
+			// Valid profile to record a reminder, then switch to the invalid line and verify watch warns in one line.
+			testkit.Write(t, filepath.Join(r.main, ".horde", "profile.md"), "# p\nRelease tags: none\n")
+			if code, out := horde(t, "remind", "--on-release", r.main, "--task", task, "waiting"); code != 0 {
+				t.Fatalf("record exit %d: %s", code, out)
+			}
+			testkit.Git(t, r.main, "tag", "v1.2.4", shipped)
+			testkit.Git(t, r.main, "push", "-q", "origin", "v1.2.4")
+			testkit.Write(t, filepath.Join(r.main, ".horde", "profile.md"), "# p\n"+line+"\n")
+
+			var wOut, wErr strings.Builder
+			if code := RunWatch([]string{"--repo", r.main}, &wOut, &wErr); code != 0 {
+				t.Fatalf("watch exit %d: %s", code, wErr.String())
+			}
+			warnLines := strings.Split(strings.TrimSpace(wErr.String()), "\n")
+			if r.sends() != 0 || len(warnLines) != 1 || !strings.Contains(warnLines[0], line) || !strings.Contains(warnLines[0], "Release tags: <prefix>") {
+				t.Fatalf("watch: sends %d, stdout=%q, stderr=%q", r.sends(), wOut.String(), wErr.String())
 			}
 		})
 	}

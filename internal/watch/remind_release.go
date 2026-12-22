@@ -147,9 +147,10 @@ func taskShippedHead(task string) string {
 
 var releaseTagPrefixRe = regexp.MustCompile(`^[A-Za-z0-9._/-]+$`)
 
-// releaseTagPrefix reads the profile's "Release tags:" prefix (an optional parenthesised label is allowed) before
-// X.Y.Z; missing file, missing key, none or TODO default to "v". Anything outside letters, digits, ., _, -, /, a
-// leading "-", or a trailing digit or digit followed by "." is refused naming the key.
+// releaseTagPrefix reads the profile's "Release tags: <prefix>" line (list marker, trailing HTML comment, and spaces
+// before the colon allowed; no parenthesised label) before X.Y.Z; missing file, missing key, none or TODO default to
+// "v". Any other line starting with "Release tags", a prefix outside letters, digits, ., _, -, /, a leading "-", or a
+// trailing digit or digit followed by "." is refused naming the key.
 func releaseTagPrefix(main string) (string, error) {
 	path := filepath.Join(main, ".horde", "profile.md")
 	data, err := os.ReadFile(path)
@@ -164,17 +165,8 @@ func releaseTagPrefix(main string) (string, error) {
 		return "v", nil
 	}
 	rest := strings.TrimSpace(strings.TrimPrefix(repo.CommentRe.ReplaceAllString(line, ""), "Release tags"))
-	if strings.HasPrefix(rest, "(") {
-		if _, after, ok := strings.Cut(rest, "):"); ok {
-			rest = ":" + after
-		} else if _, after, ok := strings.Cut(rest, ")"); ok {
-			rest = strings.TrimSpace(after)
-		} else {
-			return "", fmt.Errorf("Release tags: unclosed label parenthesis in %q", line)
-		}
-	}
 	if !strings.HasPrefix(rest, ":") {
-		return "v", nil
+		return "", fmt.Errorf("Release tags: invalid line %q (want Release tags: <prefix>)", line)
 	}
 	v := repo.Unquote(strings.TrimSpace(strings.TrimPrefix(rest, ":")))
 	if strings.EqualFold(v, "none") || strings.HasPrefix(v, "TODO") {
