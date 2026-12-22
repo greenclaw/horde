@@ -39,11 +39,6 @@ type leadFiles struct {
 
 // planFrom reads every file under from and checks it against the globs and the tree; it changes nothing.
 func planFrom(from, tree string, globs []string) (*leadFiles, error) {
-	if flagged, err := gitFlagged(tree); err != nil {
-		return nil, err
-	} else if len(flagged) > 0 {
-		return nil, fmt.Errorf("%s: flagged assume-unchanged or skip-worktree, so git status cannot say the tree is clean", strings.Join(flagged, ", "))
-	}
 	files, err := readFrom(from)
 	if err != nil {
 		return nil, err
@@ -80,6 +75,14 @@ func (l *leadFiles) check(files []leadFile, tree string) error {
 		if err := l.target(f); err != nil {
 			return err
 		}
+	}
+	flagged, err := gitFlagged(tree, rels)
+	if err != nil {
+		return err
+	}
+	if len(flagged) > 0 {
+		return fmt.Errorf("%s: flagged assume-unchanged or skip-worktree in the tree's index, so git add would pass over it; "+
+			"send the executor a fix round, or leave it out of --from", strings.Join(flagged, ", "))
 	}
 	ignored, err := gitIgnored(tree, rels)
 	if err != nil {
@@ -169,16 +172,15 @@ func (l *leadFiles) target(f *leadFile) error {
 	return nil
 }
 
-// gitFlagged is the tracked files flagged assume-unchanged or skip-worktree: git status and git add pass over an edit of
-// one, and restoring the index with read-tree would drop the flag.
-func gitFlagged(tree string) ([]string, error) {
+// gitFlagged is those of rels flagged assume-unchanged or skip-worktree: git status and git add pass over an edit of one.
+func gitFlagged(tree string, rels []string) ([]string, error) {
 	out, err := exec.Command("git", "-C", tree, "ls-files", "-v", "-z").Output()
 	if err != nil {
 		return nil, fmt.Errorf("git ls-files in %s: %w", tree, err)
 	}
 	var flagged []string
 	for _, e := range strings.Split(string(out), "\x00") { // "<tag> <path>": H plain, S skip-worktree, lower case assume-unchanged
-		if e != "" && !strings.HasPrefix(e, "H ") {
+		if e != "" && !strings.HasPrefix(e, "H ") && slices.Contains(rels, e[2:]) {
 			flagged = append(flagged, e[2:])
 		}
 	}
@@ -325,19 +327,32 @@ func (l *leadFiles) undo() (left []string) {
 	return left
 }
 
-// staged checks that the index differs from head in exactly the files written: git add skips a file
-// that differs only in line ends git normalizes without a word.
+// staged checks that the index differs from head in exactly the files written: git add skips a file that differs only
+// in line ends git normalizes without a word.
 func (l *leadFiles) staged(tree, head string) error {
 	out, err := exec.Command("git", "-C", tree, "diff-index", "--cached", "--name-only", "-z", "--no-renames", head).Output()
 	if err != nil {
 		return err
 	}
-	got := strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
-	want := l.paths()
-	slices.Sort(got)
-	slices.Sort(want)
-	if !slices.Equal(got, want) {
-		return fmt.Errorf("it staged %q, not %q", got, want)
+	got, want := strings.FieldsFunc(string(out), func(r rune) bool { return r == 0 }), l.paths()
+	missing := slices.DeleteFunc(slices.Clone(want), func(p string) bool { return slices.Contains(got, p) })
+	extra := slices.DeleteFunc(got, func(p string) bool { return slices.Contains(want, p) })
+	if len(missing) > 0 {
+		return fmt.Errorf("%s: git sees no change, the file differs only in what git normalizes (line ends); "+
+			"give it the tree's line ends or leave it out of --from", strings.Join(missing, ", "))
+	}
+	if len(extra) > 0 {
+		return fmt.Errorf("%s: staged by another process meanwhile", strings.Join(extra, ", "))
+	}
+	return nil
+}
+
+// unstage puts the index entries of the files back to head's; the tree was clean, and every other entry keeps its flags.
+func (l *leadFiles) unstage(tree, head string) error {
+	cmd := exec.Command("git", "-C", tree, "--literal-pathspecs", "reset", "-q", "--pathspec-from-file=-", "--pathspec-file-nul", head)
+	cmd.Stdin = strings.NewReader(strings.Join(l.paths(), "\x00"))
+	if b, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("git reset: %w: %s", err, strings.TrimSpace(string(b)))
 	}
 	return nil
 }

@@ -157,15 +157,15 @@ func TestCommitFromRefusals(t *testing.T) {
 			r.commitDocs(map[string]string{"docs/d/x.md": "x\n"})
 		}},
 		{"parent is a file", "docs/a.md in the tree is not a directory", map[string]string{"docs/a.md/x.md": "lead\n"}, nil},
-		{"line ends only", "its index and files are restored", map[string]string{"docs/a.md": "tree\r\n"}, func(t *testing.T, r *doneRig, _ string) {
+		{"line ends only", "docs/a.md: git sees no change, the file differs only in what git normalizes (line ends)", map[string]string{"docs/a.md": "tree\r\n"}, func(t *testing.T, r *doneRig, _ string) {
 			r.commitDocs(map[string]string{"docs/.gitattributes": "*.md text\n"})
 		}},
 		{"assume-unchanged, equal on disk", "docs/a.md: flagged assume-unchanged or skip-worktree", map[string]string{"docs/a.md": "lead\n", "docs/b.md": "lead\n"}, func(t *testing.T, r *doneRig, _ string) {
 			testkit.Git(t, r.tree, "update-index", "--assume-unchanged", "docs/a.md")
 			r.put(map[string]string{"docs/a.md": "lead\n"})
 		}},
-		{"skip-worktree elsewhere", "b.txt: flagged assume-unchanged or skip-worktree", ok, func(t *testing.T, r *doneRig, _ string) {
-			testkit.Git(t, r.tree, "update-index", "--skip-worktree", "b.txt")
+		{"skip-worktree target", "docs/a.md: flagged assume-unchanged or skip-worktree", ok, func(t *testing.T, r *doneRig, _ string) {
+			testkit.Git(t, r.tree, "update-index", "--skip-worktree", "docs/a.md")
 		}},
 	}
 	for _, tc := range cases {
@@ -281,6 +281,32 @@ func TestCommitFromFailureRestoresTheTree(t *testing.T) {
 			t.Errorf("%d %s", code, out)
 		}
 	})
+}
+
+// Flagged files outside --from (a sparse checkout, a local config file) do not matter: a failed commit keeps their flags,
+// and the next one goes through.
+func TestCommitFromLeavesOtherFilesFlags(t *testing.T) {
+	r := commitRig(t, commitProfile)
+	r.commitDocs(map[string]string{"docs/a.md": "tree\n", "docs/z.md": "z\n"})
+	testkit.Git(t, r.tree, "update-index", "--skip-worktree", "b.txt")
+	testkit.Git(t, r.tree, "update-index", "--assume-unchanged", "docs/z.md")
+	before := r.snapshot()
+	from := fromDir(t, map[string]string{"docs/a.md": "lead\n", "docs/[az].md": "new\n"})
+	author := os.Getenv("GIT_AUTHOR_NAME")
+	t.Setenv("GIT_AUTHOR_NAME", "") // git commit: empty ident name not allowed
+	if code, out := horde(t, "commit", r.task, "-m", "docs: x", "--from", from); code != 1 || !strings.Contains(out, "its index and files are restored") {
+		t.Errorf("%d %s", code, out)
+	}
+	if after := r.snapshot(); after != before {
+		t.Errorf("changed:\n%s\nwas:\n%s", after, before)
+	}
+	t.Setenv("GIT_AUTHOR_NAME", author)
+	if code, out := horde(t, "commit", r.task, "-m", "docs: x", "--from", from); code != 0 {
+		t.Fatalf("%d %s", code, out)
+	}
+	if got := testkit.Git(t, r.tree, "ls-files", "-v"); got != "H a.txt\nS b.txt\nH docs/[az].md\nH docs/a.md\nh docs/z.md" {
+		t.Errorf("flags after the commit:\n%s", got)
+	}
 }
 
 // fakeGit runs script for the git calls whose arguments match the shell pattern, before or instead of the real git.

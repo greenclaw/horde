@@ -173,7 +173,13 @@ func runCommit(args []string, stdout, stderr io.Writer) int {
 				restored = "restoring its files failed too, left changed: " + strings.Join(left, ", ")
 			}
 		}
-		if _, rerr := repo.GitOut("-C", tree, "read-tree", index); rerr != nil {
+		var rerr error
+		if lead != nil {
+			rerr = lead.unstage(tree, head)
+		} else {
+			_, rerr = repo.GitOut("-C", tree, "read-tree", index)
+		}
+		if rerr != nil {
 			if lead != nil {
 				index += " (" + strings.Replace(restored, "index and files are", "files are", 1) + ")"
 			}
@@ -200,7 +206,7 @@ func runCommit(args []string, stdout, stderr io.Writer) int {
 	}
 	if lead != nil {
 		if err := lead.staged(tree, head); err != nil {
-			return failed("git add", err)
+			return failed("staging the files", err)
 		}
 		if err := ctx.Err(); err != nil {
 			return failed("git add", fmt.Errorf("interrupted: %w", err))
