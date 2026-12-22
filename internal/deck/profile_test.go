@@ -13,7 +13,8 @@ import (
 // A session in a worktree outside the repository's directory is the repository's too: it counts for the profile.
 func TestProfileCountsSessionsInOutsideWorktrees(t *testing.T) {
 	for name, tc := range map[string]struct{ sibling, want, refuse string }{
-		"another profile":  {"work", "", "several profiles (personal, work)"},
+		"another profile": {"work", "", "several profiles (personal, work)"},
+		// the only session sits in the outside worktree
 		"the same profile": {"personal", "personal", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -27,9 +28,13 @@ func TestProfileCountsSessionsInOutsideWorktrees(t *testing.T) {
 			}
 			testkit.Write(t, filepath.Join(wt, ".git"), "gitdir: "+gitdir+"\n")
 			testkit.Write(t, filepath.Join(gitdir, "commondir"), "../..\n")
-			rows := `[{"id":"a","path":"` + main + `","profile":"personal"},{"id":"b","path":"` + wt + `","profile":"` + tc.sibling + `"},` +
-				// gone: not here
-				`{"id":"c","path":"` + filepath.Join(dir, "gone") + `","profile":"other"}]`
+			rows := `[{"id":"b","path":"` + wt + `","profile":"` + tc.sibling + `"},` +
+				// gone, under the outside worktree: not here
+				`{"id":"c","path":"` + filepath.Join(wt, "gone") + `","profile":"other"}`
+			if tc.sibling != "personal" {
+				rows += `,{"id":"a","path":"` + main + `","profile":"personal"}`
+			}
+			rows += "]"
 			testkit.Executable(t, filepath.Join(dir, "bin", "agent-deck"), "#!/bin/sh\n"+
 				"case \"$*\" in\n"+
 				"  \"profile list --json\") echo '{\"default_profile\":\"personal\",\"profiles\":[{\"name\":\"personal\"},{\"name\":\"work\"}]}' ;;\n"+
