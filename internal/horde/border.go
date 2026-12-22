@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -29,12 +30,21 @@ var (
 	borderOS           = runtime.GOOS
 )
 
-// A crossing has one deadline, under the 2-minute Bash default that would kill it: the checks, the owner's answer and the
-// delivery wait share it, and crossReserve of it stays for the send after a late yes.
+// ownerWait is how long every window of the owner's stays open (owner, 2026-12-22: 90 s passed unseen in another window).
+// The deadline of each command follows from it: the checks before, the writing or the delivery after. All stay under the 7
+// minutes the usage lines ask the caller to give: a foreground Bash call past its timeout (2 minutes by default, 10 at
+// most) goes on in the background, but stops where background tasks are switched off (Claude Code docs, 2026-12-22).
+const (
+	ownerWait   = 5 * time.Minute
+	timeoutHint = "waits up to 5 minutes for the owner's click: run it with a timeout of 7 minutes"
+)
+
+// A crossing has one deadline: the checks, the owner's answer and the delivery wait share it, and crossReserve of it stays
+// for the send after a late yes.
 var (
-	crossLimit   = 110 * time.Second
-	dialogLimit  = 45 * time.Second
-	crossReserve = 15 * time.Second
+	crossLimit   = ownerWait + 110*time.Second
+	dialogLimit  = ownerWait
+	crossReserve = 60 * time.Second
 )
 
 type border struct {
@@ -95,7 +105,7 @@ func readBorder() (border, error) {
 // borderRefusal says why p's text may not cross from profile p.from to p.to, "" when it may. It is the one place with the
 // border checks, all of them before anything is sent; no answer holds the text, a finding or a path of the other side.
 // Threat model: a careless agent, not a cheating one.
-func borderRefusal(p tellPlan, deadline time.Time) string {
+func borderRefusal(p tellPlan, deadline time.Time, stderr io.Writer) string {
 	b, err := readBorder()
 	if err != nil {
 		return fmt.Sprintf("no message crosses agent-deck profiles without %s: %v", borderFile, err)
@@ -138,7 +148,7 @@ func borderRefusal(p tellPlan, deadline time.Time) string {
 	}
 	caption := fmt.Sprintf("From: %s (profile %s)\nTo: %s (profile %s)\n%d characters, %d lines: scroll to read all of it.",
 		p.caller.Title, p.from, p.target.Title, p.to, utf8.RuneCountInString(p.text), 1+strings.Count(p.text, "\n"))
-	if err := askOwner("May this message leave the protected agent-deck profile?", caption, p.text, dialogLimit, crossReserve, deadline); err != nil {
+	if err := askOwner(stderr, "session "+p.caller.Title, "May this message leave the protected agent-deck profile?", caption, p.text, dialogLimit, crossReserve, deadline); err != nil {
 		return fmt.Sprintf("the owner did not say yes to this message: %v", err)
 	}
 	return ""
@@ -267,7 +277,9 @@ func plainPath(line string) string {
 // borderDialog shows argv (title, caption, text, seconds) in a macOS alert and prints yes, no or timeout. The text is an
 // argument, never part of the script, in a scrolling view: display dialog has none. No comes first, so it is the
 // default. Only a click reaches Yes: it takes no keyboard focus (Tab and Space) and no shortcut; and a Yes as the window
-// comes up (1.5 s from the call, about a second of it visible) is a click meant for something else: early, not a yes.
+// comes up (1.5 s from the call, about a second of it visible) is a click meant for something else: early, not a yes. It
+// shows on every desktop and over a full-screen app (NSWindow.h: NSWindowCollectionBehaviorCanJoinAllSpaces = 1 << 0,
+// FullScreenAuxiliary = 1 << 8), and one sound tells that it is there.
 const borderDialog = `
 ObjC.import('Cocoa');
 function run(argv) {
@@ -289,6 +301,7 @@ function run(argv) {
   scroll.documentView = view;
   alert.accessoryView = scroll;
   alert.window.level = Number($.NSFloatingWindowLevel);
+  alert.window.collectionBehavior = (1 << 0) | (1 << 8);
   alert.layout;
   const no = alert.buttons.objectAtIndex(0), yes = alert.buttons.objectAtIndex(1);
   yes.keyEquivalent = '';
@@ -296,6 +309,7 @@ function run(argv) {
   alert.window.initialFirstResponder = no;
   app.activateIgnoringOtherApps(true);
   app.performSelectorWithObjectAfterDelayInModes('abortModal', $(), Number(argv[3]), $([$.NSModalPanelRunLoopMode]));
+  $.NSSound.soundNamed('Glass').play;
   const start = Date.now();
   const answer = Number(alert.runModal);
   if (answer === 1001 && Date.now() - start < 1500) return 'early';
@@ -305,8 +319,9 @@ function run(argv) {
 
 // askOwner is nil only when the owner pressed Yes in a macOS dialog that shows the whole text: outside the terminal, since
 // an agent can type into any tmux pane. No answer within limit, a closed dialog, no GUI session and any error are a no; so
-// is a deadline that leaves less than limit and reserve, the time the caller needs after a late yes.
-func askOwner(title, caption, text string, limit, reserve time.Duration, deadline time.Time) error {
+// is a deadline that leaves less than limit and reserve, the time the caller needs after a late yes. Before the wait one line
+// on stderr says that the window is open, who asks and until when.
+func askOwner(stderr io.Writer, who, title, caption, text string, limit, reserve time.Duration, deadline time.Time) error {
 	switch {
 	case borderOS != "darwin":
 		return errors.New("the dialog needs macOS")
@@ -318,6 +333,7 @@ func askOwner(title, caption, text string, limit, reserve time.Duration, deadlin
 	// the dialog ends itself at limit; the context is for one that does not
 	ctx, cancel := context.WithTimeout(context.Background(), limit+3*time.Second)
 	defer cancel()
+	fmt.Fprintf(stderr, "horde: a window is open for the owner (asked by %s), waiting for their click until %s\n", who, time.Now().Add(limit).Format("15:04:05"))
 	var out bytes.Buffer
 	cmd := exec.CommandContext(ctx, "osascript", "-l", "JavaScript", "-e", borderDialog, "--",
 		title, caption, text, strconv.Itoa(int(limit.Seconds())))

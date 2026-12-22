@@ -159,6 +159,8 @@ From Launch on, the lead session runs these. `<task>` is a task directory such a
 | | `horde digest` | recurring problems and fix-round statistics from past sessions |
 | Other | `horde dispatcher` | launches an experimental coordinator (the dispatcher) that cannot write product code; `horde beck` is its old name |
 | | `horde allow <repo dir>...` | asks you once, in a window, to let the calling session start dispatchers and stopped sessions in those repositories; `--revoke` ends it, `--list` shows what counts |
+| | `horde profile set <key> <value>` | sets one key of `.horde/profile.md`; a key that widens what an agent may do or run (`Docker`, `Post-accept paths`, `Regenerable`, `Ship command`, `Code dirs`, `Open dirs`) asks you first, in a window |
+| | `horde spawn <repo dir> --message-file <file>` | starts the dispatcher of another repository you allowed, or with `--session <title>` a stopped session there; `--restart` restarts a live idle one with fresh settings |
 | | `horde version` | the release or commit the binary was built from |
 | | `horde hook post-tool\|stop\|session-start` | called by Claude Code hooks, not by you |
 

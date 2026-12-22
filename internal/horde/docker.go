@@ -207,7 +207,7 @@ func dockerDo(main, verb string, names []string, stdout io.Writer) (notes []stri
 func dockerPatterns(profile string) ([]string, error) {
 	v := profileField(profile, "Docker")
 	if v == "" || strings.EqualFold(v, "none") || strings.HasPrefix(v, "TODO") {
-		return nil, errors.New("Docker is not opened in the profile: only the owner sets the key Docker (clean-up <pattern>[, <pattern>...]); meanwhile an executor can do the clean-up")
+		return nil, errors.New("Docker is not opened in the profile: only the owner opens it, and horde profile set Docker 'clean-up <pattern>[, <pattern>...]' asks them in a window; meanwhile an executor can do the clean-up")
 	}
 	list, ok := strings.CutPrefix(v, "clean-up ")
 	if !ok {
@@ -344,7 +344,7 @@ func dockerVolumeCreated(name string) (string, error) {
 	return got[0].CreatedAt, nil
 }
 
-const dockerTaskRule = "volumes and networks need a pattern that holds the word task- before its first * in the profile key Docker, which only the owner sets"
+const dockerTaskRule = "volumes and networks need a pattern that holds the word task- before its first * in the profile key Docker, which horde profile set asks the owner for"
 
 // dockerUsed refuses an image, volume or network that a container uses, a stopped one too.
 func dockerUsed(patterns []string, t dockerTarget, containers []dockerContainer) error {

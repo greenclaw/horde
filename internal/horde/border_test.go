@@ -612,18 +612,19 @@ func TestBorderDialogReadsEachButtonAsItself(t *testing.T) {
 	}
 	const show, modal, start = "app.activateIgnoringOtherApps(true);", "Number(alert.runModal)", "const start = Date.now();"
 	button := func(i string) string { return "Number(alert.buttons.objectAtIndex(" + i + ").tag)" }
-	const keys = "[no, yes].map(b => [ObjC.unwrap(b.title), ObjC.unwrap(b.keyEquivalent), b.acceptsFirstResponder].join()).join(' ') + (ObjC.unwrap(view.string) === argv[2])"
+	const sound = "$.NSSound.soundNamed('Glass').play;"
+	const keys = "[no, yes].map(b => [ObjC.unwrap(b.title), ObjC.unwrap(b.keyEquivalent), b.acceptsFirstResponder].join()).join(' ') + (ObjC.unwrap(view.string) === argv[2]) + Number(alert.window.collectionBehavior) + $.NSSound.soundNamed('Glass').isNil()"
 	for _, c := range []struct{ name, answer, start, want string }{
 		{"No", button("0"), "const start = 0;", "no"},
 		{"Yes", button("1"), "const start = 0;", "yes"},
 		{"Yes at once", button("1"), start, "early"},
 		{"No at once", button("0"), start, "no"},
 		{"time limit", "-1001", "const start = 0;", "timeout"},
-		{"keys and text", keys, start, "other No,\r,true Yes,,falsetrue"},
+		{"keys and text", keys, start, "other No,\r,true Yes,,falsetrue257false"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			script := borderDialog
-			for old, now := range map[string]string{show: "", modal: c.answer, start: c.start} {
+			for old, now := range map[string]string{show: "", sound: "", modal: c.answer, start: c.start} {
 				if strings.Count(script, old) != 1 {
 					t.Fatalf("%d of %q in the script", strings.Count(script, old), old)
 				}
@@ -636,6 +637,59 @@ func TestBorderDialogReadsEachButtonAsItself(t *testing.T) {
 				t.Errorf("%q, want %q (%v)", got, c.want, err)
 			}
 		})
+	}
+}
+
+// the window is on every desktop and over a full-screen app, and one sound tells that it is there
+func TestBorderDialogIsSeen(t *testing.T) {
+	// NSWindow.h: CanJoinAllSpaces = 1 << 0, FullScreenAuxiliary = 1 << 8
+	at := -1
+	for _, line := range []string{"alert.window.collectionBehavior = (1 << 0) | (1 << 8);", "$.NSSound.soundNamed('Glass').play;", "alert.runModal"} {
+		i := strings.Index(borderDialog, line)
+		if strings.Count(borderDialog, line) != 1 || i < at {
+			t.Errorf("%q is not in its place in the script", line)
+		}
+		at = i
+	}
+}
+
+// while the window waits, one line says so: who asks and until when; a call that opens none does not
+func TestOwnerWindowIsAnnounced(t *testing.T) {
+	_, _ = allowFake(t)
+	main := beckRepo(t, beckOnKeys)
+	for _, args := range [][]string{{"allow", main}, {"profile", "set", "Docker", "clean-up acme-*", "--dir", main}} {
+		_, out := hordeRun(args...)
+		if strings.Count(out, "a window is open for the owner") != 1 || !strings.Contains(out, "asked by session chief") || !strings.Contains(out, " until "+time.Now().Add(5*time.Minute).Format("15:")) {
+			t.Errorf("%q: %s", args, out)
+		}
+	}
+	if _, out := hordeRun("profile", "set", "Docker", "none", "--dir", main); strings.Contains(out, "a window is open") {
+		t.Errorf("output: %s", out)
+	}
+}
+
+func TestCrossAnnouncesTheWindow(t *testing.T) {
+	_, _, msg := crossFake(t, true)
+	if code, out := cross("peer", "personal", msg); code != 0 || strings.Count(out, "a window is open for the owner") != 1 || !strings.Contains(out, "asked by session elsewhere") {
+		t.Errorf("exit %d: %s", code, out)
+	}
+	_, _, msg = crossFake(t, false)
+	if code, out := cross("elsewhere", "work", msg); code != 0 || strings.Contains(out, "a window is open") {
+		t.Errorf("exit %d: %s", code, out)
+	}
+}
+
+// a crossing that asks nobody does not wait for the delivery as long as a window may stay open
+func TestCrossDeliveryWaitIsItsOwn(t *testing.T) {
+	old := tellWait
+	tellWait = 10 * time.Millisecond
+	t.Cleanup(func() { tellWait = old })
+	fake, _, msg := crossFake(t, false)
+	testkit.Write(t, filepath.Join(fake, "state"), "queued")
+	crossLimit = 20 * time.Second
+	start := time.Now()
+	if code, out := cross("elsewhere", "work", msg); code != 1 || !strings.Contains(out, "uncertain (queued)") || time.Since(start) > 9*time.Second {
+		t.Errorf("exit %d after %s: %s", code, time.Since(start), out)
 	}
 }
 
