@@ -19,18 +19,28 @@ func passCarries(tree, check string, rec PreshipRecord, claimed string, globs []
 	return rec.Result == "pass" && check != "docs" && repo.PostAcceptOnly(tree, rec.Head, claimed, globs)
 }
 
-// carryPass says that rec was carried over and moves its record to the claimed head, the HORDE_HEAD by which a project's
-// ship command reads it; made_on keeps the head the check ran on.
-func (g *gateRun) carryPass(check string, rec *PreshipRecord) error {
-	if rec.MadeOn == "" {
-		rec.MadeOn = rec.Head
+// CarryLeadChecks moves each record of a pass that stands for claimed (passCarries) to it, the HORDE_HEAD by which a
+// project's ship command reads the record; made_on keeps the head the check ran on. horde ship calls it right before
+// that command, so it holds on every way to a ship, also one without a gate run on the claim.
+func CarryLeadChecks(dir, tree, claimed string, globs []string) error {
+	checks, err := leadChecks(dir)
+	if err != nil {
+		return err
 	}
-	fmt.Fprintf(g.stdout, "lead check %s: carried over from %.7s (%s)\n", check, rec.MadeOn, postAcceptWhy)
-	if rec.Head == g.claimed {
-		return nil
+	for _, c := range checks {
+		rec, err := readPreship(dir, c)
+		if err != nil {
+			return err
+		}
+		if rec.Head == claimed || !passCarries(tree, c, rec, claimed, globs) {
+			continue
+		}
+		rec.Head, rec.MadeOn = claimed, rec.madeOn()
+		if err := repo.WriteJSONMode(filepath.Join(dir, "preship", c+".json"), rec, 0o600); err != nil {
+			return err
+		}
 	}
-	rec.Head = g.claimed
-	return repo.WriteJSONMode(filepath.Join(g.dir, "preship", check+".json"), rec, 0o600)
+	return nil
 }
 
 // baseMergeCarry: the commits from the review head from to the head merge the base in, and the task-side patch is

@@ -7,6 +7,7 @@ package gate
 // profile's ship command HORDE_TASK_DIR, so a project's script can read the same records.
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -32,11 +33,13 @@ type PreshipRecord struct {
 	Check  string `json:"check"`
 	Result string `json:"result"` // pass or fail
 	Head   string `json:"head"`
-	MadeOn string `json:"made_on,omitempty"` // the head the check ran on, when the gate carried the pass to Head
+	MadeOn string `json:"made_on,omitempty"` // the head the check ran on, when horde ship moved the pass to Head
 	File   string `json:"file"`              // the lead's notes, absolute
 	SHA256 string `json:"sha256"`
 	TS     string `json:"ts"`
 }
+
+func (r PreshipRecord) madeOn() string { return cmp.Or(r.MadeOn, r.Head) }
 
 // LeadCheckRoundHeader heads a round of failed lead checks; its findings are the lead's notes, not a review's.
 const LeadCheckRoundHeader = "# Fix round %d: a failed lead check on %.7s, written by horde gate\n\n" +
@@ -124,9 +127,9 @@ func (g *gateRun) preship(delivered []sentRow, bad int) (code int, stop bool) {
 		// never saw those paths and counts by passCarries, which leaves out the check docs
 		onHead := rec.Head == g.head || rec.Head != "" && rec.Head == g.claimed &&
 			(g.regenTo == g.head || g.postTo == g.head && rec.Result == "pass" && g.after(rec.TS))
-		if err == nil && (!onHead || rec.MadeOn != "") && passCarries(g.tree, c, rec, g.claimed, g.globs) {
+		if err == nil && !onHead && passCarries(g.tree, c, rec, g.claimed, g.globs) {
 			onHead = true
-			err = g.carryPass(c, &rec)
+			fmt.Fprintf(g.stdout, "lead check %s: carried over from %.7s (%s)\n", c, rec.madeOn(), postAcceptWhy)
 		}
 		switch {
 		case err != nil:

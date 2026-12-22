@@ -697,6 +697,9 @@ func RunShip(args []string, stdout, stderr io.Writer) int {
 	var env []string
 	if !noTask { // a project's script reads the lead checks' records as $HORDE_TASK_DIR/preship/<check>.json
 		env = []string{"HORDE_TASK_DIR=" + taskDir, "HORDE_HEAD=" + sc.Head}
+		if err := gate.CarryLeadChecks(taskDir, main, sc.Head, PostAcceptPaths(profilePath)); err != nil {
+			fmt.Fprintf(stderr, "horde: warning: a lead check's pass is not carried to the accepted head: %v\n", err) // the script finds no record and decides
+		}
 	}
 	rec, out := runShipCommand(main, command, pr, head, stdout, stderr, env...)
 	rec.PostAccept, rec.Waited = postAccept, waited
