@@ -2,11 +2,13 @@ package horde
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -281,6 +283,7 @@ func TestCrossRefusals(t *testing.T) {
 		}, "line 1"},
 		{"owner says no", "peer", true, "", func(t *testing.T, _ string) { t.Setenv("FAKE_ANSWER", "no") }, "owner"},
 		{"time limit", "peer", true, "", func(t *testing.T, _ string) { t.Setenv("FAKE_ANSWER", "timeout") }, "owner"},
+		{"yes as the dialog came up", "peer", true, "", func(t *testing.T, _ string) { t.Setenv("FAKE_ANSWER", "early") }, "owner"},
 		{"dialog error after a yes", "peer", true, "", func(t *testing.T, _ string) { t.Setenv("FAKE_ASKEXIT", "1") }, "owner"},
 		{"dialog says something else", "peer", true, "", func(t *testing.T, _ string) { t.Setenv("FAKE_ANSWER", "yes or no") }, "owner"},
 		{"dialog hangs", "peer", true, "", func(t *testing.T, _ string) { t.Setenv("FAKE_ASKSLEEP", "30"); dialogLimit = 0 }, "owner"},
@@ -399,6 +402,41 @@ func TestCrossTextReachesGitleaksAndTheDialogUnchanged(t *testing.T) {
 	}
 	if sent := testkit.Read(t, filepath.Join(fake, "sent")); !strings.Contains(sent, "not the owner]\n"+text+"\n") {
 		t.Errorf("sent = %q", sent)
+	}
+}
+
+// the shipped dialog script under the real osascript, with the call that shows the window replaced by its answer: each
+// button's own tag, or the code of a dialog ended by its time limit
+func TestBorderDialogReadsEachButtonAsItself(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("osascript is macOS")
+	}
+	const show, modal, start = "app.activateIgnoringOtherApps(true);", "Number(alert.runModal)", "const start = Date.now();"
+	button := func(i string) string { return "Number(alert.buttons.objectAtIndex(" + i + ").tag)" }
+	const keys = "[no, yes].map(b => [ObjC.unwrap(b.title), ObjC.unwrap(b.keyEquivalent), b.acceptsFirstResponder].join()).join(' ') + (ObjC.unwrap(view.string) === argv[2])"
+	for _, c := range []struct{ name, answer, start, want string }{
+		{"No", button("0"), "const start = 0;", "no"},
+		{"Yes", button("1"), "const start = 0;", "yes"},
+		{"Yes at once", button("1"), start, "early"},
+		{"No at once", button("0"), start, "no"},
+		{"time limit", "-1001", "const start = 0;", "timeout"},
+		{"keys and text", keys, start, "other No,\r,true Yes,,falsetrue"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			script := borderDialog
+			for old, now := range map[string]string{show: "", modal: c.answer, start: c.start} {
+				if strings.Count(script, old) != 1 {
+					t.Fatalf("%d of %q in the script", strings.Count(script, old), old)
+				}
+				script = strings.Replace(script, old, now, 1)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			out, err := exec.CommandContext(ctx, "osascript", "-l", "JavaScript", "-e", script, "--", "-e a", "b", "-e \"q\" \\n $(x)\n\tтретья ✓ 😀", "45").CombinedOutput()
+			if got := strings.TrimSuffix(string(out), "\n"); err != nil || got != c.want {
+				t.Errorf("%q, want %q (%v)", got, c.want, err)
+			}
+		})
 	}
 }
 

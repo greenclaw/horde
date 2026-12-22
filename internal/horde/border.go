@@ -208,7 +208,9 @@ func (b border) namedAt(text string) (int, error) {
 }
 
 // borderDialog shows argv (sender, receiver, text, seconds) in a macOS alert and prints yes, no or timeout. The text is an
-// argument, never part of the script, in a scrolling view: display dialog has none. No comes first, so it is the default.
+// argument, never part of the script, in a scrolling view: display dialog has none. No comes first, so it is the
+// default. Only a click reaches Yes: it takes no keyboard focus (Tab and Space) and no shortcut; and a Yes as the window
+// comes up (1.5 s from the call, about a second of it visible) is a click meant for something else: early, not a yes.
 const borderDialog = `
 ObjC.import('Cocoa');
 function run(argv) {
@@ -230,9 +232,16 @@ function run(argv) {
   scroll.documentView = view;
   alert.accessoryView = scroll;
   alert.window.level = Number($.NSFloatingWindowLevel);
+  alert.layout;
+  const no = alert.buttons.objectAtIndex(0), yes = alert.buttons.objectAtIndex(1);
+  yes.keyEquivalent = '';
+  yes.refusesFirstResponder = true;
+  alert.window.initialFirstResponder = no;
   app.activateIgnoringOtherApps(true);
   app.performSelectorWithObjectAfterDelayInModes('abortModal', $(), Number(argv[3]), $([$.NSModalPanelRunLoopMode]));
+  const start = Date.now();
   const answer = Number(alert.runModal);
+  if (answer === 1001 && Date.now() - start < 1500) return 'early';
   return answer === 1001 ? 'yes' : answer === 1000 ? 'no' : answer === -1001 ? 'timeout' : 'other ' + answer;
 }
 `
@@ -265,6 +274,8 @@ func askOwner(p tellPlan, deadline time.Time) error {
 		return nil
 	case answer == "no":
 		return errors.New("the answer was No")
+	case answer == "early":
+		return errors.New("Yes was pressed the moment the dialog came up, which does not count: run the command again")
 	}
 	return errors.New("the dialog gave no clear answer")
 }
