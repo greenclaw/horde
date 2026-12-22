@@ -195,9 +195,9 @@ type beckPlan struct {
 	profile, classified      string // classified: the profile text with the new entries, "" when none
 	read                     string // the profile text the classification was made from
 	addCode, addOpen         []string
-	keyOn                    string // the Dispatcher (or Beck) key a first start writes as on; "" when it does not
-	key, keyValue            string // the profile's Dispatcher (or Beck) key and its value before the run
-	open                     []string
+	keyOn                    string    // the Dispatcher (or Beck) key a first start writes as on; "" when it does not
+	key, keyValue            string    // the profile's Dispatcher (or Beck) key and its value before the run
+	open, deny               []string  // deny: every entry the settings close (beckDenies)
 	settingsText, roleText   []byte    // what writeSettings puts into settings and role
 	fresh                    []derived // the profile lines horde init will write first; nil when the profile exists
 	window, yes              bool      // made for horde allow's window (beckMode.window); the owner said yes to it
@@ -324,6 +324,7 @@ func beckPlanFirst(main string, m beckMode) (beckPlan, error) {
 	if err != nil {
 		return p, err
 	}
+	p.deny = deny
 	if err := beckCommandCheck(main, profile, ship.ShipCommand(shipFile), data, deny); err != nil {
 		return p, err
 	}
@@ -818,7 +819,11 @@ func beckStart(main, abs, title, profileFlag string, foreign bool, pass []string
 		ID string `json:"id"`
 	}
 	_ = json.Unmarshal([]byte(out), &row)
-	if err := beckLog(main, "launch", row.ID, title); err != nil {
+	event := "launch"
+	if foreign { // horde spawn: no consent of its own, or it would undo a revoke that came during the launch (beckConsents)
+		event = "spawn"
+	}
+	if err := beckLog(main, event, row.ID, title); err != nil {
 		fmt.Fprintln(stderr, "horde dispatcher: log:", err)
 	}
 	fmt.Fprintf(stdout, "dispatcher: launched with %s\n", p.settings)

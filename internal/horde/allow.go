@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/greenclaw/horde/internal/deck"
@@ -41,7 +42,8 @@ type consent struct {
 }
 
 // beckConsents reads the consents: a launch or on row (the owner started or switched on a dispatcher there) and an allow row
-// (the owner's yes in horde allow's window) give one, for exactly the path in the row; a revoke row ends all before it.
+// (the owner's yes in horde allow's window) give one, for exactly the path in the row; a revoke row ends all before it. The
+// spawn and wake rows of horde spawn give none: they rest on a consent.
 func beckConsents() (map[string]consent, string, error) {
 	data, err := repo.DataDir()
 	if err != nil {
@@ -226,9 +228,11 @@ func allowRevoke(repos []allowRepo, stdout io.Writer) int {
 type allowRepo struct {
 	arg, main, scope string
 	block            string // what the window says of it
+	closedToo        string // the window's last line on it: what the settings close beyond Code dirs; "" for none
 	seen             string // its profile and tracked entries, unseen in the window
 	plan             beckPlan
 	keyOn, set       bool      // the key goes on; the profile and the settings are written at all
+	stays            bool      // scope sessions, and dispatchers are allowed already
 	restrict         []beckRow // dispatcher sessions without the dispatcher settings
 }
 
@@ -241,6 +245,7 @@ func allowAsk(repos []allowRepo, deadline time.Time, stdout, stderr io.Writer) i
 	type prepared struct {
 		profile string
 		me      tellRow
+		repos   []allowRepo // those that can be asked about
 		failed  []string
 		err     error
 	}
@@ -249,15 +254,23 @@ func allowAsk(repos []allowRepo, deadline time.Time, stdout, stderr io.Writer) i
 		var r prepared
 		r.profile, r.me, r.err = allowResolve(repos, stderr)
 		if r.err == nil {
-			var ok []allowRepo
-			for _, x := range repos {
-				if err := x.look(r.profile); err != nil {
-					r.failed = append(r.failed, fmt.Sprintf("allow: %s: left out: %v", x.arg, err))
+			errs := make([]error, len(repos))
+			var wg sync.WaitGroup
+			for i := range repos { // side by side: a long list one by one would use up the time for asking
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					errs[i] = repos[i].look(r.profile)
+				}()
+			}
+			wg.Wait()
+			for i, err := range errs {
+				if err != nil {
+					r.failed = append(r.failed, fmt.Sprintf("allow: %s: left out: %v", repos[i].arg, err))
 				} else {
-					ok = append(ok, x)
+					r.repos = append(r.repos, repos[i])
 				}
 			}
-			repos = ok
 		}
 		ready <- r
 	}()
@@ -270,6 +283,7 @@ func allowAsk(repos []allowRepo, deadline time.Time, stdout, stderr io.Writer) i
 	if got.err != nil {
 		return refuse("%v", got.err)
 	}
+	repos = got.repos
 	code := 0
 	for _, f := range got.failed {
 		fmt.Fprintln(stdout, f)
@@ -280,7 +294,7 @@ func allowAsk(repos []allowRepo, deadline time.Time, stdout, stderr io.Writer) i
 	}
 	var blocks []string
 	for _, r := range repos {
-		blocks = append(blocks, r.block)
+		blocks = append(blocks, r.block+r.closedToo)
 	}
 	text := strings.Join(blocks, "\n\n")
 	caption := fmt.Sprintf("Asked by session %s (agent-deck profile %s).\nRepositories: %d, %d lines: scroll to read all of it.",
@@ -313,7 +327,11 @@ func allowAsk(repos []allowRepo, deadline time.Time, stdout, stderr io.Writer) i
 				code = 1
 				continue
 			}
-			fmt.Fprintf(stdout, "allow: %s: allowed (%s)\n", r.main, r.scope)
+			scope := r.scope
+			if r.stays {
+				scope += "; dispatchers stay allowed, horde allow --revoke ends both"
+			}
+			fmt.Fprintf(stdout, "allow: %s: allowed (%s)\n", r.main, scope)
 		case <-time.After(time.Until(deadline)): // a hung git or agent-deck
 			fmt.Fprintf(stdout, "allow: %s: not finished in time: horde allow --list tells whether it is allowed\n", r.main)
 			code = 1
@@ -385,7 +403,15 @@ func (r *allowRepo) look(profile string) error {
 	lines := []string{r.main}
 	add := func(format string, a ...any) { lines = append(lines, "  "+fmt.Sprintf(format, a...)) }
 	if r.scope == scopeSessions {
-		add("allow: start stopped sessions only")
+		c, _, err := beckConsent(r.main)
+		if err != nil {
+			return err
+		}
+		if r.stays = c.scope == scopeDispatcher; r.stays {
+			add("allow: start stopped sessions; dispatchers are allowed there since %s and stay allowed (horde allow --revoke ends both)", c.date)
+		} else {
+			add("allow: start stopped sessions only")
+		}
 		r.block = strings.Join(lines, "\n")
 		return nil
 	}
@@ -404,7 +430,12 @@ func (r *allowRepo) look(profile string) error {
 		add("nothing else changes there")
 	} else {
 		if p.fresh != nil {
-			add("horde init runs there: it has no .horde/profile.md")
+			add("horde init runs there: it has no .horde/profile.md; besides the lists below it gets")
+			for _, d := range p.fresh {
+				if d.key != p.key && d.key != "Code dirs" && d.key != "Open dirs" {
+					add("  %s: %s", d.key, d.value)
+				}
+			}
 		}
 		was := p.keyValue
 		if p.fresh != nil || was == "" {
@@ -423,7 +454,21 @@ func (r *allowRepo) look(profile string) error {
 			add("session %s (%s) lacks the dispatcher settings: it gets them at its next start, nothing is restarted", s.Title, s.ID)
 		}
 	}
-	r.block = strings.Join(lines, "\n")
+	r.block, r.closedToo = strings.Join(lines, "\n"), ""
+	if r.set {
+		var more []string
+		for _, e := range p.deny {
+			if !slices.Contains(p.code, e) {
+				if strings.ContainsAny(e, "\n\r\t\"") || strings.ContainsFunc(e, hidden) { // a name on disk, not to pass for a line
+					e = fmt.Sprintf("%+q", e)
+				}
+				more = append(more, e)
+			}
+		}
+		if len(more) > 0 {
+			r.closedToo = "\n  closed too, not named in Code dirs: " + strings.Join(more, ", ")
+		}
+	}
 	if line, c := hiddenAt(r.block); line > 0 {
 		return fmt.Errorf("its profile or a session title holds a character the window would not show (U+%04X)", c)
 	}
@@ -467,7 +512,8 @@ func (r *allowRepo) sessions(profile string) (has bool, err error) {
 }
 
 // apply does, after the owner's yes, what the window said of the repository, and writes the consent last; one that is not
-// as the window showed it is not touched.
+// as the window showed it is not touched. The plan carried out is the one shown: an untracked entry that came up since
+// stays open until the next start, as one that comes up after a start does.
 func (r allowRepo) apply(profile string, me tellRow, stdout io.Writer) error {
 	now := allowRepo{arg: r.arg, main: r.main, scope: r.scope}
 	if main, err := beckMain(r.main); err != nil || main != r.main {
@@ -479,7 +525,7 @@ func (r allowRepo) apply(profile string, me tellRow, stdout io.Writer) error {
 	if now.block != r.block || now.seen != r.seen {
 		return errors.New("not touched: its profile, tracked entries or dispatcher sessions changed since the window: run horde allow again")
 	}
-	p := now.plan
+	p := r.plan
 	p.yes = true
 	if p.fresh != nil {
 		actions, err := initRepoAsk(r.main, func(string, []derived) []derived { return p.fresh })
