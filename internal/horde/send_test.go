@@ -339,7 +339,7 @@ func TestSendRefusesAnUnseenCommit(t *testing.T) {
 			seen := r.headSHA
 			r.commitInWorktree("round3.txt", "done\n", "round 3")
 			code, out, errOut := r.send(r.taskDir, r.msg)
-			want := fmt.Sprintf("horde: send refused: the executor committed since its last report and your last look (%.7s -> %.7s); the status above is fresh, read it and send again\n", seen, r.headSHA)
+			want := fmt.Sprintf("horde: send refused: the executor committed since its last report and your last look (%.7s -> %.7s); the status above is fresh, read it and send again, or --anyway\n", seen, r.headSHA)
 			if code != 1 || errOut != want || !strings.HasPrefix(out, "send: status of SD-1:\n") || len(r.sends()) != 0 {
 				t.Fatalf("exit %d: %q %q %v", code, out, errOut, r.sends())
 			}
@@ -353,6 +353,52 @@ func TestSendRefusesAnUnseenCommit(t *testing.T) {
 				t.Fatalf("second send: exit %d: %q %q", code, out, errOut)
 			}
 		})
+	}
+}
+
+// Only a fix round waits for the lead to read a moved head: a note goes in the same call, and so does a round sent with
+// --anyway (t:#310).
+func TestSendOverAnUnseenCommit(t *testing.T) {
+	for name, anyway := range map[string]bool{"a note": false, "a fix round with --anyway": true} {
+		t.Run(name, func(t *testing.T) {
+			r := newSendRig(t, "claude")
+			r.looked(0)
+			seen := r.headSHA
+			r.commitInWorktree("round3.txt", "done\n", "round 3")
+			args := []string{r.taskDir, r.msg}
+			if anyway {
+				args = append([]string{"--anyway"}, args...)
+			} else {
+				args[1] = filepath.Join(t.TempDir(), "note.md")
+				testkit.Write(t, args[1], "one more thing\n")
+			}
+			code, out, errOut := r.send(args...)
+			note := fmt.Sprintf("send: note: the executor committed since your last look (%.7s -> %.7s)\n", seen, r.headSHA)
+			if code != 0 || errOut != "" || !strings.HasPrefix(out, "send: status of SD-1:\n") || !strings.Contains(out, note) || len(r.sends()) != 1 {
+				t.Fatalf("exit %d: %q %q %v", code, out, errOut, r.sends())
+			}
+			if row := r.onlyRow(); row.Kind != "message" || row.Result != "landed" || row.Head != r.headSHA || row.StatusAt == "" {
+				t.Errorf("row %+v", row)
+			}
+			if got := r.statusHead(); got != r.headSHA {
+				t.Errorf("status.json head %s, want %s", got, r.headSHA)
+			}
+		})
+	}
+}
+
+// A note over a moved head is still refused for a session that is not live, and the baseline stays.
+func TestSendNoteOverAnUnseenCommitToADeadSession(t *testing.T) {
+	r := newSendRig(t, "claude")
+	r.looked(0)
+	seen := r.headSHA
+	r.commitInWorktree("round3.txt", "done\n", "round 3")
+	r.session("claude", "error", "live")
+	note := filepath.Join(t.TempDir(), "note.md")
+	testkit.Write(t, note, "one more thing\n")
+	code, _, errOut := r.send(r.taskDir, note)
+	if code != 1 || !strings.Contains(errOut, "is not live") || len(r.sends()) != 0 || r.statusHead() != seen {
+		t.Fatalf("exit %d: %q %v", code, errOut, r.sends())
 	}
 }
 
@@ -587,7 +633,7 @@ func TestSendAntigravity(t *testing.T) {
 }
 
 func TestSendUsage(t *testing.T) {
-	for _, args := range [][]string{nil, {"task"}, {"--pause"}, {"--pause", "task", "file"}, {"--force", "task"}, {"task", "--pause"}} {
+	for _, args := range [][]string{nil, {"task"}, {"--pause"}, {"--pause", "task", "file"}, {"--force", "task"}, {"task", "--pause"}, {"--anyway", "--pause", "task"}, {"--anyway", "task", "note.md"}} {
 		var out, errOut bytes.Buffer
 		if code := run(append([]string{"send"}, args...), &out, &errOut); code != 64 {
 			t.Errorf("send %v: exit %d, want 64", args, code)
@@ -826,7 +872,7 @@ func TestSendHeadMovesDuringSwitch(t *testing.T) {
 		t.Fatal(err)
 	}
 	code, _, errOut := r.send(r.taskDir, r.fixRound(2, executionRound))
-	want := "horde: send refused: a commit landed during the model switch; the status above is fresh, read it and send again"
+	want := "horde: send refused: a commit landed during the model switch; the status above is fresh, read it and send again, or --anyway"
 	if code != 1 || strings.TrimSpace(errOut) != want {
 		t.Fatalf("exit %d, stderr %q", code, errOut)
 	}
@@ -850,6 +896,20 @@ func TestSendHeadMovesDuringSwitch(t *testing.T) {
 	}
 	if n := strings.Count(r.deckLog(), "session command"); n != 1 {
 		t.Errorf("%d switches, want 1", n)
+	}
+}
+
+func TestSendAnywayHeadMovesDuringSwitch(t *testing.T) {
+	r := newSendRig(t, "claude")
+	r.looked(0)
+	testkit.Executable(t, filepath.Join(r.fake, "on-command"), fmt.Sprintf("#!/bin/sh\nset -e\ngit -C %s -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m during-switch\n", r.worktree))
+	code, out, errOut := r.send("--anyway", r.taskDir, r.fixRound(2, executionRound))
+	moved := strings.TrimSpace(testkit.Git(t, r.worktree, "rev-parse", "HEAD"))
+	if code != 0 || errOut != "" || !strings.Contains(out, "send: note: the executor committed since your last look (") || len(r.sends()) != 1 {
+		t.Fatalf("exit %d: %q %q", code, out, errOut)
+	}
+	if rows := r.rows(); len(rows) != 2 || rows[1].Head != moved || r.statusHead() != moved {
+		t.Fatalf("rows %+v", rows)
 	}
 }
 

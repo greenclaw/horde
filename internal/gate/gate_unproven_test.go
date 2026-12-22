@@ -177,6 +177,26 @@ func TestGateFailedRiskListIsSentAgain(t *testing.T) {
 	}
 }
 
+// A note sent over a moved head in one call (t:#310) is neither a round nor the risk list: the gate goes on as without it.
+func TestGateReadsANoteSentOverAMovedHead(t *testing.T) {
+	r := newMinorRig(t, "none")
+	r.markRiskDelivered(t)
+	r.fakeDeck(t, `"session send") echo '{"send_id":"q-1"}' ;;
+"session send-status") echo '{"state":"landed"}' ;;`)
+	r.claimAt(t, time.Now(), r.headSHA)
+	head := r.commit(t)
+	note := filepath.Join(r.taskDir, "note.md")
+	testkit.Write(t, note, "one more thing\n")
+	var out bytes.Buffer
+	if code := executor.RunSend([]string{r.taskDir, note}, &out, &out); code != 0 || !strings.Contains(out.String(), "send: note: the executor committed") {
+		t.Fatalf("%d %s", code, out.String())
+	}
+	r.claimAt(t, time.Now().Add(time.Minute), head)
+	if code, out, last := r.gate(); code != 0 || last != reviewReached {
+		t.Errorf("%d %s", code, out)
+	}
+}
+
 // The whole path: a real horde send whose typing is held back, whose submission is never proven and whose verdict comes
 // late, then claims made around it (2026-12-20: the round was called undelivered although the executor had answered it).
 func TestGateClaimDuringTheProofWait(t *testing.T) {
