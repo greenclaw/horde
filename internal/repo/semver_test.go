@@ -18,3 +18,37 @@ func TestSemverOrder(t *testing.T) {
 		t.Fatal("empty")
 	}
 }
+
+func TestSemverPrefix(t *testing.T) {
+	if v, ok := ParseSemverPrefix("backend-v1.2.3", "backend-v"); !ok || v != (Semver{1, 2, 3}) {
+		t.Fatalf("got %+v, %v", v, ok)
+	}
+	if v, ok := ParseSemverPrefix("app.v1.0.0", "app.v"); !ok || v != (Semver{1, 0, 0}) {
+		t.Fatalf("dot prefix: %+v, %v", v, ok)
+	}
+	if v, ok := ParseSemverPrefix("rel/v2.3.4", "rel/v"); !ok || v != (Semver{2, 3, 4}) {
+		t.Fatalf("slash prefix: %+v, %v", v, ok)
+	}
+	for _, tc := range []struct{ tag, prefix string }{
+		{"backend-v1.2.3-beta.4", "backend-v"},
+		{"backend-v1.2.3+meta", "backend-v"},
+		{"frontend-v9.9.9", "backend-v"},
+		{"v1.2.3", "backend-v"},
+		{"appXv1.0.0", "app.v"},
+		{"v1.2.3", ""},
+		{"1.2.3", ""},
+		{"backend-v1.2", "backend-v"},
+		{"backend-v 1.2.3", "backend-v"},
+	} {
+		if v, ok := ParseSemverPrefix(tc.tag, tc.prefix); ok {
+			t.Errorf("ParseSemverPrefix(%q, %q) = %+v, want false", tc.tag, tc.prefix, v)
+		}
+	}
+	lines := "frontend-v9.9.9\nv9.9.9\nbackend-v0.1.37\nbackend-v0.1.100\nbackend-v0.1.101-beta.1\n"
+	if got := HighestSemverPrefix(lines, "backend-v"); got != "backend-v0.1.100" {
+		t.Fatalf("HighestSemverPrefix = %q, want backend-v0.1.100", got)
+	}
+	if got := HighestSemverPrefix("frontend-v1.0.0\nv1.0.0\n", "backend-v"); got != "" {
+		t.Fatalf("no matching prefix: got %q", got)
+	}
+}

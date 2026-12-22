@@ -334,6 +334,12 @@ func TestSyncProfileAddsPostAcceptPaths(t *testing.T) {
 	if !found {
 		t.Errorf("Post-accept paths missing from addedKeys: %v", added)
 	}
+	if !strings.Contains(updated, "\nRelease tags: TODO (default: v ") {
+		t.Errorf("Release tags not appended:\n%s", updated)
+	}
+	if !strings.Contains(profileMD, "\nRelease tags: v <!-- ") {
+		t.Errorf("profile template lacks Release tags default v:\n%s", profileMD)
+	}
 }
 
 func TestDropRetiredKeysLineEndings(t *testing.T) {
