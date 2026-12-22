@@ -19,7 +19,7 @@ import (
 	"github.com/greenclaw/horde/internal/ship"
 )
 
-const profileUsage = "usage: horde profile set <key> <value...>|--value-file <file> [--dir <dir>]"
+const profileUsage = "usage: horde profile set <key> <value...>|--value-file <file> [--dir <dir>]\n       a key that needs the owner's yes " + timeoutHint
 
 // profileGuarded are the keys no agent sets on its own word: the owner's yes in a window does (profileAsk), whoever calls.
 // opens is what the window says of the key. Ship command none or merge and Regenerable none run no command,
@@ -308,16 +308,17 @@ func profileAsk(c profileChange, stdout, stderr io.Writer) int {
 		return 1
 	}
 	type prepared struct {
-		c               profileChange
-		profile         string
-		me              tellRow
-		caption, window string
-		err             error
+		c            profileChange
+		profile      string
+		me           tellRow
+		who, caption string
+		window       string
+		err          error
 	}
 	ready := make(chan prepared, 1)
 	go func() { // it only reads
 		r := prepared{c: c}
-		r.profile, r.me, r.caption, r.window, r.err = r.c.prepare(stderr)
+		r.profile, r.me, r.who, r.caption, r.window, r.err = r.c.prepare(stderr)
 		ready <- r
 	}()
 	var r prepared
@@ -330,7 +331,7 @@ func profileAsk(c profileChange, stdout, stderr io.Writer) int {
 		return refuse(r.err)
 	}
 	c = r.c
-	if err := askOwner("May this key be set in the repository's horde profile?", r.caption, r.window, allowDialog, allowReserve, deadline); err != nil {
+	if err := askOwner(stderr, r.who, "May this key be set in the repository's horde profile?", r.caption, r.window, allowDialog, allowReserve, deadline); err != nil {
 		fmt.Fprintf(stdout, "profile: refused %s: the owner did not say yes: %v; nothing was written\n", c.key, err)
 		return 1
 	}
@@ -367,12 +368,12 @@ func profileAsk(c profileChange, stdout, stderr io.Writer) int {
 }
 
 // prepare finds who asks, checks the change and makes what the window shows of it.
-func (c *profileChange) prepare(stderr io.Writer) (profile string, me tellRow, caption, window string, err error) {
-	fail := func(err error) (string, tellRow, string, string, error) { return "", me, "", "", err }
+func (c *profileChange) prepare(stderr io.Writer) (profile string, me tellRow, who, caption, window string, err error) {
+	fail := func(err error) (string, tellRow, string, string, string, error) { return "", me, "", "", "", err }
 	if profile, me, err = askingSession(stderr); err != nil {
 		return fail(err)
 	}
-	who := "a terminal"
+	who = "a terminal"
 	if me.ID != "" {
 		if !plainTitle(me.Title) {
 			return fail(errors.New("the calling session's title is over 200 characters or holds a control character"))
@@ -417,7 +418,7 @@ func (c *profileChange) prepare(stderr io.Writer) (profile string, me tellRow, c
 		window += "\n\nThe settings of its dispatcher are made anew; a running one takes them at its next start."
 	}
 	caption = fmt.Sprintf("Asked by %s.\nThe new value has %d characters, the text %d lines: scroll to read all of it.", who, utf8.RuneCountInString(c.value), 1+strings.Count(window, "\n"))
-	return profile, me, caption, window, nil
+	return profile, me, who, caption, window, nil
 }
 
 // apply writes the key after the owner's yes, then the settings and role files of a dispatcher that is on. restart: those

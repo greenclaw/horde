@@ -18,7 +18,7 @@ import (
 	"github.com/greenclaw/horde/internal/repo"
 )
 
-const allowUsage = "usage: horde allow <repo dir>... [--sessions-only <repo dir>...]   ask the owner, in one window, to let this session start dispatchers and stopped sessions there (after --sessions-only: stopped sessions only)\n       horde allow --revoke <repo dir>...\n       horde allow --list"
+const allowUsage = "usage: horde allow <repo dir>... [--sessions-only <repo dir>...]   ask the owner, in one window, to let this session start dispatchers and stopped sessions there (after --sessions-only: stopped sessions only); it " + timeoutHint + "\n       horde allow --revoke <repo dir>...\n       horde allow --list"
 
 // The scopes of a consent; dispatcher includes sessions.
 const (
@@ -26,12 +26,12 @@ const (
 	scopeSessions   = "sessions"
 )
 
-// One deadline, under the 2-minute Bash default that would kill the command: the checks, the owner's answer within
-// allowDialog and the work after a late yes, for which allowReserve stays.
+// One deadline (ownerWait): the checks, the owner's answer within allowDialog and the work after a late yes, for which
+// allowReserve stays. horde profile set shares it.
 var (
-	allowLimit   = 108 * time.Second
-	allowDialog  = 90 * time.Second
-	allowReserve = 10 * time.Second
+	allowLimit   = ownerWait + 60*time.Second
+	allowDialog  = ownerWait
+	allowReserve = 30 * time.Second
 )
 
 // consent is what the owner's rows for one repository in <data dir>/beck/log.jsonl add up to.
@@ -328,7 +328,7 @@ func allowAsk(repos []allowRepo, deadline time.Time, stdout, stderr io.Writer) i
 	text := strings.Join(blocks, "\n\n")
 	caption := fmt.Sprintf("Asked by session %s (agent-deck profile %s).\nRepositories: %d, %d lines: scroll to read all of it.",
 		got.me.Title, got.profile, len(repos), 1+strings.Count(text, "\n"))
-	if err := askOwner("May this session start sessions in these repositories?", caption, text, allowDialog, allowReserve, deadline); err != nil {
+	if err := askOwner(stderr, "session "+got.me.Title, "May this session start sessions in these repositories?", caption, text, allowDialog, allowReserve, deadline); err != nil {
 		fmt.Fprintf(stdout, "allow: refused: the owner did not say yes: %v; nothing was written\n", err)
 		return 1
 	}

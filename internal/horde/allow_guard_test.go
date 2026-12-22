@@ -60,8 +60,16 @@ func TestAllowRunsOutsideTheSandbox(t *testing.T) {
 	if !slices.Contains(beckExcluded, "horde allow *") {
 		t.Error("horde allow stays sandboxed")
 	}
-	if allowLimit >= 110*time.Second || allowDialog != 90*time.Second || allowDialog+allowReserve >= allowLimit {
-		t.Errorf("limits: %s, %s, %s", allowLimit, allowDialog, allowReserve)
+	// every window waits as long; checks before and work after it end within the 7 minutes the usage lines ask for
+	for _, l := range [][3]time.Duration{{allowLimit, allowDialog, allowReserve}, {crossLimit, dialogLimit, crossReserve}} {
+		if l[1] != 5*time.Minute || l[2] < 10*time.Second || l[0] < l[1]+l[2]+20*time.Second || l[0] >= 7*time.Minute {
+			t.Errorf("limits: %s", l)
+		}
+	}
+	for _, args := range [][]string{{"allow"}, {"profile"}, {"tell"}, {"allow", "--help"}} {
+		if _, out := hordeRun(args...); !strings.Contains(out, "timeout of 7 minutes") {
+			t.Errorf("%q: %s", args, out)
+		}
 	}
 }
 
