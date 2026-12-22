@@ -2,6 +2,7 @@ package gate
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -12,11 +13,12 @@ import (
 // postAcceptWhy is why a review or a lead check pass of an earlier head stands when repo.PostAcceptOnly holds.
 const postAcceptWhy = "later commits touch only Post-accept paths"
 
-// passCarries reports whether rec, a pass of the lead check on its head, stands for claimed too: every later commit is a
-// non-merge touching only Post-accept paths. Never for the check docs: such a commit changes what it checked. A base
-// merge carries no check, unlike a review: a smoke of the old base proves nothing about the merge.
+// passCarries reports whether rec, a pass of the lead check, stands for claimed too: every commit after the head it ran
+// on (made_on, else head) is a non-merge touching only Post-accept paths. Never for the check docs: such a commit
+// changes what it checked. A base merge carries no check, unlike a review: a smoke of the old base proves nothing about
+// the merge.
 func passCarries(tree, check string, rec PreshipRecord, claimed string, globs []string) bool {
-	return rec.Result == "pass" && check != "docs" && repo.PostAcceptOnly(tree, rec.Head, claimed, globs)
+	return rec.Result == "pass" && check != "docs" && repo.PostAcceptOnly(tree, rec.madeOn(), claimed, globs)
 }
 
 // CarryLeadChecks moves each record of a pass that stands for claimed (passCarries) to it, the HORDE_HEAD by which a
@@ -27,20 +29,16 @@ func CarryLeadChecks(dir, tree, claimed string, globs []string) error {
 	if err != nil {
 		return err
 	}
+	var errs []error // one bad record does not hold back the others
 	for _, c := range checks {
 		rec, err := readPreship(dir, c)
-		if err != nil {
-			return err
+		if err == nil && rec.Head != claimed && passCarries(tree, c, rec, claimed, globs) {
+			rec.Head, rec.MadeOn = claimed, rec.madeOn()
+			err = repo.WriteJSONMode(filepath.Join(dir, "preship", c+".json"), rec, 0o600)
 		}
-		if rec.Head == claimed || !passCarries(tree, c, rec, claimed, globs) {
-			continue
-		}
-		rec.Head, rec.MadeOn = claimed, rec.madeOn()
-		if err := repo.WriteJSONMode(filepath.Join(dir, "preship", c+".json"), rec, 0o600); err != nil {
-			return err
-		}
+		errs = append(errs, err)
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // baseMergeCarry: the commits from the review head from to the head merge the base in, and the task-side patch is

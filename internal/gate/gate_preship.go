@@ -33,7 +33,7 @@ type PreshipRecord struct {
 	Check  string `json:"check"`
 	Result string `json:"result"` // pass or fail
 	Head   string `json:"head"`
-	MadeOn string `json:"made_on,omitempty"` // the head the check ran on, when horde ship moved the pass to Head
+	MadeOn string `json:"made_on,omitempty"` // the head the check ran on, when horde ship moved the pass to Head or it ran on a regenerated merge of Head
 	File   string `json:"file"`              // the lead's notes, absolute
 	SHA256 string `json:"sha256"`
 	TS     string `json:"ts"`
@@ -251,6 +251,7 @@ func runRecord(args []string, stdout, stderr io.Writer) int {
 	// the claimed head, the HORDE_HEAD a ship command reads it by; the gate carries it to the merge or the tip.
 	at, err := repo.GitOut("-C", sc.Tree, "rev-parse", "HEAD")
 	moved, head := err != nil || at != sc.Head, sc.Head
+	madeOn := "" // the regenerated merge the check ran on, so the pass never carries from the claimed head it is stored on
 	regen, next := "", "wait for its claim, then check that head"
 	if moved && err == nil {
 		profile, perr := os.ReadFile(filepath.Join(dir, "..", "..", "profile.md"))
@@ -266,7 +267,7 @@ func runRecord(args []string, stdout, stderr io.Writer) int {
 		to, rerr := regenHead(dir, sc, newEffBase(dir, func(line string) { fmt.Fprintln(stdout, line) }).resolve)
 		switch {
 		case rerr == nil && to == at:
-			moved = false
+			moved, madeOn = false, at
 		case rerr != nil:
 			regen = " (regen.json: " + repo.OneLine(rerr.Error(), 200) + ")"
 			if errors.Is(rerr, errBaseUnresolved) {
@@ -277,7 +278,7 @@ func runRecord(args []string, stdout, stderr io.Writer) int {
 	if moved {
 		return refuse("the executor's tree %s is not at the claimed head %.7s (%s)%s: %s", sc.Tree, sc.Head, cmpOr(at, err), regen, next)
 	}
-	rec := PreshipRecord{Check: check, Result: result, Head: head, File: file, SHA256: report.FileSum(file), TS: time.Now().UTC().Format(time.RFC3339)}
+	rec := PreshipRecord{Check: check, Result: result, Head: head, MadeOn: madeOn, File: file, SHA256: report.FileSum(file), TS: time.Now().UTC().Format(time.RFC3339)}
 	if err := os.MkdirAll(filepath.Join(dir, "preship"), 0o700); err != nil {
 		return refuse("%v", err)
 	}

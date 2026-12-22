@@ -308,6 +308,9 @@ func TestGateRegenLeadCheckRecordRerunShips(t *testing.T) {
 	if code, out := r.record("smoke", "pass", "ok\n"); code != 0 || !strings.Contains(out, "gate: recorded smoke pass on "+claimed[:7]) {
 		t.Fatalf("record: %d %s", code, out)
 	}
+	if rec := testkit.Read(t, filepath.Join(r.taskDir, "preship", "smoke.json")); !strings.Contains(rec, `"made_on": "`+head+`"`) {
+		t.Errorf("the record does not name the merge the check ran on: %s", rec)
+	}
 	code, out, last = r.gate()
 	if code != 0 || last != "gate: shipped (pr:#7)" {
 		t.Fatalf("rerun: %d %s", code, out)

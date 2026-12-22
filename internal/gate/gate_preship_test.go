@@ -124,3 +124,37 @@ func TestSmokeResultCarried(t *testing.T) {
 		}
 	}
 }
+
+// A pass is judged from the head the check ran on, not the one its record was moved to or stored under.
+func TestPassCarriesFromTheHeadItRanOn(t *testing.T) {
+	_, tree := testkit.Repo(t)
+	commit := func(file string) string {
+		if err := os.MkdirAll(filepath.Join(tree, filepath.Dir(file)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		testkit.Write(t, filepath.Join(tree, file), file+"\n")
+		testkit.Git(t, tree, "add", file)
+		testkit.Git(t, tree, "commit", "-q", "-m", file)
+		return testkit.Git(t, tree, "rev-parse", "HEAD")
+	}
+	start := testkit.Git(t, tree, "rev-parse", "HEAD")
+	a := commit("a.go")
+	docs := commit("docs/a.md")
+	testkit.Git(t, tree, "checkout", "-q", "--detach", start)
+	commit("base.go")
+	testkit.Git(t, tree, "merge", "-q", "--no-ff", "-m", "merge", a)
+	merge := testkit.Git(t, tree, "rev-parse", "HEAD")
+	mergeDocs := commit("docs/b.md")
+	for _, c := range []struct {
+		name, head, madeOn, claimed string
+		want                        bool
+	}{
+		{"a failed ship moved it, the executor went back", docs, a, a, true},
+		{"ran on the merge, claimed off the old head", a, merge, docs, false},
+		{"ran on the merge, claimed on it", a, merge, mergeDocs, true},
+	} {
+		if got := passCarries(tree, "smoke", PreshipRecord{Result: "pass", Head: c.head, MadeOn: c.madeOn}, c.claimed, []string{"docs/**"}); got != c.want {
+			t.Errorf("%s: %v", c.name, got)
+		}
+	}
+}

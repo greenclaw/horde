@@ -207,6 +207,34 @@ func TestShipMovesACarriedLeadCheck(t *testing.T) {
 	}
 }
 
+// An unreadable record does not hold back a later check's pass, and a claim with uncommitted changes carries none: what
+// the lead commits after it was never smoked.
+func TestShipCarryOneBadRecordAndDirtyClaim(t *testing.T) {
+	for dirty, want := range map[string]int{"false": 0, "true": 1} {
+		t.Run("dirty "+dirty, func(t *testing.T) {
+			mainDir, taskDir, made := shipFixture(t, shipLabel+`grep -q "\"head\": \"$HORDE_HEAD\"" "$HORDE_TASK_DIR/preship/smoke.json" && echo DONE`+
+				"\nPost-accept paths: docs/**\nLead checks before ship: lint, smoke")
+			for _, d := range []string{filepath.Join(taskDir, "preship"), filepath.Join(mainDir, "docs")} {
+				if err := os.MkdirAll(d, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			testkit.Write(t, filepath.Join(taskDir, "preship", "lint.json"), "{")
+			testkit.Write(t, filepath.Join(taskDir, "preship", "smoke.json"), testkit.JsonLine(t, gate.PreshipRecord{Check: "smoke", Result: "pass", Head: made}))
+			testkit.Write(t, filepath.Join(mainDir, "docs", "a.md"), "x\n")
+			testkit.Git(t, mainDir, "add", "docs/a.md")
+			testkit.Git(t, mainDir, "commit", "-q", "-m", "docs")
+			head := testkit.Git(t, mainDir, "rev-parse", "HEAD")
+			stopCheckWith(t, taskDir, `"head": "`+head+`", "dirty": `+dirty)
+			setPRHead(t, head, nil)
+			code, out := horde(t, "ship", "--keep", taskDir, "7")
+			if code != want || strings.Contains(out, "preship/lint.json") != (want == 0) {
+				t.Fatalf("%d %s", code, out)
+			}
+		})
+	}
+}
+
 // horde ship gives the ship command the task dir and the accepted head.
 func TestShipCommandSeesTaskDirAndHead(t *testing.T) {
 	_, taskDir, head := shipFixture(t, shipLabel+"echo task=$HORDE_TASK_DIR head=$HORDE_HEAD; echo DONE")
