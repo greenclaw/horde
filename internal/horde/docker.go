@@ -34,6 +34,7 @@ var (
 	dockerPatternRe = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9_.-]*:[0-9]+/)?[A-Za-z0-9_./*-]*$`) // a ":" only for a registry's port
 	dockerTaskRe    = regexp.MustCompile(`(?:^|[^A-Za-z0-9])task-`)                                    // the word, not the end of another one (subtask-)
 	dockerNameRe    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_./:-]*$`)
+	dockerAnonRe    = regexp.MustCompile(`^[0-9a-f]{64}$`) // the name docker gives an anonymous volume
 )
 
 type dockerContainer struct {
@@ -45,6 +46,7 @@ type dockerContainer struct {
 		Running bool // true while paused or restarting too
 	}
 	Config          struct{ Image string }
+	HostConfig      struct{ AutoRemove bool } // docker run --rm
 	Mounts          []struct{ Type, Name string }
 	NetworkSettings struct {
 		Networks map[string]struct{ NetworkID string } // by network name; the id is empty before the first start
@@ -53,6 +55,12 @@ type dockerContainer struct {
 
 func (c dockerContainer) hasVolume(name string) bool {
 	return slices.ContainsFunc(c.Mounts, func(m struct{ Type, Name string }) bool { return m.Type == "volume" && m.Name == name })
+}
+
+func (c dockerContainer) hasAnonymousVolume() bool {
+	return slices.ContainsFunc(c.Mounts, func(m struct{ Type, Name string }) bool {
+		return m.Type == "volume" && dockerAnonRe.MatchString(m.Name)
+	})
 }
 
 func (c dockerContainer) onNetwork(n dockerNamed) bool {
@@ -87,6 +95,7 @@ func (i dockerImage) untagged() bool { return i.Repository == "<none>" || i.Tag 
 type dockerTarget struct {
 	kind, name, id string // kind: container, image, volume or network
 	created        string // a volume's: it has no id
+	autoRemove     bool   // a container's: docker deletes it when it stops
 }
 
 func runDocker(args []string, stdout, stderr io.Writer) int {
@@ -106,13 +115,13 @@ func runDocker(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	code, result := 0, "done"
-	gone, err := dockerDo(main, args[0], names, stdout)
+	notes, err := dockerDo(main, args[0], names, stdout)
 	if err != nil {
 		code, result = 1, err.Error()
 		fmt.Fprintln(stdout, "docker:", result)
 	}
-	if len(gone) > 0 {
-		result += "; volumes removed for good: " + strings.Join(gone, ", ")
+	for _, n := range notes {
+		result += "; " + n
 	}
 	if args[0] != "list" {
 		if err := dockerLog(main, args[0], names, result); err != nil {
@@ -124,8 +133,8 @@ func runDocker(args []string, stdout, stderr io.Writer) int {
 }
 
 // dockerDo runs one command. Its error starts with "refused" when nothing was changed because a check said no, and with
-// "failed" when docker did; gone are the volumes it removed, with or without an error.
-func dockerDo(main, verb string, names []string, stdout io.Writer) (gone []string, err error) {
+// "failed" when docker did; notes say what else went or cannot be brought back, with or without an error.
+func dockerDo(main, verb string, names []string, stdout io.Writer) (notes []string, err error) {
 	// horde docker runs outside the dispatcher's sandbox: without this another repository's patterns would be at hand
 	if own := os.Getenv(beckRepoEnv); own != "" && !repo.SamePath(own, main) {
 		return nil, fmt.Errorf("refused %s is not your repository (%s is %s)", main, beckRepoEnv, own)
@@ -175,16 +184,23 @@ func dockerDo(main, verb string, names []string, stdout io.Writer) (gone []strin
 			if i+1 < len(names) {
 				why += "; not tried: " + strings.Join(names[i+1:], ", ")
 			}
-			return gone, errors.New(why)
+			return notes, errors.New(why)
 		}
 		done := map[string]string{"stop": "stopped ", "remove": "removed "}[verb] + t.name
-		if t.kind == "volume" { // nothing brings its data back
-			gone = append(gone, t.name)
-			done += ": volume removed for good"
+		note := ""
+		switch {
+		case t.kind == "volume": // nothing brings its data back
+			note = "volume removed for good"
+		case verb == "stop" && t.autoRemove:
+			note = "started with --rm, so docker removes the container too"
+		}
+		if note != "" {
+			notes = append(notes, t.name+": "+note)
+			done += ": " + note
 		}
 		fmt.Fprintln(stdout, "docker:", done)
 	}
-	return gone, nil
+	return notes, nil
 }
 
 // dockerPatterns are the name patterns of the profile's Docker key; an error says why the commands are closed.
@@ -255,7 +271,10 @@ func dockerCheck(patterns []string, verb, name string, st dockerState) (dockerTa
 			if verb == "remove" && c.State.Running {
 				return dockerTarget{}, fmt.Errorf("%s is running: horde docker stop %s first", name, name)
 			}
-			found = append(found, dockerTarget{kind: "container", name: name, id: c.ID})
+			if verb == "stop" && c.HostConfig.AutoRemove && c.hasAnonymousVolume() { // probed 2026-12-22; a named volume stays
+				return dockerTarget{}, fmt.Errorf("%s was started with --rm and has an anonymous volume, which docker would delete for good with the container: an executor stops it", name)
+			}
+			found = append(found, dockerTarget{kind: "container", name: name, id: c.ID, autoRemove: c.HostConfig.AutoRemove})
 		}
 	}
 	for _, i := range st.images {

@@ -485,7 +485,7 @@ func TestDockerRemoveVolumeAndNetwork(t *testing.T) {
 	if _, changes := dockerCalls(t, fake); !slices.Equal(changes, []string{"volume rm shop-task-1_free", "network rm n0free"}) {
 		t.Errorf("calls %q", changes)
 	}
-	if rows := dockerLogRows(t); len(rows) != 1 || rows[0].Result != "done; volumes removed for good: shop-task-1_free" {
+	if rows := dockerLogRows(t); len(rows) != 1 || rows[0].Result != "done; shop-task-1_free: volume removed for good" {
 		t.Errorf("log %+v", rows)
 	}
 	// a volume that went before a later failure is in the row too
@@ -493,7 +493,7 @@ func TestDockerRemoveVolumeAndNetwork(t *testing.T) {
 	if code, out := docker("remove", "shop-task-1_free", "shop-task-1_net"); code != 1 || !strings.Contains(out, "failed shop-task-1_net: docker refused it") || strings.Contains(out, "secret-db") {
 		t.Errorf("exit %d: %s", code, out)
 	}
-	if rows := dockerLogRows(t); len(rows) != 2 || !strings.HasPrefix(rows[1].Result, "failed") || !strings.HasSuffix(rows[1].Result, "volumes removed for good: shop-task-1_free") {
+	if rows := dockerLogRows(t); len(rows) != 2 || !strings.HasPrefix(rows[1].Result, "failed") || !strings.HasSuffix(rows[1].Result, "shop-task-1_free: volume removed for good") {
 		t.Errorf("log %+v", rows)
 	}
 }
@@ -596,6 +596,45 @@ func TestDockerWithholdsForeignNames(t *testing.T) {
 		}
 		if rows := dockerLogRows(t); len(rows) != 1 || strings.Contains(rows[0].Result, "secret-db") {
 			t.Errorf("%s: log %+v", call, rows)
+		}
+	}
+}
+
+// docker deletes a container started with --rm when it stops, its anonymous volumes with it, and keeps the named ones
+// (probed 2026-12-22): the first refuses, the second is said.
+func TestDockerStopOfAutoRemoved(t *testing.T) {
+	for _, c := range []struct {
+		volume, want string
+		code         int
+	}{
+		{strings.Repeat("0a", 32), "anonymous volume", 1},
+		{"shop-task-1_db", "docker removes the container too", 0},
+	} {
+		fake, _ := dockerFake(t, dkTaskPatterns)
+		file := filepath.Join(fake, "containers")
+		data, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var cs []map[string]any
+		if err := json.Unmarshal(data, &cs); err != nil {
+			t.Fatal(err)
+		}
+		cs[0]["HostConfig"] = map[string]any{"AutoRemove": true}
+		cs[0]["Mounts"] = []any{map[string]string{"Type": "volume", "Name": c.volume}}
+		if data, err = json.Marshal(cs); err != nil {
+			t.Fatal(err)
+		}
+		testkit.Write(t, file, string(data))
+		code, out := docker("stop", "shop-web-1")
+		if code != c.code || !strings.Contains(out, c.want) {
+			t.Errorf("%s: exit %d: %s", c.volume, code, out)
+		}
+		if _, changes := dockerCalls(t, fake); len(changes) != 1-c.code {
+			t.Errorf("%s: calls %q", c.volume, changes)
+		}
+		if rows := dockerLogRows(t); len(rows) != 1 || !strings.Contains(rows[0].Result, c.want) {
+			t.Errorf("%s: log %+v", c.volume, rows)
 		}
 	}
 }
