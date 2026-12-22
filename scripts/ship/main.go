@@ -548,19 +548,86 @@ func verdict(stdout, stderr string) (string, int) {
 
 var jobLinkRe = regexp.MustCompile(`^https://github\.com/[^/]+/[^/]+/actions/runs/(\d+)/job/(\d+)$`)
 
+// job is one job in the answer of `gh api repos/<repo>/actions/runs/<run id>/jobs`.
+type job struct {
+	ID         int64
+	Name       string
+	Conclusion string
+	RunnerName string `json:"runner_name"`
+	Steps      *[]any
+	Attempt    int `json:"run_attempt"`
+}
+
+// neverRan says that no runner took the job: cancelled, with no runner name and no steps.
+func (j job) neverRan() bool {
+	return j.Conclusion == "cancelled" && j.RunnerName == "" && j.Steps != nil && len(*j.Steps) == 0
+}
+
+// runJobs reads the jobs of an Actions run (filter latest: of its newest attempt; all: of every attempt); why names an
+// unusable answer and is "" otherwise. total is GitHub's count, above len(jobs) when the answer holds only a part.
+func runJobs(slug, id, filter string) (jobs []job, total int, why string) {
+	args := []string{"api", "repos/" + slug + "/actions/runs/" + id + "/jobs?filter=" + filter + "&per_page=100"}
+	o, e, code := run("gh", args...)
+	var a struct {
+		Total int `json:"total_count"`
+		Jobs  []job
+	}
+	if code != 0 || !ghJSON(o, &a) || len(a.Jobs) == 0 {
+		if code != 0 { // the reason is on stderr only
+			o = withoutHint(e)
+		}
+		return nil, 0, unusable(args, o)
+	}
+	return a.Jobs, a.Total, ""
+}
+
+var runURLRe = regexp.MustCompile(`^https://github\.com/[^/]+/[^/]+/actions/runs/(\d+)(?:/attempts/\d+)?$`)
+
+// noRunner names the jobs no runner took of a run that ended failure, when every other job of it succeeded or was
+// skipped: nothing that ran failed, so the run is no result (2026-12-22). None otherwise, and for jobs it cannot read in
+// full; an unusable answer is asked again like any other of gh's.
+func noRunner(slug string, r mainRun, out io.Writer) (lost []string) {
+	if r.Conclusion != "failure" {
+		return nil
+	}
+	m := runURLRe.FindStringSubmatch(r.URL)
+	if m == nil {
+		fmt.Fprintf(out, "ship: cannot read the run id from %s, so its jobs are not checked\n", r.URL)
+		return nil
+	}
+	var jobs []job
+	for n := 1; ctx.Err() == nil; n++ {
+		var total int
+		var why string
+		if jobs, total, why = runJobs(slug, m[1], "latest"); why == "" && total != len(jobs) {
+			why = fmt.Sprintf("ship: the jobs of run %s gave no usable answer: %d of %d listed", m[1], len(jobs), total)
+		}
+		if why == "" {
+			break
+		}
+		if n >= maxFailures {
+			fmt.Fprintln(out, why)
+			return nil
+		}
+		sleep(retryEvery)
+	}
+	for _, j := range jobs {
+		switch {
+		case j.neverRan():
+			lost = append(lost, j.Name)
+		case j.Conclusion != "success" && j.Conclusion != "skipped":
+			return nil
+		}
+	}
+	return lost
+}
+
 // orphan is a cancelled check whose job no runner took.
 type orphan struct{ name, run, job string }
 
 // lostJobs reads the cancelled checks of cs, without those in done (rerun already: GitHub may still show the old state);
-// ok is false unless every other one is an Actions job that never ran: cancelled, with no runner name and no steps.
+// ok is false unless every other one is an Actions job that never ran (neverRan).
 func lostJobs(slug string, cs []check, done map[string]bool, out io.Writer) (lost []orphan, ok bool) {
-	type job struct {
-		ID         int64
-		Conclusion string
-		RunnerName string `json:"runner_name"`
-		Steps      *[]any
-		Attempt    int `json:"run_attempt"`
-	}
 	runs := map[string][]job{}
 	for _, c := range cs {
 		if c.Bucket != "cancel" {
@@ -575,24 +642,19 @@ func lostJobs(slug string, cs []check, done map[string]bool, out io.Writer) (los
 		}
 		jobs, asked := runs[m[1]]
 		if !asked {
-			args := []string{"api", "repos/" + slug + "/actions/runs/" + m[1] + "/jobs?filter=all&per_page=100"}
-			o, e, code := run("gh", args...)
-			var a struct{ Jobs []job }
-			if code != 0 || !ghJSON(o, &a) || len(a.Jobs) == 0 {
-				if code != 0 { // the reason is on stderr only
-					o = withoutHint(e)
-				}
-				fmt.Fprintln(out, unusable(args, o))
+			var why string
+			if jobs, _, why = runJobs(slug, m[1], "all"); why != "" {
+				fmt.Fprintln(out, why)
 				return nil, false
 			}
-			jobs, runs[m[1]] = a.Jobs, a.Jobs
+			runs[m[1]] = jobs
 		}
 		i := slices.IndexFunc(jobs, func(j job) bool { return strconv.FormatInt(j.ID, 10) == m[2] })
 		// a job of an older attempt was rerun already, also by a command that reported an error
 		if i >= 0 && slices.ContainsFunc(jobs, func(j job) bool { return j.Attempt > jobs[i].Attempt }) {
 			continue
 		}
-		if i < 0 || jobs[i].Conclusion != "cancelled" || jobs[i].RunnerName != "" || jobs[i].Steps == nil || len(*jobs[i].Steps) != 0 {
+		if i < 0 || !jobs[i].neverRan() {
 			return nil, false
 		}
 		lost = append(lost, orphan{c.Name, m[1], m[2]})
@@ -899,7 +961,8 @@ func untestedByPR(root, slug, head, prHead string, out io.Writer) string {
 }
 
 // installTarget waits for the CI run of exactly the commit head on the push to main and returns the make target that
-// installs it: install-only when CI passed, install (with the local tests) when CI gave no result, "" when CI failed or
+// installs it: install-only when CI passed, install (with the local tests) when CI gave no result (also a failure in
+// which only jobs no runner took did not pass), "" when CI failed or
 // the ship was interrupted. The pull request is merged by now, so a missing result never ends the ship.
 func installTarget(slug, head string, out io.Writer) string {
 	v, r, why := awaitRun(slug, head, []string{"--branch", "main", "--event", "push"}, true, out)
@@ -908,6 +971,10 @@ func installTarget(slug, head string, out io.Writer) string {
 		fmt.Fprintf(out, "ship: CI passed on %s: %s\n", head, r.URL)
 		return "install-only"
 	case "failed":
+		if lost := noRunner(slug, r, out); len(lost) > 0 {
+			fmt.Fprintf(out, "ship: no runner took job %s of the CI run of %s on main (%s); installing with the local tests\n", strings.Join(lost, ", "), head, r.URL)
+			return "install"
+		}
 		fmt.Fprintf(out, "ship: the CI run of %s on main ended %s: %s (merged, not installed)\n", head, r.Conclusion, r.URL)
 		return ""
 	case "":
