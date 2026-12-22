@@ -105,7 +105,7 @@ func beckName(args []string, i int) (part string, next int, ok bool) {
 // subcommand prefix: a generic "horde *", "agent-deck *" or "gh *" would let the beck switch its own restriction off, launch an
 // unrestricted session or write code through gh. Never bare "git *": git apply, checkout and stash pop write tracked files.
 // "horde beck" is not listed, so inside the sandbox it cannot write the profile or the settings; "horde profile" writes the
-// profile but refuses the keys that define or bypass the restriction (profile_cmd.go).
+// profile, the keys that define or bypass the restriction only after the owner's yes in a window (profile_cmd.go).
 // Claude Code matches an entry against the whole Bash call (permission-rule syntax; every command of a compound call must
 // match; a redirect, a cd or $(...) keeps the call sandboxed, documented). Observed on 2.1.345 (BECK-SBX): a line with
 // "git -C <dir>" never matches, not even an entry with the literal dir, and neither does a line holding a backtick or $(,
@@ -200,7 +200,7 @@ type beckPlan struct {
 	open, deny               []string  // deny: every entry the settings close (beckDenies)
 	settingsText, roleText   []byte    // what writeSettings puts into settings and role
 	fresh                    []derived // the profile lines horde init will write first; nil when the profile exists
-	window, yes              bool      // made for horde allow's window (beckMode.window); the owner said yes to it
+	window, yes              bool      // made for a window of the owner's (beckMode.window); the owner said yes to it
 }
 
 // beckMode is what a run lets beckPlanFirst do.
@@ -208,9 +208,11 @@ type beckMode struct {
 	forceOn  bool // skips the "Dispatcher: on" check (--on validates before it flips the key)
 	classify bool // the owner's start, --on and horde allow, never horde spawn: sorts the tracked top-level entries neither list names into the lists (beckClassify) instead of refusing, a TODO Code dirs read as an empty list
 	todoOn   bool // the owner's launching start only: reads a TODO Dispatcher key as on and plans its write as on
-	// horde allow only: the plan is shown to the owner before anything is written, so a dispatcher may ask for one, and a
+	// horde allow and horde profile set only: the plan is shown to the owner before anything is written, so a dispatcher may ask for one, and a
 	// repository without a profile is planned with the one horde init would write
 	window bool
+	// horde profile set's window: the profile as it would be, planned instead of the file on disk; "" for the file
+	text string
 }
 
 // beckCacheRoot is the directory the sandbox lets a dispatcher write (probed 2026-12-18); the same form on every platform.
@@ -250,16 +252,22 @@ func beckPrepareFirst(main string, m beckMode) (beckPlan, error) {
 }
 
 // beckPlanFirst runs every check on the profile and the tree, on the lists as a classification leaves them, and writes
-// nothing (a profile that does not exist yet passes through a temporary file, since internal/ship reads files).
+// nothing (a profile that is not on disk like that yet passes through a temporary file, since internal/ship reads files).
 func beckPlanFirst(main string, m beckMode) (beckPlan, error) {
 	p := beckPlan{main: main, id: beckID(main), window: m.window}
 	profile := filepath.Join(main, ".horde", "profile.md")
 	p.profile = profile
 	shipFile := profile
 	data, err := os.ReadFile(profile)
-	if m.window && errors.Is(err, os.ErrNotExist) {
+	planned := m.text != ""
+	switch {
+	case planned:
+		data = []byte(m.text)
+	case m.window && errors.Is(err, os.ErrNotExist):
 		p.fresh = deriveLines(main)
-		data = []byte(applyDerived(profileMD, p.fresh))
+		data, planned = []byte(applyDerived(profileMD, p.fresh)), true
+	}
+	if planned {
 		dir, terr := os.MkdirTemp("", "horde-plan-")
 		if terr != nil {
 			return p, terr
@@ -353,14 +361,15 @@ func beckPlanFirst(main string, m beckMode) (beckPlan, error) {
 	if ship.ShipCommandNone(shipFile) {
 		shipNone = "With Ship command none, push the task branch in its own tree and open the pull request with gh pr create --head <branch>; the project's own ship script runs sandboxed and may fail on git files of other worktrees.\n"
 	}
-	docker := "Docker is closed to you here: give the clean-up of containers and images to an executor, and do not ask the owner to type docker commands.\n"
+	docker := "Docker is closed to you here: give the clean-up of containers and images to an executor, or propose this project's name patterns with horde profile set Docker \"clean-up <pattern>\" (the owner answers in a window); do not ask the owner to type docker commands.\n"
 	if _, err := dockerPatterns(text); err == nil {
 		docker = "What your executors left in Docker you clean up yourself with horde docker list, horde docker stop <container>... and horde docker remove <container, image name:tag, volume or network>... (this project's names only, volumes and networks only of task trees, a removed volume is gone for good; one bare command per line; raw docker runs sandboxed and fails); do not ask the owner to type docker commands.\n"
 	}
 	p.roleText = fmt.Appendf(nil, "You are the dispatcher of %s (%s), launched by horde dispatcher.\n"+
 		"Product code is closed to you in every tree of this repository (%s, and every untracked entry Open dirs does not list; one created after this start is not covered): the session's sandbox and permission rules refuse any write there, so do not try.\n"+
 		"Hand code changes to executors: write the brief with the delegate skill, then run horde launch <task dir> --harness claude|kimi|agy. No other way of launching an executor is open to you.\n"+
-		"Work for another repository goes to that repository's dispatcher: when none runs, start it (or wake a stopped one) with horde spawn <repo dir> --message-file <handover file>; the files of other repositories are closed to you. Where the owner has not allowed it yet, horde allow <repo dir>... [--sessions-only <repo dir>...] asks the owner once, in a window; a stopped session that is no dispatcher starts again with horde spawn <repo dir> --session <title> --message-file <file under .horde/>.\n"+
+		"Work for another repository goes to that repository's dispatcher: when none runs, start it (or wake a stopped one) with horde spawn <repo dir> --message-file <handover file>; the files of other repositories are closed to you. Where the owner has not allowed it yet, horde allow <repo dir>... [--sessions-only <repo dir>...] asks the owner once, in a window; a stopped session that is no dispatcher starts again with horde spawn <repo dir> --session <title> --message-file <file under .horde/>. A live one that must take new settings restarts with --restart added to either command (refused while it is busy).\n"+
+		"A profile key only the owner may set (Docker, Post-accept paths, Regenerable, Ship command, Code dirs, Open dirs) you propose with horde profile set <key> <value> [--dir <repo dir>]: it asks the owner in a window; do not ask them to edit the file. Every command that opens such a window (horde allow, horde profile set, horde tell --profile) waits up to 5 minutes for the click: run it with a Bash timeout of 420000 ms.\n"+
 		"A message to another live Claude session of your own agent-deck profile goes as horde tell <title> --message-file <file under .horde/> (raw agent-deck send runs sandboxed and fails), of another profile with --profile <p> added; an executor gets messages only through horde send <task dir> <file>.\n"+
 		"Commands run outside the sandbox only when the command line starts with them: run horde gate, critique, review, model and ship bare, with an absolute task path, never inside a cd subshell, after a variable assignment or with &.\n"+
 		"Ship through horde ship <task dir> (it pushes the branch, opens the PR and runs the profile's Ship command outside the sandbox); the project's ship script started any other way runs sandboxed and fails.\n"+shipNone+docker+
@@ -744,13 +753,13 @@ func runBeck(args []string, stdout, stderr io.Writer) int {
 	case "--on":
 		return beckSwitch(main, true, session, part, force, stdout, fail)
 	}
-	return beckStart(main, abs, beckTitle(main, part), profile, false, pass, mode == "--settings-only", stdout, stderr, fail)
+	return beckStart(main, abs, beckTitle(main, part), profile, false, false, pass, mode == "--settings-only", stdout, stderr, fail)
 }
 
 // beckStart checks the tree and the profile, writes the settings and launches the beck of main titled title in abs with the
 // extra agent-deck flags pass (or only prints the settings path), in the agent-deck profile deck.CallerProfile resolves
-// from profileFlag (foreign: main is another repository, horde spawn). Shared by horde beck and horde spawn.
-func beckStart(main, abs, title, profileFlag string, foreign bool, pass []string, settingsOnly bool, stdout, stderr io.Writer, fail func(string, ...any) int) int {
+// from profileFlag (foreign: main is another repository, horde spawn; restart: its --restart). Shared by horde beck and horde spawn.
+func beckStart(main, abs, title, profileFlag string, foreign, restart bool, pass []string, settingsOnly bool, stdout, stderr io.Writer, fail func(string, ...any) int) int {
 	abs = repo.RealPath(abs)
 	if abs != main && !strings.HasPrefix(abs, filepath.Join(main, ".worktrees")+string(filepath.Separator)) {
 		return fail("a dispatcher runs in the main checkout or a tree under %s/.worktrees, not in %s", main, abs)
@@ -789,7 +798,7 @@ func beckStart(main, abs, title, profileFlag string, foreign bool, pass []string
 		return fail("%v", err)
 	}
 	if foreign && len(found) > 0 { // horde spawn: pass is -message-file <file>
-		return spawnExisting(p, found, pass[1], crossing, stdout, stderr, fail)
+		return spawnExisting(p, found, pass[1], crossing, restart, stdout, stderr, fail)
 	}
 	if crossing {
 		return spawnCrossing(title, profile, pass[1], fail)
@@ -850,6 +859,7 @@ type beckRow struct {
 	Path      string   `json:"path"`
 	Tool      string   `json:"tool"`
 	Status    string   `json:"status"`
+	Substate  string   `json:"substate"`
 	ExtraArgs []string `json:"extra_args"`
 	profile   string
 }

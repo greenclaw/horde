@@ -16,7 +16,7 @@ import (
 	"github.com/greenclaw/horde/internal/report"
 )
 
-const tellUsage = "usage: horde tell <session title> [--profile <agent-deck profile>] --message-file <file under .horde/>"
+const tellUsage = "usage: horde tell <session title> [--profile <agent-deck profile>] --message-file <file under .horde/>\n       with --profile it " + timeoutHint
 
 // tellWait is how long tell waits for agent-deck to prove the message landed: under the 2-minute Bash default.
 var tellWait = 90 * time.Second
@@ -135,7 +135,7 @@ func runTell(args []string, stdout, stderr io.Writer) int {
 	const grace = 5 * time.Second
 	limit := tellWait + grace
 	if p.crossing {
-		limit = time.Until(deadline)
+		limit = min(limit, time.Until(deadline))
 	}
 	done := make(chan string, 1)
 	sent := make(chan string, 1) // the send_id, once agent-deck gave one
@@ -153,7 +153,7 @@ func runTell(args []string, stdout, stderr io.Writer) int {
 		sent <- sendID
 		wait := tellWait
 		if p.crossing {
-			wait = time.Until(deadline) - grace
+			wait = min(wait, time.Until(deadline)-grace)
 		}
 		done <- tellSettle(p.to, sendID, wait)
 	}()
@@ -296,7 +296,7 @@ func tellPrepare(title, file, profile string, deadline time.Time, known func(tel
 		if p.sendID = sendID; sendID != "" {
 			return p, "" // checked and, where needed, allowed by the owner at that send
 		}
-		if why := borderRefusal(p, deadline); why != "" {
+		if why := borderRefusal(p, deadline, stderr); why != "" {
 			return fail("%s", why)
 		}
 	}

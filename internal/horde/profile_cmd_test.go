@@ -16,7 +16,7 @@ import (
 // profileSetRepo is a repository whose profile is text; it returns the main checkout and the profile path.
 func profileSetRepo(t *testing.T, text string) (string, string) {
 	t.Helper()
-	t.Setenv("HORDE_HOME", t.TempDir())
+	newBeckFake(t)
 	mainDir, _ := testkit.Repo(t)
 	if err := os.MkdirAll(filepath.Join(mainDir, ".horde"), 0o755); err != nil {
 		t.Fatal(err)
