@@ -23,7 +23,7 @@ import (
 // a base image, so it proves nothing (2026-12-22). What is not this project's is never named, only counted: another
 // project's name may cross the work/personal boundary.
 
-const dockerUsage = "usage: horde docker list | stop <container>... | remove <container or image name:tag>..."
+const dockerUsage = "usage: horde docker list | stop <container>... | remove <container, image name:tag, volume or network>..."
 
 const (
 	dockerLimit     = 30 * time.Second
@@ -43,7 +43,34 @@ type dockerContainer struct {
 		Status  string
 		Running bool // true while paused or restarting too
 	}
-	Config struct{ Image string }
+	Config          struct{ Image string }
+	Mounts          []struct{ Type, Name string }
+	NetworkSettings struct {
+		Networks map[string]struct{ NetworkID string } // by network name; the id is empty before the first start
+	}
+}
+
+func (c dockerContainer) hasVolume(name string) bool {
+	return slices.ContainsFunc(c.Mounts, func(m struct{ Type, Name string }) bool { return m.Type == "volume" && m.Name == name })
+}
+
+func (c dockerContainer) onNetwork(n dockerNamed) bool {
+	for name, at := range c.NetworkSettings.Networks {
+		if name == n.Name || at.NetworkID == n.ID {
+			return true
+		}
+	}
+	return false
+}
+
+// dockerNamed is a volume (docker gives it no id) or a network.
+type dockerNamed struct{ ID, Name string }
+
+// dockerState is what docker holds at the moment of the call; volumes and networks are not read for a stop.
+type dockerState struct {
+	containers        []dockerContainer
+	images            []dockerImage
+	volumes, networks []dockerNamed
 }
 
 func (c dockerContainer) name() string { return strings.TrimPrefix(c.Name, "/") }
@@ -57,8 +84,8 @@ func (i dockerImage) untagged() bool { return i.Repository == "<none>" || i.Tag 
 
 // dockerTarget is a checked name of a stop or remove.
 type dockerTarget struct {
-	name, id      string
-	image, shared bool // shared: the image has other names, so only this one goes
+	kind, name, id string // kind: container, image, volume or network
+	shared         bool   // the image has other names, so only this one goes
 }
 
 func runDocker(args []string, stdout, stderr io.Writer) int {
@@ -78,9 +105,13 @@ func runDocker(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	code, result := 0, "done"
-	if err := dockerDo(main, args[0], names, stdout); err != nil {
+	gone, err := dockerDo(main, args[0], names, stdout)
+	if err != nil {
 		code, result = 1, err.Error()
 		fmt.Fprintln(stdout, "docker:", result)
+	}
+	if len(gone) > 0 {
+		result += "; volumes removed for good: " + strings.Join(gone, ", ")
 	}
 	if args[0] != "list" {
 		if err := dockerLog(main, args[0], names, result); err != nil {
@@ -92,54 +123,50 @@ func runDocker(args []string, stdout, stderr io.Writer) int {
 }
 
 // dockerDo runs one command. Its error starts with "refused" when nothing was changed because a check said no, and with
-// "failed" when docker did.
-func dockerDo(main, verb string, names []string, stdout io.Writer) error {
+// "failed" when docker did; gone are the volumes it removed, with or without an error.
+func dockerDo(main, verb string, names []string, stdout io.Writer) (gone []string, err error) {
 	// horde docker runs outside the dispatcher's sandbox: without this another repository's patterns would be at hand
 	if own := os.Getenv(beckRepoEnv); own != "" && !repo.SamePath(own, main) {
-		return fmt.Errorf("refused %s is not your repository (%s is %s)", main, beckRepoEnv, own)
+		return nil, fmt.Errorf("refused %s is not your repository (%s is %s)", main, beckRepoEnv, own)
 	}
 	profile := filepath.Join(main, ".horde", "profile.md")
 	data, err := os.ReadFile(profile)
 	if err != nil {
-		return fmt.Errorf("refused no %s: run horde init first", profile)
+		return nil, fmt.Errorf("refused no %s: run horde init first", profile)
 	}
 	patterns, err := dockerPatterns(string(data))
 	if err != nil {
-		return fmt.Errorf("refused %v (%s)", err, profile)
+		return nil, fmt.Errorf("refused %v (%s)", err, profile)
 	}
 	var foreign []string
 	for _, n := range names {
 		if !dockerNameRe.MatchString(n) {
-			return fmt.Errorf("refused %q is not a container name or an image name:tag; options, ids and globs are not taken", n)
+			return nil, fmt.Errorf("refused %q is not a container name or an image name:tag; options, ids and globs are not taken", n)
 		}
 		if !dockerOwn(patterns, dockerRepository(n)) {
 			foreign = append(foreign, n)
 		}
 	}
 	if len(foreign) > 0 { // said before docker is asked: whether such a name exists is not told either
-		return fmt.Errorf("refused not this project's: %s", strings.Join(foreign, ", "))
+		return nil, fmt.Errorf("refused not this project's: %s", strings.Join(foreign, ", "))
 	}
-	containers, err := dockerContainers()
+	st, err := dockerRead(verb)
 	if err != nil {
-		return fmt.Errorf("failed %w", err)
-	}
-	images, err := dockerImageNames()
-	if err != nil {
-		return fmt.Errorf("failed %w", err)
+		return nil, fmt.Errorf("failed %w", err)
 	}
 	if verb == "list" {
-		return dockerList(patterns, containers, images, stdout)
+		return nil, dockerList(patterns, st, stdout)
 	}
 	var targets []dockerTarget
 	for _, n := range names {
-		t, err := dockerCheck(patterns, verb, n, containers, images)
+		t, err := dockerCheck(patterns, verb, n, st)
 		if err != nil {
-			return fmt.Errorf("refused %v", err)
+			return nil, fmt.Errorf("refused %v", err)
 		}
 		targets = append(targets, t)
 	}
 	for i, t := range targets {
-		if err := dockerAct(verb, t); err != nil {
+		if err := dockerAct(patterns, verb, t); err != nil {
 			why := fmt.Sprintf("failed %s: %v", t.name, err)
 			if i > 0 {
 				why += "; done: " + strings.Join(names[:i], ", ")
@@ -147,11 +174,16 @@ func dockerDo(main, verb string, names []string, stdout io.Writer) error {
 			if i+1 < len(names) {
 				why += "; not tried: " + strings.Join(names[i+1:], ", ")
 			}
-			return errors.New(why)
+			return gone, errors.New(why)
 		}
-		fmt.Fprintf(stdout, "docker: %s %s\n", map[string]string{"stop": "stopped", "remove": "removed"}[verb], t.name)
+		done := map[string]string{"stop": "stopped ", "remove": "removed "}[verb] + t.name
+		if t.kind == "volume" { // nothing brings its data back
+			gone = append(gone, t.name)
+			done += ": volume removed for good"
+		}
+		fmt.Fprintln(stdout, "docker:", done)
 	}
-	return nil
+	return gone, nil
 }
 
 // dockerPatterns are the name patterns of the profile's Docker key; an error says why the commands are closed.
@@ -184,6 +216,18 @@ func dockerOwn(patterns []string, name string) bool {
 	})
 }
 
+// dockerTaskPatterns are the patterns that open volumes and networks too: only those of task trees, whose literal part
+// before the first * holds "task-" (owner, 2026-12-22: a volume cannot be brought back). So docker's own networks (bridge,
+// host, none) are never this project's.
+func dockerTaskPatterns(patterns []string) (out []string) {
+	for _, p := range patterns {
+		if literal, _, _ := strings.Cut(p, "*"); strings.Contains(literal, "task-") {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
 // dockerRepository is an image name without its tag; the ":" of a registry's port is no tag. A container name has no ":".
 func dockerRepository(name string) string {
 	if i := strings.LastIndexByte(name, ':'); i > strings.LastIndexByte(name, '/') {
@@ -193,45 +237,118 @@ func dockerRepository(name string) string {
 }
 
 // dockerCheck finds what name is and says why verb may not touch it.
-func dockerCheck(patterns []string, verb, name string, containers []dockerContainer, images []dockerImage) (dockerTarget, error) {
-	c := slices.IndexFunc(containers, func(c dockerContainer) bool { return c.name() == name })
-	i := slices.IndexFunc(images, func(i dockerImage) bool { return !i.untagged() && i.name() == name })
-	switch {
-	case c >= 0 && i >= 0:
-		return dockerTarget{}, fmt.Errorf("%s is both a container and an image", name)
-	case c >= 0:
-		if verb == "remove" && containers[c].State.Running {
-			return dockerTarget{}, fmt.Errorf("%s is running: horde docker stop %s first", name, name)
+func dockerCheck(patterns []string, verb, name string, st dockerState) (dockerTarget, error) {
+	var found []dockerTarget
+	for _, c := range st.containers {
+		if c.name() == name {
+			if verb == "remove" && c.State.Running {
+				return dockerTarget{}, fmt.Errorf("%s is running: horde docker stop %s first", name, name)
+			}
+			found = append(found, dockerTarget{kind: "container", name: name, id: c.ID})
 		}
-		return dockerTarget{name: name, id: containers[c].ID}, nil
-	case i < 0:
-		return dockerTarget{}, fmt.Errorf("no container or image %s (an image is given as name:tag)", name)
-	case verb == "stop":
-		return dockerTarget{}, fmt.Errorf("%s is an image: stop takes containers", name)
 	}
-	id := images[i].ID
+	for _, i := range st.images {
+		if !i.untagged() && i.name() == name {
+			shared := slices.ContainsFunc(st.images, func(o dockerImage) bool { return o.ID == i.ID && o.Repository != "<none>" && o != i })
+			found = append(found, dockerTarget{kind: "image", name: name, id: i.ID, shared: shared})
+		}
+	}
+	for _, v := range st.volumes {
+		if v.Name == name {
+			found = append(found, dockerTarget{kind: "volume", name: name})
+		}
+	}
+	for _, n := range st.networks {
+		if n.Name == name {
+			found = append(found, dockerTarget{kind: "network", name: name, id: n.ID})
+		}
+	}
+	switch {
+	case len(found) == 0 && verb == "stop":
+		return dockerTarget{}, fmt.Errorf("no container %s: stop takes containers only", name)
+	case len(found) == 0:
+		return dockerTarget{}, fmt.Errorf("no container, image, volume or network %s (an image is given as name:tag)", name)
+	case len(found) > 1 && found[0].kind == found[1].kind:
+		return dockerTarget{}, fmt.Errorf("several %ss are named %s", found[0].kind, name)
+	case len(found) > 1:
+		return dockerTarget{}, fmt.Errorf("%s fits several kinds (%s and %s): an executor removes it", name, found[0].kind, found[1].kind)
+	}
+	t := found[0]
+	switch t.kind {
+	case "container":
+		return t, nil
+	case "image":
+		if verb == "stop" {
+			return t, fmt.Errorf("%s is an image: stop takes containers", name)
+		}
+	default:
+		if !dockerOwn(dockerTaskPatterns(patterns), name) {
+			return t, fmt.Errorf("%s is a %s: %s", name, t.kind, dockerTaskRule)
+		}
+	}
+	if err := dockerUsed(patterns, t, st.containers); err != nil {
+		return t, err
+	}
+	if t.kind == "network" {
+		return t, dockerEndpoints(t)
+	}
+	return t, nil
+}
+
+const dockerTaskRule = "volumes and networks need a pattern that holds task- before its first * in the profile key Docker, which only the owner sets"
+
+// dockerUsed refuses an image, volume or network that a container uses, a stopped one too.
+func dockerUsed(patterns []string, t dockerTarget, containers []dockerContainer) error {
 	for _, c := range containers {
 		switch {
-		case c.Image != id:
+		case t.kind == "image" && c.Image != t.id, t.kind == "volume" && !c.hasVolume(t.name), t.kind == "network" && !c.onNetwork(dockerNamed{t.id, t.name}):
 		case dockerOwn(patterns, c.name()):
-			return dockerTarget{}, fmt.Errorf("container %s uses image %s: remove it first, in a call of its own", c.name(), name)
+			return fmt.Errorf("container %s uses %s %s: remove it first, in a call of its own", c.name(), t.kind, t.name)
 		default:
-			return dockerTarget{}, fmt.Errorf("a container that is not this project's uses image %s: leave the image", name)
+			return fmt.Errorf("a container that is not this project's uses %s %s: leave the %s", t.kind, t.name, t.kind)
 		}
 	}
-	shared := slices.ContainsFunc(images, func(o dockerImage) bool { return o.ID == id && o.Repository != "<none>" && o != images[i] })
-	return dockerTarget{name: name, id: id, image: true, shared: shared}, nil
+	return nil
+}
+
+// dockerEndpoints refuses a network something is attached to now, a container or not.
+func dockerEndpoints(t dockerTarget) error {
+	text, err := dockerRun(dockerLimit, "network", "inspect", t.id)
+	if err != nil {
+		return fmt.Errorf("network %s: %w", t.name, err)
+	}
+	var got []struct{ Containers map[string]any }
+	if err := json.Unmarshal([]byte(text), &got); err != nil || len(got) != 1 {
+		return fmt.Errorf("network %s: docker network inspect gave no readable answer", t.name)
+	}
+	if len(got[0].Containers) > 0 {
+		return fmt.Errorf("network %s has an endpoint: something is still attached to it", t.name)
+	}
+	return nil
 }
 
 // dockerAct acts on the id that was checked, so a name taken over in between redirects nothing, and never with force:
-// docker's own refusal (started meanwhile, in use) stands. A shared image is named by name, since its id means all names.
-func dockerAct(verb string, t dockerTarget) error {
+// docker's own refusal (started meanwhile, in use) stands. A shared image is named by name, since its id means all names,
+// and so is a volume, which has no id.
+func dockerAct(patterns []string, verb string, t dockerTarget) error {
 	var err error
 	switch {
 	case verb == "stop":
 		_, err = dockerRun(dockerStopLimit, "container", "stop", t.id)
-	case !t.image:
+	case t.kind == "container":
 		_, err = dockerRun(dockerLimit, "container", "rm", t.id)
+	case t.kind == "volume":
+		_, err = dockerRun(dockerLimit, "volume", "rm", t.name)
+	case t.kind == "network":
+		// docker removes a network that only stopped containers hold (probed 2026-12-22): ask again just before
+		containers, lerr := dockerContainers()
+		if lerr != nil {
+			return lerr
+		}
+		if err := dockerUsed(patterns, t, containers); err != nil {
+			return err
+		}
+		_, err = dockerRun(dockerLimit, "network", "rm", t.id)
 	case !t.shared:
 		_, err = dockerRun(dockerLimit, "rmi", "--no-prune", t.id)
 	default:
@@ -247,12 +364,12 @@ func dockerAct(verb string, t dockerTarget) error {
 	return err
 }
 
-func dockerList(patterns []string, containers []dockerContainer, images []dockerImage, stdout io.Writer) error {
+func dockerList(patterns []string, st dockerState, stdout io.Writer) error {
 	w := tabwriter.NewWriter(stdout, 0, 0, 2, ' ', 0)
 	used, own, tagged, untagged := map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}
 	others := 0
 	fmt.Fprintf(w, "docker: containers of this project (%s)\n", strings.Join(patterns, ", "))
-	for _, c := range containers {
+	for _, c := range st.containers {
 		if !dockerOwn(patterns, c.name()) {
 			others++
 			continue
@@ -261,7 +378,7 @@ func dockerList(patterns []string, containers []dockerContainer, images []docker
 		fmt.Fprintf(w, "  %s\t%s\t%s\t%s\n", c.name(), c.State.Status, c.Config.Image, dockerAge(time.Since(c.Created)))
 	}
 	fmt.Fprintln(w, "docker: images of this project")
-	for _, i := range images {
+	for _, i := range st.images {
 		switch {
 		case i.untagged():
 			untagged[i.ID] = true
@@ -276,6 +393,25 @@ func dockerList(patterns []string, containers []dockerContainer, images []docker
 			fmt.Fprintf(w, "  %s\t%s\t%s\n", i.name(), i.Size, use)
 		}
 	}
+	named := func(kind string, all []dockerNamed) (others int) {
+		fmt.Fprintf(w, "docker: %ss of this project\n", kind)
+		for _, n := range all {
+			if !dockerNameRe.MatchString(n.Name) || !dockerOwn(dockerTaskPatterns(patterns), n.Name) {
+				others++
+				continue
+			}
+			use := "not used by a container"
+			if dockerUsed(patterns, dockerTarget{kind: kind, name: n.Name, id: n.ID}, st.containers) != nil {
+				use = "used by a container"
+			}
+			fmt.Fprintf(w, "  %s\t%s\n", n.Name, use)
+		}
+		return others
+	}
+	volumes, networks := named("volume", st.volumes), named("network", st.networks)
+	if len(dockerTaskPatterns(patterns)) == 0 {
+		fmt.Fprintln(w, "docker: "+dockerTaskRule)
+	}
 	count := func(ids map[string]bool, known ...map[string]bool) (n int) {
 		for id := range ids {
 			if !slices.ContainsFunc(known, func(k map[string]bool) bool { return k[id] }) {
@@ -284,7 +420,8 @@ func dockerList(patterns []string, containers []dockerContainer, images []docker
 		}
 		return n
 	}
-	fmt.Fprintf(w, "docker: others, not shown: %d containers, %d images, %d untagged images\n", others, count(tagged, own), count(untagged, own, tagged))
+	fmt.Fprintf(w, "docker: others, not shown: %d containers, %d images, %d untagged images, %d volumes, %d networks\n",
+		others, count(tagged, own), count(untagged, own, tagged), volumes, networks)
 	return w.Flush()
 }
 
@@ -318,9 +455,29 @@ func dockerContainers() (out []dockerContainer, err error) {
 	return nil, err
 }
 
+// dockerRead reads what verb needs.
+func dockerRead(verb string) (st dockerState, err error) {
+	if st.containers, err = dockerContainers(); err != nil {
+		return st, err
+	}
+	if st.images, err = dockerImageNames(); err != nil || verb == "stop" {
+		return st, err
+	}
+	if st.volumes, err = dockerRows(func(v dockerNamed) bool { return v.Name != "" }, "volume", "ls"); err != nil {
+		return st, err
+	}
+	st.networks, err = dockerRows(func(n dockerNamed) bool { return n.ID != "" && n.Name != "" }, "network", "ls", "--no-trunc")
+	return st, err
+}
+
 // dockerImageNames are the names of all images, one row each, untagged images included (-a: docker 29 hides them).
-func dockerImageNames() (out []dockerImage, err error) {
-	text, err := dockerRun(dockerLimit, "image", "ls", "-a", "--no-trunc", "--format", "json")
+func dockerImageNames() ([]dockerImage, error) {
+	return dockerRows(func(i dockerImage) bool { return i.ID != "" }, "image", "ls", "-a", "--no-trunc")
+}
+
+// dockerRows are the rows of a docker listing, one JSON object a line; a row that is not whole is an error.
+func dockerRows[R any](whole func(R) bool, args ...string) (out []R, err error) {
+	text, err := dockerRun(dockerLimit, append(args, "--format", "json")...)
 	if err != nil {
 		return nil, err
 	}
@@ -328,11 +485,11 @@ func dockerImageNames() (out []dockerImage, err error) {
 		if l == "" {
 			continue
 		}
-		var i dockerImage
-		if err := json.Unmarshal([]byte(l), &i); err != nil || i.ID == "" {
-			return nil, errors.New("docker image ls gave a line that is not an image's JSON")
+		var r R
+		if err := json.Unmarshal([]byte(l), &r); err != nil || !whole(r) {
+			return nil, fmt.Errorf("docker %s %s gave a line that is not its JSON", args[0], args[1])
 		}
-		out = append(out, i)
+		out = append(out, r)
 	}
 	return out, nil
 }

@@ -324,7 +324,7 @@ func beckPrepareFirst(main string, forceOn, classify, todoOn bool) (beckPlan, er
 	}
 	docker := "Docker is closed to you here: give the clean-up of containers and images to an executor, and do not ask the owner to type docker commands.\n"
 	if _, err := dockerPatterns(text); err == nil {
-		docker = "What your executors left in Docker you clean up yourself with horde docker list, horde docker stop <container>... and horde docker remove <container or image name:tag>... (this project's names only, one bare command per line; raw docker runs sandboxed and fails); do not ask the owner to type docker commands.\n"
+		docker = "What your executors left in Docker you clean up yourself with horde docker list, horde docker stop <container>... and horde docker remove <container, image name:tag, volume or network>... (this project's names only, volumes and networks only of task trees, a removed volume is gone for good; one bare command per line; raw docker runs sandboxed and fails); do not ask the owner to type docker commands.\n"
 	}
 	role := fmt.Sprintf("You are the dispatcher of %s (%s), launched by horde dispatcher.\n"+
 		"Product code is closed to you in every tree of this repository (%s, and every untracked entry Open dirs does not list; one created after this start is not covered): the session's sandbox and permission rules refuse any write there, so do not try.\n"+

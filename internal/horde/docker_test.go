@@ -26,21 +26,24 @@ func dockerFake(t *testing.T, value string) (fake, main string) {
 	}
 	main, _ = profileSetRepo(t, text)
 	fake = t.TempDir()
-	container := func(id, name, image, ref string, running bool) map[string]any {
+	container := func(id, name, image, ref string, running bool, volume, network, networkID string) map[string]any {
 		status := "exited"
 		if running {
 			status = "running"
 		}
 		return map[string]any{"Id": id, "Name": "/" + name, "Image": image, "Created": time.Now().Add(-50 * time.Hour).Format(time.RFC3339Nano),
-			"State": map[string]any{"Status": status, "Running": running},
+			"State":  map[string]any{"Status": status, "Running": running},
+			"Mounts": []any{map[string]string{"Type": "bind", "Source": "/x"}, map[string]string{"Type": "volume", "Name": volume}},
+			// docker empties NetworkID for a container that never started and keeps the name (probed 2026-12-22)
+			"NetworkSettings": map[string]any{"Networks": map[string]any{network: map[string]string{"NetworkID": networkID}}},
 			// every container has the project's compose label, the foreign ones too: a base image hands it down
 			"Config": map[string]any{"Image": ref, "Labels": map[string]string{"com.docker.compose.project": "shop"}}}
 	}
 	cs, err := json.Marshal([]any{
-		container("c0web", "shop-web-1", "sha256:app", "shop-web:dev", true),
-		container("c0old", "shop-old", "sha256:gone", "sha256:gone", false),
-		container("c0alien", "secret-db", "sha256:alien", "secret:1", true),
-		container("c0like", "myshop-web", "sha256:held", "shop-held:1", false),
+		container("c0web", "shop-web-1", "sha256:app", "shop-web:dev", true, "shop-task-1_db", "shop-task-1_default", "n0used"),
+		container("c0old", "shop-old", "sha256:gone", "sha256:gone", false, "shop-task-1_held", "shop-task-1_held", ""),
+		container("c0alien", "secret-db", "sha256:alien", "secret:1", true, "secret_data", "bridge", "n0bridge"),
+		container("c0like", "myshop-web", "sha256:held", "shop-held:1", false, "0123abcd", "old-name", "n0renamed"),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -50,6 +53,9 @@ func dockerFake(t *testing.T, value string) (fake, main string) {
 	testkit.Write(t, filepath.Join(fake, "images"), dockerImages(
 		"sha256:app shop-web dev", dkTwo+" shop-api 1", dkTwo+" secret-api 1", dkIdle+" shop-idle 2", "sha256:held shop-held 1",
 		"sha256:alien secret 1", "sha256:like myshop-web 1", "sha256:org shop-org/tool 1", "sha256:none <none> <none>", "sha256:dig shop-dig <none>"))
+	testkit.Write(t, filepath.Join(fake, "volumes"), dockerNames("- shop-task-1_db", "- shop-task-1_held", "- shop-task-1_free", "- shop-wide", "- secret_data", "- 0123abcd", "- shop-task-twin"))
+	testkit.Write(t, filepath.Join(fake, "networks"), dockerNames("n0used shop-task-1_default", "n0held shop-task-1_held", "n0free shop-task-1_net", "n0end shop-task-1_end",
+		"n0renamed shop-task-1_renamed", "n0wide shop-lan", "n0bridge bridge", "n0host host", "n0none none", "n0secret secret_default", "n0twin shop-task-twin", "n0d1 shop-task-dup", "n0d2 shop-task-dup"))
 	bin := t.TempDir()
 	testkit.Executable(t, filepath.Join(bin, "docker"), `#!/bin/sh
 cd "$FAKE_DOCKER" || exit 9
@@ -63,6 +69,10 @@ case "$1 $2" in
 'container inspect')
   if [ -f race ]; then rm race; echo '[]'; echo 'Error response from daemon: No such container: c0gone' >&2; exit 1; fi
   cat containers;;
+'volume ls') cat volumes;;
+'network ls') cat networks;;
+'network inspect') if [ "$3" = n0end ]; then echo '[{"Containers":{"ep-1":{"Name":"secret-lb"}}}]'; else echo '[{"Containers":{}}]'; fi
+  if [ -f containers.2 ]; then mv containers.2 containers; fi;;
 'image ls') if [ -f listed ] && [ -f images.2 ]; then cat images.2; else touch listed; cat images; fi;;
 esac
 `)
@@ -70,6 +80,17 @@ esac
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Chdir(main)
 	return fake, main
+}
+
+// dockerNames is what docker volume ls and docker network ls print with --format json for rows of "id name".
+func dockerNames(rows ...string) string {
+	var out strings.Builder
+	for _, r := range rows {
+		f := strings.Fields(r)
+		b, _ := json.Marshal(map[string]string{"ID": f[0], "Name": f[1]})
+		out.Write(append(b, '\n'))
+	}
+	return out.String()
 }
 
 // dockerImages is what docker image ls --format json prints for rows of "id repository tag".
@@ -100,7 +121,7 @@ func dockerCalls(t *testing.T, fake string) (all, changes []string) {
 	}
 	for _, l := range strings.Split(strings.TrimSpace(string(data)), "\n") {
 		all = append(all, l)
-		if !strings.HasPrefix(l, "container ls ") && !strings.HasPrefix(l, "container inspect ") && !strings.HasPrefix(l, "image ls ") {
+		if f := strings.Fields(l); f[1] != "ls" && f[1] != "inspect" {
 			changes = append(changes, l)
 		}
 		for _, w := range strings.Fields(l) {
@@ -142,12 +163,13 @@ func TestDockerListShowsOnlyOwnNames(t *testing.T) {
 		t.Fatalf("exit %d: %s", code, out)
 	}
 	for _, want := range []string{"shop-web-1", "running", "shop-web:dev", "2d", "shop-old", "exited", "shop-api:1", "shop-idle:2", "12MB",
-		"others, not shown: 2 containers, 3 images, 2 untagged images"} {
+		"others, not shown: 2 containers, 3 images, 2 untagged images, 7 volumes, 13 networks",
+		"volumes and networks need"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("list lacks %q:\n%s", want, out)
 		}
 	}
-	for _, bad := range []string{"secret", "myshop", "shop-org", "shop-dig"} {
+	for _, bad := range []string{"secret", "myshop", "shop-org", "shop-dig", "shop-task", "shop-wide", "shop-lan"} {
 		if strings.Contains(out, bad) {
 			t.Errorf("list names %q:\n%s", bad, out)
 		}
@@ -251,7 +273,7 @@ func TestDockerRefusalsChangeNothing(t *testing.T) {
 func TestDockerNameOfBothRefuses(t *testing.T) {
 	fake, _ := dockerFake(t, "clean-up shop-*")
 	testkit.Write(t, filepath.Join(fake, "containers"), `[{"Id":"c0x","Name":"/shop-idle:2","Created":"2026-01-02T03:04:05Z"}]`)
-	if code, out := docker("remove", "shop-idle:2"); code != 1 || !strings.Contains(out, "both a container and an image") {
+	if code, out := docker("remove", "shop-idle:2"); code != 1 || !strings.Contains(out, "container and image") {
 		t.Errorf("exit %d: %s", code, out)
 	}
 	if _, changes := dockerCalls(t, fake); len(changes) > 0 {
@@ -390,5 +412,113 @@ func TestBeckDockerAccess(t *testing.T) {
 		if closed := strings.Contains(role, "Docker is closed"); named != c.open || closed == c.open {
 			t.Errorf("%q: commands named %v, closed %v:\n%s", c.line, named, closed, role)
 		}
+	}
+}
+
+const dkTaskPatterns = "clean-up shop-*, shop-task-*"
+
+func TestDockerListVolumesAndNetworks(t *testing.T) {
+	dockerFake(t, dkTaskPatterns)
+	code, out := docker("list")
+	if code != 0 || !strings.Contains(out, " 3 volumes, 5 networks") {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+	for name, free := range map[string]bool{"shop-task-1_db": false, "shop-task-1_free": true, "shop-task-1_default": false, "shop-task-1_net": true, "shop-task-1_renamed": false} {
+		line := ""
+		for _, l := range strings.Split(out, "\n") {
+			if strings.Contains(l, name+" ") {
+				line = l
+			}
+		}
+		if line == "" || strings.Contains(line, "not used by a container") != free {
+			t.Errorf("%s: line %q, want free %v", name, line, free)
+		}
+	}
+	for _, bad := range []string{"secret", "0123abcd", "shop-wide", "shop-lan", "bridge", "volumes and networks need"} {
+		if strings.Contains(out, bad) {
+			t.Errorf("list says %q:\n%s", bad, out)
+		}
+	}
+}
+
+func TestDockerRemoveVolumeAndNetwork(t *testing.T) {
+	fake, _ := dockerFake(t, dkTaskPatterns)
+	code, out := docker("remove", "shop-task-1_free", "shop-task-1_net")
+	if code != 0 || !strings.Contains(out, "removed shop-task-1_free: volume removed for good") || !strings.Contains(out, "removed shop-task-1_net\n") {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+	if _, changes := dockerCalls(t, fake); !slices.Equal(changes, []string{"volume rm shop-task-1_free", "network rm n0free"}) {
+		t.Errorf("calls %q", changes)
+	}
+	if rows := dockerLogRows(t); len(rows) != 1 || rows[0].Result != "done; volumes removed for good: shop-task-1_free" {
+		t.Errorf("log %+v", rows)
+	}
+	// a volume that went before a later failure is in the row too
+	testkit.Write(t, filepath.Join(fake, "fail"), "network rm|has active endpoints\n")
+	if code, out := docker("remove", "shop-task-1_free", "shop-task-1_net"); code != 1 || !strings.Contains(out, "has active endpoints") {
+		t.Errorf("exit %d: %s", code, out)
+	}
+	if rows := dockerLogRows(t); len(rows) != 2 || !strings.HasPrefix(rows[1].Result, "failed") || !strings.HasSuffix(rows[1].Result, "volumes removed for good: shop-task-1_free") {
+		t.Errorf("log %+v", rows)
+	}
+}
+
+func TestDockerVolumeAndNetworkRefusals(t *testing.T) {
+	for _, c := range []struct {
+		name, patterns string
+		args           []string
+		want           string
+	}{
+		{"used volume", dkTaskPatterns, []string{"shop-task-1_free", "shop-task-1_db"}, "container shop-web-1 uses volume shop-task-1_db"},
+		{"volume with a tag", dkTaskPatterns, []string{"shop-task-1_net", "shop-task-1_free:x"}, "no container"},
+		{"used network", dkTaskPatterns, []string{"shop-task-1_free", "shop-task-1_default"}, "container shop-web-1 uses network shop-task-1_default"},
+		{"network known by id only", dkTaskPatterns, []string{"shop-task-1_free", "shop-task-1_renamed"}, "a container that is not this project's uses network shop-task-1_renamed"},
+		{"network with an endpoint", dkTaskPatterns, []string{"shop-task-1_free", "shop-task-1_end"}, "network shop-task-1_end has an endpoint"},
+		{"two networks of one name", dkTaskPatterns, []string{"shop-task-1_free", "shop-task-dup"}, "several"},
+		{"volume and network", dkTaskPatterns, []string{"shop-task-1_free", "shop-task-twin"}, "volume and network"},
+		{"volume, wide pattern", dkTaskPatterns, []string{"shop-task-1_free", "shop-wide"}, "task-"},
+		{"network, wide pattern", dkTaskPatterns, []string{"shop-task-1_free", "shop-lan"}, "task-"},
+		{"task- after the star", "clean-up shop-*task-*", []string{"shop-task-1_free"}, "before its first *"},
+		{"foreign volume", dkTaskPatterns, []string{"shop-task-1_free", "secret_data"}, "not this project's"},
+		{"foreign network", dkTaskPatterns, []string{"shop-task-1_free", "secret_default"}, "not this project's"},
+		{"default network", dkTaskPatterns, []string{"shop-task-1_free", "bridge"}, "not this project's"},
+		{"default network by name", "clean-up shop-task-*, bridge, host, none", []string{"shop-task-1_free", "host"}, "task-"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			fake, _ := dockerFake(t, c.patterns)
+			code, out := docker(append([]string{"remove"}, c.args...)...)
+			if code != 1 || !strings.Contains(out, "docker: refused") || !strings.Contains(out, c.want) || strings.Contains(out, "secret-lb") {
+				t.Errorf("exit %d: %s", code, out)
+			}
+			if _, changes := dockerCalls(t, fake); len(changes) > 0 {
+				t.Errorf("changed: %q", changes)
+			}
+		})
+	}
+}
+
+// One volume and one network are held by a stopped container; docker itself would remove such a network.
+func TestDockerHeldByStoppedContainer(t *testing.T) {
+	fake, _ := dockerFake(t, dkTaskPatterns)
+	testkit.Write(t, filepath.Join(fake, "networks"), dockerNames("n0free shop-task-1_net"))
+	if code, out := docker("remove", "shop-task-1_net", "shop-task-1_held"); code != 1 || !strings.Contains(out, "container shop-old uses volume shop-task-1_held") {
+		t.Errorf("volume: exit %d: %s", code, out)
+	}
+	testkit.Write(t, filepath.Join(fake, "networks"), dockerNames("n0held shop-task-1_held"))
+	testkit.Write(t, filepath.Join(fake, "volumes"), dockerNames("- shop-task-1_free"))
+	if code, out := docker("remove", "shop-task-1_free", "shop-task-1_held"); code != 1 || !strings.Contains(out, "container shop-old uses network shop-task-1_held") {
+		t.Errorf("network: exit %d: %s", code, out)
+	}
+	if _, changes := dockerCalls(t, fake); len(changes) > 0 {
+		t.Errorf("changed: %q", changes)
+	}
+	// a container made on the network after the check keeps it
+	testkit.Write(t, filepath.Join(fake, "networks"), dockerNames("n0late shop-task-1_late"))
+	testkit.Write(t, filepath.Join(fake, "containers.2"), `[{"Id":"c0new","Name":"/shop-new","Created":"2026-01-02T03:04:05Z","NetworkSettings":{"Networks":{"shop-task-1_late":{"NetworkID":""}}}}]`)
+	if code, out := docker("remove", "shop-task-1_late"); code != 1 || !strings.Contains(out, "container shop-new uses network") {
+		t.Errorf("late: exit %d: %s", code, out)
+	}
+	if _, changes := dockerCalls(t, fake); len(changes) > 0 {
+		t.Errorf("late: changed: %q", changes)
 	}
 }
