@@ -375,7 +375,9 @@ func (d *Deck) Live(s DeckSession) (bool, error) {
 				return row, errors.Join(next.Err, errors.New("session not listed in profile"))
 			}
 			now := liveErrors(next.Rows)
-			maps.DeleteFunc(errored, func(id string, _ bool) bool { return !now[id] })
+			recovered := func(id string, _ bool) bool { return !now[id] }
+			maps.DeleteFunc(errored, recovered)
+			maps.DeleteFunc(p.stood, recovered)
 			next.stood = p.stood
 			p = next
 			return row, nil

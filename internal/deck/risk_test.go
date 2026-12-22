@@ -86,3 +86,19 @@ func TestLiveKeepsStoodAcrossAReread(t *testing.T) {
 		t.Errorf("%s listings, want 5: c waited again", n)
 	}
 }
+
+// A session that recovered during another one's reread is no longer spent: its next error gets rereads of its own.
+func TestLiveForgetsStoodOnRecovery(t *testing.T) {
+	noRereadWait(t)
+	rows := func(b, c string) string {
+		return `[{"id":"a","status":"error","status_source":"live"},{"id":"b","status":"` + b + `","status_source":"live"},{"id":"c","status":"` + c + `","status_source":"live"}]`
+	}
+	ok := rows("running", "error")
+	fakeListDeck(t, "[]", ok, ok, ok, rows("error", "error"), rows("error", "running"), ok, rows("running", "running"))
+	d := &Deck{Profiles: map[string]DeckProfile{}, Reread: true}
+	for _, id := range []string{"a", "b", "c"} {
+		if live, err := d.Live(DeckSession{ID: id, Profile: "personal"}); err != nil || live != (id != "a") {
+			t.Errorf("%s live = %v, %v", id, live, err)
+		}
+	}
+}
