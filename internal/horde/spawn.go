@@ -98,7 +98,8 @@ func runSpawn(args []string, stdout, stderr io.Writer) int {
 // else refuses. agent-deck session start keeps them and resumes the conversation, after a stop and after its tmux session
 // was killed (probed 2026-12-20, v1.16.46). The message goes through the send queue, whose landed state is the proof: the
 // answer of session start --message-file says nothing about it.
-func spawnExisting(p beckPlan, found []beckRow, file string, stdout, stderr io.Writer, fail func(string, ...any) int) int {
+// crossing: the calling session is in another agent-deck profile than s, so nothing is started and nothing sent.
+func spawnExisting(p beckPlan, found []beckRow, file string, crossing bool, stdout, stderr io.Writer, fail func(string, ...any) int) int {
 	if len(found) > 1 {
 		return fail("two sessions could be the dispatcher of %s: %s (%s, state %s) and %s (%s, state %s): remove one", p.main,
 			found[0].Title, found[0].ID, found[0].Status, found[1].Title, found[1].ID, found[1].Status)
@@ -113,11 +114,17 @@ func spawnExisting(p beckPlan, found []beckRow, file string, stdout, stderr io.W
 		if at := spawnWokeAt(s.ID); at != "" { // horde tell has a key of its own: the same order would arrive twice
 			woke = fmt.Sprintf("; horde spawn woke it at %s, so this order may have reached it already: read agent-deck -p %s session output %s first", at, s.profile, s.ID)
 		}
+		if crossing {
+			return fail("session %s is live (state %s) in agent-deck profile %s, another one than this session's: %s%s", s.Title, s.Status, s.profile, crossTell(s.Title, s.profile, file), woke)
+		}
 		// "." and not main: outside a session the target's own profile must not pass for the caller's
 		if own, err := deck.CallerProfile("", ".", false, io.Discard); err != nil || own != s.profile {
 			return fail("session %s is live (state %s) in agent-deck profile %s, which horde tell does not reach from here: the owner must deliver the message%s", s.Title, s.Status, s.profile, woke)
 		}
 		return fail("session %s is live (state %s): horde tell %s --message-file %s%s", s.Title, s.Status, beckQuote(s.Title), beckQuote(file), woke)
+	}
+	if crossing {
+		return spawnCrossing(s.Title, s.profile, file, fail)
 	}
 	if why := spawnUnrestricted(p, s); why != "" {
 		return fail("session %s (%s, state %s) cannot be woken: %s; the owner sets it right with horde dispatcher --on %s, or removes it", s.Title, s.ID, s.Status, why, beckQuote(p.main))
@@ -177,7 +184,7 @@ func spawnExisting(p beckPlan, found []beckRow, file string, stdout, stderr io.W
 			return
 		}
 		// from another session agent-deck refuses the repeat (its sender tag changes the text), so the state is named too
-		done <- [2]string{tellSettle(s.profile, id), fmt.Sprintf("; its state: agent-deck -p %s session send-status %s --json", s.profile, id)}
+		done <- [2]string{tellSettle(s.profile, id, tellWait), fmt.Sprintf("; its state: agent-deck -p %s session send-status %s --json", s.profile, id)}
 	}()
 	var result [2]string
 	select {
@@ -198,6 +205,17 @@ func spawnExisting(p beckPlan, found []beckRow, file string, stdout, stderr io.W
 	fmt.Fprintf(stdout, "spawn: the session was started, but the message is not proven delivered: %s; this command repeats it and never sends it twice%s: %s%s\n",
 		result[0], ownerNote(), repeat(), result[1])
 	return 1
+}
+
+// spawnCrossing refuses a spawn whose dispatcher, not running, belongs to another agent-deck profile than the calling
+// session: the launch and the printed repeat command would send the caller's file raw, past the checks of borderRefusal.
+func spawnCrossing(title, profile, file string, fail func(string, ...any) int) int {
+	return fail("%s is not running and belongs to agent-deck profile %s, another one than this session's: the owner starts it with horde dispatcher, then: %s", title, profile, crossTell(title, profile, file))
+}
+
+// crossTell is the command that takes a message to session title of another profile.
+func crossTell(title, profile, file string) string {
+	return fmt.Sprintf("horde tell %s --profile %s --message-file %s", beckQuote(title), beckQuote(profile), beckQuote(file))
 }
 
 // spawnWokeAt is when horde spawn last woke session id, "" when that was over 30 minutes ago (agent-deck's deadline for a

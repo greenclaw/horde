@@ -1,0 +1,270 @@
+package horde
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+	"unicode/utf8"
+
+	"github.com/greenclaw/horde/internal/repo"
+)
+
+// borderFile says which messages may cross between two agent-deck profiles. The owner installs it from another repository;
+// horde never writes it, and names no profile, folder or project of its own. Tests override it and borderOwner, borderOS.
+var (
+	borderFile         = "/Library/Application Support/ClaudeCode/horde-shared-projects.json"
+	borderOwner uint32 = 0 // root
+	borderOS           = runtime.GOOS
+)
+
+// A crossing has one deadline, under the 2-minute Bash default that would kill it: the checks, the owner's answer and the
+// delivery wait share it, and crossReserve of it stays for the send after a late yes.
+var (
+	crossLimit   = 110 * time.Second
+	dialogLimit  = 45 * time.Second
+	crossReserve = 15 * time.Second
+)
+
+type border struct {
+	Profile  string   `json:"protected_profile"`
+	Dir      string   `json:"protected_dir"`
+	MaxChars int      `json:"max_chars"`
+	Projects []string `json:"shared_projects"` // main checkouts
+}
+
+// readBorder reads borderFile, which counts only when nobody but root can have written it.
+func readBorder() (border, error) {
+	var b border
+	for _, p := range []string{filepath.Dir(borderFile), borderFile} {
+		fi, err := os.Lstat(p)
+		if errors.Is(err, os.ErrNotExist) {
+			return b, errors.New("it is missing")
+		} else if err != nil {
+			return b, errors.New("it cannot be read")
+		}
+		what := "it"
+		if p != borderFile {
+			what = "its directory"
+		} else if !fi.Mode().IsRegular() {
+			return b, errors.New("it is not a regular file")
+		}
+		if st, ok := fi.Sys().(*syscall.Stat_t); !ok || st.Uid != borderOwner {
+			return b, errors.New(what + " is not owned by root")
+		}
+		if fi.Mode().Perm()&0o022 != 0 {
+			return b, errors.New(what + " is writable by group or others")
+		}
+	}
+	data, err := os.ReadFile(borderFile)
+	if err != nil {
+		return b, errors.New("it cannot be read")
+	}
+	if err := json.Unmarshal(data, &b); err != nil {
+		return b, fmt.Errorf("it is not the JSON object horde expects: %v", err)
+	}
+	switch {
+	case b.Profile == "":
+		return b, errors.New("protected_profile is missing")
+	case !filepath.IsAbs(b.Dir) || filepath.Clean(b.Dir) == "/":
+		return b, errors.New("protected_dir is missing or not an absolute directory")
+	case b.MaxChars <= 0:
+		return b, errors.New("max_chars is missing or not positive")
+	case b.Projects == nil:
+		return b, errors.New("shared_projects is missing")
+	}
+	for _, p := range b.Projects {
+		if !filepath.IsAbs(p) {
+			return b, errors.New("shared_projects holds an entry that is not an absolute path")
+		}
+	}
+	return b, nil
+}
+
+// borderRefusal says why p's text may not cross from profile p.from to p.to, "" when it may. It is the one place with the
+// border checks, all of them before anything is sent; no answer holds the text, a finding or a path of the other side.
+// Threat model: a careless agent, not a cheating one.
+func borderRefusal(p tellPlan, deadline time.Time) string {
+	b, err := readBorder()
+	if err != nil {
+		return fmt.Sprintf("no message crosses agent-deck profiles without %s: %v", borderFile, err)
+	}
+	leaving := p.from == b.Profile
+	if !leaving && p.to != b.Profile {
+		return fmt.Sprintf("neither %s nor %s is the protected profile of %s", p.from, p.to, borderFile)
+	}
+	open, openProfile := p.caller, p.from // the session on the unprotected side
+	if leaving {
+		open, openProfile = p.target, p.to
+	}
+	if !b.shares(open.Path) {
+		return fmt.Sprintf("the project of session %q (profile %s) is not in shared_projects of %s", open.Title, openProfile, borderFile)
+	}
+	if n := utf8.RuneCountInString(p.text); n > b.MaxChars {
+		return fmt.Sprintf("the message has %d characters, max_chars of %s allows %d", n, borderFile, b.MaxChars)
+	}
+	if why := leakRefusal(p.text, deadline); why != "" {
+		return why
+	}
+	if !leaving {
+		return ""
+	}
+	line, err := b.namedAt(p.text)
+	if err != nil {
+		return fmt.Sprintf("cannot check the text for paths under protected_dir: %v", err)
+	} else if line > 0 {
+		return fmt.Sprintf("line %d of the message names a path under protected_dir of %s", line, borderFile)
+	}
+	if err := askOwner(p, deadline); err != nil {
+		return fmt.Sprintf("the owner did not say yes to this message: %v", err)
+	}
+	return ""
+}
+
+// shares tells whether path lies in a shared main checkout or a worktree of it, by the git directory it belongs to, read
+// from the .git entry and not by a git process, which GIT_DIR in the environment would mislead.
+func (b border) shares(path string) bool {
+	main, _ := repo.MainCheckout(repo.RealPath(path)) // its second answer (a .horde/ there) does not matter here
+	for _, p := range b.Projects {
+		if main != "" && repo.SamePath(main, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// leakRefusal runs gitleaks on text. An allow comment in the text, a config or an ignore file in the working directory and
+// a config in the environment each switched it off, and its default exit 1 means a finding or a failure (gitleaks 8.30.1,
+// 2026-12-22): so a flag, an empty directory, a cleaned environment and an exit code of its own. Its output is dropped.
+func leakRefusal(text string, deadline time.Time) string {
+	const found = 9
+	dir, err := os.MkdirTemp("", "horde-border-")
+	if err != nil {
+		return "the gitleaks check did not run: no temporary directory"
+	}
+	defer os.RemoveAll(dir)
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "gitleaks", "stdin", "--no-banner", "--redact", "--ignore-gitleaks-allow", "--exit-code", strconv.Itoa(found))
+	cmd.Dir, cmd.Stdin, cmd.WaitDelay = dir, strings.NewReader(text), time.Second
+	for _, v := range os.Environ() {
+		if !strings.HasPrefix(v, "GITLEAKS_") {
+			cmd.Env = append(cmd.Env, v)
+		}
+	}
+	err = cmd.Run()
+	var ee *exec.ExitError
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, exec.ErrNotFound):
+		return "the gitleaks check did not run: gitleaks is not installed"
+	case errors.As(err, &ee) && ee.ExitCode() == found:
+		return "gitleaks found a secret in the message"
+	case errors.As(err, &ee):
+		return fmt.Sprintf("the gitleaks check failed (exit code %d)", ee.ExitCode())
+	}
+	return "the gitleaks check failed"
+}
+
+// namedAt is the first line of text that names protected_dir or a path under it, 0 when none does: the directory as
+// written and with symlinks resolved, absolute or from ~, $HOME or ${HOME}, in any case (macOS file names ignore it).
+// ponytail: literal spellings only, not ~user, /./ or escaped blanks; the owner reads the text after this check.
+func (b border) namedAt(text string) (int, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return 0, err
+	}
+	var names []string
+	for _, d := range []string{filepath.Clean(b.Dir), repo.RealPath(b.Dir)} {
+		names = append(names, regexp.QuoteMeta(d))
+		for _, h := range []string{filepath.Clean(home), repo.RealPath(home)} {
+			if rel, err := filepath.Rel(h, d); err == nil && rel != ".." && !strings.HasPrefix(rel, "../") {
+				for _, v := range []string{"~", "$HOME", "${HOME}"} {
+					names = append(names, regexp.QuoteMeta(filepath.Join(v, rel)))
+				}
+			}
+		}
+	}
+	re, err := regexp.Compile("(?i)(?:" + strings.Join(names, "|") + `)(?:$|[^\p{L}\p{N}_-])`)
+	if err != nil {
+		return 0, err
+	}
+	at := re.FindStringIndex(text)
+	if at == nil {
+		return 0, nil
+	}
+	return 1 + strings.Count(text[:at[0]], "\n"), nil
+}
+
+// borderDialog shows argv (sender, receiver, text, seconds) in a macOS alert and prints yes, no or timeout. The text is an
+// argument, never part of the script, in a scrolling view: display dialog has none. No comes first, so it is the default.
+const borderDialog = `
+ObjC.import('Cocoa');
+function run(argv) {
+  const app = $.NSApplication.sharedApplication;
+  app.setActivationPolicy($.NSApplicationActivationPolicyAccessory);
+  const alert = $.NSAlert.alloc.init;
+  alert.messageText = 'May this message leave the protected agent-deck profile?';
+  alert.informativeText = 'From: ' + argv[0] + '\nTo: ' + argv[1] + '\n' + Array.from(argv[2]).length + ' characters, ' + argv[2].split('\n').length + ' lines: scroll to read all of it.';
+  alert.addButtonWithTitle('No');
+  alert.addButtonWithTitle('Yes');
+  const frame = $.NSMakeRect(0, 0, 640, 360);
+  const scroll = $.NSScrollView.alloc.initWithFrame(frame);
+  scroll.hasVerticalScroller = true;
+  scroll.autohidesScrollers = false;
+  const view = $.NSTextView.alloc.initWithFrame(frame);
+  view.string = argv[2];
+  view.editable = false;
+  view.font = $.NSFont.userFixedPitchFontOfSize(12);
+  scroll.documentView = view;
+  alert.accessoryView = scroll;
+  alert.window.level = Number($.NSFloatingWindowLevel);
+  app.activateIgnoringOtherApps(true);
+  app.performSelectorWithObjectAfterDelayInModes('abortModal', $(), Number(argv[3]), $([$.NSModalPanelRunLoopMode]));
+  const answer = Number(alert.runModal);
+  return answer === 1001 ? 'yes' : answer === 1000 ? 'no' : answer === -1001 ? 'timeout' : 'other ' + answer;
+}
+`
+
+// askOwner is nil only when the owner pressed Yes in a macOS dialog that shows the whole text: outside the terminal, since
+// an agent can type into any tmux pane. No answer within dialogLimit, a closed dialog, no GUI session and any error are a no.
+func askOwner(p tellPlan, deadline time.Time) error {
+	switch {
+	case borderOS != "darwin":
+		return errors.New("the dialog needs macOS")
+	case !utf8.ValidString(p.text):
+		return errors.New("the text is not valid UTF-8, the dialog would show another one")
+	case time.Until(deadline) < dialogLimit+crossReserve:
+		return errors.New("the checks left too little time to ask")
+	}
+	// the dialog ends itself at dialogLimit; the context is for one that does not
+	ctx, cancel := context.WithTimeout(context.Background(), dialogLimit+3*time.Second)
+	defer cancel()
+	var out bytes.Buffer
+	cmd := exec.CommandContext(ctx, "osascript", "-l", "JavaScript", "-e", borderDialog, "--",
+		p.caller.Title+" (profile "+p.from+")", p.target.Title+" (profile "+p.to+")", p.text, strconv.Itoa(int(dialogLimit.Seconds())))
+	cmd.Stdout, cmd.WaitDelay = &out, time.Second
+	err := cmd.Run()
+	switch answer := strings.TrimSpace(out.String()); {
+	case ctx.Err() != nil || err == nil && answer == "timeout":
+		return fmt.Errorf("no answer within %s", dialogLimit)
+	case err != nil:
+		return errors.New("the dialog failed")
+	case answer == "yes":
+		return nil
+	case answer == "no":
+		return errors.New("the answer was No")
+	}
+	return errors.New("the dialog gave no clear answer")
+}

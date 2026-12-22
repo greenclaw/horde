@@ -199,12 +199,19 @@ func resolveProfile(flag, main string, foreign bool, stderr io.Writer) (string, 
 	return "", fmt.Errorf("the agent-deck sessions of %s are in several profiles (%s): pass --profile <name>", main, strings.Join(here, ", "))
 }
 
-// ownProfile is the calling session's profile: session current's answer, else (outside a session) AGENTDECK_PROFILE, else
-// "". session current finds the caller through tmux whatever -p says (probed 2026-12-13); outside a session it exits 1
+// ownProfile is the calling session's profile (SessionProfile), else (outside a session) AGENTDECK_PROFILE, else "".
+func ownProfile() (string, error) {
+	p, err := SessionProfile()
+	if err == nil && p == "" {
+		return os.Getenv("AGENTDECK_PROFILE"), nil
+	}
+	return p, err
+}
+
+// SessionProfile is the profile agent-deck's database gives the calling session, "" outside a session. session current finds the caller through tmux whatever -p says (probed 2026-12-13); outside a session it exits 1
 // with code NOT_FOUND. Any other failure, or an answer without id and profile, is an error: the stale AGENTDECK_PROFILE of
 // a moved group's session is exactly what this call is there to overrule.
-func ownProfile() (string, error) {
-	env := os.Getenv("AGENTDECK_PROFILE")
+func SessionProfile() (string, error) {
 	// session current ignores -p, so any existing profile does; AGENTDECK_PROFILE is unchecked and must never reach agent-deck
 	p, _, err := listProfile()
 	if err != nil {
@@ -215,7 +222,7 @@ func ownProfile() (string, error) {
 	jerr := json.Unmarshal([]byte(out), &s)
 	switch {
 	case err != nil && jerr == nil && s.Code == "NOT_FOUND":
-		return env, nil
+		return "", nil
 	case err != nil:
 		return "", fmt.Errorf("cannot tell the calling session's agent-deck profile: %v: pass --profile <name>", err)
 	case jerr != nil || s.ID == "" || s.Profile == "":
