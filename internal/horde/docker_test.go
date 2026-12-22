@@ -70,6 +70,8 @@ case "$1 $2" in
   if [ -f race ]; then rm race; echo '[]'; echo 'Error response from daemon: No such container: c0gone' >&2; exit 1; fi
   cat containers;;
 'volume ls') cat volumes;;
+'volume inspect')
+  if [ -f recreated ] && [ -f seen ]; then echo '[{"CreatedAt":"2026-12-22T09:00:00Z"}]'; else touch seen; echo '[{"CreatedAt":"2026-12-01T09:00:00Z"}]'; fi;;
 'network ls') cat networks;;
 'network inspect') if [ "$3" = n0end ]; then echo '[{"Containers":{"ep-1":{"Name":"secret-lb"}}}]'; else echo '[{"Containers":{}}]'; fi
   if [ -f containers.2 ]; then mv containers.2 containers; fi;;
@@ -320,6 +322,21 @@ func TestDockerProfileKey(t *testing.T) {
 			t.Errorf("%q: exit %d: %s", v, code, out)
 		}
 	}
+	// a registry's port is no tag
+	fake, _ := dockerFake(t, "clean-up localhost:5000/shop-*, shop-*")
+	testkit.Write(t, filepath.Join(fake, "images"), dockerImages("sha256:reg localhost:5000/shop-api 1", "sha256:reg2 localhost:5000/secret-api 1"))
+	if code, out := docker("remove", "localhost:5000/shop-api:1"); code != 0 {
+		t.Errorf("registry with a port: exit %d: %s", code, out)
+	}
+	if code, out := docker("remove", "localhost:5000/secret-api:1"); code != 1 || !strings.Contains(out, "not this project's") {
+		t.Errorf("registry with a port, foreign: exit %d: %s", code, out)
+	}
+	for _, v := range []string{"shop-web:dev", "shop-web:5000", "shop-*:1", "shop*:5000/x"} {
+		dockerFake(t, "clean-up "+v)
+		if code, out := docker("list"); code != 1 || !strings.Contains(out, "bad pattern") {
+			t.Errorf("%q: exit %d: %s", v, code, out)
+		}
+	}
 	dockerFake(t, "clean-up shop-old, shop-web* <!-- the owner's -->")
 	if code, out := docker("list"); code != 0 || !strings.Contains(out, "shop-old") || strings.Contains(out, "shop-idle") {
 		t.Errorf("exit %d: %s", code, out)
@@ -337,7 +354,7 @@ func TestDockerFailures(t *testing.T) {
 	// a failure in the middle says what is done and what was not tried
 	testkit.Write(t, filepath.Join(fake, "fail"), "rmi|conflict: in use\n")
 	code, out := docker("remove", "shop-old", "shop-idle:2", "shop-api:1")
-	if code != 1 || !strings.Contains(out, "removed shop-old") || !strings.Contains(out, "shop-idle:2: conflict: in use") || !strings.Contains(out, "not tried: shop-api:1") {
+	if code != 1 || !strings.Contains(out, "removed shop-old") || !strings.Contains(out, "failed shop-idle:2: docker refused it") || !strings.Contains(out, "not tried: shop-api:1") {
 		t.Errorf("exit %d: %s", code, out)
 	}
 	rows := dockerLogRows(t)
@@ -472,8 +489,8 @@ func TestDockerRemoveVolumeAndNetwork(t *testing.T) {
 		t.Errorf("log %+v", rows)
 	}
 	// a volume that went before a later failure is in the row too
-	testkit.Write(t, filepath.Join(fake, "fail"), "network rm|has active endpoints\n")
-	if code, out := docker("remove", "shop-task-1_free", "shop-task-1_net"); code != 1 || !strings.Contains(out, "has active endpoints") {
+	testkit.Write(t, filepath.Join(fake, "fail"), "network rm|error while removing network: has active endpoints (name:\"secret-db\" id:\"c0alien\")\n")
+	if code, out := docker("remove", "shop-task-1_free", "shop-task-1_net"); code != 1 || !strings.Contains(out, "failed shop-task-1_net: docker refused it") || strings.Contains(out, "secret-db") {
 		t.Errorf("exit %d: %s", code, out)
 	}
 	if rows := dockerLogRows(t); len(rows) != 2 || !strings.HasPrefix(rows[1].Result, "failed") || !strings.HasSuffix(rows[1].Result, "volumes removed for good: shop-task-1_free") {
@@ -538,5 +555,47 @@ func TestDockerHeldByStoppedContainer(t *testing.T) {
 	}
 	if _, changes := dockerCalls(t, fake); len(changes) > 0 {
 		t.Errorf("late: changed: %q", changes)
+	}
+}
+
+func TestDockerTaskPatterns(t *testing.T) {
+	got := dockerTaskPatterns([]string{"shop-*", "shop-task-*", "shop_task-1_db", "shop-subtask-*", "multitask-*", "shop-*task-*"})
+	if want := []string{"shop-task-*", "shop_task-1_db"}; !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+// What changed between the check and the removal: a second tag keeps its image, a volume made anew stays.
+func TestDockerRemoveLooksAgain(t *testing.T) {
+	fake, _ := dockerFake(t, dkTaskPatterns)
+	testkit.Write(t, filepath.Join(fake, "images.2"), dockerImages(dkIdle+" shop-idle 2", dkIdle+" shop-idle 3"))
+	if code, out := docker("remove", "shop-idle:2"); code != 0 {
+		t.Errorf("exit %d: %s", code, out)
+	}
+	if _, changes := dockerCalls(t, fake); !slices.Equal(changes, []string{"rmi --no-prune shop-idle:2"}) {
+		t.Errorf("calls %q", changes)
+	}
+	fake, _ = dockerFake(t, dkTaskPatterns)
+	testkit.Write(t, filepath.Join(fake, "recreated"), "")
+	if code, out := docker("remove", "shop-task-1_free"); code != 1 || !strings.Contains(out, "made anew") {
+		t.Errorf("volume: exit %d: %s", code, out)
+	}
+	if _, changes := dockerCalls(t, fake); len(changes) > 0 {
+		t.Errorf("volume: changed %q", changes)
+	}
+}
+
+// docker's text on a removal can name what uses the thing, and its text on a vanished container an id: neither is shown or logged.
+func TestDockerWithholdsForeignNames(t *testing.T) {
+	for call, name := range map[string]string{"rmi": "shop-idle:2", "volume rm": "shop-task-1_free", "network rm": "shop-task-1_net", "container inspect": "shop-old"} {
+		fake, _ := dockerFake(t, dkTaskPatterns)
+		testkit.Write(t, filepath.Join(fake, "fail"), call+"|Error: No such container: used by secret-db c0alien\n")
+		code, out := docker("remove", name)
+		if code != 1 || !strings.Contains(out, "docker: failed") || strings.Contains(out, "secret-db") || strings.Contains(out, "c0alien") {
+			t.Errorf("%s: exit %d: %s", call, code, out)
+		}
+		if rows := dockerLogRows(t); len(rows) != 1 || strings.Contains(rows[0].Result, "secret-db") {
+			t.Errorf("%s: log %+v", call, rows)
+		}
 	}
 }

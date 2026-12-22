@@ -31,7 +31,8 @@ const (
 )
 
 var (
-	dockerPatternRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_./*-]*$`)
+	dockerPatternRe = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9_.-]*:[0-9]+/)?[A-Za-z0-9_./*-]*$`) // a ":" only for a registry's port
+	dockerTaskRe    = regexp.MustCompile(`(?:^|[^A-Za-z0-9])task-`)                                    // the word, not the end of another one (subtask-)
 	dockerNameRe    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_./:-]*$`)
 )
 
@@ -85,7 +86,7 @@ func (i dockerImage) untagged() bool { return i.Repository == "<none>" || i.Tag 
 // dockerTarget is a checked name of a stop or remove.
 type dockerTarget struct {
 	kind, name, id string // kind: container, image, volume or network
-	shared         bool   // the image has other names, so only this one goes
+	created        string // a volume's: it has no id
 }
 
 func runDocker(args []string, stdout, stderr io.Writer) int {
@@ -200,7 +201,7 @@ func dockerPatterns(profile string) ([]string, error) {
 	for _, p := range strings.Split(list, ",") {
 		p = strings.Trim(strings.TrimSpace(p), "`")
 		if star := strings.IndexByte(p, '*'); !dockerPatternRe.MatchString(p) || star >= 0 && star < 4 {
-			return nil, fmt.Errorf("Docker: bad pattern %q: a name of letters, digits, _ . / - with * as the only wildcard and at least 4 characters before the first *", p)
+			return nil, fmt.Errorf("Docker: bad pattern %q: a name of letters, digits, _ . / - (and a registry's :port/) with * as the only wildcard and at least 4 characters before the first *", p)
 		}
 		literal, _, glob := strings.Cut(p, "*")
 		for _, shared := range dockerSharedNames {
@@ -231,7 +232,7 @@ func dockerOwn(patterns []string, name string) bool {
 // host, none) are never this project's.
 func dockerTaskPatterns(patterns []string) (out []string) {
 	for _, p := range patterns {
-		if literal, _, _ := strings.Cut(p, "*"); strings.Contains(literal, "task-") {
+		if literal, _, _ := strings.Cut(p, "*"); dockerTaskRe.MatchString(literal) {
 			out = append(out, p)
 		}
 	}
@@ -259,8 +260,7 @@ func dockerCheck(patterns []string, verb, name string, st dockerState) (dockerTa
 	}
 	for _, i := range st.images {
 		if !i.untagged() && i.name() == name {
-			shared := slices.ContainsFunc(st.images, func(o dockerImage) bool { return o.ID == i.ID && o.Repository != "<none>" && o != i })
-			found = append(found, dockerTarget{kind: "image", name: name, id: i.ID, shared: shared})
+			found = append(found, dockerTarget{kind: "image", name: name, id: i.ID})
 		}
 	}
 	for _, v := range st.volumes {
@@ -299,13 +299,32 @@ func dockerCheck(patterns []string, verb, name string, st dockerState) (dockerTa
 	if err := dockerUsed(patterns, t, st.containers); err != nil {
 		return t, err
 	}
-	if t.kind == "network" {
+	switch t.kind {
+	case "network":
 		return t, dockerEndpoints(t)
+	case "volume":
+		var err error
+		if t.created, err = dockerVolumeCreated(name); err != nil {
+			return t, fmt.Errorf("volume %s: %w", name, err)
+		}
 	}
 	return t, nil
 }
 
-const dockerTaskRule = "volumes and networks need a pattern that holds task- before its first * in the profile key Docker, which only the owner sets"
+// dockerVolumeCreated tells a volume from a later one of the same name.
+func dockerVolumeCreated(name string) (string, error) {
+	text, err := dockerRun(dockerLimit, "volume", "inspect", name)
+	if err != nil {
+		return "", err
+	}
+	var got []struct{ CreatedAt string }
+	if err := json.Unmarshal([]byte(text), &got); err != nil || len(got) != 1 {
+		return "", errors.New("docker volume inspect gave no readable answer")
+	}
+	return got[0].CreatedAt, nil
+}
+
+const dockerTaskRule = "volumes and networks need a pattern that holds the word task- before its first * in the profile key Docker, which only the owner sets"
 
 // dockerUsed refuses an image, volume or network that a container uses, a stopped one too.
 func dockerUsed(patterns []string, t dockerTarget, containers []dockerContainer) error {
@@ -338,8 +357,8 @@ func dockerEndpoints(t dockerTarget) error {
 }
 
 // dockerAct acts on the id that was checked, so a name taken over in between redirects nothing, and never with force:
-// docker's own refusal (started meanwhile, in use) stands. A shared image is named by name, since its id means all names,
-// and so is a volume, which has no id.
+// docker's own refusal (started meanwhile, in use) stands. An image that has other names by now goes by name, since its id
+// means all of them, and so does a volume, which has no id.
 func dockerAct(patterns []string, verb string, t dockerTarget) error {
 	var err error
 	switch {
@@ -348,6 +367,13 @@ func dockerAct(patterns []string, verb string, t dockerTarget) error {
 	case t.kind == "container":
 		_, err = dockerRun(dockerLimit, "container", "rm", t.id)
 	case t.kind == "volume":
+		created, lerr := dockerVolumeCreated(t.name)
+		if lerr != nil {
+			return lerr
+		}
+		if created != t.created {
+			return errors.New("the volume was made anew after the check")
+		}
 		_, err = dockerRun(dockerLimit, "volume", "rm", t.name)
 	case t.kind == "network":
 		// docker removes a network that only stopped containers hold (probed 2026-12-22): ask again just before
@@ -359,8 +385,6 @@ func dockerAct(patterns []string, verb string, t dockerTarget) error {
 			return err
 		}
 		_, err = dockerRun(dockerLimit, "network", "rm", t.id)
-	case !t.shared:
-		_, err = dockerRun(dockerLimit, "rmi", "--no-prune", t.id)
 	default:
 		images, lerr := dockerImageNames()
 		if lerr != nil {
@@ -369,10 +393,23 @@ func dockerAct(patterns []string, verb string, t dockerTarget) error {
 		if !slices.ContainsFunc(images, func(i dockerImage) bool { return i.name() == t.name && i.ID == t.id }) {
 			return errors.New("the name is gone or names another image now")
 		}
-		_, err = dockerRun(dockerLimit, "rmi", "--no-prune", t.name)
+		ref := t.id
+		if slices.ContainsFunc(images, func(i dockerImage) bool { return i.ID == t.id && i.Repository != "<none>" && i.name() != t.name }) {
+			ref = t.name
+		}
+		_, err = dockerRun(dockerLimit, "rmi", "--no-prune", ref)
+	}
+	var said dockerSaid
+	if t.kind != "container" && errors.As(err, &said) { // e.g. "has active endpoints (name:...)": another project's container
+		return errors.New("docker refused it, most likely because something uses it by now (docker's text is withheld, it can name other projects); see horde docker list")
 	}
 	return err
 }
+
+// dockerSaid is docker's own error line.
+type dockerSaid string
+
+func (s dockerSaid) Error() string { return string(s) }
 
 func dockerList(patterns []string, st dockerState, stdout io.Writer) error {
 	w := tabwriter.NewWriter(stdout, 0, 0, 2, ' ', 0)
@@ -459,10 +496,10 @@ func dockerContainers() (out []dockerContainer, err error) {
 			return out, err
 		}
 		if !strings.Contains(strings.ToLower(err.Error()), "no such container") {
-			break
+			return nil, err
 		}
 	}
-	return nil, err
+	return nil, errors.New("containers kept disappearing while they were read: run it again") // docker's text holds a foreign id
 }
 
 // dockerRead reads what verb needs.
@@ -513,9 +550,9 @@ func dockerRun(limit time.Duration, args ...string) (string, error) {
 	why := errors.Unwrap(err).Error()
 	var ee *exec.ExitError
 	if errors.As(err, &ee) && len(ee.Stderr) > 0 {
-		why = string(ee.Stderr)
+		why, _, _ = strings.Cut(strings.TrimSpace(string(ee.Stderr)), "\n")
+		return "", dockerSaid(why)
 	}
-	why, _, _ = strings.Cut(strings.TrimSpace(why), "\n")
 	return "", errors.New(why)
 }
 
