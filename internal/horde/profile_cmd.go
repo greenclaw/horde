@@ -225,9 +225,9 @@ func (c *profileChange) check() (plan *beckPlan, err error) {
 	case strings.Contains(c.value, "<!--"):
 		return nil, fmt.Errorf("%s: a value holds no comment (<!--): the readers cut it off", c.key)
 	}
-	var line, readKey string
-	c.after, c.old, line, readKey = profileSetText(c.before, c.key, c.value)
-	got, _ := repo.ProfileLine([]byte(c.after), readKey)
+	var line string
+	c.after, c.old, line, _ = profileSetText(c.before, c.key, c.value)
+	got, _ := repo.ProfileLine([]byte(c.after), c.key) // by the readers' spelling, not by the line's own
 	seen := got == profileReadForm(line)
 	switch c.key { // these are read by their exact line
 	case "Docker", "Code dirs", "Open dirs":
@@ -380,11 +380,11 @@ func (c *profileChange) prepare(stderr io.Writer) (profile string, me tellRow, w
 		}
 		who = fmt.Sprintf("session %s (agent-deck profile %s)", me.Title, profile)
 	}
-	if c.foreign {
+	if c.foreign && me.ID == "" {
+		return fail(fmt.Errorf("%s is not your repository, and the calling session cannot be told", c.main))
+	}
+	if me.ID != "" && !ownRepo(c.main, me) { // a plain session too: no window from one agent-deck profile into another
 		var all []deck.DeckSession
-		if me.ID == "" {
-			return fail(fmt.Errorf("%s is not your repository, and the calling session cannot be told", c.main))
-		}
 		if err := deck.ListAll(&all); err != nil {
 			return fail(errors.New("the agent-deck sessions cannot be listed"))
 		}
@@ -392,8 +392,8 @@ func (c *profileChange) prepare(stderr io.Writer) (profile string, me tellRow, w
 			return fail(fmt.Errorf("%s belongs to another agent-deck profile than this session's", c.main))
 		}
 	}
-	for _, s := range []string{c.main, c.value} { // the joiners too: neither a path nor a value needs an emoji
-		if strings.ContainsAny(s, "\n\r"+joiners) || strings.ContainsFunc(s, hidden) {
+	for _, s := range []string{c.main, c.value} { // a tab would pass for spaces; neither a path nor a value needs an emoji's joiners
+		if strings.ContainsAny(s, "\t\n\r"+joiners) || strings.ContainsFunc(s, hidden) {
 			return fail(fmt.Errorf("%+q holds a character the window would not show", s))
 		}
 	}
@@ -404,7 +404,7 @@ func (c *profileChange) prepare(stderr io.Writer) (profile string, me tellRow, w
 	old := c.old
 	if old == "" {
 		old = "not set"
-	} else if strings.ContainsAny(old, "\r"+joiners) || strings.ContainsFunc(old, hidden) {
+	} else if strings.ContainsAny(old, "\t\r"+joiners) || strings.ContainsFunc(old, hidden) {
 		old = fmt.Sprintf("%+q", old)
 	}
 	opens := ""
@@ -421,8 +421,8 @@ func (c *profileChange) prepare(stderr io.Writer) (profile string, me tellRow, w
 	return profile, me, who, caption, window, nil
 }
 
-// apply writes the key after the owner's yes, then the settings and role files of a dispatcher that is on. restart: those
-// files changed, so a running dispatcher needs one.
+// apply writes the key after the owner's yes, then the settings and role files of a dispatcher that is on. restart: the key
+// goes into those files, so a running dispatcher needs one.
 func (c profileChange) apply(me tellRow, stdout io.Writer) (code int, restart bool) {
 	stop := func(format string, a ...any) (int, bool) {
 		fmt.Fprintf(stdout, "profile: refused "+format+"; nothing was written\n", a...)
@@ -443,9 +443,8 @@ func (c profileChange) apply(me tellRow, stdout io.Writer) (code int, restart bo
 	}
 	old := c.old
 	if plan != nil {
-		settings, _ := os.ReadFile(plan.settings)
-		role, _ := os.ReadFile(plan.role)
-		restart = !bytes.Equal(settings, plan.settingsText) || !bytes.Equal(role, plan.roleText)
+		// by the key, not by what the files held: they may be newer already than a dispatcher that still runs
+		restart = c.key != "Post-accept paths" && c.key != "Regenerable"
 		plan.yes = true
 		if err := plan.writeSettings(); err != nil {
 			fmt.Fprintf(stdout, "profile: %s was written (%s -> %s), but the dispatcher's settings and role files were not: %v; its next start makes them anew\n", c.key, old, c.value, err)
@@ -462,6 +461,12 @@ func (c profileChange) apply(me tellRow, stdout io.Writer) (code int, restart bo
 	return code, restart
 }
 
+// ownRepo tells whether main is the caller's own repository: spawnOwn's rules, or the calling session sits in it.
+func ownRepo(main string, me tellRow) bool {
+	at, _ := repo.MainCheckout(repo.RealPath(me.Path))
+	return spawnOwn(main) != "" || me.Path != "" && at != "" && repo.SamePath(at, main)
+}
+
 // profileRestarts names the live dispatchers of main, which run with the settings from before the change, and who restarts
 // them: horde spawn --restart refuses the caller's own repository and another agent-deck profile. me is empty for a terminal.
 func profileRestarts(main, profile string, me tellRow) string {
@@ -470,8 +475,7 @@ func profileRestarts(main, profile string, me tellRow) string {
 	if err != nil {
 		return fmt.Sprintf("profile: the sessions could not be listed: a running dispatcher there needs a restart: %s\n", owner)
 	}
-	at, _ := repo.MainCheckout(repo.RealPath(me.Path))
-	own := spawnOwn(main) != "" || me.Path != "" && at != "" && repo.SamePath(at, main)
+	own := ownRepo(main, me)
 	var out strings.Builder
 	elsewhere := false
 	for _, s := range sessions {

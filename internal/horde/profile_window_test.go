@@ -49,7 +49,7 @@ func TestProfileSetAsksTheOwner(t *testing.T) {
 		{"Regenerable", "none", "backend/gen.txt -> make gen", "horde gate runs",
 			map[string]string{"backend/gen.txt": "has no", "/a -> make": "absolute path", "None": "None"}, map[string]string{"backend/g -> sh docs/gen.sh": "could write"}},
 		{"Ship command", "none", "make ship {pr}", "horde ship runs",
-			map[string]string{"make ship <!-- x": "<!--", "TODO": "TODO", "'a' b 'c'": "quotes"}, map[string]string{"docs/ship.sh {pr}": "could write"}},
+			map[string]string{"make ship\tx": "character", "make ship <!-- x": "<!--", "TODO": "TODO", "'a' b 'c'": "quotes"}, map[string]string{"docs/ship.sh {pr}": "could write"}},
 		{"Code dirs", "backend, *.go", "backend, *.go, extra", "may not write",
 			map[string]string{"../x": "clean path", "backend/*.py": "one path", ",": "no entry"}, map[string]string{"backend": "main.go", "none": "nothing closed"}},
 		{"Open dirs", "docs, .horde", "docs, .horde, notes", "may write",
@@ -213,6 +213,8 @@ func TestProfileSetCallersAndRestarts(t *testing.T) {
 			writeJSONFile(t, filepath.Join(f.dir, "sessions.json"), rows)
 			caller := "session chief (agent-deck profile personal)"
 			switch who {
+			case "other profile": // its own repository, with dispatchers of the other profile
+				t.Chdir(main)
 			case "dispatcher":
 				t.Setenv(beckRepoEnv, main)
 				t.Chdir(main)
@@ -264,6 +266,54 @@ func TestProfileSetShipCommandAsItRuns(t *testing.T) {
 	}
 	if got := testkit.Read(t, p); got != "# profile\nDispatcher: off\n" {
 		t.Errorf("profile: %s", got)
+	}
+}
+
+// the readers find a key by its exact spelling: a yes for a line they do not see would set nothing
+func TestProfileSetLineTheReadersMiss(t *testing.T) {
+	for key, value := range map[string]string{"Regenerable": "backend/gen.txt -> make gen", "Post-accept paths": "docs/**", "Ship command": "make ship", "Docker": "clean-up acme-*"} {
+		text := "Dispatcher: off\n" + strings.ToLower(key) + ": none\n"
+		f, _, main, p := windowRepo(t, text)
+		if code, out := profileSet(main, key, value); code != 1 || !strings.Contains(out, "by hand") || f.asked() != "" {
+			t.Errorf("%s: exit %d: %s", key, code, out)
+		}
+		if got := testkit.Read(t, p); got != "# profile\n"+text {
+			t.Errorf("%s: profile %s", key, got)
+		}
+	}
+}
+
+// the settings on disk may be newer than the running dispatcher (a refused restart makes them anew): the same set again
+// still names the restart
+func TestProfileSetNamesTheRestartAgain(t *testing.T) {
+	f, own, main, _ := windowRepo(t, beckOnKeys)
+	row := wakeRow("d-1", filepath.Base(main)+"-dispatcher", main, "idle")
+	allowRows(t, f, own, row)
+	row["profile"] = "personal"
+	writeJSONFile(t, filepath.Join(f.dir, "sessions.json"), []any{row})
+	for range 2 {
+		if code, out := profileSet(main, "Docker", "clean-up acme-*"); code != 0 || !strings.Contains(out, "--restart") {
+			t.Errorf("exit %d: %s", code, out)
+		}
+	}
+}
+
+// a session of another agent-deck profile gets no window for a repository of this one, dispatcher or not; its own
+// repository stays open to it even with sessions of both profiles there
+func TestProfileSetPlainSessionOfAnotherProfile(t *testing.T) {
+	f, own, main, p := windowRepo(t, beckOnKeys)
+	before := testkit.Read(t, p)
+	testkit.Write(t, filepath.Join(f.dir, "sessions.json"), `[{"id":"w-1","title":"secret-title","path":"`+main+`","profile":"work"}]`)
+	if code, out := profileSet(main, "Docker", "clean-up acme-*"); code != 1 || !strings.Contains(out, "another agent-deck profile") || strings.Contains(out, "secret-title") || f.asked() != "" || testkit.Read(t, p) != before {
+		t.Errorf("exit %d: %s", code, out)
+	}
+	if err := os.MkdirAll(filepath.Join(own, ".horde"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, filepath.Join(own, ".horde", "profile.md"), "Dispatcher: off\nDocker: none\n")
+	testkit.Write(t, filepath.Join(f.dir, "sessions.json"), `[{"id":"w-1","title":"x","path":"`+own+`","profile":"work"}]`)
+	if code, out := profileSet(own, "Docker", "clean-up acme-*"); code != 0 || f.asked() == "" {
+		t.Errorf("own: exit %d: %s", code, out)
 	}
 }
 
