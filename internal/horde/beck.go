@@ -870,7 +870,7 @@ func (r beckRow) session() deck.DeckSession {
 
 // live asks deck.Live, which reads the profile's statuses itself.
 func (r beckRow) live() (bool, error) {
-	return (&deck.Deck{Profiles: map[string]deck.DeckProfile{}}).Live(r.session())
+	return (&deck.Deck{Profiles: map[string]deck.DeckProfile{}, Reread: true}).Live(r.session())
 }
 
 // beckTitled are the sessions of profile, in any state, with one of titles.
@@ -889,8 +889,13 @@ func beckRows(profile string) ([]beckRow, error) {
 	if err != nil {
 		return nil, fmt.Errorf("cannot list agent-deck sessions: %v", err)
 	}
+	var ids []string
 	for i := range rows {
 		rows[i].profile = profile
+		ids = append(ids, rows[i].ID)
+	}
+	if err := deck.CheckOwnRow(profile, ids); err != nil {
+		return nil, err
 	}
 	return rows, nil
 }

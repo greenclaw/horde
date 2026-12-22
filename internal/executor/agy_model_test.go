@@ -21,7 +21,7 @@ func agyModelRig(t *testing.T, bar string) *menuRig {
 printf '%s\n' "$*" >> "$FAKE/deck.log"
 if [ "$1" = "-p" ]; then shift 2; fi
 case "$1 $2" in
-`+testkit.DeckProfileCase+`"list --json") if [ "$3" = "-all" ]; then cat "$FAKE/all.json"; else cat "$FAKE/profile.json"; fi ;;
+`+testkit.DeckProfileCase+`"list --json") if [ "$3" = "-all" ]; then `+testkit.CatWithSelf(`"$FAKE/all.json"`)+`; else cat "$FAKE/profile.json"; fi ;;
 "session show") echo '{"id":"sess-1","tool":"antigravity","model":""}' ;;
 "session send") cat >> "$FAKE/sent.txt"; [ -f "$FAKE/send.fail" ] && { echo boom >&2; exit 1; }; [ -f "$FAKE/pane-after.txt" ] && cp "$FAKE/pane-after.txt" "$FAKE/pane.txt"; echo '{"delivery":"submitted"}' ;;
 *) exit 2 ;;

@@ -207,6 +207,9 @@ func collectTaskStatus(dir string, brief report.BriefInfo) statusView {
 	} else {
 		v.session = fmt.Sprintf("%s (title=%s, profile=%s)", sess.ID, sess.Title, sess.Profile)
 		row, rowErr := readStatusProfileRow(sess)
+		if rowErr == nil {
+			row = deck.SettleError(row, func() (StatusProfileRow, error) { return readStatusProfileRow(sess) })
+		}
 		v.sess, v.row, sessErr = sess, row, rowErr
 		if row.Path == "" {
 			row.Path = tree

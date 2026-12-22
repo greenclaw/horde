@@ -66,7 +66,8 @@ func isolateHome(dir string) {
 	// On Linux these override the HOME-based user dirs (os.UserConfigDir, os.UserCacheDir, repo.DataDir, git's
 	// config); with them unset every such dir falls under the new HOME.
 	for _, k := range []string{"XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME",
-		"HORDE_BECK_REPO"} { // tests run from a beck must not take its refusals and notes
+		"HORDE_BECK_REPO",         // tests run from a beck must not take its refusals and notes
+		"AGENTDECK_INSTANCE_ID"} { // a fake agent-deck does not list the session the tests run in
 		os.Unsetenv(k)
 	}
 	claude := filepath.Join(dir, ".claude")
@@ -109,6 +110,15 @@ func hermeticGit(dir string) {
 		panic(err)
 	}
 	os.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+// CatWithSelf is the shell command of a fake agent-deck's `list --json -all`: it prints file (a shell word, one JSON array
+// that starts its line with "[") with a row for the calling session added when it lacks one, since horde requires to see
+// itself. The row's profile is one no list is asked for, so a profile's own listing need not hold it.
+func CatWithSelf(file string) string {
+	const row = `{\"id\":\"$AGENTDECK_INSTANCE_ID\",\"profile\":\"elsewhere\"}`
+	return `if [ -z "$AGENTDECK_INSTANCE_ID" ] || grep -q "\"id\":\"$AGENTDECK_INSTANCE_ID\"" ` + file + `; then cat ` + file +
+		`; else sed -e "s/^\[\]\$/[` + row + `]/" -e t -e "s/^\[/[` + row + `,/" ` + file + `; fi`
 }
 
 // RealGit is resolved before any rig puts the logging wrapper first on PATH; a second rig must not wrap the wrapper.
