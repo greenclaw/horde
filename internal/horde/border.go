@@ -15,6 +15,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/greenclaw/horde/internal/repo"
@@ -110,25 +111,39 @@ func borderRefusal(p tellPlan, deadline time.Time) string {
 	if !b.shares(open.Path) {
 		return fmt.Sprintf("the project of session %q (profile %s) is not in shared_projects of %s", open.Title, openProfile, borderFile)
 	}
+	if !plainTitle(p.caller.Title) || !plainTitle(p.target.Title) { // one leaves in the first line, both stand in the dialog
+		return "the title of one of the two sessions is over 200 characters or holds a line break or another control character"
+	}
 	if n := utf8.RuneCountInString(p.text); n > b.MaxChars {
 		return fmt.Sprintf("the message has %d characters, max_chars of %s allows %d", n, borderFile, b.MaxChars)
 	}
-	if why := leakRefusal(p.text, deadline); why != "" {
+	if why := leakRefusal(p.signed(), deadline); why != "" {
 		return why
 	}
 	if !leaving {
 		return ""
 	}
-	line, err := b.namedAt(p.text)
-	if err != nil {
-		return fmt.Sprintf("cannot check the text for paths under protected_dir: %v", err)
-	} else if line > 0 {
+	inTitle, err := b.namedAt(p.caller.Title)
+	line, err2 := b.namedAt(p.text)
+	switch {
+	case err != nil || err2 != nil:
+		return fmt.Sprintf("cannot check the message for paths under protected_dir: %v", errors.Join(err, err2))
+	case inTitle > 0:
+		return fmt.Sprintf("the title of the calling session, which the first line tells, names a path under protected_dir of %s", borderFile)
+	case line > 0:
 		return fmt.Sprintf("line %d of the message names a path under protected_dir of %s", line, borderFile)
 	}
 	if err := askOwner(p, deadline); err != nil {
 		return fmt.Sprintf("the owner did not say yes to this message: %v", err)
 	}
 	return ""
+}
+
+// plainTitle: one line, no control or invisible formatting character (a direction mark reorders the line), of sane length.
+func plainTitle(title string) bool {
+	return utf8.RuneCountInString(title) <= 200 && !strings.ContainsFunc(title, func(r rune) bool {
+		return unicode.In(r, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp)
+	})
 }
 
 // shares tells whether path lies in a shared main checkout or a worktree of it, by the git directory it belongs to, read
@@ -178,8 +193,9 @@ func leakRefusal(text string, deadline time.Time) string {
 }
 
 // namedAt is the first line of text that names protected_dir or a path under it, 0 when none does: the directory as
-// written and with symlinks resolved, absolute or from ~, $HOME or ${HOME}, in any case (macOS file names ignore it).
-// ponytail: literal spellings only, not ~user, /./ or escaped blanks; the owner reads the text after this check.
+// written and with symlinks resolved, absolute or from ~, ~user, $HOME or ${HOME}, in any case (macOS file names ignore it),
+// also when the line quotes, escapes or percent-encodes parts of it or holds // or /./.
+// ponytail: a path through .. or another variable passes; the owner reads the text after this check.
 func (b border) namedAt(text string) (int, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -190,7 +206,7 @@ func (b border) namedAt(text string) (int, error) {
 		names = append(names, regexp.QuoteMeta(d))
 		for _, h := range []string{filepath.Clean(home), repo.RealPath(home)} {
 			if rel, err := filepath.Rel(h, d); err == nil && rel != ".." && !strings.HasPrefix(rel, "../") {
-				for _, v := range []string{"~", "$HOME", "${HOME}"} {
+				for _, v := range []string{"~", "~" + filepath.Base(h), "$HOME", "${HOME}"} {
 					names = append(names, regexp.QuoteMeta(filepath.Join(v, rel)))
 				}
 			}
@@ -200,11 +216,23 @@ func (b border) namedAt(text string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	at := re.FindStringIndex(text)
-	if at == nil {
-		return 0, nil
+	for i, line := range strings.Split(text, "\n") {
+		if re.MatchString(line) || re.MatchString(plainPath(line)) {
+			return i + 1, nil
+		}
 	}
-	return 1 + strings.Count(text[:at[0]], "\n"), nil
+	return 0, nil
+}
+
+var percentRe, slashRe = regexp.MustCompile("%[0-9a-fA-F]{2}"), regexp.MustCompile("/(\\.?/)+")
+
+// plainPath is line with percent codes decoded, quotes and backslashes dropped, and // and /./ read as one slash.
+func plainPath(line string) string {
+	line = percentRe.ReplaceAllStringFunc(line, func(c string) string {
+		n, _ := strconv.ParseUint(c[1:], 16, 8)
+		return string([]byte{byte(n)})
+	})
+	return slashRe.ReplaceAllString(strings.NewReplacer("\"", "", "'", "", "`", "", "\\", "").Replace(line), "/")
 }
 
 // borderDialog shows argv (sender, receiver, text, seconds) in a macOS alert and prints yes, no or timeout. The text is an

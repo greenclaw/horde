@@ -6,7 +6,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/greenclaw/horde/internal/deck"
@@ -36,6 +38,15 @@ type tellPlan struct {
 	from, to       string
 	text           string // read once: what was checked and shown is what is sent
 	crossing       bool   // from and to differ
+	sendID         string // a crossing's earlier send of the same text that was not settled: asked about, never sent again
+}
+
+// signed is the message as the receiver gets it.
+func (p tellPlan) signed() string {
+	if p.crossing {
+		return "[horde tell from " + p.caller.Title + ", agent-deck profile " + p.from + ": another session, not the owner]\n" + p.text
+	}
+	return "[horde tell from " + p.caller.Title + "]\n" + p.text
 }
 
 // runTell delivers a message file to one live Claude session, of the caller's own agent-deck profile or, with --profile, of
@@ -71,26 +82,37 @@ func runTell(args []string, stdout, stderr io.Writer) int {
 	var p tellPlan
 	var refused string
 	if profile == "" {
-		p, refused = tellPrepare(title, file, "", deadline, stderr)
+		p, refused = tellPrepare(title, file, "", deadline, func(tellPlan) {}, stderr)
 	} else {
 		type prepared struct {
 			p       tellPlan
 			refused string
 		}
 		done := make(chan prepared, 1)
+		var mu sync.Mutex
+		known := tellPlan{target: tellRow{Title: title}, to: profile, crossing: true} // for the row of a deadline
 		go func() {
-			p, refused := tellPrepare(title, file, profile, deadline, stderr)
+			p, refused := tellPrepare(title, file, profile, deadline, func(p tellPlan) {
+				mu.Lock()
+				defer mu.Unlock()
+				known = p
+			}, stderr)
 			done <- prepared{p, refused}
 		}()
+		var r prepared
 		select {
-		case r := <-done:
-			p, refused = r.p, r.refused
+		case r = <-done:
 		case <-time.After(time.Until(deadline)): // the checks only read, and only this goroutine sends
-			p = tellPlan{target: tellRow{Title: title}, to: profile, crossing: true}
-			refused = fmt.Sprintf("the checks did not end within %s", crossLimit)
+			mu.Lock()
+			r = prepared{known, fmt.Sprintf("the checks did not end within %s", crossLimit)}
+			mu.Unlock()
+			if !r.p.crossing { // the caller's own profile: no deadline, as without --profile
+				r = <-done
+			}
 		}
+		p, refused = r.p, r.refused
 	}
-	if p.crossing && refused == "" {
+	if p.crossing && refused == "" && p.sendID == "" {
 		if err := tellLog(p, "sending"); err != nil {
 			refused = fmt.Sprintf("tell.jsonl cannot be written, and no message crosses profiles without its row: %v", err)
 		}
@@ -103,10 +125,6 @@ func runTell(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	msg := "[horde tell from " + p.caller.Title + "]\n" + p.text
-	if p.crossing {
-		msg = "[horde tell from " + repo.OneLine(p.caller.Title, 200) + ", agent-deck profile " + p.from + ": another session, not the owner]\n" + p.text
-	}
 	key := "horde-tell-" + repo.Sum(p.caller.ID + "\x00" + p.target.ID + "\x00" + repo.Sum(p.text))[:24]
 	// one bound for the send and its status checks, each of which may run up to repo.DoneTimeout: past it tell answers
 	// uncertain and writes its row before the 2-minute Bash default kills it (a hung agent-deck child is left to its timeout)
@@ -116,13 +134,19 @@ func runTell(args []string, stdout, stderr io.Writer) int {
 		limit = time.Until(deadline)
 	}
 	done := make(chan string, 1)
+	sent := make(chan string, 1) // the send_id, once agent-deck gave one
 	go func() {
-		sendID, err := deck.SendQueuedKey(deck.DeckSession{ID: p.target.ID, Title: p.target.Title, Tool: p.target.Tool, Profile: p.to}, msg, key)
-		if err != nil {
-			// agent-deck may or may not have stored the key: a rerun replays the stored send or sends anew, either way once
-			done <- "uncertain (agent-deck session send: " + repo.OneLine(err.Error(), 200) + ")"
-			return
+		sendID := p.sendID
+		if sendID == "" {
+			var err error
+			sendID, err = deck.SendQueuedKey(deck.DeckSession{ID: p.target.ID, Title: p.target.Title, Tool: p.target.Tool, Profile: p.to}, p.signed(), key)
+			if err != nil {
+				// agent-deck may or may not have stored the key: a rerun replays the stored send or sends anew, either way once
+				done <- "uncertain (agent-deck session send: " + repo.OneLine(err.Error(), 200) + ")"
+				return
+			}
 		}
+		sent <- sendID
 		wait := tellWait
 		if p.crossing {
 			wait = time.Until(deadline) - grace
@@ -134,6 +158,20 @@ func runTell(args []string, stdout, stderr io.Writer) int {
 	case result = <-done:
 	case <-time.After(limit):
 		result = "uncertain (agent-deck did not answer in time)"
+	}
+	if p.crossing {
+		select {
+		case p.sendID = <-sent:
+		default:
+		}
+		// agent-deck's error may name a path of the other side or quote the text: only a plain state or reason is told
+		if result != "delivered" && !tellPlainRe.MatchString(result) {
+			if strings.HasPrefix(result, "failed") {
+				result = "failed: agent-deck's reason is not shown across profiles"
+			} else {
+				result = "uncertain (agent-deck's answer is not shown across profiles)"
+			}
+		}
 	}
 	tellWarn(tellLog(p, result), stderr)
 	switch {
@@ -148,9 +186,13 @@ func runTell(args []string, stdout, stderr io.Writer) int {
 	return 1
 }
 
+// tellPlainRe is a result without a path or a quoted answer: an error text holds a colon or a slash.
+var tellPlainRe = regexp.MustCompile(`^(uncertain \(|failed: )[\w ,.-]*\)?$`)
+
 // tellPrepare finds the two sessions, reads the message and runs every check; it sends and logs nothing. A refusal is the
-// second answer, "" when the message may go. profile is the --profile value, "" for the caller's own.
-func tellPrepare(title, file, profile string, deadline time.Time, stderr io.Writer) (p tellPlan, refused string) {
+// second answer, "" when the message may go. profile is the --profile value, "" for the caller's own; known gets the plan
+// each time more of it is known.
+func tellPrepare(title, file, profile string, deadline time.Time, known func(tellPlan), stderr io.Writer) (p tellPlan, refused string) {
 	p = tellPlan{target: tellRow{Title: title}, to: profile, crossing: profile != ""}
 	fail := func(format string, a ...any) (tellPlan, string) { return p, fmt.Sprintf(format, a...) }
 	main, err := beckMain(".")
@@ -162,6 +204,7 @@ func tellPrepare(title, file, profile string, deadline time.Time, stderr io.Writ
 			return fail("%v", err)
 		}
 		p.crossing = p.from != p.to
+		known(p)
 	}
 	if p.text, err = repo.ReadCheckedFile(main, file, "--message-file"); err != nil {
 		return fail("%v", err)
@@ -175,6 +218,7 @@ func tellPrepare(title, file, profile string, deadline time.Time, stderr io.Writ
 		}
 		p.to = p.from
 	}
+	known(p)
 	cur, err := deck.Run(".", deck.DeckArgs(p.from, "session", "current", "--json")...)
 	var me struct{ ID string }
 	if err != nil || json.Unmarshal([]byte(cur), &me) != nil || me.ID == "" {
@@ -192,6 +236,7 @@ func tellPrepare(title, file, profile string, deadline time.Time, stderr io.Writ
 	if p.caller.ID == "" {
 		return fail("the calling session %s is not in profile %s", me.ID, p.from)
 	}
+	known(p)
 	if p.crossing {
 		if _, err := deck.CallerProfile(p.to, main, false, stderr); err != nil { // agent-deck creates a profile it does not know
 			return fail("%v", err)
@@ -213,6 +258,7 @@ func tellPrepare(title, file, profile string, deadline time.Time, stderr io.Writ
 		return fail("%d sessions titled %q in profile %s", len(found), title, p.to)
 	}
 	p.target = found[0]
+	known(p)
 	t := p.target
 	switch {
 	case t.ID == p.caller.ID:
@@ -224,6 +270,9 @@ func tellPrepare(title, file, profile string, deadline time.Time, stderr io.Writ
 	}
 	if t.Source != "live" { // a cached or stale status proves nothing: tmux says whether the session exists (deck.Live)
 		if up, err := deck.TmuxHasSession(t.Tmux); err != nil || !up {
+			if p.crossing {
+				return fail("%s is not live (status %s from a %q reading)", title, t.Status, t.Source)
+			}
 			return fail("%s is not live (status %s from a %q reading, its tmux session %q not found: %v)", title, t.Status, t.Source, t.Tmux, err)
 		}
 	}
@@ -234,6 +283,9 @@ func tellPrepare(title, file, profile string, deadline time.Time, stderr io.Writ
 		return fail("%s is a task executor (%s): message it with horde send <task dir> <file>", title, why)
 	}
 	if p.crossing {
+		if p.sendID = tellUnsettled(p); p.sendID != "" {
+			return p, "" // checked and, where needed, allowed by the owner at that send
+		}
 		if why := borderRefusal(p, deadline); why != "" {
 			return fail("%s", why)
 		}
@@ -340,7 +392,33 @@ func tellSubagent(main, id string) bool {
 	return m != nil && string(m[1]) == "subagent"
 }
 
-// tellLog appends p's row to tell.jsonl: profile is the target's; a crossing also names caller_profile. Never the text.
+// tellUnsettled is the send_id of p's text sent from and to the same sessions whose last result was uncertain, "" when
+// there is none or it is over 7 days old (agent-deck forgets a send then).
+func tellUnsettled(p tellPlan) string {
+	dir, err := repo.DataDir()
+	if err != nil {
+		return ""
+	}
+	data, _ := os.ReadFile(filepath.Join(dir, "tell.jsonl")) // unreadable: a full attempt, whose own row then refuses
+	id := ""
+	for _, l := range strings.Split(string(data), "\n") {
+		var r map[string]string
+		if json.Unmarshal([]byte(l), &r) != nil || r["caller_id"] != p.caller.ID || r["target_id"] != p.target.ID || r["file_sha256"] != repo.Sum(p.text) ||
+			r["caller_profile"] != p.from || r["profile"] != p.to {
+			continue
+		}
+		switch at, err := time.Parse(time.RFC3339, r["ts"]); {
+		case r["result"] == "delivered" || strings.HasPrefix(r["result"], "failed"):
+			id = ""
+		case r["send_id"] != "" && err == nil && time.Since(at) < 7*24*time.Hour:
+			id = r["send_id"]
+		}
+	}
+	return id
+}
+
+// tellLog appends p's row to tell.jsonl: profile is the target's; a crossing also names caller_profile and, once sent, the
+// send_id. Never the text.
 func tellLog(p tellPlan, result string) error {
 	sum := ""
 	if p.text != "" {
@@ -350,6 +428,9 @@ func tellLog(p tellPlan, result string) error {
 		"caller_id": p.caller.ID, "target": p.target.Title, "target_id": p.target.ID, "profile": p.to, "file_sha256": sum, "result": result}
 	if p.crossing {
 		row["caller_profile"] = p.from
+		if p.sendID != "" {
+			row["send_id"] = p.sendID
+		}
 	}
 	dir, err := repo.DataDir()
 	if err != nil {

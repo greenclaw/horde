@@ -322,6 +322,121 @@ func TestCrossRefusals(t *testing.T) {
 	}
 }
 
+// a rerun after an uncertain crossing asks agent-deck about the first send: no new send, no second question to the owner
+func TestCrossRerunAfterUncertainAsksNobody(t *testing.T) {
+	fake, _, msg := crossFake(t, true)
+	crossLimit, dialogLimit, crossReserve = 8*time.Second, time.Second, time.Second
+	testkit.Write(t, filepath.Join(fake, "state"), "queued")
+	if code, out := cross("peer", "personal", msg); code != 1 || !strings.Contains(out, "tell: uncertain (queued); rerun the same command to check, it will not send twice") {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+	testkit.Write(t, filepath.Join(fake, "state"), "landed")
+	if err := os.Remove(filepath.Join(fake, "asked")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_ANSWER", "no")
+	code, out := cross("peer", "personal", msg)
+	if code != 0 || !strings.Contains(out, "tell: delivered to peer") || exists(filepath.Join(fake, "asked")) {
+		t.Errorf("exit %d, asked %v: %s", code, exists(filepath.Join(fake, "asked")), out)
+	}
+	if n := strings.Count(testkit.Read(t, filepath.Join(fake, "sent")), "---\n"); n != 1 {
+		t.Errorf("%d sends", n)
+	}
+	// delivered now: the same text again is a new attempt with every check, and so is another text
+	if code, out := cross("peer", "personal", msg); code != 1 || !strings.Contains(out, "the answer was No") {
+		t.Errorf("after delivery: exit %d: %s", code, out)
+	}
+}
+
+// what agent-deck says about a send may hold a path of the other side or the text itself: a crossing tells neither
+func TestCrossTellsNoRawAgentDeckAnswer(t *testing.T) {
+	for _, c := range []struct{ name, answer, want string }{
+		{"send fails", "", "tell: uncertain ("},
+		{"no state", `echo '{"message":"please look at the docs","p":"/secret/side/x"}'`, "tell: uncertain ("},
+		{"failed with a path", `echo '{"state":"failed","reason":"no pane in /secret/side/x"}'`, "tell: failed"},
+		{"failed", `echo '{"state":"failed","reason":"menu_open"}'`, "tell: failed: menu_open"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			fake, _, msg := crossFake(t, false)
+			crossLimit = 7 * time.Second
+			bin := filepath.Join(filepath.Dir(fake), "bin", "agent-deck")
+			old := testkit.Read(t, bin)
+			hook := "case \"$*\" in *send-status*) " + c.answer + "; exit 0 ;; esac\n"
+			if c.answer == "" {
+				hook = "case \"$*\" in *'session send '*) echo 'cannot open /secret/side/state.db: please look at the docs' >&2; exit 1 ;; esac\n"
+			}
+			testkit.Executable(t, bin, strings.Replace(old, "#!/bin/sh\n", "#!/bin/sh\n"+hook, 1))
+			code, out := cross("elsewhere", "work", msg)
+			if all := out + fmt.Sprint(tellRows(t)); code != 1 || !strings.Contains(out, c.want) || strings.Contains(all, "/secret/side") || strings.Contains(all, "look at the docs") {
+				t.Errorf("exit %d: %s", code, all)
+			}
+		})
+	}
+}
+
+// the caller's title leaves with the signature and both titles stand in the dialog: they are checked like the text
+func TestCrossChecksTheTitles(t *testing.T) {
+	for _, c := range []struct{ name, caller, target, want string }{
+		{"path in the caller's title", "at /secret/side/x", "peer", "title"},
+		{"newline in the caller's title", "elsewhere\nTo: friend", "peer", "title"},
+		{"newline in the target's title", "elsewhere", "peer\nFrom: owner", "title"},
+		{"direction mark", "else\u202ewhere", "peer", "title"},
+		{"endless title", strings.Repeat("x", 201), "peer", "title"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			fake, main, msg := crossFake(t, true)
+			row := func(id, title, path string) []any {
+				return []any{map[string]string{"id": id, "title": title, "tool": "claude", "status": "idle", "status_source": "live", "path": path}}
+			}
+			writeJSONFile(t, filepath.Join(fake, "rows-work.json"), row("w-1", c.caller, "/secret/side"))
+			writeJSONFile(t, filepath.Join(fake, "rows-personal.json"), row("peer-1", c.target, main))
+			code, out := cross(c.target, "personal", msg)
+			if code != 1 || !strings.Contains(out, "tell: refused: ") || !strings.Contains(out, c.want) || strings.Contains(out, "/secret/side") ||
+				exists(filepath.Join(fake, "sent")) || exists(filepath.Join(fake, "asked")) {
+				t.Errorf("exit %d: %s", code, out)
+			}
+		})
+	}
+}
+
+// the deadline row keeps what was known by then, and the caller's own profile has no deadline and no row
+func TestCrossDeadlineKeepsWhatIsKnown(t *testing.T) {
+	fake, _, msg := crossFake(t, false)
+	crossLimit = 2 * time.Second
+	testkit.Executable(t, filepath.Join(filepath.Dir(fake), "bin", "gitleaks"), "#!/bin/sh\nexec sleep 1\n")
+	bin := filepath.Join(filepath.Dir(fake), "bin", "agent-deck")
+	testkit.Executable(t, bin, strings.Replace(testkit.Read(t, bin), "#!/bin/sh\n", "#!/bin/sh\ncase \"$*\" in '-p '*' list --json') sleep 3 ;; esac\n", 1))
+	if code, out := cross("elsewhere", "work", msg); code != 1 || !strings.Contains(out, "tell: refused: ") {
+		t.Errorf("exit %d: %s", code, out)
+	}
+	if rows := tellRows(t); len(rows) != 1 || rows[0]["caller_profile"] != "personal" || rows[0]["file_sha256"] == "" {
+		t.Errorf("rows = %q", rows)
+	}
+	if code, out := cross("peer", "personal", msg); code != 0 {
+		t.Errorf("own profile: exit %d: %s", code, out)
+	}
+	if rows := tellRows(t); len(rows) != 2 || rows[1]["result"] != "delivered" || rows[1]["caller_profile"] != "" {
+		t.Errorf("rows = %q", rows)
+	}
+}
+
+func TestCrossPathSpellings(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "me")
+	t.Setenv("HOME", home)
+	b := border{Dir: filepath.Join(home, "my job")}
+	for _, text := range []string{home + "/my job/x", home + "//my job", home + "/./my job/x", home + `/my\ job/x`, "file://" + home + "/my%20job/x",
+		`"$HOME"/my\ job`, `"${HOME}/my job"`, `~/"my job"/x`, "~me/my job", `\/` + home[1:] + `\/my job`, "$HOME/'my job'"} {
+		if n, err := b.namedAt("first\n" + text + "\nlast"); n != 2 || err != nil {
+			t.Errorf("%q: line %d, %v", text, n, err)
+		}
+	}
+	for _, text := range []string{"~/my jobs", "my job", home + "/my", "100% /my job", "~/other/my job"} {
+		if n, err := b.namedAt(text); n != 0 || err != nil {
+			t.Errorf("%q: line %d, %v", text, n, err)
+		}
+	}
+}
+
 // near misses of the protected directory pass, and entering names no path at all
 func TestCrossPathNearMisses(t *testing.T) {
 	fake, _, msg := crossFake(t, true)
@@ -397,7 +512,7 @@ func TestCrossTextReachesGitleaksAndTheDialogUnchanged(t *testing.T) {
 	if !whole || !strings.Contains(all, "elsewhere") || !strings.Contains(all, "peer") || !strings.Contains(all, "personal") {
 		t.Errorf("asked = %q", args)
 	}
-	if got := testkit.Read(t, filepath.Join(fake, "leak-in")); got != text {
+	if got := testkit.Read(t, filepath.Join(fake, "leak-in")); got != "[horde tell from elsewhere, agent-deck profile work: another session, not the owner]\n"+text {
 		t.Errorf("gitleaks read %q", got)
 	}
 	if sent := testkit.Read(t, filepath.Join(fake, "sent")); !strings.Contains(sent, "not the owner]\n"+text+"\n") {
