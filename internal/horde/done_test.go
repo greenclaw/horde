@@ -85,7 +85,7 @@ esac
 		"agent-deck": `echo "agent-deck $*" >> "$FAKE/log"
 [ "$1" != -p ] || shift 2
 case "$1 $2" in
-` + testkit.DeckProfileCase + `"list --json") [ "$3" = -all ] && [ -z "$FAKE_LIST_FAIL" ] || exit 1; cat "$FAKE/sessions.json" ;;
+` + testkit.DeckProfileCase + `"list --json") [ "$3" = -all ] && [ -z "$FAKE_LIST_FAIL" ] || exit 1; ` + testkit.CatWithSelf(`"$FAKE/sessions.json"`) + ` ;;
 "session stop") [ -z "$FAKE_DIRTY_ON_STOP" ] || echo late > "$FAKE_TREE/late.txt"
   [ -z "$FAKE_STOP_FAIL" ] || { echo "Error: session 'T1' is not running" >&2; exit 1; } ;;
 "remove "*) [ -z "$FAKE_REMOVE_FAIL" ] || { echo "remove refused" >&2; exit 1; }
@@ -166,6 +166,20 @@ func (r *doneRig) untouched(name, out string) {
 	if !r.hasTree() || !r.hasBranch() {
 		r.t.Errorf("%s: tree %v branch %v:\n%s", name, r.hasTree(), r.hasBranch(), out)
 	}
+}
+
+// linkAll links the programs a fake needs into bin, before PATH is cut down to it.
+func linkAll(bin string, names ...string) error {
+	for _, n := range names {
+		p, err := exec.LookPath(n)
+		if err == nil {
+			err = os.Symlink(p, filepath.Join(bin, n))
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func lastOf(out string) string {
@@ -357,7 +371,7 @@ func TestDoneWithoutAgentDeckRowChecksTmuxPanes(t *testing.T) {
 			t.Fatal(err)
 		}
 		bin := filepath.Dir(fake)
-		if err := errors.Join(os.Remove(fake), os.Symlink(cat, filepath.Join(bin, "cat"))); err != nil {
+		if err := errors.Join(os.Remove(fake), os.Symlink(cat, filepath.Join(bin, "cat")), linkAll(bin, "grep", "sed")); err != nil {
 			t.Fatal(err)
 		}
 		t.Setenv("PATH", bin) // no real tmux behind the fake one

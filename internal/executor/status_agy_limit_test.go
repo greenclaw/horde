@@ -54,9 +54,10 @@ fi
 case "$1 $2" in
 `+testkit.DeckProfileCase+`"list --json")
   if [ "$3" = "-all" ]; then
-    cat "$FAKE/all.json"
+    `+testkit.CatWithSelf(`"$FAKE/all.json"`)+`
   else
     cat "$FAKE/profile.json"
+    [ ! -f "$FAKE/next.json" ] || mv "$FAKE/next.json" "$FAKE/profile.json"
   fi
   ;;
 "session output")

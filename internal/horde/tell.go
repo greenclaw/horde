@@ -309,6 +309,13 @@ func tellList(profile string) ([]tellRow, error) {
 	if err == nil {
 		err = json.Unmarshal([]byte(list), &rows)
 	}
+	if err == nil {
+		var ids []string
+		for _, r := range rows {
+			ids = append(ids, r.ID)
+		}
+		err = deck.CheckOwnRow(profile, ids)
+	}
 	return rows, err
 }
 
