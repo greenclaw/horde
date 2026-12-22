@@ -271,10 +271,11 @@ func dockerCheck(patterns []string, verb, name string, st dockerState) (dockerTa
 			if verb == "remove" && c.State.Running {
 				return dockerTarget{}, fmt.Errorf("%s is running: horde docker stop %s first", name, name)
 			}
-			if verb == "stop" && c.HostConfig.AutoRemove && c.hasAnonymousVolume() { // probed 2026-12-22; a named volume stays
+			goes := c.State.Running && c.HostConfig.AutoRemove    // one that never started stays after a stop (probed 2026-12-22)
+			if verb == "stop" && goes && c.hasAnonymousVolume() { // a named volume stays
 				return dockerTarget{}, fmt.Errorf("%s was started with --rm and has an anonymous volume, which docker would delete for good with the container: an executor stops it", name)
 			}
-			found = append(found, dockerTarget{kind: "container", name: name, id: c.ID, autoRemove: c.HostConfig.AutoRemove})
+			found = append(found, dockerTarget{kind: "container", name: name, id: c.ID, autoRemove: goes})
 		}
 	}
 	for _, i := range st.images {

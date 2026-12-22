@@ -601,14 +601,16 @@ func TestDockerWithholdsForeignNames(t *testing.T) {
 }
 
 // docker deletes a container started with --rm when it stops, its anonymous volumes with it, and keeps the named ones
-// (probed 2026-12-22): the first refuses, the second is said.
+// (probed 2026-12-22): the first refuses, the second is said. One that never started stays, so neither applies.
 func TestDockerStopOfAutoRemoved(t *testing.T) {
 	for _, c := range []struct {
+		running      bool
 		volume, want string
 		code         int
 	}{
-		{strings.Repeat("0a", 32), "anonymous volume", 1},
-		{"shop-task-1_db", "docker removes the container too", 0},
+		{true, strings.Repeat("0a", 32), "anonymous volume", 1},
+		{true, "shop-task-1_db", "docker removes the container too", 0},
+		{false, strings.Repeat("0a", 32), "", 0},
 	} {
 		fake, _ := dockerFake(t, dkTaskPatterns)
 		file := filepath.Join(fake, "containers")
@@ -621,13 +623,14 @@ func TestDockerStopOfAutoRemoved(t *testing.T) {
 			t.Fatal(err)
 		}
 		cs[0]["HostConfig"] = map[string]any{"AutoRemove": true}
+		cs[0]["State"] = map[string]any{"Running": c.running}
 		cs[0]["Mounts"] = []any{map[string]string{"Type": "volume", "Name": c.volume}}
 		if data, err = json.Marshal(cs); err != nil {
 			t.Fatal(err)
 		}
 		testkit.Write(t, file, string(data))
 		code, out := docker("stop", "shop-web-1")
-		if code != c.code || !strings.Contains(out, c.want) {
+		if code != c.code || !strings.Contains(out, c.want) || !c.running && strings.Contains(out, "--rm") {
 			t.Errorf("%s: exit %d: %s", c.volume, code, out)
 		}
 		if _, changes := dockerCalls(t, fake); len(changes) != 1-c.code {
