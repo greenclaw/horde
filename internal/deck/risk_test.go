@@ -1,6 +1,11 @@
 package deck
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
 
 func noRereadWait(t *testing.T) {
 	old := ErrorRereadWait
@@ -57,5 +62,27 @@ func TestLiveRereadsASecondSession(t *testing.T) {
 				t.Errorf("s2 live = %v, %v", live, err)
 			}
 		})
+	}
+}
+
+// The sessions a spent reread found in error still skip new ones after another session rereads and recovers.
+func TestLiveKeepsStoodAcrossAReread(t *testing.T) {
+	noRereadWait(t)
+	rows := func(b string) string {
+		return `[{"id":"a","status":"error","status_source":"live"},{"id":"b","status":"` + b + `","status_source":"live"},{"id":"c","status":"error","status_source":"live"}]`
+	}
+	dir := fakeListDeck(t, "[]", rows("running"), rows("running"), rows("running"), rows("error"), rows("running"))
+	d := &Deck{Profiles: map[string]DeckProfile{}, Reread: true}
+	for _, id := range []string{"a", "b", "c"} {
+		if live, err := d.Live(DeckSession{ID: id, Profile: "personal"}); err != nil || live != (id == "b") {
+			t.Errorf("%s live = %v, %v", id, live, err)
+		}
+	}
+	read, err := os.ReadFile(filepath.Join(dir, "n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.TrimSpace(string(read)); n != "5" {
+		t.Errorf("%s listings, want 5: c waited again", n)
 	}
 }

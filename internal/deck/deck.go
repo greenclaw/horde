@@ -92,7 +92,7 @@ func CheckOwnRow(profile string, ids []string) error {
 }
 
 func selfNotListed(self string) error {
-	return fmt.Errorf("agent-deck list does not show this session itself (%s): either a sandboxed command cannot read agent-deck (run the horde command alone on its line, without a pipe, ; or a variable) or the session was removed (for a cleanup from it: env -u AGENTDECK_INSTANCE_ID horde done <task dir>)", self)
+	return fmt.Errorf("agent-deck list does not show this session itself (%s): a sandboxed command cannot read agent-deck, so run the horde command alone on its line, without a pipe, ; or a variable; only if it says this from there too was the session removed (then, for a cleanup from it: env -u AGENTDECK_INSTANCE_ID horde done <task dir>)", self)
 }
 
 func ReadDeck() (*Deck, error) {
@@ -376,7 +376,8 @@ func (d *Deck) Live(s DeckSession) (bool, error) {
 			}
 			now := liveErrors(next.Rows)
 			maps.DeleteFunc(errored, func(id string, _ bool) bool { return !now[id] })
-			next.stood, p = p.stood, next
+			next.stood = p.stood
+			p = next
 			return row, nil
 		})
 		if r.LiveError() {
