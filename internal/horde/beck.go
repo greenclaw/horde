@@ -116,7 +116,7 @@ var beckExcluded = []string{
 	"horde report *", "horde ship *", "horde close *", "horde done *", "horde adopt *", "horde tasks *", "horde status *",
 	"horde send *", "horde take *", "horde feedback *", "horde remind *", "horde launch *", "horde spawn *", "horde allow *", "horde tell *", "horde digest *", "horde version",
 	"horde ask *", "horde answer *", "horde reject *", "horde withdraw *", "horde questions *", "horde questions",
-	"horde gate *", "horde critique *", "horde review *", "horde model *", "horde profile *", "horde menu *", "horde sync *", "horde sync",
+	"horde gate *", "horde critique *", "horde review *", "horde model *", "horde profile *", "horde menu *", "horde sync *", "horde sync", "horde docker *",
 	"agent-deck list *", "agent-deck session send *", "agent-deck session output *", "agent-deck session show *",
 	"agent-deck session children *", "agent-deck session current *", "agent-deck inbox drain *",
 	"gh pr create *", "gh pr view *", "gh pr list *", "gh pr checks *", "gh issue *", "gh run view *", "gh run list *",
@@ -353,13 +353,17 @@ func beckPlanFirst(main string, m beckMode) (beckPlan, error) {
 	if ship.ShipCommandNone(shipFile) {
 		shipNone = "With Ship command none, push the task branch in its own tree and open the pull request with gh pr create --head <branch>; the project's own ship script runs sandboxed and may fail on git files of other worktrees.\n"
 	}
+	docker := "Docker is closed to you here: give the clean-up of containers and images to an executor, and do not ask the owner to type docker commands.\n"
+	if _, err := dockerPatterns(text); err == nil {
+		docker = "What your executors left in Docker you clean up yourself with horde docker list, horde docker stop <container>... and horde docker remove <container, image name:tag, volume or network>... (this project's names only, volumes and networks only of task trees, a removed volume is gone for good; one bare command per line; raw docker runs sandboxed and fails); do not ask the owner to type docker commands.\n"
+	}
 	p.roleText = fmt.Appendf(nil, "You are the dispatcher of %s (%s), launched by horde dispatcher.\n"+
 		"Product code is closed to you in every tree of this repository (%s, and every untracked entry Open dirs does not list; one created after this start is not covered): the session's sandbox and permission rules refuse any write there, so do not try.\n"+
 		"Hand code changes to executors: write the brief with the delegate skill, then run horde launch <task dir> --harness claude|kimi|agy. No other way of launching an executor is open to you.\n"+
 		"Work for another repository goes to that repository's dispatcher: when none runs, start it (or wake a stopped one) with horde spawn <repo dir> --message-file <handover file>; the files of other repositories are closed to you. Where the owner has not allowed it yet, horde allow <repo dir>... [--sessions-only <repo dir>...] asks the owner once, in a window; a stopped session that is no dispatcher starts again with horde spawn <repo dir> --session <title> --message-file <file under .horde/>.\n"+
 		"A message to another live Claude session of your own agent-deck profile goes as horde tell <title> --message-file <file under .horde/> (raw agent-deck send runs sandboxed and fails), of another profile with --profile <p> added; an executor gets messages only through horde send <task dir> <file>.\n"+
 		"Commands run outside the sandbox only when the command line starts with them: run horde gate, critique, review, model and ship bare, with an absolute task path, never inside a cd subshell, after a variable assignment or with &.\n"+
-		"Ship through horde ship <task dir> (it pushes the branch, opens the PR and runs the profile's Ship command outside the sandbox); the project's ship script started any other way runs sandboxed and fails.\n"+shipNone+
+		"Ship through horde ship <task dir> (it pushes the branch, opens the PR and runs the profile's Ship command outside the sandbox); the project's ship script started any other way runs sandboxed and fails.\n"+shipNone+docker+
 		"A line holding git -C, a backtick or $( stays sandboxed: run git fetch and git push in the tree itself, and give a profile value with a backtick or $( as horde profile set <key> --value-file <file under .horde/>, and a feedback text with a backtick or $(, or a long one, as horde feedback --file <file under .horde/>.\n"+
 		"Never run git merge, pull, checkout, reset or rebase in any tree (the permission rules refuse them): horde sync updates the main checkout.\n"+
 		"A change to a user-level skill (~/.claude/skills), a hook or managed settings goes to the claude-policy session with horde tell; a skill a repository owns (delegate: horde) goes to that repository's dispatcher; never to another peer session.\n"+
