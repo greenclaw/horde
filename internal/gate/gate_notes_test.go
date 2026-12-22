@@ -90,7 +90,7 @@ func TestCleanNotes(t *testing.T) {
 	}
 	var out strings.Builder
 	(&gateRun{dir: link, stdout: &out}).cleanNotes([]byte("Post-accept paths: docs/**\n"))
-	if real, _ := filepath.EvalSymlinks(dir); out.String() != "gate: note: docs edits after acceptance (docs/**) go in with horde commit "+real+" -m <message>\n" {
+	if real, _ := filepath.EvalSymlinks(dir); out.String() != "gate: note: docs edits after acceptance (docs/**) go in with horde commit "+real+" -m <message> --from <dir> (<dir>: the edited copies, laid out as the repository)\n" {
 		t.Errorf("symlinked dir: %q", out.String())
 	}
 	out.Reset()
