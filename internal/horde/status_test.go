@@ -55,7 +55,7 @@ case "$1 $2" in
 `+testkit.DeckProfileCase+`"list --json")
   if [ "$3" = "-all" ]; then
     [ -z "$FAKE_ALL_FAIL" ] || { echo "agent-deck failed" >&2; exit 1; }
-    cat "$FAKE/all.json"
+    `+testkit.CatWithSelf(`"$FAKE/all.json"`)+`
   else
     cat "$FAKE/profile.json"
   fi

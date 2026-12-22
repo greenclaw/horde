@@ -468,9 +468,16 @@ func worktreeBranchPrefix(profile string) (string, error) {
 // in any state; a list that cannot be read is a refusal too, never a pass.
 func existingSession(profile, id string) string {
 	data, err := deck.Run(".", deck.DeckArgs(profile, "list", "--json")...)
-	var rows []struct{ Title, Status string }
+	var rows []struct{ ID, Title, Status string }
 	if err == nil {
 		err = json.Unmarshal([]byte(data), &rows)
+	}
+	if err == nil {
+		var ids []string
+		for _, r := range rows {
+			ids = append(ids, r.ID)
+		}
+		err = deck.CheckOwnRow(profile, ids)
 	}
 	if err != nil {
 		return fmt.Sprintf("cannot list agent-deck sessions: %v", err)

@@ -39,7 +39,7 @@ if [ "$1" = -p ]; then p=$2; shift 2; fi
 echo "$p ${AGENTDECK_PROFILE:+ENV=$AGENTDECK_PROFILE }$*" >> "$FAKE/log"
 case "$1 $2" in
 "profile list") echo '{"default_profile":"default","profiles":[{"name":"default"},{"name":"personal"},{"name":"work"}]}' ;;
-"list --json") if [ "$3" = -all ]; then cat "$FAKE/all.json"; else cat "$FAKE/profile.$p.json"; fi ;;
+"list --json") if [ "$3" = -all ]; then ` + testkit.CatWithSelf(`"$FAKE/all.json"`) + `; else cat "$FAKE/profile.$p.json"; fi ;;
 "session send") for to; do :; done # the session is the last argument
   [ ! -e "$FAKE/fail.$to" ] || { cat >/dev/null; echo "target not running" >&2; exit 1; }
   cat >> "$FAKE/sent.$to"; printf '{"send_id":"s-%s-%s","state":"queued"}\n' "$to" "$(grep -c ' session send ' "$FAKE/log")" ;;

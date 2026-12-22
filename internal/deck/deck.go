@@ -38,6 +38,28 @@ type DeckRow struct {
 	TmuxSession  string `json:"tmux_session"`
 }
 
+// CheckOwnRow refuses an answer of one profile's `list --json` (ids are its rows) that does not show the calling session
+// although the session is of that profile. In a sandbox agent-deck prints [] and exits 0 (2026-12-22), which must not
+// read as "no sessions". Without AGENTDECK_INSTANCE_ID nothing is checked.
+func CheckOwnRow(profile string, ids []string) error {
+	self := os.Getenv("AGENTDECK_INSTANCE_ID")
+	if self == "" || slices.Contains(ids, self) {
+		return nil
+	}
+	var all []DeckSession
+	if err := ListAll(&all); err != nil { // refuses by itself when nothing shows the caller
+		return err
+	}
+	if slices.ContainsFunc(all, func(s DeckSession) bool { return s.ID == self && s.Profile == profile }) {
+		return selfNotListed(self)
+	}
+	return nil
+}
+
+func selfNotListed(self string) error {
+	return fmt.Errorf("agent-deck list does not show this session itself (%s): a sandboxed command cannot read agent-deck; run the horde command alone on its line, without a pipe, ; or a variable", self)
+}
+
 func ReadDeck() (*Deck, error) {
 	d := &Deck{Profiles: map[string]DeckProfile{}}
 	if err := ListAll(&d.All); err != nil {
@@ -63,6 +85,9 @@ func ListAll(v any) error {
 	var rows []map[string]any
 	if err := json.Unmarshal([]byte(out), &rows); err != nil {
 		return fmt.Errorf("agent-deck list --json -all: %w", err)
+	}
+	if self := os.Getenv("AGENTDECK_INSTANCE_ID"); self != "" && !slices.ContainsFunc(rows, func(r map[string]any) bool { return r["id"] == self }) {
+		return selfNotListed(self)
 	}
 	for _, r := range rows {
 		if s, _ := r["profile"].(string); s == "" {
@@ -311,8 +336,13 @@ func readProfile(profile string) DeckProfile {
 		return DeckProfile{Err: err}
 	}
 	byID := map[string]DeckRow{}
+	var ids []string
 	for _, r := range rows {
 		byID[r.ID] = r
+		ids = append(ids, r.ID)
+	}
+	if err := CheckOwnRow(profile, ids); err != nil {
+		return DeckProfile{Err: err}
 	}
 	return DeckProfile{Rows: byID}
 }

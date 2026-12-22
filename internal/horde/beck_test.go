@@ -43,7 +43,7 @@ func newBeckFake(t *testing.T) *beckFake {
 		"printf '%s %s\\n' \"${AGENTDECK_PROFILE-<unset>}\" \"$*\" >> \"$FAKE/envlog\"\n"+
 		"[ \"$1\" = -p ] && shift 2\n"+
 		"case \"$1 $2 $3\" in\n"+
-		"\"list --json -all\") cat \"$FAKE/sessions.json\" ;;\n"+
+		"\"list --json -all\") "+testkit.CatWithSelf(`"$FAKE/sessions.json"`)+" ;;\n"+
 		"\"list --json \"*) cat \"$FAKE/rows.json\" ;;\n"+
 		"\"session current --json\") [ -z \"$FAKE_CURRENT_BROKEN\" ] || { echo 'database is locked' >&2; exit 1; }\n"+
 		"  [ -f \"$FAKE/current.json\" ] || { echo '{\"code\":\"NOT_FOUND\",\"error\":\"not in a tmux session\",\"success\":false}'; exit 1; }\n"+
@@ -490,7 +490,8 @@ func TestBeckWarningCases(t *testing.T) {
 {"id":"disp1","title":%q,"path":%q,"profile":"personal"}]`, main, filepath.Base(main)+"-dispatcher", main))
 	testkit.Write(t, filepath.Join(f.dir, "rows.json"), `[
 {"id":"lead2","status":"idle","status_source":"live"},
-{"id":"disp1","status":"idle","status_source":"live"}]`)
+{"id":"disp1","status":"idle","status_source":"live"},
+{"id":"someone-else","status":"idle","status_source":"live"}]`)
 	t.Setenv("AGENTDECK_INSTANCE_ID", "someone-else")
 	var out, errb bytes.Buffer
 	if code := run([]string{"dispatcher", "--name", "docs", main}, &out, &errb); code != 0 {
@@ -504,7 +505,7 @@ func TestBeckWarningCases(t *testing.T) {
 	testkit.Write(t, filepath.Join(f.dir, "sessions.json"), "not json")
 	out.Reset()
 	if code := run([]string{"dispatcher", "--name", "other", main}, &out, &errb); code != 0 || strings.Count(out.String(), "warning: could not list the repository's sessions:") != 1 {
-		t.Errorf("exit %d:\n%s", code, out.String())
+		t.Errorf("exit %d:\n%s%s", code, out.String(), errb.String())
 	}
 }
 

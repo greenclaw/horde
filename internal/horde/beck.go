@@ -879,8 +879,13 @@ func beckRows(profile string) ([]beckRow, error) {
 	if err != nil {
 		return nil, fmt.Errorf("cannot list agent-deck sessions: %v", err)
 	}
+	var ids []string
 	for i := range rows {
 		rows[i].profile = profile
+		ids = append(ids, rows[i].ID)
+	}
+	if err := deck.CheckOwnRow(profile, ids); err != nil {
+		return nil, err
 	}
 	return rows, nil
 }

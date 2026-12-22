@@ -32,7 +32,7 @@ func newSendRig(t *testing.T, tool string) *sendRig {
 printf '%s%s\n' "${AGENTDECK_PROFILE:+ENV=$AGENTDECK_PROFILE }" "$*" >> "$FAKE/deck.log"
 if [ "$1" = "-p" ]; then shift 2; fi
 case "$1 $2" in
-`+testkit.DeckProfileCase+`"list --json") if [ "$3" = "-all" ]; then cat "$FAKE/all.json"; else cat "$FAKE/profile.json"; fi ;;
+`+testkit.DeckProfileCase+`"list --json") if [ "$3" = "-all" ]; then `+testkit.CatWithSelf(`"$FAKE/all.json"`)+`; else cat "$FAKE/profile.json"; fi ;;
 "session output") echo ready ;;
 "session send") cat >> "$FAKE/sent.txt"; cat "$FAKE/send.json"; exit "$(cat "$FAKE/send.exit")" ;;
 "session send-status") cat "$FAKE/delivery.json" ;;
