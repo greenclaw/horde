@@ -262,6 +262,16 @@ func seenHeads(dir string) []string {
 	return heads
 }
 
+// SeenHead reports whether head is one the lead has seen, as a fix round's send asks.
+func SeenHead(dir, head string) bool { return slices.Contains(seenHeads(dir), head) }
+
+// RecordSeenHead makes head, a commit of the lead's own on branch, the lead's last look (status.json). The executor was
+// not looked at, so its state is unknown.
+func RecordSeenHead(dir, head, branch string) error {
+	_, err := writeStatusRecord(dir, statusView{head: head, branch: branch, executorState: "unknown"})
+	return err
+}
+
 // freshStatus collects the status as `horde status` does. An error means nothing may be sent on it.
 func freshStatus(dir string) (statusView, error) {
 	brief, briefErr := report.ParseBrief(filepath.Join(dir, "brief.md"))

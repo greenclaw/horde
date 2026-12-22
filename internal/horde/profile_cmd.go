@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -298,6 +299,10 @@ func (c *profileChange) checkShip() error {
 	return nil
 }
 
+// profileChecks counts the checks still running, one left behind by the time limit too: the command never waits for it, a
+// test does before its directories go.
+var profileChecks sync.WaitGroup
+
 // profileAsk sets a guarded key after the owner's click in a window (askOwner), whoever proposes it: a dispatcher, a
 // session or a terminal. Before the yes nothing is written; after it only if the profile is still the one the window was
 // made from. Threat model as for horde allow: a careless agent, not a cheating one.
@@ -316,7 +321,9 @@ func profileAsk(c profileChange, stdout, stderr io.Writer) int {
 		err          error
 	}
 	ready := make(chan prepared, 1)
+	profileChecks.Add(1)
 	go func() { // it only reads
+		defer profileChecks.Done()
 		r := prepared{c: c}
 		r.profile, r.me, r.who, r.caption, r.window, r.err = r.c.prepare(stderr)
 		ready <- r

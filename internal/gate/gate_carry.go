@@ -2,12 +2,44 @@ package gate
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
 
 	"github.com/greenclaw/horde/internal/repo"
 )
+
+// postAcceptWhy is why a review or a lead check pass of an earlier head stands when repo.PostAcceptOnly holds.
+const postAcceptWhy = "later commits touch only Post-accept paths"
+
+// passCarries reports whether rec, a pass of the lead check, stands for claimed too: every commit after the head it ran
+// on (made_on, else head) is a non-merge touching only Post-accept paths. Never for the check docs: such a commit
+// changes what it checked. A base merge before claimed carries no check, unlike a review: a smoke of the old base proves
+// nothing about the merge. The gate's own regenerated merge of claimed takes the pass as it takes a record on claimed.
+func passCarries(tree, check string, rec PreshipRecord, claimed string, globs []string) bool {
+	return rec.Result == "pass" && check != "docs" && repo.PostAcceptOnly(tree, rec.madeOn(), claimed, globs)
+}
+
+// CarryLeadChecks moves each record of a pass that stands for claimed (passCarries) to it, the HORDE_HEAD by which a
+// project's ship command reads the record; made_on keeps the head the check ran on. horde ship calls it right before
+// that command, so it holds on every way to a ship, also one without a gate run on the claim.
+func CarryLeadChecks(dir, tree, claimed string, globs []string) error {
+	checks, err := leadChecks(dir)
+	if err != nil {
+		return err
+	}
+	var errs []error // one bad record does not hold back the others
+	for _, c := range checks {
+		rec, err := readPreship(dir, c)
+		if err == nil && rec.Head != claimed && passCarries(tree, c, rec, claimed, globs) {
+			rec.Head, rec.MadeOn = claimed, rec.madeOn()
+			err = repo.WriteJSONMode(filepath.Join(dir, "preship", c+".json"), rec, 0o600)
+		}
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
+}
 
 // baseMergeCarry: the commits from the review head from to the head merge the base in, and the task-side patch is
 // unchanged outside the Post-accept paths (repo.BaseMergeCarry, which horde ship's ReviewGate uses too). origin's base

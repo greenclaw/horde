@@ -131,6 +131,7 @@ func TestProfileSetWithoutAYesWritesNothing(t *testing.T) {
 			if code, out := profileSet(main, "Docker", "clean-up acme-*"); code != 1 || !strings.Contains(out, "refused") || !strings.Contains(out, "nothing was") {
 				t.Errorf("exit %d: %s", code, out)
 			}
+			profileChecks.Wait() // "no time" leaves its check running, which writes into the fake's directory
 			if tree(t, main, os.Getenv("HORDE_HOME")) != before {
 				t.Error("something was written")
 			}

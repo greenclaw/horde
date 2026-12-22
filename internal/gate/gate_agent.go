@@ -547,7 +547,7 @@ func (g *gateRun) devReviewCall() string {
 		TestsGreen bool     `json:"testsGreen"`
 		Smoke      smoke    `json:"smoke"`
 		Risks      string   `json:"risks"`
-	}{g.tree, branch, g.head, files, true, smoke{"live", smokeResult(dir)}, risks})
+	}{g.tree, branch, g.head, files, true, smoke{"live", smokeResult(dir, g.globs)}, risks})
 	if err != nil {
 		return err.Error() + stale
 	}
@@ -607,8 +607,8 @@ func smokeTiming(dir string) string {
 // smokeResult is the smoke result the dev-review-gate call passes: "pass" when the executor owns the smoke (the
 // brief's Live smoke owner starts with "executor", or there is no Live smoke line) and every check of each Smoke bullet
 // has a passed done_when row in report.json, or when the owner is "lead before ship" and the lead recorded a pass on
-// the claimed head (horde gate --record smoke); else "pending".
-func smokeResult(dir string) string {
+// the claimed head or one it carries from (horde gate --record smoke, passCarries); else "pending".
+func smokeResult(dir string, globs []string) string {
 	brief, err := os.ReadFile(filepath.Join(dir, "brief.md"))
 	if err != nil {
 		return "pending"
@@ -617,7 +617,7 @@ func smokeResult(dir string) string {
 	if leadBeforeShip(owner) {
 		sc, err := report.ReadStopCheck(dir)
 		rec, rerr := readPreship(dir, "smoke")
-		if err == nil && rerr == nil && sc.Head != "" && rec.Head == sc.Head && rec.Result == "pass" {
+		if err == nil && rerr == nil && sc.Head != "" && rec.Result == "pass" && (rec.Head == sc.Head || passCarries(sc.Tree, "smoke", rec, sc.Head, globs)) {
 			return "pass"
 		}
 		return "pending"

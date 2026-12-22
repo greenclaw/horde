@@ -77,7 +77,7 @@ func TestSmokeResultLeadBeforeShip(t *testing.T) {
 	dir := preshipDir(t, "", "lead before ship")
 	head := strings.Repeat("a", 40)
 	testkit.Write(t, filepath.Join(dir, "stop-check.json"), testkit.JsonLine(t, report.StopCheck{OK: true, Head: head}))
-	if got := smokeResult(dir); got != "pending" {
+	if got := smokeResult(dir, nil); got != "pending" {
 		t.Errorf("no record: %s", got)
 	}
 	if err := os.MkdirAll(filepath.Join(dir, "preship"), 0o700); err != nil {
@@ -89,7 +89,7 @@ func TestSmokeResultLeadBeforeShip(t *testing.T) {
 		{Check: "smoke", Result: "fail", Head: head}:  "pending",
 	} {
 		testkit.Write(t, filepath.Join(dir, "preship", "smoke.json"), testkit.JsonLine(t, rec))
-		if got := smokeResult(dir); got != want {
+		if got := smokeResult(dir, nil); got != want {
 			t.Errorf("%+v: %s, want %s", rec, got, want)
 		}
 	}
@@ -99,5 +99,62 @@ func TestSmokeResultLeadBeforeShip(t *testing.T) {
 	testkit.Write(t, filepath.Join(dir, "brief.md"), devBrief("lead after integration", "none"))
 	if got := smokeTiming(dir); got != "the smoke runs after integration" {
 		t.Errorf("timing: %s", got)
+	}
+}
+
+// The dev-review-gate call takes the smoke the gate would carry: a pass before docs-only commits, not before code.
+func TestSmokeResultCarried(t *testing.T) {
+	dir := preshipDir(t, "", "lead before ship")
+	tree := filepath.Dir(filepath.Dir(filepath.Dir(dir)))
+	made := testkit.Git(t, tree, "rev-parse", "HEAD")
+	if err := os.MkdirAll(filepath.Join(dir, "preship"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, filepath.Join(dir, "preship", "smoke.json"), testkit.JsonLine(t, PreshipRecord{Check: "smoke", Result: "pass", Head: made}))
+	for _, c := range []struct{ file, want string }{{"docs/a.md", "pass"}, {"c.go", "pending"}} {
+		if err := os.MkdirAll(filepath.Join(tree, filepath.Dir(c.file)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		testkit.Write(t, filepath.Join(tree, c.file), "x\n")
+		testkit.Git(t, tree, "add", c.file)
+		testkit.Git(t, tree, "commit", "-q", "-m", c.file)
+		testkit.Write(t, filepath.Join(dir, "stop-check.json"), testkit.JsonLine(t, report.StopCheck{OK: true, Tree: tree, Head: testkit.Git(t, tree, "rev-parse", "HEAD")}))
+		if got := smokeResult(dir, []string{"docs/**"}); got != c.want {
+			t.Errorf("after %s: %s, want %s", c.file, got, c.want)
+		}
+	}
+}
+
+// A pass is judged from the head the check ran on, not the one its record was moved to or stored under.
+func TestPassCarriesFromTheHeadItRanOn(t *testing.T) {
+	_, tree := testkit.Repo(t)
+	commit := func(file string) string {
+		if err := os.MkdirAll(filepath.Join(tree, filepath.Dir(file)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		testkit.Write(t, filepath.Join(tree, file), file+"\n")
+		testkit.Git(t, tree, "add", file)
+		testkit.Git(t, tree, "commit", "-q", "-m", file)
+		return testkit.Git(t, tree, "rev-parse", "HEAD")
+	}
+	start := testkit.Git(t, tree, "rev-parse", "HEAD")
+	a := commit("a.go")
+	docs := commit("docs/a.md")
+	testkit.Git(t, tree, "checkout", "-q", "--detach", start)
+	commit("base.go")
+	testkit.Git(t, tree, "merge", "-q", "--no-ff", "-m", "merge", a)
+	merge := testkit.Git(t, tree, "rev-parse", "HEAD")
+	mergeDocs := commit("docs/b.md")
+	for _, c := range []struct {
+		name, head, madeOn, claimed string
+		want                        bool
+	}{
+		{"a failed ship moved it, the executor went back", docs, a, a, true},
+		{"ran on the merge, claimed off the old head", a, merge, docs, false},
+		{"ran on the merge, claimed on it", a, merge, mergeDocs, true},
+	} {
+		if got := passCarries(tree, "smoke", PreshipRecord{Result: "pass", Head: c.head, MadeOn: c.madeOn}, c.claimed, []string{"docs/**"}); got != c.want {
+			t.Errorf("%s: %v", c.name, got)
+		}
 	}
 }

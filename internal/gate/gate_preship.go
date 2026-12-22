@@ -7,6 +7,7 @@ package gate
 // profile's ship command HORDE_TASK_DIR, so a project's script can read the same records.
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -32,10 +33,13 @@ type PreshipRecord struct {
 	Check  string `json:"check"`
 	Result string `json:"result"` // pass or fail
 	Head   string `json:"head"`
-	File   string `json:"file"` // the lead's notes, absolute
+	MadeOn string `json:"made_on,omitempty"` // the head the check ran on, when horde ship moved the pass to Head or it ran on a regenerated merge of Head
+	File   string `json:"file"`              // the lead's notes, absolute
 	SHA256 string `json:"sha256"`
 	TS     string `json:"ts"`
 }
+
+func (r PreshipRecord) madeOn() string { return cmp.Or(r.MadeOn, r.Head) }
 
 // LeadCheckRoundHeader heads a round of failed lead checks; its findings are the lead's notes, not a review's.
 const LeadCheckRoundHeader = "# Fix round %d: a failed lead check on %.7s, written by horde gate\n\n" +
@@ -119,9 +123,14 @@ func (g *gateRun) preship(delivered []sentRow, bad int) (code int, stop bool) {
 		rec, err := readPreship(g.dir, c)
 		// a record on the claimed head carries to the merge a regeneration made from it, and a pass recorded after the
 		// tip's commit to the tip of the lead's Post-accept-only commits (horde gate --record keeps a pass there on the
-		// claimed head; an older pass never saw those paths, a fail on the tip is recorded on the tip)
+		// claimed head, a fail on the tip is recorded on the tip); an older pass, on the claimed head or one before it,
+		// never saw those paths and counts by passCarries, which leaves out the check docs
 		onHead := rec.Head == g.head || rec.Head != "" && rec.Head == g.claimed &&
 			(g.regenTo == g.head || g.postTo == g.head && rec.Result == "pass" && g.after(rec.TS))
+		if err == nil && !onHead && passCarries(g.tree, c, rec, g.claimed, g.globs) {
+			onHead = true
+			fmt.Fprintf(g.stdout, "lead check %s: carried over from %.7s (%s)\n", c, rec.madeOn(), postAcceptWhy)
+		}
 		switch {
 		case err != nil:
 			return g.lead("lead check " + c + ": " + repo.OneLine(err.Error(), 200)), true
@@ -242,6 +251,7 @@ func runRecord(args []string, stdout, stderr io.Writer) int {
 	// the claimed head, the HORDE_HEAD a ship command reads it by; the gate carries it to the merge or the tip.
 	at, err := repo.GitOut("-C", sc.Tree, "rev-parse", "HEAD")
 	moved, head := err != nil || at != sc.Head, sc.Head
+	madeOn := "" // the regenerated merge the check ran on, so the pass never carries from the claimed head it is stored on
 	regen, next := "", "wait for its claim, then check that head"
 	if moved && err == nil {
 		profile, perr := os.ReadFile(filepath.Join(dir, "..", "..", "profile.md"))
@@ -257,7 +267,7 @@ func runRecord(args []string, stdout, stderr io.Writer) int {
 		to, rerr := regenHead(dir, sc, newEffBase(dir, func(line string) { fmt.Fprintln(stdout, line) }).resolve)
 		switch {
 		case rerr == nil && to == at:
-			moved = false
+			moved, madeOn = false, at
 		case rerr != nil:
 			regen = " (regen.json: " + repo.OneLine(rerr.Error(), 200) + ")"
 			if errors.Is(rerr, errBaseUnresolved) {
@@ -268,7 +278,7 @@ func runRecord(args []string, stdout, stderr io.Writer) int {
 	if moved {
 		return refuse("the executor's tree %s is not at the claimed head %.7s (%s)%s: %s", sc.Tree, sc.Head, cmpOr(at, err), regen, next)
 	}
-	rec := PreshipRecord{Check: check, Result: result, Head: head, File: file, SHA256: report.FileSum(file), TS: time.Now().UTC().Format(time.RFC3339)}
+	rec := PreshipRecord{Check: check, Result: result, Head: head, MadeOn: madeOn, File: file, SHA256: report.FileSum(file), TS: time.Now().UTC().Format(time.RFC3339)}
 	if err := os.MkdirAll(filepath.Join(dir, "preship"), 0o700); err != nil {
 		return refuse("%v", err)
 	}
