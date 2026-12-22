@@ -49,6 +49,12 @@ case "$*" in
   a=$(cat "$f"); [ "$a" = FAIL ] && { echo "HTTP 404: workflow ci.yml not found" >&2; exit 1; }; echo "$a";;
 "pr merge"*) [ -n "$FAKE_MERGE_OUT" ] && echo "$FAKE_MERGE_OUT"; [ -n "$FAKE_MERGE_ERR" ] && echo "$FAKE_MERGE_ERR" >&2; exit ${FAKE_MERGE_RC:-0};;
 "release create"*) echo "$3 $7" >> "$FAKE_DIR/released"; exit ${FAKE_RELEASE_RC:-0};;
+"api repos/o/r/actions/runs/"*"/jobs?filter=all&per_page=100")
+  n=$(cat "$FAKE_DIR/jn" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$FAKE_DIR/jn"
+  f="$FAKE_DIR/jobs.$n"; [ -f "$f" ] || f="$FAKE_DIR/jobs.last"
+  [ -f "$f" ] || { echo "HTTP 403: rate limit" >&2; exit 1; }; cat "$f";;
+"run rerun"*) n=$(cat "$FAKE_DIR/rrn" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$FAKE_DIR/rrn"
+  [ $n -le ${FAKE_RERUN_FAIL:-0} ] && { echo "HTTP 403: run cannot be rerun" >&2; exit 1; }; exit 0;;
 "pr checks"*)
   n=$(cat "$FAKE_DIR/n" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$FAKE_DIR/n"
   f="$FAKE_DIR/checks.$n"; [ -f "$f" ] || f="$FAKE_DIR/checks.last"
@@ -1066,7 +1072,7 @@ func TestUnreadableGhAnswerIsNamed(t *testing.T) {
 		{"repo", "FAKE_REPO", "not a slug", "gh repo view --json nameWithOwner -q .nameWithOwner", "GH UNREACHABLE"},
 		{"state", "FAKE_STATE", "", "gh pr view 7 -R o/r --json state -q .state", "GH UNREACHABLE"},
 		{"merge commit", "FAKE_SHA", "abc1234def", "gh pr view 7 -R o/r --json mergeCommit -q .mergeCommit.oid", "MERGE NOT IN MAIN"},
-		{"checks", "", "", "gh pr checks 7 -R o/r --json name,state,bucket", "GH UNREACHABLE"},
+		{"checks", "", "", "gh pr checks 7 -R o/r --json name,state,bucket,link", "GH UNREACHABLE"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r := newRig(t)

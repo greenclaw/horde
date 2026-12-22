@@ -102,11 +102,11 @@ func StdoutReason(b []byte) string {
 	return OneLine(lines[len(lines)-1], 200)
 }
 
-// headlessEnv is what ClaudeEnv sets: ENGRAM_DISABLE=1 silences engram's ambient hooks, so headless runs neither receive
+// headlessEnv is what ClaudeEnv sets: COGSCRIBE_DISABLE=1 silences cogscribe's (engram before its rename) ambient hooks, so headless runs neither receive
 // recalled notes nor crowd the curation queue (2026-12-20); CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 keeps out the project's
 // MEMORY.md and HORDE_HEADLESS=1 the pointer of horde hook session-start, text for sessions that write code (2026-12-21).
 // Never PONYTAIL_DEFAULT_MODE=off: it deletes the plugin's state file, which every open session shares (2026-12-21).
-var headlessEnv = []string{"ENGRAM_DISABLE=1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1", "HORDE_HEADLESS=1"}
+var headlessEnv = []string{"COGSCRIBE_DISABLE=1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1", "HORDE_HEADLESS=1"}
 
 // ClaudeEnv is this process's environment without AGENTDECK_ variables and with headlessEnv (replacing any caller
 // value), for every claude -p horde starts: with the caller's AGENTDECK_INSTANCE_ID the run's hooks report as the
