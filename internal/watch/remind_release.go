@@ -2,8 +2,9 @@ package watch
 
 // Reminders fired by the next release of a repository: `horde remind --on-release` records the commit a release must
 // contain and the newest release at that time; `horde watch` reads origin's tags at most once an hour per repository
-// with waiting reminders, and a release (a vX.Y.Z tag semver-greater than the baseline that contains the commit) gives
-// one notice per repository to the tasks' leads. A reminder is fired (a kindFired row) only once a delivery is proven.
+// with waiting reminders, and a release (a <prefix>X.Y.Z tag, prefix from profile.md's Release tags, default v,
+// semver-greater than the baseline that contains the commit) gives one notice per repository to the tasks' leads. A
+// reminder is fired (a kindFired row) only once a delivery is proven.
 
 import (
 	"cmp"
@@ -15,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -106,12 +108,16 @@ func remindOnRelease(args []string, stdout, stderr io.Writer) int {
 	if full = strings.TrimSpace(full); err != nil || full == "" {
 		return refuse("commit %s is not in %s", commit, main)
 	}
-	baseline, err := newestRelease(main)
+	prefix, err := releaseTagPrefix(main)
+	if err != nil {
+		return refuse("%v", err)
+	}
+	baseline, err := newestRelease(main, prefix)
 	if err != nil {
 		return refuse("%v", err)
 	}
 	if baseline == "" {
-		return refuse("origin of %s has no vX.Y.Z tag: nothing tells a release apart; use a dated horde remind", main)
+		return refuse("origin of %s has no %sX.Y.Z tag: nothing tells a release apart; use a dated horde remind", main, prefix)
 	}
 	id, err := recordReminder(reminderRow{Kind: kindOnRelease, Repo: main, Task: task, Commit: full, Baseline: baseline, Text: text})
 	if err != nil {
@@ -139,8 +145,44 @@ func taskShippedHead(task string) string {
 	return ""
 }
 
-// newestRelease is the semver-highest vX.Y.Z tag on origin ("" when there is none); no origin remote is an error.
-func newestRelease(main string) (string, error) {
+var releaseTagPrefixRe = regexp.MustCompile(`^[A-Za-z0-9._/-]+$`)
+
+// releaseTagPrefix reads the profile's "Release tags: <prefix>" line (list marker, trailing HTML comment, and spaces
+// before the colon allowed; no parenthesised label) before X.Y.Z; missing file, missing key, none or TODO default to
+// "v". Any other line starting with "Release tags", a prefix outside letters, digits, ., _, -, /, a leading "-", or a
+// trailing digit or digit followed by "." is refused naming the key.
+func releaseTagPrefix(main string) (string, error) {
+	path := filepath.Join(main, ".horde", "profile.md")
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return "v", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("Release tags: %v", err)
+	}
+	line, ok := repo.ProfileLine(data, "Release tags")
+	if !ok {
+		return "v", nil
+	}
+	rest := strings.TrimSpace(strings.TrimPrefix(repo.CommentRe.ReplaceAllString(line, ""), "Release tags"))
+	if !strings.HasPrefix(rest, ":") {
+		return "", fmt.Errorf("Release tags: invalid line %q (want Release tags: <prefix>)", line)
+	}
+	v := repo.Unquote(strings.TrimSpace(strings.TrimPrefix(rest, ":")))
+	if strings.EqualFold(v, "none") || strings.HasPrefix(v, "TODO") {
+		return "v", nil
+	}
+	if !releaseTagPrefixRe.MatchString(v) || strings.HasPrefix(v, "-") {
+		return "", fmt.Errorf("Release tags: bad prefix %q (use letters, digits, ., _, -, / only, not starting with -, or none)", v)
+	}
+	if !repo.ValidSemverPrefix(v) {
+		return "", fmt.Errorf("Release tags: bad prefix %q (must not end in a digit or a digit followed by \".\")", v)
+	}
+	return v, nil
+}
+
+// newestRelease is the semver-highest <prefix>X.Y.Z tag on origin ("" when there is none); no origin remote is an error.
+func newestRelease(main, prefix string) (string, error) {
 	remotes, err := repo.DoneRunFor(releaseGit, nil, main, "git", "remote")
 	if err != nil {
 		return "", err
@@ -148,7 +190,7 @@ func newestRelease(main string) (string, error) {
 	if !slices.Contains(strings.Fields(remotes), "origin") {
 		return "", fmt.Errorf("%s has no origin remote: no release can be seen", main)
 	}
-	out, err := repo.DoneRunFor(releaseGit, nil, main, "git", "ls-remote", "--tags", "origin", "refs/tags/v*")
+	out, err := repo.DoneRunFor(releaseGit, nil, main, "git", "ls-remote", "--tags", "origin", "refs/tags/"+prefix+"*")
 	if err != nil {
 		return "", err
 	}
@@ -158,7 +200,7 @@ func newestRelease(main string) (string, error) {
 			names = append(names, strings.TrimSuffix(strings.TrimPrefix(ref, "refs/tags/"), "^{}"))
 		}
 	}
-	return repo.HighestSemver(strings.Join(names, "\n")), nil
+	return repo.HighestSemverPrefix(strings.Join(names, "\n"), prefix), nil
 }
 
 // releaseEvents settles the pending notices whose delivery is now proven (fired rows), reads the tags of each
@@ -290,15 +332,24 @@ func releaseEvents(dir string, state *watchState, say, warn func(string, ...any)
 // A reminder whose commit git cannot test (gone from the repository, say) is one warn line and stays waiting; the
 // others are still decided.
 func releasedReminders(main string, rs []reminderRow, warn func(string, ...any)) (string, []string, error) {
-	tag, err := newestRelease(main)
-	if err != nil || tag == "" {
+	prefix, err := releaseTagPrefix(main)
+	if err != nil {
 		return "", nil, err
 	}
-	newest, _ := repo.ParseSemver(tag)
+	tag, err := newestRelease(main, prefix)
+	if err != nil {
+		return "", nil, err
+	}
+	if tag == "" {
+		return "", nil, fmt.Errorf("no %sX.Y.Z tag on origin", prefix)
+	}
+	newest, _ := repo.ParseSemverPrefix(tag, prefix)
 	fetched := false
 	var ids []string
 	for _, r := range rs {
-		if base, ok := repo.ParseSemver(r.Baseline); ok && !newest.Greater(base) {
+		// A stored baseline that does not parse with the present prefix (e.g. Release tags changed since) counts as
+		// having no baseline to beat: the reminder still fires only when its commit is in the release.
+		if base, ok := repo.ParseSemverPrefix(r.Baseline, prefix); ok && !newest.Greater(base) {
 			continue
 		}
 		if !fetched {

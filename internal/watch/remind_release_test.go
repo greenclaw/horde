@@ -259,3 +259,227 @@ func TestRemindOnReleasePendingDoesNotBlockNewerReminders(t *testing.T) {
 		}
 	}
 }
+
+func TestRemindOnReleasePrefixedTags(t *testing.T) {
+	r, task, shipped := releaseRig(t)
+	testkit.Write(t, filepath.Join(r.main, ".horde", "profile.md"), "# p\n## Ship\nRelease tags: backend-v <!-- comment -->\n")
+
+	// Before any backend-vX.Y.Z tag exists (bare v1.2.3 and other parts do not count), refusal names backend-vX.Y.Z.
+	testkit.Git(t, r.main, "tag", "frontend-v9.9.9", "HEAD~1")
+	testkit.Git(t, r.main, "tag", "backend-v6.9.0-beta.1", "HEAD~1")
+	testkit.Git(t, r.main, "push", "-q", "origin", "frontend-v9.9.9", "backend-v6.9.0-beta.1")
+	if code, out := horde(t, "remind", "--on-release", r.main, "--task", task, "check X"); code == 0 || !strings.Contains(out, "backend-vX.Y.Z") {
+		t.Fatalf("no matching prefixed tag: exit %d:\n%s", code, out)
+	}
+
+	// Baseline picks backend-v6.9.0, ignoring bare v1.2.3, frontend-v9.9.9 and prerelease tags.
+	testkit.Git(t, r.main, "tag", "backend-v6.9.0", "HEAD~1")
+	testkit.Git(t, r.main, "tag", "backend-v6.10.0-rc.1", "HEAD~1")
+	testkit.Git(t, r.main, "push", "-q", "origin", "backend-v6.9.0", "backend-v6.10.0-rc.1")
+	code, out := horde(t, "remind", "--on-release", r.main, "--task", task, "check prefixed")
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+	id := strings.TrimSpace(out)
+	rows := rmRows(t, r.home)
+	if len(rows) != 1 || rows[0].Baseline != "backend-v6.9.0" {
+		t.Fatalf("want baseline backend-v6.9.0, got %+v", rows)
+	}
+
+	// Prereleases, other parts' tags, and bare v tags pointing at shipped must not fire.
+	for _, tag := range []string{"backend-v6.10.0-beta.4", "frontend-v10.0.0", "v10.0.0"} {
+		testkit.Git(t, r.main, "tag", tag, shipped)
+		testkit.Git(t, r.main, "push", "-q", "origin", tag)
+	}
+	r.tick()
+	if r.sends() != 0 {
+		t.Fatalf("non-matching tags fired:\n%s", r.sent("lead"))
+	}
+
+	// backend-v6.10.0 > backend-v6.9.0 numerically (not by bytes) and contains shipped: fires.
+	testkit.Git(t, r.main, "tag", "backend-v6.10.0", shipped)
+	testkit.Git(t, r.main, "push", "-q", "origin", "backend-v6.10.0")
+	r.ageRelease()
+	r.tick()
+	msg := r.sent("lead")
+	if r.sends() != 1 || !strings.Contains(msg, "backend-v6.10.0") || !strings.Contains(msg, id) {
+		t.Fatalf("sends %d:\n%s", r.sends(), msg)
+	}
+}
+
+func TestRemindOnReleasePrefixDefaults(t *testing.T) {
+	for name, profile := range map[string]string{
+		"no key":       "# p\n## Ship\nShip command: none\n",
+		"none":         "# p\nRelease tags: none <!-- comment -->\n",
+		"None":         "# p\nRelease tags: None\n",
+		"TODO":         "# p\nRelease tags: TODO\n",
+		"synced TODO":  "# p\nRelease tags: TODO (default: v <!-- comment -->)\n",
+		"list marker":  "# p\n- Release tags: none\n",
+		"spaced colon": "# p\nRelease tags : none\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, task, shipped := releaseRig(t)
+			testkit.Write(t, filepath.Join(r.main, ".horde", "profile.md"), profile)
+			code, out := horde(t, "remind", "--on-release", r.main, "--task", task, "check default")
+			if code != 0 {
+				t.Fatalf("exit %d: %s", code, out)
+			}
+			if rows := rmRows(t, r.home); len(rows) != 1 || rows[0].Baseline != "v1.2.3" {
+				t.Fatalf("rows: %+v", rows)
+			}
+			testkit.Git(t, r.main, "tag", "v1.2.4", shipped)
+			testkit.Git(t, r.main, "push", "-q", "origin", "v1.2.4")
+			r.tick()
+			if r.sends() != 1 || !strings.Contains(r.sent("lead"), "v1.2.4") {
+				t.Fatalf("sends %d:\n%s", r.sends(), r.sent("lead"))
+			}
+		})
+	}
+}
+
+func TestRemindOnReleaseLabelledKey(t *testing.T) {
+	for name, line := range map[string]string{
+		"simple":              "Release tags (backend): backend-v <!-- comment -->",
+		"nested":              "Release tags (backend (py)): backend-v <!-- comment -->",
+		"spaced colon":        "Release tags (backend) : backend-v <!-- comment -->",
+		"nested spaced colon": "Release tags (backend (py)) : backend-v <!-- comment -->",
+		"unclosed":            "Release tags (backend: backend-v",
+		"other suffix":        "Release tags note: something",
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, task, shipped := releaseRig(t)
+			testkit.Write(t, filepath.Join(r.main, ".horde", "profile.md"), "# p\n"+line+"\n")
+			var out, errb strings.Builder
+			code := RunRemind([]string{"--on-release", r.main, "--task", task, "labelled"}, &out, &errb)
+			errLines := strings.Split(strings.TrimSpace(errb.String()), "\n")
+			if code == 0 || len(errLines) != 1 || !strings.Contains(errLines[0], line) || !strings.Contains(errLines[0], "Release tags: <prefix>") {
+				t.Fatalf("command: exit %d, stdout=%q, stderr=%q", code, out.String(), errb.String())
+			}
+			if rows := rmRows(t, r.home); len(rows) != 0 {
+				t.Errorf("refusal wrote rows: %+v", rows)
+			}
+
+			// Valid profile to record a reminder, then switch to the invalid line and verify watch warns in one line.
+			testkit.Write(t, filepath.Join(r.main, ".horde", "profile.md"), "# p\nRelease tags: none\n")
+			if code, out := horde(t, "remind", "--on-release", r.main, "--task", task, "waiting"); code != 0 {
+				t.Fatalf("record exit %d: %s", code, out)
+			}
+			testkit.Git(t, r.main, "tag", "v1.2.4", shipped)
+			testkit.Git(t, r.main, "push", "-q", "origin", "v1.2.4")
+			testkit.Write(t, filepath.Join(r.main, ".horde", "profile.md"), "# p\n"+line+"\n")
+
+			var wOut, wErr strings.Builder
+			if code := RunWatch([]string{"--repo", r.main}, &wOut, &wErr); code != 0 {
+				t.Fatalf("watch exit %d: %s", code, wErr.String())
+			}
+			warnLines := strings.Split(strings.TrimSpace(wErr.String()), "\n")
+			if r.sends() != 0 || len(warnLines) != 1 || !strings.Contains(warnLines[0], line) || !strings.Contains(warnLines[0], "Release tags: <prefix>") {
+				t.Fatalf("watch: sends %d, stdout=%q, stderr=%q", r.sends(), wOut.String(), wErr.String())
+			}
+		})
+	}
+}
+
+func TestRemindOnReleaseNoMatchingTagWarnsInWatch(t *testing.T) {
+	r, task, _ := releaseRig(t)
+	if code, out := horde(t, "remind", "--on-release", r.main, "--task", task, "check missing prefix"); code != 0 {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+	// Switch profile to a valid prefix that matches no tag on origin.
+	testkit.Write(t, filepath.Join(r.main, ".horde", "profile.md"), "# p\nRelease tags: backend-v\n")
+	var outBuf, errBuf strings.Builder
+	if code := RunWatch([]string{"--repo", r.main}, &outBuf, &errBuf); code != 0 {
+		t.Fatalf("watch exit %d: %s", code, errBuf.String())
+	}
+	if r.sends() != 0 || !strings.Contains(errBuf.String(), "no backend-vX.Y.Z tag on origin") {
+		t.Fatalf("sends %d, stdout=%q, stderr=%q", r.sends(), outBuf.String(), errBuf.String())
+	}
+}
+
+func TestRemindOnReleaseBadProfilePrefix(t *testing.T) {
+	t.Run("command refuses", func(t *testing.T) {
+		for name, line := range map[string]string{
+			"empty":              "Release tags:",
+			"only comment":       "Release tags:   <!-- comment -->",
+			"empty quotes":       `Release tags: ""`,
+			"space":              "Release tags: backend v",
+			"wildcard":           "Release tags: backend-*",
+			"two prefixes":       "Release tags: backend-v, frontend-v",
+			"question mark":      "Release tags: backend-?",
+			"leading dash":       "Release tags: -v",
+			"trailing digit":     "Release tags: v1",
+			"trailing digit dot": "Release tags: v1.",
+			"unclosed label":     "Release tags (backend: backend-v",
+		} {
+			t.Run(name, func(t *testing.T) {
+				r, task, _ := releaseRig(t)
+				testkit.Write(t, filepath.Join(r.main, ".horde", "profile.md"), "# p\n"+line+"\n")
+				var out, errb strings.Builder
+				code := RunRemind([]string{"--on-release", r.main, "--task", task, "check"}, &out, &errb)
+				errLines := strings.Split(strings.TrimSpace(errb.String()), "\n")
+				if code == 0 || len(errLines) != 1 || !strings.Contains(errLines[0], "Release tags") {
+					t.Fatalf("exit %d, stdout=%q, stderr=%q", code, out.String(), errb.String())
+				}
+				if rows := rmRows(t, r.home); len(rows) != 0 {
+					t.Errorf("refusal wrote rows: %+v", rows)
+				}
+			})
+		}
+	})
+
+	t.Run("watch tick warns and keeps waiting", func(t *testing.T) {
+		r, task, shipped := releaseRig(t)
+		if code, out := horde(t, "remind", "--on-release", r.main, "--task", task, "check bad in watch"); code != 0 {
+			t.Fatalf("exit %d: %s", code, out)
+		}
+		testkit.Git(t, r.main, "tag", "v1.2.4", shipped)
+		testkit.Git(t, r.main, "push", "-q", "origin", "v1.2.4")
+		testkit.Write(t, filepath.Join(r.main, ".horde", "profile.md"), "# p\nRelease tags: bad *\n")
+
+		var outBuf, errBuf strings.Builder
+		if code := RunWatch([]string{"--repo", r.main}, &outBuf, &errBuf); code != 0 {
+			t.Fatalf("watch exit %d: %s", code, errBuf.String())
+		}
+		if r.sends() != 0 || !strings.Contains(errBuf.String(), "Release tags") {
+			t.Fatalf("sends %d, stdout=%q, stderr=%q", r.sends(), outBuf.String(), errBuf.String())
+		}
+		if _, list := horde(t, "remind", "list"); !strings.Contains(list, "next release: waiting") {
+			t.Errorf("reminder did not stay waiting:\n%s", list)
+		}
+
+		// Fixing the profile lets the next hourly read fire it.
+		testkit.Write(t, filepath.Join(r.main, ".horde", "profile.md"), "# p\nRelease tags: none\n")
+		r.ageRelease()
+		r.tick()
+		if r.sends() != 1 || !strings.Contains(r.sent("lead"), "v1.2.4") {
+			t.Fatalf("after fix, sends %d:\n%s", r.sends(), r.sent("lead"))
+		}
+	})
+}
+
+func TestRemindOnReleaseOldBaselineWithoutPrefix(t *testing.T) {
+	r, task, shipped := releaseRig(t)
+	// Record a reminder while no prefix was set (baseline is bare v1.2.3).
+	if code, out := horde(t, "remind", "--on-release", r.main, "--task", task, "recorded before prefix"); code != 0 {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+	// Now switch the repo to a prefixed tag scheme.
+	testkit.Write(t, filepath.Join(r.main, ".horde", "profile.md"), "# p\nRelease tags: backend-v\n")
+
+	// A prefixed release that does NOT contain the commit must not fire, even though the old baseline does not parse.
+	testkit.Git(t, r.main, "tag", "backend-v0.1.0", "HEAD~1")
+	testkit.Git(t, r.main, "push", "-q", "origin", "backend-v0.1.0")
+	r.tick()
+	if r.sends() != 0 {
+		t.Fatalf("release without commit fired:\n%s", r.sent("lead"))
+	}
+
+	// A prefixed release containing the commit fires even though 0.2.0 < 1.2.3 (old baseline cannot be compared).
+	testkit.Git(t, r.main, "tag", "backend-v0.2.0", shipped)
+	testkit.Git(t, r.main, "push", "-q", "origin", "backend-v0.2.0")
+	r.ageRelease()
+	r.tick()
+	if r.sends() != 1 || !strings.Contains(r.sent("lead"), "backend-v0.2.0") {
+		t.Fatalf("sends %d:\n%s", r.sends(), r.sent("lead"))
+	}
+}
