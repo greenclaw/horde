@@ -187,8 +187,8 @@ func (b BriefInfo) DoneCommands() []string {
 }
 
 // placeholderRe is a template placeholder such as <scratch dir>: no space just inside either angle, so the shell
-// redirections of "cmd < in > out" do not match.
-var placeholderRe = regexp.MustCompile(`<[^\s<>](?:[^<>\n]*[^\s<>])?>`)
+// redirections of "cmd < in > out" do not match, and no / just after <, so a closing tag such as </text> does not.
+var placeholderRe = regexp.MustCompile(`<[^\s<>/](?:[^<>\n]*[^\s<>])?>`)
 
 // Placeholder is the first placeholder in a Done-when command check, or "": the ledger never holds such a command as
 // written, so the check could never pass. The push check's one trailing placeholder is allowed (isPushCheck).

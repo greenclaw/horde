@@ -19,15 +19,17 @@ var placeholderAllowed = map[string]string{
 	"redirection":      "- `horde report put /x/task < /x/report.json`\n",
 	"behaviour":        "- Behaviour: `HORDE_HOME=<scratch dir> ./bin/horde init <scratch repo>` refuses\n",
 	"prose":            "- the <scratch dir> stays empty\n",
+	"closing tag":      "- `grep -q '</text>' file.txt`\n",
 }
 
 // placeholderRefused: Done-when lines refused, with the placeholder the refusal names.
 var placeholderRefused = map[string][2]string{
-	"red-base smoke":    {redBaseSmoke, "<scratch dir>"},
-	"&& segment":        {"- `go vet ./... && ./bin/horde init <scratch repo>`\n", "<scratch repo>"},
-	"push mid-word":     {"- `git push -u origin feature/<id>`\n", "<id>"},
-	"push two holders":  {"- `git push -u origin <a> <b>`\n", "<a>"},
-	"redirect no space": {"- `cmd <in>out`\n", "<in>"},
+	"red-base smoke":               {redBaseSmoke, "<scratch dir>"},
+	"&& segment":                   {"- `go vet ./... && ./bin/horde init <scratch repo>`\n", "<scratch repo>"},
+	"push mid-word":                {"- `git push -u origin feature/<id>`\n", "<id>"},
+	"push two holders":             {"- `git push -u origin <a> <b>`\n", "<a>"},
+	"redirect no space":            {"- `cmd <in>out`\n", "<in>"},
+	"closing tag then placeholder": {"- `grep -q '</text>' <scratch dir>`\n", "<scratch dir>"},
 }
 
 func TestLaunchRefusesAPlaceholderInACommandCheck(t *testing.T) {
