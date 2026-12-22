@@ -115,8 +115,8 @@ func Env() []string { return unprofiledEnv() }
 
 // CallerProfile is the agent-deck profile a horde command acts in, named on every call it makes with -p (owner's rule
 // 2026-12-13: never agent-deck's default by silence): flag (a --profile value), else the profile agent-deck's database
-// gives the calling session (session current --json), else AGENTDECK_PROFILE, else the one profile of the sessions in main
-// or a tree under it (agent-deck list --json -all), else, with no session there, the only profile agent-deck lists, named
+// gives the calling session (session current --json), else AGENTDECK_PROFILE, else the one profile of the sessions in main,
+// a tree under it or a worktree of it elsewhere (agent-deck list --json -all), else, with no session there, the only profile agent-deck lists, named
 // in one line on stderr. Several such profiles, or none, is an error naming them, or the listed
 // profiles, and --profile. AGENTDECK_PROFILE comes after session current: a live session of a group moved to another
 // profile keeps the old value until it restarts (2026-12-05). With foreign (horde spawn: main is another repository) the
@@ -167,7 +167,7 @@ func resolveProfile(flag, main string, foreign bool, stderr io.Writer) (string, 
 	for _, s := range sessions {
 		p := s.Profile // never empty: ListAll fills agent-deck's default_profile
 		all = append(all, p)
-		if sp := repo.RealPath(s.Path); s.Path != "" && (sp == root || strings.HasPrefix(sp, root+string(filepath.Separator))) {
+		if s.Path != "" && inRepo(repo.RealPath(s.Path), root) {
 			here = append(here, p)
 		}
 	}
@@ -194,9 +194,22 @@ func resolveProfile(flag, main string, foreign bool, stderr io.Writer) (string, 
 			fmt.Fprintf(stderr, "agent-deck has one profile, %s: using it\n", names[0])
 			return names[0], nil
 		}
-		return "", fmt.Errorf("no agent-deck session sits in %s or a tree under it, so its profile is unknown: pass --profile <name> or set AGENTDECK_PROFILE (profiles with sessions: %s; all: agent-deck profile list)", main, strings.Join(all, ", "))
+		return "", fmt.Errorf("no agent-deck session sits in %s, a tree under it or a worktree of it, so its profile is unknown: pass --profile <name> or set AGENTDECK_PROFILE (profiles with sessions: %s; all: agent-deck profile list)", main, strings.Join(all, ", "))
 	}
 	return "", fmt.Errorf("the agent-deck sessions of %s are in several profiles (%s): pass --profile <name>", main, strings.Join(here, ", "))
+}
+
+// inRepo says whether a session at path sits in the repository of root: in it or a tree under it, or in a git worktree of
+// it elsewhere (files only, no git process per session). A path outside root that is gone is not.
+func inRepo(path, root string) bool {
+	if path == root || strings.HasPrefix(path, root+string(filepath.Separator)) {
+		return true
+	}
+	if _, err := os.Stat(path); err != nil {
+		return false
+	}
+	at, _ := repo.MainCheckout(path) // false only says it has no .horde
+	return at != "" && repo.SamePath(at, root)
 }
 
 // ownProfile is the calling session's profile (SessionProfile), else (outside a session) AGENTDECK_PROFILE, else "".
