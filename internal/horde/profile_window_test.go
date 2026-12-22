@@ -1,6 +1,7 @@
 package horde
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
@@ -207,14 +208,15 @@ func TestProfileSetCallersAndRestarts(t *testing.T) {
 			rows := []map[string]any{wakeRow("d-1", name+"-dispatcher", main, "idle"), wakeRow("d-2", name+"-docs-dispatcher", main, "waiting"),
 				wakeRow("d-3", name+"-old-dispatcher", main, "stopped")}
 			allowRows(t, f, own, rows...)
+			if who == "other profile" { // the caller sits in main, whose dispatchers are of the other profile
+				allowRows(t, f, main, rows...)
+			}
 			for _, r := range rows {
 				r["profile"] = profile
 			}
 			writeJSONFile(t, filepath.Join(f.dir, "sessions.json"), rows)
 			caller := "session chief (agent-deck profile personal)"
 			switch who {
-			case "other profile": // its own repository, with dispatchers of the other profile
-				t.Chdir(main)
 			case "dispatcher":
 				t.Setenv(beckRepoEnv, main)
 				t.Chdir(main)
@@ -307,6 +309,18 @@ func TestProfileSetPlainSessionOfAnotherProfile(t *testing.T) {
 	if code, out := profileSet(main, "Docker", "clean-up acme-*"); code != 1 || !strings.Contains(out, "another agent-deck profile") || strings.Contains(out, "secret-title") || f.asked() != "" || testkit.Read(t, p) != before {
 		t.Errorf("exit %d: %s", code, out)
 	}
+	// the current directory makes no repository the session's own, with HORDE_BECK_REPO or without
+	t.Run("cd", func(t *testing.T) {
+		t.Chdir(main)
+		for _, dispatcher := range []string{"", own} {
+			t.Setenv(beckRepoEnv, dispatcher)
+			var out, errb bytes.Buffer
+			code := run([]string{"profile", "set", "Docker", "clean-up acme-*"}, &out, &errb)
+			if code != 1 || !strings.Contains(out.String(), "another agent-deck profile") || f.asked() != "" || testkit.Read(t, p) != before {
+				t.Errorf("%s=%q: exit %d: %s%s", beckRepoEnv, dispatcher, code, out.String(), errb.String())
+			}
+		}
+	})
 	if err := os.MkdirAll(filepath.Join(own, ".horde"), 0o755); err != nil {
 		t.Fatal(err)
 	}

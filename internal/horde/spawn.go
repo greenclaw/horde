@@ -251,7 +251,7 @@ func spawnExisting(p beckPlan, found []beckRow, file string, crossing, restart b
 		}
 	}
 	if why := spawnUnrestricted(p, s); why != "" {
-		return fail("session %s (%s, state %s) cannot be woken: %s; the owner sets it right with horde dispatcher --on %s, or removes it", s.Title, s.ID, s.Status, why, beckQuote(p.main))
+		return fail("session %s (%s, state %s) cannot be %s: %s; the owner sets it right with horde dispatcher --on %s, or removes it", s.Title, s.ID, s.Status, map[bool]string{false: "woken", true: "restarted"}[live], why, beckQuote(p.main))
 	}
 	text, err := os.ReadFile(file)
 	if err != nil {

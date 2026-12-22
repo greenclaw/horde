@@ -122,7 +122,7 @@ func TestSpawnRestartRefusals(t *testing.T) {
 		{"no consent", "", false, nil, "never launched a dispatcher"},
 		{"no consent for a session", "", true, nil, "has not allowed starting sessions"},
 		{"sessions only, a dispatcher", scopeSessions, false, nil, "allowed only stopped sessions"},
-		{"other settings", scopeDispatcher, false, func(t *testing.T, e env) { delete(e.disp, "extra_args") }, "extra args"},
+		{"other settings", scopeDispatcher, false, func(t *testing.T, e env) { delete(e.disp, "extra_args") }, "cannot be restarted: its extra args"},
 		{"unclassified entry", scopeDispatcher, false, func(t *testing.T, e env) {
 			testkit.Write(t, filepath.Join(e.main, "new.py"), "x\n")
 			testkit.Git(t, e.main, "add", "new.py")

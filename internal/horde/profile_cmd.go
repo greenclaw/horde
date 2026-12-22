@@ -383,7 +383,7 @@ func (c *profileChange) prepare(stderr io.Writer) (profile string, me tellRow, w
 	if c.foreign && me.ID == "" {
 		return fail(fmt.Errorf("%s is not your repository, and the calling session cannot be told", c.main))
 	}
-	if me.ID != "" && !ownRepo(c.main, me) { // a plain session too: no window from one agent-deck profile into another
+	if me.ID != "" && !sessionOwn(c.main, me) { // a plain session too: no window from one agent-deck profile into another
 		var all []deck.DeckSession
 		if err := deck.ListAll(&all); err != nil {
 			return fail(errors.New("the agent-deck sessions cannot be listed"))
@@ -461,10 +461,14 @@ func (c profileChange) apply(me tellRow, stdout io.Writer) (code int, restart bo
 	return code, restart
 }
 
-// ownRepo tells whether main is the caller's own repository: spawnOwn's rules, or the calling session sits in it.
-func ownRepo(main string, me tellRow) bool {
+// sessionOwn tells whether main is the calling session's own repository: the one HORDE_BECK_REPO names, else the one it sits
+// in. Never by the current directory, as spawnOwn does: that one refuses, this one permits, and a cd must not.
+func sessionOwn(main string, me tellRow) bool {
+	if own := os.Getenv(beckRepoEnv); own != "" {
+		return repo.SamePath(own, main)
+	}
 	at, _ := repo.MainCheckout(repo.RealPath(me.Path))
-	return spawnOwn(main) != "" || me.Path != "" && at != "" && repo.SamePath(at, main)
+	return me.Path != "" && at != "" && repo.SamePath(at, main)
 }
 
 // profileRestarts names the live dispatchers of main, which run with the settings from before the change, and who restarts
@@ -475,7 +479,7 @@ func profileRestarts(main, profile string, me tellRow) string {
 	if err != nil {
 		return fmt.Sprintf("profile: the sessions could not be listed: a running dispatcher there needs a restart: %s\n", owner)
 	}
-	own := ownRepo(main, me)
+	own := spawnOwn(main) != "" || sessionOwn(main, me)
 	var out strings.Builder
 	elsewhere := false
 	for _, s := range sessions {
