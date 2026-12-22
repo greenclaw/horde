@@ -281,6 +281,12 @@ func TestAllowRefusesTheWholeCall(t *testing.T) {
 			testkit.Write(t, filepath.Join(f.dir, "sessions.json"), `[{"id":"w-1","title":"secret title","profile":"work","path":"`+good+`/docs"}]`)
 			return []string{good}
 		}, "another agent-deck profile"},
+		{"another profile, in a tree outside", func(t *testing.T, f *beckFake, own, good string) []string {
+			wt := filepath.Join(t.TempDir(), "wt")
+			testkit.Git(t, good, "worktree", "add", "-q", "--detach", wt)
+			testkit.Write(t, filepath.Join(f.dir, "sessions.json"), `[{"id":"w-1","title":"secret title","profile":"work","path":"`+wt+`"}]`)
+			return []string{good}
+		}, "another agent-deck profile"},
 		{"outside a session", func(t *testing.T, f *beckFake, own, good string) []string {
 			if err := os.Remove(filepath.Join(f.dir, "current.json")); err != nil {
 				t.Fatal(err)
@@ -434,12 +440,24 @@ func TestAllowRevoke(t *testing.T) {
 	if code, out := hordeRun("spawn", main, "--message-file", msg); code != 0 {
 		t.Errorf("allowed again: exit %d: %s", code, out)
 	}
-	// a repository that is gone can be revoked too
+	// a repository that is gone can be revoked too, also when named through a link to its parent directory
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(filepath.Dir(main), link); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Rename(main, main+".away"); err != nil {
 		t.Fatal(err)
 	}
-	if code, out := hordeRun("allow", "--revoke", main); code != 0 {
-		t.Errorf("exit %d: %s", code, out)
+	for _, arg := range []string{main, filepath.Join(link, filepath.Base(main))} {
+		if err := beckLog(repo.RealPath(main), "on", "", ""); err != nil {
+			t.Fatal(err)
+		}
+		if code, out := hordeRun("allow", "--revoke", arg); code != 0 || strings.Count(out, ": revoked") != 1 {
+			t.Errorf("%s: exit %d: %s", arg, code, out)
+		}
+		if _, out := hordeRun("allow", "--list"); !strings.Contains(out, "no consent counts now") {
+			t.Errorf("%s: still listed: %s", arg, out)
+		}
 	}
 }
 
@@ -464,9 +482,15 @@ func TestAllowFollowsNoLink(t *testing.T) {
 	if err := os.Symlink(other, main); err != nil {
 		t.Fatal(err)
 	}
-	for _, args := range [][]string{{"spawn", main, "--message-file", msg}, {"spawn", main, "--session", "docs", "--message-file", msg}} {
-		if code, out := hordeRun(args...); code != 1 || len(f.changes()) != n {
-			t.Errorf("%q: exit %d: %s", args, code, out)
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"spawn", main, "--message-file", msg}, "never launched a dispatcher"},
+		{[]string{"spawn", main, "--session", "docs", "--message-file", msg}, "has not allowed starting sessions"},
+	} {
+		if code, out := hordeRun(c.args...); code != 1 || !strings.Contains(out, c.want) || len(f.changes()) != n {
+			t.Errorf("%q: exit %d: %s", c.args, code, out)
 		}
 	}
 }

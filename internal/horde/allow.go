@@ -190,15 +190,18 @@ func allowList(stdout io.Writer) int {
 	return 0
 }
 
-// allowRevoke ends the consent of each repository, by its main checkout and by the path as given: one that is gone, or a
-// link by now, can still be revoked.
+// allowRevoke ends the consent of each repository, by its main checkout and by the path as given, with its links resolved
+// too: one that is gone, or a link by now, can still be revoked.
 func allowRevoke(repos []allowRepo, stdout io.Writer) int {
 	code := 0
 	for _, r := range repos {
 		var paths []string
 		if abs, err := filepath.Abs(r.arg); err == nil {
 			paths = append(paths, abs)
-			if main, err := beckMain(abs); err == nil && main != abs {
+			if real := repo.RealPath(abs); real != abs { // the rows hold the resolved path
+				paths = append(paths, real)
+			}
+			if main, err := beckMain(abs); err == nil && !slices.Contains(paths, main) {
 				paths = append(paths, main)
 			}
 		}
@@ -380,7 +383,12 @@ func allowResolve(repos []allowRepo, stderr io.Writer) (profile string, me tellR
 			return "", me, fmt.Errorf("%s is your own repository (the calling session sits there)", r.arg)
 		}
 		for _, s := range all { // nothing of another profile is named
-			if p := repo.RealPath(s.Path); s.Path != "" && s.Profile != profile && (p == r.main || strings.HasPrefix(p, r.main+string(filepath.Separator))) {
+			if s.Path == "" || s.Profile == profile {
+				continue
+			}
+			p := repo.RealPath(s.Path)
+			at, _ := repo.MainCheckout(p) // a worktree may lie outside the main checkout
+			if p == r.main || strings.HasPrefix(p, r.main+string(filepath.Separator)) || at != "" && repo.SamePath(at, r.main) {
 				return "", me, fmt.Errorf("%s belongs to another agent-deck profile than this session's", r.arg)
 			}
 		}
