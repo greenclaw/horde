@@ -1,4 +1,4 @@
-<!-- horde-version: 21 -->
+<!-- horde-version: 22 -->
 # Task <ID>: <one-line objective>
 Ticket: <board link or t:#N, or none; with a Board in the profile: none - <why>>     Lead session: <agent-deck title>     Base: <branch> @ <short sha>
 
@@ -34,6 +34,7 @@ Decision this informs: <decision> - <which result changes it>
 - ... <!-- a decision that lets work go on after an error, or refuses earlier than usual: name what must still stop it (lost database connection, lost lock, time limit) and what the refusal itself tells an outsider; for work with several steps that each record something: step 1 succeeded, step 2 failed: what is recorded, and what does the next run do (2026-12-22: a claiming rule rewritten three times in one day); for data the task stores in a place that did not hold it before (a table, a file, a queue, a log): which secrets it can contain (password, token, personal link, key) and what the owner decided on each (2026-12-22: a temporary password in an outbox table passed every check because the brief stated it as a decision); code cannot judge a decision (2026-12-21: a "one row fails, go on" rule swallowed lost database sessions; a refusal before the password check showed that a login exists) -->
 
 ## Scope
+Placement: <layer or module that owns the change; what it imports; what changes in the core and why> | none (no code, or a project without layers)   <!-- decided by the lead before the first line of code; code cannot judge it (2026-12-22) -->
 Write: <paths>
 Docs: the docs that name a file or symbol this task changes are in Write scope; update them before claiming completion
 Read-only: ...
