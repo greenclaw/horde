@@ -12,17 +12,27 @@ var SemverRe = regexp.MustCompile(`^v(\d+)\.(\d+)\.(\d+)$`)
 // semverNumRe matches the X.Y.Z numbers after a release tag prefix.
 var semverNumRe = regexp.MustCompile(`^(\d+)\.(\d+)\.(\d+)$`)
 
+// ambiguousPrefixRe matches a prefix ending in a digit (v1 reads v11.2.3 as 1.2.3) or a digit followed by "."
+// (v1. reads v1.2.3.4 as 2.3.4).
+var ambiguousPrefixRe = regexp.MustCompile(`[0-9]\.?$`)
+
 // Semver is a parsed release tag; compare with Greater, never by bytes (v0.1.100 sorts before v0.1.37).
 type Semver struct{ Major, Minor, Patch int }
+
+// ValidSemverPrefix reports whether prefix is safe for <prefix>X.Y.Z matching: non-empty and not ending in a digit or
+// a digit followed by ".".
+func ValidSemverPrefix(prefix string) bool {
+	return prefix != "" && !ambiguousPrefixRe.MatchString(prefix)
+}
 
 // ParseSemver parses a vX.Y.Z release tag.
 func ParseSemver(s string) (Semver, bool) {
 	return ParseSemverPrefix(s, "v")
 }
 
-// ParseSemverPrefix parses a <prefix>X.Y.Z release tag (prefix must be non-empty).
+// ParseSemverPrefix parses a <prefix>X.Y.Z release tag (prefix must satisfy ValidSemverPrefix).
 func ParseSemverPrefix(s, prefix string) (Semver, bool) {
-	if prefix == "" {
+	if !ValidSemverPrefix(prefix) {
 		return Semver{}, false
 	}
 	rest, ok := strings.CutPrefix(strings.TrimSpace(s), prefix)

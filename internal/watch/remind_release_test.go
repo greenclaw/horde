@@ -315,6 +315,7 @@ func TestRemindOnReleasePrefixDefaults(t *testing.T) {
 		"TODO":        "# p\nRelease tags: TODO\n",
 		"synced TODO": "# p\nRelease tags: TODO (default: v <!-- comment -->)\n",
 		"list marker": "# p\n- Release tags: none\n",
+		"other key":   "# p\nRelease tags note: something\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			r, task, shipped := releaseRig(t)
@@ -336,16 +337,56 @@ func TestRemindOnReleasePrefixDefaults(t *testing.T) {
 	}
 }
 
+func TestRemindOnReleaseLabelledKey(t *testing.T) {
+	r, task, shipped := releaseRig(t)
+	testkit.Write(t, filepath.Join(r.main, ".horde", "profile.md"), "# p\nRelease tags (backend): backend-v <!-- comment -->\n")
+	testkit.Git(t, r.main, "tag", "backend-v1.0.0", "HEAD~1")
+	testkit.Git(t, r.main, "push", "-q", "origin", "backend-v1.0.0")
+	code, out := horde(t, "remind", "--on-release", r.main, "--task", task, "labelled")
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+	if rows := rmRows(t, r.home); len(rows) != 1 || rows[0].Baseline != "backend-v1.0.0" {
+		t.Fatalf("rows: %+v", rows)
+	}
+	testkit.Git(t, r.main, "tag", "backend-v1.0.1", shipped)
+	testkit.Git(t, r.main, "push", "-q", "origin", "backend-v1.0.1")
+	r.tick()
+	if r.sends() != 1 || !strings.Contains(r.sent("lead"), "backend-v1.0.1") {
+		t.Fatalf("sends %d:\n%s", r.sends(), r.sent("lead"))
+	}
+}
+
+func TestRemindOnReleaseNoMatchingTagWarnsInWatch(t *testing.T) {
+	r, task, _ := releaseRig(t)
+	if code, out := horde(t, "remind", "--on-release", r.main, "--task", task, "check missing prefix"); code != 0 {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+	// Switch profile to a valid prefix that matches no tag on origin.
+	testkit.Write(t, filepath.Join(r.main, ".horde", "profile.md"), "# p\nRelease tags: backend-v\n")
+	var outBuf, errBuf strings.Builder
+	if code := RunWatch([]string{"--repo", r.main}, &outBuf, &errBuf); code != 0 {
+		t.Fatalf("watch exit %d: %s", code, errBuf.String())
+	}
+	if r.sends() != 0 || !strings.Contains(errBuf.String(), "no backend-vX.Y.Z tag on origin") {
+		t.Fatalf("sends %d, stdout=%q, stderr=%q", r.sends(), outBuf.String(), errBuf.String())
+	}
+}
+
 func TestRemindOnReleaseBadProfilePrefix(t *testing.T) {
 	t.Run("command refuses", func(t *testing.T) {
 		for name, line := range map[string]string{
-			"empty":         "Release tags:",
-			"only comment":  "Release tags:   <!-- comment -->",
-			"empty quotes":  `Release tags: ""`,
-			"space":         "Release tags: backend v",
-			"wildcard":      "Release tags: backend-*",
-			"two prefixes":  "Release tags: backend-v, frontend-v",
-			"question mark": "Release tags: backend-?",
+			"empty":              "Release tags:",
+			"only comment":       "Release tags:   <!-- comment -->",
+			"empty quotes":       `Release tags: ""`,
+			"space":              "Release tags: backend v",
+			"wildcard":           "Release tags: backend-*",
+			"two prefixes":       "Release tags: backend-v, frontend-v",
+			"question mark":      "Release tags: backend-?",
+			"leading dash":       "Release tags: -v",
+			"trailing digit":     "Release tags: v1",
+			"trailing digit dot": "Release tags: v1.",
+			"unclosed label":     "Release tags (backend: backend-v",
 		} {
 			t.Run(name, func(t *testing.T) {
 				r, task, _ := releaseRig(t)

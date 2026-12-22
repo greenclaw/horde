@@ -147,8 +147,9 @@ func taskShippedHead(task string) string {
 
 var releaseTagPrefixRe = regexp.MustCompile(`^[A-Za-z0-9._/-]+$`)
 
-// releaseTagPrefix reads the profile's "Release tags:" prefix before X.Y.Z; missing file, missing key, none or
-// TODO default to "v". Anything else outside letters, digits, ., _, -, / is refused naming the key.
+// releaseTagPrefix reads the profile's "Release tags:" prefix (an optional parenthesised label is allowed) before
+// X.Y.Z; missing file, missing key, none or TODO default to "v". Anything outside letters, digits, ., _, -, /, a
+// leading "-", or a trailing digit or digit followed by "." is refused naming the key.
 func releaseTagPrefix(main string) (string, error) {
 	path := filepath.Join(main, ".horde", "profile.md")
 	data, err := os.ReadFile(path)
@@ -158,17 +159,30 @@ func releaseTagPrefix(main string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("Release tags: %v", err)
 	}
-	line, ok := repo.ProfileLine(data, "Release tags:")
+	line, ok := repo.ProfileLine(data, "Release tags")
 	if !ok {
 		return "v", nil
 	}
-	_, raw, _ := strings.Cut(line, ":")
-	v := repo.Unquote(strings.TrimSpace(repo.CommentRe.ReplaceAllString(strings.TrimSpace(raw), "")))
+	rest := strings.TrimSpace(strings.TrimPrefix(repo.CommentRe.ReplaceAllString(line, ""), "Release tags"))
+	if strings.HasPrefix(rest, "(") {
+		var closed bool
+		if _, rest, closed = strings.Cut(rest, ")"); !closed {
+			return "", fmt.Errorf("Release tags: unclosed label parenthesis in %q", line)
+		}
+		rest = strings.TrimSpace(rest)
+	}
+	if !strings.HasPrefix(rest, ":") {
+		return "v", nil
+	}
+	v := repo.Unquote(strings.TrimSpace(strings.TrimPrefix(rest, ":")))
 	if strings.EqualFold(v, "none") || strings.HasPrefix(v, "TODO") {
 		return "v", nil
 	}
-	if !releaseTagPrefixRe.MatchString(v) {
-		return "", fmt.Errorf("Release tags: bad prefix %q (use letters, digits, ., _, -, / only, or none)", v)
+	if !releaseTagPrefixRe.MatchString(v) || strings.HasPrefix(v, "-") {
+		return "", fmt.Errorf("Release tags: bad prefix %q (use letters, digits, ., _, -, / only, not starting with -, or none)", v)
+	}
+	if !repo.ValidSemverPrefix(v) {
+		return "", fmt.Errorf("Release tags: bad prefix %q (must not end in a digit or a digit followed by \".\")", v)
 	}
 	return v, nil
 }
@@ -329,8 +343,11 @@ func releasedReminders(main string, rs []reminderRow, warn func(string, ...any))
 		return "", nil, err
 	}
 	tag, err := newestRelease(main, prefix)
-	if err != nil || tag == "" {
+	if err != nil {
 		return "", nil, err
+	}
+	if tag == "" {
+		return "", nil, fmt.Errorf("no %sX.Y.Z tag on origin", prefix)
 	}
 	newest, _ := repo.ParseSemverPrefix(tag, prefix)
 	fetched := false

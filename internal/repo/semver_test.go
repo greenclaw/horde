@@ -29,6 +29,9 @@ func TestSemverPrefix(t *testing.T) {
 	if v, ok := ParseSemverPrefix("rel/v2.3.4", "rel/v"); !ok || v != (Semver{2, 3, 4}) {
 		t.Fatalf("slash prefix: %+v, %v", v, ok)
 	}
+	if v, ok := ParseSemverPrefix("release.1.2.3", "release."); !ok || v != (Semver{1, 2, 3}) {
+		t.Fatalf("letter-dot prefix: %+v, %v", v, ok)
+	}
 	for _, tc := range []struct{ tag, prefix string }{
 		{"backend-v1.2.3-beta.4", "backend-v"},
 		{"backend-v1.2.3+meta", "backend-v"},
@@ -39,6 +42,10 @@ func TestSemverPrefix(t *testing.T) {
 		{"1.2.3", ""},
 		{"backend-v1.2", "backend-v"},
 		{"backend-v 1.2.3", "backend-v"},
+		{"v11.2.3", "v1"},
+		{"v1.2.3.4", "v1."},
+		{"app.1.2.3.4", "app."},
+		{"app.1.2.3.4", "app.1."},
 	} {
 		if v, ok := ParseSemverPrefix(tc.tag, tc.prefix); ok {
 			t.Errorf("ParseSemverPrefix(%q, %q) = %+v, want false", tc.tag, tc.prefix, v)
