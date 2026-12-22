@@ -30,6 +30,7 @@ var placeholderRefused = map[string][2]string{
 	"push two holders":             {"- `git push -u origin <a> <b>`\n", "<a>"},
 	"redirect no space":            {"- `cmd <in>out`\n", "<in>"},
 	"closing tag then placeholder": {"- `grep -q '</text>' <scratch dir>`\n", "<scratch dir>"},
+	"tag pair":                     {"- `grep -q '<text>x</text>' file.txt`\n", "<text>"},
 }
 
 func TestLaunchRefusesAPlaceholderInACommandCheck(t *testing.T) {
