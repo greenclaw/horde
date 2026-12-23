@@ -14,6 +14,7 @@ import (
 	"github.com/greenclaw/horde/internal/deck"
 	"github.com/greenclaw/horde/internal/repo"
 	"github.com/greenclaw/horde/internal/report"
+	"github.com/greenclaw/horde/internal/ship"
 )
 
 const tellUsage = "usage: horde tell <session title> [--profile <agent-deck profile>] --message-file <file under .horde/>\n       with --profile it " + timeoutHint
@@ -378,8 +379,7 @@ func tellExecutor(t tellRow, own string) (string, error) {
 			if d.Name() == t.Title {
 				return "task " + d.Name(), nil // no repository path: it may be the other side's
 			}
-			if repo.FileExists(filepath.Join(main, ".horde", "tasks", d.Name(), "ship.json")) ||
-				repo.FileExists(filepath.Join(main, ".horde", "tasks", d.Name(), "closed.json")) {
+			if ship.Ended(filepath.Join(main, ".horde", "tasks", d.Name())) {
 				continue // a finished task has no executor
 			}
 			if tellSubagent(main, d.Name()) {

@@ -58,6 +58,35 @@ func TaskState(dir string) (state, detail, file string, finished bool) {
 	return "open", "", "brief.md", false
 }
 
+// Ended reports whether a task has ended: closed.json exists, or ship.json exists and cannot be read or parsed as
+// JSON, records ok: true, or has neither sends.jsonl nor stop-check.json modified strictly after it. A failed ship
+// followed by a send or a new claim reopens the task.
+func Ended(taskDir string) bool {
+	if repo.FileExists(filepath.Join(taskDir, "closed.json")) {
+		return true
+	}
+	shipPath := filepath.Join(taskDir, "ship.json")
+	fi, err := os.Stat(shipPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	if err != nil || fi.IsDir() {
+		return true
+	}
+	data, err := os.ReadFile(shipPath)
+	var s ShipRecord
+	if err != nil || json.Unmarshal(data, &s) != nil || s.OK {
+		return true
+	}
+	shipMod := fi.ModTime()
+	for _, name := range []string{"sends.jsonl", "stop-check.json"} {
+		if af, err := os.Stat(filepath.Join(taskDir, name)); err == nil && af.ModTime().After(shipMod) {
+			return false
+		}
+	}
+	return true
+}
+
 var (
 	leadSessionRe = regexp.MustCompile(`(?m)Lead session:[ \t]*(.*)`)
 	nextFieldRe   = regexp.MustCompile(`\s{2,}\S[^:]*:|\s+Base:`) // the next header field: two or more spaces, then a key
