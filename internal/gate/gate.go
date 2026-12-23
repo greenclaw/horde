@@ -42,7 +42,7 @@ var reviewTmpl string
 var reviewSchema string
 
 const (
-	gateUsage  = "usage: horde gate [--reviewer-model sonnet|opus] <task dir> | --risk-delivered <task dir> | --record <check> <task dir> pass|fail <file>"
+	gateUsage  = "usage: horde gate [--reviewer-model sonnet|opus] <task dir> | --risk-delivered <task dir> | --record <check> <task dir> pass|fail <file> --started <sha>"
 	riskName   = "risk-check.md"
 	RiskHeader = "# Risk list: a self-check, not a fix round\n\n" +
 		"Answer every item below in report.json as a decisions_made or deviations entry: fixed (with the commit), or not a\n" +
