@@ -128,6 +128,13 @@ func profileKey(key string) string {
 	return strings.TrimSpace(profileMarkRe.ReplaceAllString(key, ""))
 }
 
+// runProfile handles `horde profile set <key> <value...>|--value-file <file> [--dir <dir>]`. It rewrites one key of the
+// main checkout's .horde/profile.md (preserving label and comments except `<!-- derived: ... -->`, or appending a
+// missing key), reading --value-file via repo.ReadCheckedFile (from the caller's own repo when targeting another repo)
+// so values holding backticks or `$(` avoid staying sandboxed. Open to a dispatcher for its own repository only;
+// another repository while HORDE_BECK_REPO is set accepts guarded keys only and always opens the owner's window, even
+// for `none`. Dispatcher and Beck are refused, naming `horde dispatcher --on|--off` and `horde allow`. Each change logs
+// a profile-set row via profileLog when the repository has a dispatcher settings file.
 func runProfile(args []string, stdout, stderr io.Writer) int {
 	// --dir is read only at the end, where the usage puts it, so a value may hold the word
 	dir, rest := ".", args
