@@ -98,6 +98,10 @@ type dockerTarget struct {
 	autoRemove     bool   // a container's: docker deletes it when it stops
 }
 
+// runDocker handles `horde docker list | stop <container>... | remove <container, image name:tag, volume or network>...`
+// (open to a dispatcher via `horde docker *` in beckExcluded; raw docker stays sandboxed). It operates on the cwd's
+// repository (with HORDE_BECK_REPO set, only that one), checks all names before the first change, never passes force,
+// volume or prune flags, and records every stop and remove (refused ones too) in <data dir>/beck/log.jsonl via dockerLog.
 func runDocker(args []string, stdout, stderr io.Writer) int {
 	if !(len(args) == 1 && args[0] == "list" || len(args) > 1 && (args[0] == "stop" || args[0] == "remove")) {
 		fmt.Fprintln(stderr, dockerUsage)

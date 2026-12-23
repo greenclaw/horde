@@ -15,12 +15,14 @@ import (
 
 const syncUsage = "usage: horde sync [dir]"
 
-// runSync is horde sync: it fast-forwards the main checkout of dir's repository to origin's default branch, and only that.
+// runSync is horde sync: it fast-forwards the main checkout of dir's repository (never an executor worktree) to origin's
+// default branch, and only that, printing `sync: <old short> -> <new short>` or `sync: up to date`.
 // A dispatcher's way to keep its main checkout current (its git merge, pull, checkout, reset and rebase are denied,
-// beckGitDeny). It refuses, changing nothing, unless the main checkout is on that branch with a clean tracked tree, no
-// merge, rebase, cherry-pick or revert in progress, origin is a descendant of HEAD, the repository's own config defines no
-// filter or merge driver (repo.RepoDriver) and this process can write every path the fast-forward changes (in a sandbox the
-// closed entries are not writable, so a sandboxed run refuses instead of half-updating the tree).
+// beckGitDeny; `horde sync` and `horde sync *` are in beckExcluded). It refuses, changing nothing, unless the main
+// checkout is on that branch with a clean tracked tree, no merge, rebase, cherry-pick or revert in progress, origin is a
+// descendant of HEAD, the repository's own config defines no filter or merge driver (repo.RepoDriver), and this process can
+// write every path the fast-forward changes (in a sandbox the closed entries are not writable, so a sandboxed run refuses
+// instead of half-updating the tree).
 func runSync(args []string, stdout, stderr io.Writer) int {
 	if len(args) > 1 || len(args) == 1 && strings.HasPrefix(args[0], "-") {
 		fmt.Fprintln(stderr, syncUsage)
