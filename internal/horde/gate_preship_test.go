@@ -16,12 +16,19 @@ import (
 
 const leadChecksOn = shipOn + "Lead checks before ship: smoke, docs\n"
 
-// record runs horde gate --record check pass|fail with notes and returns its exit code and output.
+// record runs horde gate --record check pass|fail with notes, for a check begun on the tree's HEAD, and returns its exit
+// code and output.
 func (r *gateRig) record(check, result, notes string) (int, string) {
+	r.t.Helper()
+	return r.recordFrom(check, result, notes, "--started", r.treeHead())
+}
+
+// recordFrom is record with the caller's own last arguments.
+func (r *gateRig) recordFrom(check, result, notes string, started ...string) (int, string) {
 	r.t.Helper()
 	f := filepath.Join(r.t.TempDir(), check+".md")
 	testkit.Write(r.t, f, notes)
-	return horde(r.t, "gate", "--record", check, r.taskDir, result, f)
+	return horde(r.t, append([]string{"gate", "--record", check, r.taskDir, result, f}, started...)...)
 }
 
 func (r *gateRig) mustRecord(check, result, notes string) {
@@ -42,7 +49,7 @@ func TestGateLeadChecksStopThenShip(t *testing.T) {
 	r := newShipGateRig(t, leadChecksOn)
 	r.answered()
 	code, out, last := r.gate()
-	want := "gate: lead decides (lead check smoke on " + r.headSHA[:7] + ": no result recorded; run it, then horde gate --record smoke " + r.taskDir + " pass|fail <notes file>)"
+	want := "gate: lead decides (lead check smoke on " + r.headSHA[:7] + ": no result recorded; run it (--started is true only for a run begun after this line on that head: repeat an earlier or a refused run), then horde gate --record smoke " + r.taskDir + " pass|fail <notes file> --started " + r.headSHA[:7] + ")"
 	if code != 3 || last != want || r.shipLog() != "" {
 		t.Fatalf("no record: %d %s", code, out)
 	}
@@ -153,7 +160,7 @@ func TestGateLeadSmokeNoReview(t *testing.T) {
 
 func TestGateRecordRefusals(t *testing.T) {
 	r := newShipGateRig(t, leadChecksOn)
-	if code, out := horde(t, "gate", "--record", "smoke", r.taskDir, "pass", filepath.Join(t.TempDir(), "gone.md")); code != 1 || !strings.Contains(out, "no notes file ") {
+	if code, out := horde(t, "gate", "--record", "smoke", r.taskDir, "pass", filepath.Join(t.TempDir(), "gone.md"), "--started", r.headSHA); code != 1 || !strings.Contains(out, "no notes file ") {
 		t.Errorf("missing file: %d %s", code, out)
 	}
 	if code, out := r.record("lint", "pass", "x"); code != 1 || !strings.Contains(out, "its lead checks: smoke, docs;") {

@@ -2,12 +2,13 @@ package gate
 
 // Lead checks before ship: checks the lead runs on the accepted head before it ships (a live smoke on a database copy,
 // a docs fact-check). The profile's "Lead checks before ship:" lists them; a brief whose Live smoke owner is "lead before
-// ship" adds smoke. `horde gate --record <check> <task dir> pass|fail <file>` records the lead's result in
-// <task dir>/preship/<check>.json, and a clean gate ships only when each one passed on the head. horde ship gives the
+// ship" adds smoke. `horde gate --record <check> <task dir> pass|fail <file> --started <sha>` records the
+// lead's result in <task dir>/preship/<check>.json, and a clean gate ships only when each one passed on the head. horde ship gives the
 // profile's ship command HORDE_TASK_DIR, so a project's script can read the same records.
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,20 +24,24 @@ import (
 	"github.com/greenclaw/horde/internal/report"
 )
 
-const recordUsage = "usage: horde gate --record <check> <task dir> pass|fail <file>"
+const recordUsage = "usage: horde gate --record <check> <task dir> pass|fail <file> --started <sha>"
 
 // checkNameRe is a lead check's name; it is also a file name under preship/.
 var checkNameRe = regexp.MustCompile(`^[a-z0-9-]+$`)
 
+// startedRe is a commit sha as --started takes it, abbreviated to 7 characters or more.
+var startedRe = regexp.MustCompile(`^[0-9a-f]{7,64}$`)
+
 // PreshipRecord is <task dir>/preship/<check>.json: the lead's result of one check on one head.
 type PreshipRecord struct {
-	Check  string `json:"check"`
-	Result string `json:"result"` // pass or fail
-	Head   string `json:"head"`
-	MadeOn string `json:"made_on,omitempty"` // the head the check ran on, when horde ship moved the pass to Head or it ran on a regenerated merge of Head
-	File   string `json:"file"`              // the lead's notes, absolute
-	SHA256 string `json:"sha256"`
-	TS     string `json:"ts"`
+	Check   string `json:"check"`
+	Result  string `json:"result"` // pass or fail
+	Head    string `json:"head"`
+	MadeOn  string `json:"made_on,omitempty"` // the head the check ran on, when horde ship moved the pass to Head or it ran on a regenerated merge of Head
+	Started string `json:"started,omitempty"` // the head the check began on (--started); for the reader, no rule reads it
+	File    string `json:"file"`              // the lead's notes, absolute
+	SHA256  string `json:"sha256"`
+	TS      string `json:"ts"`
 }
 
 func (r PreshipRecord) madeOn() string { return cmp.Or(r.MadeOn, r.Head) }
@@ -168,7 +173,8 @@ func (g *gateRun) preship(delivered []sentRow, bad int) (code int, stop bool) {
 	return g.fixRound(body.String(), len(failed), delivered, bad, leadRound, ""), true
 }
 
-// awaiting is the lead call for a check without a pass on the head: what to run and the exact record command.
+// awaiting is the lead call for a check without a pass on the head: what to run and, last, the exact record command with
+// the head to run it on as --started.
 func (g *gateRun) awaiting(check string, rec PreshipRecord) string {
 	why := "no result recorded"
 	switch {
@@ -185,7 +191,7 @@ func (g *gateRun) awaiting(check string, rec PreshipRecord) string {
 			}
 		}
 	}
-	return fmt.Sprintf("lead check %s on %.7s: %s%s; run it, then horde gate --record %s %s pass|fail <notes file>", check, g.head, why, what, check, g.dir)
+	return fmt.Sprintf("lead check %s on %.7s: %s%s; run it (--started is true only for a run begun after this line on that head: repeat an earlier or a refused run), then horde gate --record %s %s pass|fail <notes file> --started %.7s", check, g.head, why, what, check, g.dir, g.head)
 }
 
 // leadFinding is one finding of a failed check: [smoke] and [docs] by name, [check] <name>: for any other; the notes'
@@ -206,9 +212,44 @@ func leadFinding(check, text string) string {
 	return out
 }
 
-// runRecord is `horde gate --record`: the lead's result of one lead check on the task's accepted head.
+// startedAt is the full sha of the commit --started names in tree. A ref spelled like a sha is refused: git would take
+// it before the abbreviation.
+func startedAt(tree, sha string) (string, error) {
+	if !startedRe.MatchString(sha) {
+		return "", errors.New("not a commit sha of 7 characters or more")
+	}
+	full, err := repo.GitOut("-C", tree, "rev-parse", "--verify", sha+"^{commit}")
+	if err != nil {
+		return "", err
+	}
+	if !strings.HasPrefix(full, sha) {
+		return "", fmt.Errorf("it names the commit %.7s, not a sha of its own", full)
+	}
+	return full, nil
+}
+
+// uncommitted are the modified and the untracked, not ignored, files of tree.
+func uncommitted(tree string) ([]string, error) {
+	// not repo.GitOut: its trim would eat the first entry's leading space
+	out, _, err := gitRun(context.Background(), tree, nil, "--no-optional-locks", "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all")
+	if err != nil {
+		return nil, err
+	}
+	files := zPaths(out)
+	for i, e := range files {
+		files[i] = e[min(3, len(e)):] // "XY path"
+	}
+	return files, nil
+}
+
+// runRecord is `horde gate --record`: the lead's result of one lead check on the task's accepted head. The check runs for
+// long on the executor's tree, so --started names the head it began on, and the result is refused unless that is the
+// tree's HEAD now or, for a pass, a head from which passCarries carries it there. HEAD, not the record's head: a pass on
+// a post-accept tip or a regenerated merge is stored under the claimed head. A tree with uncommitted files is refused
+// too: the check ran on code no commit holds. Edits made and undone during the run cannot be seen here, nor whether
+// --started is true. A refusal writes nothing.
 func runRecord(args []string, stdout, stderr io.Writer) int {
-	if len(args) != 4 || args[2] != "pass" && args[2] != "fail" {
+	if len(args) != 4 && (len(args) != 6 || args[4] != "--started") || args[2] != "pass" && args[2] != "fail" {
 		fmt.Fprintln(stderr, recordUsage)
 		return 64
 	}
@@ -246,6 +287,21 @@ func runRecord(args []string, stdout, stderr io.Writer) int {
 	if sc.Head == "" || sc.Tree == "" {
 		return refuse("stop-check.json names no head or no tree: the executor must claim completion first")
 	}
+	if len(args) == 4 {
+		return refuse("--started <sha> is missing: the head of the executor's tree when the check began. Run git -C %s rev-parse --short HEAD before the check starts, then the check, then record it with that sha; a check begun without it is run again", sc.Tree)
+	}
+	// before HEAD is read, so a commit made in between shows as a moved HEAD
+	dirty, err := uncommitted(sc.Tree)
+	if err != nil {
+		return refuse("the executor's tree %s: %s", sc.Tree, repo.OneLine(err.Error(), 200))
+	}
+	if len(dirty) > 0 {
+		names := strings.Join(dirty[:min(3, len(dirty))], ", ")
+		if len(dirty) > 3 {
+			names += fmt.Sprintf(" and %d more", len(dirty)-3)
+		}
+		return refuse("the executor's tree %s has uncommitted files (%s): the check ran on code that is in no commit; once the tree is clean at the claimed head, run the check again", sc.Tree, names)
+	}
 	// the check ran on the executor's tree: a tree that moved since the claim ran something else, unless the gate's
 	// regeneration moved it (regen.json) or the lead's Post-accept-only commits did (postAcceptTip). The record stays on
 	// the claimed head, the HORDE_HEAD a ship command reads it by; the gate carries it to the merge or the tip.
@@ -253,12 +309,13 @@ func runRecord(args []string, stdout, stderr io.Writer) int {
 	moved, head := err != nil || at != sc.Head, sc.Head
 	madeOn := "" // the regenerated merge the check ran on, so the pass never carries from the claimed head it is stored on
 	regen, next := "", "wait for its claim, then check that head"
+	profile, perr := os.ReadFile(filepath.Join(dir, "..", "..", "profile.md"))
+	if perr != nil && !errors.Is(perr, os.ErrNotExist) {
+		return refuse("%v", perr)
+	}
+	globs := repo.ParsePostAcceptPaths(profile)
 	if moved && err == nil {
-		profile, perr := os.ReadFile(filepath.Join(dir, "..", "..", "profile.md"))
-		if perr != nil && !errors.Is(perr, os.ErrNotExist) {
-			return refuse("%v", perr)
-		}
-		moved = postAcceptTip(sc, repo.ParsePostAcceptPaths(profile)) != at
+		moved = postAcceptTip(sc, globs) != at
 		if !moved && result == "fail" {
 			head = at // a fail on the tip is the tip's, so the gate sends it; a pass stays on the claimed head (HORDE_HEAD)
 		}
@@ -278,7 +335,14 @@ func runRecord(args []string, stdout, stderr io.Writer) int {
 	if moved {
 		return refuse("the executor's tree %s is not at the claimed head %.7s (%s)%s: %s", sc.Tree, sc.Head, cmpOr(at, err), regen, next)
 	}
-	rec := PreshipRecord{Check: check, Result: result, Head: head, MadeOn: madeOn, File: file, SHA256: report.FileSum(file), TS: time.Now().UTC().Format(time.RFC3339)}
+	started, err := startedAt(sc.Tree, args[5])
+	if err != nil {
+		return refuse("--started %q: %s", args[5], repo.OneLine(err.Error(), 200))
+	}
+	if started != at && !passCarries(sc.Tree, check, PreshipRecord{Result: result, Head: started}, at, globs) {
+		return refuse("the check began on %.7s and the executor's tree is now at %.7s: the result may mix both; run the check again on %.7s", started, at, at)
+	}
+	rec := PreshipRecord{Check: check, Result: result, Head: head, MadeOn: madeOn, Started: started, File: file, SHA256: report.FileSum(file), TS: time.Now().UTC().Format(time.RFC3339)}
 	if err := os.MkdirAll(filepath.Join(dir, "preship"), 0o700); err != nil {
 		return refuse("%v", err)
 	}
