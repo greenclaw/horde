@@ -32,6 +32,7 @@ type reminderRow struct {
 	Ref      string `json:"ref,omitempty"`
 	Tag      string `json:"tag,omitempty"`
 	Fired    string `json:"-"` // on-release: the release it fired at, joined by readReminders
+	Waiting  string `json:"-"` // on-release, not fired: what the watch state adds to "waiting" (noteWaiting)
 }
 
 const (
@@ -167,6 +168,7 @@ func readReminders(dir string) ([]reminderRow, error) {
 	for i := range rows {
 		rows[i].Fired = fired[reminderID(rows[i])]
 	}
+	noteWaiting(dir, rows)
 	return rows, nil
 }
 
@@ -214,6 +216,8 @@ func reminderWhen(r reminderRow) string {
 		return r.Due
 	case r.Fired != "":
 		return "fired at " + r.Fired
+	case r.Waiting != "":
+		return "next release: waiting (" + r.Waiting + ")"
 	}
 	return "next release: waiting"
 }
