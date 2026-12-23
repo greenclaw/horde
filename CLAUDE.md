@@ -17,6 +17,7 @@ Nothing pushed to GitHub (code, tests, docs, commit messages, branch names, issu
 ```bash
 go vet ./... && go test ./...  # tests + vet (.horde/profile.md has full lint)
 go test -run TestBareRepository ./...  # one test
+make test-full  # all tests, no skips
 make build                     # builds bin/horde from ./cmd/horde
 make install                   # tests, build, copy to ~/.local/bin/horde
 ```
