@@ -27,9 +27,9 @@ const dockerUsage = "usage: horde docker list | stop <container>... | remove <co
 
 const (
 	// dockerLimit bounds each docker call except stop.
-	dockerLimit = 30 * time.Second
-	// dockerStopLimit bounds container stop; docker itself waits 10 s before it kills.
-	dockerStopLimit = 60 * time.Second
+	// dockerStopLimit bounds container stop (docker itself waits 10 s before it kills).
+	dockerLimit     = 30 * time.Second
+	dockerStopLimit = 60 * time.Second // docker itself waits 10 s before it kills
 )
 
 var (
