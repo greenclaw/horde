@@ -43,6 +43,11 @@ type skillPlan struct {
 	kept string // why dst stays untouched; "" when it is written
 }
 
+// planSkill decides how horde install places the delegate skill at dst before anything is written. In a horde clone or
+// its worktree (findDelegateSkill), dst becomes a symlink to the main checkout's skill, replacing an existing symlink
+// or horde's own unedited copy and refusing anything else. Elsewhere it copies the embedded files (skills.Files, .sh
+// mode 0755) with checksums in installed.json over horde's own unedited copy only; an edited copy, a foreign file, or
+// any symlink (dead ones named) is left untouched with a line explaining how to take the new version.
 func planSkill(cwd, dst string) (skillPlan, error) {
 	p := skillPlan{dst: dst}
 	src, inClone := findDelegateSkill(cwd)
