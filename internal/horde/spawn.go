@@ -316,7 +316,7 @@ func spawnWake(main string, s beckRow, live bool, text, file, with string, stdou
 	}
 	fmt.Fprintf(stdout, "spawn: %s session %s (%s) with %s\n", verb, s.Title, s.ID, with)
 	// before the wait: a caller killed in it still has the key
-	fmt.Fprintf(stdout, "spawn: sending the message; without a result below, repeat it only with this command (horde tell would send it twice)%s: %s\n", ownerNote(), repeat())
+	fmt.Fprintf(stdout, "spawn: sending the message, its result follows; only if no result line comes, repeat it with this command (horde tell would send it twice)%s: %s\n", ownerNote(), repeat())
 	// one bound for the send and its status checks, as in runTell: each call may run up to repo.DoneTimeout
 	sess := s.session()
 	sess.Tool = s.Tool
