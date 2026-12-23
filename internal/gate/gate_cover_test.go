@@ -355,6 +355,12 @@ func TestGateReviewCoversMergedBase(t *testing.T) {
 }
 
 func TestGateReviewCoversRegeneratedMerge(t *testing.T) {
+	for _, k := range []string{"GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"} {
+		t.Setenv(k, "t")
+	}
+	for _, k := range []string{"GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"} {
+		t.Setenv(k, "t@example.invalid")
+	}
 	r := newMinorRig(t, "lead (fresh reviewer)")
 	// Add gen.txt at base so both base and task modify it, causing a conflict only in gen.txt.
 	testkit.Write(t, filepath.Join(r.worktree, "gen.txt"), "base\n")

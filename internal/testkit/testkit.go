@@ -79,14 +79,15 @@ func isolateHome(dir string) {
 }
 
 // hermeticGit keeps the developer's git setup out of the repositories tests create, as on a CI runner: no global or
-// system config (a global hooksPath ran hooks on every test commit and push) and no background maintenance. On macOS
-// it also puts the real git first on PATH: /usr/bin/git is an Xcode stub that doubles the cost of every spawn.
+// system config (a global hooksPath ran hooks on every test commit and push), no background maintenance and no
+// guessed identity (useConfigOnly fails on a Mac as on a CI runner without one). On macOS it also puts the real git
+// first on PATH: /usr/bin/git is an Xcode stub that doubles the cost of every spawn.
 func hermeticGit(dir string) {
 	config := filepath.Join(dir, "gitconfig")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		panic(err)
 	}
-	if err := os.WriteFile(config, []byte("[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n"), 0o644); err != nil {
+	if err := os.WriteFile(config, []byte("[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n[user]\n\tuseConfigOnly = true\n"), 0o644); err != nil {
 		panic(err)
 	}
 	os.Setenv("GIT_CONFIG_GLOBAL", config)
