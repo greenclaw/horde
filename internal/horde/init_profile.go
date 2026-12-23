@@ -553,6 +553,9 @@ func isTruthyOrExpr(v string) bool {
 	return strings.EqualFold(v, "true") || strings.Contains(v, "${{")
 }
 
+// formatCIJob collects a job's usable single-line run: commands joined with && and names every omitted run: step
+// (job or step conditional `if:`, `continue-on-error`, multi-line, unsafe text, CI expression, step `env:`,
+// `working-directory`, non-POSIX `shell:` or Windows default shell, placeholder, or shellStepIssue).
 func formatCIJob(job ciJob) ciCheck {
 	var included, omitted []string
 	for _, s := range job.steps {

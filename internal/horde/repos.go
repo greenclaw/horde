@@ -72,7 +72,11 @@ func printDone(actions []string, stdout io.Writer) {
 	}
 }
 
-// runInit handles `init [dir]` and `init --all`.
+// runInit handles `init [dir]` and `init --all`. For a single repository it registers the main checkout in
+// <data dir>/repos; when stdin and stdout are terminals (isTerminal) it asks for each derived line in profile order.
+// A run that creates profile.md ends with the next step: `agent-deck [-p <profile>] launch <main checkout> -c claude`
+// (profile from deck.PrintedProfile: the caller's profile, literal `<profile>` with choices or error when unresolved,
+// or no `-p` when agent-deck has no profile or is not installed), how to open the session and an example sentence.
 func runInit(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 1 && args[0] == "--all" {
 		return initAll(stdout, stderr)
