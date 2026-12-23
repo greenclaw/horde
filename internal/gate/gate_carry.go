@@ -18,7 +18,13 @@ const postAcceptWhy = "later commits touch only Post-accept paths"
 // changes what it checked. A base merge before claimed carries no check, unlike a review: a smoke of the old base proves
 // nothing about the merge. The gate's own regenerated merge of claimed takes the pass as it takes a record on claimed.
 func passCarries(tree, check string, rec PreshipRecord, claimed string, globs []string) bool {
-	return rec.Result == "pass" && check != "docs" && repo.PostAcceptOnly(tree, rec.madeOn(), claimed, globs)
+	return rec.Result == "pass" && resultCarries(tree, check, rec.madeOn(), claimed, globs)
+}
+
+// resultCarries is passCarries' rule about the commits, without the result: horde gate --record takes a fail by it too,
+// else the older pass such commits carry would stand over the failure.
+func resultCarries(tree, check, from, to string, globs []string) bool {
+	return check != "docs" && repo.PostAcceptOnly(tree, from, to, globs)
 }
 
 // CarryLeadChecks moves each record of a pass that stands for claimed (passCarries) to it, the HORDE_HEAD by which a

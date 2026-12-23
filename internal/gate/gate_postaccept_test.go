@@ -75,7 +75,7 @@ func recordDocs(t *testing.T, r *minorRig) (int, string) {
 	notes := filepath.Join(t.TempDir(), "docs.md")
 	testkit.Write(t, notes, "docs match\n")
 	var b strings.Builder
-	code := RunGate([]string{"--record", "docs", r.taskDir, "pass", notes}, strings.NewReader(""), &b, &b)
+	code := RunGate([]string{"--record", "docs", r.taskDir, "pass", notes, "--started", testkit.Git(t, r.worktree, "rev-parse", "HEAD")}, strings.NewReader(""), &b, &b)
 	return code, b.String()
 }
 
@@ -113,7 +113,7 @@ func recordDocsAs(t *testing.T, r *minorRig, result string) {
 	notes := filepath.Join(t.TempDir(), "docs.md")
 	testkit.Write(t, notes, "docs stale\n")
 	var b strings.Builder
-	if code := RunGate([]string{"--record", "docs", r.taskDir, result, notes}, strings.NewReader(""), &b, &b); code != 0 {
+	if code := RunGate([]string{"--record", "docs", r.taskDir, result, notes, "--started", testkit.Git(t, r.worktree, "rev-parse", "HEAD")}, strings.NewReader(""), &b, &b); code != 0 {
 		t.Fatalf("record: %d %s", code, b.String())
 	}
 }
