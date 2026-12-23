@@ -1194,13 +1194,20 @@ func (r *sendRig) notifies() []string {
 }
 
 // horde launch starts every executor with -no-transition-notify: a proven delivery of the task line (launch.txt)
-// switches its transition records on, any other file or an unproven delivery leaves them as they are.
+// switches its transition records on (except for antigravity, whose working state agent-deck misreads as waiting);
+// any other file or an unproven delivery leaves them as they are.
 func TestSendLaunchLineSwitchesTransitionRecordsOn(t *testing.T) {
 	on := []string{"-p personal session set-transition-notify sess-1 on"}
-	for _, tool := range []string{"claude", "antigravity"} {
-		t.Run(tool, func(t *testing.T) {
-			r := newSendRig(t, tool)
-			if tool == "antigravity" {
+	for _, c := range []struct {
+		tool string
+		want []string
+	}{
+		{"claude", on},
+		{"antigravity", nil},
+	} {
+		t.Run(c.tool, func(t *testing.T) {
+			r := newSendRig(t, c.tool)
+			if c.tool == "antigravity" {
 				r.answer(0, agyReply)
 			}
 			launch := filepath.Join(r.taskDir, "launch.txt")
@@ -1209,8 +1216,8 @@ func TestSendLaunchLineSwitchesTransitionRecordsOn(t *testing.T) {
 			if code, out, errOut := r.send(r.taskDir, r.msg); code != 0 || len(r.notifies()) != 0 {
 				t.Fatalf("fix round: exit %d, notifies %q: %q %q", code, r.notifies(), out, errOut)
 			}
-			if code, out, errOut := r.send(r.taskDir, "launch.txt"); code != 0 || !slices.Equal(r.notifies(), on) {
-				t.Fatalf("launch.txt: exit %d, notifies %q, want %q: %q %q", code, r.notifies(), on, out, errOut)
+			if code, out, errOut := r.send(r.taskDir, "launch.txt"); code != 0 || !slices.Equal(r.notifies(), c.want) {
+				t.Fatalf("launch.txt: exit %d, notifies %q, want %q: %q %q", code, r.notifies(), c.want, out, errOut)
 			}
 		})
 	}
