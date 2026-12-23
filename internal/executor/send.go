@@ -80,6 +80,10 @@ func RunSend(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "horde:", err)
 			return 1
 		}
+		if fi, statErr := os.Lstat(filepath.Join(dir, "brief.md")); statErr != nil || !fi.Mode().IsRegular() {
+			fmt.Fprintf(stderr, "horde: send refused: %s is not a task directory (no brief.md)\n", dir)
+			return 1
+		}
 		name, err := repo.CreateUnique(dir, "message-"+SendNow().UTC().Format("20060102T150405Z"), []byte(text))
 		if err != nil {
 			fmt.Fprintln(stderr, "horde:", err)

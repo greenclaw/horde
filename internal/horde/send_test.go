@@ -863,6 +863,24 @@ func TestSendMessageFlag(t *testing.T) {
 		}
 	})
 
+	t.Run("non-task dir without brief.md refuses and writes nothing", func(t *testing.T) {
+		r := newSendRig(t, "claude")
+		plain := t.TempDir()
+		code, _, errOut := r.send(plain, "-m", "stray message")
+		if code != 1 || !strings.Contains(errOut, "brief.md") {
+			t.Errorf("exit %d, stderr %q, want refusal naming brief.md", code, errOut)
+		}
+		if files := messageFiles(t, plain); len(files) != 0 {
+			t.Errorf("wrote message files in non-task dir: %v", files)
+		}
+		if _, err := os.Stat(filepath.Join(plain, "sends.jsonl")); err == nil {
+			t.Errorf("wrote sends.jsonl in non-task dir")
+		}
+		if len(r.sends()) != 0 {
+			t.Errorf("reached agent-deck: %v", r.sends())
+		}
+	})
+
 	t.Run("forbidden pairs write nothing", func(t *testing.T) {
 		for _, args := range [][]string{
 			{"--pause", "-m", "hi"},
