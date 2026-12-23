@@ -99,8 +99,9 @@ func ticketless(brief []byte) bool {
 }
 
 // duplicateTicketRefusal refuses a brief whose normalized header Ticket matches another unfinished task
-// in <main>/.horde/tasks. Unreadable briefs of other tasks print one warning line on stderr and are skipped;
-// missing brief.md files are skipped silently.
+// in <main>/.horde/tasks. It skips the task's own directory (repo.SamePath) and finished tasks (ship.TaskState);
+// refuses an unreadable .horde/tasks directory (a missing one passes); prints a stderr warning and skips entries
+// with a non-ENOENT os.Stat error or an unreadable brief.md; and skips missing brief.md files silently.
 func duplicateTicketRefusal(prefix, main, taskDir string, brief []byte, stderr io.Writer) string {
 	var originRead bool
 	var originSlug string
@@ -166,8 +167,12 @@ func duplicateTicketRefusal(prefix, main, taskDir string, brief []byte, stderr i
 	return ""
 }
 
-// ticketKey returns the normalized comparison key for a brief's header Ticket, or "" when it is never compared.
-// origin is called only when the value is t:#N.
+// ticketKey returns the normalized comparison key for a brief's header Ticket, or "" when it is never compared
+// (empty, placeholder, or starting with none). It cuts before Base: when Lead session: is absent, normalizes GitHub
+// issue URLs (trailing slash, query or fragment dropped), `[GitHub ]owner/repo#N`, and t:#N (via origin when on
+// github.com; origin is called only for t:#N) to lowercase `owner/repo#N`, ignoring trailing text after the
+// reference. pr:#N and other text are compared as written with whitespace collapsed and case ignored, cutting at
+// `,` or `;` only when the text before it is a single token with no space or tab.
 func ticketKey(brief []byte, origin func() string) string {
 	v := ticketValue(brief)
 	if loc := ticketBaseEndRe.FindStringIndex(v); loc != nil {

@@ -435,6 +435,8 @@ type dockerSaid string
 
 func (s dockerSaid) Error() string { return string(s) }
 
+// dockerList prints this project's containers, tagged images, and task-pattern volumes/networks, counting foreign items
+// and untagged images without naming them (untagged images are not covered by horde docker stop/remove).
 func dockerList(patterns []string, st dockerState, stdout io.Writer) error {
 	w := tabwriter.NewWriter(stdout, 0, 0, 2, ' ', 0)
 	used, own, tagged, untagged := map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}

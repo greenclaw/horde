@@ -112,6 +112,8 @@ func beckName(args []string, i int) (part string, next int, ok bool) {
 // quoted or escaped (double quotes, $name, |, ; and > inside single quotes do match); a subagent's Bash honours the same entries. So there is no "git -C" entry: the beck fetches and pushes in the
 // tree itself (a sandboxed git -C fetch or push still reaches the remote through allowRead ~/.ssh), and a profile value with
 // a backtick or $( goes through horde profile set --value-file, a feedback text through horde feedback --file.
+// A running dispatcher picks up a new binary's beckExcluded entries (and an updated role text, including the Docker
+// sentence from beckPlanFirst) only at its next start or `horde dispatcher --on`.
 var beckExcluded = []string{
 	"horde report *", "horde ship *", "horde close *", "horde done *", "horde adopt *", "horde tasks *", "horde status *",
 	"horde send *", "horde take *", "horde feedback *", "horde remind *", "horde launch *", "horde spawn *", "horde allow *", "horde tell *", "horde digest *", "horde version",
