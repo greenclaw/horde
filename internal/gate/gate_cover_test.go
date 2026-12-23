@@ -302,4 +302,133 @@ func TestReviewCoversEdgeCases(t *testing.T) {
 			t.Fatalf("got %q, want empty", out.String())
 		}
 	})
+
+	t.Run("missing from commit prints no not covered gap", func(t *testing.T) {
+		r := newMinorRig(t, "lead (fresh reviewer)")
+		missing := "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
+		writeCustomReviewRow(t, r.taskDir, "reviewer", r.headSHA, missing, "2026-12-22T12:00:00Z", testkit.GateClean)
+		var out strings.Builder
+		g := &gateRun{dir: r.taskDir, tree: r.worktree, base: r.baseSHA, branch: "main", head: r.headSHA, stdout: &out, ctx: context.Background()}
+		g.startOnce.Do(func() { g.start = r.baseSHA })
+		g.reviewCovers()
+		want := "review reviewer: covers " + missing[:7] + ".." + r.headSHA[:7] + " (2026-12-22)\n"
+		if out.String() != want {
+			t.Fatalf("got %q, want %q", out.String(), want)
+		}
+	})
+}
+
+func TestGateReviewCoversMergedBase(t *testing.T) {
+	r := newMinorRig(t, "lead (fresh reviewer)")
+	r.markRiskDelivered(t)
+	head1 := r.headSHA
+	// Set up origin bare repo and advance origin/main past r.baseSHA.
+	bare := filepath.Join(t.TempDir(), "origin.git")
+	testkit.Git(t, r.mainDir, "clone", "-q", "--bare", r.mainDir, bare)
+	testkit.Git(t, r.mainDir, "remote", "add", "origin", bare)
+	testkit.Git(t, r.mainDir, "fetch", "-q", "origin")
+	clone := filepath.Join(t.TempDir(), "c")
+	testkit.Git(t, r.mainDir, "clone", "-q", "-b", "main", bare, clone)
+	testkit.Write(t, filepath.Join(clone, "upstream.txt"), "u\n")
+	testkit.Git(t, clone, "add", "upstream.txt")
+	testkit.Git(t, clone, "commit", "-q", "-m", "upstream moved")
+	testkit.Git(t, clone, "push", "-q", "origin", "HEAD:main")
+	testkit.Git(t, r.mainDir, "fetch", "-q", "origin")
+	moved := testkit.Git(t, r.mainDir, "rev-parse", "refs/remotes/origin/main")
+
+	// Record clean review on head1 starting at the older base.
+	writeCustomReviewRow(t, r.taskDir, "reviewer", head1, r.baseSHA, "2026-12-22T12:00:00Z", testkit.GateClean)
+
+	// Merge origin/main into the executor tree; leave lead's origin/main stale to prove rangeStart fetches.
+	testkit.Git(t, r.worktree, "merge", "-q", "--no-edit", "origin/main")
+	testkit.Git(t, r.mainDir, "update-ref", "refs/remotes/origin/main", r.baseSHA)
+	head2 := testkit.Git(t, r.worktree, "rev-parse", "HEAD")
+	writeMinorStopCheck(t, r.taskDir, r.worktree, head2, 0)
+
+	code, out, last := r.gate()
+	if code != 0 || last != cleanLine {
+		t.Fatalf("code=%d last=%q\nout:\n%s", code, last, out)
+	}
+	if got := testkit.Git(t, r.mainDir, "rev-parse", "refs/remotes/origin/main"); got != moved {
+		t.Fatalf("origin/main not fetched: got %s, want %s", got, moved)
+	}
+	wantCarried := "review reviewer: carried over from " + head1[:7] + " (base merge; task patch unchanged outside Post-accept paths)"
+	wantCovers := "review reviewer: covers " + r.baseSHA[:7] + ".." + head1[:7] + " (2026-12-22)"
+	if !strings.Contains(out, wantCarried) || !strings.Contains(out, wantCovers) || strings.Contains(out, "; not covered:") || strings.Index(out, wantCovers) > strings.Index(out, cleanLine) {
+		t.Fatalf("want %q and %q (no not covered) before %q\nout:\n%s", wantCarried, wantCovers, cleanLine, out)
+	}
+}
+
+func TestGateReviewCoversRegeneratedMerge(t *testing.T) {
+	r := newMinorRig(t, "lead (fresh reviewer)")
+	// Add gen.txt at base so both base and task modify it, causing a conflict only in gen.txt.
+	testkit.Write(t, filepath.Join(r.worktree, "gen.txt"), "base\n")
+	testkit.Git(t, r.worktree, "add", "gen.txt")
+	testkit.Git(t, r.worktree, "commit", "-q", "-m", "feat: gen base")
+	testkit.Git(t, r.mainDir, "update-ref", "refs/heads/main", testkit.Git(t, r.worktree, "rev-parse", "HEAD"))
+	r.baseSHA = testkit.Git(t, r.worktree, "rev-parse", "HEAD")
+
+	testkit.Write(t, filepath.Join(r.worktree, "gen.txt"), "base\ntask\n")
+	testkit.Git(t, r.worktree, "add", "gen.txt")
+	testkit.Git(t, r.worktree, "commit", "-q", "-m", "feat: gen task")
+	head1 := testkit.Git(t, r.worktree, "rev-parse", "HEAD")
+	r.headSHA = head1
+
+	// Set up origin bare repo and update gen.txt on origin/main.
+	bare := filepath.Join(t.TempDir(), "origin.git")
+	testkit.Git(t, r.mainDir, "clone", "-q", "--bare", r.mainDir, bare)
+	testkit.Git(t, r.mainDir, "remote", "add", "origin", bare)
+	testkit.Git(t, r.mainDir, "fetch", "-q", "origin")
+	clone := filepath.Join(t.TempDir(), "c")
+	testkit.Git(t, r.mainDir, "clone", "-q", "-b", "main", bare, clone)
+	testkit.Write(t, filepath.Join(clone, "gen.txt"), "base\nupstream\n")
+	testkit.Git(t, clone, "add", "gen.txt")
+	testkit.Git(t, clone, "commit", "-q", "-m", "base gen")
+	testkit.Git(t, clone, "push", "-q", "origin", "HEAD:main")
+
+	// Update brief Base, profile Regenerable, report, stop-check, risk, and review on head1.
+	briefPath := filepath.Join(r.taskDir, "brief.md")
+	testkit.Write(t, briefPath, "# Task GM-1: test\nBase: main @ "+r.baseSHA+"\n\n## Run config\nMode: session\nMethodology: dev\n\n"+
+		"## Stage owners\nImplement: executor\nPackage review: lead (fresh reviewer)\n\n## Done when\n- Behaviour: it works\n")
+	profile := filepath.Join(r.mainDir, ".horde", "profile.md")
+	testkit.Write(t, profile, testkit.Read(t, profile)+"Regenerable: gen.txt -> printf 'base\\nupstream\\ntask\\n' > gen.txt\n")
+	writeMinorStopCheck(t, r.taskDir, r.worktree, head1, 0)
+	r.markRiskDelivered(t)
+	writeCustomReviewRow(t, r.taskDir, "reviewer", head1, r.baseSHA, "2026-12-22T12:00:00Z", testkit.GateClean)
+
+	code, out, last := r.gate()
+	if code != 0 || last != cleanLine {
+		t.Fatalf("code=%d last=%q\nout:\n%s", code, last, out)
+	}
+	wantCovers := "review reviewer: covers " + r.baseSHA[:7] + ".." + head1[:7] + " (2026-12-22)"
+	if !strings.Contains(out, "gate: regenerated gen.txt") || !strings.Contains(out, wantCovers) || strings.Contains(out, "; not covered:") || strings.Index(out, wantCovers) > strings.Index(out, cleanLine) {
+		t.Fatalf("want regenerated merge and %q (no not covered) before %q\nout:\n%s", wantCovers, cleanLine, out)
+	}
+}
+
+func TestGateReviewCoversShipByGateOn(t *testing.T) {
+	r := newMinorRig(t, "lead (fresh reviewer)")
+	profile := filepath.Join(r.mainDir, ".horde", "profile.md")
+	testkit.Write(t, profile, testkit.Read(t, profile)+"Ship command: make ship\nShip by gate: on\n")
+	exe := filepath.Join(t.TempDir(), "horde")
+	testkit.Executable(t, exe, "#!/bin/sh\necho 'pull request pr:#7'\necho DONE\n")
+	orig := HordePath
+	HordePath = func() (string, error) { return exe, nil }
+	t.Cleanup(func() { HordePath = orig })
+
+	r.markRiskDelivered(t)
+	testkit.Write(t, filepath.Join(r.fake, "range"), r.baseSHA+".."+r.headSHA)
+	testkit.Write(t, filepath.Join(r.fake, "answer"), `{"result":"","structured_output":{"files_read":[],"findings":[],"verdict":"ship","verified":"diff"},"subtype":"success","session_id":"SESSION"}`+"\n")
+	r.fakeClaude(t, "answer")
+
+	code, out, last := r.gate()
+	if code != 0 || last != "gate: shipped (pr:#7)" {
+		t.Fatalf("code=%d last=%q\nout:\n%s", code, last, out)
+	}
+	d := rowDateFromFile(t, r.taskDir, 0)
+	wantCovers := "review reviewer: covers " + r.baseSHA[:7] + ".." + r.headSHA[:7] + " (" + d + ")"
+	i, j := strings.Index(out, wantCovers), strings.Index(out, "gate: clean, running horde ship")
+	if i < 0 || j < i {
+		t.Fatalf("want %q before ship line\nout:\n%s", wantCovers, out)
+	}
 }

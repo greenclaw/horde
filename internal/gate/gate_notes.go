@@ -1,8 +1,10 @@
 package gate
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -69,8 +71,10 @@ func (g *gateRun) reviewCovers() {
 		}
 		line := fmt.Sprintf("review %s: covers %s", kind, strings.Join(parts, ", "))
 		if first := chain[0].From; first != "" {
-			if start := g.rangeStart(); start != "" && !isAncestor(g.tree, first, start) {
-				line += fmt.Sprintf("; not covered: %.7s..%.7s", start, first)
+			if start := g.rangeStart(); start != "" {
+				if ok, known := isAncestorChecked(g.tree, first, start); known && !ok {
+					line += fmt.Sprintf("; not covered: %.7s..%.7s", start, first)
+				}
 			}
 		}
 		fmt.Fprintln(g.stdout, line)
@@ -129,6 +133,20 @@ func rowDate(ts string) string {
 		return ts[:10]
 	}
 	return ts
+}
+
+// isAncestorChecked reports whether a is b or an ancestor of b in tree. known is false on git errors other than
+// exit code 1 (which proves a is not an ancestor of b), so a missing commit or failed git call is not read as a gap.
+func isAncestorChecked(tree, a, b string) (ok, known bool) {
+	err := exec.Command("git", "-C", tree, "merge-base", "--is-ancestor", a, b).Run()
+	if err == nil {
+		return true, true
+	}
+	var ee *exec.ExitError
+	if errors.As(err, &ee) && ee.ExitCode() == 1 {
+		return false, true
+	}
+	return false, false
 }
 
 // The patterns of report.bulletChecks (unexported there).
