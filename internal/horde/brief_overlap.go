@@ -23,9 +23,8 @@ var (
 
 // writeScopePaths are the paths of the Write line of the brief's "## Scope" section (up to the next "Name:" line, HTML
 // comments left out): the words with a slash or a dot inside, and the backtick spans starting with / or ~/, which may
-// hold spaces. A path with a glob or braces is the directory above the first component that holds one, unless that is
-// the root, the home directory or the checkout. A bare word (lab), a URL, a <placeholder> and a one-part absolute word
-// not written as a directory (/handover) are not paths.
+// hold spaces. A bare word (lab), a URL, a <placeholder> and a one-part absolute word not written as a directory
+// (/handover) are not paths.
 func writeScopePaths(brief []byte) []string {
 	var write strings.Builder
 	scope, in := false, false
@@ -85,11 +84,6 @@ func scopeWordPath(w string) string {
 	if strings.HasSuffix(p, "/**") || strings.HasSuffix(p, "/*") {
 		p = strings.TrimRight(p, "*")
 	}
-	if i := strings.IndexAny(p, "*?[{"); i >= 0 {
-		if dir := p[:strings.LastIndex(p[:i], "/")+1]; dir != "" && dir != "/" && dir != "~/" && dir != "./" {
-			p = dir
-		}
-	}
 	switch {
 	case strings.ContainsAny(p, "<>"), strings.Contains(p, "://"), !strings.ContainsAny(p, "/."), filepath.Clean(p) == "/",
 		strings.HasPrefix(p, "/") && strings.Count(p, "/") == 1:
@@ -99,7 +93,13 @@ func scopeWordPath(w string) string {
 }
 
 // scopePath is a path of a task's Write line: as written, and absolute and clean (relative ones under the main checkout).
-type scopePath struct{ text, abs string }
+// One with a glob or braces is the directory above the first component that holds them, unless the checkout or the home
+// directory lies in it: that would cover everything, so such a path stays literal.
+type scopePath struct {
+	text, abs string
+	asks      []string // the git check-ignore queries of a relative path; a glob is asked about as written too
+	glob      bool
+}
 
 // reportWriteOverlap prints one line per path of this brief's Write line that another unfinished task's Write line
 // also covers (the same path, or a directory above or below it) outside the tasks' worktrees, where a worktree does
@@ -112,30 +112,40 @@ func reportWriteOverlap(prefix, main, taskDir, tree string, brief []byte, out io
 	if err != nil {
 		home = "~" // still compares ~/ paths with each other
 	}
-	var query []string             // for one git check-ignore, over every task's relative paths
-	asked := map[string][]string{} // absolute path -> its queries
+	var query []string // for one git check-ignore, over every task's relative paths
+	abs := func(text string) string {
+		if rel, ok := strings.CutPrefix(text, "~/"); ok {
+			return filepath.Join(home, rel)
+		}
+		if filepath.IsAbs(text) {
+			return filepath.Clean(text)
+		}
+		return filepath.Join(main, text)
+	}
+	relative := func(text string) bool { return !filepath.IsAbs(text) && !strings.HasPrefix(text, "~/") }
 	resolve := func(id string, brief []byte) []scopePath {
 		var ps []scopePath
 		for _, text := range writeScopePaths(brief) {
-			p := scopePath{text, filepath.Clean(text)}
-			rel, inHome := strings.CutPrefix(text, "~/")
-			switch {
-			case inHome:
-				p.abs = filepath.Join(home, rel)
-			case !filepath.IsAbs(text):
-				if !filepath.IsLocal(text) || p.abs == "." {
+			p := scopePath{text: text, abs: abs(text)}
+			if relative(text) {
+				if !filepath.IsLocal(text) || p.abs == main {
 					continue
 				}
-				rel = p.abs
-				p.abs = filepath.Join(main, rel)
+				p.asks = ignoreQueries(main, filepath.Clean(text))
+			}
+			if i := strings.IndexAny(text, "*?[{"); i >= 0 {
+				dir := text[:strings.LastIndex(text[:i], "/")+1]
+				if d := abs(dir); dir != "" && !within(main, d) && !within(home, d) {
+					p.text, p.abs, p.glob = dir, d, true
+					if relative(text) {
+						p.asks = append(p.asks, ignoreQueries(main, filepath.Clean(dir))...)
+					}
+				}
 			}
 			if ownPath(main, id, p.abs) {
 				continue
 			}
-			if !inHome && !filepath.IsAbs(text) && asked[p.abs] == nil {
-				asked[p.abs] = ignoreQueries(main, rel)
-				query = append(query, asked[p.abs]...)
-			}
+			query = append(query, p.asks...)
 			ps = append(ps, p)
 		}
 		return ps
@@ -175,9 +185,8 @@ func reportWriteOverlap(prefix, main, taskDir, tree string, brief []byte, out io
 	if err != nil {
 		fmt.Fprintf(out, "%s: warning: relative Write paths not compared with other tasks: %s\n", prefix, repo.OneLine(err.Error(), 300))
 	}
-	relative := func(p scopePath) bool { return !filepath.IsAbs(p.text) && !strings.HasPrefix(p.text, "~/") }
 	shared := func(p scopePath) bool {
-		return !relative(p) || slices.ContainsFunc(asked[p.abs], func(q string) bool { return slices.Contains(ignored, q) })
+		return !relative(p.text) || slices.ContainsFunc(p.asks, func(q string) bool { return slices.Contains(ignored, q) })
 	}
 	overlap := func(a, b scopePath) bool {
 		if within(b.abs, a.abs) {
@@ -185,7 +194,13 @@ func reportWriteOverlap(prefix, main, taskDir, tree string, brief []byte, out io
 		} else if !within(a.abs, b.abs) {
 			return false
 		}
-		return shared(a) && (relative(a) && relative(b) || shared(b))
+		if !relative(a.text) || !relative(b.text) {
+			return shared(a) && shared(b)
+		}
+		if a.abs == b.abs && a.glob != b.glob { // logs/ holds what logs/*.log writes
+			return shared(a) || shared(b)
+		}
+		return shared(a) && (a.abs != b.abs || shared(b))
 	}
 	said := map[string]bool{} // a path named twice is one line
 	for _, p := range own {

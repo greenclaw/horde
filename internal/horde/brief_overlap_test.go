@@ -96,6 +96,15 @@ func TestReportWriteOverlap(t *testing.T) {
 		{"paths between spans", "`internal/horde`/launch.go, lab/x, `adopt.go`", "lab/", "lab/x"},
 		{"text after a span", "`lab/x`(new)", "lab/x", "lab/x"},
 		{"path going on after a span", "`~/nowhere/a`/b", "~/nowhere/a/c", ""},
+		{"absolute glob in the checkout", "MAIN/*.db", "MAIN/other/x", ""},
+		{"glob in the home directory, absolute", home + "/*.json", "~/nowhere/a", ""},
+		{"glob above the checkout", "MAIN/../*/x", "MAIN/other/x", ""},
+		{"the same glob in the checkout", "MAIN/*.db", "MAIN/*.db", "MAIN/*.db"},
+		{"ignored by the glob's own pattern", "logs/*.db", "logs/*.db", "logs/"},
+		{"ignored file against its glob", "logs/a.db", "logs/*.db", "logs/a.db"},
+		{"ignored glob against the whole directory", "logs/", "logs/{a,b}.db", "logs/"},
+		{"tracked glob against an ignored one", "logs/*.txt", "logs/*.db", ""},
+		{"tracked file against an ignored glob", "logs/a.txt", "logs/*.db", ""},
 		{"list in one span", "`/nowhere/a, /nowhere/b`", "/nowhere/b", "/nowhere/b"},
 	}...)
 	for _, c := range cases {
