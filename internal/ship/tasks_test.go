@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/greenclaw/horde/internal/report"
 	"github.com/greenclaw/horde/internal/testkit"
 )
 
@@ -457,5 +458,105 @@ func TestEnded(t *testing.T) {
 				t.Fatalf("Ended() = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestTasksReportStates(t *testing.T) {
+	r := newKeptRig(t)
+	reportDay := r.day.Add(24 * time.Hour)
+	dateStr := reportDay.Format("2006-01-02")
+
+	// Fresh skeleton created by horde report new.
+	tdSkel := r.writeTask("A-SKEL", map[string]string{
+		"brief.md": "# Task A-SKEL\nMode: session\n\n## Stage owners\nImplement: executor\n\n## Done when\n- `true`\n",
+	})
+	var repOut, repErr bytes.Buffer
+	if code := report.RunReport([]string{"new", tdSkel}, nil, &repOut, &repErr); code != 0 {
+		t.Fatalf("report new failed: code=%d err=%q", code, repErr.String())
+	}
+	skelPath := filepath.Join(tdSkel, "report.json")
+	if err := os.Chtimes(skelPath, reportDay, reportDay); err != nil {
+		t.Fatal(err)
+	}
+
+	// Blocked report.
+	tdBlocked := r.writeTask("B-BLOCKED", map[string]string{
+		"brief.md":    "# Task B-BLOCKED\nMode: session\n",
+		"report.json": `{"status":"blocked","summary":"waiting on input"}`,
+	})
+	if err := os.Chtimes(filepath.Join(tdBlocked, "report.json"), reportDay, reportDay); err != nil {
+		t.Fatal(err)
+	}
+
+	// Failed report.
+	tdFailed := r.writeTask("C-FAILED", map[string]string{
+		"brief.md":    "# Task C-FAILED\nMode: session\n",
+		"report.json": `{"status":"failed","summary":"tests broke"}`,
+	})
+	if err := os.Chtimes(filepath.Join(tdFailed, "report.json"), reportDay, reportDay); err != nil {
+		t.Fatal(err)
+	}
+
+	// Unreadable (invalid JSON) report.
+	tdBad := r.writeTask("D-BAD", map[string]string{
+		"brief.md":    "# Task D-BAD\nMode: session\n",
+		"report.json": `{not json`,
+	})
+	if err := os.Chtimes(filepath.Join(tdBad, "report.json"), reportDay, reportDay); err != nil {
+		t.Fatal(err)
+	}
+
+	// Non-string status is a schema error, not a skeleton.
+	tdNonStr := r.writeTask("E-NONSTR", map[string]string{
+		"brief.md":    "# Task E-NONSTR\nMode: session\n",
+		"report.json": `{"status":5}`,
+	})
+	if err := os.Chtimes(filepath.Join(tdNonStr, "report.json"), reportDay, reportDay); err != nil {
+		t.Fatal(err)
+	}
+
+	if state, detail, file, finished := TaskState(tdSkel); state != "open" || detail != "report.json not filled in yet" || file != "report.json" || finished {
+		t.Errorf("skeleton TaskState = (%q, %q, %q, %v), want open / report.json not filled in yet / report.json / false", state, detail, file, finished)
+	}
+
+	wantBefore := "" +
+		"A-SKEL  open  " + dateStr + "  report.json not filled in yet\n" +
+		"B-BLOCKED  blocked  " + dateStr + "  waiting on input\n" +
+		"C-FAILED  failed  " + dateStr + "  tests broke\n" +
+		"D-BAD  reported  " + dateStr + "  report.json unreadable\n" +
+		"E-NONSTR  reported  " + dateStr + "  \n"
+	code, out, errOut := r.runTasks(r.main)
+	if code != 0 || errOut != "" || out != wantBefore {
+		t.Errorf("before fill:\ncode=%d err=%q\ngot:\n%s\nwant:\n%s", code, errOut, out, wantBefore)
+	}
+
+	// Fill in the exact same skeleton report.json -> becomes reported.
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(testkit.Read(t, skelPath)), &doc); err != nil {
+		t.Fatal(err)
+	}
+	doc["status"] = "success"
+	doc["summary"] = "done"
+	filled, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, skelPath, string(filled)+"\n")
+	if err := os.Chtimes(skelPath, reportDay, reportDay); err != nil {
+		t.Fatal(err)
+	}
+
+	if state, detail, file, finished := TaskState(tdSkel); state != "reported" || detail != "" || file != "report.json" || finished {
+		t.Errorf("filled TaskState = (%q, %q, %q, %v), want reported / '' / report.json / false", state, detail, file, finished)
+	}
+	wantAfter := "" +
+		"A-SKEL  reported  " + dateStr + "  \n" +
+		"B-BLOCKED  blocked  " + dateStr + "  waiting on input\n" +
+		"C-FAILED  failed  " + dateStr + "  tests broke\n" +
+		"D-BAD  reported  " + dateStr + "  report.json unreadable\n" +
+		"E-NONSTR  reported  " + dateStr + "  \n"
+	code, out, errOut = r.runTasks(r.main)
+	if code != 0 || errOut != "" || out != wantAfter {
+		t.Errorf("after fill:\ncode=%d err=%q\ngot:\n%s\nwant:\n%s", code, errOut, out, wantAfter)
 	}
 }

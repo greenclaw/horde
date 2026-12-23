@@ -1,0 +1,38 @@
+name: ci-macos
+
+# A late check: a macOS runner often never comes, so nothing waits for this run. bin/horde-ship runs the same tests on
+# the owner's Mac before the merge and prints a NOTE when the newest run here failed.
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false  # stdlib only: there is no go.sum to key a cache on
+      - name: gitleaks for TestCrossRealGitleaks  # the runner has none, and a skipped test fails make test-full
+        shell: bash
+        env:
+          VERSION: 8.30.1  # the version the border checks of horde tell were probed with
+          SHA256: b40ab0ae55c505963e365f271a8d3846efbc170aa17f2607f13df610a9aeb6a5  # darwin_arm64
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o gitleaks.tar.gz "https://github.com/gitleaks/gitleaks/releases/download/v$VERSION/gitleaks_${VERSION}_darwin_arm64.tar.gz"
+          echo "$SHA256  gitleaks.tar.gz" | shasum -a 256 -c -
+          mkdir gitleaks-bin
+          tar -xzf gitleaks.tar.gz -C gitleaks-bin gitleaks
+          echo "$RUNNER_TEMP/gitleaks-bin" >> "$GITHUB_PATH"
+      - name: go vet
+        run: go vet ./...
+      - name: full tests, none skipped
+        run: make test-full
+      - name: go build
+        run: go build ./...

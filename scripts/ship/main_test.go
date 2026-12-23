@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -39,9 +41,13 @@ case "$*" in
   else
     echo "$FAKE_STATE"
   fi;;
-*"--json headRefOid"*) [ -n "$FAKE_HEAD_FAIL" ] && exit 1; echo "$FAKE_HEAD";;
+*"--json headRefOid"*)
+  n=$(cat "$FAKE_DIR/hn" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$FAKE_DIR/hn"
+  set -- $FAKE_HEAD; [ $n -gt $# ] && n=$#; eval h=\${$n}; [ "$h" = FAIL ] && exit 1; echo "$h";;
 *mergeCommit*) n=$(cat "$FAKE_DIR/shan" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$FAKE_DIR/shan"
   [ "$n" -le "${FAKE_SHA_LATE:-0}" ] && { echo; exit 0; }; echo "$FAKE_SHA";;
+"run list"*"--status completed"*) f="$FAKE_DIR/notes.$6"; [ -f "$f" ] || { echo "[]"; exit 0; }
+  a=$(cat "$f"); [ "$a" = FAIL ] && { echo "HTTP 502" >&2; exit 1; }; echo "$a";;
 "run list"*"--event pull_request"*) a=$FAKE_PR_RUN; [ "$a" = FAIL ] && { echo "HTTP 502" >&2; exit 1; }; echo "$a";;
 "run list"*)
   n=$(cat "$FAKE_DIR/rn" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$FAKE_DIR/rn"
@@ -49,12 +55,8 @@ case "$*" in
   a=$(cat "$f"); [ "$a" = FAIL ] && { echo "HTTP 404: workflow ci.yml not found" >&2; exit 1; }; echo "$a";;
 "pr merge"*) [ -n "$FAKE_MERGE_OUT" ] && echo "$FAKE_MERGE_OUT"; [ -n "$FAKE_MERGE_ERR" ] && echo "$FAKE_MERGE_ERR" >&2; exit ${FAKE_MERGE_RC:-0};;
 "release create"*) echo "$3 $7" >> "$FAKE_DIR/released"; exit ${FAKE_RELEASE_RC:-0};;
-"api repos/o/r/actions/runs/"*"/jobs?filter="*"&per_page=100")
-  n=$(cat "$FAKE_DIR/jn" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$FAKE_DIR/jn"
-  f="$FAKE_DIR/jobs.$n"; [ -f "$f" ] || f="$FAKE_DIR/jobs.last"
-  [ -f "$f" ] || { echo "HTTP 403: rate limit" >&2; exit 1; }; cat "$f";;
-"run rerun"*) n=$(cat "$FAKE_DIR/rrn" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$FAKE_DIR/rrn"
-  [ $n -le ${FAKE_RERUN_FAIL:-0} ] && { echo "HTTP 403: run cannot be rerun" >&2; exit 1; }; exit 0;;
+"api repos/o/r/actions/runs/"*"/jobs?filter=latest&per_page=100")
+  id=${2#repos/o/r/actions/runs/}; f="$FAKE_DIR/jobs.${id%%/*}"; [ -f "$f" ] || { echo "HTTP 403: rate limit" >&2; exit 1; }; cat "$f";;
 "pr checks"*)
   n=$(cat "$FAKE_DIR/n" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$FAKE_DIR/n"
   f="$FAKE_DIR/checks.$n"; [ -f "$f" ] || f="$FAKE_DIR/checks.last"
@@ -65,9 +67,9 @@ esac
 
 const fakeGit = `#!/bin/sh
 echo "git $*" >> "$FAKE_LOG"
-[ "$1" = -C ] && shift 2
+while [ "$1" = -C ] || [ "$1" = -c ]; do shift 2; done
 case "$1" in
-rev-parse) case "$*" in *git-common-dir*) echo "$FAKE_ROOT/.git";; *--short*) echo "$FAKE_SHORT";; *"^{tree}"*) [ -z "$FAKE_PR_HEAD" ] && { echo "fatal: ambiguous argument" >&2; exit 128; }; printf '%s\n' "$FAKE_PR_HEAD" "$FAKE_MAIN_TREE" "$FAKE_PR_TREE";; *"origin/main^{commit}"*) [ -n "$FAKE_RESOLVE_ERR" ] && { echo "$FAKE_RESOLVE_ERR" >&2; exit 128; }; echo "$FAKE_MAIN";; *--verify*) eval last=\${$#}; name=${last%"^{commit}"}; name=${name#refs/tags/}
+rev-parse) case "$*" in *"--verify HEAD^{tree}"*) echo "$FAKE_TESTED_TREE";; *"--verify "*"^{tree}"*) echo "$FAKE_INSTALL_TREE";; *git-common-dir*) echo "$FAKE_ROOT/.git";; *--short*) echo "$FAKE_SHORT";; *"^{tree}"*) [ -z "$FAKE_PR_HEAD" ] && { echo "fatal: ambiguous argument" >&2; exit 128; }; printf '%s\n' "$FAKE_PR_HEAD" "$FAKE_MAIN_TREE" "$FAKE_PR_TREE";; *"origin/main^{commit}"*) [ -n "$FAKE_RESOLVE_ERR" ] && { echo "$FAKE_RESOLVE_ERR" >&2; exit 128; }; echo "$FAKE_MAIN";; *--verify*) eval last=\${$#}; name=${last%"^{commit}"}; name=${name#refs/tags/}
   for p in $FAKE_LOCAL_TAGS; do [ "${p%%=*}" = "$name" ] && { echo "${p#*=}"; exit 0; }; done; exit 1;; esac;;
 ls-remote) [ -n "$FAKE_LSREMOTE_FAIL" ] && { echo "fatal: could not read from remote" >&2; exit 128; }
   for t in $(printf '%s\n' "$FAKE_TAGS"); do printf 'c-%s\trefs/tags/%s\n' "$t" "$t"; done
@@ -82,7 +84,8 @@ fetch) n=$(cat "$FAKE_DIR/fetchn" 2>/dev/null || echo 0); n=$((n+1)); echo $n > 
 merge-base) case "$*" in *"^1 "*) exit ${FAKE_HELD_RC:-0};; *"is-ancestor main "*) exit ${FAKE_FF_RC:-0};; *" main") exit ${FAKE_BEHIND_RC:-0};; *) exit ${FAKE_INMAIN_RC:-0};; esac;;
 symbolic-ref) echo "${FAKE_BRANCH:-main}";;
 status) printf '%s' "$FAKE_DIRTY";;
-merge) [ -n "$FAKE_FF_HANG" ] && exec sleep 30; [ -n "$FAKE_FF_ERR" ] && { echo "$FAKE_FF_ERR" >&2; exit 1; }; exit 0;;
+merge) case "$*" in *--no-ff*) [ -n "$FAKE_LOCAL_MERGE_RC" ] && echo "CONFLICT (content): Merge conflict in a.go"; exit ${FAKE_LOCAL_MERGE_RC:-0};; esac
+  [ -n "$FAKE_FF_HANG" ] && exec sleep 30; [ -n "$FAKE_FF_ERR" ] && { echo "$FAKE_FF_ERR" >&2; exit 1; }; exit 0;;
 worktree) case "$2" in add) [ -n "$FAKE_WT_FAIL" ] && exit 1; exit 0;; remove) [ -n "$FAKE_WT_FAIL" ] && exit 1; rm -rf "$4"; exit 0;; esac;;
 diff) printf '%s' "$FAKE_DIFF";;
 esac
@@ -90,7 +93,10 @@ esac
 
 const fakeMake = `#!/bin/sh
 echo "make $*" >> "$FAKE_LOG"
-[ -n "$FAKE_MAKE_HANG" ] && exec sleep 30
+[ -n "$FAKE_MAKE_HANG" ] && { sleep 30 & echo $! > "$FAKE_DIR/child"; wait; }
+case "$*" in *test-full) # FAKE_TEST_RC: the exit codes of successive runs, the last one repeats
+  n=$(cat "$FAKE_DIR/tn" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$FAKE_DIR/tn"
+  set -- $FAKE_TEST_RC; [ $n -gt $# ] && n=$#; eval rc=\${$n}; [ "$rc" = 0 ] || echo "--- FAIL: TestX"; exit $rc;; esac
 exit ${FAKE_MAKE_RC:-0}
 `
 
@@ -126,8 +132,10 @@ func newRig(t *testing.T) *rig {
 	t.Setenv("FAKE_ROOT", filepath.Join(dir, "root"))
 	t.Setenv("FAKE_STATE", "OPEN")
 	t.Setenv("FAKE_STATE_SEQ", "")
-	t.Setenv("FAKE_HEAD", "")
-	t.Setenv("FAKE_HEAD_FAIL", "")
+	t.Setenv("FAKE_HEAD", prHead) // successive answers of the headRefOid view (FAIL: the call exits 1); the last repeats
+	t.Setenv("FAKE_TEST_RC", "0")
+	t.Setenv("FAKE_TESTED_TREE", "t1") // of the merge made here before the tests
+	t.Setenv("FAKE_INSTALL_TREE", "t1")
 	t.Setenv("FAKE_MERGE_OUT", "")
 	t.Setenv("FAKE_MERGE_ERR", "")
 	t.Setenv("FAKE_MERGEABLE", "MERGEABLE") // successive answers of the mergeable view, space-separated; the last repeats
@@ -182,6 +190,11 @@ func (r *rig) calls() []string {
 	return strings.Split(strings.TrimSpace(string(b)), "\n")
 }
 
+// wentOn says whether the ship went past the merge: the first step after it fetches with the tags.
+func (r *rig) wentOn() bool {
+	return r.count("git -C "+filepath.Join(r.dir, "root")+" fetch --tags") != 0
+}
+
 func (r *rig) count(prefix string) (n int) {
 	for _, l := range r.calls() {
 		if strings.HasPrefix(l, prefix) {
@@ -208,31 +221,36 @@ func (r *rig) doArgs(args []string, wantCode int, wantLast string) string {
 		r.t.Errorf("want %d %q, got %d:\n%s", wantCode, wantLast, code, out.String())
 	}
 	allowed := map[string]bool{"rev-parse": true, "fetch": true, "merge-base": true, "worktree": true, "diff": true, "ls-remote": true, "rev-list": true, "symbolic-ref": true, "status": true, "merge": true}
-	wt := ""
+	var wts []string
 	for _, l := range r.calls() {
 		f := strings.Fields(l)
 		if len(f) == 0 { // no call logged at all
 			continue
 		}
 		if f[0] == "git" {
-			if f[1] == "-C" {
+			dir := ""
+			for f[1] == "-C" || f[1] == "-c" {
+				if f[1] == "-C" {
+					dir = f[2]
+				}
 				f = append(f[:1], f[3:]...)
 			}
-			if f[1] == "merge" && !(len(f) == 5 && f[2] == "--ff-only" && f[3] == "-q") {
-				r.t.Errorf("merge other than --ff-only: %s", l)
+			ff := len(f) == 5 && f[2] == "--ff-only" && f[3] == "-q"
+			if f[1] == "merge" && !ff && !(f[2] == "--no-ff" && slices.Contains(wts, dir)) {
+				r.t.Errorf("merge other than --ff-only outside a scratch worktree: %s", l)
 			}
 			if !allowed[f[1]] {
 				r.t.Errorf("git call that could touch the main checkout: %s", l)
 			}
 			if f[1] == "worktree" && f[2] == "add" {
-				wt = f[len(f)-2]
+				wts = append(wts, f[len(f)-2])
 			}
 		}
-		if f[0] == "make" && (f[1] != "-C" || wt == "" || f[2] != wt) {
-			r.t.Errorf("make outside the scratch worktree: %s", l)
+		if f[0] == "make" && (f[1] != "-C" || !slices.Contains(wts, f[2])) {
+			r.t.Errorf("make outside a scratch worktree: %s", l)
 		}
 	}
-	if wt != "" {
+	for _, wt := range wts {
 		if r.count("git -C "+filepath.Join(r.dir, "root")+" worktree remove --force "+wt) != 1 {
 			r.t.Errorf("scratch worktree %s not removed:\n%s", wt, strings.Join(r.calls(), "\n"))
 		}
@@ -245,9 +263,9 @@ func (r *rig) doArgs(args []string, wantCode int, wantLast string) string {
 
 func TestHappyPathMergesInstallsAndSaysDone(t *testing.T) {
 	r := newRig(t)
-	t.Setenv("HORDE_PR_HEAD", "headsha")
+	t.Setenv("HORDE_PR_HEAD", prHead)
 	out := r.do(0, "DONE")
-	if r.count("gh pr merge 7 -R o/r --merge --delete-branch --match-head-commit headsha") != 1 {
+	if r.count("gh pr merge 7 -R o/r --merge --delete-branch --match-head-commit "+prHead) != 1 {
 		t.Errorf("merge call:\n%s", strings.Join(r.calls(), "\n"))
 	}
 	if !strings.Contains(out, "installing") || r.count("horde init /") != 1 || r.count("horde init --all") != 1 {
@@ -367,7 +385,7 @@ func TestMergeFails(t *testing.T) {
 	r := newRig(t)
 	t.Setenv("FAKE_MERGE_RC", "1")
 	r.do(2, "MERGE FAILED")
-	if r.count("git -C") != 0 {
+	if r.wentOn() {
 		t.Error("went on after a failed merge")
 	}
 }
@@ -388,7 +406,7 @@ func TestMergeFailsButPRIsMergedGoesOn(t *testing.T) {
 	if r.count("gh pr merge") != 1 || r.count("gh pr view 7 -R o/r --json state -q .state") != 2 {
 		t.Errorf("unexpected gh calls:\n%s", strings.Join(r.calls(), "\n"))
 	}
-	if !strings.Contains(out, "installing") || r.count("make ") != 1 {
+	if !strings.Contains(out, "installing") || r.count("make ") != 2 {
 		t.Errorf("did not install:\n%s", out)
 	}
 }
@@ -404,7 +422,7 @@ func TestMergeFailsAndPRStillNotMerged(t *testing.T) {
 			if !strings.Contains(out, "graph error") {
 				t.Errorf("merge output dropped:\n%s", out)
 			}
-			if r.count("gh pr merge") != 1 || r.count("gh pr view 7 -R o/r --json state -q .state") != 2 || r.count("git -C") != 0 {
+			if r.count("gh pr merge") != 1 || r.count("gh pr view 7 -R o/r --json state -q .state") != 2 || r.wentOn() {
 				t.Errorf("unexpected calls:\n%s", strings.Join(r.calls(), "\n"))
 			}
 		})
@@ -430,7 +448,7 @@ func TestMergeFailsAndStateCannotBeRead(t *testing.T) {
 			if name == "unusable" && !strings.Contains(out, "gh pr view 7 -R o/r --json state -q .state gave no usable answer") {
 				t.Errorf("unusable answer not named:\n%s", out)
 			}
-			if !strings.Contains(out, "eof") || r.count("gh pr merge") != 1 || r.count("gh pr view 7 -R o/r --json state -q .state") != 6 || r.count("git -C") != 0 {
+			if !strings.Contains(out, "eof") || r.count("gh pr merge") != 1 || r.count("gh pr view 7 -R o/r --json state -q .state") != 6 || r.wentOn() {
 				t.Errorf("unexpected output or calls:\n%s\ncalls:\n%s", out, strings.Join(r.calls(), "\n"))
 			}
 		})
@@ -447,7 +465,7 @@ func TestMergeFailsMergedChecksExpectedHead(t *testing.T) {
 		t.Setenv("FAKE_STATE_SEQ", "OPEN MERGED")
 		t.Setenv("FAKE_HEAD", want)
 		out := r.do(0, "DONE")
-		if !strings.Contains(out, "the merge command failed, but pr:#7 is merged: going on") || r.count("gh pr merge") != 1 || r.count("make ") != 1 {
+		if !strings.Contains(out, "the merge command failed, but pr:#7 is merged: going on") || r.count("gh pr merge") != 1 || r.count("make ") != 2 {
 			t.Errorf("%s\ncalls:\n%s", out, strings.Join(r.calls(), "\n"))
 		}
 	})
@@ -456,30 +474,30 @@ func TestMergeFailsMergedChecksExpectedHead(t *testing.T) {
 		t.Setenv("HORDE_PR_HEAD", want)
 		t.Setenv("FAKE_MERGE_RC", "1")
 		t.Setenv("FAKE_STATE_SEQ", "OPEN MERGED")
-		t.Setenv("FAKE_HEAD", other)
+		t.Setenv("FAKE_HEAD", want+" "+other)
 		out := r.do(2, "MERGE FAILED")
 		if strings.Contains(out, "going on") || !strings.Contains(out, want) || !strings.Contains(out, other) {
 			t.Errorf("expected both heads and no going-on:\n%s", out)
 		}
-		if r.count("gh pr merge") != 1 || r.count("git -C") != 0 {
+		if r.count("gh pr merge") != 1 || r.wentOn() {
 			t.Errorf("calls:\n%s", strings.Join(r.calls(), "\n"))
 		}
 	})
-	for name, env := range map[string][2]string{"unreadable": {"FAKE_HEAD_FAIL", "1"}, "unusable": {"FAKE_HEAD", "not-a-sha"}} {
+	for name, second := range map[string]string{"unreadable": "FAIL", "unusable": "not-a-sha"} {
 		t.Run(name, func(t *testing.T) {
 			r := newRig(t)
 			t.Setenv("HORDE_PR_HEAD", want)
 			t.Setenv("FAKE_MERGE_RC", "1")
 			t.Setenv("FAKE_STATE_SEQ", "OPEN MERGED")
-			t.Setenv(env[0], env[1])
+			t.Setenv("FAKE_HEAD", want+" "+second)
 			out := r.do(2, "MERGE FAILED")
-			if strings.Contains(out, "going on") || !strings.Contains(out, "could not read the head of pr:#7 to check HORDE_PR_HEAD "+want) {
+			if strings.Contains(out, "going on") || !strings.Contains(out, "could not read the head of pr:#7 to check it against "+want) {
 				t.Errorf("%s:\n%s", name, out)
 			}
 			if name == "unusable" && !strings.Contains(out, "gh pr view 7 -R o/r --json headRefOid -q .headRefOid gave no usable answer") {
 				t.Errorf("unusable head answer not named:\n%s", out)
 			}
-			if r.count("gh pr merge") != 1 || r.count("gh pr view 7 -R o/r --json headRefOid -q .headRefOid") != 5 || r.count("git -C") != 0 {
+			if r.count("gh pr merge") != 1 || r.count("gh pr view 7 -R o/r --json headRefOid -q .headRefOid") != 6 || r.wentOn() {
 				t.Errorf("calls:\n%s", strings.Join(r.calls(), "\n"))
 			}
 		})
@@ -493,7 +511,7 @@ func TestMergeFailsMergedChecksExpectedHead(t *testing.T) {
 		if !strings.Contains(out, want) || !strings.Contains(out, other) {
 			t.Errorf("expected both heads:\n%s", out)
 		}
-		if r.count("gh pr merge") != 0 || r.count("git -C") != 0 || r.count("make ") != 0 {
+		if r.count("gh pr merge") != 0 || r.wentOn() || r.count("make ") != 0 {
 			t.Errorf("calls:\n%s", strings.Join(r.calls(), "\n"))
 		}
 	})
@@ -503,7 +521,7 @@ func TestMergeFailsMergedChecksExpectedHead(t *testing.T) {
 		t.Setenv("FAKE_STATE", "MERGED")
 		t.Setenv("FAKE_HEAD", want)
 		r.do(0, "DONE")
-		if r.count("gh pr merge") != 0 || r.count("gh pr view 7 -R o/r --json headRefOid -q .headRefOid") != 1 || r.count("make ") != 1 {
+		if r.count("gh pr merge") != 0 || r.count("gh pr view 7 -R o/r --json headRefOid -q .headRefOid") != 1 || r.count("make ") != 2 {
 			t.Errorf("calls:\n%s", strings.Join(r.calls(), "\n"))
 		}
 	})
@@ -511,12 +529,12 @@ func TestMergeFailsMergedChecksExpectedHead(t *testing.T) {
 		r := newRig(t)
 		t.Setenv("HORDE_PR_HEAD", want)
 		t.Setenv("FAKE_STATE", "MERGED")
-		t.Setenv("FAKE_HEAD_FAIL", "1")
+		t.Setenv("FAKE_HEAD", "FAIL")
 		out := r.do(3, "GH UNREACHABLE")
-		if !strings.Contains(out, "could not read the head of pr:#7 to check HORDE_PR_HEAD "+want) {
+		if !strings.Contains(out, "could not read the head of pr:#7 to check it against "+want) {
 			t.Errorf("%s", out)
 		}
-		if r.count("gh pr merge") != 0 || r.count("gh pr view 7 -R o/r --json headRefOid -q .headRefOid") != 5 || r.count("git -C") != 0 {
+		if r.count("gh pr merge") != 0 || r.count("gh pr view 7 -R o/r --json headRefOid -q .headRefOid") != 5 || r.wentOn() {
 			t.Errorf("calls:\n%s", strings.Join(r.calls(), "\n"))
 		}
 	})
@@ -526,7 +544,7 @@ func TestMergeCommitNotInOriginMain(t *testing.T) {
 	r := newRig(t)
 	t.Setenv("FAKE_INMAIN_RC", "1")
 	r.do(2, "MERGE NOT IN MAIN")
-	if r.count("make") != 0 {
+	if r.count("make") != 1 { // the tests before the merge
 		t.Error("installed")
 	}
 }
@@ -664,14 +682,18 @@ func TestEmptyMergeCommitStopsBeforeInstalling(t *testing.T) {
 	r := newRig(t)
 	t.Setenv("FAKE_SHA", "")
 	r.do(2, "MERGE NOT IN MAIN")
-	if r.count("make") != 0 {
+	if r.count("make") != 1 { // the tests before the merge
 		t.Error("installed")
 	}
 }
 
-// SIGTERM or SIGINT while make runs: the scratch worktree and directory go, the last line says why, exit 3.
+// SIGTERM, SIGINT or SIGHUP (a closed terminal) while make runs: the scratch worktree and directory go, the last line says why, exit 3.
 func TestSignalRemovesScratchWorktree(t *testing.T) {
-	for _, sig := range []syscall.Signal{syscall.SIGTERM, syscall.SIGINT} {
+	// under nohup this process ignores SIGHUP and its children would too; a caught signal is back to its default after exec
+	hup := make(chan os.Signal, 1)
+	signal.Notify(hup, syscall.SIGHUP)
+	defer signal.Stop(hup)
+	for _, sig := range []syscall.Signal{syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP} {
 		r := newRig(t)
 		t.Setenv("FAKE_MAKE_HANG", "1")
 		t.Setenv("FAKE_STATE", "MERGED")
@@ -692,8 +714,17 @@ func TestSignalRemovesScratchWorktree(t *testing.T) {
 			}
 			time.Sleep(50 * time.Millisecond)
 		}
+		child := 0
+		for i := 0; child == 0 && i < 200; i++ {
+			b, _ := os.ReadFile(filepath.Join(r.dir, "child"))
+			child, _ = strconv.Atoi(strings.TrimSpace(string(b)))
+			time.Sleep(10 * time.Millisecond)
+		}
 		cmd.Process.Signal(sig)
 		err := cmd.Wait()
+		if child == 0 || syscall.Kill(child, 0) == nil && !gone(child) {
+			t.Errorf("%v: what make started (%d) is still running", sig, child)
+		}
 		lines := strings.Split(strings.TrimSpace(out.String()), "\n")
 		if ee, ok := err.(*exec.ExitError); !ok || ee.ExitCode() != 3 || lines[len(lines)-1] != "INTERRUPTED" {
 			t.Errorf("%v: %v\n%s", sig, err, out.String())
@@ -711,6 +742,49 @@ func TestSignalRemovesScratchWorktree(t *testing.T) {
 			}
 		}
 	}
+}
+
+// Under nohup a closed terminal must not end the ship: SIGHUP stays ignored, SIGTERM still ends it.
+func TestIgnoredHangupStaysIgnored(t *testing.T) {
+	r := newRig(t)
+	t.Setenv("FAKE_MAKE_HANG", "1")
+	t.Setenv("FAKE_STATE", "MERGED")
+	bin := filepath.Join(r.dir, "shipbin")
+	if o, err := exec.Command("go", "build", "-buildvcs=false", "-o", bin, ".").CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, o)
+	}
+	cmd := exec.Command("sh", "-c", `trap "" HUP; exec "$0" 7`, bin)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; r.count("make") == 0; i++ {
+		if i > 200 {
+			cmd.Process.Kill()
+			t.Fatal("make never started")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	cmd.Process.Signal(syscall.SIGHUP)
+	select {
+	case err := <-done:
+		t.Fatalf("an ignored SIGHUP ended the ship: %v", err)
+	case <-time.After(time.Second):
+	}
+	cmd.Process.Signal(syscall.SIGTERM)
+	<-done
+}
+
+// gone waits up to 5 s for a killed process to leave the process table.
+func gone(pid int) bool {
+	for i := 0; i < 100; i++ {
+		if syscall.Kill(pid, 0) != nil {
+			return true
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	return false
 }
 
 // A ship tags nothing: no tag lookup, no release; the installed describe name of an untagged commit is accepted.
@@ -956,7 +1030,7 @@ func TestConflictingPRStopsBeforeTheWait(t *testing.T) {
 	t.Setenv("FAKE_MERGEABLE", "CONFLICTING")
 	r.checks(`[]`)
 	out := r.do(3, "PR CONFLICTS WITH BASE")
-	if r.count("gh pr merge") != 0 || r.count("gh pr checks") != 0 || len(r.sleeps) != 0 || r.count("make") != 0 {
+	if r.count("gh pr merge") != 0 || r.count("gh pr checks") != 0 || len(r.sleeps) != 0 {
 		t.Errorf("sleeps %v, calls:\n%s", r.sleeps, strings.Join(r.calls(), "\n"))
 	}
 	if !strings.Contains(out, "DIRTY") || !strings.Contains(out, "ship: pr:#7 is CONFLICTING") {
@@ -1072,7 +1146,7 @@ func TestUnreadableGhAnswerIsNamed(t *testing.T) {
 		{"repo", "FAKE_REPO", "not a slug", "gh repo view --json nameWithOwner -q .nameWithOwner", "GH UNREACHABLE"},
 		{"state", "FAKE_STATE", "", "gh pr view 7 -R o/r --json state -q .state", "GH UNREACHABLE"},
 		{"merge commit", "FAKE_SHA", "abc1234def", "gh pr view 7 -R o/r --json mergeCommit -q .mergeCommit.oid", "MERGE NOT IN MAIN"},
-		{"checks", "", "", "gh pr checks 7 -R o/r --json name,state,bucket,link", "GH UNREACHABLE"},
+		{"checks", "", "", "gh pr checks 7 -R o/r --json name,state,bucket", "GH UNREACHABLE"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r := newRig(t)
@@ -1090,7 +1164,7 @@ func TestUnreadableGhAnswerIsNamed(t *testing.T) {
 			if !strings.Contains(out, c.cmd) || !strings.Contains(out, "hint: if you need to wait") {
 				t.Errorf("the command or its output is not named:\n%s", out)
 			}
-			if r.count("gh pr merge") != 0 || r.count("make") != 0 {
+			if r.count("gh pr merge") != 0 || r.wentOn() && c.name != "merge commit" || r.count("horde ") != 0 {
 				t.Errorf("went on:\n%s", strings.Join(r.calls(), "\n"))
 			}
 			if c.name == "state" || c.name == "merge commit" { // an unusable answer is asked again, like a failed call
@@ -1135,8 +1209,8 @@ func TestGhJSONTakesTheDocument(t *testing.T) {
 	}
 }
 
-// madeOnly fails unless make ran exactly once, with that target ("" for no make at all).
-func (r *rig) madeOnly(target string) {
+// made fails unless make ran exactly these targets, in this order.
+func (r *rig) made(targets ...string) {
 	r.t.Helper()
 	var got []string
 	for _, l := range r.calls() {
@@ -1144,21 +1218,21 @@ func (r *rig) madeOnly(target string) {
 			got = append(got, strings.Join(f[3:], " "))
 		}
 	}
-	if strings.Join(got, ",") != target {
-		r.t.Errorf("make targets %q, want %q", got, target)
+	if !slices.Equal(got, targets) {
+		r.t.Errorf("make targets %q, want %q", got, targets)
 	}
 }
 
 const runList = "gh run list -R o/r --workflow ci.yml --branch main --event push --commit 9f8e7d6000 "
 
-// CI passed on the commit: it is installed without the local tests. The run asked for is that of the commit installed
+// CI passed on the commit: it is installed. The run asked for is that of the commit installed
 // (origin/main, resolved once), not of the PR's merge commit, which another merge may have overtaken.
-func TestMainRunPassedInstallsWithoutTests(t *testing.T) {
+func TestMainRunPassedInstalls(t *testing.T) {
 	r := newRig(t)
 	r.runs("[]", ciRun("queued", ""), ciRun("in_progress", ""), ciRun("completed", "success"))
 	out := r.do(0, "DONE")
-	r.madeOnly("install-only")
-	if r.count(runList) != 4 || r.count("gh run") != 4 || !strings.Contains(out, "CI passed on 9f8e7d6000: "+ciURL) {
+	r.made("test-full", "install-only")
+	if r.count(runList) != 4 || !strings.Contains(out, "CI passed on 9f8e7d6000: "+ciURL) {
 		t.Errorf("%s\ncalls:\n%s", out, strings.Join(r.calls(), "\n"))
 	}
 	if len(r.sleeps) != 3 || r.sleeps[0] != 15*time.Second || !strings.Contains(out, "ship: waiting for the CI run of 9f8e7d6000 to start (") {
@@ -1172,7 +1246,7 @@ func TestMainRunFailedInstallsNothing(t *testing.T) {
 			r := newRig(t)
 			r.runs(ciRun("in_progress", ""), ciRun("completed", c))
 			out := r.do(2, "MAIN CHECKS FAILED")
-			r.madeOnly("")
+			r.made("test-full")
 			if !strings.Contains(out, c) || !strings.Contains(out, ciURL) || r.count("horde ") != 0 || r.count("gh pr merge") != 1 {
 				t.Errorf("%s\ncalls:\n%s", out, strings.Join(r.calls(), "\n"))
 			}
@@ -1180,8 +1254,8 @@ func TestMainRunFailedInstallsNothing(t *testing.T) {
 	}
 }
 
-// Without a readable result the local tests decide, as before: one line says why, and no path ends with exit 3.
-func TestMainRunWithoutResultInstallsWithLocalTests(t *testing.T) {
+// Without a readable result the ship goes on: this machine tested the files. One line says why, and no path ends with exit 3.
+func TestMainRunWithoutResultGoesOn(t *testing.T) {
 	other := strings.ReplaceAll(ciRun("completed", "success"), "9f8e7d6000", "1111111000")
 	for name, c := range map[string]struct {
 		answers []string
@@ -1190,7 +1264,7 @@ func TestMainRunWithoutResultInstallsWithLocalTests(t *testing.T) {
 		min     time.Duration
 	}{
 		"no run":             {[]string{"[]"}, "no CI run of 9f8e7d6000 after 5m0s", 0, 5 * time.Minute},
-		"call fails":         {[]string{"FAIL"}, `gave no usable answer: "HTTP 404: workflow ci.yml not found"; installing`, 5, 80 * time.Second},
+		"call fails":         {[]string{"FAIL"}, `gave no usable answer: "HTTP 404: workflow ci.yml not found"; going on`, 5, 80 * time.Second},
 		"unusable":           {[]string{"not json"}, "gave no usable answer", 5, 80 * time.Second},
 		"another commit":     {[]string{other}, "gave no usable answer", 5, 80 * time.Second},
 		"unknown status":     {[]string{ciRun("strange", "")}, "gave no usable answer", 5, 80 * time.Second},
@@ -1204,8 +1278,8 @@ func TestMainRunWithoutResultInstallsWithLocalTests(t *testing.T) {
 			r := newRig(t)
 			r.runs(c.answers...)
 			out := r.do(0, "DONE")
-			r.madeOnly("install")
-			if n := strings.Count(out, "installing with the local tests"); n != 1 || !strings.Contains(out, c.why) {
+			r.made("test-full", "install-only")
+			if n := strings.Count(out, "; going on without it"); n != 1 || !strings.Contains(out, c.why) {
 				t.Errorf("%d fallback lines, want one with %q:\n%s", n, c.why, out)
 			}
 			if n := r.count(runList); c.calls != 0 && n != c.calls {
@@ -1250,8 +1324,8 @@ func TestTreeProvedByThePullRequestSkipsMainRun(t *testing.T) {
 			t.Setenv("FAKE_STATE", state)
 			r.runs(mergeRun("in_progress", ""))
 			out := r.do(0, "DONE")
-			r.madeOnly("install-only")
-			if r.count(prRunList) != 1 || r.count("gh run") != 1 || len(r.sleeps) != 0 || strings.Count(out, prURL) != 1 {
+			r.made("test-full", "install-only") // before the merge, or after it when it was merged already
+			if r.count(prRunList) != 1 || r.count("gh run list -R o/r --workflow ci.yml --branch main --event push --commit") != 0 || len(r.sleeps) != 0 || strings.Count(out, prURL) != 1 {
 				t.Errorf("sleeps %v\n%s\ncalls:\n%s", r.sleeps, out, strings.Join(r.calls(), "\n"))
 			}
 			// the fake git answers whatever revisions are asked, so the revisions that decide the skip are checked here
@@ -1280,7 +1354,7 @@ func TestTreeNotProvedByThePullRequestWaitsOnMain(t *testing.T) {
 		"ancestry unknown":       {"FAKE_HELD_RC", "128", 0, "does not confirm"},
 		"main moved on":          {"FAKE_SHA", "abc1234def0000000000000000000000000000ab", 0, "not the merge commit of pr:#7"},
 		"merge of another head":  {"FAKE_PR_HEAD", "5555555555555555555555555555555555555555", 0, "not a merge of " + prHead},
-		"head unreadable":        {"FAKE_HEAD_FAIL", "1", 0, "head of the pull request cannot be read"},
+		"head unreadable":        {"FAKE_HEAD", "FAIL", 0, "head of the pull request cannot be read"},
 		"tree unreadable":        {"FAKE_PR_HEAD", "", 0, "cannot be read"},
 		"no run":                 {"FAKE_PR_RUN", "[]", 1, "(no CI run of " + prHead + "): waiting"},
 		"head unusable":          {"FAKE_HEAD", "not-a-sha", 0, `gh pr view 7 -R o/r --json headRefOid -q .headRefOid gave no usable answer: "hint: `},
@@ -1295,9 +1369,12 @@ func TestTreeNotProvedByThePullRequestWaitsOnMain(t *testing.T) {
 			r := newRig(t)
 			r.proved()
 			t.Setenv(c.env, c.val)
+			if c.env == "FAKE_HEAD" { // an open pull request without a readable head is not merged at all
+				t.Setenv("FAKE_STATE", "MERGED")
+			}
 			r.runs(mergeRun("in_progress", ""), mergeRun("completed", "success"))
 			out := r.do(0, "DONE")
-			r.madeOnly("install-only")
+			r.made("test-full", "install-only")
 			if r.count("gh run list -R o/r --workflow ci.yml --event pull_request") != c.prCalls || r.count(strings.Replace(runList, "9f8e7d6000", mergeSha, 1)) != 2 {
 				t.Errorf("calls:\n%s", strings.Join(r.calls(), "\n"))
 			}
@@ -1307,7 +1384,9 @@ func TestTreeNotProvedByThePullRequestWaitsOnMain(t *testing.T) {
 			r.runs(mergeRun("completed", "failure"))
 			os.Remove(r.log)
 			r.do(2, "MAIN CHECKS FAILED")
-			r.madeOnly("")
+			if r.count("horde ") != 0 || slices.ContainsFunc(r.calls(), func(l string) bool { return strings.HasSuffix(l, " install-only") }) {
+				t.Errorf("installed:\n%s", strings.Join(r.calls(), "\n"))
+			}
 		})
 	}
 }
@@ -1330,7 +1409,7 @@ func TestInterruptedPullRequestRunLookupIsNoProof(t *testing.T) {
 	ctx = c2
 	sleep = func(time.Duration) { cancel2() }
 	r.do(3, "INTERRUPTED")
-	r.madeOnly("")
+	r.made("test-full")
 }
 
 // A signal during the wait on main is no CI failure: the output says the PR is merged and the last line is INTERRUPTED.
@@ -1344,19 +1423,10 @@ func TestInterruptedMainRunWaitIsNoFailedCheck(t *testing.T) {
 	t.Cleanup(func() { cancel(); ctx = old })
 	sleep = func(time.Duration) { cancel() } // newRig's cleanup restores it
 	out := r.do(3, "INTERRUPTED")
-	r.madeOnly("")
+	r.made()
 	if strings.Contains(out, "MAIN CHECKS FAILED") || !strings.Contains(out, "pr:#7 is merged but not installed; rerun the same command") {
 		t.Errorf("%s", out)
 	}
-}
-
-// The local tests still guard the fallback: a failure there installs nothing.
-func TestMainRunMissingAndLocalTestsFail(t *testing.T) {
-	r := newRig(t)
-	r.runs(ciRun("completed", "cancelled"))
-	t.Setenv("FAKE_MAKE_RC", "2")
-	r.do(2, "INSTALL FAILED")
-	r.madeOnly("install")
 }
 
 // The real Makefile: install runs the tests before it builds, install-only does not run them; both build and copy.

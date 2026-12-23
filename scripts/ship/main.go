@@ -1,11 +1,16 @@
 // ship: horde's own ship command. Usage (from the main checkout): make ship-bin, then bin/horde-ship <pr>
 // (not `go run`: it turns every non-zero exit of the program into 1, and the exit code carries failure 2 versus unknown 3)
 //
-// Waits for the checks of a pull request, merges it, waits for the CI run of the origin/main commit it installs
-// (not when the pull request's own run already tested those very files), installs that commit from a clean scratch worktree
-// (with the local tests only when CI gave no result) and proves that the installed binary is that commit. A ship tags nothing: bin/horde-ship --release [--notes-file <file>] [vX.Y.Z] tags
-// origin/main and creates one GitHub release for everything merged since the highest v* tag. The last line is DONE on success. Exit codes: 0 done, 2 a real failure (MAIN CHECKS FAILED: merged, not installed), 3 nothing
-// merged (GitHub unreachable, no checks, timeout, a PR that conflicts with its base). It changes the main checkout only by a clean --ff-only fast-forward of main to the shipped commit.
+// Runs the full tests (make test-full) on this machine on a pull request's head merged into origin/main, waits for the
+// checks GitHub reports for it (Linux and security), merges it, waits for the CI run of the origin/main commit it installs
+// (not when the pull request's own run already tested those very files), runs the full tests again only when that commit's
+// files are not the ones tested before the merge, installs it from a clean scratch worktree and proves that the installed
+// binary is that commit. The macOS run on main (ci-macos.yml) is never waited for: a failure of it is a NOTE at the start
+// of the next ship. A ship tags nothing: bin/horde-ship --release [--notes-file <file>] [vX.Y.Z] tags origin/main and
+// creates one GitHub release for everything merged since the highest v* tag. The last line is DONE on success. Exit codes:
+// 0 done, 2 a real failure (after the merge, such as MAIN CHECKS FAILED: merged, not installed), 3 nothing merged (GitHub
+// unreachable, no checks, timeout, a PR that conflicts with its base). It changes the main checkout only by a clean
+// --ff-only fast-forward of main to the shipped commit.
 package main
 
 import (
@@ -20,7 +25,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -33,13 +37,10 @@ const (
 	pollEvery     = 15 * time.Second
 	retryEvery    = 20 * time.Second
 	noChecksLimit = 5 * time.Minute
-	mainRunLimit  = 15 * time.Minute // CI on a push to main took 2-3 minutes (2026-12); past this the local tests are the faster answer
+	mainRunLimit  = 15 * time.Minute // CI on a push to main took 2-3 minutes (2026-12); past this the ship goes on: this machine tested the files
 	sayEvery      = time.Minute
 	maxFailures   = 5
 )
-
-// maxReruns bounds, per call, the reruns of jobs no runner took (2026-12-22).
-const maxReruns = 5
 
 // mergeTimeout bounds the fast-forward of the main checkout; a variable so a test can shorten it.
 var mergeTimeout = 30 * time.Second
@@ -56,7 +57,7 @@ var (
 	now = time.Now
 )
 
-// ctx is cancelled by SIGINT or SIGTERM; it kills the running child and ends the polling.
+// ctx is cancelled by SIGINT, SIGTERM or SIGHUP; it kills the running child and ends the polling.
 var ctx = context.Background()
 
 func execRun(c context.Context, name string, args ...string) (stdout, stderr string, code int) {
@@ -64,6 +65,10 @@ func execRun(c context.Context, name string, args ...string) (stdout, stderr str
 	cmd := exec.CommandContext(c, name, args...) // nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command -- every caller passes a literal program name; no shell
 	cmd.Stdout, cmd.Stderr = &o, &e
 	cmd.WaitDelay = 2 * time.Second
+	if name == "make" { // a group of its own: killing make alone would leave its go test running for minutes
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	}
 	err := cmd.Run()
 	var ee *exec.ExitError
 	switch {
@@ -78,7 +83,11 @@ func execRun(c context.Context, name string, args ...string) (stdout, stderr str
 
 func main() {
 	var stop context.CancelFunc
-	ctx, stop = signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	stops := []os.Signal{syscall.SIGINT, syscall.SIGTERM}
+	if !signal.Ignored(syscall.SIGHUP) { // a closed terminal; under nohup it stays ignored
+		stops = append(stops, syscall.SIGHUP)
+	}
+	ctx, stop = signal.NotifyContext(context.Background(), stops...)
 	defer stop()
 	os.Exit(ship(os.Args[1:], os.Stdout))
 }
@@ -135,39 +144,57 @@ func shipRun(args []string, out io.Writer) (code int) {
 		}
 		return unreachable()
 	}
+	if state == "CLOSED" { // before the ten minutes of tests
+		say("pr:#%s is closed and not merged", pr)
+		return fail("MERGE FAILED", 2)
+	}
 	headArgs := []string{"pr", "view", pr, "-R", repo, "--json", "headRefOid", "-q", ".headRefOid"}
-	checkHead := func(failMsg string, failCode int) int {
-		wantHead := os.Getenv("HORDE_PR_HEAD")
-		if wantHead == "" {
-			return 0
+	readHead := func() string {
+		h, o, answered := gh(shaRe, headArgs...)
+		if h == "" && answered {
+			fmt.Fprintln(out, unusable(headArgs, o))
 		}
-		gotHead, ho, answered := gh(shaRe, headArgs...)
-		if gotHead == "" {
-			if answered {
-				fmt.Fprintln(out, unusable(headArgs, ho))
-			}
-			say("could not read the head of pr:#%s to check HORDE_PR_HEAD %s; rerunning the same command is safe (a merged pull request is checked against HORDE_PR_HEAD)", pr, wantHead)
+		return h
+	}
+	// checkHead says whether the merged pull request was merged at head want.
+	checkHead := func(want, failMsg string, failCode int) int {
+		got := readHead()
+		if got == "" {
+			say("could not read the head of pr:#%s to check it against %s; rerunning the same command is safe (a merged pull request is checked against HORDE_PR_HEAD)", pr, want)
 			return fail(failMsg, failCode)
 		}
-		if gotHead != wantHead {
-			say("pr:#%s is merged at head %s, not HORDE_PR_HEAD %s", pr, gotHead, wantHead)
+		if got != want {
+			say("pr:#%s is merged at head %s, not %s", pr, got, want)
 			return fail("MERGE FAILED", 2)
 		}
 		return 0
 	}
+	noteMainFailures(repo, out)
+	wantHead := os.Getenv("HORDE_PR_HEAD")
+	prHead, tested := wantHead, "" // tested: the tree the full tests passed on here
 	if state == "MERGED" {
-		if c := checkHead("GH UNREACHABLE", 3); c != 0 {
-			return c
+		if wantHead != "" {
+			if c := checkHead(wantHead, "GH UNREACHABLE", 3); c != 0 {
+				return c
+			}
 		}
 	} else {
+		if prHead = readHead(); prHead == "" {
+			return unreachable()
+		}
+		if wantHead != "" && prHead != wantHead {
+			say("pr:#%s is at head %s, not HORDE_PR_HEAD %s", pr, prHead, wantHead)
+			return fail("MERGE FAILED", 2)
+		}
+		// before the wait for GitHub: its Linux jobs run meanwhile
+		if tested, c = testMerged(root, prHead, out); c != 0 {
+			return c
+		}
 		if c := waitForChecks(pr, repo, out); c != 0 {
 			return c
 		}
-		say("merging pr:#%s%s", pr, atHead())
-		margs := []string{"pr", "merge", pr, "-R", repo, "--merge", "--delete-branch"}
-		if h := os.Getenv("HORDE_PR_HEAD"); h != "" {
-			margs = append(margs, "--match-head-commit", h)
-		}
+		say("merging pr:#%s at head %s", pr, prHead)
+		margs := []string{"pr", "merge", pr, "-R", repo, "--merge", "--delete-branch", "--match-head-commit", prHead}
 		if o, e, c := run("gh", margs...); c != 0 {
 			fmt.Fprint(out, o, e)
 			// A lost reply after GitHub already merged the PR should not stop the install; re-read state without merging again.
@@ -182,7 +209,7 @@ func shipRun(args []string, out io.Writer) (code int) {
 			if state != "MERGED" {
 				return fail("MERGE FAILED", 2)
 			}
-			if c := checkHead("MERGE FAILED", 2); c != 0 {
+			if c := checkHead(prHead, "MERGE FAILED", 2); c != 0 {
 				return c
 			}
 			say("the merge command failed, but pr:#%s is merged: going on", pr)
@@ -210,40 +237,52 @@ func shipRun(args []string, out io.Writer) (code int) {
 	if _, _, c := run("git", "-C", root, "merge-base", "--is-ancestor", sha, head); c != 0 {
 		return fail("MERGE NOT IN MAIN", 2)
 	}
-	target, why := "install-only", "it is not the merge commit of pr:#"+pr
+	why := "it is not the merge commit of pr:#" + pr
 	if head == sha {
-		prHead, o, answered := gh(shaRe, headArgs...)
-		if prHead == "" && answered {
-			fmt.Fprintln(out, unusable(headArgs, o))
+		if prHead == "" {
+			prHead = readHead()
 		}
 		why = untestedByPR(root, repo, head, prHead, out)
 	}
+	passed := true
 	if why != "" {
 		if ctx.Err() == nil {
 			say("no pull request run vouches for %s (%s): waiting for CI on main", head, why)
 		}
-		target = installTarget(repo, head, out)
+		passed = mainPassed(repo, head, out)
 	}
 	if ctx.Err() != nil {
 		say("interrupted while waiting for CI on main: pr:#%s is merged but not installed; rerun the same command", pr)
 		return 3
 	}
-	if target == "" {
+	if !passed {
 		return fail("MAIN CHECKS FAILED", 2)
 	}
-	wt, err := os.MkdirTemp("", "horde-ship-")
-	if err != nil {
-		return fail("WORKTREE FAILED", 2)
+	wt, remove, ok := scratch(root, head, out)
+	if !ok {
+		return 2
 	}
-	defer func() {
-		execRun(context.Background(), "git", "-C", root, "worktree", "remove", "--force", wt) // not ctx: it is cancelled when we get here after a signal
-		os.RemoveAll(wt)
-	}()
-	if _, _, c := run("git", "-C", root, "worktree", "add", "-q", "--detach", wt, head); c != 0 {
-		return fail("WORKTREE FAILED", 2)
+	defer remove()
+	why = ""
+	if tree := treeOf(root, head); tested == "" {
+		why = "pr:#" + pr + " was merged before this command"
+	} else if tree == "" {
+		why = "its tree cannot be read"
+	} else if tree != tested {
+		why = "main moved after the tests: its files are not the tested ones"
 	}
-	say("installing origin/main from a clean worktree (make %s)", target)
-	if o, e, c := run("make", "-C", wt, target); c != 0 {
+	if why != "" {
+		say("testing %s here before the install (%s)", head, why)
+		if c := testFull(wt, out); c != 0 {
+			say("pr:#%s is merged but not installed; rerunning the same command is safe", pr)
+			if c == 2 {
+				fmt.Fprintln(out, "LOCAL TESTS FAILED")
+			}
+			return c
+		}
+	}
+	say("installing origin/main from a clean worktree (make install-only)")
+	if o, e, c := run("make", "-C", wt, "install-only"); c != 0 {
 		fmt.Fprint(out, o, e)
 		return fail("INSTALL FAILED", 2)
 	}
@@ -268,6 +307,94 @@ func shipRun(args []string, out io.Writer) (code int) {
 	pullMain(root, head, want, out)
 	fmt.Fprintln(out, "DONE")
 	return 0
+}
+
+// scratch checks commit out in a new worktree outside the repository; the caller runs remove when ok. A false ok has its line printed.
+func scratch(root, commit string, out io.Writer) (dir string, remove func(), ok bool) {
+	dir, err := os.MkdirTemp("", "horde-ship-")
+	if err != nil {
+		fmt.Fprintln(out, err)
+		fmt.Fprintln(out, "WORKTREE FAILED")
+		return "", nil, false
+	}
+	remove = func() {
+		execRun(context.Background(), "git", "-C", root, "worktree", "remove", "--force", dir) // not ctx: it is cancelled when we get here after a signal
+		os.RemoveAll(dir)
+	}
+	if o, e, c := run("git", "-C", root, "worktree", "add", "-q", "--detach", dir, commit); c != 0 {
+		fmt.Fprint(out, o, e)
+		remove()
+		fmt.Fprintln(out, "WORKTREE FAILED")
+		return "", nil, false
+	}
+	return dir, remove, true
+}
+
+// treeOf is the id of the tree rev names in dir, "" when git cannot say.
+func treeOf(dir, rev string) string {
+	o, _, c := run("git", "-C", dir, "rev-parse", "--verify", rev+"^{tree}")
+	if c != 0 {
+		return ""
+	}
+	return strings.TrimSpace(o)
+}
+
+// testFull runs the full tests in the worktree wt: 0 passed, 2 failed (make's output printed), 3 interrupted.
+func testFull(wt string, out io.Writer) int {
+	start := now()
+	o, e, c := run("make", "-C", wt, "test-full")
+	switch {
+	case ctx.Err() != nil:
+		return 3
+	case c != 0:
+		fmt.Fprint(out, o, e)
+		return 2
+	}
+	fmt.Fprintf(out, "ship: the full tests passed here (%s)\n", now().Sub(start).Round(time.Second))
+	return 0
+}
+
+// testMerged runs the full tests on the files main will have: head merged into origin/main in a scratch worktree. It
+// returns the tested tree; a non-zero code has its lines printed.
+func testMerged(root, head string, out io.Writer) (tree string, code int) {
+	if _, e, c := run("git", "-C", root, "fetch", "origin", "+refs/heads/main:refs/remotes/origin/main", head); c != 0 {
+		fmt.Fprint(out, e)
+		fmt.Fprintln(out, "FETCH FAILED")
+		return "", 3
+	}
+	base, c := originMain(root, out)
+	if c != 0 {
+		return "", c
+	}
+	wt, remove, ok := scratch(root, base, out)
+	if !ok {
+		return "", 2
+	}
+	defer remove()
+	// The owner's git setup must not matter: no hooks, no signing, an identity of its own.
+	o, e, c := run("git", "-C", wt, "-c", "core.hooksPath=/dev/null", "-c", "user.name=horde-ship", "-c", "user.email=horde-ship@localhost",
+		"merge", "--no-ff", "--no-edit", "--no-gpg-sign", "-q", head)
+	if c != 0 {
+		fmt.Fprint(out, o, e)
+		if c == 1 { // git's code for a conflict; anything else is a merge that never started
+			fmt.Fprintln(out, "PR CONFLICTS WITH BASE")
+			return "", 3
+		}
+		fmt.Fprintln(out, "LOCAL MERGE FAILED")
+		return "", 2
+	}
+	if tree = treeOf(wt, "HEAD"); tree == "" {
+		fmt.Fprintln(out, "LOCAL MERGE FAILED")
+		return "", 2
+	}
+	fmt.Fprintf(out, "ship: running the full tests here on %s merged into main %s; this takes about ten minutes\n", head, base)
+	if c := testFull(wt, out); c != 0 {
+		if c == 2 {
+			fmt.Fprintln(out, "LOCAL TESTS FAILED")
+		}
+		return "", c
+	}
+	return tree, 0
 }
 
 var describeRe = regexp.MustCompile(`^\S+-\d+-g([0-9a-f]{4,40})$`)
@@ -496,13 +623,6 @@ func pullMain(root, head, short string, out io.Writer) {
 	fmt.Fprintf(out, "ship: main checkout fast-forwarded to %s\n", short)
 }
 
-func atHead() string {
-	if h := os.Getenv("HORDE_PR_HEAD"); h != "" {
-		return " at " + h
-	}
-	return ""
-}
-
 // nextSemverTag returns the next patch SemVer tag from newline-separated tags, or v0.1.0 if none exist.
 func nextSemverTag(lines string) string {
 	best, ok := repo.ParseSemver(repo.HighestSemver(lines))
@@ -512,9 +632,9 @@ func nextSemverTag(lines string) string {
 	return fmt.Sprintf("v%d.%d.%d", best.Major, best.Minor, best.Patch+1)
 }
 
-type check struct{ Name, State, Bucket, Link string }
+type check struct{ Name, State, Bucket string }
 
-// verdict reads the answer of `gh pr checks --json name,state,bucket,link` (exit codes 0, 1 and 8 all carry it).
+// verdict reads the answer of `gh pr checks --json name,state,bucket` (exit codes 0, 1 and 8 all carry it).
 // green, failed, cancelled, pending, none (no check reported yet), nopass (every check skipped) or unknown (unparsable, an unknown bucket).
 func verdict(stdout, stderr string) (string, int) {
 	var cs []check
@@ -546,141 +666,75 @@ func verdict(stdout, stderr string) (string, int) {
 	return "unknown", 0
 }
 
-var jobLinkRe = regexp.MustCompile(`^https://github\.com/[^/]+/[^/]+/actions/runs/(\d+)/job/(\d+)$`)
+// noteLimit is how many completed runs back noteMainFailures looks.
+const noteLimit = 10
 
-// job is one job in the answer of `gh api repos/<repo>/actions/runs/<run id>/jobs`.
-type job struct {
-	ID         int64
-	Name       string
-	Conclusion string
-	RunnerName string `json:"runner_name"`
-	Steps      *[]any
-	Attempt    int `json:"run_attempt"`
+// noteMainFailures prints one NOTE line for each workflow whose newest telling run on main failed. The macOS run is never
+// waited for, so this is where its failure shows. A run no runner took, or a cancelled one, tells nothing and is passed over.
+func noteMainFailures(slug string, out io.Writer) {
+	for _, wf := range []string{"ci.yml", "ci-macos.yml"} {
+		if note := mainFailure(slug, wf); note != "" {
+			fmt.Fprintf(out, "ship: NOTE: %s\n", note)
+		}
+	}
 }
 
-// neverRan says that no runner took the job: cancelled, with no runner name and no steps.
-func (j job) neverRan() bool {
-	return j.Conclusion == "cancelled" && j.RunnerName == "" && j.Steps != nil && len(*j.Steps) == 0
+// mainFailure is the text of workflow's NOTE, "" for none. A gh call that fails or cannot be read is a text too: it is
+// not asked again and never changes the ship.
+func mainFailure(slug, workflow string) string {
+	args := []string{"run", "list", "-R", slug, "--workflow", workflow, "--branch", "main", "--event", "push", "--status", "completed",
+		"--limit", strconv.Itoa(noteLimit), "--json", "databaseId,conclusion,url"}
+	var runs []struct {
+		DatabaseID int64
+		Conclusion string
+		URL        string
+	}
+	if why := ghAsk(args, &runs); why != "" {
+		return why
+	}
+	for _, r := range runs {
+		if r.Conclusion == "success" {
+			return ""
+		}
+		var a struct {
+			Total *int `json:"total_count"`
+			Jobs  []struct{ Conclusion string }
+		}
+		args := []string{"api", fmt.Sprintf("repos/%s/actions/runs/%d/jobs?filter=latest&per_page=100", slug, r.DatabaseID)}
+		if why := ghAsk(args, &a); why != "" {
+			return why
+		}
+		if a.Total == nil || *a.Total != len(a.Jobs) {
+			return fmt.Sprintf("the jobs of %s cannot be read in full", r.URL)
+		}
+		failed, green := false, len(a.Jobs) > 0
+		for _, j := range a.Jobs {
+			failed = failed || j.Conclusion == "failure" || j.Conclusion == "timed_out"
+			green = green && (j.Conclusion == "success" || j.Conclusion == "skipped")
+		}
+		if len(a.Jobs) == 0 { // such as a workflow file GitHub cannot read
+			failed = r.Conclusion == "failure" || r.Conclusion == "timed_out" || r.Conclusion == "startup_failure"
+		}
+		if failed {
+			return fmt.Sprintf("%s failed on main: %s", workflow, r.URL)
+		}
+		if green {
+			return ""
+		}
+	}
+	return ""
 }
 
-// runJobs reads the jobs of an Actions run (filter latest: of its newest attempt; all: of every attempt); why names an
-// unusable answer and is "" otherwise. total is GitHub's count, above len(jobs) when the answer holds only a part.
-func runJobs(slug, id, filter string) (jobs []job, total int, why string) {
-	args := []string{"api", "repos/" + slug + "/actions/runs/" + id + "/jobs?filter=" + filter + "&per_page=100"}
-	o, e, code := run("gh", args...)
-	var a struct {
-		Total int `json:"total_count"`
-		Jobs  []job
+// ghAsk runs gh once and decodes its JSON answer into v; the text names a failed or unusable call, "" is a read answer.
+func ghAsk(args []string, v any) string {
+	o, e, c := run("gh", args...)
+	if c == 0 && ghJSON(o, v) {
+		return ""
 	}
-	if code != 0 || !ghJSON(o, &a) || len(a.Jobs) == 0 {
-		if code != 0 { // the reason is on stderr only
-			o = withoutHint(e)
-		}
-		return nil, 0, unusable(args, o)
+	if c != 0 { // the reason is on stderr only
+		o = withoutHint(e)
 	}
-	return a.Jobs, a.Total, ""
-}
-
-var runURLRe = regexp.MustCompile(`^https://github\.com/[^/]+/[^/]+/actions/runs/(\d+)(?:/attempts/\d+)?$`)
-
-// noRunner names the jobs no runner took of a run that ended failure, when every other job of it succeeded or was
-// skipped: nothing that ran failed, so the run is no result (2026-12-22). None otherwise, and for jobs it cannot read in
-// full; an unusable answer is asked again like any other of gh's.
-func noRunner(slug string, r mainRun, out io.Writer) (lost []string) {
-	if r.Conclusion != "failure" {
-		return nil
-	}
-	m := runURLRe.FindStringSubmatch(r.URL)
-	if m == nil {
-		fmt.Fprintf(out, "ship: cannot read the run id from %s, so its jobs are not checked\n", r.URL)
-		return nil
-	}
-	var jobs []job
-	for n := 1; ctx.Err() == nil; n++ {
-		var total int
-		var why string
-		if jobs, total, why = runJobs(slug, m[1], "latest"); why == "" && total != len(jobs) {
-			why = fmt.Sprintf("ship: the jobs of run %s gave no usable answer: %d of %d listed", m[1], len(jobs), total)
-		}
-		if why == "" {
-			break
-		}
-		if n >= maxFailures {
-			fmt.Fprintln(out, why)
-			return nil
-		}
-		sleep(retryEvery)
-	}
-	for _, j := range jobs {
-		switch {
-		case j.neverRan():
-			lost = append(lost, j.Name)
-		case j.Conclusion != "success" && j.Conclusion != "skipped":
-			return nil
-		}
-	}
-	return lost
-}
-
-// orphan is a cancelled check whose job no runner took.
-type orphan struct{ name, run, job string }
-
-// lostJobs reads the cancelled checks of cs, without those in done (rerun already: GitHub may still show the old state);
-// ok is false unless every other one is an Actions job that never ran (neverRan).
-func lostJobs(slug string, cs []check, done map[string]bool, out io.Writer) (lost []orphan, ok bool) {
-	runs := map[string][]job{}
-	for _, c := range cs {
-		if c.Bucket != "cancel" {
-			continue
-		}
-		m := jobLinkRe.FindStringSubmatch(c.Link)
-		if m == nil {
-			return nil, false
-		}
-		if done[m[2]] {
-			continue
-		}
-		jobs, asked := runs[m[1]]
-		if !asked {
-			var why string
-			if jobs, _, why = runJobs(slug, m[1], "all"); why != "" {
-				fmt.Fprintln(out, why)
-				return nil, false
-			}
-			runs[m[1]] = jobs
-		}
-		i := slices.IndexFunc(jobs, func(j job) bool { return strconv.FormatInt(j.ID, 10) == m[2] })
-		// a job of an older attempt was rerun already, also by a command that reported an error
-		if i >= 0 && slices.ContainsFunc(jobs, func(j job) bool { return j.Attempt > jobs[i].Attempt }) {
-			continue
-		}
-		if i < 0 || !jobs[i].neverRan() {
-			return nil, false
-		}
-		lost = append(lost, orphan{c.Name, m[1], m[2]})
-	}
-	return lost, true
-}
-
-// unlisted drops from awaited (run id and check name to the old job id) every check cs lists with another job, and
-// returns how many are left: GitHub can show neither the old nor the new one for a moment after a rerun.
-func unlisted(cs []check, awaited map[string]string) int {
-	for _, c := range cs {
-		if m := jobLinkRe.FindStringSubmatch(c.Link); m != nil {
-			if key := m[1] + "/" + c.Name; awaited[key] != m[2] {
-				delete(awaited, key)
-			}
-		}
-	}
-	return len(awaited)
-}
-
-// running says whether a check of the Actions run id is still pending: gh refuses to rerun such a run.
-func running(cs []check, id string) bool {
-	return slices.ContainsFunc(cs, func(c check) bool {
-		m := jobLinkRe.FindStringSubmatch(c.Link)
-		return c.Bucket == "pending" && m != nil && m[1] == id
-	})
+	return strings.TrimPrefix(unusable(args, o), "ship: ")
 }
 
 // mergeable reads the PR's mergeable and mergeStateStatus; ok is false when gh fails or the answer is unreadable.
@@ -699,7 +753,7 @@ func viewArgs(pr, repo string) []string {
 }
 
 func checksArgs(pr, repo string) []string {
-	return []string{"pr", "checks", pr, "-R", repo, "--json", "name,state,bucket,link"}
+	return []string{"pr", "checks", pr, "-R", repo, "--json", "name,state,bucket"}
 }
 
 var (
@@ -742,7 +796,7 @@ func unusable(args []string, stdout string) string {
 }
 
 // waitForChecks polls until the checks are green (0) or returns the exit code of the failure; the whole wait has one
-// deadline, which starts anew after a rerun of jobs no runner took.
+// deadline.
 func waitForChecks(pr, repo string, out io.Writer) int {
 	limit := 30 * time.Minute
 	if s, err := strconv.Atoi(os.Getenv("SHIP_WAIT_SECONDS")); err == nil && s > 0 {
@@ -751,8 +805,6 @@ func waitForChecks(pr, repo string, out io.Writer) int {
 	start := now()
 	lastSay := start.Add(-sayEvery)
 	unknown := 0
-	reruns, rerun := 0, map[string]bool{} // rerun holds the job ids already rerun
-	awaited := map[string]string{}        // the checks a rerun was asked for and GitHub does not list anew yet
 	for ctx.Err() == nil {
 		// UNKNOWN (still computing) is no conflict; an unreadable mergeable answer counts like unreadable checks,
 		// except that a real failure of the checks still shows
@@ -768,74 +820,16 @@ func waitForChecks(pr, repo string, out io.Writer) int {
 		if !viewOK && v != "failed" && v != "cancelled" && v != "nopass" {
 			v = "unknown"
 		}
-		var cs []check
-		ghJSON(o, &cs) // an unreadable answer is already "unknown"
-		if unlisted(cs, awaited) > 0 && (v == "green" || v == "nopass") {
-			v = "unlisted"
-		}
 		waiting := ""
 		switch v {
-		case "unlisted":
-			unknown = 0
-			waiting = "GitHub to list the rerun jobs"
 		case "green":
 			return 0
 		case "failed":
 			fmt.Fprintln(out, "CHECKS FAILED")
 			return 2
 		case "cancelled":
-			lost, ok := lostJobs(repo, cs, rerun, out)
-			if !ok {
-				fmt.Fprintln(out, "CHECKS CANCELLED")
-				return 2
-			}
-			// an old state can linger for the whole limit: an unreadable view still counts
-			if viewOK {
-				unknown = 0
-			} else if unknown++; unknown >= maxFailures {
-				fmt.Fprintln(out, unusable(viewArgs(pr, repo), viewOut))
-				fmt.Fprintln(out, "GH UNREACHABLE")
-				return 3
-			}
-			if len(lost) == 0 {
-				waiting = "GitHub to show the rerun"
-				break
-			}
-			j := lost[0] // one run per poll
-			if running(cs, j.run) {
-				waiting = "the other jobs of run " + j.run + " to finish"
-				break
-			}
-			var names []string // --failed reruns them all, so all are named
-			for _, l := range lost {
-				if l.run == j.run {
-					names = append(names, l.name)
-				}
-			}
-			which := strings.Join(names, ", ")
-			if reruns == maxReruns {
-				fmt.Fprintf(out, "ship: no runner took job %s of run %s: giving up after %d reruns\n", which, j.run, reruns)
-				fmt.Fprintln(out, "CHECKS CANCELLED")
-				return 2
-			}
-			reruns++
-			fmt.Fprintf(out, "ship: no runner took job %s of run %s: rerun %d of %d\n", which, j.run, reruns, maxReruns)
-			for _, l := range lost {
-				if l.run == j.run {
-					awaited[l.run+"/"+l.name] = l.job // before the command: GitHub may take it and still report an error
-				}
-			}
-			if o, e, c := run("gh", "run", "rerun", j.run, "-R", repo, "--failed"); c != 0 {
-				fmt.Fprint(out, o, e)
-				waiting = "the next try of the rerun"
-				break
-			}
-			for _, l := range lost {
-				if l.run == j.run {
-					rerun[l.job] = true
-				}
-			}
-			start, waiting = now(), "the rerun of run "+j.run
+			fmt.Fprintln(out, "CHECKS CANCELLED")
+			return 2
 		case "nopass":
 			fmt.Fprintln(out, "NO PASSING CHECK")
 			return 3
@@ -960,28 +954,23 @@ func untestedByPR(root, slug, head, prHead string, out io.Writer) string {
 	return why
 }
 
-// installTarget waits for the CI run of exactly the commit head on the push to main and returns the make target that
-// installs it: install-only when CI passed, install (with the local tests) when CI gave no result (also a failure in
-// which only jobs no runner took did not pass), "" when CI failed or
-// the ship was interrupted. The pull request is merged by now, so a missing result never ends the ship.
-func installTarget(slug, head string, out io.Writer) string {
+// mainPassed waits for the ci.yml run (Linux) of exactly the commit head on the push to main; false when it failed or the
+// ship was interrupted. The pull request is merged by now and this machine runs the full tests on the files to install, so
+// a run without a result is said in one line and never ends the ship.
+func mainPassed(slug, head string, out io.Writer) bool {
 	v, r, why := awaitRun(slug, head, []string{"--branch", "main", "--event", "push"}, true, out)
 	switch v {
 	case "passed":
 		fmt.Fprintf(out, "ship: CI passed on %s: %s\n", head, r.URL)
-		return "install-only"
 	case "failed":
-		if lost := noRunner(slug, r, out); len(lost) > 0 {
-			fmt.Fprintf(out, "ship: no runner took job %s of the CI run of %s on main (%s); installing with the local tests\n", strings.Join(lost, ", "), head, r.URL)
-			return "install"
-		}
 		fmt.Fprintf(out, "ship: the CI run of %s on main ended %s: %s (merged, not installed)\n", head, r.Conclusion, r.URL)
-		return ""
+		return false
 	case "":
-		return "" // interrupted: ship() prints it and sets the exit code
+		return false // interrupted: ship() prints it and sets the exit code
+	default:
+		fmt.Fprintf(out, "ship: %s; going on without it\n", why)
 	}
-	fmt.Fprintf(out, "ship: %s; installing with the local tests\n", why)
-	return "install"
+	return true
 }
 
 // awaitRun reads the ci.yml run of head that filter selects until it has a verdict: passed, failed, "" when interrupted,

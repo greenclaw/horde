@@ -420,6 +420,30 @@ func typeName(v any) string {
 	return "an object"
 }
 
+// IsSkeleton reports whether r is the unfilled report skeleton: status and summary are each absent or "".
+// A non-string status or summary is a schema error, not a skeleton.
+func IsSkeleton(r map[string]any) bool {
+	skel, _ := checkSkeleton(r)
+	return skel
+}
+
+func checkSkeleton(r map[string]any) (skel bool, typeErr string) {
+	if st, _ := r["status"].(string); st != "" {
+		return false, ""
+	}
+	if sum, _ := r["summary"].(string); sum != "" {
+		return false, ""
+	}
+	for _, f := range [][2]string{{"status", ", one of " + strings.Join(statusValues, ", ")}, {"summary", ""}} {
+		if v, ok := r[f[0]]; ok {
+			if _, isString := v.(string); !isString {
+				return false, fmt.Sprintf("%s: must be a string%s, got %s", f[0], f[1], typeName(v))
+			}
+		}
+	}
+	return true, ""
+}
+
 // ReportProblems applies rules 1-6.
 func ReportProblems(dir string, ledgers []string, noLedger bool, fresh string) []string {
 	path := filepath.Join(dir, "report.json")
@@ -437,17 +461,10 @@ func ReportProblems(dir string, ledgers []string, noLedger bool, fresh string) [
 	if !ok {
 		return []string{fmt.Sprintf(`report.json: expected an object, got %s; run "horde report new" for the skeleton`, typeName(v))}
 	}
-	if st, _ := r["status"].(string); st == "" {
-		if sum, _ := r["summary"].(string); sum == "" { // the untouched skeleton: one line, not one per empty field
-			for _, f := range [][2]string{{"status", ", one of " + strings.Join(statusValues, ", ")}, {"summary", ""}} {
-				if v, ok := r[f[0]]; ok {
-					if _, isString := v.(string); !isString {
-						return []string{fmt.Sprintf("%s: must be a string%s, got %s", f[0], f[1], typeName(v))}
-					}
-				}
-			}
-			return []string{"report.json is the unfilled skeleton: fill it (status, summary, stages, done_when), then run horde report check; " + fillHint()}
-		}
+	if skel, typeErr := checkSkeleton(r); typeErr != "" {
+		return []string{typeErr}
+	} else if skel { // the untouched skeleton: one line, not one per empty field
+		return []string{"report.json is the unfilled skeleton: fill it (status, summary, stages, done_when), then run horde report check; " + fillHint()}
 	}
 	var p []string
 	add := func(format string, a ...any) { p = append(p, fmt.Sprintf(format, a...)) }

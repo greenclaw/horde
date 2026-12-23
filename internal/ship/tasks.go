@@ -43,15 +43,25 @@ func TaskState(dir string) (state, detail, file string, finished bool) {
 		}
 		return "ship-failed", s.LastLine, "ship.json", false
 	case exists("report.json"):
-		if status, summary := report.ReportStatus(dir); status == "blocked" || status == "failed" {
-			if rs := []rune(summary); len(rs) > 60 {
-				summary = string(rs[:60])
+		data, err := os.ReadFile(filepath.Join(dir, "report.json"))
+		if err != nil {
+			return "reported", "report.json unreadable", "report.json", false
+		}
+		var rs struct{ Status, Summary string }
+		_ = json.Unmarshal(data, &rs)
+		if rs.Status == "blocked" || rs.Status == "failed" {
+			summary := rs.Summary
+			if r := []rune(summary); len(r) > 60 {
+				summary = string(r[:60])
 			}
-			return status, summary, "report.json", false
+			return rs.Status, summary, "report.json", false
 		}
 		var v any
-		if !read("report.json", &v) {
+		if json.Unmarshal(data, &v) != nil {
 			return "reported", "report.json unreadable", "report.json", false
+		}
+		if r, ok := v.(map[string]any); ok && report.IsSkeleton(r) {
+			return "open", "report.json not filled in yet", "report.json", false
 		}
 		return "reported", "", "report.json", false
 	}
