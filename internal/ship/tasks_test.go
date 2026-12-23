@@ -3,6 +3,7 @@ package ship
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -224,7 +225,7 @@ func TestTasksShippedCleanupNotPendingCases(t *testing.T) {
 		"closed.json": `{"reason":"superseded"}`,
 	})
 
-	// Branch-only task/<ID> without stop-check.json: horde done refuses with "no worktree for branch ..." so it cannot clear it.
+	// Branch-only task/<ID> without stop-check.json: not listed, though horde done can end it.
 	testkit.Git(t, r.main, "branch", "task/D-NOSTOP-BRANCH")
 	r.writeTask("D-NOSTOP-BRANCH", map[string]string{
 		"brief.md":  "# Task D-NOSTOP-BRANCH\nMode: session\n",
@@ -558,5 +559,17 @@ func TestTasksReportStates(t *testing.T) {
 	code, out, errOut = r.runTasks(r.main)
 	if code != 0 || errOut != "" || out != wantAfter {
 		t.Errorf("after fill:\ncode=%d err=%q\ngot:\n%s\nwant:\n%s", code, errOut, out, wantAfter)
+	}
+}
+
+// A session's directory is compared with its links resolved also when its parent directory is gone.
+func TestTaskSessionWithAGoneParentBehindALink(t *testing.T) {
+	dir := t.TempDir()
+	main, link := filepath.Join(dir, "main"), filepath.Join(dir, "link")
+	if err := errors.Join(os.Mkdir(main, 0o755), os.Symlink(main, link)); err != nil {
+		t.Fatal(err)
+	}
+	if !TaskSession(main, "", "T1", "T1", filepath.Join(link, ".worktrees", "t1")) {
+		t.Error("the task's session is not found")
 	}
 }

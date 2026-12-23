@@ -2,6 +2,7 @@ package horde
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -497,4 +498,99 @@ func TestDoneRecordNotWrittenStillCleansUpAndFails(t *testing.T) {
 	if code != 1 || !strings.Contains(out, "done: record not written: ") || r.hasTree() || r.hasBranch() || lastOf(out) != "done: left ship.json record" {
 		t.Errorf("%d tree %v branch %v\n%s", code, r.hasTree(), r.hasBranch(), out)
 	}
+}
+
+// movedRig: a task without a stop check on Base dev; origin's default branch main and origin's rel each hold a commit
+// dev lacks.
+func movedRig(t *testing.T) (*doneRig, string) {
+	r, origin := cherryRig(t)
+	r.hookless(r.toolSession("antigravity"))
+	r.brief("dev", "session")
+	testkit.Git(t, r.main, "push", "-q", "origin", "main:dev")
+	moveMain(t, r, origin, "main.txt")
+	clone := filepath.Join(t.TempDir(), "rel")
+	testkit.Git(t, r.main, "clone", "-q", origin, clone)
+	testkit.Git(t, clone, "checkout", "-q", "-b", "rel", "origin/dev")
+	testkit.Write(t, filepath.Join(clone, "rel.txt"), "rel\n")
+	testkit.Git(t, clone, "add", "-A")
+	testkit.Git(t, clone, "commit", "-q", "-m", "rel")
+	testkit.Git(t, clone, "push", "-q", "origin", "rel")
+	testkit.Git(t, r.main, "fetch", "-q", "origin")
+	return r, origin
+}
+
+// mergeOnOrigin merges the task branch into origin's branch with a merge commit.
+func mergeOnOrigin(t *testing.T, r *doneRig, origin, branch string) {
+	clone := filepath.Join(t.TempDir(), "merge")
+	testkit.Git(t, r.main, "clone", "-q", origin, clone)
+	testkit.Git(t, clone, "checkout", "-q", "-B", branch, "origin/"+branch)
+	testkit.Git(t, clone, "fetch", "-q", r.main, r.branch)
+	testkit.Git(t, clone, "merge", "-q", "--no-ff", "-m", "merge", "FETCH_HEAD")
+	testkit.Git(t, clone, "push", "-q", "origin", branch)
+}
+
+// Without a stop check a commit any proving branch already held is not the task's work, whichever branch that is.
+func TestDoneWithoutStopCheckTakesNoOtherBranchsCommitForWork(t *testing.T) {
+	const noWork = "done: no record: the task branch holds no commit of its own after Base"
+	reset := func(to string) func(*testing.T, *doneRig, string) {
+		return func(t *testing.T, r *doneRig, _ string) { testkit.Git(t, r.tree, "reset", "-q", "--hard", to) }
+	}
+	for name, c := range map[string]struct {
+		set   func(t *testing.T, r *doneRig, origin string)
+		into  string
+		proof string // "" = no record
+		why   string
+	}{
+		"moved to the default branch": {reset("origin/main"), "", "", noWork},
+		"moved to the --into branch":  {reset("origin/rel"), "rel", "", noWork},
+		"only merged the default branch, then merged into Base": {func(t *testing.T, r *doneRig, origin string) {
+			testkit.Git(t, r.tree, "reset", "-q", "--hard", r.start)
+			testkit.Git(t, r.tree, "merge", "-q", "--no-ff", "-m", "merge main", "origin/main")
+			mergeOnOrigin(t, r, origin, "dev")
+		}, "", "", noWork},
+		"merged into the default branch": {func(t *testing.T, r *doneRig, origin string) { mergeOnOrigin(t, r, origin, "main") }, "", "origin/main", ""},
+		"merged into the --into branch":  {func(t *testing.T, r *doneRig, origin string) { mergeOnOrigin(t, r, origin, "rel") }, "rel", "origin/rel", ""},
+		"merged into Base, which went on into the default branch": {func(t *testing.T, r *doneRig, origin string) {
+			mergeOnOrigin(t, r, origin, "dev")
+			clone := filepath.Join(t.TempDir(), "promote")
+			testkit.Git(t, r.main, "clone", "-q", origin, clone)
+			testkit.Git(t, clone, "merge", "-q", "--no-ff", "-m", "promote", "origin/dev")
+			testkit.Git(t, clone, "push", "-q", "origin", "main")
+		}, "", "origin/dev", ""},
+		"the default branch cannot be read": {func(t *testing.T, r *doneRig, origin string) {
+			mergeOnOrigin(t, r, origin, "dev")
+			t.Setenv("FAKE_LS_REMOTE_FAIL", "1")
+		}, "", "", "ls-remote broke"},
+		"the --into branch cannot be read": {func(t *testing.T, r *doneRig, origin string) {
+			mergeOnOrigin(t, r, origin, "dev")
+		}, "nosuch", "", "nosuch"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, origin := movedRig(t)
+			c.set(t, r, origin)
+			args := []string{"done", r.task}
+			if c.into != "" {
+				args = []string{"done", "--into", c.into, r.task}
+			}
+			code, out := horde(t, args...)
+			rec, ok := r.record()
+			if c.proof != "" {
+				if code != 0 || !ok || rec.Proof != c.proof || r.hasBranch() {
+					t.Errorf("%d record %v %+v branch %v\n%s", code, ok, rec, r.hasBranch(), out)
+				}
+				return
+			}
+			if code != 1 || ok || !r.hasBranch() || !strings.Contains(out, c.why) {
+				t.Errorf("%d record %v branch %v\n%s", code, ok, r.hasBranch(), out)
+			}
+		})
+	}
+	// horde watch asks before it runs done
+	t.Run("BranchHead", func(t *testing.T) {
+		r, _ := movedRig(t)
+		testkit.Git(t, r.tree, "reset", "-q", "--hard", "origin/main")
+		if tip, err := ship.BranchHead(r.task); !errors.Is(err, ship.ErrNoOwnWork) {
+			t.Errorf("%q %v", tip, err)
+		}
+	})
 }

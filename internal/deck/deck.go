@@ -648,6 +648,9 @@ func ListWorktrees(mainDir string) ([]WorktreeEntry, error) {
 	return out, nil
 }
 
+// ErrNoWorktree: git lists no worktree on a task branch. The tree may still exist, detached or on another branch.
+var ErrNoWorktree = errors.New("no worktree")
+
 func WorktreeByTask(wts []WorktreeEntry, id string) (WorktreeEntry, error) {
 	var matches []WorktreeEntry
 	for _, wt := range wts {
@@ -657,7 +660,7 @@ func WorktreeByTask(wts []WorktreeEntry, id string) (WorktreeEntry, error) {
 	}
 	switch len(matches) {
 	case 0:
-		return WorktreeEntry{}, fmt.Errorf("the executor's tree is unknown: no worktree for branch feature/task/%s or task/%s", id, id)
+		return WorktreeEntry{}, fmt.Errorf("the executor's tree is unknown: %w for branch feature/task/%s or task/%s", ErrNoWorktree, id, id)
 	case 1:
 		return matches[0], nil
 	default:

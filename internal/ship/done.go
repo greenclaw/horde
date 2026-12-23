@@ -33,11 +33,12 @@ func RunDone(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "horde:", err)
 		return 1
 	}
-	proven, ok := cleanupInto(dir, into, stdout)
+	last, proven, ok := cleanupRun(dir, into, false, stdout)
 	if ok {
 		releaseHint(dir, stdout)
 	}
 	taskOpenRecords(dir, proven, stdout, stderr) // here, not in cleanupRun: horde watch runs that unread
+	fmt.Fprintln(stdout, last)
 	if !ok {
 		return 1
 	}
@@ -85,43 +86,43 @@ type leftover struct {
 // proven. It removes nothing unless every precondition holds. It prints one line per action and ends with "done: ok"
 // or "done: left <what>"; true means nothing was left.
 func cleanup(task string, w io.Writer) bool {
-	_, ok := cleanupInto(task, "", w)
+	last, _, ok := cleanupRun(task, "", false, w)
+	fmt.Fprintln(w, last)
 	return ok
-}
-
-// cleanupInto is cleanup with the branch the work reached (horde done --into) as one more proof for the merge; proven:
-// as leftover.proven.
-func cleanupInto(task, into string, w io.Writer) (proven, ok bool) {
-	return cleanupRun(task, into, false, w)
 }
 
 // CleanupIfMerged is horde done for a caller that must never clean up an unproven task (horde watch): done's merge
 // proof and record, then its cleanup only when ship.json exists after them. recorded: ship.json exists; clean: the
 // cleanup ended "done: ok". Lines as horde done prints them go to w. It names no open records: nobody reads them.
 func CleanupIfMerged(task string, w io.Writer) (recorded, clean bool) {
-	return cleanupRun(task, "", true, w)
+	last, recorded, clean := cleanupRun(task, "", true, w)
+	if last != "" {
+		fmt.Fprintln(w, last)
+	}
+	return recorded, clean
 }
 
-func cleanupRun(task, into string, onlyMerged bool, w io.Writer) (recorded, clean bool) {
+// cleanupRun is the run behind cleanup, CleanupIfMerged and horde done, with the branch the work reached (horde done
+// --into) as one more proof for the merge. It returns its last line unprinted, always one line, so that the caller can
+// print more before it; "" when onlyMerged stopped an unproven task.
+func cleanupRun(task, into string, onlyMerged bool, w io.Writer) (last string, recorded, clean bool) {
 	say := func(format string, a ...any) { fmt.Fprintf(w, "cleanup: "+format+"\n", a...) }
-	refuse := func(err error) (bool, bool) {
-		fmt.Fprintf(w, "done: left everything: %v\n", err)
-		return recorded, false
+	refuse := func(err error) (string, bool, bool) {
+		return "done: left everything: " + repo.CollapseSpace(err.Error()), recorded, false
 	}
 	brief, err := os.ReadFile(filepath.Join(task, "brief.md"))
 	if err != nil {
 		return refuse(err)
 	}
 	if m := report.ModeRe.FindSubmatch(brief); m == nil || string(m[1]) != "session" {
-		fmt.Fprintln(w, "done: subagent task, nothing to clean")
-		return false, true
+		return "done: subagent task, nothing to clean", false, true
 	}
 	base, baseSHA := briefBaseLine(brief)
 	// before findLeftover: the record says "merged", whatever the cleanup can still remove
 	wrote := recordMerged(task, baseSHA, base, into, w)
 	if onlyMerged {
 		if _, err := os.Lstat(filepath.Join(task, "ship.json")); err != nil {
-			return false, false
+			return "", false, false
 		}
 		recorded = true
 	}
@@ -146,11 +147,9 @@ func cleanupRun(task, into string, onlyMerged bool, w io.Writer) (recorded, clea
 		left = append(left, "ship.json record")
 	}
 	if len(left) > 0 {
-		fmt.Fprintln(w, "done: left "+strings.Join(left, ", "))
-		return recorded, false
+		return "done: left " + strings.Join(left, ", "), recorded, false
 	}
-	fmt.Fprintln(w, "done: ok")
-	return recorded, true
+	return "done: ok", recorded, true
 }
 
 // briefBaseLine is the brief header's Base branch (without origin/) and Base commit; either may be "".
@@ -206,12 +205,20 @@ func findLeftover(task string, say func(string, ...any)) (leftover, error) {
 	if err != nil {
 		return l, err
 	}
+	gone := false
 	if l.tree == "" {
 		wt, err := deck.WorktreeByTask(wts, id)
-		if err != nil {
+		switch {
+		case errors.Is(err, deck.ErrNoWorktree):
+			if l.tree, err = l.goneTree(wts, id, err); err != nil {
+				return l, err
+			}
+			gone, byBranch = true, false // from here as a recorded tree that is gone: a session needs the task's title
+		case err != nil:
 			return l, err
+		default:
+			l.tree, l.branch = wt.Path, wt.Branch
 		}
-		l.tree, l.branch = wt.Path, wt.Branch
 	}
 	treeDesc := fmt.Sprintf("the recorded tree %s", l.tree)
 	if byBranch {
@@ -225,7 +232,8 @@ func findLeftover(task string, say func(string, ...any)) (leftover, error) {
 	}
 	listed := false
 	for _, wt := range wts {
-		if repo.SamePath(wt.Path, l.tree) {
+		// a gone tree git still lists was switched to a branch that is not the task's: branchByTask names the task's
+		if !gone && repo.SamePath(wt.Path, l.tree) {
 			listed = true
 			l.branch = wt.Branch
 			break
@@ -250,6 +258,43 @@ func findLeftover(task string, say func(string, ...any)) (leftover, error) {
 	}
 	l.session, err = deck.ExecutorSession(l.tree, sc.Session, id, byBranch, treeDesc)
 	return l, err
+}
+
+// goneTree is the path of the executor's tree when no stop check names it, git lists no worktree on the task's branch
+// (noTree is that error) and the tree is proven gone from disk: the path of the task's one agent-deck row, else the
+// directory agent-deck makes for the branch. A tree that is detached, mid-rebase or on another branch looks the same in
+// git's list, so any worktree that could be it refuses.
+func (l leftover) goneTree(wts []deck.WorktreeEntry, id string, noTree error) (string, error) {
+	for _, wt := range wts {
+		if repo.SamePath(wt.Path, l.main) {
+			continue
+		}
+		if wt.Branch == "" {
+			return "", fmt.Errorf("%w; worktree %s is detached (or in a rebase) and may be the task's", noTree, wt.Path)
+		}
+		if dir := filepath.Base(wt.Path); dir == "feature-task-"+id || dir == "task-"+id {
+			return "", fmt.Errorf("%w; worktree %s is on branch %s", noTree, wt.Path, wt.Branch)
+		}
+	}
+	var all []deck.DeckSession
+	if err := deck.ListAll(&all); err != nil {
+		return "", err
+	}
+	all = slices.DeleteFunc(all, func(s deck.DeckSession) bool { return !TaskSession(l.main, "", id, s.Title, s.Path) })
+	if len(all) > 1 {
+		return "", fmt.Errorf("%w; agent-deck sessions %s and %s both match the task", noTree, all[0].ID, all[1].ID)
+	}
+	tree := filepath.Join(l.main, ".worktrees", "feature-task-"+id)
+	if len(all) == 1 {
+		tree = all[0].Path
+	}
+	switch _, err := os.Lstat(tree); {
+	case err == nil:
+		return "", fmt.Errorf("%w; %s exists", noTree, tree)
+	case !errors.Is(err, os.ErrNotExist):
+		return "", fmt.Errorf("%w; %w", noTree, err)
+	}
+	return tree, nil
 }
 
 // checkClean refuses a tree with anything uncommitted, untracked files included whatever the git config hides.
@@ -426,25 +471,32 @@ func (l leftover) mergedPR(ship ShipRecord, tip string) error {
 // defaultBranch is origin's default branch as the server says it now (the local origin/HEAD goes stale and a fetch of
 // one branch never refreshes it), else the local origin/HEAD, else origin/main when that ref exists, or "".
 func (l leftover) defaultBranch() string {
-	if out, err := repo.DoneRun(l.main, "git", "ls-remote", "--symref", "origin", "HEAD"); err == nil {
+	name, _ := l.readDefaultBranch()
+	return name
+}
+
+// readDefaultBranch is defaultBranch; an error says that the server did not answer, so the name is a local guess.
+func (l leftover) readDefaultBranch() (string, error) {
+	out, err := repo.DoneRun(l.main, "git", "ls-remote", "--symref", "origin", "HEAD")
+	if err == nil {
 		for _, line := range strings.Split(out, "\n") {
 			if ref, ok := strings.CutPrefix(line, "ref: refs/heads/"); ok {
 				if name, _, _ := strings.Cut(ref, "\t"); name != "" {
-					return name
+					return name, nil
 				}
 			}
 		}
 	}
 	// Not --short: with a local branch named origin/dev it prints remotes/origin/dev.
-	if ref, err := repo.DoneRun(l.main, "git", "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"); err == nil {
+	if ref, rerr := repo.DoneRun(l.main, "git", "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"); rerr == nil {
 		if name, ok := strings.CutPrefix(ref, "refs/remotes/origin/"); ok && name != "" {
-			return name
+			return name, err
 		}
 	}
-	if _, err := repo.DoneRun(l.main, "git", "rev-parse", "--verify", "--quiet", "refs/remotes/origin/main"); err == nil {
-		return "main"
+	if _, rerr := repo.DoneRun(l.main, "git", "rev-parse", "--verify", "--quiet", "refs/remotes/origin/main"); rerr == nil {
+		return "main", err
 	}
-	return ""
+	return "", err
 }
 
 func (l leftover) ancestor(commit, of string) error {

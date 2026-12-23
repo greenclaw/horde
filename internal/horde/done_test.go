@@ -72,6 +72,7 @@ if [ -n "$FAKE_FETCH_ONCE" ] && [ "$*" = "fetch origin main" ]; then
   [ ! -e "$FAKE/fetched" ] || { echo "fetch broke" >&2; exit 128; }
   : > "$FAKE/fetched"
 fi
+[ -z "$FAKE_LS_REMOTE_FAIL" ] || [ "$1" != ls-remote ] || { echo "ls-remote broke" >&2; exit 128; }
 exec "$REAL_GIT" "$@"
 `,
 		"gh": ghHintSh + `echo "gh $*" >> "$FAKE/log"
@@ -85,7 +86,7 @@ esac
 		"agent-deck": `echo "agent-deck $*" >> "$FAKE/log"
 [ "$1" != -p ] || shift 2
 case "$1 $2" in
-` + testkit.DeckProfileCase + `"list --json") [ "$3" = -all ] && [ -z "$FAKE_LIST_FAIL" ] || exit 1; ` + testkit.CatWithSelf(`"$FAKE/sessions.json"`) + ` ;;
+` + testkit.DeckProfileCase + `"list --json") [ "$3" = -all ] && [ -z "$FAKE_LIST_FAIL" ] || { echo "$FAKE_LIST_FAIL" >&2; exit 1; }; ` + testkit.CatWithSelf(`"$FAKE/sessions.json"`) + ` ;;
 "session stop") [ -z "$FAKE_DIRTY_ON_STOP" ] || echo late > "$FAKE_TREE/late.txt"
   [ -z "$FAKE_STOP_FAIL" ] || { echo "Error: session 'T1' is not running" >&2; exit 1; } ;;
 "remove "*) [ -z "$FAKE_REMOVE_FAIL" ] || { echo "remove refused" >&2; exit 1; }
@@ -112,7 +113,7 @@ fi
 	t.Setenv("FAKE_STATE", "MERGED")
 	t.Setenv("GH_HINT", ghHint)
 	t.Setenv("AGENTDECK_INSTANCE_ID", "lead-1")
-	for _, k := range []string{"FAKE_LIST_FAIL", "FAKE_REMOVE_FAIL", "FAKE_KEEP_TREE", "FAKE_DIRTY_ON_STOP", "FAKE_STOP_FAIL", "FAKE_TMUX_FAIL", "FAKE_TMUX_PANES", "FAKE_TMUX_C_PANES", "FAKE_TMUX_REQUIRE_UNSET", "FAKE_FETCH_ONCE", "FAKE_GH_NOJSON", "FAKE_GH_FAIL"} {
+	for _, k := range []string{"FAKE_LIST_FAIL", "FAKE_REMOVE_FAIL", "FAKE_KEEP_TREE", "FAKE_DIRTY_ON_STOP", "FAKE_STOP_FAIL", "FAKE_TMUX_FAIL", "FAKE_TMUX_PANES", "FAKE_TMUX_C_PANES", "FAKE_TMUX_REQUIRE_UNSET", "FAKE_FETCH_ONCE", "FAKE_LS_REMOTE_FAIL", "FAKE_GH_NOJSON", "FAKE_GH_FAIL"} {
 		t.Setenv(k, "")
 	}
 	return r
@@ -157,14 +158,20 @@ func (r *doneRig) hasTree() bool {
 // untouched: nothing was stopped or removed.
 func (r *doneRig) untouched(name, out string) {
 	r.t.Helper()
+	r.nothingRun(name, out)
+	if !r.hasTree() || !r.hasBranch() {
+		r.t.Errorf("%s: tree %v branch %v:\n%s", name, r.hasTree(), r.hasBranch(), out)
+	}
+}
+
+// nothingRun: no command that stops or removes anything ran.
+func (r *doneRig) nothingRun(name, out string) {
+	r.t.Helper()
 	log := r.log()
 	for _, bad := range []string{"session stop", " remove ad-", "worktree remove", "worktree prune", "branch -D"} {
 		if strings.Contains(log, bad) {
 			r.t.Errorf("%s: ran %q:\n%s", name, bad, out)
 		}
-	}
-	if !r.hasTree() || !r.hasBranch() {
-		r.t.Errorf("%s: tree %v branch %v:\n%s", name, r.hasTree(), r.hasBranch(), out)
 	}
 }
 
@@ -643,6 +650,192 @@ func TestDoneWithoutStopCheckOrOwnWorkKeepsBranch(t *testing.T) {
 	if _, ok := r.record(); code != 1 || ok || r.hasTree() || !r.hasBranch() || !strings.Contains(out, "no recorded head") || lastOf(out) != "done: left branch "+r.branch ||
 		!strings.Contains(out, "done: no record: the task branch holds no commit of its own after Base (empty, or fast-forwarded into the base)") {
 		t.Errorf("%d tree %v branch %v record %v\n%s", code, r.hasTree(), r.hasBranch(), ok, out)
+	}
+}
+
+// hookless makes the task one of an executor without Claude hooks, whose session row is gone or below.
+func (r *doneRig) hookless(rows ...string) {
+	os.Remove(filepath.Join(r.task, "stop-check.json"))
+	testkit.Write(r.t, filepath.Join(r.task, "launch.json"), `{"harness":"agy"}`)
+	r.sessions(rows...)
+}
+
+// The worktree was removed by hand and there is no stop check to name it: a merged task still ends in one run.
+func TestDoneWithoutStopCheckEndsWhenTheTreeIsGone(t *testing.T) {
+	merged := func(t *testing.T) *doneRig {
+		r := newDoneRig(t)
+		r.merge()
+		return r
+	}
+	squashed := func(t *testing.T) *doneRig {
+		r, _ := squashRig(t)
+		return r
+	}
+	for name, c := range map[string]struct {
+		rig      func(*testing.T) *doneRig
+		row      bool
+		noBranch bool
+	}{
+		"merge commit, session row":   {merged, true, false},
+		"merge commit, no row":        {merged, false, false},
+		"squash merge, session row":   {squashed, true, false},
+		"squash merge, no row":        {squashed, false, false},
+		"no branch and no row either": {merged, false, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := c.rig(t)
+			r.hookless()
+			if c.row {
+				r.hookless(r.toolSession("antigravity"))
+			}
+			t.Setenv("FAKE_KEEP_TREE", "1") // agent-deck has no tree to remove
+			testkit.Git(t, r.main, "worktree", "remove", r.tree)
+			if c.noBranch {
+				testkit.Git(t, r.main, "branch", "-D", r.branch)
+			}
+			code, out := horde(t, "done", r.task)
+			if _, ok := r.record(); code != 0 || lastOf(out) != "done: ok" || r.hasBranch() || ok == c.noBranch {
+				t.Fatalf("%d branch %v record %v\n%s", code, r.hasBranch(), ok, out)
+			}
+			if strings.Contains(r.log(), " remove ad-1") != c.row {
+				t.Errorf("session removed: want %v\n%s", c.row, r.log())
+			}
+			r.sessions()
+			if code, out := horde(t, "done", r.task); code != 0 || lastOf(out) != "done: ok" {
+				t.Errorf("second run: %d\n%s", code, out)
+			}
+		})
+	}
+}
+
+// A tree switched to another branch and then deleted without git: the task's branch goes, the other one stays.
+func TestDoneWithoutStopCheckKeepsTheBranchAGoneTreeWasSwitchedTo(t *testing.T) {
+	r := newDoneRig(t)
+	r.merge()
+	r.hookless(r.toolSession("antigravity"))
+	t.Setenv("FAKE_KEEP_TREE", "1")
+	testkit.Git(t, r.tree, "checkout", "-q", "-b", "other")
+	if err := os.RemoveAll(r.tree); err != nil {
+		t.Fatal(err)
+	}
+	code, out := horde(t, "done", r.task)
+	if code != 0 || lastOf(out) != "done: ok" || r.hasBranch() || testkit.Git(t, r.main, "branch", "--list", "other") == "" {
+		t.Errorf("%d branch %v\n%s", code, r.hasBranch(), out)
+	}
+}
+
+// Without a stop check a tree that may still exist is never taken for a removed one.
+func TestDoneWithoutStopCheckRefusesATreeThatMayExist(t *testing.T) {
+	// a session of another title in the directory agent-deck makes is not proven to be the task's
+	t.Run("another session on the gone path", func(t *testing.T) {
+		r := newDoneRig(t)
+		r.merge()
+		tree := filepath.Join(r.main, ".worktrees", "feature-task-T1")
+		r.hookless(r.session("ad-2", "other", tree, "", "default"))
+		testkit.Git(t, r.main, "worktree", "remove", r.tree)
+		os.Remove(filepath.Join(r.fake, "log")) // holds the removal above
+		code, out := horde(t, "done", r.task)
+		if code != 1 || !strings.Contains(lastOf(out), "ad-2") || !r.hasBranch() {
+			t.Errorf("%d branch %v\n%s", code, r.hasBranch(), out)
+		}
+		r.nothingRun("another session", out)
+	})
+	named := func(r *doneRig) { // the directory agent-deck makes for the branch
+		tree := filepath.Join(r.main, ".worktrees", "feature-task-T1")
+		testkit.Git(r.t, r.main, "worktree", "move", r.tree, tree)
+		r.tree = tree
+	}
+	for name, c := range map[string]struct {
+		set  func(r *doneRig)
+		want string // "" = the tree
+	}{
+		"detached with an uncommitted file": {func(r *doneRig) {
+			testkit.Git(r.t, r.tree, "checkout", "-q", "--detach")
+			testkit.Write(r.t, filepath.Join(r.tree, "new.txt"), "n\n")
+		}, ""},
+		"on another branch": {func(r *doneRig) {
+			named(r)
+			testkit.Git(r.t, r.tree, "checkout", "-q", "-b", "other")
+		}, ""},
+		"rebase in progress": {func(r *doneRig) {
+			cmd := exec.Command(testkit.RealGit, "-C", r.tree, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "rebase", "--force-rebase", "-x", "false", r.start)
+			if out, err := cmd.CombinedOutput(); err == nil {
+				r.t.Fatalf("the rebase did not stop:\n%s", out)
+			}
+			if _, err := os.Stat(testkit.Git(r.t, r.tree, "rev-parse", "--path-format=absolute", "--git-path", "rebase-merge")); err != nil {
+				r.t.Fatal(err)
+			}
+		}, ""},
+		"a row whose path exists": {func(r *doneRig) {
+			r.sessions(r.toolSession("antigravity"))
+			testkit.Git(r.t, r.tree, "checkout", "-q", "-b", "other")
+		}, ""},
+		"the default path exists, not a worktree": {func(r *doneRig) {
+			testkit.Git(r.t, r.tree, "checkout", "-q", "-b", "other")
+			if err := os.Mkdir(filepath.Join(r.main, ".worktrees", "feature-task-T1"), 0o755); err != nil {
+				r.t.Fatal(err)
+			}
+		}, "feature-task-T1 exists"},
+		"two rows": {func(r *doneRig) {
+			testkit.Git(r.t, r.tree, "checkout", "-q", "-b", "other")
+			gone := filepath.Join(r.main, ".worktrees", "gone")
+			r.sessions(r.session("ad-1", "T1", gone+"1", "", "default"), r.session("ad-2", "T1", gone+"2", "", "default"))
+		}, "ad-1 and ad-2"},
+		"a row whose path cannot be read": {func(r *doneRig) {
+			testkit.Git(r.t, r.tree, "checkout", "-q", "-b", "other")
+			r.sessions(r.session("ad-1", "T1", filepath.Join(r.main, "a.txt", "x"), "", "default"))
+		}, "not a directory"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newDoneRig(t)
+			r.merge()
+			r.hookless()
+			c.set(r)
+			want := c.want
+			if want == "" {
+				want = r.tree
+			}
+			code, out := horde(t, "done", r.task)
+			if last := lastOf(out); code != 1 || !strings.HasPrefix(last, "done: left everything: ") || !strings.Contains(last, want) {
+				t.Errorf("%d\n%s", code, out)
+			}
+			r.untouched(name, out)
+		})
+	}
+}
+
+// The release hint and the open records come before the last line, which a lead or a script reads.
+func TestDoneLastLineStaysLast(t *testing.T) {
+	for name, c := range map[string]struct {
+		dirty, listFail bool
+		code            int
+		last            string
+	}{
+		"ok":                       {false, false, 0, "done: ok"},
+		"left":                     {true, false, 1, "done: left everything: "},
+		"left, a multi-line cause": {false, true, 1, "done: left everything: "},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+			r, _ := cherryRig(t)
+			r.brief("dev", "session")
+			s := testkit.Read(t, filepath.Join(r.task, "brief.md"))
+			testkit.Write(t, filepath.Join(r.task, "brief.md"), strings.Replace(s, "Ticket: none", "Ticket: t:#26", 1))
+			memoryNote(t, r.main, "note.md", "t:#26 is unresolved\n")
+			r.merge()
+			testkit.Git(t, r.main, "push", "-q", "origin", "main:dev")
+			if c.dirty {
+				testkit.Write(t, filepath.Join(r.tree, "new.txt"), "n\n")
+			}
+			if c.listFail {
+				t.Setenv("FAKE_LIST_FAIL", "first\nsecond")
+			}
+			code, out := horde(t, "done", r.task)
+			if code != c.code || !strings.HasPrefix(lastOf(out), c.last) || !strings.Contains(out, openHeader) ||
+				strings.Contains(out, "hint: a check that needs the next release: ") != (c.code == 0) {
+				t.Errorf("%d\n%s", code, out)
+			}
+		})
 	}
 }
 
