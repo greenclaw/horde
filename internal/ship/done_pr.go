@@ -59,7 +59,7 @@ func (l leftover) prProof(branch, tip, base string) (prMatch, error) {
 		return prMatch{}, fmt.Errorf("no merged pull request of %s", branch)
 	}
 	// repo.EffectiveBase's Name is the Base branch or origin's default branch, both accepted here already; base comes
-	// with its origin/ prefix dropped (cleanupInto)
+	// with its origin/ prefix dropped (RunDone, briefBaseLine)
 	bases := []string{base, l.defaultBranch()}
 	slices.SortStableFunc(prs, func(a, b mergedPRRow) int { return b.MergedAt.Compare(a.MergedAt) }) // newest first
 	var why []string

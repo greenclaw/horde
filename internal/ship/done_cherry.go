@@ -155,16 +155,19 @@ func (l leftover) hasOrigin() (bool, error) {
 }
 
 // recordMerged writes ship.json for a task whose work is proven merged and that has no terminal record, so that a task
-// shipped without a pull request ends. A task with a stop-check head that gets no record is told why. false only when
-// the record was due and could not be written.
-func recordMerged(task, baseSHA, base, into string, w io.Writer) bool {
-	none := func(err error) bool {
+// shipped without a pull request ends. A task with a stop-check head that gets no record is told why. wrote is false
+// only when the record was due and could not be written; blocked is branchHead's blockedError, when that is the reason.
+func recordMerged(task, baseSHA, base, into string, w io.Writer) (wrote bool, blocked error) {
+	none := func(err error) (bool, error) {
 		fmt.Fprintf(w, "done: no record: %s\n", repo.CollapseSpace(err.Error()))
-		return true
+		if b := (blockedError{}); errors.As(err, &b) {
+			return true, b
+		}
+		return true, nil
 	}
 	for _, name := range []string{"closed.json", "ship.json"} {
 		if _, err := os.Lstat(filepath.Join(task, name)); err == nil {
-			return true
+			return true, nil
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return none(err)
 		}
@@ -177,7 +180,7 @@ func recordMerged(task, baseSHA, base, into string, w io.Writer) bool {
 		} else if !ok {
 			return none(errors.New("no stop check, and no agent-deck session names an executor tool other than claude: an unclaimed Claude task, or one whose session is gone"))
 		}
-		tip, err := branchHead(task, base, baseSHA)
+		tip, err := branchHead(task, base, baseSHA, into)
 		if err == nil && tip == "" {
 			err = errors.New("no stop check and no task branch: nothing to prove the merge by")
 		}
@@ -191,7 +194,7 @@ func recordMerged(task, baseSHA, base, into string, w io.Writer) bool {
 		return none(fmt.Errorf("stop-check.json: %w", err))
 	}
 	if sc.Head == "" {
-		return true
+		return true, nil
 	}
 	proof, pr, err := proveMerged(task, sc, baseSHA, base, into)
 	if err != nil {
@@ -201,14 +204,21 @@ func recordMerged(task, baseSHA, base, into string, w io.Writer) bool {
 	rec := ShipRecord{Command: "horde done", StartedAt: now, FinishedAt: now, LastLine: "DONE", OK: true, Head: sc.Head, Proof: proof, PR: pr.number, PRHead: pr.head}
 	if err := repo.WriteJSONMode(filepath.Join(task, "ship.json"), rec, 0o600); err != nil { // one mode for ship.json, whoever writes it
 		fmt.Fprintf(w, "done: record not written: %v\n", err)
-		return false
+		return false, nil
 	}
 	fmt.Fprintf(w, "done: recorded as merged into %s\n", proof)
-	return true
+	return true, nil
 }
 
-// ErrNoOwnWork: the task branch holds no non-merge commit after the brief's Base that the base branch did not already
-// hold before the merge that brought the branch in, so its tip being in the base proves nothing about the task.
+// blockedError: a branch other than Base keeps the task branch's work from being told from others': --into or the
+// default branch cannot be read or holds the tip without a merge, or --into alone held the task's commits before. It
+// says nothing about the task, so horde done stops before it removes anything.
+type blockedError struct{ error }
+
+func (e blockedError) Unwrap() error { return e.error }
+
+// ErrNoOwnWork: the task branch holds no non-merge commit after the brief's Base that no branch of the merge proof
+// already held before the merge that brought the task branch in, so its tip being there proves nothing about the task.
 var ErrNoOwnWork = errors.New("the task branch holds no commit of its own after Base (empty, or fast-forwarded into the base)")
 
 // BranchHead is the head horde done proves for a task without a stop check (an executor without Claude hooks): the tip
@@ -219,10 +229,13 @@ func BranchHead(task string) (string, error) {
 		return "", err
 	}
 	base, sha := briefBaseLine(brief)
-	return branchHead(task, base, sha)
+	return branchHead(task, base, sha, "")
 }
 
-func branchHead(task, base, baseSHA string) (string, error) {
+// branchHead is BranchHead with every branch the merge proof may use: Base, --into and origin's default branch. A
+// commit any of them held before the merge that brought the task branch into it is not the task's own; a branch that
+// cannot be read proves nothing, so it is an error: a blockedError when that branch is not the Base.
+func branchHead(task, base, baseSHA, into string) (string, error) {
 	common, err := repo.CommonDirBy(func(args ...string) (string, error) { return repo.DoneRun(".", "git", args...) }, task)
 	if err != nil {
 		return "", err
@@ -247,36 +260,86 @@ func branchHead(task, base, baseSHA string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if base == "" {
-		base = l.defaultBranch()
-	}
-	if !usableRef(base) {
-		return "", fmt.Errorf("no usable base branch (%q)", base)
-	}
-	ref, err := l.fetchedTip(base, origin)
-	if err != nil {
-		return "", err
-	}
-	before := ref // what the base held before the branch came in
-	if in, err := l.isAncestor(tip, ref); err != nil {
-		return "", err
-	} else if in {
-		m, err := l.mergedBy(start, tip, ref)
+	var def string
+	if origin {
+		if def, err = l.readDefaultBranch(); err == nil && def == "" {
+			err = errors.New("origin names none")
+		}
 		if err != nil {
+			return "", blockedError{fmt.Errorf("the default branch cannot be read, so no commit can be told to be the task's own: %w", err)}
+		}
+	}
+	if base == "" {
+		base = def
+	}
+	// what each branch that may prove the merge held before the task branch came in
+	args := []string{"rev-list", "--no-merges", "-n", "1", tip, "^" + start}
+	names := []string{base}
+	for _, name := range []string{into, def} {
+		if name != "" && !slices.Contains(names, name) {
+			names = append(names, name)
+		}
+	}
+	const retry = "a run without --into may prove the merge by Base"
+	extraInto := into != "" && into != base && into != def
+	noInto := slices.Clone(args) // args without what --into alone excludes
+	for _, name := range names {
+		if !usableRef(name) {
+			return "", fmt.Errorf("no usable base branch (%q)", name)
+		}
+		ref, err := l.fetchedTip(name, origin)
+		if err != nil && name == into && extraInto {
+			return "", blockedError{fmt.Errorf("--into %s cannot be read, so no commit can be told to be the task's own; %s: %w", into, retry, err)}
+		}
+		if err != nil {
+			err = fmt.Errorf("%s cannot be read, so no commit can be told to be the task's own: %w", name, err)
+			if name == def {
+				err = blockedError{err}
+			}
 			return "", err
 		}
-		// ponytail: a tip on the base's first-parent line (a fast-forward) has no merge to tell its work from the
-		// base's, so it is never taken, even when the lead fast-forwarded the task in: horde close ends it
-		if m == tip {
-			return "", ErrNoOwnWork
+		before := ref
+		if in, err := l.isAncestor(tip, ref); err != nil {
+			return "", err
+		} else if in {
+			m, err := l.mergedBy(start, tip, ref)
+			if err != nil {
+				return "", err
+			}
+			// ponytail: a tip on a branch's first-parent line (a fast-forward) has no merge to tell its work from the
+			// branch's, so it is never taken, even when the lead fast-forwarded the task in, nor when another branch
+			// brought it in with a merge: a branch fast-forwarded to the task's commit, and a task that only moved to
+			// that branch's commit before the branch went on into the other one, are the same graph. A missing record
+			// is the safe side: horde close ends the task, or a run without --into when that branch is the one
+			switch {
+			case m != tip:
+			case name == base:
+				return "", ErrNoOwnWork
+			case name == into && extraInto:
+				return "", blockedError{fmt.Errorf("%w: --into %s holds its tip without a merge; %s", ErrNoOwnWork, into, retry)}
+			default:
+				return "", blockedError{fmt.Errorf("%w: the default branch %s holds its tip without a merge; horde close ends the task", ErrNoOwnWork, name)}
+			}
+			before = m + "^1"
 		}
-		before = m + "^1"
+		args = append(args, "^"+before)
+		if name != into || !extraInto {
+			noInto = append(noInto, "^"+before)
+		}
 	}
-	work, err := repo.DoneRun(l.main, "git", "rev-list", "--no-merges", "-n", "1", tip, "^"+start, "^"+before)
+	work, err := repo.DoneRun(l.main, "git", args...)
 	if err != nil {
 		return "", err
 	}
 	if work == "" {
+		if extraInto {
+			if work, err = repo.DoneRun(l.main, "git", noInto...); err != nil {
+				return "", err
+			}
+			if work != "" {
+				return "", blockedError{fmt.Errorf("%w: --into %s held its commits; %s", ErrNoOwnWork, into, retry)}
+			}
+		}
 		return "", ErrNoOwnWork
 	}
 	return tip, nil
@@ -326,7 +389,7 @@ func TaskSession(main, tree, id, title, path string) bool {
 	if tree != "" && repo.SamePath(path, tree) {
 		return true
 	}
-	rel, err := filepath.Rel(repo.Canon(main), repo.Canon(filepath.Dir(path)))
+	rel, err := filepath.Rel(repo.Canon(main), repo.RealPath(filepath.Dir(path))) // the directory may be gone too
 	return title == id && err == nil && rel != ".." && !strings.HasPrefix(rel, "../")
 }
 
@@ -386,7 +449,9 @@ func hooklessTask(task string) (bool, error) {
 	return LaunchedAgy(task), nil
 }
 
-// proveMerged names the ref that holds the task's work; the error says why there is no record.
+// proveMerged names the ref that holds the task's work; the error says why there is no record. A stop-check head is
+// taken as it is, without branchHead's test for own work: the graph cannot tell a head fast-forwarded into the base on
+// purpose from one that only moved there, and such a head is in the base, so nothing is lost.
 func proveMerged(task string, sc report.StopCheck, baseSHA, base, into string) (string, prMatch, error) {
 	common, err := repo.CommonDirBy(func(args ...string) (string, error) { return repo.DoneRun(".", "git", args...) }, task)
 	if err != nil {

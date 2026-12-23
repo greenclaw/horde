@@ -151,6 +151,7 @@ func cleanupPending(main, td, id string, wts []deck.WorktreeEntry, branches map[
 		return false
 	}
 	var scTree string
+	noStop := false
 	switch sc, err := report.ReadStopCheck(td); {
 	case err == nil || errors.Is(err, report.ErrStopHead):
 		switch {
@@ -162,7 +163,9 @@ func cleanupPending(main, td, id string, wts []deck.WorktreeEntry, branches map[
 		default:
 			scTree = sc.Tree
 		}
-	case !errors.Is(err, os.ErrNotExist):
+	case errors.Is(err, os.ErrNotExist):
+		noStop = true
+	default:
 		fmt.Fprintf(stderr, "horde: warning: %s: stop-check.json: %v\n", id, err)
 	}
 	wantBranches := taskBranches(id)
@@ -180,9 +183,9 @@ func cleanupPending(main, td, id string, wts []deck.WorktreeEntry, branches map[
 			return true
 		}
 	}
-	// A branch without a worktree can only be cleared by horde done when stop-check.json recorded an executor tree
-	// (otherwise findLeftover falls back to WorktreeByTask and refuses when no worktree exists).
-	if scTree != "" {
+	// A branch without a worktree is horde done's to clear unless stop-check.json names no tree (findLeftover refuses
+	// that). A leftover agent-deck session without a branch is not listed: seeing it takes an agent-deck call.
+	if scTree != "" || noStop {
 		for _, b := range wantBranches {
 			if branches[b] {
 				return true
