@@ -41,6 +41,7 @@ func TestExecutorDetection(t *testing.T) {
 		want  bool
 	}{
 		{"launch form", []any{testkit.UserLine(launch)}, true},
+		{"launch line followed by continuation text", []any{testkit.UserLine(launch + "\n\nThe task goes on; a message from the lead:\n\nFix round 1")}, true},
 		{"with envelope", []any{testkit.UserLine("[agent-deck from:d45-1795]\n" + launch)}, true},
 		{"envelope and spaces", []any{testkit.UserLine("  [agent-deck from:x] \n\n " + launch)}, true},
 		{"teammate wrapper", []any{testkit.UserLine(wrap + launch + "\nRead the brief.\n</teammate-message>")}, true},

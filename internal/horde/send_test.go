@@ -632,6 +632,96 @@ func TestSendAntigravity(t *testing.T) {
 	}
 }
 
+// Antigravity may start a new conversation after a session restart; non-pause messages carry the task's launch line in front
+// so the stop hook still knows the executor. Other tools, launch.txt itself, pauses, and missing launch.txt are unchanged.
+func TestSendAntigravityPrefixesLaunchLine(t *testing.T) {
+	t.Run("fix round", func(t *testing.T) {
+		r := newSendRig(t, "antigravity")
+		r.looked(0)
+		r.answer(0, agyReply)
+		launch := "Task SD-1: implement. Brief: " + filepath.Join(r.taskDir, "brief.md")
+		testkit.Write(t, filepath.Join(r.taskDir, "launch.txt"), launch+"\n")
+		code, out, errOut := r.send(r.taskDir, r.msg)
+		if code != 0 {
+			t.Fatalf("exit %d: %s%s", code, out, errOut)
+		}
+		roundText := testkit.Read(t, r.msg)
+		want := launch + "\n\nThe task goes on; a message from the lead:\n\n" + roundText
+		if got := testkit.Read(t, filepath.Join(r.fake, "sent.txt")); got != want {
+			t.Errorf("sent %q, want %q", got, want)
+		}
+		if len(r.notifies()) != 0 {
+			t.Errorf("fix round switched transition records on: %v", r.notifies())
+		}
+	})
+	t.Run("launch line unchanged", func(t *testing.T) {
+		r := newSendRig(t, "antigravity")
+		r.looked(0)
+		r.answer(0, agyReply)
+		launchText := "Task SD-1: implement. Brief: " + filepath.Join(r.taskDir, "brief.md") + "\n"
+		testkit.Write(t, filepath.Join(r.taskDir, "launch.txt"), launchText)
+		code, out, errOut := r.send(r.taskDir, "launch.txt")
+		if code != 0 {
+			t.Fatalf("exit %d: %s%s", code, out, errOut)
+		}
+		if got := testkit.Read(t, filepath.Join(r.fake, "sent.txt")); got != launchText {
+			t.Errorf("sent %q, want %q", got, launchText)
+		}
+	})
+	t.Run("without launch.txt", func(t *testing.T) {
+		r := newSendRig(t, "antigravity")
+		r.looked(0)
+		r.answer(0, agyReply)
+		code, out, errOut := r.send(r.taskDir, r.msg)
+		if code != 0 {
+			t.Fatalf("exit %d: %s%s", code, out, errOut)
+		}
+		if got, want := testkit.Read(t, filepath.Join(r.fake, "sent.txt")), testkit.Read(t, r.msg); got != want {
+			t.Errorf("sent %q, want %q", got, want)
+		}
+	})
+	t.Run("blank launch.txt", func(t *testing.T) {
+		r := newSendRig(t, "antigravity")
+		r.looked(0)
+		r.answer(0, agyReply)
+		testkit.Write(t, filepath.Join(r.taskDir, "launch.txt"), "  \n\t\n")
+		code, out, errOut := r.send(r.taskDir, r.msg)
+		if code != 0 {
+			t.Fatalf("exit %d: %s%s", code, out, errOut)
+		}
+		if got, want := testkit.Read(t, filepath.Join(r.fake, "sent.txt")), testkit.Read(t, r.msg); got != want {
+			t.Errorf("sent %q, want %q", got, want)
+		}
+	})
+	t.Run("pause unchanged", func(t *testing.T) {
+		r := newSendRig(t, "antigravity")
+		r.answer(0, agyReply)
+		launch := "Task SD-1: implement. Brief: " + filepath.Join(r.taskDir, "brief.md")
+		testkit.Write(t, filepath.Join(r.taskDir, "launch.txt"), launch+"\n")
+		code, out, errOut := r.send("--pause", r.taskDir)
+		if code != 0 {
+			t.Fatalf("exit %d: %s%s", code, out, errOut)
+		}
+		want := "Pause: finish the command you are running, then stop and report your state (last commit, what is done, what is left). Do not start new work until the lead answers."
+		if got := testkit.Read(t, filepath.Join(r.fake, "sent.txt")); got != want {
+			t.Errorf("sent %q, want %q", got, want)
+		}
+	})
+	t.Run("claude unchanged", func(t *testing.T) {
+		r := newSendRig(t, "claude")
+		r.looked(0)
+		launch := "Task SD-1: implement. Brief: " + filepath.Join(r.taskDir, "brief.md")
+		testkit.Write(t, filepath.Join(r.taskDir, "launch.txt"), launch+"\n")
+		code, out, errOut := r.send(r.taskDir, r.msg)
+		if code != 0 {
+			t.Fatalf("exit %d: %s%s", code, out, errOut)
+		}
+		if got, want := testkit.Read(t, filepath.Join(r.fake, "sent.txt")), testkit.Read(t, r.msg); got != want {
+			t.Errorf("sent %q, want %q", got, want)
+		}
+	})
+}
+
 func TestSendUsage(t *testing.T) {
 	for _, args := range [][]string{nil, {"task"}, {"--pause"}, {"--pause", "task", "file"}, {"--force", "task"}, {"task", "--pause"}, {"--anyway", "--pause", "task"}, {"--anyway", "task", "note.md"}} {
 		var out, errOut bytes.Buffer
