@@ -680,6 +680,11 @@ func beckQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
+// runBeck handles `horde dispatcher [--name <part>] [--on|--off [--session <id> [--force]]|--settings-only|--profile <p>]
+// [dir] [-- agent-deck launch flags]`. Old alias `horde beck` calls this after printing beckRenameNote on stderr;
+// internal names keep beck. It launches a coordinator restricted by beckSettings (title <repo>-dispatcher or
+// <repo>-<part>-dispatcher) or switches existing dispatcher sessions on/off via beckSwitch. Only a launch (not --on,
+// --off, or --settings-only) calls beckWarnLeads.
 func runBeck(args []string, stdout, stderr io.Writer) int {
 	var mode, dir string
 	var pass []string
@@ -759,6 +764,10 @@ func runBeck(args []string, stdout, stderr io.Writer) int {
 // beckStart checks the tree and the profile, writes the settings and launches the beck of main titled title in abs with the
 // extra agent-deck flags pass (or only prints the settings path), in the agent-deck profile deck.CallerProfile resolves
 // from profileFlag (foreign: main is another repository, horde spawn; restart: its --restart). Shared by horde beck and horde spawn.
+// For a non-foreign start, an existing session titled <repo>[-<part>]-dispatcher or -beck (any state, beckTitled) is
+// refused with the stop/remove/restart hint, naming horde tell --profile (never raw agent-deck session send) when the
+// caller is in another profile; a message flag (beckMessage) across profiles is also refused. Before launching, it prints
+// beckWarnLeads warnings for other live non-executor coordinators in the repository.
 func beckStart(main, abs, title, profileFlag string, foreign, restart bool, pass []string, settingsOnly bool, stdout, stderr io.Writer, fail func(string, ...any) int) int {
 	abs = repo.RealPath(abs)
 	if abs != main && !strings.HasPrefix(abs, filepath.Join(main, ".worktrees")+string(filepath.Separator)) {
@@ -948,8 +957,12 @@ func beckRestrict(s deck.DeckSession, p beckPlan) error {
 		s.Run(".", "session", "set", s.ID, "instructions-file", p.role))
 }
 
-// beckSwitch flips "Beck:" in the profile and moves the repository's beck sessions: on sets --settings and the role text,
-// off clears both (agent-deck session set), then a live session restarts and its conversation continues.
+// beckSwitch flips Dispatcher (or Beck when no Dispatcher: line exists; not with --name, which leaves the repository-wide
+// key alone) in the profile and moves the repository's dispatcher sessions (old -beck titles included, or the one named
+// by --name or --session): on sets --settings and the role text, off clears both (agent-deck session set), then a live
+// session force-restarts and its conversation continues. It exits 1 without flipping when no session matches, except --on
+// without --session and --name while no dispatcher session exists, which flips the key on, writes an on log row with an
+// empty session, notes that no session was restricted, and names `horde dispatcher <dir>`.
 func beckSwitch(main string, on bool, id, part string, force bool, stdout io.Writer, fail func(string, ...any) int) int {
 	event, value := "off", "off"
 	var p beckPlan
