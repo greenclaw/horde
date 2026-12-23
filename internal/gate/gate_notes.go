@@ -1,20 +1,25 @@
 package gate
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/greenclaw/horde/internal/repo"
 )
 
-// cleanNotes prints the clean verdict's note lines: how to commit docs after acceptance when the profile has Post-accept
-// paths, and that the profile's Tests did not run when no Done-when command check of the brief is that command. Notes
-// never change the verdict; a profile or brief that cannot be read prints nothing for its note.
+// cleanNotes prints the clean verdict's note lines: which commit ranges each review kind covered, how to commit docs
+// after acceptance when the profile has Post-accept paths, and that the profile's Tests did not run when no Done-when
+// command check of the brief is that command. Notes never change the verdict; a profile, brief or reviews file that
+// cannot be read prints nothing for its note.
 func (g *gateRun) cleanNotes(profile []byte) {
+	g.reviewCovers()
 	// Ship command merge ships only the accepted head, so a post-accept commit would be refused (ship.shipOne).
 	if paths := profileKey(profile, "Post-accept paths"); paths != "" && profileKey(profile, "Ship command") != "merge" {
 		if dir, err := filepath.Abs(g.dir); err == nil { // a command the lead can run from anywhere
@@ -34,6 +39,103 @@ func (g *gateRun) cleanNotes(profile []byte) {
 		return
 	}
 	fmt.Fprintf(g.stdout, "gate: note: the brief narrows Tests; the profile's full command (%s) did not run on %.7s\n", tests, g.head)
+}
+
+// reviewCovers prints one line per kind of the brief's Package review naming the commit ranges its chain of reviews
+// covered, oldest first, ending with "; not covered: <rangeStart>..<first from>" when the first range starts after
+// rangeStart (neither at it nor at an ancestor of it). A row without from ends the chain as "up to <head> (<date>,
+// range not recorded)". It never changes the verdict or exit code; unreadable rows or kinds print nothing.
+func (g *gateRun) reviewCovers() {
+	kinds, err := requiredReviewKinds(g.dir)
+	if err != nil || len(kinds) == 0 {
+		return
+	}
+	rows, err := ReadReviewRows(g.dir)
+	if err != nil || len(rows) == 0 {
+		return
+	}
+	for _, kind := range kinds {
+		startIdx, prevIdx := latestReview(g.tree, rows, kind, g.head)
+		if startIdx < 0 {
+			startIdx = prevIdx
+		}
+		if startIdx < 0 {
+			continue
+		}
+		chain := reviewChain(rows, kind, startIdx)
+		parts := make([]string, len(chain))
+		for i, r := range chain {
+			if r.From == "" {
+				parts[i] = fmt.Sprintf("up to %.7s (%.10s, range not recorded)", r.Head, r.TS)
+			} else {
+				parts[i] = fmt.Sprintf("%.7s..%.7s (%.10s)", r.From, r.Head, r.TS)
+			}
+		}
+		line := fmt.Sprintf("review %s: covers %s", kind, strings.Join(parts, ", "))
+		if first := chain[0].From; first != "" {
+			if start := g.rangeStart(); start != "" {
+				if ok, known := isAncestorChecked(g.tree, first, start); known && !ok {
+					line += fmt.Sprintf("; not covered: %.7s..%.7s", start, first)
+				}
+			}
+		}
+		fmt.Fprintln(g.stdout, line)
+	}
+}
+
+// latestReview returns the indices of the newest row of kind on head and the nearest earlier ancestor row in rows
+// (-1 when none), shared by reviewPhase and reviewCovers (covering carried-over reviews and regeneration merges).
+func latestReview(tree string, rows []reviewRow, kind, head string) (onHead, prev int) {
+	onHead, prev = -1, -1
+	for j, r := range rows {
+		switch {
+		case r.Kind != kind:
+		case r.Head == head:
+			onHead = j
+		case r.Head != "" && isAncestor(tree, r.Head, head) && (prev < 0 || isAncestor(tree, rows[prev].Head, r.Head)):
+			prev = j // the nearest earlier review, whatever the file order
+		}
+	}
+	return onHead, prev
+}
+
+// reviewChain walks backwards from startIdx through the newest unused row of the same kind whose head equals the
+// current row's from, stopping at a row without from or when no match remains, and returns the rows oldest first.
+func reviewChain(rows []reviewRow, kind string, startIdx int) []reviewRow {
+	used := make([]bool, len(rows))
+	var chain []reviewRow
+	for idx := startIdx; idx >= 0 && !used[idx]; {
+		used[idx] = true
+		r := rows[idx]
+		chain = append(chain, r)
+		if r.From == "" {
+			break
+		}
+		next := -1
+		for j := len(rows) - 1; j >= 0; j-- {
+			if !used[j] && rows[j].Kind == kind && rows[j].Head == r.From {
+				next = j
+				break
+			}
+		}
+		idx = next
+	}
+	slices.Reverse(chain)
+	return chain
+}
+
+// isAncestorChecked reports whether a is b or an ancestor of b in tree. known is false on git errors other than
+// exit code 1 (which proves a is not an ancestor of b), so a missing commit or failed git call is not read as a gap.
+func isAncestorChecked(tree, a, b string) (ok, known bool) {
+	err := exec.Command("git", "-C", tree, "merge-base", "--is-ancestor", a, b).Run()
+	if err == nil {
+		return true, true
+	}
+	var ee *exec.ExitError
+	if errors.As(err, &ee) && ee.ExitCode() == 1 {
+		return false, true
+	}
+	return false, false
 }
 
 // The patterns of report.bulletChecks (unexported there).

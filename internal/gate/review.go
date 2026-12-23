@@ -42,12 +42,14 @@ var (
 )
 
 // reviewRow is one line of reviews.jsonl. head is the reviewed commit: the stop check's head at record time for
-// `horde review`, the head of its run for `horde gate`. session_id and transcript name the gate's reviewer run
+// `horde review`, the head of its run for `horde gate`. from is the start of the range the gate's reviewer read
+// (empty for `horde review` and in rows older than it). session_id and transcript name the gate's reviewer run
 // (empty for `horde review` and in rows older than them).
 type reviewRow struct {
 	TS         string `json:"ts"`
 	Kind       string `json:"kind"`
 	Head       string `json:"head"`
+	From       string `json:"from"`
 	File       string `json:"file"`
 	SHA256     string `json:"sha256"`
 	SessionID  string `json:"session_id"`
@@ -125,11 +127,11 @@ func reviewHead(dir string) (string, error) {
 
 // RecordReview copies src into <dir>/reviews/ and adds its row; it returns the copy's file name.
 func RecordReview(dir, kind, src, head string, stdout io.Writer) (string, error) {
-	return recordReview(dir, kind, src, head, "", "", stdout)
+	return recordReview(dir, kind, src, head, "", "", "", stdout)
 }
 
-// recordReview is RecordReview with the reviewer run's session id and transcript path.
-func recordReview(dir, kind, src, head, sessionID, transcript string, stdout io.Writer) (string, error) {
+// recordReview is RecordReview with the range start and the reviewer run's session id and transcript path.
+func recordReview(dir, kind, src, head, from, sessionID, transcript string, stdout io.Writer) (string, error) {
 	if !slices.Contains(reviewKinds, kind) {
 		return "", fmt.Errorf("unknown kind %q; use one of %s", kind, strings.Join(reviewKinds, ", "))
 	}
@@ -149,7 +151,7 @@ func recordReview(dir, kind, src, head, sessionID, transcript string, stdout io.
 		return "", fmt.Errorf("cannot write the copy: %w", err)
 	}
 	sum := sha256.Sum256(content)
-	row, err := json.Marshal(reviewRow{TS: now.Format(time.RFC3339), Kind: kind, Head: head, File: name, SHA256: hex.EncodeToString(sum[:]),
+	row, err := json.Marshal(reviewRow{TS: now.Format(time.RFC3339), Kind: kind, Head: head, From: from, File: name, SHA256: hex.EncodeToString(sum[:]),
 		SessionID: sessionID, Transcript: transcript})
 	if err == nil {
 		err = repo.AppendLine(filepath.Join(dir, "reviews.jsonl"), append(row, '\n'))
