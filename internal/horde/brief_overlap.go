@@ -233,7 +233,9 @@ func ownPath(main, id, p string) bool {
 // ignoreQueries are the forms of a relative path git check-ignore gets. The path is cut at the first symlink or
 // directory with its own .git, since git fails the whole call on a path beyond a symlink or in a submodule. One that is
 // not a file gets a slash, so a dir/ pattern matches an absent directory, and is asked about a second time with a
-// made-up child: git calls a directory that holds a tracked file not ignored, though new files in it are.
+// made-up child: git calls a directory that holds a tracked file not ignored, though new files in it are. The
+// child has an extension, so an allowlist that ignores names without one (*, !*/, !*.*) does not ignore it.
+// ponytail: an allowlist by extension (*, !*/, !*.go) still ignores the child: one warning too many
 // ponytail: a submodule never checked out has no .git and still fails the call (one warning); read .gitmodules if it matters
 func ignoreQueries(main, rel string) []string {
 	parts := strings.Split(rel, "/")
@@ -250,7 +252,7 @@ func ignoreQueries(main, rel string) []string {
 			return []string{p}
 		}
 	}
-	return []string{rel + "/", rel + "/horde-probe"}
+	return []string{rel + "/", rel + "/horde-probe.x"}
 }
 
 // linkedWorktree is the root of the linked git worktree dir lies in, "" for a main checkout or no repository.

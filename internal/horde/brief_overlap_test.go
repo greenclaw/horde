@@ -257,3 +257,19 @@ func TestAdoptKnowsTheSessionsWorktree(t *testing.T) {
 		})
 	}
 }
+
+// An allowlist .gitignore ignores every name without a dot: the made-up child must not make its tracked directories ignored.
+func TestReportWriteOverlapUnderAnAllowlist(t *testing.T) {
+	main := overlapRepo(t, map[string]string{"T1": "internal/", "T2": "internal/"})
+	testkit.Write(t, filepath.Join(main, ".gitignore"), "*\n!*/\n!*.*\n")
+	if err := os.MkdirAll(filepath.Join(main, "internal"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, filepath.Join(main, "internal", "a.go"), "x")
+	testkit.Git(t, main, "add", "internal/a.go")
+	var out bytes.Buffer
+	reportWriteOverlap("launch", main, filepath.Join(main, ".horde", "tasks", "T1"), "", []byte(scopeOf("internal/")), &out)
+	if out.Len() != 0 {
+		t.Errorf("got %q, want none", out.String())
+	}
+}
