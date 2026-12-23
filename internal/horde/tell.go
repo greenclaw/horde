@@ -51,10 +51,14 @@ func (p tellPlan) signed() string {
 	return "[horde tell from " + p.caller.Title + "]\n" + p.text
 }
 
-// runTell delivers a message file to one live Claude session, of the caller's own agent-deck profile or, with --profile, of
-// another one: then every check of borderRefusal comes first and each attempt is a row in tell.jsonl. A dispatcher runs it
-// outside its sandbox (beckExcluded), where agent-deck can write its state. Never a task executor: executors get messages
-// through horde send, which keeps sends.jsonl and its checks.
+// runTell delivers a short text (-m, refused with --profile before anything else with exit 64, capped at 64 KiB with one
+// trailing \n or \r\n trimmed) or a message file (--message-file, repo.ReadCheckedFile under the main checkout) to one live
+// Claude session of the caller's own agent-deck profile or, with --profile, of another one: then every check of
+// borderRefusal comes first and each attempt is a row in tell.jsonl. The message key hashes caller id, target id and text
+// sha256 (same text replays for 7 days, including failures). It waits up to tellWait for landed, printing `tell: delivered
+// to <title>` or exit 1 with uncertain/failed (rerun checks without resending). A dispatcher runs it outside its sandbox
+// (beckExcluded), where agent-deck can write its state. Never a task executor: executors get messages through horde send,
+// which keeps sends.jsonl and its checks.
 func runTell(args []string, stdout, stderr io.Writer) int {
 	deadline := time.Now().Add(crossLimit)
 	var title, file, msg, profile string
