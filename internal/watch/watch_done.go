@@ -89,8 +89,8 @@ func doneCandidate(taskDir string) (ok, hookless bool) {
 }
 
 // hooklessIdle: the task's agent-deck sessions (ship.TaskSession) name a tool other than claude and none is live.
-// unknown: the task has no session, or one naming no tool, so nothing says the executor had no hooks (horde records no harness of its
-// own).
+// unknown: the task has no session, or one naming no tool, unless <task dir>/launch.json records harness "agy" (then
+// any row naming no tool must still not be live). A row naming a tool wins over launch.json, a claude row above all.
 func hooklessIdle(wd *watchDeck, repoMain, id string) (idle, unknown bool, err error) {
 	wts, err := wd.repoWorktrees(repoMain)
 	if err != nil {
@@ -100,7 +100,8 @@ func hooklessIdle(wd *watchDeck, repoMain, id string) (idle, unknown bool, err e
 	if wt, err := deck.WorktreeByTask(wts, id); err == nil {
 		tree = wt.Path
 	}
-	found, noTool := false, false
+	found := false
+	var noTool []deck.DeckSession
 	for _, s := range wd.sessions {
 		if !ship.TaskSession(repoMain, tree, id, s.Title, s.Path) {
 			continue
@@ -108,8 +109,8 @@ func hooklessIdle(wd *watchDeck, repoMain, id string) (idle, unknown bool, err e
 		if isClaudeSession(s) {
 			return false, false, nil
 		}
-		if s.Tool == "" { // names no tool: as unknown as no row
-			noTool = true
+		if s.Tool == "" { // names no tool: as unknown as no row unless launch.json names agy
+			noTool = append(noTool, s.DeckSession)
 			continue
 		}
 		live, err := wd.live(s.DeckSession)
@@ -118,10 +119,19 @@ func hooklessIdle(wd *watchDeck, repoMain, id string) (idle, unknown bool, err e
 		}
 		found = true
 	}
-	if noTool {
+	if len(noTool) == 0 && found {
+		return true, false, nil
+	}
+	if !ship.LaunchedAgy(filepath.Join(repoMain, ".horde", "tasks", id)) {
 		return false, true, nil
 	}
-	return found, !found, nil
+	for _, s := range noTool {
+		live, err := wd.live(s)
+		if err != nil || live {
+			return false, false, err
+		}
+	}
+	return true, false, nil
 }
 
 // unproven starts or keeps a tried task's clock and queues its one notice once the clock passes unprovenAfter.

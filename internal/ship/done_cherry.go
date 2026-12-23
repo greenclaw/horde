@@ -1,6 +1,7 @@
 package ship
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -329,8 +330,21 @@ func TaskSession(main, tree, id, title, path string) bool {
 	return title == id && err == nil && rel != ".." && !strings.HasPrefix(rel, "../")
 }
 
+// LaunchedAgy reports whether <taskDir>/launch.json is readable JSON naming harness "agy".
+func LaunchedAgy(taskDir string) bool {
+	data, err := os.ReadFile(filepath.Join(taskDir, "launch.json"))
+	if err != nil {
+		return false
+	}
+	var rec struct {
+		Harness string `json:"harness"`
+	}
+	return json.Unmarshal(data, &rec) == nil && rec.Harness == "agy"
+}
+
 // hooklessTask: the task has agent-deck sessions (TaskSession) and every one names a tool other than claude, so its
-// executor ran without Claude hooks and writes no stop check. No session, a claude one or one without a tool: false.
+// executor ran without Claude hooks and writes no stop check. A claude row is false; no row, or a row without a tool,
+// asks LaunchedAgy.
 func hooklessTask(task string) (bool, error) {
 	common, err := repo.CommonDirBy(func(args ...string) (string, error) { return repo.DoneRun(".", "git", args...) }, task)
 	if err != nil {
@@ -352,17 +366,24 @@ func hooklessTask(task string) (bool, error) {
 	if err := deck.ListAll(&rows); err != nil {
 		return false, err
 	}
-	found := false
+	found, noTool := false, false
 	for _, r := range rows {
 		if !TaskSession(main, tree, id, r.Title, r.Path) {
 			continue
 		}
-		if r.Tool == "" || r.Tool == "claude" {
+		if r.Tool == "claude" {
 			return false, nil
+		}
+		if r.Tool == "" {
+			noTool = true
+			continue
 		}
 		found = true
 	}
-	return found, nil
+	if !noTool && found {
+		return true, nil
+	}
+	return LaunchedAgy(task), nil
 }
 
 // proveMerged names the ref that holds the task's work; the error says why there is no record.

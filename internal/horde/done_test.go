@@ -594,6 +594,46 @@ func TestDoneWithoutStopCheckNeverRecordsAClaudeTask(t *testing.T) {
 	}
 }
 
+func TestDoneWithoutStopCheckUsesLaunchJSON(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		session string
+		launch  string
+		wantRec bool
+	}{
+		{"no row with agy", "", `{"harness":"agy"}`, true},
+		{"no row with claude", "", `{"harness":"claude"}`, false},
+		{"claude row with agy", "claude", `{"harness":"agy"}`, false},
+		{"no-tool row with agy", "empty", `{"harness":"agy"}`, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newDoneRig(t)
+			os.Remove(filepath.Join(r.task, "stop-check.json"))
+			testkit.Write(t, filepath.Join(r.task, "launch.json"), c.launch)
+			switch c.session {
+			case "claude":
+				r.sessions(r.toolSession("claude"))
+			case "empty":
+				r.sessions(r.toolSession(""))
+			default:
+				r.sessions()
+			}
+			testkit.Git(t, r.main, "merge", "-q", "--no-ff", "-m", "merge", r.branch)
+			code, out := horde(t, "done", r.task)
+			rec, ok := r.record()
+			if c.wantRec {
+				if code != 0 || !ok || rec.Head != r.head || r.hasBranch() {
+					t.Errorf("code %d rec %+v (%v) branch %v\n%s", code, rec, ok, r.hasBranch(), out)
+				}
+				return
+			}
+			if code != 1 || ok || !r.hasBranch() || !strings.Contains(out, "done: no record: no stop check, and no agent-deck session names an executor tool other than claude") {
+				t.Errorf("code %d rec %+v (%v) branch %v\n%s", code, rec, ok, r.hasBranch(), out)
+			}
+		})
+	}
+}
+
 // A branch whose tip is on the base's first-parent line (fast-forwarded) holds nothing that tells its work from the base's.
 func TestDoneWithoutStopCheckOrOwnWorkKeepsBranch(t *testing.T) {
 	r := newDoneRig(t)

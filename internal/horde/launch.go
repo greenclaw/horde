@@ -313,6 +313,17 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 	if out.Path != "" && !filepath.IsAbs(out.Path) {
 		out.Path = filepath.Join(main, out.Path)
 	}
+	record := map[string]string{
+		"harness": harness,
+		"model":   model,
+		"session": out.ID,
+		"title":   id,
+		"profile": profile,
+		"ts":      time.Now().UTC().Format(time.RFC3339),
+	}
+	if err := repo.WriteJSON(filepath.Join(dir, "launch.json"), record); err != nil {
+		fmt.Fprintf(stderr, "launch: warning: launch.json not written: %v\n", err)
+	}
 	queued := out.Status == "queued" || out.Pending
 	head := "unknown"
 	if _, err := os.Stat(out.Path); queued && (out.Path == "" || err != nil) {
