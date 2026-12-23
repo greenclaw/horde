@@ -33,12 +33,15 @@ var (
 	permissionRe = regexp.MustCompile(refusedPrefix + `(?:Permission to (?:use ([\w-]+)|edit )(?s:.*)has been denied|` +
 		`File is in a directory that is denied by your permission settings\.(?:</tool_use_error>)?\s*\z)`)
 
-	// A line shaped like a program's own error: not indented; the words end it, but for a path or a code printed
-	// after them, behind "<program>: ", a path and a colon, or a chain of two ": " (a wrapped error, whose first part is
-	// prose); or they are in parentheses at its end. The same words in other output (a log's prose, a test's indented
-	// log, a search's match) are passed on.
-	sandboxLineRe = regexp.MustCompile(`^(?:(?:(?:[^\s:]+(?::\d+)?:|[^\s:][^:]*/[^\s:]*:) (?:.*: )?(?:\[Errno \d+\] )?|\S.*: .*: )` +
-		sandboxWords + `(?:: (?:'[^']*'|\S+)| \(\d+\))?|\S.*\((?:errno=)?` + sandboxWords + `\))\s*$`)
+	// A line shaped like a program's own error: not indented; the words end it, but for a path, a code or Node's
+	// ", <call> '<path>'" printed after them, behind "<program>: ", a path and a colon, sqlite3's "error near line N: "
+	// or a chain of two ": " (a wrapped error, whose first part is prose); or zsh's words-then-path, whose path may
+	// hold spaces; or they are in parentheses at its end. The same words in other output (a log's prose, a test's
+	// indented log, a search's match) are passed on.
+	sandboxLineRe = regexp.MustCompile(`^(?:(?:(?:[^\s:]+(?::\d+)?:|[^\s:][^:]*/[^\s:]*:) (?:.*: )?(?:\[Errno \d+\] )?|` +
+		`\S.*: .*: |(?:Runtime |Parse )?[Ee]rror near line \d+: )` + sandboxWords +
+		`(?:: (?:'[^']*'|\S+)| \(\d+\)|, \w+ '[^']*'(?: -> '[^']*')?)?|` +
+		`(?:\(eval\)|zsh):\d+: ` + sandboxWords + `: .+|\S.*\((?:errno=)?` + sandboxWords + `\))\s*$`)
 	// a search's or a compiler's "file:line:" match, which a shell's "zsh:1:" is not
 	fileLineRe  = regexp.MustCompile(`^[^\s:]+(?::\d+[:-]|\.\w+-\d+-)`)
 	shellLineRe = regexp.MustCompile(`^(?:\(eval\)|(?:\S*/)?-?(?:zsh|bash|sh)):\d+: `)
@@ -182,7 +185,9 @@ func (d *digest) keyDenied(events map[eventID]occurrence, from time.Time, buf []
 		})
 		for id, o := range ids { // what is left has no call
 			if o.tool == "" {
-				missing++
+				if !o.at.Before(d.Since) { // the note is about the window, not the one before it
+					missing++
+				}
 				continue
 			}
 			key(id, o, o.tool, "")

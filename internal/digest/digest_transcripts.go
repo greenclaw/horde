@@ -302,8 +302,13 @@ func (d *digest) countEvents(events map[eventID]occurrence, buf []byte) {
 	cands := map[*group][]sampleCand{}
 	for file, ids := range wanted {
 		d.readCalls(file, buf, ids, func(id string, o occurrence, _ string, input json.RawMessage) {
-			if command := commandOf(input); command != "" {
-				cands[groupOf[id]] = append(cands[groupOf[id]], newSample(o, id, command))
+			command, g := commandOf(input), groupOf[id]
+			// what was denied to a file tool is its path; the content it carried stays out
+			if path := rawString(rawObject(input)["file_path"]); path != "" && g.Event == eventDenied {
+				command = path
+			}
+			if command != "" {
+				cands[g] = append(cands[g], newSample(o, id, command))
 			}
 		})
 	}

@@ -187,7 +187,27 @@ func (d *digest) readCalls(path string, buf []byte, wanted map[string]occurrence
 	}
 }
 
+var (
+	// a value given to a name that says it is secret (NAME=value, "name": "value", --flag value, "Bearer value"); a
+	// $ reference is not one
+	secretRe = regexp.MustCompile(`(?i)((?:token|secret|passw(?:or)?d|apikey|api-key|_key|credential)[\w-]*\\?["']?\s*[=:]\s*|` +
+		`--[\w-]*(?:token|secret|password|api-?key)\s+|\b(?:bearer|basic)\s+)` +
+		`(?:"[^"]*"|'[^']*'|[^\s"',;&|()<>{}$\\][^\s"',;&|()<>{}\\]*)`)
+	// key shapes that need no name, and the password of a URL
+	tokenRe   = regexp.MustCompile(`\b(?:sk-[\w-]{20,}|gh[pousr]_\w{30,}|github_pat_\w{30,}|xox[abprs]-[\w-]{10,}|AKIA[0-9A-Z]{16}|eyJ[\w-]{8,}\.[\w-]+\.[\w-]+)`)
+	urlPassRe = regexp.MustCompile(`(://[^/\s:@'"]+:)[^/\s@'"]+@`)
+)
+
+// maskSecrets hides what reads as a secret in a command: a sample goes to stdout, a model and feedback rows.
+// ponytail: known shapes only; a secret under another name or in prose stays.
+func maskSecrets(s string) string {
+	s = secretRe.ReplaceAllString(s, "${1}…")
+	s = tokenRe.ReplaceAllString(s, "…")
+	return urlPassRe.ReplaceAllString(s, "${1}…@")
+}
+
 func newSample(o occurrence, id, command string) sampleCand {
+	command = maskSecrets(command)
 	s := sampleCand{stratum: 2, at: o.at, id: id, command: command, trigger: o.trigger}
 	switch {
 	case slices.ContainsFunc(strings.Split(command, "\n"), heredocRe.MatchString):

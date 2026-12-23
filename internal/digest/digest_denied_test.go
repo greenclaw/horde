@@ -15,9 +15,9 @@ func TestDigestDeniedShapes(t *testing.T) {
 	d := digestJSON(t, "personal")
 
 	samples := map[string]string{
-		"Edit: permission denied":               `{"file_path":"/srv/demo/internal/a.go","new_string":"b","old_string":"a"}`,
+		"Edit: permission denied":               "/srv/demo/internal/a.go",
 		"Bash: permission denied: git checkout": "git -C /srv/demo checkout main",
-		"Write: permission denied":              `{"content":"a","file_path":"/srv/demo/x.txt"}`,
+		"Write: permission denied":              "/srv/demo/x.txt",
 		"Bash: permission denied: ls":           "# list⏎FOO=1 ls /srv/demo",
 		"Bash: sandbox: echo":                   "echo x > /srv/demo/internal/a.go",
 		"Bash: sandbox: agent-deck session":     "agent-deck -p demo session send demo-1 'hi'",
@@ -109,6 +109,10 @@ func TestSandboxLine(t *testing.T) {
 	for line, want := range map[string]bool{
 		"failed to get run log: creating cache entry: open /u/.cache/gh/x.zip: operation not permitted": true,
 		"export inbox records: export: statedb: attempt to write a readonly database (8)":               true,
+		"Error: EPERM: operation not permitted, open '/srv/x'":                                          true,
+		"Error: EPERM: operation not permitted, rename '/srv/a' -> '/srv/b'":                            true,
+		"Runtime error near line 1: attempt to write a readonly database (8)":                           true,
+		"(eval):1: operation not permitted: /srv/My Notes/a.md":                                         true,
 		"ls: /srv/x: Operation not permitted":                                                           true,
 		"touch: /srv/x: Operation not permitted":                                                        true,
 		"horde: mkdir /srv/x: operation not permitted":                                                  true,
@@ -174,5 +178,40 @@ func TestFirstWords(t *testing.T) {
 		if got := firstWords(command); got != want {
 			t.Errorf("%q: %q, want %q", command, got, want)
 		}
+	}
+}
+
+// The note is about the window: a denial that cannot be keyed and is older than since is not mentioned.
+func TestDigestDeniedWithoutItsCallBeforeSince(t *testing.T) {
+	e := newDigestEnv(t)
+	e.transcript(t, "personal", "s1.jsonl", refusal("2026-11-01T10:00:00Z", "A", "Permission to edit /srv/x has been denied."))
+	out, errs, code := digestRun(t, "--side", "personal", "--since", winSince, "--until", winUntil)
+	if code != 0 || errs != "" || out != "no new signals for personal since "+winSince+"\n" {
+		t.Errorf("exit %d, stderr %q:\n%s", code, errs, out)
+	}
+}
+
+// A sample goes to stdout, a model and feedback rows: a denied file call shows its path only, and what reads as a
+// secret in a refused or denied command is masked.
+func TestDigestSamplesHideSecrets(t *testing.T) {
+	e := newDigestEnv(t)
+	ts := "2026-11-15T10:00:00Z"
+	gh := "gh" + "p_" + strings.Repeat("a", 36)
+	const denial = "Permission to use Bash has been denied."
+	e.transcript(t, "personal", "s1.jsonl",
+		toolUse(ts, "W", "Write", obj{"file_path": "/srv/.env", "content": "PASSWORD=hunter2"}),
+		refusal(ts, "W", "File is in a directory that is denied by your permission settings."),
+		bashUse(ts, "B", "API_TOKEN=hunter2 curl -H 'Authorization: Bearer hunter2hunter2' https://u:hunter2@h.test "+gh), // gitleaks:allow: fake values the mask must hide
+		refusal(ts, "B", denial),
+		bashUse(ts, "R", "mytool --password hunter2 --token-file /srv/t; DB_SECRET='hunter2' KEY=$HOME"),
+		refusal(ts, "R", cdText))
+	out, errs, code := digestRun(t, "--side", "personal", "--since", winSince, "--until", winUntil)
+	for _, want := range []string{"- /srv/.env\n", "API_TOKEN=… curl", "Bearer …", "https://u:…@h.test", "--password …", "--token-file /srv/t;", "DB_SECRET=… KEY=$HOME"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("exit %d, stderr %q, no %q in:\n%s", code, errs, want, out)
+		}
+	}
+	if strings.Contains(out, "hunter2") || strings.Contains(out, gh) {
+		t.Errorf("a secret is shown:\n%s", out)
 	}
 }
