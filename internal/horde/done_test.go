@@ -1015,6 +1015,12 @@ func TestDoneNamesRecordsStillCallingItOpenOnlyWithAProvenMerge(t *testing.T) {
 		"proven, the branch cannot be deleted": {`{"pr":7,"ok":false}`, "MERGED", true, func(r *doneRig) {
 			testkit.Write(r.t, filepath.Join(r.main, ".git", "refs", "heads", "feature", "task", "T1.lock"), "")
 		}},
+		"recorded, tree and branch ref gone, still listed": {`{"pr":7,"ok":true}`, "OPEN", true, func(r *doneRig) {
+			if err := os.RemoveAll(r.tree); err != nil {
+				r.t.Fatal(err)
+			}
+			testkit.Git(r.t, r.main, "update-ref", "-d", "refs/heads/"+r.branch)
+		}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())

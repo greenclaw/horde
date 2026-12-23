@@ -22,7 +22,10 @@ var (
 	// the brief header's Ticket value, up to the next field of its line
 	openTicketRe = regexp.MustCompile(`(?im)^Ticket:[ \t]*(.*?)(?:[ \t]+Lead session:.*)?$`)
 	// one numbered reference of that value: the URL of an issue or a pull request, t:#N or pr:#N, or owner/repo#N
-	openHeaderRefRe = regexp.MustCompile(`(?i)https?://(?:www\.)?([^\s/()<>\[\]]+/[^\s/]+/[^\s/]+)/(issues|pull)/([0-9]+)|(?:^|[^A-Za-z0-9-])(t:#|pr:#)([0-9]+)|([\w.-]+/[\w.-]+)#([0-9]+)`)
+	openHeaderRefRe = regexp.MustCompile(`(?i)^(?:https?://(?:www\.)?([^\s/()<>\[\]]+/[^\s/]+/[^\s/]+)/(issues|pull)/([0-9]+)(?:[?#][^\s,;)\]>]*)?|(t:#|pr:#)([0-9]+)|([\w.-]+/[\w.-]+)#([0-9]+))`)
+	// what may stand between two references of the value's list: punctuation, a Markdown link's own syntax and target,
+	// "and", "GitHub"; anything else, an opening parenthesis included, ends the list
+	openHeaderSepRe = regexp.MustCompile(`(?i)^(?:\]\(|[\s,;&+/\[\]<>)]|and\b|github\b|https?://[^\s)\]>]*)`)
 	// Markdown's emphasis underscores; one between two letters or digits is part of a name
 	openEmphasisRe = regexp.MustCompile(`\b_+|_+\b`)
 	openWordRe     = regexp.MustCompile(`(?i)\b(?:open|proposed|pending|planned|waiting|todo|unresolved|not\s+started)\b`)
@@ -169,6 +172,21 @@ func originName(main string) (string, error) {
 	return name, err
 }
 
+// ticketRefs are the references the Ticket value lists, as openHeaderRefRe's submatches: what comes after prose or a
+// parenthesis is only mentioned there ("t:#26 (follow-up of t:#12)"), not shipped.
+func ticketRefs(value string) (refs [][]string) {
+	for value != "" {
+		if m := openHeaderRefRe.FindStringSubmatch(value); m != nil {
+			refs, value = append(refs, m), value[len(m[0]):]
+		} else if sep := openHeaderSepRe.FindString(value); sep != "" {
+			value = value[len(sep):]
+		} else {
+			break
+		}
+	}
+	return refs
+}
+
 // openRef matches a line that names the pull request or a reference of the header's Ticket; nil when there is neither.
 // name is this repository (HOST/OWNER/REPO), "" when unknown. t:#N stands for the brief's ticket however the header
 // writes it, but a pull request's URL is pr:#N, and only this repository's. owner/repo#N and URLs in a line are this
@@ -189,10 +207,7 @@ func openRef(header, name string, pr int) *regexp.Regexp {
 	if m := openTicketRe.FindStringSubmatch(header); m != nil {
 		value = openEmphasisRe.ReplaceAllString(strings.TrimSpace(m[1]), "")
 	}
-	if strings.HasPrefix(strings.ToLower(value), "none") {
-		value = "" // "none - after t:#26" names no ticket
-	}
-	for _, m := range openHeaderRefRe.FindAllStringSubmatch(value, -1) {
+	for _, m := range ticketRefs(value) { // "none - after t:#26" is prose from its first word: no ticket
 		switch {
 		case m[3] != "":
 			ours := strings.EqualFold(m[1], name)
@@ -221,7 +236,8 @@ func openRef(header, name string, pr int) *regexp.Regexp {
 // openNoise is what a line's state word is not looked for in: links, owner/repo#N and this repository's own name, each
 // of which can hold such a word (acme/open).
 func openNoise(name string) *regexp.Regexp {
-	alts := `https?://[^\s<>()\[\]]+|[\w.-]+/[\w.-]+#[0-9]+`
+	// a link ends at a space or what surrounds one: a bracket, a table's pipe, a quote, a comma
+	alts := "https?://[^\\s<>()\\[\\]|,;\"'`]+" + `|[\w.-]+/[\w.-]+#[0-9]+`
 	if _, slug, ok := strings.Cut(name, "/"); ok {
 		alts += `|\b` + regexp.QuoteMeta(slug) + `\b`
 	}

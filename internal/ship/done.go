@@ -136,7 +136,8 @@ func cleanupRun(task, into string, onlyMerged bool, w io.Writer) (recorded, clea
 		l.head = recordedHead(task)
 	}
 	l.into = into
-	if l.branch == "" { // nothing left to prove the merge on: an ok record stands
+	// no branch listed, or its ref gone: nothing left to prove the merge on, so an ok record stands
+	if tip, err := l.branchTip(l.branch); err == nil && tip == "" {
 		l.proven = shippedOK(task)
 	}
 	left := l.remove(base, say)

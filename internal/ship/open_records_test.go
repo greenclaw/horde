@@ -44,6 +44,12 @@ func TestOpenRefForms(t *testing.T) {
 		{"[t:#26](https://github.com/o/r/issues/27)", name, []string{"t:#26", "t:#27"}, nil},
 		{"o/r#12 and pr:#13", name, []string{"t:#12", "pr:#13"}, []string{"t:#13"}},
 		{"_t:#26_", name, []string{"t:#26"}, nil},
+		// the list of references ends at prose or a parenthesis: what the header only mentions was not shipped
+		{"t:#26 (follow-up of t:#12)", name, []string{"t:#26"}, []string{"t:#12"}},
+		{"o/r#26 (t:#12 before it)", name, []string{"t:#26"}, []string{"t:#12"}},
+		{"t:#26, after t:#12 and o/r#13", name, []string{"t:#26"}, []string{"t:#12", "t:#13", "o/r#13"}},
+		{"[t:#26](https://board.example/t/26), [t:#27](https://board.example/t/27)", name, []string{"t:#26", "t:#27"}, nil},
+		{"[GitHub o/r#26](https://github.com/o/r/issues/26#c-1) & t:#27", name, []string{"t:#26", "t:#27"}, nil},
 	} {
 		re := openRef("Ticket: "+c.header+"\n", c.name, 0)
 		if re == nil {
@@ -143,11 +149,13 @@ func TestOpenRecordsLineText(t *testing.T) {
 		"t:#26 done in acme/open, see other/waiting#3",
 		"t:#26 done in open_records.go",
 		"acme/open#26 is pending",
+		"|https://github.com/acme/open/issues/26|open|",
+		"t:#26,https://example.com/x,todo",
 	}, "\n")+"\n")
 	var out, errb strings.Builder
 	openRecords(main, []byte("Ticket: t:#26"), 0, &out, &errb)
 	want := "done: still called open in:\n"
-	for _, l := range []string{":1: t:#26 is _open_", ":2: _t:#26_ is open", ":3: __t:#26__: __TODO__", ":8: acme/open#26 is pending"} {
+	for _, l := range []string{":1: t:#26 is _open_", ":2: _t:#26_ is open", ":3: __t:#26__: __TODO__", ":8: acme/open#26 is pending", ":9: |https://github.com/acme/open/issues/26|open|", ":10: t:#26,https://example.com/x,todo"} {
 		want += "  " + note + l + "\n"
 	}
 	if out.String() != want || errb.Len() != 0 {
