@@ -26,7 +26,7 @@ const (
 )
 
 // refusedPrefix opens the error result of a refused call, before the words of whatever refused it.
-const refusedPrefix = `\A(?:<tool_use_error>)?(?:Permission denied for [\w-]+: )?`
+const refusedPrefix = `\A(?:<tool_use_error>)?(?:Permission denied for ([\w-]+): )?` // captures the wrapper's tool
 
 type group struct {
 	Event    string   `json:"event"`
@@ -53,12 +53,13 @@ type occurrence struct {
 	file    string
 	key     string
 	trigger string // refusals: what the sample must show
+	tool    string // denials: the tool the result names, for a call that is not found
 }
 
 // rowEvent is one event found in a row.
 type rowEvent struct {
-	id           eventID
-	key, trigger string
+	id                 eventID
+	key, trigger, tool string
 }
 
 var (
@@ -104,8 +105,8 @@ func rowEvents(row map[string]any, add func(rowEvent)) {
 		text := strings.Join(partsText(item["content"]), "")
 		m := refusalRe.FindStringSubmatchIndex(text)
 		if m == nil {
-			if class := deniedClass(text); class != "" {
-				add(rowEvent{id: eventID{eventDenied, repo.Str(item, "tool_use_id")}, key: class})
+			if class, tool := deniedClass(text); class != "" {
+				add(rowEvent{id: eventID{eventDenied, repo.Str(item, "tool_use_id")}, key: class, tool: tool})
 			}
 			continue
 		}
@@ -116,7 +117,7 @@ func rowEvents(row map[string]any, add func(rowEvent)) {
 			reason = plain
 		}
 		reason = strings.TrimRight(reason, `",.`)
-		add(rowEvent{eventID{eventRefusal, repo.Str(item, "tool_use_id")}, refusalKey(text[m[2]:m[3]], reason), triggerOf(reason)})
+		add(rowEvent{eventID{eventRefusal, repo.Str(item, "tool_use_id")}, refusalKey(text[m[4]:m[5]], reason), triggerOf(reason), ""})
 	}
 	if row["type"] != "user" || row["isMeta"] != true {
 		return
@@ -245,7 +246,7 @@ func (d *digest) readEvents(path string, kind int, buf []byte, events map[eventI
 		for _, e := range found {
 			old, seen := events[e.id]
 			if e.id.id != "" && (!seen || at.Before(old.at) || at.Equal(old.at) && kind < old.kind) {
-				events[e.id] = occurrence{at: at, kind: kind, file: path, key: e.key, trigger: e.trigger}
+				events[e.id] = occurrence{at: at, kind: kind, file: path, key: e.key, trigger: e.trigger, tool: e.tool}
 			}
 		}
 		return true
@@ -256,7 +257,10 @@ func (d *digest) readEvents(path string, kind int, buf []byte, events map[eventI
 func (d *digest) countEvents(events map[eventID]occurrence, buf []byte) {
 	prevSince := d.Since.Add(-d.Until.Sub(d.Since))
 	d.keyDenied(events, prevSince, buf)
-	previous := map[string]int{}
+	// a hook's reason can read like a denial's key, so a group is its event and its text
+	type groupID struct{ event, key string }
+	groups, previous := map[groupID]*group{}, map[groupID]int{}
+	groupOf := map[string]*group{} // tool_use id -> the group of a refused or denied call in the window
 	t := &d.Totals
 	totals := map[string]struct{ now, before *int }{
 		eventRefusal: {&t.Refusals, &t.RefusalsPrevious},
@@ -267,10 +271,10 @@ func (d *digest) countEvents(events map[eventID]occurrence, buf []byte) {
 	for id, o := range events {
 		switch {
 		case !o.at.Before(d.Since) && o.at.Before(d.Until):
-			g := d.Groups[o.key]
+			g := groups[groupID{id.event, o.key}]
 			if g == nil {
 				g = &group{Event: id.event}
-				d.Groups[o.key] = g
+				groups[groupID{id.event, o.key}] = g
 			}
 			g.Total++
 			switch o.kind {
@@ -289,23 +293,32 @@ func (d *digest) countEvents(events map[eventID]occurrence, buf []byte) {
 				wanted[o.file] = map[string]occurrence{}
 			}
 			wanted[o.file][id.id] = o
+			groupOf[id.id] = g
 		case !o.at.Before(prevSince) && o.at.Before(d.Since):
-			previous[o.key]++
+			previous[groupID{id.event, o.key}]++
 			*totals[id.event].before++
 		}
 	}
-	for key, g := range d.Groups {
-		g.Previous = previous[key]
-	}
-	cands := map[string][]sampleCand{}
+	cands := map[*group][]sampleCand{}
 	for file, ids := range wanted {
 		d.readCalls(file, buf, ids, func(id string, o occurrence, _ string, input json.RawMessage) {
 			if command := commandOf(input); command != "" {
-				cands[o.key] = append(cands[o.key], newSample(o, id, command))
+				cands[groupOf[id]] = append(cands[groupOf[id]], newSample(o, id, command))
 			}
 		})
 	}
-	for key, c := range cands {
-		d.Groups[key].Samples = pickSamples(c, d.shown)
+	// the text alone names a group in the output; where two events have the same one, the later is told apart
+	for _, event := range []string{eventRefusal, eventDenied, eventStop} {
+		for id, g := range groups {
+			if id.event != event {
+				continue
+			}
+			g.Previous, g.Samples = previous[id], pickSamples(cands[g], d.shown)
+			name := id.key
+			if d.Groups[name] != nil {
+				name += " (" + event + ")"
+			}
+			d.Groups[name] = g
+		}
 	}
 }

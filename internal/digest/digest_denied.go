@@ -5,7 +5,9 @@ package digest
 // read once the duplicates are gone.
 
 import (
+	"cmp"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -22,54 +24,113 @@ const (
 	deniedSandbox    = "sandbox"
 )
 
-var (
-	// The harness's own answer to a call a rule denies, behind the same wrappers as a hook's refusal.
-	permissionRe = regexp.MustCompile(refusedPrefix + `(?:Permission to (?:use [\w-]+|edit )(?s:.*)has been denied|` +
-		`File is in a directory that is denied by your permission settings\.(?:</tool_use_error>)?\s*\z)`)
-	// what a shell prints when the sandbox stops a write
-	sandboxRe = regexp.MustCompile(`(?i:operation not permitted)|attempt to write a readonly database`)
+// the sandbox's words, as programs print them
+const sandboxWords = `(?:(?i:operation not permitted)|attempt to write a readonly database)`
 
-	// one word of a command, its quoted parts kept whole, or what ends a simple command
-	shellWordRe = regexp.MustCompile(`(?:'[^']*'|"(?:\\.|[^"\\])*"|\\.|[^\s;&|()<>'"\\])+|[;&|\n]`)
-	commentRe   = regexp.MustCompile(`(?m)^\s*#.*$`)
-	assignRe    = regexp.MustCompile(`^\w+\+?=`)
+var (
+	// The harness's own answer to a call a rule denies, behind the same wrappers as a hook's refusal. The tool it
+	// names there is the second capture.
+	permissionRe = regexp.MustCompile(refusedPrefix + `(?:Permission to (?:use ([\w-]+)|edit )(?s:.*)has been denied|` +
+		`File is in a directory that is denied by your permission settings\.(?:</tool_use_error>)?\s*\z)`)
+
+	// A line shaped like a program's own error: not indented; the words end it, but for a path or a code printed
+	// after them, behind "<program>: ", a path and a colon, or a chain of two ": " (a wrapped error, whose first part is
+	// prose); or they are in parentheses at its end. The same words in other output (a log's prose, a test's indented
+	// log, a search's match) are passed on.
+	sandboxLineRe = regexp.MustCompile(`^(?:(?:(?:[^\s:]+(?::\d+)?:|[^\s:][^:]*/[^\s:]*:) (?:.*: )?(?:\[Errno \d+\] )?|\S.*: .*: )` +
+		sandboxWords + `(?:: (?:'[^']*'|\S+)| \(\d+\))?|\S.*\((?:errno=)?` + sandboxWords + `\))\s*$`)
+	// a search's or a compiler's "file:line:" match, which a shell's "zsh:1:" is not
+	fileLineRe  = regexp.MustCompile(`^[^\s:]+(?::\d+[:-]|\.\w+-\d+-)`)
+	shellLineRe = regexp.MustCompile(`^(?:\(eval\)|(?:\S*/)?-?(?:zsh|bash|sh)):\d+: `)
 )
 
-// deniedClass is how the text of a call's error result says the call was stopped, "" when it does not.
-func deniedClass(text string) string {
-	switch {
-	case permissionRe.MatchString(text):
-		return deniedPermission
-	case sandboxRe.MatchString(text):
-		return deniedSandbox
+// a redirection with its target, or one word (first capture) with its quoted parts kept whole, or what ends a simple
+// command (second capture)
+const shellWord = `(?:'[^']*'|"(?:\\.|[^"\\])*"|\\.|[^\s;&|()<>'"\\])+`
+
+var (
+	shellTokenRe = regexp.MustCompile(`\d*(?:&>>?|>>?[&|]?|<<<|<<-?|<[&>]?)[ \t]*(?:` + shellWord + `)?|(` + shellWord + `)|([;&|\n()])`)
+	commentRe    = regexp.MustCompile(`(?m)^\s*#.*$`)
+	assignRe     = regexp.MustCompile(`^\w+\+?=`)
+	unquoter     = strings.NewReplacer(`'`, "", `"`, "", `\`, "")
+)
+
+// the programs named with their subcommand, each with its global flags that take the next word as a value
+var globalFlags = map[string][]string{
+	"git":        {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env"},
+	"gh":         {"-R", "--repo"},
+	"horde":      nil,
+	"agent-deck": {"-p", "--profile", "-g", "--group", "--select"},
+}
+
+// deniedClass is how the text of a call's error result says the call was stopped, "" when it does not, and the tool
+// the text or its wrapper names, "" when neither does.
+func deniedClass(text string) (class, tool string) {
+	if m := permissionRe.FindStringSubmatch(text); m != nil {
+		return deniedPermission, cmp.Or(m[2], m[1])
 	}
-	return ""
+	for _, line := range strings.Split(text, "\n") {
+		if sandboxLineRe.MatchString(line) && (!fileLineRe.MatchString(line) || shellLineRe.MatchString(line)) {
+			return deniedSandbox, ""
+		}
+	}
+	return "", ""
+}
+
+// dropSubstitutions replaces every $(...) and backtick pair with a placeholder: it is a part of the word around it,
+// not a command of its own.
+func dropSubstitutions(command string) string {
+	var b strings.Builder
+	depth, tick := 0, false
+	for i := 0; i < len(command); i++ {
+		switch c := command[i]; {
+		case depth > 0 && c == '(':
+			depth++
+		case depth > 0 && c == ')':
+			depth--
+		case depth > 0:
+		case tick:
+			tick = c != '`'
+		case c == '`':
+			tick = true
+			b.WriteString("$…")
+		case strings.HasPrefix(command[i:], "$("):
+			depth, i = 1, i+1
+			b.WriteString("$…")
+		default:
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
 }
 
 // firstWords names a shell command in a group key: the first word of its first simple command, and for git, gh, horde
 // and agent-deck the subcommand after their global flags.
 func firstWords(command string) string {
-	command = strings.ReplaceAll(commentRe.ReplaceAllString(command, ""), "\\\n", " ")
+	command = dropSubstitutions(commentRe.ReplaceAllString(command, ""))
 	var words []string
-	for _, w := range shellWordRe.FindAllString(command, -1) {
-		if len(w) == 1 && strings.Contains(";&|\n", w) {
-			if len(words) > 0 {
-				break
-			}
-		} else if len(words) > 0 || !assignRe.MatchString(w) {
-			words = append(words, w)
+	for _, m := range shellTokenRe.FindAllStringSubmatch(strings.ReplaceAll(command, "\\\n", " "), -1) {
+		word, end := m[1], m[2]
+		if end != "" && len(words) > 0 {
+			break
 		}
+		// before the program: assignments, and the words that only group or negate
+		if word == "" || len(words) == 0 && (assignRe.MatchString(word) || word == "{" || word == "}" || word == "!") {
+			continue
+		}
+		words = append(words, unquoter.Replace(word))
 	}
 	if len(words) == 0 {
 		return ""
 	}
 	name := filepath.Base(words[0])
-	if !slices.Contains([]string{"git", "gh", "horde", "agent-deck"}, name) {
+	flags, known := globalFlags[name]
+	if !known {
 		return repo.FirstRunes(repo.CollapseSpace(words[0]), 80) // a path stays whole, so that shown can hide it
 	}
 	for i := 1; i < len(words); i++ {
 		switch w := words[i]; {
-		case slices.Contains([]string{"-C", "-c", "-p", "-R", "--profile", "--repo", "--git-dir", "--work-tree"}, w):
+		case slices.Contains(flags, w):
 			i++ // its value
 		case !strings.HasPrefix(w, "-"):
 			return name + " " + repo.FirstRunes(repo.CollapseSpace(w), 80)
@@ -91,8 +152,9 @@ func deniedKey(class, tool, command string) string {
 	return key
 }
 
-// keyDenied gives every denied event from from on its group key. One whose call is not in its file cannot be keyed:
-// it is dropped with a note. Earlier and later ones are dropped unread.
+// keyDenied gives every denied event from from on its group key. One whose call is not in its file is keyed by the
+// tool its result names, so it has no sample; one that names none is dropped with a note. Earlier and later events
+// are dropped unread.
 func (d *digest) keyDenied(events map[eventID]occurrence, from time.Time, buf []byte) {
 	wanted := map[string]map[string]occurrence{} // file -> tool_use id of a denied call
 	for id, o := range events {
@@ -109,16 +171,25 @@ func (d *digest) keyDenied(events map[eventID]occurrence, from time.Time, buf []
 		wanted[o.file][id.id] = o
 	}
 	missing := 0
+	key := func(id string, o occurrence, tool, command string) {
+		if o.key = deniedKey(o.key, tool, command); o.key != "" {
+			events[eventID{eventDenied, id}] = o
+		}
+	}
 	for file, ids := range wanted {
-		missing += len(ids)
 		d.readCalls(file, buf, ids, func(id string, o occurrence, tool string, input json.RawMessage) {
-			missing--
-			if o.key = deniedKey(o.key, tool, commandOf(input)); o.key != "" {
-				events[eventID{eventDenied, id}] = o
-			}
+			key(id, o, tool, commandOf(input))
 		})
+		for id, o := range ids { // what is left has no call
+			if o.tool == "" {
+				missing++
+				continue
+			}
+			key(id, o, o.tool, "")
+		}
 	}
 	if missing > 0 {
-		d.note("skipped %d denied results whose call is not in their transcript", missing)
+		d.unkeyed = fmt.Sprintf("skipped %d denied results whose call is not in their transcript", missing)
+		d.note("%s", d.unkeyed)
 	}
 }

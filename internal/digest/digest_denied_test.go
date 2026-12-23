@@ -21,6 +21,7 @@ func TestDigestDeniedShapes(t *testing.T) {
 		"Bash: permission denied: ls":           "# list⏎FOO=1 ls /srv/demo",
 		"Bash: sandbox: echo":                   "echo x > /srv/demo/internal/a.go",
 		"Bash: sandbox: agent-deck session":     "agent-deck -p demo session send demo-1 'hi'",
+		"Bash: sandbox: ls":                     "ls /srv/demo/locked",
 	}
 	for key, sample := range samples {
 		wantGroup(t, d, key, 1, 1, 0, 0, 0)
@@ -53,37 +54,122 @@ func TestDigestDeniedWindowDedupAndText(t *testing.T) {
 		t.Errorf("totals %v", d.Totals)
 	}
 	out, errs, code := digestRun(t, "--side", "personal", "--since", winSince, "--until", winUntil)
-	for _, want := range []string{"refusals 1, denied 2,", "## Sandbox and permission denials (2, previous window 1)\nBash: permission denied: git checkout\n"} {
+	for _, want := range []string{"refusals 1, denied 2,", "## Permission, sandbox or system denials (2, previous window 1)\nBash: permission denied: git checkout\n"} {
 		if code != 0 || !strings.Contains(out, want) {
 			t.Errorf("exit %d, stderr %q, no %q in:\n%s", code, errs, want, out)
 		}
 	}
 }
 
-// A denial whose call is not in its transcript has no key: it is reported, not counted.
+// A denial whose call is not in its transcript is counted under the tool its words or wrapper name; one that names
+// none cannot be keyed, and the note says so even when there is nothing else to show.
 func TestDigestDeniedWithoutItsCall(t *testing.T) {
 	e := newDigestEnv(t)
-	e.transcript(t, "personal", "s1.jsonl", refusal("2026-11-15T10:00:00Z", "A", "Permission to use Bash has been denied."))
+	ts := "2026-11-15T10:00:00Z"
+	const file = "File is in a directory that is denied by your permission settings."
+	e.transcript(t, "personal", "s1.jsonl", refusal(ts, "A", "Permission to use Bash has been denied."),
+		refusal(ts, "B", "Permission denied for Edit: "+file))
 	d := digestJSON(t, "personal")
-	if len(d.Groups) != 0 || !strings.Contains(strings.Join(d.Notes, "\n"), "skipped 1 denied") {
-		t.Errorf("groups %v, notes %q", d.Groups, d.Notes)
+	for _, key := range []string{"Bash: permission denied", "Edit: permission denied"} {
+		wantGroup(t, d, key, 1, 1, 0, 0, 0)
 	}
+	out, errs, code := digestRun(t, "--side", "personal", "--since", winSince, "--until", winUntil)
+	if code != 0 || strings.Count(out, "(no sample)") != 2 {
+		t.Errorf("exit %d, stderr %q:\n%s", code, errs, out)
+	}
+
+	e = newDigestEnv(t)
+	e.transcript(t, "personal", "s1.jsonl", refusal(ts, "A", file), refusal(ts, "B", "Permission to edit /srv/x has been denied."),
+		refusal(ts, "C", "ls: /srv: Operation not permitted"))
+	out, errs, code = digestRun(t, "--side", "personal", "--since", winSince, "--until", winUntil)
+	if code != 0 || !strings.HasPrefix(out, "no new signals") || !strings.Contains(out, "\nnote: skipped 3 denied results") {
+		t.Errorf("exit %d, stderr %q:\n%s", code, errs, out)
+	}
+}
+
+// A hook's reason can read like a denial's key: the two stay apart, each under its own heading.
+func TestDigestDeniedAndRefusedWithOneKey(t *testing.T) {
+	e := newDigestEnv(t)
+	ts := "2026-11-15T10:00:00Z"
+	e.transcript(t, "personal", "s1.jsonl",
+		toolUse(ts, "A", "Edit", obj{"file_path": "/srv/a"}), refusal(ts, "A", "Pre"+"ToolUse:Edit hook error: permission denied"),
+		toolUse(ts, "B", "Edit", obj{"file_path": "/srv/b"}),
+		refusal(ts, "B", "File is in a directory that is denied by your permission settings."))
+	d := digestJSON(t, "personal")
+	for key, event := range map[string]string{"Edit: permission denied": "refusal", "Edit: permission denied (denied)": "denied"} {
+		wantGroup(t, d, key, 1, 1, 0, 0, 0)
+		if g := d.Groups[key]; g.Event != event || len(g.Samples) != 1 {
+			t.Errorf("%s: %+v", key, g)
+		}
+	}
+}
+
+// The sandbox's words count only on a line shaped like a program's own error. The shapes are those of real rows.
+func TestSandboxLine(t *testing.T) {
+	for line, want := range map[string]bool{
+		"failed to get run log: creating cache entry: open /u/.cache/gh/x.zip: operation not permitted": true,
+		"export inbox records: export: statedb: attempt to write a readonly database (8)":               true,
+		"ls: /srv/x: Operation not permitted":                                                           true,
+		"touch: /srv/x: Operation not permitted":                                                        true,
+		"horde: mkdir /srv/x: operation not permitted":                                                  true,
+		"warning: unable to unlink 'a.go': Operation not permitted":                                     true,
+		"open /srv/cache/go-build/ab-a: operation not permitted":                                        true,
+		"(eval):1: operation not permitted: /srv/x.md":                                                  true,
+		"zsh:1: operation not permitted: out":                                                           true,
+		"PermissionError: [Errno 1] Operation not permitted: '/bin/ps'":                                 true,
+		"PermissionError: [Errno 1] Operation not permitted":                                            true,
+		"Error: statedb: stamp: attempt to write a readonly database (8)":                               true,
+		"error connecting to /private/tmp/tmux-501/default (Operation not permitted)":                   true,
+		"x: error: no cache file '/var/a' (errno=Operation not permitted)":                              true,
+		"src/a.go:12: return errors.New(\"x: operation not permitted\")":                                false,
+		"a.go:12:2: open /srv/x: operation not permitted":                                               false,
+		"notes.md-3-ls: /srv: Operation not permitted":                                                  false,
+		"    sync_test.go:157: err: unable to create new.go: Operation not permitted":                   false,
+		"  \"error\": \"statedb: attempt to write a readonly database (8)\",":                           false,
+		"the sandbox answers operation not permitted":                                                   false,
+		"2026-12-01 10:00 write failed with: operation not permitted":                                   false,
+		"sandbox: a write outside it fails with operation not permitted, so use a file tool":            false,
+		"Binary file x matches operation not permitted":                                                 false,
+	} {
+		if got := deniedClassOf("Exit code 1\n"+line+"\nmore") == deniedSandbox; got != want {
+			t.Errorf("%q: %v, want %v", line, got, want)
+		}
+	}
+}
+
+// deniedClassOf is the class alone.
+func deniedClassOf(text string) string {
+	class, _ := deniedClass(text)
+	return class
 }
 
 func TestFirstWords(t *testing.T) {
 	for command, want := range map[string]string{
-		"ls -a /srv":                      "ls",
-		"git status && git reset --hard":  "git status",
-		"git -C '/srv/a b' -c k=v commit": "git commit",
-		"/usr/bin/git merge HEAD":         "git merge",
-		"gh -R o/r pr view 1":             "gh pr",
-		"horde send dir file":             "horde send",
-		"agent-deck --profile p list":     "agent-deck list",
-		"FOO='a b' BAR=1 make install":    "make",
-		"# why\nX=1\n(git \\\n  push)":    "git push",
-		"head; pwd":                       "head",
-		"git":                             "git",
-		"":                                "",
+		"X=$(date +%s) && mkdir /srv/x":                      "mkdir",
+		"git -C $(git rev-parse --show-toplevel) checkout x": "git checkout",
+		"git -C \"$(dirname $(pwd))\" log":                   "git log",
+		"git -C `pwd` diff":                                  "git diff",
+		"echo $((1+(2))) > f":                                "echo",
+		"git --namespace x log":                              "git log",
+		"git 2>/dev/null status":                             "git status",
+		">out 2>&1 make":                                     "make",
+		"agent-deck -g x -p y list":                          "agent-deck list",
+		"git -p log main":                                    "git log",
+		"\"git\" status":                                     "git status",
+		"{ git push; }":                                      "git push",
+		"! grep x f":                                         "grep",
+		"ls -a /srv":                                         "ls",
+		"git status && git reset --hard":                     "git status",
+		"git -C '/srv/a b' -c k=v commit":                    "git commit",
+		"/usr/bin/git merge HEAD":                            "git merge",
+		"gh -R o/r pr view 1":                                "gh pr",
+		"horde send dir file":                                "horde send",
+		"agent-deck --profile p list":                        "agent-deck list",
+		"FOO='a b' BAR=1 make install":                       "make",
+		"# why\nX=1\n(git \\\n  push)":                       "git push",
+		"head; pwd":                                          "head",
+		"git":                                                "git",
+		"":                                                   "",
 	} {
 		if got := firstWords(command); got != want {
 			t.Errorf("%q: %q, want %q", command, got, want)
