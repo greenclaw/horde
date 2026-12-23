@@ -30,7 +30,7 @@ import (
 
 const (
 	anywayFlag        = "--anyway"
-	sendUsage         = "usage: horde send [--keep-model] [--anyway] <task dir> <file> | --pause <task dir>"
+	sendUsage         = "usage: horde send [--keep-model] [--anyway] <task dir> <file> | <task dir> -m <text> | --pause <task dir>"
 	pauseText         = "Pause: finish the command you are running, then stop and report your state (last commit, what is done, what is left). Do not start new work until the lead answers."
 	agyContinueHeader = "The task goes on; a message from the lead:"
 )
@@ -67,6 +67,24 @@ func (r SendRow) Proven() bool {
 }
 
 func RunSend(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 3 && args[1] == "-m" && !strings.HasPrefix(args[0], "-") {
+		task, text := args[0], args[2]
+		if strings.TrimSpace(text) == "" {
+			fmt.Fprintln(stderr, "horde: send refused: message is empty")
+			return 1
+		}
+		dir, err := report.ResolveTask(task)
+		if err != nil {
+			fmt.Fprintln(stderr, "horde:", err)
+			return 1
+		}
+		name, err := repo.CreateUnique(dir, "message-"+time.Now().UTC().Format("20060102T150405Z"), []byte(text))
+		if err != nil {
+			fmt.Fprintln(stderr, "horde:", err)
+			return 1
+		}
+		args = []string{dir, filepath.Join(dir, name)}
+	}
 	keep := slices.Contains(args, keepModelFlag)
 	anyway := slices.Contains(args, anywayFlag)
 	args = slices.DeleteFunc(slices.Clone(args), func(a string) bool { return a == keepModelFlag || a == anywayFlag })

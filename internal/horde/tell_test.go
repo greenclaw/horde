@@ -417,3 +417,114 @@ func TestTellEscapesPastedContentAndKeepsKey(t *testing.T) {
 		t.Errorf("idempotency key changed: want %s in:\n%s", wantKey, sent)
 	}
 }
+
+func TestTellMessageFlag(t *testing.T) {
+	t.Run("delivers signed text", func(t *testing.T) {
+		fake, _, _ := tellFake(t)
+		var out, errb bytes.Buffer
+		if code := run([]string{"tell", "peer", "-m", "please look at the docs"}, &out, &errb); code != 0 {
+			t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
+		}
+		if !strings.Contains(out.String(), "tell: delivered to peer") {
+			t.Errorf("out = %q", out.String())
+		}
+		sent := testkit.Read(t, filepath.Join(fake, "sent"))
+		if !strings.Contains(sent, "--idempotency-key") || !strings.Contains(sent, "peer-1") ||
+			!strings.Contains(sent, "[horde tell from lead]\nplease look at the docs") {
+			t.Errorf("sent = %q", sent)
+		}
+		log := testkit.Read(t, filepath.Join(os.Getenv("HORDE_HOME"), "tell.jsonl"))
+		if !strings.Contains(log, `"target":"peer"`) || !strings.Contains(log, `"result":"delivered"`) {
+			t.Errorf("tell.jsonl = %q", log)
+		}
+	})
+
+	t.Run("same text by -m and by file has the same key", func(t *testing.T) {
+		fake, _, msg := tellFake(t)
+		var out, errb bytes.Buffer
+		if code := run([]string{"tell", "peer", "--message-file", msg}, &out, &errb); code != 0 {
+			t.Fatalf("file exit %d: %s%s", code, out.String(), errb.String())
+		}
+		if code := run([]string{"tell", "peer", "-m", "please look at the docs"}, &out, &errb); code != 0 {
+			t.Fatalf("-m exit %d: %s%s", code, out.String(), errb.String())
+		}
+		parts := strings.Split(testkit.Read(t, filepath.Join(fake, "sent")), "---\n")
+		if len(parts) < 2 || parts[0] != parts[1] {
+			t.Errorf("file and -m sends differ: %q", parts)
+		}
+		wantKey := "horde-tell-" + repo.Sum("me-1\x00peer-1\x00" + repo.Sum("please look at the docs"))[:24]
+		if !strings.Contains(parts[1], "--idempotency-key "+wantKey+" ") {
+			t.Errorf("key mismatch: want %s in %q", wantKey, parts[1])
+		}
+	})
+
+	t.Run("text starting with dash is delivered", func(t *testing.T) {
+		fake, _, _ := tellFake(t)
+		var out, errb bytes.Buffer
+		if code := run([]string{"tell", "peer", "-m", "-leading dash message"}, &out, &errb); code != 0 {
+			t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
+		}
+		sent := testkit.Read(t, filepath.Join(fake, "sent"))
+		if !strings.Contains(sent, "[horde tell from lead]\n-leading dash message") {
+			t.Errorf("sent = %q", sent)
+		}
+	})
+
+	t.Run("both, neither, and missing arg are usage errors", func(t *testing.T) {
+		for _, c := range []struct {
+			name string
+			args []string
+		}{
+			{"both -m and --message-file", []string{"tell", "peer", "-m", "hi", "--message-file", "x.md"}},
+			{"both --message-file and -m", []string{"tell", "peer", "--message-file", "x.md", "-m", "hi"}},
+			{"neither", []string{"tell", "peer"}},
+			{"trailing -m", []string{"tell", "peer", "-m"}},
+			{"two -m flags", []string{"tell", "peer", "-m", "a", "-m", "b"}},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				fake, _, _ := tellFake(t)
+				var out, errb bytes.Buffer
+				if code := run(c.args, &out, &errb); code != 64 {
+					t.Errorf("exit %d, want 64: %s%s", code, out.String(), errb.String())
+				}
+				if _, err := os.Stat(filepath.Join(fake, "sent")); err == nil {
+					t.Error("something was sent")
+				}
+			})
+		}
+	})
+
+	t.Run("empty and blank refuse like an empty file", func(t *testing.T) {
+		for _, text := range []string{"", "   ", "\t\n"} {
+			fake, _, _ := tellFake(t)
+			var out, errb bytes.Buffer
+			code := run([]string{"tell", "peer", "-m", text}, &out, &errb)
+			if code != 1 || !strings.Contains(out.String(), "tell: refused") || !strings.Contains(out.String(), "empty") {
+				t.Errorf("%q: exit %d, out=%q err=%q", text, code, out.String(), errb.String())
+			}
+			if _, err := os.Stat(filepath.Join(fake, "sent")); err == nil {
+				t.Errorf("%q: something was sent", text)
+			}
+		}
+	})
+
+	t.Run("-m with --profile refused before anything else", func(t *testing.T) {
+		for _, args := range [][]string{
+			{"tell", "elsewhere", "--profile", "work", "-m", "hi"},
+			{"tell", "peer", "-m", "hi", "--profile", "personal"},
+			{"tell", "elsewhere", "--profile=work", "-m", "hi"},
+			{"tell", "--profile", "work", "-m", "hi"},
+		} {
+			fake, _, _ := tellFake(t)
+			var out, errb bytes.Buffer
+			code := run(args, &out, &errb)
+			line := strings.TrimSuffix(errb.String(), "\n")
+			if code != 64 || strings.Contains(line, "\n") || !strings.Contains(line, "file") {
+				t.Errorf("%v: exit %d, out=%q err=%q", args, code, out.String(), errb.String())
+			}
+			if _, err := os.Stat(filepath.Join(fake, "sent")); err == nil {
+				t.Errorf("%v: something was sent", args)
+			}
+		}
+	})
+}

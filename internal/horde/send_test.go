@@ -723,12 +723,141 @@ func TestSendAntigravityPrefixesLaunchLine(t *testing.T) {
 }
 
 func TestSendUsage(t *testing.T) {
-	for _, args := range [][]string{nil, {"task"}, {"--pause"}, {"--pause", "task", "file"}, {"--force", "task"}, {"task", "--pause"}, {"--anyway", "--pause", "task"}, {"--anyway", "task", "note.md"}} {
+	for _, args := range [][]string{
+		nil, {"task"}, {"--pause"}, {"--pause", "task", "file"}, {"--force", "task"}, {"task", "--pause"},
+		{"--anyway", "--pause", "task"}, {"--anyway", "task", "note.md"},
+		{"task", "-m"}, {"-m", "hi"}, {"-m", "hi", "task"},
+		{"--pause", "task", "-m", "hi"}, {"task", "-m", "hi", "--pause"},
+		{"--anyway", "task", "-m", "hi"}, {"task", "-m", "hi", "--anyway"},
+		{"--keep-model", "task", "-m", "hi"}, {"task", "-m", "hi", "--keep-model"},
+		{"task", "note.md", "-m", "hi"}, {"task", "-m", "hi", "note.md"},
+		{"task", "-m", "a", "-m", "b"},
+	} {
 		var out, errOut bytes.Buffer
 		if code := run(append([]string{"send"}, args...), &out, &errOut); code != 64 {
 			t.Errorf("send %v: exit %d, want 64", args, code)
 		}
 	}
+}
+
+func TestSendMessageFlag(t *testing.T) {
+	messageFiles := func(t *testing.T, dir string) []string {
+		t.Helper()
+		matches, err := filepath.Glob(filepath.Join(dir, "message-*.md"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return matches
+	}
+
+	t.Run("writes one file, sends its text and names it in the row", func(t *testing.T) {
+		r := newSendRig(t, "claude")
+		r.looked(0)
+		text := "short note for executor"
+		code, out, errOut := r.send(r.taskDir, "-m", text)
+		if code != 0 || !strings.Contains(out, "send: landed") {
+			t.Fatalf("exit %d: %q %q", code, out, errOut)
+		}
+		files := messageFiles(t, r.taskDir)
+		if len(files) != 1 {
+			t.Fatalf("message files = %v, want 1", files)
+		}
+		base := filepath.Base(files[0])
+		if matched := regexp.MustCompile(`^message-\d{8}T\d{6}Z\.md$`).MatchString(base); !matched {
+			t.Errorf("filename %q does not match message-<UTC 20060102T150405Z>.md", base)
+		}
+		if got := testkit.Read(t, files[0]); got != text {
+			t.Errorf("file content %q, want %q", got, text)
+		}
+		if got := testkit.Read(t, filepath.Join(r.fake, "sent.txt")); got != text {
+			t.Errorf("sent %q, want %q", got, text)
+		}
+		row := r.onlyRow()
+		if row.Kind != "message" || row.File != files[0] || row.Result != "landed" {
+			t.Errorf("row %+v, want file %q", row, files[0])
+		}
+	})
+
+	t.Run("two in the same second make two files", func(t *testing.T) {
+		r := newSendRig(t, "claude")
+		r.looked(0)
+		// Pre-create the file for this second and the next so both sends collide deterministically.
+		now := time.Now().UTC()
+		for _, off := range []time.Duration{0, time.Second} {
+			p := filepath.Join(r.taskDir, "message-"+now.Add(off).Format("20060102T150405Z")+".md")
+			testkit.Write(t, p, "existing\n")
+		}
+		if code, out, errOut := r.send(r.taskDir, "-m", "first"); code != 0 {
+			t.Fatalf("first exit %d: %q %q", code, out, errOut)
+		}
+		if code, out, errOut := r.send(r.taskDir, "-m", "second"); code != 0 {
+			t.Fatalf("second exit %d: %q %q", code, out, errOut)
+		}
+		rows := r.rows()
+		if len(rows) != 2 {
+			t.Fatalf("rows = %d, want 2: %+v", len(rows), rows)
+		}
+		if rows[0].File == rows[1].File {
+			t.Errorf("both sends used the same file: %q", rows[0].File)
+		}
+		if got := testkit.Read(t, rows[0].File); got != "first" {
+			t.Errorf("first file = %q", got)
+		}
+		if got := testkit.Read(t, rows[1].File); got != "second" {
+			t.Errorf("second file = %q", got)
+		}
+	})
+
+	t.Run("text that looks like a flag is sent verbatim", func(t *testing.T) {
+		r := newSendRig(t, "claude")
+		r.looked(0)
+		for _, text := range []string{"-leading", "--keep-model", "--anyway", "--pause"} {
+			if code, out, errOut := r.send(r.taskDir, "-m", text); code != 0 {
+				t.Fatalf("%q: exit %d: %q %q", text, code, out, errOut)
+			}
+			rows := r.rows()
+			last := rows[len(rows)-1]
+			if got := testkit.Read(t, last.File); got != text {
+				t.Errorf("%q: file = %q", text, got)
+			}
+		}
+	})
+
+	t.Run("blank refuses and writes nothing", func(t *testing.T) {
+		for _, text := range []string{"", "   ", "\t\n"} {
+			r := newSendRig(t, "claude")
+			code, _, errOut := r.send(r.taskDir, "-m", text)
+			if code != 1 || !strings.Contains(errOut, "empty") {
+				t.Errorf("%q: exit %d, stderr %q", text, code, errOut)
+			}
+			if files := messageFiles(t, r.taskDir); len(files) != 0 {
+				t.Errorf("%q: wrote message files %v", text, files)
+			}
+			if _, err := os.Stat(filepath.Join(r.taskDir, "sends.jsonl")); err == nil {
+				t.Errorf("%q: wrote sends.jsonl", text)
+			}
+			if len(r.sends()) != 0 {
+				t.Errorf("%q: reached agent-deck: %v", text, r.sends())
+			}
+		}
+	})
+
+	t.Run("forbidden pairs write nothing", func(t *testing.T) {
+		for _, args := range [][]string{
+			{"--pause", "-m", "hi"},
+			{"--anyway", "-m", "hi"},
+			{"--keep-model", "-m", "hi"},
+		} {
+			r := newSendRig(t, "claude")
+			full := append([]string{args[0], r.taskDir}, args[1:]...)
+			if code, _, _ := r.send(full...); code != 64 {
+				t.Errorf("%v: exit %d, want 64", full, code)
+			}
+			if files := messageFiles(t, r.taskDir); len(files) != 0 {
+				t.Errorf("%v: wrote message files %v", full, files)
+			}
+		}
+	})
 }
 
 // fixRound writes a fix-round-<n>.md with body and returns its path.
