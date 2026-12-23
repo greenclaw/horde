@@ -176,8 +176,9 @@ func spawnSession(main, title, file string, restart bool, stdout, stderr io.Writ
 	return spawnWake(main, s, live, tellPlan{caller: me, text: text}.signed(), "", "its own settings and conversation", stdout, stderr, fail)
 }
 
-// spawnBusy says why the live session s may not be restarted now, "" when agent-deck may try: its last word is restart
-// --if-idle, which looks again under its send lock. me is the calling session, empty outside one.
+// spawnBusy says why the live session s may not be restarted now (the calling session itself, an open menu, or a running
+// session), "" when agent-deck may try: its last word is restart --if-idle, which looks again under its send lock. me is
+// the calling session, empty outside one.
 func spawnBusy(s beckRow, me tellRow) string {
 	if s.ID == me.ID {
 		return fmt.Sprintf("session %s is the calling session itself: another session or the owner restarts it", s.Title)
@@ -207,12 +208,14 @@ func spawnWoke(s beckRow) string {
 	return fmt.Sprintf("; horde spawn woke it at %s, so this order may have reached it already: read agent-deck -p %s session output %s first", at, s.profile, s.ID)
 }
 
-// spawnExisting is horde spawn where the beck's session exists already. A live one is refused (horde tell is the way to
-// it), or with restart restarted, for which the checks below hold too; one that is not live is started and gets the message in file. It must be started under this repository's beck
-// settings, or it would run unrestricted: its path, tool, extra args and instructions file are checked first, and anything
-// else refuses. agent-deck session start keeps them and resumes the conversation, after a stop and after its tmux session
-// was killed (probed 2026-12-20, v1.16.46). The message goes through the send queue, whose landed state is the proof: the
-// answer of session start --message-file says nothing about it.
+// spawnExisting is horde spawn where the beck's session exists already. Two matching sessions are refused. A live one is
+// refused without restart (naming horde tell, --profile when crossing, or the owner outside a session of its profile,
+// plus a spawnWoke hint within 30 minutes), or with restart restarted, for which the checks below hold too; one that is
+// not live is started and gets the message in file. It must be started under this repository's beck settings, or it would
+// run unrestricted: its path, tool, extra args and instructions file are checked first, and anything else refuses.
+// agent-deck session start keeps them and resumes the conversation, after a stop and after its tmux session was killed
+// (probed 2026-12-20, v1.16.46). The message goes through the send queue, whose landed state is the proof: the answer of
+// session start --message-file says nothing about it.
 // crossing: the calling session is in another agent-deck profile than s, so nothing is started and nothing sent.
 func spawnExisting(p beckPlan, found []beckRow, file string, crossing, restart bool, stdout, stderr io.Writer, fail func(string, ...any) int) int {
 	if len(found) > 1 {
@@ -261,8 +264,11 @@ func spawnExisting(p beckPlan, found []beckRow, file string, crossing, restart b
 	return spawnWake(p.main, s, live, string(text), file, p.settings, stdout, stderr, fail)
 }
 
-// spawnWake starts s, a session of main that is not live, or restarts a live one, and sends it text. file holds exactly text, "" when no file does;
-// with says what the session runs with.
+// spawnWake starts s, a session of main that is not live, or restarts a live one (--if-idle, never --force), and sends
+// it text with a fresh idempotency key. file holds exactly text, "" when no file does; with says what the session runs
+// with. When text contains a pasted_content tag or file is empty, the repeat command names an escaped copy under
+// <data dir>/beck/<key>.txt (removed on delivery or a failed/skipped restart). It prints the repeat command before
+// waiting and exits 0 only on delivered; queued starts (nothing sent), skips, and unsettled sends exit 1.
 func spawnWake(main string, s beckRow, live bool, text, file, with string, stdout, stderr io.Writer, fail func(string, ...any) int) int {
 	// a key of this wake's own: agent-deck replays a key for 7 days, and the same text may be a new order tomorrow
 	key := fmt.Sprintf("horde-wake-%s-%d", s.ID, time.Now().UnixNano())

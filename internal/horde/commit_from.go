@@ -37,7 +37,8 @@ type leadFiles struct {
 	stray   []string // temporary files a failed write could not remove
 }
 
-// planFrom reads every file under from and checks it against the globs and the tree; it changes nothing.
+// planFrom reads every file under from (whole files, no deletion or rename; requires a clean tree) and checks it against
+// the globs and the tree before the first write; it changes nothing.
 func planFrom(from, tree string, globs []string) (*leadFiles, error) {
 	files, err := readFrom(from)
 	if err != nil {
@@ -66,7 +67,7 @@ func planFrom(from, tree string, globs []string) (*leadFiles, error) {
 	return l, nil
 }
 
-// check fills l with the files that differ from the tree's and the directories they need.
+// check fills l with the files that differ from the tree's and the directories they need; it refuses when no file differs.
 func (l *leadFiles) check(files []leadFile, tree string) error {
 	var rels []string
 	for i := range files {
@@ -131,7 +132,8 @@ func readFrom(dir string) ([]leadFile, error) {
 	return files, nil
 }
 
-// target checks f's path in the tree component by component, and reads the file there.
+// target checks f's path in the tree component by component (refusing symlinks, non-regular files, and case or Unicode
+// spelling mismatches), and reads the file there.
 func (l *leadFiles) target(f *leadFile) error {
 	parts := strings.Split(f.rel, "/")
 	for i := range parts {
@@ -173,6 +175,7 @@ func (l *leadFiles) target(f *leadFile) error {
 }
 
 // gitFlagged is those of rels flagged assume-unchanged or skip-worktree: git status and git add pass over an edit of one.
+// Flags on other files do not matter and survive unstage.
 func gitFlagged(tree string, rels []string) ([]string, error) {
 	out, err := exec.Command("git", "-C", tree, "ls-files", "-v", "-z").Output()
 	if err != nil {

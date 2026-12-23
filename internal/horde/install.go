@@ -193,7 +193,12 @@ type derived struct {
 	confirmed       bool
 }
 
-// deriveLines derives every profile line init can fill from the files in repoRoot, each with its reason.
+// deriveLines derives every profile line init can fill from the files in repoRoot, each with its reason. Tests and
+// Lint prefer matching GitHub Actions jobs (deriveCIChecks), falling back to go.mod, pyproject.toml, package.json, or
+// TODO with the omitted marker when no fallback exists. Setup comes from the lock file, Ship command is none with an
+// origin remote and merge otherwise (executable ship scripts are only candidates in the marker), Repository size class
+// splits at 2000 tracked files, Migrations takes the first tracked migrations/alembic dir, Dispatcher defaults to on,
+// and Code dirs / Open dirs split tracked top-level entries (docs-like open, the rest closed).
 func deriveLines(repoRoot string) []derived {
 	has := func(p ...string) bool { return repo.FileExists(filepath.Join(append([]string{repoRoot}, p...)...)) }
 	var out []derived
@@ -339,6 +344,15 @@ type hooksSnippet struct {
 // do not name.
 const remoteNotChecked = "not checked: settings an organisation pushes from the claude.ai admin console; if they set allowManagedHooksOnly, these hooks never run"
 
+// runInstall handles `horde install [--dir <bin-dir>] [--claude-dir <claude-dir>] [--print-only]` from any directory.
+// It copies the running binary into --dir (default ~/.local/bin), or without --dir leaves a `horde` already on PATH
+// (such as go install) in place and points the hooks there; installs the delegate skill (planSkill); and merges
+// horde's five hooks (hordeHooks: 10 s timeout, 60 s for stop) into <claude dir>/settings.json (--claude-dir, else
+// repo.ClaudeConfigDir). A settings file that is not a JSON object or has invalid hooks fails with the snippet printed
+// and exit 1 before the binary is copied. When managed settings or a macOS configuration-profile plist sets
+// allowManagedHooksOnly true, it writes no settings and prints the snippet for the administrator (exit 0); an
+// unreadable managed file is named and hooks are written anyway. --print-only still installs the binary and skill,
+// writing no settings. Every exit 0 run ends with pathNote (when needed), checkPrograms lines, and the next command.
 func runInstall(args []string, stdout, stderr io.Writer) int {
 	home, err := os.UserHomeDir()
 	if err != nil {

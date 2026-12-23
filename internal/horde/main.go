@@ -70,7 +70,8 @@ var profileMD string
 //go:embed templates/brief.md
 var briefMD string
 
-// managed files are replaced by a newer template unless they were edited after the last install.
+// managed files are replaced by a newer template unless they were edited after the last install or the installed
+// copy has a higher horde-version than this binary's.
 var managed = []struct{ name, content string }{
 	{"HORDE.md", hordeMD},
 	{"brief-template.md", briefMD},
@@ -219,6 +220,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 func initRepo(dir string) ([]string, error) { return initRepoAsk(dir, nil) }
 
 // initRepoAsk is initRepo; a non-nil ask chooses the values of a new profile's derived lines (a person at a terminal).
+// It creates or updates .horde/ in the main checkout (found through the git common dir, so it works from a worktree),
+// excludes .horde/ through .git/info/exclude, and never touches CLAUDE.md or .gitignore. A new profile.md gets lines
+// from deriveLines marked with `<!-- derived: <why> -->` until confirmed; while any marker remains it prints one line
+// naming Setup, Smoke skill or command, Ship command and Reviewer standard to confirm. On an existing profile.md it
+// removes retired keys (dropRetiredKeys), renames Beck: to Dispatcher: in place (renameBeckKey), and appends missing
+// keys (syncProfile), printing one line per changed key.
 func initRepoAsk(dir string, ask func(tmpl string, lines []derived) []derived) ([]string, error) {
 	common, err := repo.CommonDir(dir)
 	if err != nil {

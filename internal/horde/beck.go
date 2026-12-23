@@ -112,6 +112,8 @@ func beckName(args []string, i int) (part string, next int, ok bool) {
 // quoted or escaped (double quotes, $name, |, ; and > inside single quotes do match); a subagent's Bash honours the same entries. So there is no "git -C" entry: the beck fetches and pushes in the
 // tree itself (a sandboxed git -C fetch or push still reaches the remote through allowRead ~/.ssh), and a profile value with
 // a backtick or $( goes through horde profile set --value-file, a feedback text through horde feedback --file.
+// A running dispatcher picks up a new binary's beckExcluded entries (and an updated role text, including the Docker
+// sentence from beckPlanFirst) only at its next start or `horde dispatcher --on`.
 var beckExcluded = []string{
 	"horde report *", "horde ship *", "horde close *", "horde done *", "horde adopt *", "horde tasks *", "horde status *",
 	"horde send *", "horde take *", "horde feedback *", "horde remind *", "horde launch *", "horde spawn *", "horde allow *", "horde tell *", "horde digest *", "horde version",
@@ -253,6 +255,12 @@ func beckPrepareFirst(main string, m beckMode) (beckPlan, error) {
 
 // beckPlanFirst runs every check on the profile and the tree, on the lists as a classification leaves them, and writes
 // nothing (a profile that is not on disk like that yet passes through a temporary file, since internal/ship reads files).
+// A classifying run treats a TODO Code dirs as empty, keeps .horde first when rewriting a TODO Open dirs, and (with
+// todoOn) reads a TODO Dispatcher/Beck key as on. Explicit none Code dirs refuses in every run, empty or TODO Code dirs
+// only in a run that does not classify (or when classification leaves nothing closed), and Dispatcher: off only without
+// forceOn. Writes are refused when HORDE_BECK_REPO is set unless window is true. The role text adds
+// `gh pr create --head <branch>` only when Ship command is an explicit none, and picks its Docker sentence from
+// dockerPatterns.
 func beckPlanFirst(main string, m beckMode) (beckPlan, error) {
 	p := beckPlan{main: main, id: beckID(main), window: m.window}
 	profile := filepath.Join(main, ".horde", "profile.md")
@@ -409,10 +417,10 @@ func beckConfigDirs() []string {
 }
 
 // beckProjectSettings refuses a start whose settings already reopen what the beck's settings close: settings arrays merge
-// across scopes, so sandbox.excludedCommands there frees a command from the sandbox, and an Edit or Write allow rule is the
-// permission side of the same thing. It reads the user-scope settings.json (Claude Code's $CLAUDE_CONFIG_DIR, else
-// ~/.claude), the main tree's .claude/settings*.json and those one level under .worktrees/ (the depth the deny globs
-// cover). A file it cannot read or parse refuses the start: an unchecked file would fail open.
+// across scopes, so sandbox.excludedCommands there frees a command from the sandbox, and an Edit, Write or NotebookEdit
+// allow rule is the permission side of the same thing. It reads the user-scope settings.json (Claude Code's
+// $CLAUDE_CONFIG_DIR, else ~/.claude), the main tree's .claude/settings*.json and those one level under .worktrees/ (the
+// depth the deny globs cover). A file it cannot read or parse refuses the start: an unchecked file would fail open.
 func beckProjectSettings(main string) error {
 	var files []string
 	for _, pattern := range []string{filepath.Join(main, ".claude", "settings*.json"), filepath.Join(main, ".worktrees", "*", ".claude", "settings*.json")} {
@@ -469,7 +477,8 @@ func beckMatches(entries []string, name string) bool {
 // worktree under .worktrees/ (the sandbox covers Bash and what it starts, the Edit deny rules cover Edit, Write and
 // NotebookEdit), and so are the main checkout's git hooks and config and the restriction's own inputs: the profile and
 // <data dir>/beck. others (beckOthers) are closed to the file tools only: the sandbox's write list already refuses a shell
-// write there.
+// write there. It reopens only ~/.ssh (allowRead), premise-check.json (allowWrite), and enables
+// enableWeakerNetworkIsolation (macOS trust service for gh); env sets HORDE_BECK_REPO, UV_CACHE_DIR and GOCACHE.
 func beckSettings(main, beckDir string, closed, others []string) map[string]any {
 	var deny, edit []string
 	for _, tree := range []string{main, filepath.Join(main, ".worktrees", "*")} {
@@ -649,8 +658,9 @@ func beckAppend(dir string, row []byte) error {
 	return errors.Join(err, f.Close())
 }
 
-// beckSessions are the repository's beck sessions: every beck title (<repo>-beck and each <repo>-<part>-beck), or with part
-// only that beck's title, or with id that session; with a path in the main checkout or under it.
+// beckSessions are the repository's dispatcher sessions: every dispatcher title (<repo>-dispatcher and each
+// <repo>-<part>-dispatcher, plus old -beck titles), or with part only that dispatcher's titles, or with id that session;
+// with a path in the main checkout or under it.
 func beckSessions(main, id, part string, force bool) (*deck.Deck, []deck.DeckSession, error) {
 	d, err := deck.ReadDeck()
 	if err != nil {
@@ -680,6 +690,11 @@ func beckQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
+// runBeck handles `horde dispatcher [--name <part>] [--on|--off [--session <id> [--force]]|--settings-only|--profile <p>]
+// [dir] [-- agent-deck launch flags]`. Old alias `horde beck` calls this after printing beckRenameNote on stderr;
+// internal names keep beck. It launches a coordinator restricted by beckSettings (title <repo>-dispatcher or
+// <repo>-<part>-dispatcher) or switches existing dispatcher sessions on/off via beckSwitch. Only a launch (not --on,
+// --off, or --settings-only) calls beckWarnLeads.
 func runBeck(args []string, stdout, stderr io.Writer) int {
 	var mode, dir string
 	var pass []string
@@ -759,6 +774,10 @@ func runBeck(args []string, stdout, stderr io.Writer) int {
 // beckStart checks the tree and the profile, writes the settings and launches the beck of main titled title in abs with the
 // extra agent-deck flags pass (or only prints the settings path), in the agent-deck profile deck.CallerProfile resolves
 // from profileFlag (foreign: main is another repository, horde spawn; restart: its --restart). Shared by horde beck and horde spawn.
+// For a non-foreign start, an existing session titled <repo>[-<part>]-dispatcher or -beck (any state, beckTitled) is
+// refused with the stop/remove/restart hint, naming horde tell --profile (never raw agent-deck session send) when the
+// caller is in another profile; a message flag (beckMessage) across profiles is also refused. Before launching, it prints
+// beckWarnLeads warnings for other live non-executor coordinators in the repository.
 func beckStart(main, abs, title, profileFlag string, foreign, restart bool, pass []string, settingsOnly bool, stdout, stderr io.Writer, fail func(string, ...any) int) int {
 	abs = repo.RealPath(abs)
 	if abs != main && !strings.HasPrefix(abs, filepath.Join(main, ".worktrees")+string(filepath.Separator)) {
@@ -948,8 +967,12 @@ func beckRestrict(s deck.DeckSession, p beckPlan) error {
 		s.Run(".", "session", "set", s.ID, "instructions-file", p.role))
 }
 
-// beckSwitch flips "Beck:" in the profile and moves the repository's beck sessions: on sets --settings and the role text,
-// off clears both (agent-deck session set), then a live session restarts and its conversation continues.
+// beckSwitch flips Dispatcher (or Beck when no Dispatcher: line exists; not with --name, which leaves the repository-wide
+// key alone) in the profile and moves the repository's dispatcher sessions (old -beck titles included, or the one named
+// by --name or --session): on sets --settings and the role text, off clears both (agent-deck session set), then a live
+// session force-restarts and its conversation continues. It exits 1 without flipping when no session matches, except --on
+// without --session and --name while no dispatcher session exists, which flips the key on, writes an on log row with an
+// empty session, notes that no session was restricted, and names `horde dispatcher <dir>`.
 func beckSwitch(main string, on bool, id, part string, force bool, stdout io.Writer, fail func(string, ...any) int) int {
 	event, value := "off", "off"
 	var p beckPlan

@@ -46,10 +46,19 @@ func endedTask(dir string) string {
 	return fmt.Sprintf("task %s already ended (%s, %s); write the new brief under a new task id", filepath.Base(dir), state, file)
 }
 
-// runLaunch starts an executor session for a task: the only way a beck launches one. It builds the agent-deck command
-// itself (always -w task/<ID>, -location subdirectory, the launch line as -message-file, the harness's wrapper and model),
-// so the beck cannot start an unbriefed or unconfined session through it. An agy executor gets its worktree trusted
-// beforehand, starts without a message (-no-wait) and is sent the launch line as horde send sends it (launch_agy.go).
+// runLaunch starts an executor session for a task: the only way a dispatcher launches one. Before creating anything it
+// checks endedTask, the brief (Methodology, Stage owners, Done when, Placeholder, ticketRefusal, duplicateTicketRefusal,
+// gate.ReviewLineRefusal, gate.CritiqueRefusal, PushBranches against the resolved task branch), existing stop-check.json
+// or report.json, the harness/model/effort (agy checks executor.AgyModelCheck and refuses --effort),
+// worktreeBranchPrefix, existingSession, existingWorktree, and launchBranch. For agy it also requires branch
+// feature/task/<ID> or task/<ID> and no stale status.json head, trusts the worktree (trustAgyWorkspace), launches
+// `-c antigravity` with `--dangerously-skip-permissions -no-wait` and no `-message-file`, and sends launch.txt via
+// executor.RunSend after the HEAD check. It builds the agent-deck command itself (always -w task/<ID>, -location
+// subdirectory, harness wrapper when present or kimi-k3-env for kimi, -no-transition-notify), writes launch.json
+// (writeLaunchRecord) once started/queued or on timeout, prints reportMissingIDs (stdout) and reportGlobs (stderr),
+// checks the worktree HEAD matches Base (MISMATCH names the cleanup commands with `-p`), handles queued launches
+// (launch-queued.json for claude/kimi; resend line only for agy), and calls deck.TransitionNotifyOn for non-queued
+// claude/kimi launches.
 func runLaunch(args []string, stdout, stderr io.Writer) int {
 	var task, harness, model, effort, profileFlag string
 	for i := 0; i < len(args); i++ {
@@ -403,8 +412,9 @@ func writeLaunchRecord(dir, harness, model, session, title, profile string, stde
 	}
 }
 
-// launchBranch checks the task branch against the brief's Base before anything is created: tip is the commit the
-// executor's worktree must start at, create says horde must create the branch there, msg is a refusal.
+// launchBranch checks the task branch against the brief's Base before anything is created: fetches origin (warning on
+// error), verifies Base resolves to a commit, refuses a branch held by a checked-out or stale prunable worktree, and
+// returns tip (creating at Base or reusing a branch on Base). msg is a refusal.
 func launchBranch(main, base, branch string, stderr io.Writer) (tip string, create bool, msg string) {
 	if base == "" {
 		return "", false, "brief has no Base commit"
@@ -530,7 +540,9 @@ func ownerNote() string {
 	return ""
 }
 
-// existingWorktree is the refusal for the path agent-deck would create the task's worktree at, already present.
+// existingWorktree is the refusal for the path agent-deck would create the task's worktree at, already present. It lists
+// git worktrees first, printing `git worktree remove` with ownerNote for a registered worktree or `trash` for a
+// non-worktree path.
 func existingWorktree(main, path string) string {
 	wts, err := repo.GitOut("-C", main, "worktree", "list", "--porcelain")
 	if err != nil { // never call a path "not a git worktree" unproven: it may hold uncommitted work

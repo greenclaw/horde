@@ -51,10 +51,14 @@ func (p tellPlan) signed() string {
 	return "[horde tell from " + p.caller.Title + "]\n" + p.text
 }
 
-// runTell delivers a message file to one live Claude session, of the caller's own agent-deck profile or, with --profile, of
-// another one: then every check of borderRefusal comes first and each attempt is a row in tell.jsonl. A dispatcher runs it
-// outside its sandbox (beckExcluded), where agent-deck can write its state. Never a task executor: executors get messages
-// through horde send, which keeps sends.jsonl and its checks.
+// runTell delivers a short text (-m, refused with --profile before anything else with exit 64, capped at 64 KiB with one
+// trailing \n or \r\n trimmed) or a message file (--message-file, repo.ReadCheckedFile under the main checkout) to one live
+// Claude session of the caller's own agent-deck profile or, with --profile, of another one: then every check of
+// borderRefusal comes first and each attempt is a row in tell.jsonl. The message key hashes caller id, target id and text
+// sha256 (same text replays for 7 days, including failures). It waits up to tellWait for landed, printing `tell: delivered
+// to <title>` or exit 1 with uncertain/failed (rerun checks without resending). A dispatcher runs it outside its sandbox
+// (beckExcluded), where agent-deck can write its state. Never a task executor: executors get messages through horde send,
+// which keeps sends.jsonl and its checks.
 func runTell(args []string, stdout, stderr io.Writer) int {
 	deadline := time.Now().Add(crossLimit)
 	var title, file, msg, profile string
@@ -211,7 +215,9 @@ func runTell(args []string, stdout, stderr io.Writer) int {
 // tellPlainRe is a result without a path or a quoted answer: an error text holds a colon or a slash.
 var tellPlainRe = regexp.MustCompile(`^(uncertain \(|failed: )[\w ,.-]*\)?$`)
 
-// tellPrepare finds the two sessions, reads the message and runs every check; it sends and logs nothing. A refusal is the
+// tellPrepare finds the two sessions, reads the message and runs every check; it sends and logs nothing. It refuses a
+// missing or ambiguous title in the target profile (without naming other profiles), the caller itself, non-Claude tools,
+// non-live sessions (confirming a non-live status_source via tmux), and task executors (tellExecutor). A refusal is the
 // second answer, "" when the message may go. profile is the --profile value, "" for the caller's own; known gets the plan
 // each time more of it is known.
 func tellPrepare(title, file, msg string, hasMsg bool, profile string, deadline time.Time, known func(tellPlan), stderr io.Writer) (p tellPlan, refused string) {

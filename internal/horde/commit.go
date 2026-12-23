@@ -25,6 +25,16 @@ import (
 
 const commitUsage = "usage: horde commit <task dir> -m <message> [--from <dir>]"
 
+// runCommit handles `horde commit <task dir> -m <message> [--from <dir>]` for a lead outside the dispatcher's sandbox
+// (with HORDE_BECK_REPO set it refuses before any git call). It checks stop-check.json, confirms the tree is the task
+// branch's worktree, rejects a repo-local filter/merge driver or any nested repository/submodule, ensures HEAD passes
+// ship.PostAcceptRefusal and every changed or untracked path matches Post-accept paths, and disables hooks, fsmonitor,
+// pager and signing for every git call (commitGitConfig, --no-verify). It restores the index on failed add/commit and
+// never pushes. With --from <dir> (whole files, no deletion/rename, clean tree required) it checks everything first
+// (planFrom), writes via os.Root, confirms git add staged exactly those files, rolls back files/dirs/index on failure
+// or SIGINT/SIGTERM/SIGHUP before commit (naming any stray .horde-commit-<pid>.tmp or unrecovered path), leaves HEAD
+// alone and names both heads if git commit moved HEAD before failing, and prints numstat lines on success. When the
+// parent was already seen (executor.SeenHead), the new commit is recorded via executor.RecordSeenHead.
 func runCommit(args []string, stdout, stderr io.Writer) int {
 	task, msg, from, ok := commitArgs(args)
 	if !ok {

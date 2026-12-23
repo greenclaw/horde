@@ -107,7 +107,8 @@ func managedHooksOnly(dir string) (string, []string) {
 	return setBy, unreadable
 }
 
-// hordeHooks is the hook set horde needs, in the snippet's form, for the binary at bin.
+// hordeHooks is the hook set horde needs, in the snippet's form, for the binary at bin (timeouts: 10 s, Stop and
+// SubagentStop 60 s). A binary path containing any character outside [A-Za-z0-9/._+-] is single-quoted.
 func hordeHooks(bin string) hooksSnippet {
 	if strings.ContainsFunc(bin, func(r rune) bool {
 		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("/._-+", r))
@@ -135,8 +136,9 @@ type settingsPlan struct {
 	data   []byte // nil: nothing to change
 }
 
-// planSettings reads path and merges the hooks of want into it. A file that does not parse as a JSON object, or
-// whose hooks are not shaped as Claude Code reads them, is an error: install never writes it.
+// planSettings reads path (writing through a symlink; a dangling symlink is refused) and merges the hooks of want into
+// it. A file that does not parse as a JSON object, or whose hooks are not shaped as Claude Code reads them, is an error:
+// install never writes it.
 func planSettings(path string, want hooksSnippet) (settingsPlan, error) {
 	p := settingsPlan{path: path, mode: 0o600}
 	if fi, err := os.Lstat(path); err == nil && fi.Mode()&os.ModeSymlink != 0 {

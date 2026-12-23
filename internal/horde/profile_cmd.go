@@ -128,6 +128,13 @@ func profileKey(key string) string {
 	return strings.TrimSpace(profileMarkRe.ReplaceAllString(key, ""))
 }
 
+// runProfile handles `horde profile set <key> <value...>|--value-file <file> [--dir <dir>]`. It rewrites one key of the
+// main checkout's .horde/profile.md (preserving label and comments except `<!-- derived: ... -->`, or appending a
+// missing key), reading --value-file via repo.ReadCheckedFile (from the caller's own repo when targeting another repo)
+// so values holding backticks or `$(` avoid staying sandboxed. Open to a dispatcher for its own repository only;
+// another repository while HORDE_BECK_REPO is set accepts guarded keys only and always opens the owner's window, even
+// for `none`. Dispatcher and Beck are refused, naming `horde dispatcher --on|--off` and `horde allow`. Each change logs
+// a profile-set row via profileLog when the repository has a dispatcher settings file.
 func runProfile(args []string, stdout, stderr io.Writer) int {
 	// --dir is read only at the end, where the usage puts it, so a value may hold the word
 	dir, rest := ".", args
@@ -217,8 +224,11 @@ type profileChange struct {
 	after, old             string // the profile text to write, the value it replaces
 }
 
-// check makes the text to write and reads the new value back with the code that later uses it. With the repository's
-// dispatcher on, the plan of its start on that text must pass too: a yes must not leave it refusing. It writes nothing.
+// check makes the text to write and reads the new value back with the code that later uses it (dockerPatterns,
+// repo.ParsePostAcceptPaths with path.Match, repo.ParseRegenerable, beckEntryCheck, checkShip). It refuses TODO,
+// non-lowercase none, comments (<!--), reader spelling mismatches, and surrounding quotes on command or path keys.
+// With the repository's dispatcher on, beckPlanFirst must pass on that text too: a yes must not leave it refusing.
+// It writes nothing.
 func (c *profileChange) check() (plan *beckPlan, err error) {
 	switch {
 	case strings.HasPrefix(c.value, "TODO") || strings.EqualFold(c.value, "none") && c.value != "none":
@@ -374,7 +384,9 @@ func profileAsk(c profileChange, stdout, stderr io.Writer) int {
 	return x.code
 }
 
-// prepare finds who asks, checks the change and makes what the window shows of it.
+// prepare finds who asks (refusing a non-sessionOwn repository that has a session in another agent-deck profile via
+// otherProfile), refuses hidden characters, tabs or joiners, checks the change, and builds the window text showing the
+// caller, path, key, old/new values, key description, and restart note when the dispatcher is on.
 func (c *profileChange) prepare(stderr io.Writer) (profile string, me tellRow, who, caption, window string, err error) {
 	fail := func(err error) (string, tellRow, string, string, string, error) { return "", me, "", "", "", err }
 	if profile, me, err = askingSession(stderr); err != nil {
@@ -428,8 +440,9 @@ func (c *profileChange) prepare(stderr io.Writer) (profile string, me tellRow, w
 	return profile, me, who, caption, window, nil
 }
 
-// apply writes the key after the owner's yes, then the settings and role files of a dispatcher that is on. restart: the key
-// goes into those files, so a running dispatcher needs one.
+// apply re-runs check and requires unchanged profile bytes after the owner's yes, writes the key, then writeSettings
+// for a dispatcher that is on (a failure there prints that the key was written and exits 1). restart is true for keys
+// that go into those files (all except Post-accept paths and Regenerable), so live dispatchers need a restart.
 func (c profileChange) apply(me tellRow, stdout io.Writer) (code int, restart bool) {
 	stop := func(format string, a ...any) (int, bool) {
 		fmt.Fprintf(stdout, "profile: refused "+format+"; nothing was written\n", a...)

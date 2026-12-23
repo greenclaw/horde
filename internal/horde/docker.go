@@ -26,6 +26,7 @@ import (
 const dockerUsage = "usage: horde docker list | stop <container>... | remove <container, image name:tag, volume or network>..."
 
 const (
+	// dockerLimit bounds each docker call except stop.
 	dockerLimit     = 30 * time.Second
 	dockerStopLimit = 60 * time.Second // docker itself waits 10 s before it kills
 )
@@ -98,6 +99,10 @@ type dockerTarget struct {
 	autoRemove     bool   // a container's: docker deletes it when it stops
 }
 
+// runDocker handles `horde docker list | stop <container>... | remove <container, image name:tag, volume or network>...`
+// (open to a dispatcher via `horde docker *` in beckExcluded; raw docker stays sandboxed). It operates on the cwd's
+// repository (with HORDE_BECK_REPO set, only that one), checks all names before the first change, never passes force,
+// volume or prune flags, and records every stop and remove (refused ones too) in <data dir>/beck/log.jsonl via dockerLog.
 func runDocker(args []string, stdout, stderr io.Writer) int {
 	if !(len(args) == 1 && args[0] == "list" || len(args) > 1 && (args[0] == "stop" || args[0] == "remove")) {
 		fmt.Fprintln(stderr, dockerUsage)
@@ -132,8 +137,10 @@ func runDocker(args []string, stdout, stderr io.Writer) int {
 	return code
 }
 
-// dockerDo runs one command. Its error starts with "refused" when nothing was changed because a check said no, and with
-// "failed" when docker did; notes say what else went or cannot be brought back, with or without an error.
+// dockerDo runs one command on main (refusing another repo while HORDE_BECK_REPO is set, refusing foreign names before
+// calling docker, checking all names before the first change, and naming done and not-tried items on partial failure).
+// Its error starts with "refused" when nothing was changed because a check said no, and with "failed" when docker did;
+// notes say what else went or cannot be brought back, with or without an error.
 func dockerDo(main, verb string, names []string, stdout io.Writer) (notes []string, err error) {
 	// horde docker runs outside the dispatcher's sandbox: without this another repository's patterns would be at hand
 	if own := os.Getenv(beckRepoEnv); own != "" && !repo.SamePath(own, main) {
@@ -203,7 +210,9 @@ func dockerDo(main, verb string, names []string, stdout io.Writer) (notes []stri
 	return notes, nil
 }
 
-// dockerPatterns are the name patterns of the profile's Docker key; an error says why the commands are closed.
+// dockerPatterns are the name patterns of the profile's Docker key (`clean-up <pattern>[, <pattern>...]`; missing, none,
+// or TODO refuses). Patterns allow [A-Za-z0-9_./*-] plus a registry `:port/`, require at least 4 characters before the
+// first `*`, and reject dockerSharedNames; one bad pattern refuses every command.
 func dockerPatterns(profile string) ([]string, error) {
 	v := profileField(profile, "Docker")
 	if v == "" || strings.EqualFold(v, "none") || strings.HasPrefix(v, "TODO") {
@@ -263,7 +272,10 @@ func dockerRepository(name string) string {
 	return name
 }
 
-// dockerCheck finds what name is and says why verb may not touch it.
+// dockerCheck accepts exact names only (no options, ids, globs or digests), finds what name is, and says why verb may
+// not touch it: running containers on remove, `--rm` running containers with an anonymous volume on stop (notes container
+// removal otherwise), ambiguous kinds or duplicate names, non-task volumes/networks, in-use resources (dockerUsed), and
+// networks with endpoints (dockerEndpoints). For a volume it records CreatedAt.
 func dockerCheck(patterns []string, verb, name string, st dockerState) (dockerTarget, error) {
 	var found []dockerTarget
 	for _, c := range st.containers {
@@ -376,9 +388,10 @@ func dockerEndpoints(t dockerTarget) error {
 	return nil
 }
 
-// dockerAct acts on the id that was checked, so a name taken over in between redirects nothing, and never with force:
-// docker's own refusal (started meanwhile, in use) stands. An image that has other names by now goes by name, since its id
-// means all of them, and so does a volume, which has no id.
+// dockerAct acts on the id that was checked, so a name taken over in between redirects nothing, and never with force,
+// volumes or prune flags (`rmi --no-prune`): docker's own refusal stands. It re-checks stopped-container use on networks
+// and image names before removal; an image with other names goes by name, and a volume must match its checked CreatedAt.
+// Docker's error text (dockerSaid) is withheld on non-container removals because it can name another project's container.
 func dockerAct(patterns []string, verb string, t dockerTarget) error {
 	var err error
 	switch {
@@ -431,6 +444,8 @@ type dockerSaid string
 
 func (s dockerSaid) Error() string { return string(s) }
 
+// dockerList prints this project's containers, tagged images, and task-pattern volumes/networks, counting foreign items
+// and untagged images without naming them (untagged images are not covered by horde docker stop/remove).
 func dockerList(patterns []string, st dockerState, stdout io.Writer) error {
 	w := tabwriter.NewWriter(stdout, 0, 0, 2, ' ', 0)
 	used, own, tagged, untagged := map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}

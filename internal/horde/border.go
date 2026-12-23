@@ -54,7 +54,10 @@ type border struct {
 	Projects []string `json:"shared_projects"` // main checkouts
 }
 
-// readBorder reads borderFile, which counts only when nobody but root can have written it.
+// readBorder reads borderFile, which counts only when nobody but root can have written it: rejects a missing, unreadable
+// or malformed file, a symlink or other non-regular borderFile, non-root ownership or group/world write bits on
+// borderFile or its directory, and checks protected_profile, absolute non-root protected_dir, positive max_chars, and
+// absolute shared_projects entries.
 func readBorder() (border, error) {
 	var b border
 	for _, p := range []string{filepath.Dir(borderFile), borderFile} {
@@ -103,8 +106,10 @@ func readBorder() (border, error) {
 }
 
 // borderRefusal says why p's text may not cross from profile p.from to p.to, "" when it may. It is the one place with the
-// border checks, all of them before anything is sent; no answer holds the text, a finding or a path of the other side.
-// Threat model: a careless agent, not a cheating one.
+// border checks, all of them before anything is sent, in order: readBorder, protected profile, shared_projects,
+// plainTitle, hiddenAt, max_chars, leakRefusal, then (leaving the protected profile only) namedAt on caller title and
+// text, and askOwner. No answer holds the text, a finding or a path of the other side. Threat model: a careless agent,
+// not a cheating one.
 func borderRefusal(p tellPlan, deadline time.Time, stderr io.Writer) string {
 	b, err := readBorder()
 	if err != nil {
@@ -154,7 +159,8 @@ func borderRefusal(p tellPlan, deadline time.Time, stderr io.Writer) string {
 	return ""
 }
 
-// plainTitle: one line, no control or invisible formatting character (a direction mark reorders the line), of sane length.
+// plainTitle: at most 200 characters, one line, no control or invisible formatting character (a direction mark reorders
+// the line).
 func plainTitle(title string) bool {
 	return utf8.RuneCountInString(title) <= 200 && !strings.ContainsFunc(title, func(r rune) bool {
 		return unicode.In(r, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp) || hidden(r)

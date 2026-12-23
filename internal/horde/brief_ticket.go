@@ -39,8 +39,9 @@ var ticketPlaceholders = []string{"<board link or none>", "<board link, or none;
 	"<board link or t:#N, or none; with a Board in the profile: none - <why>>"}
 
 // ticketRefusal is launch's and adopt's ticket check: a header Ticket that is a bare #N is refused (owner 2026-12-15:
-// t:#N, pr:#N or owner/repo#N); with a Board in the main checkout's profile, a brief whose header Ticket is empty,
-// none or the template placeholder is refused too; "none - <why>" and any other value pass.
+// t:#N, pr:#N or owner/repo#N); an unreadable .horde/profile.md refuses (a missing one passes); with a Board in the main
+// checkout's profile, a brief whose header Ticket is empty, none or the template placeholder is refused too; "none -
+// <why>" and any other value pass.
 func ticketRefusal(main string, brief []byte) string {
 	if m := ticketBareRe.FindStringSubmatch(ticketValue(brief)); m != nil {
 		n := m[1]
@@ -99,8 +100,9 @@ func ticketless(brief []byte) bool {
 }
 
 // duplicateTicketRefusal refuses a brief whose normalized header Ticket matches another unfinished task
-// in <main>/.horde/tasks. Unreadable briefs of other tasks print one warning line on stderr and are skipped;
-// missing brief.md files are skipped silently.
+// in <main>/.horde/tasks. It skips the task's own directory (repo.SamePath) and finished tasks (ship.TaskState);
+// refuses an unreadable .horde/tasks directory (a missing one passes); prints a stderr warning and skips entries
+// with a non-ENOENT os.Stat error or an unreadable brief.md; and skips missing brief.md files silently.
 func duplicateTicketRefusal(prefix, main, taskDir string, brief []byte, stderr io.Writer) string {
 	var originRead bool
 	var originSlug string
@@ -166,8 +168,12 @@ func duplicateTicketRefusal(prefix, main, taskDir string, brief []byte, stderr i
 	return ""
 }
 
-// ticketKey returns the normalized comparison key for a brief's header Ticket, or "" when it is never compared.
-// origin is called only when the value is t:#N.
+// ticketKey returns the normalized comparison key for a brief's header Ticket, or "" when it is never compared
+// (empty, placeholder, or starting with none). It cuts before Base: when Lead session: is absent, normalizes GitHub
+// issue URLs (trailing slash, query or fragment dropped), `[GitHub ]owner/repo#N`, and t:#N (via origin when on
+// github.com; origin is called only for t:#N) to lowercase `owner/repo#N`, ignoring trailing text after the
+// reference. pr:#N and other text are compared as written with whitespace collapsed and case ignored, cutting at
+// `,` or `;` only when the text before it is a single token with no space or tab.
 func ticketKey(brief []byte, origin func() string) string {
 	v := ticketValue(brief)
 	if loc := ticketBaseEndRe.FindStringIndex(v); loc != nil {
