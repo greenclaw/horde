@@ -1,9 +1,12 @@
 package horde
 
 import (
+	"crypto/sha1"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -56,12 +59,12 @@ func TestRecordStartedTreeMovedDuringTheCheck(t *testing.T) {
 	}
 }
 
-// Docs-only commits during the check: a pass stands as passCarries lets it, a fail and the check docs do not.
+// Docs-only commits during the check: a pass and a fail both stand, the check docs does not.
 func TestRecordStartedDocsOnlyCommitBetween(t *testing.T) {
 	for _, c := range []struct {
 		check, result string
 		ok            bool
-	}{{"smoke", "pass", true}, {"smoke", "fail", false}, {"docs", "pass", false}} {
+	}{{"smoke", "pass", true}, {"smoke", "fail", true}, {"docs", "pass", false}, {"docs", "fail", false}} {
 		t.Run(c.check+" "+c.result, func(t *testing.T) {
 			r := newShipGateRig(t, startedProfile)
 			started := r.headSHA
@@ -161,5 +164,109 @@ func TestRecordStartedDirtyTree(t *testing.T) {
 	testkit.Git(t, r.worktree, "checkout", "-q", "b.txt")
 	if code, out := r.record("smoke", "pass", "ok\n"); code != 0 {
 		t.Fatalf("clean but for an ignored file: %d %s", code, out)
+	}
+}
+
+// A fail begun before the lead's docs commit replaces the older pass from the same head: the gate sends it as a fix
+// round instead of shipping over it.
+func TestRecordStartedFailOverAnOlderPass(t *testing.T) {
+	for _, reclaim := range []bool{false, true} {
+		t.Run(map[bool]string{false: "tip", true: "new claim"}[reclaim], func(t *testing.T) {
+			r := newShipGateRig(t, shipOn+"Lead checks before ship: smoke\nPost-accept paths: docs/**\n")
+			r.setBrief("session", "none")
+			r.answered()
+			started := r.headSHA
+			r.mustRecord("smoke", "pass", "ok\n")
+			if reclaim {
+				r.commitFiles("docs: a", "docs/a.md")
+				r.claim(3 * time.Second)
+			} else {
+				r.hordeCommit("docs/a.md")
+			}
+			if code, out := r.recordFrom("smoke", "fail", "500 on /orders\n", "--started", started); code != 0 {
+				t.Fatalf("%d %s", code, out)
+			}
+			if rec := r.preshipRecord("smoke"); rec.Result != "fail" || rec.Head != r.treeHead() || rec.Started != started {
+				t.Errorf("%+v", rec)
+			}
+			if code, out, last := r.gate(); code != 0 || last != "gate: fix round 1 sent (1 findings)" || r.shipLog() != "" {
+				t.Fatalf("%d %s", code, out)
+			}
+		})
+	}
+}
+
+// A changed submodule is uncommitted work also when the repository's config or .gitmodules tells git to ignore it.
+func TestRecordStartedDirtySubmodule(t *testing.T) {
+	gitIdentity(t)
+	r := newShipGateRig(t, startedProfile)
+	sub := filepath.Join(r.worktree, "sub")
+	testkit.Git(t, r.worktree, "init", "-q", sub)
+	testkit.Write(t, filepath.Join(sub, "s.txt"), "s\n")
+	testkit.Git(t, sub, "add", ".")
+	testkit.Git(t, sub, "commit", "-q", "-m", "s")
+	testkit.Write(t, filepath.Join(r.worktree, ".gitmodules"), "[submodule \"sub\"]\n\tpath = sub\n\turl = ./sub\n\tignore = all\n")
+	testkit.Git(t, r.worktree, "add", "-f", ".gitmodules", "sub")
+	testkit.Git(t, r.worktree, "commit", "-q", "-m", "feat: sub")
+	testkit.Git(t, r.worktree, "config", "diff.ignoreSubmodules", "all")
+	r.headSHA = r.treeHead()
+	r.claim(3 * time.Second)
+	testkit.Write(t, filepath.Join(sub, "s.txt"), "edit\n")
+	code, out := r.record("smoke", "pass", "ok\n")
+	r.noRecord(code, out, "(sub)")
+	testkit.Git(t, sub, "checkout", "-q", "s.txt")
+	if code, out := r.record("smoke", "pass", "ok\n"); code != 0 {
+		t.Fatalf("clean submodule: %d %s", code, out)
+	}
+}
+
+// git status only warns about a directory it cannot read and exits 0: that tree is not known to be clean.
+func TestRecordStartedUnreadableDirectory(t *testing.T) {
+	r := newShipGateRig(t, startedProfile)
+	dir := filepath.Join(r.worktree, "locked")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, filepath.Join(dir, "n.go"), "x\n")
+	if err := os.Chmod(dir, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(dir, 0o755) })
+	code, out := r.record("smoke", "pass", "ok\n")
+	r.noRecord(code, out, "cannot tell", "locked")
+}
+
+// The sha the gate prints is long enough to be the only one: here another commit shares its first 7 characters.
+func TestRecordStartedPrintedShaIsUnambiguous(t *testing.T) {
+	r := newShipGateRig(t, "Ship command: make ship\nLead checks before ship: smoke\n")
+	r.setBrief("session", "none")
+	base, _, _ := strings.Cut(testkit.Git(t, r.worktree, "cat-file", "commit", "HEAD"), "\n\n")
+	seen, pair := map[string]string{}, [2]string{}
+	for i := 0; pair[0] == ""; i++ { // a birthday search: some 16000 commits for 28 bits
+		body := base + "\n\ntwin " + strconv.Itoa(i) + "\n"
+		sha := fmt.Sprintf("%x", sha1.Sum([]byte("commit "+strconv.Itoa(len(body))+"\x00"+body)))
+		if other, ok := seen[sha[:7]]; ok {
+			pair = [2]string{other, body}
+		}
+		seen[sha[:7]] = body
+	}
+	for _, body := range pair {
+		f := filepath.Join(t.TempDir(), "commit")
+		testkit.Write(t, f, body)
+		r.headSHA = testkit.Git(t, r.worktree, "hash-object", "-t", "commit", "-w", f)
+	}
+	testkit.Git(t, r.worktree, "reset", "-q", "--hard", r.headSHA)
+	r.claim(0)
+	r.answered()
+	code, out, last := r.gate()
+	_, printed, ok := strings.Cut(strings.TrimSuffix(last, ")"), " --started ")
+	if code != 3 || !ok || len(printed) < 8 || !strings.HasPrefix(r.headSHA, printed) {
+		t.Fatalf("%q: %d %s", printed, code, out)
+	}
+	if code, out := r.recordFrom("smoke", "pass", "ok\n", "--started", r.headSHA[:7]); code != 1 || !strings.Contains(out, "ambiguous") {
+		t.Errorf("7 characters: %d %s", code, out)
+	}
+	if code, out := r.recordFrom("smoke", "pass", "ok\n", "--started", strings.ToUpper(printed)); code != 0 {
+		t.Errorf("the printed sha in upper case: %d %s", code, out)
 	}
 }

@@ -8,12 +8,12 @@ package gate
 
 import (
 	"cmp"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -29,7 +29,7 @@ const recordUsage = "usage: horde gate --record <check> <task dir> pass|fail <fi
 // checkNameRe is a lead check's name; it is also a file name under preship/.
 var checkNameRe = regexp.MustCompile(`^[a-z0-9-]+$`)
 
-// startedRe is a commit sha as --started takes it, abbreviated to 7 characters or more.
+// startedRe is a commit sha as --started takes it, abbreviated to 7 characters or more, in lower case.
 var startedRe = regexp.MustCompile(`^[0-9a-f]{7,64}$`)
 
 // PreshipRecord is <task dir>/preship/<check>.json: the lead's result of one check on one head.
@@ -191,7 +191,11 @@ func (g *gateRun) awaiting(check string, rec PreshipRecord) string {
 			}
 		}
 	}
-	return fmt.Sprintf("lead check %s on %.7s: %s%s; run it (--started is true only for a run begun after this line on that head: repeat an earlier or a refused run), then horde gate --record %s %s pass|fail <notes file> --started %.7s", check, g.head, why, what, check, g.dir, g.head)
+	short, err := repo.GitOut("-C", g.tree, "rev-parse", "--short=7", g.head) // longer where 7 characters are ambiguous
+	if err != nil {
+		short = g.head
+	}
+	return fmt.Sprintf("lead check %s on %.7s: %s%s; run it (--started is true only for a run begun after this line on that head: repeat an earlier or a refused run), then horde gate --record %s %s pass|fail <notes file> --started %s", check, g.head, why, what, check, g.dir, short)
 }
 
 // leadFinding is one finding of a failed check: [smoke] and [docs] by name, [check] <name>: for any other; the notes'
@@ -215,6 +219,7 @@ func leadFinding(check, text string) string {
 // startedAt is the full sha of the commit --started names in tree. A ref spelled like a sha is refused: git would take
 // it before the abbreviation.
 func startedAt(tree, sha string) (string, error) {
+	sha = strings.ToLower(sha)
 	if !startedRe.MatchString(sha) {
 		return "", errors.New("not a commit sha of 7 characters or more")
 	}
@@ -228,14 +233,19 @@ func startedAt(tree, sha string) (string, error) {
 	return full, nil
 }
 
-// uncommitted are the modified and the untracked, not ignored, files of tree.
+// uncommitted are the modified and the untracked, not ignored, files of tree, a changed submodule included whatever the
+// repository's config says. git only warns about what it cannot read (a directory without permission) and exits 0, so
+// anything it says on stderr is an error here.
 func uncommitted(tree string) ([]string, error) {
 	// not repo.GitOut: its trim would eat the first entry's leading space
-	out, _, err := gitRun(context.Background(), tree, nil, "--no-optional-locks", "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all")
-	if err != nil {
-		return nil, err
+	cmd := exec.Command("git", "-C", tree, "--no-optional-locks", "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=none")
+	var said strings.Builder
+	cmd.Stderr = &said
+	out, err := cmd.Output()
+	if err != nil || said.Len() > 0 {
+		return nil, fmt.Errorf("cannot tell whether it is clean: git status: %s", cmp.Or(strings.TrimSpace(said.String()), fmt.Sprint(err)))
 	}
-	files := zPaths(out)
+	files := zPaths(string(out))
 	for i, e := range files {
 		files[i] = e[min(3, len(e)):] // "XY path"
 	}
@@ -244,9 +254,9 @@ func uncommitted(tree string) ([]string, error) {
 
 // runRecord is `horde gate --record`: the lead's result of one lead check on the task's accepted head. The check runs for
 // long on the executor's tree, so --started names the head it began on, and the result is refused unless that is the
-// tree's HEAD now or, for a pass, a head from which passCarries carries it there. HEAD, not the record's head: a pass on
+// tree's HEAD now or a head from which resultCarries carries it there. HEAD, not the record's head: a pass on
 // a post-accept tip or a regenerated merge is stored under the claimed head. A tree with uncommitted files is refused
-// too: the check ran on code no commit holds. Edits made and undone during the run cannot be seen here, nor whether
+// too, and one git cannot read whole: the check ran on code no commit holds. Edits made and undone during the run cannot be seen here, nor whether
 // --started is true. A refusal writes nothing.
 func runRecord(args []string, stdout, stderr io.Writer) int {
 	if len(args) != 4 && (len(args) != 6 || args[4] != "--started") || args[2] != "pass" && args[2] != "fail" {
@@ -339,7 +349,7 @@ func runRecord(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return refuse("--started %q: %s", args[5], repo.OneLine(err.Error(), 200))
 	}
-	if started != at && !passCarries(sc.Tree, check, PreshipRecord{Result: result, Head: started}, at, globs) {
+	if started != at && !resultCarries(sc.Tree, check, started, at, globs) {
 		return refuse("the check began on %.7s and the executor's tree is now at %.7s: the result may mix both; run the check again on %.7s", started, at, at)
 	}
 	rec := PreshipRecord{Check: check, Result: result, Head: head, MadeOn: madeOn, Started: started, File: file, SHA256: report.FileSum(file), TS: time.Now().UTC().Format(time.RFC3339)}
