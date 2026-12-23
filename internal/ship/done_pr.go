@@ -124,6 +124,11 @@ func (l leftover) originGitHub() (name, owner string, err error) {
 	if err != nil {
 		return "", "", err
 	}
+	return parseOrigin(url)
+}
+
+// parseOrigin is originGitHub for a URL already read.
+func parseOrigin(url string) (name, owner string, err error) {
 	m := githubURLRe.FindStringSubmatch(url)
 	if m == nil {
 		return "", "", fmt.Errorf("origin's URL %q names no HOST/OWNER/REPO for gh", url)

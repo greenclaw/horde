@@ -78,7 +78,7 @@ type leftover struct {
 	head             string // the commit the stop check recorded
 	session          deck.DeckSession
 	into             string // horde done --into: a branch the work reached, tried after the brief's base
-	proven           bool   // set by deleteBranch: the merge was proven and the branch deleted
+	proven           bool   // the merge is proven, or the branch is already gone and ship.json says ok
 }
 
 // cleanup removes a finished session-mode task's agent-deck session and worktree, and its branch when the merge is
@@ -90,7 +90,7 @@ func cleanup(task string, w io.Writer) bool {
 }
 
 // cleanupInto is cleanup with the branch the work reached (horde done --into) as one more proof for the merge; proven:
-// the task branch was deleted on a proof.
+// as leftover.proven.
 func cleanupInto(task, into string, w io.Writer) (proven, ok bool) {
 	return cleanupRun(task, into, false, w)
 }
@@ -136,6 +136,9 @@ func cleanupRun(task, into string, onlyMerged bool, w io.Writer) (recorded, clea
 		l.head = recordedHead(task)
 	}
 	l.into = into
+	if l.branch == "" { // nothing left to prove the merge on: an ok record stands
+		l.proven = shippedOK(task)
+	}
 	left := l.remove(base, say)
 	recorded = recorded || l.proven
 	if !wrote {
@@ -159,6 +162,13 @@ func briefBaseLine(brief []byte) (base, sha string) {
 		sha = m[1]
 	}
 	return base, sha
+}
+
+// shippedOK reports whether the task's ship.json records a successful ship.
+func shippedOK(task string) bool {
+	var rec ShipRecord
+	data, err := os.ReadFile(filepath.Join(task, "ship.json"))
+	return err == nil && json.Unmarshal(data, &rec) == nil && rec.OK
 }
 
 // recordedHead is the head of the task's ship.json when it is a commit id, else "".
@@ -378,10 +388,10 @@ func (l *leftover) deleteBranch(base string, say func(string, ...any)) error {
 	if l.branch == l.into {
 		return errors.New("it is the --into branch")
 	}
+	l.proven = true // whether or not git can delete the branch
 	if _, err = repo.DoneRun(l.main, "git", "branch", "-D", l.branch); err != nil {
 		return err
 	}
-	l.proven = true
 	if proof != "" {
 		say("merge proven through %s", proof)
 	}

@@ -321,6 +321,41 @@ func ReadRepos() ([]string, error) {
 	return repos, nil
 }
 
+// FromOrigin is what parse reads from dir's origin: from the configured URL, else, when that names nothing, from the
+// one git remote get-url gives (url.*.insteadOf applied). The configured one goes first, so a rewrite to a mirror does
+// not hide the host. No origin is ("", nil); a git failure or parse's own error is returned.
+func FromOrigin(dir string, parse func(url string) (string, error)) (string, error) {
+	raw, err := DoneRun(dir, "git", "config", "--get", "remote.origin.url")
+	if err != nil {
+		var ee *exec.ExitError
+		if errors.As(err, &ee) && ee.ExitCode() == 1 {
+			return "", nil
+		}
+		return "", fmt.Errorf("git config --get remote.origin.url: %w", err)
+	}
+	name, resErr := parse(raw)
+	if name != "" {
+		return name, nil
+	}
+	resolved, err := DoneRun(dir, "git", "remote", "get-url", "origin")
+	if err != nil {
+		if resErr == nil {
+			resErr = fmt.Errorf("git remote get-url origin: %w", err)
+		}
+		return "", resErr
+	}
+	if resolved != raw {
+		name, err2 := parse(resolved)
+		if name != "" {
+			return name, nil
+		}
+		if resErr == nil {
+			resErr = err2
+		}
+	}
+	return "", resErr
+}
+
 // Canon is the cleaned path with symlinks resolved; a path that cannot be resolved (gone) stays cleaned.
 func Canon(p string) string {
 	if r, err := filepath.EvalSymlinks(p); err == nil {

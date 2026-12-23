@@ -996,14 +996,25 @@ func TestDoneWithoutBaseUsesTheDefaultBranchResolver(t *testing.T) {
 }
 
 func TestDoneNamesRecordsStillCallingItOpenOnlyWithAProvenMerge(t *testing.T) {
+	noBranch := func(r *doneRig) {
+		testkit.Git(r.t, r.main, "worktree", "remove", r.tree)
+		testkit.Git(r.t, r.main, "branch", "-D", r.branch)
+	}
 	for name, c := range map[string]struct {
 		record, state string
 		named         bool
+		before        func(r *doneRig)
 	}{
-		"recorded as shipped":            {`{"pr":7,"ok":true}`, "MERGED", true},
-		"failed ship, merge proven":      {`{"pr":7,"ok":false}`, "MERGED", true},
-		"failed ship, merge not proven":  {`{"pr":7,"ok":false}`, "OPEN", false},
-		"recorded, cleanup left a thing": {`{"pr":7,"ok":true}`, "OPEN", true},
+		"recorded as shipped":                  {`{"pr":7,"ok":true}`, "MERGED", true, nil},
+		"failed ship, merge proven":            {`{"pr":7,"ok":false}`, "MERGED", true, nil},
+		"failed ship, merge not proven":        {`{"pr":7,"ok":false}`, "OPEN", false, nil},
+		"recorded, pull request still open":    {`{"pr":7,"ok":true}`, "OPEN", false, nil},
+		"recorded by done after its own proof": {`{"command":"horde done","pr":7,"ok":true}`, "OPEN", true, nil},
+		"recorded, branch already gone":        {`{"pr":7,"ok":true}`, "OPEN", true, noBranch},
+		"not recorded, branch already gone":    {`{"pr":7,"ok":false}`, "OPEN", false, noBranch},
+		"proven, the branch cannot be deleted": {`{"pr":7,"ok":false}`, "MERGED", true, func(r *doneRig) {
+			testkit.Write(r.t, filepath.Join(r.main, ".git", "refs", "heads", "feature", "task", "T1.lock"), "")
+		}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
@@ -1011,6 +1022,9 @@ func TestDoneNamesRecordsStillCallingItOpenOnlyWithAProvenMerge(t *testing.T) {
 			note := memoryNote(t, r.main, "note.md", "pr:#7 is unresolved\n")
 			testkit.Write(t, filepath.Join(r.task, "ship.json"), strings.Replace(c.record, "}", fmt.Sprintf(`,"pr_head":%q}`, r.head), 1))
 			t.Setenv("FAKE_STATE", c.state)
+			if c.before != nil {
+				c.before(r)
+			}
 			_, out := horde(t, "done", r.task)
 			want := 0
 			if c.named {

@@ -392,7 +392,7 @@ func openRecordsBeforeDone(tasks []string, stdout, stderr io.Writer, ship func(i
 				openWarning(stderr, err)
 				continue
 			}
-			taskOpenRecords(dir, false, stdout, stderr)
+			taskOpenRecords(dir, true, stdout, stderr)
 		}
 	}
 	out.release()

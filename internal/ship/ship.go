@@ -730,7 +730,7 @@ func RunShip(args []string, stdout, stderr io.Writer) int {
 		openRecords(main, nil, pr, stdout, stderr)
 	} else {
 		releaseHint(taskDir, stdout)
-		taskOpenRecords(taskDir, false, stdout, stderr)
+		taskOpenRecords(taskDir, true, stdout, stderr)
 	}
 	out.release() // the held DONE: after the cleanup lines, and only for a recorded success
 	return 0
