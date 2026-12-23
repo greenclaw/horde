@@ -446,3 +446,40 @@ func TestRemindOnReleaseLookupWarningIsHourly(t *testing.T) {
 		t.Errorf("again on the next tick:\n%s", out)
 	}
 }
+
+func TestRemindOnReleaseNoLeadAndNoReasonEndsTheLine(t *testing.T) {
+	r, _, shipped := releaseRig(t)
+	r.sessions()
+	remind(t, r.main, "--commit", shipped, "check X")
+	r.release("v1.2.4", shipped)
+	if out := r.tick(); !strings.Contains(out, "no live lead to offer it to, its checks stay waiting\n") {
+		t.Errorf("tick:\n%s", out)
+	}
+}
+
+// A commit that is not here may only be missing because origin's branches, or the brief's base, could not be read.
+func TestRemindOnReleaseUnknownCommitNamesTheFailedLookup(t *testing.T) {
+	const gone = "1111111111111111111111111111111111111111"
+	refused := func(t *testing.T, want string, args ...string) {
+		t.Helper()
+		code, out := horde(t, append([]string{"remind", "--on-release"}, args...)...)
+		if code != 1 || !strings.Contains(out, "commit "+gone+" is not in ") || !strings.Contains(out, want) || strings.Count(strings.TrimSpace(out), "\n") != 0 {
+			t.Errorf("want one line with %q: %d %s", want, code, out)
+		}
+	}
+	t.Run("base", func(t *testing.T) {
+		r, task, _ := releaseRig(t)
+		shipJSON(t, task, "true", gone)
+		testkit.Write(t, filepath.Join(task, "brief.md"), "# Task T1: x\nLead session: lead     Base: dev\n\n## Run config\nMode: session\n")
+		refused(t, "Base line", r.main, "--task", task, "x")
+	})
+	for _, word := range []string{"fetch", "ls-remote"} {
+		t.Run(word, func(t *testing.T) {
+			r, task, _ := releaseRig(t)
+			shipJSON(t, task, "true", gone)
+			r.failGit(word)
+			refused(t, word+" broke", r.main, "--commit", gone, "x")
+			refused(t, word+" broke", r.main, "--task", task, "x")
+		})
+	}
+}

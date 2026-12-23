@@ -152,7 +152,14 @@ func remindOnRelease(args []string, stdout, stderr io.Writer) int {
 		if shipped != "" && baseErr == nil && branchErr == nil {
 			return notMerged()
 		}
-		return refuse("commit %s is not in %s", commit, main)
+		why := ""
+		if branchErr != nil {
+			why += fmt.Sprintf("; branches of origin not fetched: %v", branchErr)
+		}
+		if baseErr != nil {
+			why += fmt.Sprintf("; the brief's Base branch was not checked: %v", baseErr)
+		}
+		return refuse("commit %s is not in %s%s", commit, main, repo.CollapseSpace(why))
 	}
 	prefix, err := releaseTagPrefix(main)
 	if err != nil {
@@ -614,7 +621,7 @@ func releaseRecipients(re releaseEvent, wd *watchDeck, warnTick func(string, ...
 				warnTick("%s", w)
 			}
 		} else {
-			warnTick("%s: no live lead to offer it to, its checks stay waiting: %s", re.event.id, strings.Join(why, "; "))
+			warnTick("%s", strings.Join(append([]string{re.event.id + ": no live lead to offer it to, its checks stay waiting"}, why...), "; "))
 		}
 	}()
 	add := func(ss []deck.DeckSession) {
