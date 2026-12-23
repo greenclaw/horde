@@ -531,4 +531,34 @@ func TestWatchDeckFailureIsReadOncePerTick(t *testing.T) {
 	}
 }
 
+func TestWatchCloseMergedSkipsReopenedTaskWithFailedShip(t *testing.T) {
+	r, taskDir, tree, tip, _ := doneWatchRig(t)
+	base := time.Now().Add(-10 * time.Minute).Truncate(time.Second)
+	scPath := filepath.Join(taskDir, "stop-check.json")
+	shipPath := filepath.Join(taskDir, "ship.json")
+	sendsPath := filepath.Join(taskDir, "sends.jsonl")
+	testkit.Write(t, scPath, fmt.Sprintf(
+		`{"ok":true,"session":"claude-1","tree":%q,"head":%q,"checked_at":%q}`, tree, tip, base.Add(-time.Minute).UTC().Format(time.RFC3339)))
+	testkit.Write(t, shipPath, `{"ok":false,"last_line":"CI red"}`)
+	testkit.Write(t, sendsPath, `{"at":"`+base.Add(time.Minute).UTC().Format(time.RFC3339)+`","kind":"fix-round","file":"/x/fix-round-1.md","result":"written"}`+"\n")
+	for p, ts := range map[string]time.Time{scPath: base.Add(-time.Minute), shipPath: base, sendsPath: base.Add(time.Minute)} {
+		if err := os.Chtimes(p, ts, ts); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out := r.tick()
+	if !hasBranch(t, r.main) {
+		t.Errorf("task branch removed for reopened failed ship:\n%s", out)
+	}
+	if _, err := os.Stat(tree); err != nil {
+		t.Errorf("worktree removed for reopened failed ship:\n%s", out)
+	}
+	if log := r.deckLog(); strings.Contains(log, "remove exec-1") {
+		t.Errorf("live executor session removed for reopened failed ship:\n%s", log)
+	}
+	if r.sends() != 0 || strings.Contains(out, "merged into") {
+		t.Errorf("reported reopened failed ship as merged: sends=%d\n%s\nmsg:\n%s", r.sends(), out, r.sent("lead-1"))
+	}
+}
+
 func repoFileExists(p string) bool { _, err := os.Stat(p); return err == nil }

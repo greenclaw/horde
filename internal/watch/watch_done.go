@@ -70,9 +70,13 @@ func shipCommandNone(repoMain string) (bool, error) {
 	return ok && strings.EqualFold(repo.Unquote(strings.TrimSpace(v)), "none"), nil
 }
 
-// doneCandidate: a session-mode task (the scan already left out ship.json and closed.json) whose stop check names a
-// head, or, hookless, that has no stop check but a report.
+// doneCandidate: a session-mode task without ship.json (recordMerged skips any task with ship.json, and
+// CleanupIfMerged treats its existence as proof of merge) whose stop check names a head, or, hookless, that has no stop
+// check but a report.
 func doneCandidate(taskDir string) (ok, hookless bool) {
+	if _, err := os.Lstat(filepath.Join(taskDir, "ship.json")); !errors.Is(err, os.ErrNotExist) {
+		return false, false
+	}
 	brief, err := os.ReadFile(filepath.Join(taskDir, "brief.md"))
 	if err != nil {
 		return false, false
