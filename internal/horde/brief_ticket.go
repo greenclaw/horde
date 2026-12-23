@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -223,40 +222,11 @@ var ticketSSHHostname = func(host string) (string, error) {
 	return host, nil
 }
 
-// originGitHubSlug returns lowercase owner/repo when main's origin remote is on github.com, else "".
-// It checks remote.origin.url first (so url.*.insteadOf test rewrites do not hide github.com), resolves
-// SSH host aliases via ticketSSHHostname, and falls back to git remote get-url origin for insteadOf shorthands.
-// Absent origin (git config exit 1) and non-GitHub remotes return ("", nil); command failures return an error.
+// originGitHubSlug returns lowercase owner/repo when main's origin remote is on github.com, else "" (repo.FromOrigin:
+// the configured URL first, then the one with url.*.insteadOf applied). An SSH host alias is resolved by
+// ticketSSHHostname. Absent origin and non-GitHub remotes return ("", nil); command failures return an error.
 func originGitHubSlug(main string) (string, error) {
-	raw, err := repo.DoneRun(main, "git", "config", "--get", "remote.origin.url")
-	if err != nil {
-		var ee *exec.ExitError
-		if errors.As(err, &ee) && ee.ExitCode() == 1 {
-			return "", nil
-		}
-		return "", fmt.Errorf("git config --get remote.origin.url: %w", err)
-	}
-	slug, resErr := parseGitHubOrigin(raw)
-	if slug != "" {
-		return slug, nil
-	}
-	resolved, err := repo.DoneRun(main, "git", "remote", "get-url", "origin")
-	if err != nil {
-		if resErr == nil {
-			resErr = fmt.Errorf("git remote get-url origin: %w", err)
-		}
-		return "", resErr
-	}
-	if resolved != raw {
-		slug, err2 := parseGitHubOrigin(resolved)
-		if slug != "" {
-			return slug, nil
-		}
-		if resErr == nil {
-			resErr = err2
-		}
-	}
-	return "", resErr
+	return repo.FromOrigin(main, parseGitHubOrigin)
 }
 
 func parseGitHubOrigin(url string) (string, error) {

@@ -994,3 +994,62 @@ func TestDoneWithoutBaseUsesTheDefaultBranchResolver(t *testing.T) {
 		t.Errorf("%d branch %v\n%s", code, r.hasBranch(), out)
 	}
 }
+
+func TestDoneNamesRecordsStillCallingItOpenOnlyWithAProvenMerge(t *testing.T) {
+	noBranch := func(r *doneRig) {
+		testkit.Git(r.t, r.main, "worktree", "remove", r.tree)
+		testkit.Git(r.t, r.main, "branch", "-D", r.branch)
+	}
+	for name, c := range map[string]struct {
+		record, state string
+		named         bool
+		before        func(r *doneRig)
+	}{
+		"recorded as shipped":                  {`{"pr":7,"ok":true}`, "MERGED", true, nil},
+		"failed ship, merge proven":            {`{"pr":7,"ok":false}`, "MERGED", true, nil},
+		"failed ship, merge not proven":        {`{"pr":7,"ok":false}`, "OPEN", false, nil},
+		"recorded, pull request still open":    {`{"pr":7,"ok":true}`, "OPEN", false, nil},
+		"recorded by done after its own proof": {`{"command":"horde done","pr":7,"ok":true}`, "OPEN", true, nil},
+		"recorded, branch already gone":        {`{"pr":7,"ok":true}`, "OPEN", true, noBranch},
+		"not recorded, branch already gone":    {`{"pr":7,"ok":false}`, "OPEN", false, noBranch},
+		"proven, the branch cannot be deleted": {`{"pr":7,"ok":false}`, "MERGED", true, func(r *doneRig) {
+			testkit.Write(r.t, filepath.Join(r.main, ".git", "refs", "heads", "feature", "task", "T1.lock"), "")
+		}},
+		"recorded, tree and branch ref gone, still listed": {`{"pr":7,"ok":true}`, "OPEN", true, func(r *doneRig) {
+			if err := os.RemoveAll(r.tree); err != nil {
+				r.t.Fatal(err)
+			}
+			testkit.Git(r.t, r.main, "update-ref", "-d", "refs/heads/"+r.branch)
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+			r := newDoneRig(t)
+			note := memoryNote(t, r.main, "note.md", "pr:#7 is unresolved\n")
+			testkit.Write(t, filepath.Join(r.task, "ship.json"), strings.Replace(c.record, "}", fmt.Sprintf(`,"pr_head":%q}`, r.head), 1))
+			t.Setenv("FAKE_STATE", c.state)
+			if c.before != nil {
+				c.before(r)
+			}
+			_, out := horde(t, "done", r.task)
+			want := 0
+			if c.named {
+				want = 1
+			}
+			if strings.Count(out, openHeader+"  "+note+":1: pr:#7 is unresolved\n") != want {
+				t.Errorf("want %d:\n%s", want, out)
+			}
+		})
+	}
+	// horde watch runs done's cleanup too, and nobody reads its output
+	t.Run("watch", func(t *testing.T) {
+		t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+		r := newDoneRig(t)
+		memoryNote(t, r.main, "note.md", "pr:#7 is unresolved\n")
+		r.shipped(7)
+		var out strings.Builder
+		if _, clean := ship.CleanupIfMerged(r.task, &out); !clean || strings.Contains(out.String(), "still called open") {
+			t.Errorf("%v\n%s", clean, out.String())
+		}
+	})
+}

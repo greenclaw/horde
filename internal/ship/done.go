@@ -33,10 +33,14 @@ func RunDone(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "horde:", err)
 		return 1
 	}
-	if !cleanupInto(dir, into, stdout) {
+	proven, ok := cleanupInto(dir, into, stdout)
+	if ok {
+		releaseHint(dir, stdout)
+	}
+	taskOpenRecords(dir, proven, stdout, stderr) // here, not in cleanupRun: horde watch runs that unread
+	if !ok {
 		return 1
 	}
-	releaseHint(dir, stdout)
 	return 0
 }
 
@@ -74,22 +78,26 @@ type leftover struct {
 	head             string // the commit the stop check recorded
 	session          deck.DeckSession
 	into             string // horde done --into: a branch the work reached, tried after the brief's base
+	proven           bool   // the merge is proven, or the branch is already gone and ship.json says ok
 }
 
 // cleanup removes a finished session-mode task's agent-deck session and worktree, and its branch when the merge is
 // proven. It removes nothing unless every precondition holds. It prints one line per action and ends with "done: ok"
 // or "done: left <what>"; true means nothing was left.
-func cleanup(task string, w io.Writer) bool { return cleanupInto(task, "", w) }
-
-// cleanupInto is cleanup with the branch the work reached (horde done --into) as one more proof for the merge.
-func cleanupInto(task, into string, w io.Writer) bool {
-	_, ok := cleanupRun(task, into, false, w)
+func cleanup(task string, w io.Writer) bool {
+	_, ok := cleanupInto(task, "", w)
 	return ok
+}
+
+// cleanupInto is cleanup with the branch the work reached (horde done --into) as one more proof for the merge; proven:
+// as leftover.proven.
+func cleanupInto(task, into string, w io.Writer) (proven, ok bool) {
+	return cleanupRun(task, into, false, w)
 }
 
 // CleanupIfMerged is horde done for a caller that must never clean up an unproven task (horde watch): done's merge
 // proof and record, then its cleanup only when ship.json exists after them. recorded: ship.json exists; clean: the
-// cleanup ended "done: ok". Lines as horde done prints them go to w.
+// cleanup ended "done: ok". Lines as horde done prints them go to w. It names no open records: nobody reads them.
 func CleanupIfMerged(task string, w io.Writer) (recorded, clean bool) {
 	return cleanupRun(task, "", true, w)
 }
@@ -128,7 +136,12 @@ func cleanupRun(task, into string, onlyMerged bool, w io.Writer) (recorded, clea
 		l.head = recordedHead(task)
 	}
 	l.into = into
+	// no branch listed, or its ref gone: nothing left to prove the merge on, so an ok record stands
+	if tip, err := l.branchTip(l.branch); err == nil && tip == "" {
+		l.proven = shippedOK(task)
+	}
 	left := l.remove(base, say)
+	recorded = recorded || l.proven
 	if !wrote {
 		left = append(left, "ship.json record")
 	}
@@ -150,6 +163,13 @@ func briefBaseLine(brief []byte) (base, sha string) {
 		sha = m[1]
 	}
 	return base, sha
+}
+
+// shippedOK reports whether the task's ship.json records a successful ship.
+func shippedOK(task string) bool {
+	var rec ShipRecord
+	data, err := os.ReadFile(filepath.Join(task, "ship.json"))
+	return err == nil && json.Unmarshal(data, &rec) == nil && rec.OK
 }
 
 // recordedHead is the head of the task's ship.json when it is a commit id, else "".
@@ -251,7 +271,7 @@ func (l leftover) checkClean(say func(string, ...any)) error {
 }
 
 // remove deletes the session, the worktree and the proven branch, in that order, and returns what is left.
-func (l leftover) remove(base string, say func(string, ...any)) []string {
+func (l *leftover) remove(base string, say func(string, ...any)) []string {
 	all := func(err error) []string {
 		say("%v", err)
 		var left []string
@@ -320,7 +340,7 @@ func (l leftover) remove(base string, say func(string, ...any)) []string {
 }
 
 // deleteBranch deletes the task branch when the merge is proven and no commit of the branch is outside what was merged.
-func (l leftover) deleteBranch(base string, say func(string, ...any)) error {
+func (l *leftover) deleteBranch(base string, say func(string, ...any)) error {
 	tip, err := l.branchTip(l.branch)
 	if err != nil {
 		return err
@@ -369,6 +389,7 @@ func (l leftover) deleteBranch(base string, say func(string, ...any)) error {
 	if l.branch == l.into {
 		return errors.New("it is the --into branch")
 	}
+	l.proven = true // whether or not git can delete the branch
 	if _, err = repo.DoneRun(l.main, "git", "branch", "-D", l.branch); err != nil {
 		return err
 	}

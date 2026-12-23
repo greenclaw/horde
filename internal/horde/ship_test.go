@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -622,5 +623,84 @@ func TestShipRefusalStatesTheElapsedSeconds(t *testing.T) {
 	code, out := horde(t, "ship", taskDir, "7")
 	if code != 1 || !strings.Contains(out, "after 30 s but the pushed branch is at "+head) || reads != 10 {
 		t.Errorf("%d reads %d: %s", code, reads, out)
+	}
+}
+
+// memoryNote writes note into the Claude memory directory of mainDir's project and returns its path. The config
+// directory is the test's own.
+func memoryNote(t *testing.T, mainDir, name, note string) string {
+	t.Helper()
+	cfg := os.Getenv("CLAUDE_CONFIG_DIR")
+	dir := filepath.Join(cfg, "projects", regexp.MustCompile(`[^A-Za-z0-9]`).ReplaceAllString(mainDir, "-"), "memory")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(dir, name)
+	testkit.Write(t, p, note)
+	return p
+}
+
+const openHeader = "done: still called open in:\n"
+
+func TestShipNamesRecordsStillCallingTheTicketOpen(t *testing.T) {
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	mainDir, taskDir, _ := shipFixture(t, shipLabel+"echo DONE")
+	brief := filepath.Join(taskDir, "brief.md")
+	testkit.Write(t, brief, strings.Replace(testkit.Read(t, brief), "\n", "\nTicket: t:#26     Lead session: l\n", 1))
+	note := memoryNote(t, mainDir, "note.md", "- t:#26 is open\n- t:#266 is open\n")
+	gone := filepath.Join(filepath.Dir(note), "gone.md")
+	if err := os.Symlink(filepath.Join(t.TempDir(), "nowhere"), gone); err != nil {
+		t.Fatal(err)
+	}
+	horde := filepath.Join(mainDir, ".horde")
+	testkit.Write(t, filepath.Join(horde, "notes.md"), "x\npr:#7 Not Started yet\n")
+	for _, skipped := range []string{"HORDE.md", "brief-template.md"} {
+		testkit.Write(t, filepath.Join(horde, skipped), "t:#26 is open\n")
+	}
+
+	code, out := runHorde(t, "ship", taskDir, "7")
+	if code != 0 || lastOf(out.stdout) != "DONE" {
+		t.Fatalf("%d %s%s", code, out.stdout, out.stderr)
+	}
+	want := openHeader + "  " + note + ":1: - t:#26 is open\n  " + filepath.Join(horde, "notes.md") + ":2: pr:#7 Not Started yet\nDONE\n"
+	if !strings.HasSuffix(out.stdout, want) {
+		t.Errorf("stdout:\n%s\nwant the end:\n%s", out.stdout, want)
+	}
+	if strings.Count(out.stderr, "warning") != 1 || !strings.Contains(out.stderr, gone) {
+		t.Errorf("want one warning naming %s:\n%s", gone, out.stderr)
+	}
+
+	// without a task there is no ticket: the pull request alone
+	t.Chdir(mainDir)
+	code, out = runHorde(t, "ship", "--no-task", "7")
+	want = openHeader + "  " + filepath.Join(horde, "notes.md") + ":2: pr:#7 Not Started yet\nDONE\n"
+	if code != 0 || !strings.HasSuffix(out.stdout, want) || strings.Contains(out.stdout, "t:#26") {
+		t.Errorf("%d\n%s", code, out.stdout)
+	}
+
+	// a ship that did not end DONE names nothing
+	testkit.Write(t, filepath.Join(horde, "profile.md"), shipLabel+"echo no\n")
+	if _, out = runHorde(t, "ship", taskDir, "7"); strings.Contains(out.stdout, openHeader) {
+		t.Errorf("a failed ship:\n%s", out.stdout)
+	}
+}
+
+// runHorde is horde with the two streams apart.
+func runHorde(t *testing.T, args ...string) (int, struct{ stdout, stderr string }) {
+	t.Helper()
+	var out, errb strings.Builder
+	code := run(args, &out, &errb)
+	return code, struct{ stdout, stderr string }{out.String(), errb.String()}
+}
+
+func TestShipMergeNamesRecordsStillCallingTheTicketOpen(t *testing.T) {
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	r := newDoneRig(t)
+	brief := filepath.Join(r.task, "brief.md")
+	testkit.Write(t, brief, strings.Replace(testkit.Read(t, brief), "Ticket: none", "Ticket: t:#26", 1))
+	note := memoryNote(t, r.main, "note.md", "t:#26 waiting\n")
+	code, out := r.shipLocal("merge")
+	if code != 0 || !strings.HasSuffix(out, openHeader+"  "+note+":1: t:#26 waiting\nDONE\n") || strings.Count(out, openHeader) != 1 {
+		t.Errorf("%d\n%s", code, out)
 	}
 }

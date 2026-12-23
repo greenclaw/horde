@@ -726,8 +726,11 @@ func RunShip(args []string, stdout, stderr io.Writer) int {
 	case !noTask:
 		cleanup(taskDir, stdout) // what it leaves behind is printed and never changes the result of the ship
 	}
-	if !noTask {
+	if noTask {
+		openRecords(main, nil, pr, stdout, stderr)
+	} else {
 		releaseHint(taskDir, stdout)
+		taskOpenRecords(taskDir, true, stdout, stderr)
 	}
 	out.release() // the held DONE: after the cleanup lines, and only for a recorded success
 	return 0

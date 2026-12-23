@@ -583,3 +583,25 @@ func TestShipTasksRerunAfterAFailureOnAMergedPR(t *testing.T) {
 		}
 	}
 }
+
+// One task cleaned up by its own ship names a record once; an integration ship once per task, kept or cleaned up.
+func TestShipTasksNameOpenRecordsOncePerTask(t *testing.T) {
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	r := newQueueRig(t, queueShip)
+	memoryNote(t, r.main, "note.md", "pr:#7 is pending\n")
+	a, b, head, review := built(t, r)
+	for _, pre := range [][]string{{"--keep"}, nil} {
+		code, out := shipBoth(t, a, b, head, review, pre...)
+		if code != 0 || lastOf(out) != "DONE" || strings.Count(out, openHeader) != 2 {
+			t.Errorf("%v: %d\n%s", pre, code, out)
+		}
+	}
+
+	r = newQueueRig(t, queueShip)
+	memoryNote(t, r.main, "note.md", "pr:#7 is pending\n")
+	q := r.task("C", "c1.txt", "c\n")
+	code, out := horde(t, "ship", q.dir)
+	if code != 0 || exists(q.tree) || strings.Count(out, openHeader) != 1 {
+		t.Errorf("%d tree left %v\n%s", code, exists(q.tree), out)
+	}
+}
