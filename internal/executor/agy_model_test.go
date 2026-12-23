@@ -199,3 +199,20 @@ func TestAgyModelTableRowAboveMissingBar(t *testing.T) {
 		t.Errorf("row %+v", row)
 	}
 }
+
+func TestAgyModelNoBarNamesStatusLine(t *testing.T) {
+	r := agyModelRig(t, "just output")
+	code, _, errOut := runModel(r, "gemini-4-neon-high")
+	if code != 1 {
+		t.Fatalf("code %d err %q", code, errOut)
+	}
+	trimmed := strings.TrimSuffix(errOut, "\n")
+	if strings.Contains(trimmed, "\n") {
+		t.Errorf("refusal spans multiple lines: %q", errOut)
+	}
+	for _, want := range []string{"no status bar", "last line", "statusLine", "~/.gemini/antigravity-cli/settings.json", "model's display name as its last field"} {
+		if !strings.Contains(trimmed, want) {
+			t.Errorf("refusal %q lacks %q", trimmed, want)
+		}
+	}
+}

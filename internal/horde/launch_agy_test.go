@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/greenclaw/horde/internal/executor"
 	"github.com/greenclaw/horde/internal/testkit"
@@ -99,6 +100,14 @@ func TestLaunchAgy(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "launch: ok (agy on gemini-4-neon-high") {
 		t.Errorf("stdout %q", out.String())
+	}
+	var rec map[string]string
+	readJSON(t, filepath.Join(task, "launch.json"), &rec)
+	if rec["harness"] != "agy" || rec["model"] != "gemini-4-neon-high" || rec["session"] != "new-1" || rec["title"] != "T1" || rec["profile"] != "personal" {
+		t.Errorf("launch.json = %v", rec)
+	}
+	if _, err := time.Parse(time.RFC3339, rec["ts"]); err != nil {
+		t.Errorf("launch.json ts %q: %v", rec["ts"], err)
 	}
 	// the fake copied settings.json when agent-deck launch ran: the worktree was trusted before it
 	if _, atLaunch := agySettings(t, filepath.Join(f.dir, "settings-at-launch.json")); !slices.Contains(atLaunch, wt) {
@@ -217,6 +226,9 @@ func TestLaunchAgyRefusals(t *testing.T) {
 			if err := exec.Command("git", "-C", main, "rev-parse", "--verify", "--quiet", "refs/heads/feature/task/T1").Run(); err == nil {
 				t.Error("branch feature/task/T1 created")
 			}
+			if _, err := os.Stat(filepath.Join(task, "launch.json")); err == nil {
+				t.Error("launch.json written after a refused launch")
+			}
 		})
 	}
 }
@@ -266,6 +278,11 @@ func TestLaunchAgyQueuedLeavesNoMarker(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(task, "launch-queued.json")); err == nil {
 		t.Error("an agy launch wrote launch-queued.json")
+	}
+	var rec map[string]string
+	readJSON(t, filepath.Join(task, "launch.json"), &rec)
+	if rec["harness"] != "agy" || rec["model"] != "gemini-4-neon-high" || rec["session"] != "new-1" || rec["title"] != "T1" {
+		t.Errorf("launch.json = %v", rec)
 	}
 	if n := f.notifyCalls(); n != 0 {
 		t.Errorf("set-transition-notify on for a queued agy launch: %q", f.calls())
