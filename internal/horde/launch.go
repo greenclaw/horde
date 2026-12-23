@@ -412,8 +412,9 @@ func writeLaunchRecord(dir, harness, model, session, title, profile string, stde
 	}
 }
 
-// launchBranch checks the task branch against the brief's Base before anything is created: tip is the commit the
-// executor's worktree must start at, create says horde must create the branch there, msg is a refusal.
+// launchBranch checks the task branch against the brief's Base before anything is created: fetches origin (warning on
+// error), verifies Base resolves to a commit, refuses a branch held by a checked-out or stale prunable worktree, and
+// returns tip (creating at Base or reusing a branch on Base). msg is a refusal.
 func launchBranch(main, base, branch string, stderr io.Writer) (tip string, create bool, msg string) {
 	if base == "" {
 		return "", false, "brief has no Base commit"
@@ -539,7 +540,9 @@ func ownerNote() string {
 	return ""
 }
 
-// existingWorktree is the refusal for the path agent-deck would create the task's worktree at, already present.
+// existingWorktree is the refusal for the path agent-deck would create the task's worktree at, already present. It lists
+// git worktrees first, printing `git worktree remove` with ownerNote for a registered worktree or `trash` for a
+// non-worktree path.
 func existingWorktree(main, path string) string {
 	wts, err := repo.GitOut("-C", main, "worktree", "list", "--porcelain")
 	if err != nil { // never call a path "not a git worktree" unproven: it may hold uncommitted work

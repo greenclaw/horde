@@ -26,8 +26,10 @@ import (
 const dockerUsage = "usage: horde docker list | stop <container>... | remove <container, image name:tag, volume or network>..."
 
 const (
-	dockerLimit     = 30 * time.Second
-	dockerStopLimit = 60 * time.Second // docker itself waits 10 s before it kills
+	// dockerLimit bounds each docker call except stop.
+	dockerLimit = 30 * time.Second
+	// dockerStopLimit bounds container stop; docker itself waits 10 s before it kills.
+	dockerStopLimit = 60 * time.Second
 )
 
 var (
@@ -136,8 +138,10 @@ func runDocker(args []string, stdout, stderr io.Writer) int {
 	return code
 }
 
-// dockerDo runs one command. Its error starts with "refused" when nothing was changed because a check said no, and with
-// "failed" when docker did; notes say what else went or cannot be brought back, with or without an error.
+// dockerDo runs one command on main (refusing another repo while HORDE_BECK_REPO is set, refusing foreign names before
+// calling docker, checking all names before the first change, and naming done and not-tried items on partial failure).
+// Its error starts with "refused" when nothing was changed because a check said no, and with "failed" when docker did;
+// notes say what else went or cannot be brought back, with or without an error.
 func dockerDo(main, verb string, names []string, stdout io.Writer) (notes []string, err error) {
 	// horde docker runs outside the dispatcher's sandbox: without this another repository's patterns would be at hand
 	if own := os.Getenv(beckRepoEnv); own != "" && !repo.SamePath(own, main) {
@@ -207,7 +211,9 @@ func dockerDo(main, verb string, names []string, stdout io.Writer) (notes []stri
 	return notes, nil
 }
 
-// dockerPatterns are the name patterns of the profile's Docker key; an error says why the commands are closed.
+// dockerPatterns are the name patterns of the profile's Docker key (`clean-up <pattern>[, <pattern>...]`; missing, none,
+// or TODO refuses). Patterns allow [A-Za-z0-9_./*-] plus a registry `:port/`, require at least 4 characters before the
+// first `*`, and reject dockerSharedNames; one bad pattern refuses every command.
 func dockerPatterns(profile string) ([]string, error) {
 	v := profileField(profile, "Docker")
 	if v == "" || strings.EqualFold(v, "none") || strings.HasPrefix(v, "TODO") {
@@ -267,7 +273,10 @@ func dockerRepository(name string) string {
 	return name
 }
 
-// dockerCheck finds what name is and says why verb may not touch it.
+// dockerCheck accepts exact names only (no options, ids, globs or digests), finds what name is, and says why verb may
+// not touch it: running containers on remove, `--rm` running containers with an anonymous volume on stop (notes container
+// removal otherwise), ambiguous kinds or duplicate names, non-task volumes/networks, in-use resources (dockerUsed), and
+// networks with endpoints (dockerEndpoints). For a volume it records CreatedAt.
 func dockerCheck(patterns []string, verb, name string, st dockerState) (dockerTarget, error) {
 	var found []dockerTarget
 	for _, c := range st.containers {
@@ -380,9 +389,10 @@ func dockerEndpoints(t dockerTarget) error {
 	return nil
 }
 
-// dockerAct acts on the id that was checked, so a name taken over in between redirects nothing, and never with force:
-// docker's own refusal (started meanwhile, in use) stands. An image that has other names by now goes by name, since its id
-// means all of them, and so does a volume, which has no id.
+// dockerAct acts on the id that was checked, so a name taken over in between redirects nothing, and never with force,
+// volumes or prune flags (`rmi --no-prune`): docker's own refusal stands. It re-checks stopped-container use on networks
+// and image names before removal; an image with other names goes by name, and a volume must match its checked CreatedAt.
+// Docker's error text (dockerSaid) is withheld on non-container removals because it can name another project's container.
 func dockerAct(patterns []string, verb string, t dockerTarget) error {
 	var err error
 	switch {

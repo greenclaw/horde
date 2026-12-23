@@ -254,6 +254,7 @@ func runAdopt(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
+// adoptSend sends the launch line to target via `agent-deck -p <profile> session send` under adoptSendTimeout.
 func adoptSend(profile, target, launch string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), adoptSendTimeout)
 	defer cancel()

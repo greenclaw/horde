@@ -255,6 +255,10 @@ func beckPrepareFirst(main string, m beckMode) (beckPlan, error) {
 
 // beckPlanFirst runs every check on the profile and the tree, on the lists as a classification leaves them, and writes
 // nothing (a profile that is not on disk like that yet passes through a temporary file, since internal/ship reads files).
+// A classifying run treats a TODO Code dirs as empty, keeps .horde first when rewriting a TODO Open dirs, and (with
+// todoOn) reads a TODO Dispatcher/Beck key as on; explicit none/empty Code dirs and Dispatcher: off refuse. Writes are
+// refused when HORDE_BECK_REPO is set unless window is true. The role text adds `gh pr create --head <branch>` only when
+// Ship command is an explicit none, and picks its Docker sentence from dockerPatterns.
 func beckPlanFirst(main string, m beckMode) (beckPlan, error) {
 	p := beckPlan{main: main, id: beckID(main), window: m.window}
 	profile := filepath.Join(main, ".horde", "profile.md")
@@ -411,10 +415,10 @@ func beckConfigDirs() []string {
 }
 
 // beckProjectSettings refuses a start whose settings already reopen what the beck's settings close: settings arrays merge
-// across scopes, so sandbox.excludedCommands there frees a command from the sandbox, and an Edit or Write allow rule is the
-// permission side of the same thing. It reads the user-scope settings.json (Claude Code's $CLAUDE_CONFIG_DIR, else
-// ~/.claude), the main tree's .claude/settings*.json and those one level under .worktrees/ (the depth the deny globs
-// cover). A file it cannot read or parse refuses the start: an unchecked file would fail open.
+// across scopes, so sandbox.excludedCommands there frees a command from the sandbox, and an Edit, Write or NotebookEdit
+// allow rule is the permission side of the same thing. It reads the user-scope settings.json (Claude Code's
+// $CLAUDE_CONFIG_DIR, else ~/.claude), the main tree's .claude/settings*.json and those one level under .worktrees/ (the
+// depth the deny globs cover). A file it cannot read or parse refuses the start: an unchecked file would fail open.
 func beckProjectSettings(main string) error {
 	var files []string
 	for _, pattern := range []string{filepath.Join(main, ".claude", "settings*.json"), filepath.Join(main, ".worktrees", "*", ".claude", "settings*.json")} {
@@ -471,7 +475,8 @@ func beckMatches(entries []string, name string) bool {
 // worktree under .worktrees/ (the sandbox covers Bash and what it starts, the Edit deny rules cover Edit, Write and
 // NotebookEdit), and so are the main checkout's git hooks and config and the restriction's own inputs: the profile and
 // <data dir>/beck. others (beckOthers) are closed to the file tools only: the sandbox's write list already refuses a shell
-// write there.
+// write there. It reopens only ~/.ssh (allowRead), premise-check.json (allowWrite), and enables
+// enableWeakerNetworkIsolation (macOS trust service for gh); env sets HORDE_BECK_REPO, UV_CACHE_DIR and GOCACHE.
 func beckSettings(main, beckDir string, closed, others []string) map[string]any {
 	var deny, edit []string
 	for _, tree := range []string{main, filepath.Join(main, ".worktrees", "*")} {
@@ -651,8 +656,9 @@ func beckAppend(dir string, row []byte) error {
 	return errors.Join(err, f.Close())
 }
 
-// beckSessions are the repository's beck sessions: every beck title (<repo>-beck and each <repo>-<part>-beck), or with part
-// only that beck's title, or with id that session; with a path in the main checkout or under it.
+// beckSessions are the repository's dispatcher sessions: every dispatcher title (<repo>-dispatcher and each
+// <repo>-<part>-dispatcher, plus old -beck titles), or with part only that dispatcher's titles, or with id that session;
+// with a path in the main checkout or under it.
 func beckSessions(main, id, part string, force bool) (*deck.Deck, []deck.DeckSession, error) {
 	d, err := deck.ReadDeck()
 	if err != nil {

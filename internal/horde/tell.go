@@ -215,7 +215,9 @@ func runTell(args []string, stdout, stderr io.Writer) int {
 // tellPlainRe is a result without a path or a quoted answer: an error text holds a colon or a slash.
 var tellPlainRe = regexp.MustCompile(`^(uncertain \(|failed: )[\w ,.-]*\)?$`)
 
-// tellPrepare finds the two sessions, reads the message and runs every check; it sends and logs nothing. A refusal is the
+// tellPrepare finds the two sessions, reads the message and runs every check; it sends and logs nothing. It refuses a
+// missing or ambiguous title in the target profile (without naming other profiles), the caller itself, non-Claude tools,
+// non-live sessions (confirming a non-live status_source via tmux), and task executors (tellExecutor). A refusal is the
 // second answer, "" when the message may go. profile is the --profile value, "" for the caller's own; known gets the plan
 // each time more of it is known.
 func tellPrepare(title, file, msg string, hasMsg bool, profile string, deadline time.Time, known func(tellPlan), stderr io.Writer) (p tellPlan, refused string) {

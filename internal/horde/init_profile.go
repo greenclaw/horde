@@ -301,8 +301,9 @@ func workflowsDir(repoRoot string) (string, bool) {
 	return wf, true
 }
 
-// deriveCIChecks reads .github/workflows/*.yml and *.yaml (ci.yml/ci.yaml first, then by name) and derives Tests and
-// Lint from the matching job's run: commands joined with &&, naming any omitted run: steps in the derived reason.
+// deriveCIChecks reads .github/workflows/*.yml and *.yaml (regular files <= 1 MiB, no symlinks; ci.yml/ci.yaml first,
+// then by name) and derives Tests and Lint from the matching job's run: commands joined with &&, naming any omitted run:
+// steps in the derived reason.
 func deriveCIChecks(repoRoot string) (tests, lint ciCheck) {
 	wfDir, ok := workflowsDir(repoRoot)
 	if !ok {
@@ -365,7 +366,8 @@ func deriveCIChecks(repoRoot string) (tests, lint ciCheck) {
 	return tests, lint
 }
 
-// ciJobTier ranks how well job matches role ("test" or "lint"): 0 exact id, 1 id token, 2 name token, -1 no match.
+// ciJobTier ranks how well job matches role ("test" or "lint"): 0 exact id, 1 id token, 2 name token, -1 no match
+// (jobs naming publish, deploy, release or upload are excluded).
 func ciJobTier(job ciJob, role string) int {
 	id := strings.ToLower(strings.TrimSpace(job.id))
 	if (role == "lint" && id == "lint") || (role == "test" && (id == "test" || id == "tests")) {

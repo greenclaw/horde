@@ -196,6 +196,7 @@ func runAllow(args []string, stdout, stderr io.Writer) int {
 	return allowAsk(repos, deadline, stdout, stderr)
 }
 
+// allowList prints path, scope, and date of every consent that currently counts.
 func allowList(stdout io.Writer) int {
 	all, _, err := beckConsents()
 	if err != nil {
@@ -371,7 +372,10 @@ func allowAsk(repos []allowRepo, deadline time.Time, stdout, stderr io.Writer) i
 	return code
 }
 
-// allowResolve finds the main checkout of every repository and the calling session. What it refuses refuses the whole call.
+// allowResolve finds the main checkout of every repository and the calling session. What it refuses refuses the whole
+// call: a non-git directory, a repeated repository, the caller's own (HORDE_BECK_REPO, cwd, or session path), a caller
+// outside a session, or a repository with a session in another agent-deck profile (otherProfile; only the path as given
+// is named).
 func allowResolve(repos []allowRepo, stderr io.Writer) (profile string, me tellRow, err error) {
 	for i := range repos {
 		r := &repos[i]
@@ -417,8 +421,10 @@ func allowResolve(repos []allowRepo, stderr io.Writer) (profile string, me tellR
 	return profile, me, nil
 }
 
-// look reads the repository and plans what a yes does there, running the checks of horde spawn, so that a yes never leaves
-// it refusing; it writes nothing. block is all of the plan the owner sees.
+// look reads the repository and plans what a yes does there (beckMode.window; a missing profile is planned from
+// deriveLines), running the checks of horde spawn, so that a yes never leaves it refusing; it writes nothing. block is all
+// of the plan the owner sees; closedToo lists untracked entries closed beyond Code dirs, and --sessions-only notes when
+// dispatcher consent already stands.
 func (r *allowRepo) look(profile string) error {
 	text, err := os.ReadFile(filepath.Join(r.main, ".horde", "profile.md"))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -540,9 +546,10 @@ func (r *allowRepo) sessions(profile string) (has bool, err error) {
 	return has, nil
 }
 
-// apply does, after the owner's yes, what the window said of the repository, and writes the consent last; one that is not
-// as the window showed it is not touched. The plan carried out is the one shown: an untracked entry that came up since
-// stays open until the next start, as one that comes up after a start does.
+// apply does, after the owner's yes, what the window said of the repository (initRepoAsk if the profile was missing,
+// settings/classified/keyOn, and beckRestrict without restarting sessions), and writes the allow row last; one that is
+// not as the window showed it is not touched. The plan carried out is the one shown: an untracked entry that came up
+// since stays open until the next start, as one that comes up after a start does.
 func (r allowRepo) apply(profile string, me tellRow, stdout io.Writer) error {
 	now := allowRepo{arg: r.arg, main: r.main, scope: r.scope}
 	if main, err := beckMain(r.main); err != nil || main != r.main {

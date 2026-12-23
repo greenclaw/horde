@@ -227,7 +227,8 @@ func beckClassify(main, profile string, code, open []string, m beckMode) (addCod
 // that horde does not know stays open. What the dispatcher itself writes stays open: main (its own lists decide there),
 // Claude Code's config directory with its memory, the premise record and its caches; inside these only another
 // repository's checkout is closed. A directory that holds one of them is
-// closed entry by entry around it, so only a new entry right beside it stays open.
+// closed entry by entry around it, so only a new entry right beside it stays open. An unreadable registry or a path
+// holding `*`, `?`, `[`, `]`, `\` or a newline refuses the start.
 func beckOthers(main string) ([]string, error) {
 	repos, err := repo.ReadRepos()
 	if err != nil {
@@ -390,7 +391,8 @@ func beckTokens(cmd string) []string {
 	return out
 }
 
-// beckImplicit are the files a runner reads from its working directory without the command naming them.
+// beckImplicit are the files a runner (make, just, npm, pnpm, yarn, bun) reads from its working directory without the
+// command naming them.
 var beckImplicit = map[string][]string{
 	"make": {"GNUmakefile", "makefile", "Makefile"}, "just": {"justfile", "Justfile", ".justfile"},
 	"npm": {"package.json"}, "pnpm": {"package.json"}, "yarn": {"package.json"}, "bun": {"package.json"},
