@@ -277,13 +277,26 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 	cmd := exec.CommandContext(ctx, "agent-deck", deck.DeckArgs(profile, append(argv, main)...)...)
 	var seen bytes.Buffer
 	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr, cmd.WaitDelay = ".", deck.Env(), io.MultiWriter(stdout, &seen), stderr, 5*time.Second
+	var out struct {
+		ID      string `json:"id"`
+		Branch  string `json:"worktree_branch"`
+		Path    string `json:"worktree_path"`
+		Status  string `json:"status"`
+		Pending bool   `json:"message_pending"`
+	}
+	decodeOut := func() {
+		if s := seen.String(); strings.Contains(s, "{") { // text agent-deck printed before its JSON is skipped
+			_ = json.NewDecoder(strings.NewReader(s[strings.Index(s, "{"):])).Decode(&out)
+		}
+		if out.ID == "" {
+			out.ID = id // the session title: agent-deck takes it wherever an id goes
+		}
+	}
 	if err := cmd.Run(); err != nil {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) { // the kill can leave the session and its worktree behind
-			branch := branch // its JSON names the real one when it printed it
-			var out struct {
-				Branch string `json:"worktree_branch"`
-			}
-			if json.NewDecoder(&seen).Decode(&out) == nil && out.Branch != "" {
+			decodeOut()
+			writeLaunchRecord(dir, harness, model, out.ID, id, profile, stderr)
+			if out.Branch != "" {
 				branch = out.Branch
 			}
 			return refuse("agent-deck launch timed out after %s; session %s and a worktree for branch %s (under %s/.worktrees) may remain.\n"+
@@ -297,33 +310,11 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 	}
 	reportMissingIDs("launch", main, briefPath, brief.Base, stdout, stderr) // only once a session exists: a refusal prints none
 	reportGlobs("launch", brief, stderr)
-	var out struct {
-		ID      string `json:"id"`
-		Branch  string `json:"worktree_branch"`
-		Path    string `json:"worktree_path"`
-		Status  string `json:"status"`
-		Pending bool   `json:"message_pending"`
-	}
-	if s := seen.String(); strings.Contains(s, "{") { // text agent-deck printed before its JSON is skipped
-		_ = json.NewDecoder(strings.NewReader(s[strings.Index(s, "{"):])).Decode(&out)
-	}
-	if out.ID == "" {
-		out.ID = id // the session title: agent-deck takes it wherever an id goes
-	}
+	decodeOut()
 	if out.Path != "" && !filepath.IsAbs(out.Path) {
 		out.Path = filepath.Join(main, out.Path)
 	}
-	record := map[string]string{
-		"harness": harness,
-		"model":   model,
-		"session": out.ID,
-		"title":   id,
-		"profile": profile,
-		"ts":      time.Now().UTC().Format(time.RFC3339),
-	}
-	if err := repo.WriteJSON(filepath.Join(dir, "launch.json"), record); err != nil {
-		fmt.Fprintf(stderr, "launch: warning: launch.json not written: %v\n", err)
-	}
+	writeLaunchRecord(dir, harness, model, out.ID, id, profile, stderr)
 	queued := out.Status == "queued" || out.Pending
 	head := "unknown"
 	if _, err := os.Stat(out.Path); queued && (out.Path == "" || err != nil) {
@@ -381,6 +372,32 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintf(stdout, "launch: ok (%s on %s, effort %s)\n", harness, model, effort)
 	return 0
+}
+
+// writeLaunchRecord writes <task dir>/launch.json for every harness once agent-deck started, queued, or may have
+// started a session. If the write fails, any existing non-directory launch.json is removed so a stale agy record does
+// not survive a relaunch as another harness.
+func writeLaunchRecord(dir, harness, model, session, title, profile string, stderr io.Writer) {
+	record := map[string]string{
+		"harness": harness,
+		"model":   model,
+		"session": session,
+		"title":   title,
+		"profile": profile,
+		"ts":      time.Now().UTC().Format(time.RFC3339),
+	}
+	path := filepath.Join(dir, "launch.json")
+	if err := repo.WriteJSON(path, record); err != nil {
+		extra := ""
+		if fi, serr := os.Lstat(path); serr == nil && !fi.IsDir() {
+			if rerr := os.Remove(path); rerr != nil {
+				extra = fmt.Sprintf("; stale launch.json not removed: %v", rerr)
+			} else {
+				extra = "; removed stale launch.json"
+			}
+		}
+		fmt.Fprintf(stderr, "launch: warning: launch.json not written: %v%s\n", err, extra)
+	}
 }
 
 // launchBranch checks the task branch against the brief's Base before anything is created: tip is the commit the

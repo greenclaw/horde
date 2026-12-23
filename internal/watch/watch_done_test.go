@@ -599,6 +599,21 @@ func TestWatchLaunchJSONInHooklessIdle(t *testing.T) {
 			t.Fatalf("claude row should win over launch.json:\n%s", out)
 		}
 	})
+	t.Run("tool row plus no-tool row does not use agy launch.json", func(t *testing.T) {
+		r, taskDir, tree, _, origin := agyRig(t)
+		mergeCommit(t, r, origin)
+		testkit.Write(t, filepath.Join(taskDir, "launch.json"), `{"harness":"agy"}`)
+		r.sessionsFull(
+			fakeFullSession{id: "lead-1", title: "my-lead", profile: "personal", path: r.main, status: "waiting"},
+			fakeFullSession{id: "exec-1", title: "T1", profile: "personal", path: tree, status: "stopped", tool: "kimi"},
+			fakeFullSession{id: "exec-2", title: "T1", profile: "personal", path: tree, status: "stopped"},
+		)
+		const line = "T1: no stop check and no agent-deck session names its executor's tool"
+		out := r.tick()
+		if !strings.Contains(out, line) || repoFileExists(filepath.Join(taskDir, "ship.json")) || r.doneGhCalls() != 0 {
+			t.Fatalf("expected unknown warn and no close:\n%s", out)
+		}
+	})
 }
 
 // A failed agent-deck read is made once per tick, however many hookless tasks are due.

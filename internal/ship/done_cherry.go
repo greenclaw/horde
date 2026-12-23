@@ -343,8 +343,8 @@ func LaunchedAgy(taskDir string) bool {
 }
 
 // hooklessTask: the task has agent-deck sessions (TaskSession) and every one names a tool other than claude, so its
-// executor ran without Claude hooks and writes no stop check. A claude row is false; no row, or a row without a tool,
-// asks LaunchedAgy.
+// executor ran without Claude hooks and writes no stop check. A claude row (or a toolless row with a Claude session id)
+// is false; a tool-naming row wins over launch.json; with no row or only rows naming no tool, LaunchedAgy decides.
 func hooklessTask(task string) (bool, error) {
 	common, err := repo.CommonDirBy(func(args ...string) (string, error) { return repo.DoneRun(".", "git", args...) }, task)
 	if err != nil {
@@ -371,7 +371,7 @@ func hooklessTask(task string) (bool, error) {
 		if !TaskSession(main, tree, id, r.Title, r.Path) {
 			continue
 		}
-		if r.Tool == "claude" {
+		if r.Tool == "claude" || (r.Tool == "" && r.Claude != "") {
 			return false, nil
 		}
 		if r.Tool == "" {
@@ -380,8 +380,8 @@ func hooklessTask(task string) (bool, error) {
 		}
 		found = true
 	}
-	if !noTool && found {
-		return true, nil
+	if found {
+		return !noTool, nil
 	}
 	return LaunchedAgy(task), nil
 }

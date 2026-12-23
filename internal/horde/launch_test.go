@@ -205,6 +205,11 @@ func TestLaunchTimeoutNamesWhatMayRemain(t *testing.T) {
 			if code != 1 || strings.Contains(out.String(), "refused") {
 				t.Errorf("exit %d, stdout %q", code, out.String())
 			}
+			var rec map[string]string
+			readJSON(t, filepath.Join(task, "launch.json"), &rec)
+			if rec["harness"] != "claude" || rec["session"] != "T1" {
+				t.Errorf("launch.json on timeout = %v", rec)
+			}
 		})
 	}
 }
@@ -442,6 +447,22 @@ func TestLaunchRecordReplacesAndWarnsOnFailure(t *testing.T) {
 			t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
 		}
 		if !strings.Contains(errb.String(), "launch: warning: launch.json not written:") {
+			t.Errorf("stderr %q", errb.String())
+		}
+	})
+	t.Run("write failure with stale file warns about stale launch.json", func(t *testing.T) {
+		_, _, task := launchRepo(t)
+		testkit.Write(t, filepath.Join(task, "launch.txt"), "Task T1: implement. Brief: "+filepath.Join(task, "brief.md")+"\n")
+		testkit.Write(t, filepath.Join(task, "launch.json"), `{"harness":"agy","model":"old","session":"old-1","title":"T1","profile":"personal","ts":"2026-01-01T00:00:00Z"}`)
+		if err := os.Chmod(task, 0o555); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.Chmod(task, 0o755) })
+		var out, errb bytes.Buffer
+		if code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb); code != 0 || !strings.Contains(out.String(), "launch: ok") {
+			t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
+		}
+		if !strings.Contains(errb.String(), "launch: warning: launch.json not written:") || !strings.Contains(errb.String(), "stale launch.json not removed:") {
 			t.Errorf("stderr %q", errb.String())
 		}
 	})

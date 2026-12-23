@@ -119,7 +119,10 @@ func hooklessIdle(wd *watchDeck, repoMain, id string) (idle, unknown bool, err e
 		}
 		found = true
 	}
-	if len(noTool) == 0 && found {
+	if found {
+		if len(noTool) > 0 {
+			return false, true, nil
+		}
 		return true, false, nil
 	}
 	if !ship.LaunchedAgy(filepath.Join(repoMain, ".horde", "tasks", id)) {

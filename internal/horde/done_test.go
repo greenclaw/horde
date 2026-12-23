@@ -596,28 +596,27 @@ func TestDoneWithoutStopCheckNeverRecordsAClaudeTask(t *testing.T) {
 
 func TestDoneWithoutStopCheckUsesLaunchJSON(t *testing.T) {
 	for _, c := range []struct {
-		name    string
-		session string
-		launch  string
-		wantRec bool
+		name     string
+		sessions func(r *doneRig) []string
+		launch   string
+		wantRec  bool
 	}{
-		{"no row with agy", "", `{"harness":"agy"}`, true},
-		{"no row with claude", "", `{"harness":"claude"}`, false},
-		{"claude row with agy", "claude", `{"harness":"agy"}`, false},
-		{"no-tool row with agy", "empty", `{"harness":"agy"}`, true},
+		{"no row with agy", func(r *doneRig) []string { return nil }, `{"harness":"agy"}`, true},
+		{"no row with claude", func(r *doneRig) []string { return nil }, `{"harness":"claude"}`, false},
+		{"claude row with agy", func(r *doneRig) []string { return []string{r.toolSession("claude")} }, `{"harness":"agy"}`, false},
+		{"no-tool row with agy", func(r *doneRig) []string { return []string{r.toolSession("")} }, `{"harness":"agy"}`, true},
+		{"no-tool row with claude id and agy", func(r *doneRig) []string {
+			return []string{fmt.Sprintf(`{"id":"ad-1","title":"T1","path":%q,"profile":"default","tool":"","claude_session_id":"cc-1"}`, r.tree)}
+		}, `{"harness":"agy"}`, false},
+		{"kimi row plus no-tool row with agy", func(r *doneRig) []string {
+			return []string{r.toolSession("kimi"), fmt.Sprintf(`{"id":"ad-2","title":"T1","path":%q,"profile":"default","tool":""}`, r.tree)}
+		}, `{"harness":"agy"}`, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r := newDoneRig(t)
 			os.Remove(filepath.Join(r.task, "stop-check.json"))
 			testkit.Write(t, filepath.Join(r.task, "launch.json"), c.launch)
-			switch c.session {
-			case "claude":
-				r.sessions(r.toolSession("claude"))
-			case "empty":
-				r.sessions(r.toolSession(""))
-			default:
-				r.sessions()
-			}
+			r.sessions(c.sessions(r)...)
 			testkit.Git(t, r.main, "merge", "-q", "--no-ff", "-m", "merge", r.branch)
 			code, out := horde(t, "done", r.task)
 			rec, ok := r.record()
