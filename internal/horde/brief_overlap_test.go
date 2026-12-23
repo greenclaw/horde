@@ -19,16 +19,8 @@ func TestWriteScopePaths(t *testing.T) {
 		"wrapped .env, lab/x.\n" +
 		"Read-only: ~/read/only\n  ~/read/more\n\n## Done when\nWrite: ~/after/scope\n"
 	got := writeScopePaths([]byte(strings.ReplaceAll(brief, "BT", "`")))
-	want := []string{"~/Application Support/x", "/abs/dir/", "internal/a.go", "lab/", "~/lab/x/", "and/or", "/abs/one", "/abs/two", ".env", "lab/x"}
-	have := map[string]bool{}
-	for _, p := range got {
-		have[p] = true
-	}
-	wanted := map[string]bool{}
-	for _, p := range want {
-		wanted[p] = true
-	}
-	if !reflect.DeepEqual(have, wanted) {
+	want := []string{"internal/a.go", "lab/", "~/lab/x/", "/abs/dir/", "~/Application Support/x", "and/or", "/abs/one", "/abs/two", ".env", "lab/x"}
+	if !reflect.DeepEqual(got, want) {
 		t.Errorf("writeScopePaths = %q, want %q", got, want)
 	}
 }
@@ -88,9 +80,37 @@ func TestReportWriteOverlap(t *testing.T) {
 		{"tracked as relative and shared as absolute", "internal/a.go, MAIN/internal/a.go", "MAIN/internal/", "MAIN/internal/a.go"},
 		{"outside the repository", "../x/y, lab/x", "../x/y, lab/", "lab/x"},
 	}
+	cases = append(cases, []struct{ name, own, other, path string }{
+		{"tracked file in an ignored directory", "out/x", "out/", "out/x"},
+		{"directory holding a tracked file, both whole", "keep/**", "keep/**", "keep/"},
+		{"tracked file itself", "keep/.gitkeep", "keep/", ""},
+		{"ignored path under a tracked directory", "internal/", "internal/lab/x", "internal/"},
+		{"submodule beside an ignored path", "sub/x, sub/, lab/x", "sub/x, lab/", "lab/x"},
+		{"braces", "lab/{a,b}", "lab/a", "lab/"},
+		{"braces under home", "~/nowhere/{a,b}/c, internal/a.go", "~/nowhere/b", "~/nowhere/"},
+		{"glob inside a path", "~/nowhere/*.json", "~/nowhere/a.json", "~/nowhere/"},
+		{"glob over components", "lab/**/*", "lab/a", "lab/"},
+		{"first component a glob", "*.db", "lab/x, state.db", ""},
+		{"command words", "the /dev and `/dev` words", "the /dev and `/dev` words", ""},
+		{"one-part directory", "/nowhere/", "/nowhere/**", "/nowhere/"},
+		{"paths between spans", "`internal/horde`/launch.go, lab/x, `adopt.go`", "lab/", "lab/x"},
+		{"text after a span", "`lab/x`(new)", "lab/x", "lab/x"},
+		{"path going on after a span", "`~/nowhere/a`/b", "~/nowhere/a/c", ""},
+		{"list in one span", "`/nowhere/a, /nowhere/b`", "/nowhere/b", "/nowhere/b"},
+	}...)
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			main := overlapRepo(t, nil)
+			testkit.Write(t, filepath.Join(main, ".gitignore"), testkit.Read(t, filepath.Join(main, ".gitignore"))+"out/\nkeep/*\n!keep/.gitkeep\n")
+			for _, f := range []string{"out/tracked", "keep/.gitkeep", "sub/file"} {
+				if err := os.MkdirAll(filepath.Dir(filepath.Join(main, f)), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				testkit.Write(t, filepath.Join(main, f), "x")
+			}
+			testkit.Git(t, main, "add", "-f", "out/tracked", "keep/.gitkeep")
+			testkit.Git(t, filepath.Join(main, "sub"), "init", "-q")
+			testkit.Git(t, main, "update-index", "--add", "--cacheinfo", "160000,"+testkit.Git(t, main, "rev-parse", "HEAD")+",sub")
 			fill := func(s string) string { return strings.ReplaceAll(s, "MAIN", main) }
 			task := overlapTask(t, main, "T1", fill(c.own))
 			overlapTask(t, main, "T2", fill(c.other))
@@ -99,7 +119,7 @@ func TestReportWriteOverlap(t *testing.T) {
 				want = overlapWarning("launch", fill(c.path), "T2")
 			}
 			var out bytes.Buffer
-			reportWriteOverlap("launch", main, task, []byte(scopeOf(fill(c.own))), &out)
+			reportWriteOverlap("launch", main, task, "", []byte(scopeOf(fill(c.own))), &out)
 			if out.String() != want {
 				t.Errorf("got %q, want %q", out.String(), want)
 			}
@@ -122,7 +142,7 @@ func TestReportWriteOverlapAsksGitOnce(t *testing.T) {
 	testkit.Executable(t, filepath.Join(bin, "git"), "#!/bin/sh\necho \"$*\" >> "+log+"\nexec "+real+" \"$@\"\n")
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 	var out bytes.Buffer
-	reportWriteOverlap("launch", main, filepath.Join(main, ".horde", "tasks", "T1"), []byte(scopeOf("lab/x, link/x")), &out)
+	reportWriteOverlap("launch", main, filepath.Join(main, ".horde", "tasks", "T1"), "", []byte(scopeOf("lab/x, link/x")), &out)
 	if want := overlapWarning("launch", "lab/x", "T2") + overlapWarning("launch", "link/x", "T3"); out.String() != want {
 		t.Errorf("got %q, want %q", out.String(), want)
 	}
@@ -137,7 +157,7 @@ func TestReportWriteOverlapWhenGitFails(t *testing.T) {
 	testkit.Executable(t, filepath.Join(bin, "git"), "#!/bin/sh\necho 'fatal: broke' >&2; exit 128\n")
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 	var out bytes.Buffer
-	reportWriteOverlap("launch", main, filepath.Join(main, ".horde", "tasks", "T1"), []byte(scopeOf("lab/x, /nowhere/a")), &out)
+	reportWriteOverlap("launch", main, filepath.Join(main, ".horde", "tasks", "T1"), "", []byte(scopeOf("lab/x, /nowhere/a")), &out)
 	if lines := strings.SplitAfter(out.String(), "\n"); len(lines) != 3 || !strings.HasPrefix(lines[0], "launch: warning: relative Write paths not compared with other tasks: ") ||
 		!strings.Contains(lines[0], "fatal: broke") || lines[1] != overlapWarning("launch", "/nowhere/a", "T2") {
 		t.Errorf("got %q", out.String())
@@ -155,7 +175,7 @@ func TestReportWriteOverlapGoesOnAfterAnUnreadableBrief(t *testing.T) {
 	}
 	testkit.Write(t, filepath.Join(tasks, ".DS_Store"), "x")
 	var out bytes.Buffer
-	reportWriteOverlap("adopt", main, filepath.Join(tasks, "T1"), []byte(scopeOf("lab/x")), &out)
+	reportWriteOverlap("adopt", main, filepath.Join(tasks, "T1"), "", []byte(scopeOf("lab/x")), &out)
 	lines := strings.SplitAfter(out.String(), "\n")
 	if len(lines) != 3 || !strings.HasPrefix(lines[0], "adopt: warning: Write scope of task T2 not compared: ") || lines[1] != overlapWarning("adopt", "lab/x", "T3") {
 		t.Errorf("got %q", out.String())
@@ -200,5 +220,31 @@ func TestAdoptWarnsOfASharedWritePath(t *testing.T) {
 	code, out := horde(t, "adopt", r.task, "worker")
 	if code != 0 || lastOf(out) != "adopt: ok" || strings.Count(out, overlapWarning("adopt", "/nowhere/a/x", "T2")) != 1 {
 		t.Errorf("exit %d:\n%s", code, out)
+	}
+}
+
+// The adopted session's worktree is the task's own whatever its name; the main checkout never is.
+func TestAdoptKnowsTheSessionsWorktree(t *testing.T) {
+	for _, c := range []struct {
+		name, write string
+		warn        bool
+	}{{"worktree", "TREE/a", false}, {"main checkout", "MAIN/a", true}} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newAdoptRig(t)
+			main := filepath.Dir(filepath.Dir(filepath.Dir(r.task)))
+			if c.warn {
+				r.targetPath = main
+			} else {
+				testkit.Git(t, main, "worktree", "add", "-q", "--detach", r.targetPath)
+			}
+			r.session("ad-1", "claude", "default")
+			write := strings.NewReplacer("TREE", r.targetPath, "MAIN", main).Replace(c.write)
+			testkit.Write(t, filepath.Join(r.task, "brief.md"), adoptBrief+scopeOf(write))
+			overlapTask(t, main, "T2", write)
+			code, out := horde(t, "adopt", r.task, "worker")
+			if code != 0 || strings.Contains(out, "Write scope") != c.warn {
+				t.Errorf("exit %d, want a warning: %v:\n%s", code, c.warn, out)
+			}
+		})
 	}
 }

@@ -250,7 +250,7 @@ func runAdopt(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintln(stdout, "adopt: launch sent")
 	reportMissingIDs("adopt", main, briefPath, brief.Base, stdout, stdout)
 	reportGlobs("adopt", brief, stdout)
-	reportWriteOverlap("adopt", main, task, briefText, stdout)
+	reportWriteOverlap("adopt", main, task, linkedWorktree(target.Path), briefText, stdout)
 	fmt.Fprintln(stdout, "adopt: ok")
 	return 0
 }

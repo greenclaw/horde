@@ -322,7 +322,7 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 	}
 	reportMissingIDs("launch", main, briefPath, brief.Base, stdout, stderr) // only once a session exists: a refusal prints none
 	reportGlobs("launch", brief, stderr)
-	reportWriteOverlap("launch", main, dir, text, stderr)
+	reportWriteOverlap("launch", main, dir, wtPath, text, stderr)
 	decodeOut()
 	if out.Path != "" && !filepath.IsAbs(out.Path) {
 		out.Path = filepath.Join(main, out.Path)
