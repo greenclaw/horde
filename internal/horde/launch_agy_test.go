@@ -79,8 +79,8 @@ func TestLaunchAgy(t *testing.T) {
 	if calls := f.changes(); len(calls) == 0 || !reflect.DeepEqual(calls[0], want) {
 		t.Errorf("calls = %q\nwant %q first", calls, want)
 	}
-	if got := f.notifyAfter(t, "session", "send"); got != 1 {
-		t.Errorf("set-transition-notify on after the task line's send: %d calls, want 1: %q", got, f.calls())
+	if got := f.notifyCalls(); got != 0 {
+		t.Errorf("set-transition-notify called for antigravity: %d calls, want 0: %q", got, f.calls())
 	}
 	keys, trusted := agySettings(t, settingsPath)
 	if string(keys["model"]) != `"Gemini 4 Neon (High)"` || !strings.Contains(string(keys["statusLine"]), `"command"`) {

@@ -30,7 +30,7 @@ import (
 
 const (
 	anywayFlag        = "--anyway"
-	sendUsage         = "usage: horde send [--keep-model] [--anyway] <task dir> <file> | --pause <task dir>"
+	sendUsage         = "usage: horde send [--keep-model] [--anyway] <task dir> <file> | <task dir> -m <text> | --pause <task dir>"
 	pauseText         = "Pause: finish the command you are running, then stop and report your state (last commit, what is done, what is left). Do not start new work until the lead answers."
 	agyContinueHeader = "The task goes on; a message from the lead:"
 )
@@ -39,6 +39,7 @@ const (
 var (
 	SendPollEvery = time.Second
 	SendPollLimit = 5 * time.Minute
+	SendNow       = time.Now
 )
 
 // SendRow is one line of sends.jsonl. at is, for a message horde send sent, when it was in front of the executor, when
@@ -67,6 +68,30 @@ func (r SendRow) Proven() bool {
 }
 
 func RunSend(args []string, stdout, stderr io.Writer) int {
+	var savedMsg string
+	if len(args) == 3 && args[1] == "-m" && !strings.HasPrefix(args[0], "-") {
+		task, text := args[0], args[2]
+		if strings.TrimSpace(text) == "" {
+			fmt.Fprintln(stderr, "horde: send refused: message is empty")
+			return 1
+		}
+		dir, err := report.ResolveTask(task)
+		if err != nil {
+			fmt.Fprintln(stderr, "horde:", err)
+			return 1
+		}
+		if fi, statErr := os.Lstat(filepath.Join(dir, "brief.md")); statErr != nil || !fi.Mode().IsRegular() {
+			fmt.Fprintf(stderr, "horde: send refused: %s is not a task directory (no brief.md)\n", dir)
+			return 1
+		}
+		name, err := repo.CreateUnique(dir, "message-"+SendNow().UTC().Format("20060102T150405Z"), []byte(text))
+		if err != nil {
+			fmt.Fprintln(stderr, "horde:", err)
+			return 1
+		}
+		savedMsg = filepath.Join(dir, name)
+		args = []string{dir, savedMsg}
+	}
 	keep := slices.Contains(args, keepModelFlag)
 	anyway := slices.Contains(args, anywayFlag)
 	args = slices.DeleteFunc(slices.Clone(args), func(a string) bool { return a == keepModelFlag || a == anywayFlag })
@@ -122,7 +147,11 @@ func RunSend(args []string, stdout, stderr io.Writer) int {
 	}
 	if err != nil {
 		row.Result = "refused: " + FoldLines(err.Error())
-		fmt.Fprintf(stderr, "horde: send %s\n", row.Result)
+		if savedMsg != "" {
+			fmt.Fprintf(stderr, "horde: send %s (message saved to %s)\n", row.Result, savedMsg)
+		} else {
+			fmt.Fprintf(stderr, "horde: send %s\n", row.Result)
+		}
 	} else if !pause {
 		if old, ok := needsCompact(row.File, sess, meta); ok {
 			// horde gate traps these signals, so the send reads them itself: an interrupt is no failed compaction
@@ -169,14 +198,17 @@ func RunSend(args []string, stdout, stderr io.Writer) int {
 		if proven {
 			code = 0
 			fmt.Fprintf(stdout, "send: %s (%s)\n", row.Result, to)
-			// the task line, by its text (a copy sent by another path counts): horde launch kept records off until now
-			if line, err := os.ReadFile(filepath.Join(dir, "launch.txt")); err == nil && strings.TrimSpace(string(line)) != "" && strings.TrimSpace(string(line)) == strings.TrimSpace(msg) {
-				title := sess.Title
-				if title == "" {
-					title = filepath.Base(dir)
-				}
-				if err := deck.TransitionNotifyOn(sess.Profile, sess.ID, title); err != nil {
-					fmt.Fprintf(stderr, "send: warning: %v\n", err)
+			// the task line, by its text (a copy sent by another path counts): horde launch kept records off until now.
+			// Antigravity stays off: agent-deck reports it as waiting at once while it works, and horde watch covers it.
+			if meta.Tool != "antigravity" {
+				if line, err := os.ReadFile(filepath.Join(dir, "launch.txt")); err == nil && strings.TrimSpace(string(line)) != "" && strings.TrimSpace(string(line)) == strings.TrimSpace(msg) {
+					title := sess.Title
+					if title == "" {
+						title = filepath.Base(dir)
+					}
+					if err := deck.TransitionNotifyOn(sess.Profile, sess.ID, title); err != nil {
+						fmt.Fprintf(stderr, "send: warning: %v\n", err)
+					}
 				}
 			}
 		} else {

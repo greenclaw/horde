@@ -17,7 +17,7 @@ import (
 	"github.com/greenclaw/horde/internal/ship"
 )
 
-const tellUsage = "usage: horde tell <session title> [--profile <agent-deck profile>] --message-file <file under .horde/>\n       with --profile it " + timeoutHint
+const tellUsage = "usage: horde tell <session title> -m <text> | [--profile <agent-deck profile>] --message-file <file under .horde/>\n       with --profile it " + timeoutHint
 
 // tellWait is how long tell waits for agent-deck to prove the message landed: under the 2-minute Bash default.
 var tellWait = 90 * time.Second
@@ -57,13 +57,24 @@ func (p tellPlan) signed() string {
 // through horde send, which keeps sends.jsonl and its checks.
 func runTell(args []string, stdout, stderr io.Writer) int {
 	deadline := time.Now().Add(crossLimit)
-	var title, file, profile string
+	var title, file, msg, profile string
+	var hasFile, hasMsg bool
 	for i := 0; i < len(args); i++ {
 		switch a := args[i]; {
+		case a == "-m" && i+1 < len(args):
+			if hasMsg {
+				fmt.Fprintln(stderr, tellUsage)
+				return 64
+			}
+			hasMsg = true
+			i++
+			msg = args[i]
 		case a == "--message-file" && i+1 < len(args):
+			hasFile = true
 			i++
 			file = args[i]
 		case strings.HasPrefix(a, "--message-file="):
+			hasFile = true
 			file = strings.TrimPrefix(a, "--message-file=")
 		case a == "--profile" && i+1 < len(args) && args[i+1] != "" && !strings.HasPrefix(args[i+1], "-"):
 			i++
@@ -77,14 +88,18 @@ func runTell(args []string, stdout, stderr io.Writer) int {
 			title = a
 		}
 	}
-	if title == "" || file == "" {
+	if hasMsg && profile != "" {
+		fmt.Fprintln(stderr, "horde tell: -m cannot be used with --profile: a message to another profile goes from a file")
+		return 64
+	}
+	if title == "" || hasMsg == hasFile || hasFile && file == "" {
 		fmt.Fprintln(stderr, tellUsage)
 		return 64
 	}
 	var p tellPlan
 	var refused string
 	if profile == "" {
-		p, refused = tellPrepare(title, file, "", deadline, func(tellPlan) {}, stderr)
+		p, refused = tellPrepare(title, file, msg, hasMsg, "", deadline, func(tellPlan) {}, stderr)
 	} else {
 		type prepared struct {
 			p       tellPlan
@@ -94,7 +109,7 @@ func runTell(args []string, stdout, stderr io.Writer) int {
 		var mu sync.Mutex
 		known := tellPlan{target: tellRow{Title: title}, to: profile, crossing: true} // for the row of a deadline
 		go func() {
-			p, refused := tellPrepare(title, file, profile, deadline, func(p tellPlan) {
+			p, refused := tellPrepare(title, file, msg, hasMsg, profile, deadline, func(p tellPlan) {
 				mu.Lock()
 				defer mu.Unlock()
 				known = p
@@ -199,7 +214,7 @@ var tellPlainRe = regexp.MustCompile(`^(uncertain \(|failed: )[\w ,.-]*\)?$`)
 // tellPrepare finds the two sessions, reads the message and runs every check; it sends and logs nothing. A refusal is the
 // second answer, "" when the message may go. profile is the --profile value, "" for the caller's own; known gets the plan
 // each time more of it is known.
-func tellPrepare(title, file, profile string, deadline time.Time, known func(tellPlan), stderr io.Writer) (p tellPlan, refused string) {
+func tellPrepare(title, file, msg string, hasMsg bool, profile string, deadline time.Time, known func(tellPlan), stderr io.Writer) (p tellPlan, refused string) {
 	p = tellPlan{target: tellRow{Title: title}, to: profile, crossing: profile != ""}
 	fail := func(format string, a ...any) (tellPlan, string) { return p, fmt.Sprintf(format, a...) }
 	main, err := beckMain(".")
@@ -213,11 +228,21 @@ func tellPrepare(title, file, profile string, deadline time.Time, known func(tel
 		p.crossing = p.from != p.to
 		known(p)
 	}
-	if p.text, err = repo.ReadCheckedFile(main, file, "--message-file"); err != nil {
-		return fail("%v", err)
-	}
-	if strings.TrimSpace(p.text) == "" {
-		return fail("message file %s is empty", file)
+	if hasMsg {
+		if len(msg) > repo.CheckedFileMax {
+			return fail("-m text is over 64 KiB")
+		}
+		p.text = strings.TrimSuffix(strings.TrimSuffix(msg, "\n"), "\r")
+		if strings.TrimSpace(p.text) == "" {
+			return fail("message is empty")
+		}
+	} else {
+		if p.text, err = repo.ReadCheckedFile(main, file, "--message-file"); err != nil {
+			return fail("%v", err)
+		}
+		if strings.TrimSpace(p.text) == "" {
+			return fail("message file %s is empty", file)
+		}
 	}
 	if profile == "" {
 		if p.from, err = deck.CallerProfile("", main, false, stderr); err != nil {
