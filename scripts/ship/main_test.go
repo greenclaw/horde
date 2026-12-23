@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -688,6 +689,10 @@ func TestEmptyMergeCommitStopsBeforeInstalling(t *testing.T) {
 
 // SIGTERM, SIGINT or SIGHUP (a closed terminal) while make runs: the scratch worktree and directory go, the last line says why, exit 3.
 func TestSignalRemovesScratchWorktree(t *testing.T) {
+	// under nohup this process ignores SIGHUP and its children would too; a caught signal is back to its default after exec
+	hup := make(chan os.Signal, 1)
+	signal.Notify(hup, syscall.SIGHUP)
+	defer signal.Stop(hup)
 	for _, sig := range []syscall.Signal{syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP} {
 		r := newRig(t)
 		t.Setenv("FAKE_MAKE_HANG", "1")

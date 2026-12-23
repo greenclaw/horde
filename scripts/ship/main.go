@@ -585,8 +585,6 @@ func release(args []string, out io.Writer) int {
 }
 
 // pullMain fast-forwards the main checkout to the shipped commit when that is safe; otherwise it prints the NOTE.
-
-// pullMain fast-forwards the main checkout to the shipped commit when that is safe; otherwise it prints the NOTE.
 // It never fails the ship: the merge and the install are done. Nothing is stashed, reset, checked out or forced.
 func pullMain(root, head, short string, out io.Writer) {
 	if _, _, c := run("git", "-C", root, "merge-base", "--is-ancestor", head, "main"); c == 0 {
