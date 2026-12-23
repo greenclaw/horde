@@ -186,6 +186,8 @@ func TestReviewLineRefusal(t *testing.T) {
 		"or outside parens":     "lead (fresh reviewer + the matching specialist: security, performance) (perf or sec)",
 		"or inside comment":     "lead (fresh reviewer + the matching specialist: security) <!-- performance or silent-failure -->",
 		"none mentioning or":    "none - no specialist: security or performance",
+		"none reason options":   "none - the dev-review-gate or fresh reviewer runs on the integration branch",
+		"none reason paren or":  "none - (a) or lead runs it after merge",
 		"acceptance by reading": "lead (acceptance by reading; text only)",
 	}
 	for name, v := range allowed {

@@ -236,9 +236,13 @@ func ReviewLineRefusal(taskDir string) string {
 		switch {
 		case strings.Contains(v, " | "):
 			return fmt.Sprintf("the brief's line %q still lists the template options; pick one; fix it in brief.md", trimmed)
-		case noneOrRe.MatchString(v), reviewOptionOrRe.MatchString(v):
+		case noneOrRe.MatchString(v):
 			return fmt.Sprintf("the brief's line %q still offers a choice; pick one option; fix it in brief.md", trimmed)
-		case report.NoneRe.MatchString(v), strings.HasPrefix(v, "lead (acceptance by reading"):
+		case report.NoneRe.MatchString(v):
+			return ""
+		case reviewOptionOrRe.MatchString(v):
+			return fmt.Sprintf("the brief's line %q still offers a choice; pick one option; fix it in brief.md", trimmed)
+		case strings.HasPrefix(v, "lead (acceptance by reading"):
 			return ""
 		}
 		lists := specialistListRe.FindAllString(v, -1)

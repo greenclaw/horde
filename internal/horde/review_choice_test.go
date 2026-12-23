@@ -70,6 +70,7 @@ var reviewChoiceAllowed = map[string]string{
 	"none":            "Package review:     none",
 	"none with why":   "Package review:     none - docs only",
 	"none docs or":    "Package review:     none - docs or tests only",
+	"none reason opt": "Package review:     none - the dev-review-gate or fresh reviewer runs on the integration branch",
 	"fresh reviewer":  "Package review:     lead (fresh reviewer)",
 	"dev-review-gate": "Package review:     lead (dev-review-gate)",
 	"one specialist":  "Package review:     lead (fresh reviewer + the matching specialist: security)",
