@@ -44,7 +44,7 @@ func adoptProfile(s string) string {
 }
 
 // runAdopt makes a fresh, owner-started Claude session the executor of a task. It runs the same brief checks as
-// runLaunch (except PushBranches), refuses a target outside the lead's own agent-deck profile or a --profile other than
+// runLaunch (except Mode and PushBranches), refuses a target outside the lead's own agent-deck profile or a --profile other than
 // it (cross-profile parents do not work), checks the session is fresh (adoptFresh), calls target commands with the
 // target's `-p` profile, sets the parent (or the lead's parent), writes launch.txt if absent, sends the launch line via
 // adoptSend, and prints reportMissingIDs and reportGlobs on stdout with prefix `adopt:`.
