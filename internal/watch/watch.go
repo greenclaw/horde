@@ -25,6 +25,7 @@ import (
 	"github.com/greenclaw/horde/internal/feedback"
 	"github.com/greenclaw/horde/internal/repo"
 	"github.com/greenclaw/horde/internal/report"
+	"github.com/greenclaw/horde/internal/ship"
 )
 
 const (
@@ -342,7 +343,7 @@ func execRepoFromTaskDir(taskDir string) string {
 }
 
 // prune forgets every event that is no longer open: its note is gone or seeded, somebody finished it, or its task
-// was shipped/closed. Offers for a task that errored this tick are kept (unless ship.json/closed.json exists).
+// was ended. Offers for a task that errored this tick are kept (unless ship.Ended is true).
 func (s *watchState) prune(open []watchEvent, erroredTasks, erroredRepos map[string]bool, keepAllExec bool) {
 	s.forgetOwnerDays()
 	maps.DeleteFunc(s.ErrorSeen, func(_ string, e errorSeen) bool { return time.Since(e.Last) > errorForget })
@@ -377,7 +378,7 @@ func (s *watchState) prune(open []watchEvent, erroredTasks, erroredRepos map[str
 				return false
 			}
 			if taskDir != "" {
-				if repo.FileExists(filepath.Join(taskDir, "ship.json")) || repo.FileExists(filepath.Join(taskDir, "closed.json")) {
+				if ship.Ended(taskDir) {
 					return true
 				}
 				if keepAllExec || erroredTasks[taskDir] || erroredRepos[execRepoFromTaskDir(taskDir)] {
@@ -395,7 +396,7 @@ func (s *watchState) prune(open []watchEvent, erroredTasks, erroredRepos map[str
 		}
 		taskDir := s.ExecTasks[id]
 		if taskDir != "" {
-			if repo.FileExists(filepath.Join(taskDir, "ship.json")) || repo.FileExists(filepath.Join(taskDir, "closed.json")) {
+			if ship.Ended(taskDir) {
 				return true
 			}
 			if keepAllExec || erroredTasks[taskDir] || erroredRepos[execRepoFromTaskDir(taskDir)] {
@@ -408,14 +409,14 @@ func (s *watchState) prune(open []watchEvent, erroredTasks, erroredRepos map[str
 	})
 	maps.DeleteFunc(s.Resume, func(taskDir string, _ *resumeState) bool {
 		fi, err := os.Stat(taskDir)
-		return err != nil || !fi.IsDir() || repo.FileExists(filepath.Join(taskDir, "ship.json")) || repo.FileExists(filepath.Join(taskDir, "closed.json"))
+		return err != nil || !fi.IsDir() || ship.Ended(taskDir)
 	})
 	maps.DeleteFunc(s.ExecTasks, func(id, _ string) bool {
 		return s.Offers[id] == nil && s.GraceSkipped[id] == ""
 	})
 	s.PendingSeedTasks = slices.DeleteFunc(s.PendingSeedTasks, func(taskDir string) bool {
 		fi, err := os.Stat(taskDir)
-		return err != nil || !fi.IsDir() || repo.FileExists(filepath.Join(taskDir, "ship.json")) || repo.FileExists(filepath.Join(taskDir, "closed.json"))
+		return err != nil || !fi.IsDir() || ship.Ended(taskDir)
 	})
 }
 
@@ -1072,7 +1073,7 @@ func scanOpenTasks(repos []string, state *watchState, say, warn func(string, ...
 			}
 			taskID := entry.Name()
 			taskDir := filepath.Join(tasksDir, taskID)
-			if repo.FileExists(filepath.Join(taskDir, "ship.json")) || repo.FileExists(filepath.Join(taskDir, "closed.json")) {
+			if ship.Ended(taskDir) {
 				dropLaunchMarker(taskID, taskDir, say, warn)
 				continue
 			}

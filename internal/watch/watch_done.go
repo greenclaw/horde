@@ -156,7 +156,7 @@ func (s *watchState) unproven(taskDir, repoCanon, id, why string, say func(strin
 func closeMerged(repoTasks map[string][]string, state *watchState, readDeck func() (*watchDeck, error), say, warn func(string, ...any)) int {
 	ended := func(taskDir string) bool {
 		_, err := os.Stat(taskDir)
-		return errors.Is(err, os.ErrNotExist) || repo.FileExists(filepath.Join(taskDir, "ship.json")) || repo.FileExists(filepath.Join(taskDir, "closed.json"))
+		return errors.Is(err, os.ErrNotExist) || ship.Ended(taskDir)
 	}
 	for taskDir := range state.DoneTried { // the task ended or went: no more tries
 		if ended(taskDir) {
