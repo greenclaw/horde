@@ -53,6 +53,9 @@ func TaskState(dir string) (state, detail, file string, finished bool) {
 		if !read("report.json", &v) {
 			return "reported", "report.json unreadable", "report.json", false
 		}
+		if r, ok := v.(map[string]any); ok && report.IsSkeleton(r) {
+			return "open", "report.json not filled in yet", "report.json", false
+		}
 		return "reported", "", "report.json", false
 	}
 	return "open", "", "brief.md", false
