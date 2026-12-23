@@ -22,6 +22,10 @@ func TestDigestDeniedShapes(t *testing.T) {
 		"Bash: sandbox: echo":                   "echo x > /srv/demo/internal/a.go",
 		"Bash: sandbox: agent-deck session":     "agent-deck -p demo session send demo-1 'hi'",
 		"Bash: sandbox: ls":                     "ls /srv/demo/locked",
+		"Bash: permission denied: cp":           "cp a.go /srv/demo/b.go",
+		"Bash: permission denied: printf":       "printf x > '/srv/demo/c.go'",
+		"NotebookEdit: permission denied":       "/srv/demo/n.ipynb",
+		"Bash: sandbox: agent-deck list":        "agent-deck -p demo list --json",
 	}
 	for key, sample := range samples {
 		wantGroup(t, d, key, 1, 1, 0, 0, 0)
@@ -125,11 +129,14 @@ func TestSandboxLine(t *testing.T) {
 		"Error: statedb: stamp: attempt to write a readonly database (8)":                               true,
 		"error connecting to /private/tmp/tmux-501/default (Operation not permitted)":                   true,
 		"x: error: no cache file '/var/a' (errno=Operation not permitted)":                              true,
+		`  "error": "statedb: attempt to write a readonly database (8)",`:                               true,
+		`"message": "open /srv/x: Operation not permitted"`:                                             true,
+		`  "note": "statedb: attempt to write a readonly database (8)",`:                                false,
+		`  "error": "attempt to write a readonly database (8), then retried",`:                          false,
 		"src/a.go:12: return errors.New(\"x: operation not permitted\")":                                false,
 		"a.go:12:2: open /srv/x: operation not permitted":                                               false,
 		"notes.md-3-ls: /srv: Operation not permitted":                                                  false,
 		"    sync_test.go:157: err: unable to create new.go: Operation not permitted":                   false,
-		"  \"error\": \"statedb: attempt to write a readonly database (8)\",":                           false,
 		"the sandbox answers operation not permitted":                                                   false,
 		"2026-12-01 10:00 write failed with: operation not permitted":                                   false,
 		"sandbox: a write outside it fails with operation not permitted, so use a file tool":            false,
@@ -213,5 +220,29 @@ func TestDigestSamplesHideSecrets(t *testing.T) {
 	}
 	if strings.Contains(out, "hunter2") || strings.Contains(out, gh) {
 		t.Errorf("a secret is shown:\n%s", out)
+	}
+}
+
+// A name in a search pattern has no value: the quote after it ends the pattern, and the command text behind it stays.
+func TestMaskSecrets(t *testing.T) {
+	for command, want := range map[string]string{
+		"grep 'token:' a.go; sed -n '1,5p' b":             "",
+		`grep "password=" a.go; echo "x"`:                 "",
+		`(rg 'secret:'); echo 'x'`:                        "",
+		`grep '"password": "' a.go; echo "x"`:             "",
+		`{"pattern":"token:","path":"a.go"}`:              "",
+		"grep 'token:' a.go; TOKEN='hunter2'":             "grep 'token:' a.go; TOKEN=…",
+		"echo 'a\nb'\n# don't\nTOKEN='hunter2' x":         "echo 'a\nb'\n# don't\nTOKEN=… x",
+		"PASSWORD=';hunter2' x":                           "PASSWORD=… x",
+		`PASSWORD=" hunter2" x`:                           "PASSWORD=… x",
+		`curl -d '{"password": ") hunter2", "a": "b"}'`:   `curl -d '{"password": …, "a": "b"}'`,
+		`curl -d "{\"password\": \"hunter2\", \"a\": 1}"`: `curl -d "{\"password\": …, \"a\": 1}"`,
+	} {
+		if want == "" {
+			want = command
+		}
+		if got := maskSecrets(command); got != want {
+			t.Errorf("maskSecrets(%s) = %s, want %s", command, got, want)
+		}
 	}
 }

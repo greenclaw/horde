@@ -29,19 +29,22 @@ const sandboxWords = `(?:(?i:operation not permitted)|attempt to write a readonl
 
 var (
 	// The harness's own answer to a call a rule denies, behind the same wrappers as a hook's refusal. The tool it
-	// names there is the second capture.
+	// names there is the second capture. The last form is a shell command's write to a path a rule denies.
 	permissionRe = regexp.MustCompile(refusedPrefix + `(?:Permission to (?:use ([\w-]+)|edit )(?s:.*)has been denied|` +
-		`File is in a directory that is denied by your permission settings\.(?:</tool_use_error>)?\s*\z)`)
+		`File is in a directory that is denied by your permission settings\.(?:</tool_use_error>)?\s*\z|` +
+		`(?:Output redirection|[\w./-]+) to '[^\n]*' was blocked by a deny rule\.)`)
 
 	// A line shaped like a program's own error: not indented; the words end it, but for a path, a code or Node's
 	// ", <call> '<path>'" printed after them, behind "<program>: ", a path and a colon, sqlite3's "error near line N: "
 	// or a chain of two ": " (a wrapped error, whose first part is prose); or zsh's words-then-path, whose path may
-	// hold spaces; or they are in parentheses at its end. The same words in other output (a log's prose, a test's
-	// indented log, a search's match) are passed on.
+	// hold spaces; or they are in parentheses at its end; or a JSON answer's "error" or "message" member that ends in
+	// them, indented or not. The same words in other output (a log's prose, a test's indented log, a search's match)
+	// are passed on.
 	sandboxLineRe = regexp.MustCompile(`^(?:(?:(?:[^\s:]+(?::\d+)?:|[^\s:][^:]*/[^\s:]*:) (?:.*: )?(?:\[Errno \d+\] )?|` +
 		`\S.*: .*: |(?:Runtime |Parse )?[Ee]rror near line \d+: )` + sandboxWords +
 		`(?:: (?:'[^']*'|\S+)| \(\d+\)|, \w+ '[^']*'(?: -> '[^']*')?)?|` +
-		`(?:\(eval\)|zsh):\d+: ` + sandboxWords + `: .+|\S.*\((?:errno=)?` + sandboxWords + `\))\s*$`)
+		`(?:\(eval\)|zsh):\d+: ` + sandboxWords + `: .+|\S.*\((?:errno=)?` + sandboxWords + `\)|` +
+		`\s*"(?:error|message)"\s*:\s*".*` + sandboxWords + `(?: \(\d+\))?",?)\s*$`)
 	// a search's or a compiler's "file:line:" match, which a shell's "zsh:1:" is not
 	fileLineRe  = regexp.MustCompile(`^[^\s:]+(?::\d+[:-]|\.\w+-\d+-)`)
 	shellLineRe = regexp.MustCompile(`^(?:\(eval\)|(?:\S*/)?-?(?:zsh|bash|sh)):\d+: `)

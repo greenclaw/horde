@@ -6,6 +6,7 @@ package digest
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"html"
@@ -181,7 +182,7 @@ func agentKind(rel string) int {
 
 // a row holding none of these holds no event; "ermitted" covers the sandbox's words in any usual case
 var eventMarks = [][]byte{[]byte("hook error"), []byte("Stop hook feedback:"), []byte("been denied"),
-	[]byte("denied by your permission settings"), []byte("ermitted"), []byte("ERMITTED"), []byte("readonly database")}
+	[]byte("denied by your permission settings"), []byte("by a deny rule"), []byte("ermitted"), []byte("ERMITTED"), []byte("readonly database")}
 
 // mayHoldEvent is the cheap test that spares decoding every row.
 func mayHoldEvent(line []byte) bool {
@@ -304,7 +305,8 @@ func (d *digest) countEvents(events map[eventID]occurrence, buf []byte) {
 		d.readCalls(file, buf, ids, func(id string, o occurrence, _ string, input json.RawMessage) {
 			command, g := commandOf(input), groupOf[id]
 			// what was denied to a file tool is its path; the content it carried stays out
-			if path := rawString(rawObject(input)["file_path"]); path != "" && g.Event == eventDenied {
+			fields := rawObject(input)
+			if path := cmp.Or(rawString(fields["file_path"]), rawString(fields["notebook_path"])); path != "" && g.Event == eventDenied {
 				command = path
 			}
 			if command != "" {

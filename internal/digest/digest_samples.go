@@ -192,7 +192,7 @@ var (
 	// $ reference is not one
 	secretRe = regexp.MustCompile(`(?i)((?:token|secret|passw(?:or)?d|apikey|api-key|_key|credential)[\w-]*\\?["']?\s*[=:]\s*|` +
 		`--[\w-]*(?:token|secret|password|api-?key)\s+|\b(?:bearer|basic)\s+)` +
-		`(?:"[^"]*"|'[^']*'|[^\s"',;&|()<>{}$\\][^\s"',;&|()<>{}\\]*)`)
+		`(?:"[^"]*"|'[^']*'|\\"(?:[^"\\]|\\[^"])*\\"|[^\s"',;&|()<>{}$\\][^\s"',;&|()<>{}\\]*)`)
 	// key shapes that need no name, and the password of a URL
 	tokenRe   = regexp.MustCompile(`\b(?:sk-[\w-]{20,}|gh[pousr]_\w{30,}|github_pat_\w{30,}|xox[abprs]-[\w-]{10,}|AKIA[0-9A-Z]{16}|eyJ[\w-]{8,}\.[\w-]+\.[\w-]+)`)
 	urlPassRe = regexp.MustCompile(`(://[^/\s:@'"]+:)[^/\s@'"]+@`)
@@ -201,9 +201,43 @@ var (
 // maskSecrets hides what reads as a secret in a command: a sample goes to stdout, a model and feedback rows.
 // ponytail: known shapes only; a secret under another name or in prose stays.
 func maskSecrets(s string) string {
-	s = secretRe.ReplaceAllString(s, "${1}…")
-	s = tokenRe.ReplaceAllString(s, "…")
+	var b strings.Builder
+	at := 0
+	for m := secretRe.FindStringSubmatchIndex(s); m != nil; m = secretRe.FindStringSubmatchIndex(s[at:]) {
+		value, end := at+m[3], at+m[1]
+		b.WriteString(s[at:value])
+		if endsQuoted(s, value) { // a search for the name: go on right behind the quote
+			end = value + 1
+			b.WriteString(s[value:end])
+		} else {
+			b.WriteString("…")
+		}
+		at = end
+	}
+	s = tokenRe.ReplaceAllString(b.String()+s[at:], "…")
 	return urlPassRe.ReplaceAllString(s, "${1}…@")
+}
+
+// endsQuoted says that the quote at s[i] opens no value but ends the text around it, as in grep 'token:' file, or is
+// the last character of that text. The quoting is read from the start of the line, so an apostrophe in prose can
+// mislead it: what follows the quote must agree, and in doubt the text is masked.
+func endsQuoted(s string, i int) bool {
+	if s[i] != '"' && s[i] != '\'' || i+1 == len(s) {
+		return false
+	}
+	var open byte
+	for j := strings.LastIndexByte(s[:i], '\n') + 1; j < i; j++ {
+		switch c := s[j]; {
+		case c == '\\' && open != '\'':
+			j++
+		case open == 0 && (c == '"' || c == '\''):
+			open = c
+		case c == open:
+			open = 0
+		}
+	}
+	next := s[i+1]
+	return open == s[i] && strings.IndexByte(" \t\r\n;&|()<>,]}", next) >= 0 || open != 0 && open != s[i] && next == open
 }
 
 func newSample(o occurrence, id, command string) sampleCand {
