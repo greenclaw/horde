@@ -14,7 +14,10 @@ import (
 	"github.com/greenclaw/horde/internal/testkit"
 )
 
-const coreClaudeMDLimit = 8192
+const (
+	coreClaudeMDLimit  = 8192
+	hordeClaudeMDLimit = 12288
+)
 
 var packageMapBulletRe = regexp.MustCompile("^-[ \t]+`([^`]+)`")
 
@@ -29,6 +32,18 @@ func checkCoreClaudeMD(root string) []string {
 			"CLAUDE.md has %d characters (limit %d): put the text into the CLAUDE.md of the package it is about, or into a Go doc comment",
 			n, coreClaudeMDLimit,
 		))
+	}
+
+	hordePath := filepath.Join(root, "internal", "horde", "CLAUDE.md")
+	if hordeRaw, err := os.ReadFile(hordePath); err == nil {
+		if n := utf8.RuneCount(hordeRaw); n > hordeClaudeMDLimit {
+			errs = append(errs, fmt.Sprintf(
+				"internal/horde/CLAUDE.md has %d characters (limit %d): put command behaviour into Go doc comments of the function or constant that does it",
+				n, hordeClaudeMDLimit,
+			))
+		}
+	} else if !os.IsNotExist(err) {
+		errs = append(errs, fmt.Sprintf("read internal/horde/CLAUDE.md: %v", err))
 	}
 
 	mapped, dupes, foundSection := parsePackageGuideMap(string(raw))
@@ -155,6 +170,21 @@ func TestCoreClaudeMD(t *testing.T) {
 			!strings.Contains(errs[0], "CLAUDE.md of the package it is about") ||
 			!strings.Contains(errs[0], "Go doc comment") {
 			t.Fatalf("got %v, want size-limit error telling where to put text", errs)
+		}
+	})
+
+	t.Run("horde_over_limit", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(dir, "internal", "horde"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		testkit.Write(t, filepath.Join(dir, "CLAUDE.md"), "## Package guides\n\n- `internal/horde/CLAUDE.md`: ok.\n")
+		testkit.Write(t, filepath.Join(dir, "internal", "horde", "CLAUDE.md"), strings.Repeat("a", hordeClaudeMDLimit+1))
+		errs := checkCoreClaudeMD(dir)
+		if len(errs) != 1 ||
+			!strings.Contains(errs[0], "internal/horde/CLAUDE.md") ||
+			!strings.Contains(errs[0], "Go doc comment") {
+			t.Fatalf("got %v, want horde size-limit error telling where to put text", errs)
 		}
 	})
 
