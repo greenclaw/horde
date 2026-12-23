@@ -42,6 +42,16 @@ func TestRedLocalTestsMergeNothing(t *testing.T) {
 	}
 }
 
+// A closed pull request is refused at once: no tests, no wait, no merge.
+func TestClosedPullRequestIsRefusedAtOnce(t *testing.T) {
+	r := newRig(t)
+	t.Setenv("FAKE_STATE", "CLOSED")
+	out := r.do(2, "MERGE FAILED")
+	if !strings.Contains(out, "pr:#7 is closed") || r.count("make") != 0 || r.count("gh pr checks") != 0 || r.count("gh pr merge") != 0 {
+		t.Errorf("%s\n%s", out, strings.Join(r.calls(), "\n"))
+	}
+}
+
 func TestLocalMergeThatFails(t *testing.T) {
 	for _, c := range []struct {
 		rc, last string

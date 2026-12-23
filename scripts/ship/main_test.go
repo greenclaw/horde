@@ -686,9 +686,9 @@ func TestEmptyMergeCommitStopsBeforeInstalling(t *testing.T) {
 	}
 }
 
-// SIGTERM or SIGINT while make runs: the scratch worktree and directory go, the last line says why, exit 3.
+// SIGTERM, SIGINT or SIGHUP (a closed terminal) while make runs: the scratch worktree and directory go, the last line says why, exit 3.
 func TestSignalRemovesScratchWorktree(t *testing.T) {
-	for _, sig := range []syscall.Signal{syscall.SIGTERM, syscall.SIGINT} {
+	for _, sig := range []syscall.Signal{syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP} {
 		r := newRig(t)
 		t.Setenv("FAKE_MAKE_HANG", "1")
 		t.Setenv("FAKE_STATE", "MERGED")
@@ -737,6 +737,38 @@ func TestSignalRemovesScratchWorktree(t *testing.T) {
 			}
 		}
 	}
+}
+
+// Under nohup a closed terminal must not end the ship: SIGHUP stays ignored, SIGTERM still ends it.
+func TestIgnoredHangupStaysIgnored(t *testing.T) {
+	r := newRig(t)
+	t.Setenv("FAKE_MAKE_HANG", "1")
+	t.Setenv("FAKE_STATE", "MERGED")
+	bin := filepath.Join(r.dir, "shipbin")
+	if o, err := exec.Command("go", "build", "-buildvcs=false", "-o", bin, ".").CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, o)
+	}
+	cmd := exec.Command("sh", "-c", `trap "" HUP; exec "$0" 7`, bin)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; r.count("make") == 0; i++ {
+		if i > 200 {
+			cmd.Process.Kill()
+			t.Fatal("make never started")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	cmd.Process.Signal(syscall.SIGHUP)
+	select {
+	case err := <-done:
+		t.Fatalf("an ignored SIGHUP ended the ship: %v", err)
+	case <-time.After(time.Second):
+	}
+	cmd.Process.Signal(syscall.SIGTERM)
+	<-done
 }
 
 // gone waits up to 5 s for a killed process to leave the process table.

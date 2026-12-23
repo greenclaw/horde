@@ -57,7 +57,7 @@ var (
 	now = time.Now
 )
 
-// ctx is cancelled by SIGINT or SIGTERM; it kills the running child and ends the polling.
+// ctx is cancelled by SIGINT, SIGTERM or SIGHUP; it kills the running child and ends the polling.
 var ctx = context.Background()
 
 func execRun(c context.Context, name string, args ...string) (stdout, stderr string, code int) {
@@ -83,7 +83,11 @@ func execRun(c context.Context, name string, args ...string) (stdout, stderr str
 
 func main() {
 	var stop context.CancelFunc
-	ctx, stop = signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	stops := []os.Signal{syscall.SIGINT, syscall.SIGTERM}
+	if !signal.Ignored(syscall.SIGHUP) { // a closed terminal; under nohup it stays ignored
+		stops = append(stops, syscall.SIGHUP)
+	}
+	ctx, stop = signal.NotifyContext(context.Background(), stops...)
 	defer stop()
 	os.Exit(ship(os.Args[1:], os.Stdout))
 }
@@ -139,6 +143,10 @@ func shipRun(args []string, out io.Writer) (code int) {
 			fmt.Fprintln(out, unusable(stateArgs, o))
 		}
 		return unreachable()
+	}
+	if state == "CLOSED" { // before the ten minutes of tests
+		say("pr:#%s is closed and not merged", pr)
+		return fail("MERGE FAILED", 2)
 	}
 	headArgs := []string{"pr", "view", pr, "-R", repo, "--json", "headRefOid", "-q", ".headRefOid"}
 	readHead := func() string {
