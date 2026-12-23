@@ -153,7 +153,10 @@ func TestRecordStartedDirtyTree(t *testing.T) {
 		testkit.Write(t, filepath.Join(r.worktree, f), "edit\n")
 	}
 	code, out := r.record("smoke", "pass", "ok\n")
-	r.noRecord(code, out, "b.txt, n1.go, n2.go and 1 more", "run the check again")
+	r.noRecord(code, out, "b.txt, n1.go, n2.go and 1 more", "once the tree is clean, run the check again")
+	if strings.Contains(out, "claimed head") { // the tree may rightly be at a post-accept tip or a regenerated merge
+		t.Errorf("the refusal names a head: %s", out)
+	}
 	for _, f := range []string{"n1.go", "n2.go", "n3.go"} {
 		if err := os.Remove(filepath.Join(r.worktree, f)); err != nil {
 			t.Fatal(err)
@@ -268,5 +271,28 @@ func TestRecordStartedPrintedShaIsUnambiguous(t *testing.T) {
 	}
 	if code, out := r.recordFrom("smoke", "pass", "ok\n", "--started", strings.ToUpper(printed)); code != 0 {
 		t.Errorf("the printed sha in upper case: %d %s", code, out)
+	}
+}
+
+// A refused fail writes nothing, so an older pass may still count: the refusal says so, and only then.
+func TestRecordStartedRefusedFailNamesTheOlderPass(t *testing.T) {
+	r, _ := newRegenRig(t, regenScript, map[string]string{"gen.txt": "base\n"}, "Lead checks before ship: smoke, docs\n")
+	claimed := r.headSHA
+	r.mustRecord("smoke", "pass", "ok\n")
+	if code, out, last := r.gate(); code != 3 || !strings.HasPrefix(last, "gate: lead decides (lead check docs on ") || r.treeHead() == claimed {
+		t.Fatalf("%d %s", code, out)
+	}
+	const older = "an earlier pass of smoke, on "
+	for result, want := range map[string]bool{"fail": true, "pass": false} {
+		code, out := r.recordFrom("smoke", result, "500\n", "--started", claimed)
+		if code != 1 || strings.Contains(out, older+claimed[:7]+", is still on record and may count") != want {
+			t.Errorf("%s: %d %s", result, code, out)
+		}
+	}
+	if code, out := r.recordFrom("docs", "fail", "stale\n", "--started", claimed); code != 1 || strings.Contains(out, "an earlier pass") {
+		t.Errorf("no older pass: %d %s", code, out)
+	}
+	if rec := r.preshipRecord("smoke"); rec.Result != "pass" || rec.Head != claimed {
+		t.Errorf("%+v", rec)
 	}
 }

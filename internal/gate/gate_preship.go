@@ -264,8 +264,9 @@ func runRecord(args []string, stdout, stderr io.Writer) int {
 		return 64
 	}
 	check, result := args[0], args[2]
+	older := "" // a refused fail writes nothing: what its refusal says of a pass that stays
 	refuse := func(format string, a ...any) int {
-		fmt.Fprintf(stderr, "horde: gate --record: "+format+"\n", a...)
+		fmt.Fprintf(stderr, "horde: gate --record: %s%s\n", fmt.Sprintf(format, a...), older)
 		return 1
 	}
 	dir, err := report.ResolveTask(args[1])
@@ -282,6 +283,9 @@ func runRecord(args []string, stdout, stderr io.Writer) int {
 			list = "none"
 		}
 		return refuse("%q is not a lead check of this task (its lead checks: %s; the profile's Lead checks before ship, plus smoke for a Live smoke owner \"lead before ship\")", check, list)
+	}
+	if prev, err := readPreship(dir, check); err == nil && result == "fail" && prev.Result == "pass" {
+		older = fmt.Sprintf("; an earlier pass of %s, on %.7s, is still on record and may count: record this check again before the next gate or ship", check, prev.madeOn())
 	}
 	file, err := filepath.Abs(args[3])
 	if err != nil {
@@ -310,7 +314,7 @@ func runRecord(args []string, stdout, stderr io.Writer) int {
 		if len(dirty) > 3 {
 			names += fmt.Sprintf(" and %d more", len(dirty)-3)
 		}
-		return refuse("the executor's tree %s has uncommitted files (%s): the check ran on code that is in no commit; once the tree is clean at the claimed head, run the check again", sc.Tree, names)
+		return refuse("the executor's tree %s has uncommitted files (%s): the check ran on code that is in no commit; once the tree is clean, run the check again", sc.Tree, names)
 	}
 	// the check ran on the executor's tree: a tree that moved since the claim ran something else, unless the gate's
 	// regeneration moved it (regen.json) or the lead's Post-accept-only commits did (postAcceptTip). The record stays on
