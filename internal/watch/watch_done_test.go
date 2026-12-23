@@ -518,6 +518,104 @@ func harnessUnknown(t *testing.T, noRow bool) {
 	}
 }
 
+func TestWatchLaunchJSONInHooklessIdle(t *testing.T) {
+	t.Run("no row with agy closes merged task", func(t *testing.T) {
+		r, taskDir, tree, tip, origin := agyRig(t)
+		mergeCommit(t, r, origin)
+		testkit.Executable(t, filepath.Join(r.bin, "tmux"), "#!/bin/sh\n[ -z \"$TMUX\" ] || { echo \"inherited TMUX\" >&2; exit 1; }\n[ \"$2\" = list-panes ] && exit 0\nname=${4#=}\n[ -e \"$FAKE/alive.$name\" ] || { echo \"can't find session: $name\" >&2; exit 1; }\n")
+		testkit.Write(t, filepath.Join(taskDir, "launch.json"), `{"harness":"agy","model":"gemini-4-neon-high","session":"exec-1","title":"T1","profile":"personal","ts":"2026-12-23T00:00:00Z"}`)
+		r.sessionsFull(fakeFullSession{id: "lead-1", title: "my-lead", profile: "personal", path: r.main, status: "waiting"})
+		out := r.tick()
+		var rec struct{ Head string }
+		data, err := os.ReadFile(filepath.Join(taskDir, "ship.json"))
+		if err != nil || json.Unmarshal(data, &rec) != nil || rec.Head != tip {
+			t.Fatalf("ship.json head %q (want %s), %v:\n%s", rec.Head, tip, err, out)
+		}
+		if hasBranch(t, r.main) {
+			t.Errorf("task branch kept:\n%s", out)
+		}
+		if _, err := os.Stat(tree); err == nil {
+			t.Errorf("worktree kept:\n%s", out)
+		}
+		if msg := r.sent("lead-1"); r.sends() != 1 || !strings.Contains(msg, "T1: merged into origin/main; horde watch ran horde done: session, worktree and branch removed") {
+			t.Errorf("sends=%d message:\n%s\ntick:\n%s", r.sends(), msg, out)
+		}
+	})
+	t.Run("stopped row without tool and agy closes merged task", func(t *testing.T) {
+		r, taskDir, _, tip, origin := agyRig(t)
+		mergeCommit(t, r, origin)
+		testkit.Write(t, filepath.Join(taskDir, "launch.json"), `{"harness":"agy"}`)
+		r.sessionsFull(
+			fakeFullSession{id: "lead-1", title: "my-lead", profile: "personal", path: r.main, status: "waiting"},
+			fakeFullSession{id: "exec-1", title: "T1", profile: "personal", path: filepath.Join(r.main, ".worktrees", "feature-task-T1"), status: "stopped"},
+		)
+		out := r.tick()
+		var rec struct{ Head string }
+		data, err := os.ReadFile(filepath.Join(taskDir, "ship.json"))
+		if err != nil || json.Unmarshal(data, &rec) != nil || rec.Head != tip {
+			t.Fatalf("ship.json head %q (want %s), %v:\n%s", rec.Head, tip, err, out)
+		}
+	})
+	for name, body := range map[string]string{
+		"claude":    `{"harness":"claude"}`,
+		"kimi":      `{"harness":"kimi"}`,
+		"malformed": `{not json`,
+	} {
+		t.Run("no row with "+name+" stays unknown", func(t *testing.T) {
+			r, taskDir, _, _, origin := agyRig(t)
+			mergeCommit(t, r, origin)
+			testkit.Write(t, filepath.Join(taskDir, "launch.json"), body)
+			r.sessionsFull(fakeFullSession{id: "lead-1", title: "my-lead", profile: "personal", path: r.main, status: "waiting"})
+			const line = "T1: no stop check and no agent-deck session names its executor's tool"
+			out := r.tick()
+			if !strings.Contains(out, line) || repoFileExists(filepath.Join(taskDir, "ship.json")) || r.doneGhCalls() != 0 {
+				t.Fatalf("expected unknown warn and no close:\n%s", out)
+			}
+		})
+	}
+	t.Run("live row without tool and agy closes nothing", func(t *testing.T) {
+		r, taskDir, tree, _, origin := agyRig(t)
+		mergeCommit(t, r, origin)
+		testkit.Write(t, filepath.Join(taskDir, "launch.json"), `{"harness":"agy"}`)
+		r.sessionsFull(
+			fakeFullSession{id: "lead-1", title: "my-lead", profile: "personal", path: r.main, status: "waiting"},
+			fakeFullSession{id: "exec-1", title: "T1", profile: "personal", path: tree, status: "waiting"},
+		)
+		out := r.tick()
+		if repoFileExists(filepath.Join(taskDir, "ship.json")) || r.doneGhCalls() != 0 || strings.Contains(out, "no agent-deck session names its executor's tool") {
+			t.Fatalf("live no-tool row should close nothing and not warn unknown:\n%s", out)
+		}
+	})
+	t.Run("claude row wins over agy launch.json", func(t *testing.T) {
+		r, taskDir, tree, _, origin := agyRig(t)
+		mergeCommit(t, r, origin)
+		testkit.Write(t, filepath.Join(taskDir, "launch.json"), `{"harness":"agy"}`)
+		r.sessionsFull(
+			fakeFullSession{id: "lead-1", title: "my-lead", profile: "personal", path: r.main, status: "waiting"},
+			fakeFullSession{id: "exec-1", title: "T1", profile: "personal", path: tree, status: "stopped", tool: "claude"},
+		)
+		out := r.tick()
+		if repoFileExists(filepath.Join(taskDir, "ship.json")) || r.doneGhCalls() != 0 || strings.Contains(out, "no agent-deck session names its executor's tool") {
+			t.Fatalf("claude row should win over launch.json:\n%s", out)
+		}
+	})
+	t.Run("tool row plus no-tool row does not use agy launch.json", func(t *testing.T) {
+		r, taskDir, tree, _, origin := agyRig(t)
+		mergeCommit(t, r, origin)
+		testkit.Write(t, filepath.Join(taskDir, "launch.json"), `{"harness":"agy"}`)
+		r.sessionsFull(
+			fakeFullSession{id: "lead-1", title: "my-lead", profile: "personal", path: r.main, status: "waiting"},
+			fakeFullSession{id: "exec-1", title: "T1", profile: "personal", path: tree, status: "stopped", tool: "kimi"},
+			fakeFullSession{id: "exec-2", title: "T1", profile: "personal", path: tree, status: "stopped"},
+		)
+		const line = "T1: no stop check and no agent-deck session names its executor's tool"
+		out := r.tick()
+		if !strings.Contains(out, line) || repoFileExists(filepath.Join(taskDir, "ship.json")) || r.doneGhCalls() != 0 {
+			t.Fatalf("expected unknown warn and no close:\n%s", out)
+		}
+	})
+}
+
 // A failed agent-deck read is made once per tick, however many hookless tasks are due.
 func TestWatchDeckFailureIsReadOncePerTick(t *testing.T) {
 	r, _, _, _, _ := agyRig(t)

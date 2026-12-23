@@ -116,6 +116,18 @@ func TestLaunchArgv(t *testing.T) {
 			if got, want := testkit.Read(t, filepath.Join(task, "launch.txt")), "Task T1: implement. Brief: "+filepath.Join(task, "brief.md")+"\n"; got != want {
 				t.Errorf("launch.txt = %q, want %q", got, want)
 			}
+			var rec map[string]string
+			readJSON(t, filepath.Join(task, "launch.json"), &rec)
+			wantHarness := "claude"
+			if c.wrap == "kimi-k3-env" {
+				wantHarness = "kimi"
+			}
+			if rec["harness"] != wantHarness || rec["model"] != c.model || rec["session"] != "new-1" || rec["title"] != "T1" || rec["profile"] != "personal" {
+				t.Errorf("launch.json = %v", rec)
+			}
+			if _, err := time.Parse(time.RFC3339, rec["ts"]); err != nil {
+				t.Errorf("launch.json ts %q: %v", rec["ts"], err)
+			}
 		})
 	}
 }
@@ -193,6 +205,11 @@ func TestLaunchTimeoutNamesWhatMayRemain(t *testing.T) {
 			if code != 1 || strings.Contains(out.String(), "refused") {
 				t.Errorf("exit %d, stdout %q", code, out.String())
 			}
+			var rec map[string]string
+			readJSON(t, filepath.Join(task, "launch.json"), &rec)
+			if rec["harness"] != "claude" || rec["session"] != "T1" {
+				t.Errorf("launch.json on timeout = %v", rec)
+			}
 		})
 	}
 }
@@ -240,6 +257,9 @@ func TestLaunchRefusals(t *testing.T) {
 			}
 			if ch := f.changes(); len(ch) != 0 {
 				t.Errorf("agent-deck launched: %q", ch)
+			}
+			if _, err := os.Stat(filepath.Join(task, "launch.json")); err == nil {
+				t.Error("launch.json written after a refused launch")
 			}
 		})
 	}
@@ -403,6 +423,51 @@ func TestLaunchRefusesABadBase(t *testing.T) {
 	}
 }
 
+func TestLaunchRecordReplacesAndWarnsOnFailure(t *testing.T) {
+	t.Run("replaces existing file", func(t *testing.T) {
+		_, _, task := launchRepo(t)
+		testkit.Write(t, filepath.Join(task, "launch.json"), `{"harness":"agy","model":"old","session":"old-1","title":"T1","profile":"personal","ts":"2026-01-01T00:00:00Z"}`)
+		var out, errb bytes.Buffer
+		if code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb); code != 0 {
+			t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
+		}
+		var rec map[string]string
+		readJSON(t, filepath.Join(task, "launch.json"), &rec)
+		if rec["harness"] != "claude" || rec["model"] != "sonnet" || rec["session"] != "new-1" {
+			t.Errorf("launch.json = %v", rec)
+		}
+	})
+	t.Run("write failure warns and keeps exit code", func(t *testing.T) {
+		_, _, task := launchRepo(t)
+		if err := os.Mkdir(filepath.Join(task, "launch.json"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		var out, errb bytes.Buffer
+		if code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb); code != 0 || !strings.Contains(out.String(), "launch: ok") {
+			t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
+		}
+		if !strings.Contains(errb.String(), "launch: warning: launch.json not written:") {
+			t.Errorf("stderr %q", errb.String())
+		}
+	})
+	t.Run("write failure with stale file warns about stale launch.json", func(t *testing.T) {
+		_, _, task := launchRepo(t)
+		testkit.Write(t, filepath.Join(task, "launch.txt"), "Task T1: implement. Brief: "+filepath.Join(task, "brief.md")+"\n")
+		testkit.Write(t, filepath.Join(task, "launch.json"), `{"harness":"agy","model":"old","session":"old-1","title":"T1","profile":"personal","ts":"2026-01-01T00:00:00Z"}`)
+		if err := os.Chmod(task, 0o555); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.Chmod(task, 0o755) })
+		var out, errb bytes.Buffer
+		if code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb); code != 0 || !strings.Contains(out.String(), "launch: ok") {
+			t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
+		}
+		if !strings.Contains(errb.String(), "launch: warning: launch.json not written:") || !strings.Contains(errb.String(), "stale launch.json not removed:") {
+			t.Errorf("stderr %q", errb.String())
+		}
+	})
+}
+
 func TestLaunchHeadMismatchIsLoud(t *testing.T) {
 	_, main, task := launchRepo(t)
 	t.Setenv("FAKE_MOVE", "1")
@@ -415,6 +480,11 @@ func TestLaunchHeadMismatchIsLoud(t *testing.T) {
 	}
 	if code != 1 || strings.Contains(out.String(), "launch: ok") {
 		t.Errorf("exit %d, stdout %q", code, out.String())
+	}
+	var rec map[string]string
+	readJSON(t, filepath.Join(task, "launch.json"), &rec)
+	if rec["harness"] != "claude" || rec["session"] != "new-1" {
+		t.Errorf("launch.json not written before HEAD check: %v", rec)
 	}
 }
 
