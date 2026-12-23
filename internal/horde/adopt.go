@@ -47,7 +47,7 @@ func adoptProfile(s string) string {
 // runLaunch (except Mode and PushBranches), refuses a target outside the lead's own agent-deck profile or a --profile other than
 // it (cross-profile parents do not work), checks the session is fresh (adoptFresh), calls target commands with the
 // target's `-p` profile, sets the parent (or the lead's parent), writes launch.txt if absent, sends the launch line via
-// adoptSend, and prints reportMissingIDs and reportGlobs on stdout with prefix `adopt:`.
+// adoptSend, and prints reportMissingIDs, reportGlobs and reportWriteOverlap on stdout with prefix `adopt:`.
 func runAdopt(args []string, stdout, stderr io.Writer) int {
 	var profileFlag string
 	var pos []string
@@ -250,6 +250,7 @@ func runAdopt(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintln(stdout, "adopt: launch sent")
 	reportMissingIDs("adopt", main, briefPath, brief.Base, stdout, stdout)
 	reportGlobs("adopt", brief, stdout)
+	reportWriteOverlap("adopt", main, task, linkedWorktree(target.Path), briefText, stdout)
 	fmt.Fprintln(stdout, "adopt: ok")
 	return 0
 }
