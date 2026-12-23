@@ -18,8 +18,7 @@ import (
 )
 
 var (
-	sessionIDRe  = regexp.MustCompile(`^[A-Za-z0-9-]+$`)
-	projectDirRe = regexp.MustCompile(`[^A-Za-z0-9]`)
+	sessionIDRe = regexp.MustCompile(`^[A-Za-z0-9-]+$`)
 	// CSI sequences (SGR colours, erase-line, etc.) and BEL/ST-terminated OSC sequences (e.g. OSC 8 hyperlinks)
 	ansiRe = regexp.MustCompile(`\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))`)
 	// a git log --graph prefix before a patch header: "| " per active column, plus "  " when the commit's column ended
@@ -45,7 +44,7 @@ func transcriptPath(dir, id string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	p := filepath.Join(config, "projects", projectDirRe.ReplaceAllString(real, "-"), id+".jsonl")
+	p := filepath.Join(config, "projects", repo.ProjectDirName(real), id+".jsonl")
 	if _, err := os.Stat(p); errors.Is(err, os.ErrNotExist) { // the directory name is claude's own, and hashed when long; the id alone is unique
 		if m, _ := filepath.Glob(filepath.Join(config, "projects", "*", id+".jsonl")); len(m) == 1 {
 			return m[0], nil

@@ -315,7 +315,7 @@ func shipOpen(arg string, keep bool, stdout, stderr io.Writer) int {
 		return notAccepted(stdout, err)
 	}
 	if merge { // ship_merge.go
-		return shipMerge(t, keep, stdout, stderr)
+		return openRecordsBeforeDone([]string{t.dir}, stdout, stderr, func(w io.Writer) int { return shipMerge(t, keep, w, stderr) })
 	}
 	pr, err := pushAndOpen(t.main, t.branch, t.base, t.title, prBody(t), nil)
 	var merged mergedPR
@@ -374,7 +374,29 @@ func shipTasks(args []string, keep bool, stdout, stderr io.Writer) int {
 	if err != nil || !digitsRe.MatchString(last) || review == "" || head == "" {
 		return usage()
 	}
-	return shipIntegration(pos[:len(pos)-1], pr, review, head, keep, stdout, stderr)
+	tasks := pos[:len(pos)-1]
+	return openRecordsBeforeDone(tasks, stdout, stderr, func(w io.Writer) int {
+		return shipIntegration(tasks, pr, review, head, keep, w, stderr)
+	})
+}
+
+// openRecordsBeforeDone runs a ship form that prints its own DONE and names each task's open records before that line.
+func openRecordsBeforeDone(tasks []string, stdout, stderr io.Writer, ship func(io.Writer) int) int {
+	out := &holdDone{w: stdout}
+	code := ship(out)
+	out.end()
+	if code == 0 {
+		for _, arg := range tasks {
+			dir, err := report.ResolveTask(arg)
+			if err != nil {
+				openWarning(stderr, err)
+				continue
+			}
+			taskOpenRecords(dir, false, stdout, stderr)
+		}
+	}
+	out.release()
+	return code
 }
 
 // shipBuild merges every task's tip into a new branch in a scratch worktree and opens one pull request. It never

@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -333,6 +334,12 @@ func FileExists(path string) bool {
 	fi, err := os.Stat(path)
 	return err == nil && !fi.IsDir()
 }
+
+var notAlnumRe = regexp.MustCompile(`[^A-Za-z0-9]`)
+
+// ProjectDirName is how Claude Code names a path's directory under <config dir>/projects: every character but a letter
+// or a digit made '-'. (It hashes a name longer than 200 characters, which this does not follow.)
+func ProjectDirName(path string) string { return notAlnumRe.ReplaceAllString(path, "-") }
 
 // ClaudeConfigDir is Claude Code's user config directory: CLAUDE_CONFIG_DIR, else ~/.claude.
 func ClaudeConfigDir() (string, error) {

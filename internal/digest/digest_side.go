@@ -16,7 +16,6 @@ import (
 )
 
 var (
-	notAlnumRe = regexp.MustCompile(`[^A-Za-z0-9]`)
 	// a Claude temp dir, and the component under it: the encoded cwd of the session that owns it
 	tempCwdRe = regexp.MustCompile(`^(?:/private)?/tmp/claude-[0-9]+/([^/]+)`)
 )
@@ -113,7 +112,7 @@ type workRule struct {
 }
 
 func newWorkRule(home string) workRule {
-	encoded := strings.ToLower(notAlnumRe.ReplaceAllString(filepath.Clean(home)+"/work/", "-"))
+	encoded := strings.ToLower(repo.ProjectDirName(filepath.Clean(home) + "/work/"))
 	return workRule{
 		dir:     filepath.Join(home, "work"),
 		encoded: encoded,

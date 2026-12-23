@@ -994,3 +994,42 @@ func TestDoneWithoutBaseUsesTheDefaultBranchResolver(t *testing.T) {
 		t.Errorf("%d branch %v\n%s", code, r.hasBranch(), out)
 	}
 }
+
+func TestDoneNamesRecordsStillCallingItOpenOnlyWithAProvenMerge(t *testing.T) {
+	for name, c := range map[string]struct {
+		record, state string
+		named         bool
+	}{
+		"recorded as shipped":            {`{"pr":7,"ok":true}`, "MERGED", true},
+		"failed ship, merge proven":      {`{"pr":7,"ok":false}`, "MERGED", true},
+		"failed ship, merge not proven":  {`{"pr":7,"ok":false}`, "OPEN", false},
+		"recorded, cleanup left a thing": {`{"pr":7,"ok":true}`, "OPEN", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+			r := newDoneRig(t)
+			note := memoryNote(t, r.main, "note.md", "pr:#7 is unresolved\n")
+			testkit.Write(t, filepath.Join(r.task, "ship.json"), strings.Replace(c.record, "}", fmt.Sprintf(`,"pr_head":%q}`, r.head), 1))
+			t.Setenv("FAKE_STATE", c.state)
+			_, out := horde(t, "done", r.task)
+			want := 0
+			if c.named {
+				want = 1
+			}
+			if strings.Count(out, openHeader+"  "+note+":1: pr:#7 is unresolved\n") != want {
+				t.Errorf("want %d:\n%s", want, out)
+			}
+		})
+	}
+	// horde watch runs done's cleanup too, and nobody reads its output
+	t.Run("watch", func(t *testing.T) {
+		t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+		r := newDoneRig(t)
+		memoryNote(t, r.main, "note.md", "pr:#7 is unresolved\n")
+		r.shipped(7)
+		var out strings.Builder
+		if _, clean := ship.CleanupIfMerged(r.task, &out); !clean || strings.Contains(out.String(), "still called open") {
+			t.Errorf("%v\n%s", clean, out.String())
+		}
+	})
+}
