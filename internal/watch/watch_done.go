@@ -7,7 +7,8 @@ package watch
 // merge stays unproven for unprovenAfter (tries go on).
 //
 // A task without a stop check is tried only when its executor runs without Claude hooks (an agent-deck row naming a
-// tool other than claude) and is not live, and it has a report: a Claude executor writes report.json at its start, so
+// tool other than claude, or, with no row or only rows naming no tool, launch.json naming harness agy via
+// ship.LaunchedAgy) and is not live, and it has a report: a Claude executor writes report.json at its start, so
 // without a stop check it is still working. Its head is the task branch tip (ship.BranchHead), which horde done proves.
 
 import (
