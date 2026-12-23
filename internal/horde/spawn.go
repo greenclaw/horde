@@ -261,8 +261,11 @@ func spawnExisting(p beckPlan, found []beckRow, file string, crossing, restart b
 	return spawnWake(p.main, s, live, string(text), file, p.settings, stdout, stderr, fail)
 }
 
-// spawnWake starts s, a session of main that is not live, or restarts a live one, and sends it text. file holds exactly text, "" when no file does;
-// with says what the session runs with.
+// spawnWake starts s, a session of main that is not live, or restarts a live one (--if-idle, never --force), and sends
+// it text with a fresh idempotency key. file holds exactly text, "" when no file does; with says what the session runs
+// with. When text contains a pasted_content tag or file is empty, the repeat command names an escaped copy under
+// <data dir>/beck/<key>.txt (removed on delivery or a failed/skipped restart). It prints the repeat command before
+// waiting and exits 0 only on delivered; queued starts (nothing sent), skips, and unsettled sends exit 1.
 func spawnWake(main string, s beckRow, live bool, text, file, with string, stdout, stderr io.Writer, fail func(string, ...any) int) int {
 	// a key of this wake's own: agent-deck replays a key for 7 days, and the same text may be a new order tomorrow
 	key := fmt.Sprintf("horde-wake-%s-%d", s.ID, time.Now().UnixNano())

@@ -265,7 +265,9 @@ type allowRepo struct {
 	restrict         []beckRow // dispatcher sessions without the dispatcher settings
 }
 
-// allowAsk checks the repositories, shows the window and, after a Yes, does for each what the window said.
+// allowAsk checks the repositories concurrently (within the time before allowDialog and allowReserve), shows the window
+// and, after a Yes, does for each what the window said. A repository whose look fails is named and left out while the
+// others proceed (exit 1).
 func allowAsk(repos []allowRepo, deadline time.Time, stdout, stderr io.Writer) int {
 	refuse := func(format string, a ...any) int {
 		fmt.Fprintf(stdout, "allow: refused: "+format+"; nothing was asked or written\n", a...)
