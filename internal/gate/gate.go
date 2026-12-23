@@ -783,8 +783,9 @@ func (g *gateRun) review(kind, model string, prev *reviewRow, delivered []sentRo
 	if err != nil {
 		return "", "", err
 	}
-	g.say(fmt.Sprintf("review %s: started (%s, %.7s..%.7s)", kind, model, data["From"], g.head))
-	run, err := g.claude(model, "high", ReviewTimeout, prompt, data["From"].(string), strings.TrimSpace(reviewSchema))
+	from := data["From"].(string)
+	g.say(fmt.Sprintf("review %s: started (%s, %.7s..%.7s)", kind, model, from, g.head))
+	run, err := g.claude(model, "high", ReviewTimeout, prompt, from, strings.TrimSpace(reviewSchema))
 	answer, err := withRefused(run.Answer, run.Refused, err)
 	if err != nil {
 		return "", "", err
@@ -805,7 +806,7 @@ func (g *gateRun) review(kind, model string, prev *reviewRow, delivered []sentRo
 	defer os.Remove(tmp) // no-op once renamed
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	name, err := recordReview(g.dir, kind, tmp, g.head, run.SessionID, run.Transcript, g.stdout)
+	name, err := recordReview(g.dir, kind, tmp, g.head, from, run.SessionID, run.Transcript, g.stdout)
 	if err != nil {
 		return "", "", err
 	}

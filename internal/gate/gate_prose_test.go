@@ -105,7 +105,7 @@ func leadRecord(t *testing.T, g *gateRun, kind, text string) {
 	t.Helper()
 	src := filepath.Join(t.TempDir(), kind+".md")
 	testkit.Write(t, src, text)
-	if _, err := recordReview(g.dir, kind, src, g.head, "", "", io.Discard); err != nil {
+	if _, err := recordReview(g.dir, kind, src, g.head, "", "", "", io.Discard); err != nil {
 		t.Fatal(err)
 	}
 }
