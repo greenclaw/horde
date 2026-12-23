@@ -624,14 +624,12 @@ func (g *gateRun) reviewPhase(kinds []string, model string, delivered []sentRow,
 	var wg sync.WaitGroup
 	for i, kind := range kinds {
 		var onHead, prev *reviewRow
-		for j := range rows {
-			switch r := &rows[j]; {
-			case r.Kind != kind:
-			case r.Head == g.head:
-				onHead = r
-			case r.Head != "" && isAncestor(g.tree, r.Head, g.head) && (prev == nil || isAncestor(g.tree, prev.Head, r.Head)):
-				prev = r // the nearest earlier review, whatever the file order
-			}
+		oi, pi := latestReview(g.tree, rows, kind, g.head)
+		if oi >= 0 {
+			onHead = &rows[oi]
+		}
+		if pi >= 0 {
+			prev = &rows[pi]
 		}
 		if onHead == nil {
 			if why := g.carries(kind, prev); why != "" {

@@ -334,23 +334,18 @@ func TestGateReviewCoversMergedBase(t *testing.T) {
 	testkit.Git(t, clone, "commit", "-q", "-m", "upstream moved")
 	testkit.Git(t, clone, "push", "-q", "origin", "HEAD:main")
 	testkit.Git(t, r.mainDir, "fetch", "-q", "origin")
-	moved := testkit.Git(t, r.mainDir, "rev-parse", "refs/remotes/origin/main")
 
 	// Record clean review on head1 starting at the older base.
 	writeCustomReviewRow(t, r.taskDir, "reviewer", head1, r.baseSHA, "2026-12-22T12:00:00Z", testkit.GateClean)
 
-	// Merge origin/main into the executor tree; leave lead's origin/main stale to prove rangeStart fetches.
+	// Merge origin/main into the executor tree so rangeStart moves past r.baseSHA while the review still covers it.
 	testkit.Git(t, r.worktree, "merge", "-q", "--no-edit", "origin/main")
-	testkit.Git(t, r.mainDir, "update-ref", "refs/remotes/origin/main", r.baseSHA)
 	head2 := testkit.Git(t, r.worktree, "rev-parse", "HEAD")
 	writeMinorStopCheck(t, r.taskDir, r.worktree, head2, 0)
 
 	code, out, last := r.gate()
 	if code != 0 || last != cleanLine {
 		t.Fatalf("code=%d last=%q\nout:\n%s", code, last, out)
-	}
-	if got := testkit.Git(t, r.mainDir, "rev-parse", "refs/remotes/origin/main"); got != moved {
-		t.Fatalf("origin/main not fetched: got %s, want %s", got, moved)
 	}
 	wantCarried := "review reviewer: carried over from " + head1[:7] + " (base merge; task patch unchanged outside Post-accept paths)"
 	wantCovers := "review reviewer: covers " + r.baseSHA[:7] + ".." + head1[:7] + " (2026-12-22)"

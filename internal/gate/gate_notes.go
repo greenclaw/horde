@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/greenclaw/horde/internal/repo"
 )
@@ -56,7 +55,10 @@ func (g *gateRun) reviewCovers() {
 		return
 	}
 	for _, kind := range kinds {
-		startIdx := latestReviewFor(g.tree, rows, kind, g.head)
+		startIdx, prevIdx := latestReview(g.tree, rows, kind, g.head)
+		if startIdx < 0 {
+			startIdx = prevIdx
+		}
 		if startIdx < 0 {
 			continue
 		}
@@ -64,9 +66,9 @@ func (g *gateRun) reviewCovers() {
 		parts := make([]string, len(chain))
 		for i, r := range chain {
 			if r.From == "" {
-				parts[i] = fmt.Sprintf("up to %.7s (%s, range not recorded)", r.Head, rowDate(r.TS))
+				parts[i] = fmt.Sprintf("up to %.7s (%.10s, range not recorded)", r.Head, r.TS)
 			} else {
-				parts[i] = fmt.Sprintf("%.7s..%.7s (%s)", r.From, r.Head, rowDate(r.TS))
+				parts[i] = fmt.Sprintf("%.7s..%.7s (%.10s)", r.From, r.Head, r.TS)
 			}
 		}
 		line := fmt.Sprintf("review %s: covers %s", kind, strings.Join(parts, ", "))
@@ -81,23 +83,20 @@ func (g *gateRun) reviewCovers() {
 	}
 }
 
-// latestReviewFor returns the index of the newest row of kind on head, or else the nearest ancestor row (matching
-// reviewPhase's prev selection, covering carried-over reviews and regeneration merges made in clean).
-func latestReviewFor(tree string, rows []reviewRow, kind, head string) int {
-	onHead, prev := -1, -1
+// latestReview returns the indices of the newest row of kind on head and the nearest earlier ancestor row in rows
+// (-1 when none), shared by reviewPhase and reviewCovers (covering carried-over reviews and regeneration merges).
+func latestReview(tree string, rows []reviewRow, kind, head string) (onHead, prev int) {
+	onHead, prev = -1, -1
 	for j, r := range rows {
 		switch {
 		case r.Kind != kind:
 		case r.Head == head:
 			onHead = j
 		case r.Head != "" && isAncestor(tree, r.Head, head) && (prev < 0 || isAncestor(tree, rows[prev].Head, r.Head)):
-			prev = j
+			prev = j // the nearest earlier review, whatever the file order
 		}
 	}
-	if onHead >= 0 {
-		return onHead
-	}
-	return prev
+	return onHead, prev
 }
 
 // reviewChain walks backwards from startIdx through the newest unused row of the same kind whose head equals the
@@ -123,16 +122,6 @@ func reviewChain(rows []reviewRow, kind string, startIdx int) []reviewRow {
 	}
 	slices.Reverse(chain)
 	return chain
-}
-
-func rowDate(ts string) string {
-	if t, err := time.Parse(time.RFC3339, ts); err == nil {
-		return t.Format("2006-01-02")
-	}
-	if len(ts) >= 10 {
-		return ts[:10]
-	}
-	return ts
 }
 
 // isAncestorChecked reports whether a is b or an ancestor of b in tree. known is false on git errors other than
