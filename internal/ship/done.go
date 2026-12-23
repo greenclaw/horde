@@ -119,7 +119,7 @@ func cleanupRun(task, into string, onlyMerged bool, w io.Writer) (last string, r
 	}
 	base, baseSHA := briefBaseLine(brief)
 	// before findLeftover: the record says "merged", whatever the cleanup can still remove
-	wrote := recordMerged(task, baseSHA, base, into, w)
+	wrote, blocked := recordMerged(task, baseSHA, base, into, w)
 	if onlyMerged {
 		if _, err := os.Lstat(filepath.Join(task, "ship.json")); err != nil {
 			return "", false, false
@@ -132,6 +132,10 @@ func cleanupRun(task, into string, onlyMerged bool, w io.Writer) (last string, r
 	}
 	if into != "" && slices.Contains(append(taskBranches(filepath.Base(task)), l.branch), into) {
 		return refuse(fmt.Errorf("--into %s is the task's own branch", into))
+	}
+	// the session names the executor's tool, which a run that can read or leave out that branch needs for the record
+	if blocked != nil {
+		return refuse(blocked)
 	}
 	if l.head == "" { // no stop check: the head done recorded from the task branch, if any (recordMerged)
 		l.head = recordedHead(task)
@@ -257,10 +261,14 @@ func findLeftover(task string, say func(string, ...any)) (leftover, error) {
 		return l, err
 	}
 	l.session, err = deck.ExecutorSession(l.tree, sc.Session, id, byBranch, treeDesc)
-	if err == nil && gone && l.branch == "" && l.session.ID == "" && !shippedOK(task) {
+	if err == nil && gone && l.branch == "" && !shippedOK(task) {
 		// never launched, or launched on a branch of another name; after a ship it is a second run
-		err = fmt.Errorf("no worktree, branch or agent-deck session of task %s was found", id)
-		if _, serr := os.Lstat(filepath.Join(task, "closed.json")); serr != nil {
+		_, serr := os.Lstat(filepath.Join(task, "closed.json"))
+		if serr == nil && l.session.ID != "" { // horde close ended the task: its session goes
+			return l, nil
+		}
+		err = fmt.Errorf("no worktree of task %s and no branch %s was found", id, strings.Join(taskBranches(id), " or "))
+		if serr != nil {
 			err = fmt.Errorf("%w; horde close ends a task that did not ship", err)
 		}
 	}

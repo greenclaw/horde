@@ -540,40 +540,42 @@ func TestDoneWithoutStopCheckTakesNoOtherBranchsCommitForWork(t *testing.T) {
 		into  string
 		proof string // "" = no record
 		why   string
+		stops bool // the branch that blocks the record stops the cleanup too
 	}{
-		"moved to the default branch": {reset("origin/main"), "", "", noWork},
-		"moved to the --into branch":  {reset("origin/rel"), "rel", "", noWork},
+		"moved to the default branch": {reset("origin/main"), "", "", noWork, true},
+		"moved to the --into branch":  {reset("origin/rel"), "rel", "", noWork, true},
 		"only merged the default branch, then merged into Base": {func(t *testing.T, r *doneRig, origin string) {
 			testkit.Git(t, r.tree, "reset", "-q", "--hard", r.start)
 			testkit.Git(t, r.tree, "merge", "-q", "--no-ff", "-m", "merge main", "origin/main")
 			mergeOnOrigin(t, r, origin, "dev")
-		}, "", "", noWork},
-		"merged into the default branch": {func(t *testing.T, r *doneRig, origin string) { mergeOnOrigin(t, r, origin, "main") }, "", "origin/main", ""},
-		"merged into the --into branch":  {func(t *testing.T, r *doneRig, origin string) { mergeOnOrigin(t, r, origin, "rel") }, "rel", "origin/rel", ""},
+		}, "", "", noWork, false},
+		"merged into the default branch": {func(t *testing.T, r *doneRig, origin string) { mergeOnOrigin(t, r, origin, "main") }, "", "origin/main", "", false},
+		"merged into the --into branch":  {func(t *testing.T, r *doneRig, origin string) { mergeOnOrigin(t, r, origin, "rel") }, "rel", "origin/rel", "", false},
+		"not merged anywhere":            {func(*testing.T, *doneRig, string) {}, "rel", "", "done: no record: ", false},
 		"merged into Base, which went on into the default branch": {func(t *testing.T, r *doneRig, origin string) {
 			mergeOnOrigin(t, r, origin, "dev")
 			clone := filepath.Join(t.TempDir(), "promote")
 			testkit.Git(t, r.main, "clone", "-q", origin, clone)
 			testkit.Git(t, clone, "merge", "-q", "--no-ff", "-m", "promote", "origin/dev")
 			testkit.Git(t, clone, "push", "-q", "origin", "main")
-		}, "", "origin/dev", ""},
+		}, "", "origin/dev", "", false},
 		"the default branch cannot be read": {func(t *testing.T, r *doneRig, origin string) {
 			mergeOnOrigin(t, r, origin, "dev")
 			t.Setenv("FAKE_LS_REMOTE_FAIL", "1")
-		}, "", "", "ls-remote broke"},
+		}, "", "", "ls-remote broke", true},
 		// dev's merge of main looks like a merge of the task, only main's own line tells
 		"moved to the default branch, which then went into Base": {func(t *testing.T, r *doneRig, origin string) {
 			testkit.Git(t, r.tree, "reset", "-q", "--hard", "origin/main")
 			mergeOnOrigin(t, r, origin, "dev")
-		}, "", "", noWork},
+		}, "", "", noWork, true},
 		// the same graph as the case above, so refused too: the named limit in branchHead
 		"merged into Base, the --into branch fast-forwarded to it": {func(t *testing.T, r *doneRig, origin string) {
 			testkit.Git(t, r.tree, "push", "-q", "origin", "HEAD:refs/heads/ff")
 			mergeOnOrigin(t, r, origin, "dev")
-		}, "ff", "", noWork},
+		}, "ff", "", noWork, true},
 		"the --into branch cannot be read": {func(t *testing.T, r *doneRig, origin string) {
 			mergeOnOrigin(t, r, origin, "dev")
-		}, "nosuch", "", "a run without --into may prove the merge by Base"},
+		}, "nosuch", "", "a run without --into may prove the merge by Base", true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r, origin := movedRig(t)
@@ -593,6 +595,9 @@ func TestDoneWithoutStopCheckTakesNoOtherBranchsCommitForWork(t *testing.T) {
 			if code != 1 || ok || !r.hasBranch() || !strings.Contains(out, c.why) {
 				t.Errorf("%d record %v branch %v\n%s", code, ok, r.hasBranch(), out)
 			}
+			if stopped := strings.HasPrefix(lastOf(out), "done: left everything: ") && strings.Contains(lastOf(out), strings.TrimPrefix(c.why, "done: no record: ")); stopped != c.stops || r.hasTree() != c.stops {
+				t.Errorf("stopped %v tree %v, want %v\n%s", stopped, r.hasTree(), c.stops, out)
+			}
 		})
 	}
 	// horde watch asks before it runs done
@@ -603,4 +608,41 @@ func TestDoneWithoutStopCheckTakesNoOtherBranchsCommitForWork(t *testing.T) {
 			t.Errorf("%q %v", tip, err)
 		}
 	})
+}
+
+// The session row alone names the executor's tool here, so a run that a proving branch blocks removes nothing, and the
+// next run can still record the task.
+func TestDoneWithoutStopCheckBlockedByABranchCanRunAgain(t *testing.T) {
+	for name, c := range map[string]struct {
+		into         string
+		lsRemoteFail string
+	}{
+		"--into cannot be read":            {into: "nosuch"},
+		"--into fast-forwarded to the tip": {into: "ff"},
+		"default branch cannot be read":    {lsRemoteFail: "1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, origin := movedRig(t)
+			if err := os.Remove(filepath.Join(r.task, "launch.json")); err != nil {
+				t.Fatal(err)
+			}
+			testkit.Git(t, r.tree, "push", "-q", "origin", "HEAD:refs/heads/ff")
+			mergeOnOrigin(t, r, origin, "dev")
+			t.Setenv("FAKE_LS_REMOTE_FAIL", c.lsRemoteFail)
+			args := []string{"done", r.task}
+			if c.into != "" {
+				args = append(args, "--into", c.into)
+			}
+			code, out := horde(t, args...)
+			if _, ok := r.record(); code != 1 || ok || !strings.HasPrefix(lastOf(out), "done: left everything: ") {
+				t.Fatalf("%d record %v\n%s", code, ok, out)
+			}
+			r.untouched(name, out)
+			t.Setenv("FAKE_LS_REMOTE_FAIL", "")
+			code, out = horde(t, "done", r.task)
+			if rec, ok := r.record(); code != 0 || !ok || rec.Proof != "origin/dev" || r.hasBranch() || r.hasTree() || lastOf(out) != "done: ok" {
+				t.Errorf("again: %d record %v %+v branch %v tree %v\n%s", code, ok, rec, r.hasBranch(), r.hasTree(), out)
+			}
+		})
+	}
 }

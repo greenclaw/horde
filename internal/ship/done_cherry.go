@@ -155,16 +155,19 @@ func (l leftover) hasOrigin() (bool, error) {
 }
 
 // recordMerged writes ship.json for a task whose work is proven merged and that has no terminal record, so that a task
-// shipped without a pull request ends. A task with a stop-check head that gets no record is told why. false only when
-// the record was due and could not be written.
-func recordMerged(task, baseSHA, base, into string, w io.Writer) bool {
-	none := func(err error) bool {
+// shipped without a pull request ends. A task with a stop-check head that gets no record is told why. wrote is false
+// only when the record was due and could not be written; blocked is branchHead's blockedError, when that is the reason.
+func recordMerged(task, baseSHA, base, into string, w io.Writer) (wrote bool, blocked error) {
+	none := func(err error) (bool, error) {
 		fmt.Fprintf(w, "done: no record: %s\n", repo.CollapseSpace(err.Error()))
-		return true
+		if b := (blockedError{}); errors.As(err, &b) {
+			return true, b
+		}
+		return true, nil
 	}
 	for _, name := range []string{"closed.json", "ship.json"} {
 		if _, err := os.Lstat(filepath.Join(task, name)); err == nil {
-			return true
+			return true, nil
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return none(err)
 		}
@@ -191,7 +194,7 @@ func recordMerged(task, baseSHA, base, into string, w io.Writer) bool {
 		return none(fmt.Errorf("stop-check.json: %w", err))
 	}
 	if sc.Head == "" {
-		return true
+		return true, nil
 	}
 	proof, pr, err := proveMerged(task, sc, baseSHA, base, into)
 	if err != nil {
@@ -201,11 +204,18 @@ func recordMerged(task, baseSHA, base, into string, w io.Writer) bool {
 	rec := ShipRecord{Command: "horde done", StartedAt: now, FinishedAt: now, LastLine: "DONE", OK: true, Head: sc.Head, Proof: proof, PR: pr.number, PRHead: pr.head}
 	if err := repo.WriteJSONMode(filepath.Join(task, "ship.json"), rec, 0o600); err != nil { // one mode for ship.json, whoever writes it
 		fmt.Fprintf(w, "done: record not written: %v\n", err)
-		return false
+		return false, nil
 	}
 	fmt.Fprintf(w, "done: recorded as merged into %s\n", proof)
-	return true
+	return true, nil
 }
+
+// blockedError: --into or the default branch, not the Base, keeps the task branch's work from being told from others',
+// because it cannot be read or holds the tip without a merge. It says nothing about the task, so horde done stops
+// before it removes anything.
+type blockedError struct{ error }
+
+func (e blockedError) Unwrap() error { return e.error }
 
 // ErrNoOwnWork: the task branch holds no non-merge commit after the brief's Base that no branch of the merge proof
 // already held before the merge that brought the task branch in, so its tip being there proves nothing about the task.
@@ -224,7 +234,7 @@ func BranchHead(task string) (string, error) {
 
 // branchHead is BranchHead with every branch the merge proof may use: Base, --into and origin's default branch. A
 // commit any of them held before the merge that brought the task branch into it is not the task's own; a branch that
-// cannot be read proves nothing, so it is an error.
+// cannot be read proves nothing, so it is an error: a blockedError when that branch is not the Base.
 func branchHead(task, base, baseSHA, into string) (string, error) {
 	common, err := repo.CommonDirBy(func(args ...string) (string, error) { return repo.DoneRun(".", "git", args...) }, task)
 	if err != nil {
@@ -256,7 +266,7 @@ func branchHead(task, base, baseSHA, into string) (string, error) {
 			err = errors.New("origin names none")
 		}
 		if err != nil {
-			return "", fmt.Errorf("the default branch cannot be read, so no commit can be told to be the task's own: %w", err)
+			return "", blockedError{fmt.Errorf("the default branch cannot be read, so no commit can be told to be the task's own: %w", err)}
 		}
 	}
 	if base == "" {
@@ -270,16 +280,22 @@ func branchHead(task, base, baseSHA, into string) (string, error) {
 			names = append(names, name)
 		}
 	}
+	const retry = "a run without --into may prove the merge by Base"
+	extraInto := into != "" && into != base && into != def
 	for _, name := range names {
 		if !usableRef(name) {
 			return "", fmt.Errorf("no usable base branch (%q)", name)
 		}
 		ref, err := l.fetchedTip(name, origin)
-		if err != nil && name == into && name != base && name != def {
-			return "", fmt.Errorf("--into %s cannot be read, so no commit can be told to be the task's own; a run without --into may prove the merge by Base: %w", into, err)
+		if err != nil && name == into && extraInto {
+			return "", blockedError{fmt.Errorf("--into %s cannot be read, so no commit can be told to be the task's own; %s: %w", into, retry, err)}
 		}
 		if err != nil {
-			return "", fmt.Errorf("%s cannot be read, so no commit can be told to be the task's own: %w", name, err)
+			err = fmt.Errorf("%s cannot be read, so no commit can be told to be the task's own: %w", name, err)
+			if name == def {
+				err = blockedError{err}
+			}
+			return "", err
 		}
 		before := ref
 		if in, err := l.isAncestor(tip, ref); err != nil {
@@ -294,8 +310,14 @@ func branchHead(task, base, baseSHA, into string) (string, error) {
 			// brought it in with a merge: a branch fast-forwarded to the task's commit, and a task that only moved to
 			// that branch's commit before the branch went on into the other one, are the same graph. A missing record
 			// is the safe side: horde close ends the task, or a run without --into when that branch is the one
-			if m == tip {
+			switch {
+			case m != tip:
+			case name == base:
 				return "", ErrNoOwnWork
+			case name == into && extraInto:
+				return "", blockedError{fmt.Errorf("%w: --into %s holds its tip without a merge; %s", ErrNoOwnWork, into, retry)}
+			default:
+				return "", blockedError{fmt.Errorf("%w: the default branch %s holds its tip without a merge; horde close ends the task", ErrNoOwnWork, name)}
 			}
 			before = m + "^1"
 		}
@@ -306,6 +328,9 @@ func branchHead(task, base, baseSHA, into string) (string, error) {
 		return "", err
 	}
 	if work == "" {
+		if extraInto { // it may be the one that held the commits
+			return "", blockedError{fmt.Errorf("%w; %s", ErrNoOwnWork, retry)}
+		}
 		return "", ErrNoOwnWork
 	}
 	return tip, nil

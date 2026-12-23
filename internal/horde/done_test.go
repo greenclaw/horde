@@ -721,10 +721,37 @@ func TestDoneWithoutStopCheckOrAnyTraceRefuses(t *testing.T) {
 		}
 		code, out := horde(t, "done", r.task)
 		last := lastOf(out)
-		if code != 1 || !strings.HasPrefix(last, "done: left everything: no worktree, branch or agent-deck session of task T1 was found") ||
+		if code != 1 || !strings.HasPrefix(last, "done: left everything: no worktree of task T1 and no branch feature/task/T1 or task/T1 was found") ||
 			strings.Contains(last, "horde close ends a task that did not ship") != (file != "closed.json") {
 			t.Errorf("%q: %d\n%s", file, code, out)
 		}
+	}
+}
+
+// The session is left but no task branch: the work may be on a branch of another name, so the session stays, unless a
+// record says that the task ended.
+func TestDoneWithoutStopCheckKeepsTheSessionWithoutABranch(t *testing.T) {
+	for file, text := range map[string]string{"": "", "ship.json": `{"pr":7,"ok":true}`, "closed.json": `{"reason":"x"}`} {
+		r := newDoneRig(t)
+		r.hookless(r.toolSession("antigravity"))
+		t.Setenv("FAKE_KEEP_TREE", "1")
+		testkit.Git(t, r.main, "worktree", "remove", r.tree)
+		testkit.Git(t, r.main, "branch", "-m", r.branch, "me/"+r.branch)
+		if file != "" {
+			testkit.Write(t, filepath.Join(r.task, file), text)
+		}
+		os.Remove(filepath.Join(r.fake, "log")) // holds the removal above
+		code, out := horde(t, "done", r.task)
+		if file != "" {
+			if code != 0 || lastOf(out) != "done: ok" || !strings.Contains(r.log(), " remove ad-1") {
+				t.Errorf("%q: %d\n%s", file, code, out)
+			}
+			continue
+		}
+		if code != 1 || !strings.HasPrefix(lastOf(out), "done: left everything: no worktree of task T1 and no branch feature/task/T1 or task/T1 was found") {
+			t.Errorf("%d\n%s", code, out)
+		}
+		r.nothingRun("no branch", out)
 	}
 }
 

@@ -171,12 +171,20 @@ func TestTasksShippedCleanupPendingVariants(t *testing.T) {
 		"stop-check.json": r.stopCheckJSON(wtProof),
 	})
 
+	// Branch-only task/<ID> without stop-check.json: horde done ends it once the worktree is gone from disk.
+	testkit.Git(t, r.main, "branch", "task/E-NOSTOP")
+	tdBranchOnly := r.writeTask("E-NOSTOP", map[string]string{
+		"brief.md":  "# Task E-NOSTOP\nMode: session\n",
+		"ship.json": `{"ok":true,"pr":14}`,
+	})
+
 	want := "" +
 		"A-BRANCH  shipped  2026-12-10  pr:#7, cleanup pending: horde done " + tdBranch + "\n" +
 		"A-NOSTOP  shipped  2026-12-10  pr:#6, cleanup pending: horde done " + tdNoStop + "\n" +
 		"B-CUSTOM  shipped  2026-12-10  pr:#8, cleanup pending: horde done " + tdCustom + "\n" +
 		"C-DETACHED  shipped  2026-12-10  pr:#9, cleanup pending: horde done " + tdDetached + "\n" +
-		"D-PROOF  shipped  2026-12-10  main, cleanup pending: horde done " + tdProof + "\n"
+		"D-PROOF  shipped  2026-12-10  main, cleanup pending: horde done " + tdProof + "\n" +
+		"E-NOSTOP  shipped  2026-12-10  pr:#14, cleanup pending: horde done " + tdBranchOnly + "\n"
 
 	code, out, errOut := r.runTasks(r.main)
 	if code != 0 || errOut != "" || out != want {
@@ -225,11 +233,12 @@ func TestTasksShippedCleanupNotPendingCases(t *testing.T) {
 		"closed.json": `{"reason":"superseded"}`,
 	})
 
-	// Branch-only task/<ID> without stop-check.json: not listed, though horde done can end it.
-	testkit.Git(t, r.main, "branch", "task/D-NOSTOP-BRANCH")
-	r.writeTask("D-NOSTOP-BRANCH", map[string]string{
-		"brief.md":  "# Task D-NOSTOP-BRANCH\nMode: session\n",
-		"ship.json": `{"ok":true,"pr":14}`,
+	// A stop check that names no tree: horde done refuses it, so its branch is not listed.
+	testkit.Git(t, r.main, "branch", "task/D-NOTREE")
+	r.writeTask("D-NOTREE", map[string]string{
+		"brief.md":        "# Task D-NOTREE\nMode: session\n",
+		"ship.json":       `{"ok":true,"pr":14}`,
+		"stop-check.json": `{"ok":true}`,
 	})
 
 	// Prefix collision: task T-1 is cleaned up while branches task/T-10 and task/T-1/extra exist.
@@ -248,7 +257,7 @@ func TestTasksShippedCleanupNotPendingCases(t *testing.T) {
 		"B-MAIN  shipped  2026-12-10  pr:#11\n" +
 		"B-MAIN-BRANCH  shipped  2026-12-10  pr:#13\n" +
 		"C-CLOSED  closed  2026-12-10  superseded\n" +
-		"D-NOSTOP-BRANCH  shipped  2026-12-10  pr:#14\n" +
+		"D-NOTREE  shipped  2026-12-10  pr:#14\n" +
 		"T-1  shipped  2026-12-10  pr:#12\n"
 	if code, out, errOut := r.runTasks("--all", r.main); code != 0 || errOut != "" || out != wantAll {
 		t.Errorf("--all:\ncode=%d err=%q\ngot:\n%s\nwant:\n%s", code, errOut, out, wantAll)
