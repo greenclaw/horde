@@ -529,6 +529,13 @@ func mergeOnOrigin(t *testing.T, r *doneRig, origin, branch string) {
 	testkit.Git(t, clone, "push", "-q", "origin", branch)
 }
 
+// mergedAfterBase moves dev on, merges it into the task branch, and merges that into dev.
+func mergedAfterBase(t *testing.T, r *doneRig, origin string) {
+	testkit.Git(t, r.main, "push", "-q", "origin", "origin/rel:dev")
+	testkit.Git(t, r.tree, "merge", "-q", "--no-ff", "-m", "merge dev", "origin/rel")
+	mergeOnOrigin(t, r, origin, "dev")
+}
+
 // Without a stop check a commit any proving branch already held is not the task's work, whichever branch that is.
 func TestDoneWithoutStopCheckTakesNoOtherBranchsCommitForWork(t *testing.T) {
 	const noWork = "done: no record: the task branch holds no commit of its own after Base"
@@ -576,6 +583,19 @@ func TestDoneWithoutStopCheckTakesNoOtherBranchsCommitForWork(t *testing.T) {
 		"the --into branch cannot be read": {func(t *testing.T, r *doneRig, origin string) {
 			mergeOnOrigin(t, r, origin, "dev")
 		}, "nosuch", "", "a run without --into may prove the merge by Base", true},
+		"empty while Base moved on, with --into": {func(t *testing.T, r *doneRig, _ string) {
+			testkit.Git(t, r.tree, "reset", "-q", "--hard", r.start)
+			testkit.Git(t, r.main, "push", "-q", "origin", "origin/rel:dev")
+		}, "rel", "", noWork, false},
+		// the task's one own commit, then a merge of Base: only the branch fast-forwarded to that commit held it
+		"merged into Base, the --into branch at an earlier commit": {func(t *testing.T, r *doneRig, origin string) {
+			testkit.Git(t, r.tree, "push", "-q", "origin", "HEAD:refs/heads/ff")
+			mergedAfterBase(t, r, origin)
+		}, "ff", "", noWork, true},
+		"merged into Base, the default branch at an earlier commit": {func(t *testing.T, r *doneRig, origin string) {
+			testkit.Git(t, r.tree, "push", "-q", "-f", "origin", "HEAD:refs/heads/main")
+			mergedAfterBase(t, r, origin)
+		}, "", "", noWork, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r, origin := movedRig(t)
@@ -616,9 +636,11 @@ func TestDoneWithoutStopCheckBlockedByABranchCanRunAgain(t *testing.T) {
 	for name, c := range map[string]struct {
 		into         string
 		lsRemoteFail string
+		mergeBase    bool // the task merged Base after its own commit
 	}{
 		"--into cannot be read":            {into: "nosuch"},
 		"--into fast-forwarded to the tip": {into: "ff"},
+		"--into at an earlier commit":      {into: "ff", mergeBase: true},
 		"default branch cannot be read":    {lsRemoteFail: "1"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -627,7 +649,11 @@ func TestDoneWithoutStopCheckBlockedByABranchCanRunAgain(t *testing.T) {
 				t.Fatal(err)
 			}
 			testkit.Git(t, r.tree, "push", "-q", "origin", "HEAD:refs/heads/ff")
-			mergeOnOrigin(t, r, origin, "dev")
+			if c.mergeBase {
+				mergedAfterBase(t, r, origin)
+			} else {
+				mergeOnOrigin(t, r, origin, "dev")
+			}
 			t.Setenv("FAKE_LS_REMOTE_FAIL", c.lsRemoteFail)
 			args := []string{"done", r.task}
 			if c.into != "" {

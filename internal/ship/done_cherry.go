@@ -210,9 +210,9 @@ func recordMerged(task, baseSHA, base, into string, w io.Writer) (wrote bool, bl
 	return true, nil
 }
 
-// blockedError: --into or the default branch, not the Base, keeps the task branch's work from being told from others',
-// because it cannot be read or holds the tip without a merge. It says nothing about the task, so horde done stops
-// before it removes anything.
+// blockedError: a branch other than Base keeps the task branch's work from being told from others': --into or the
+// default branch cannot be read or holds the tip without a merge, or --into alone held the task's commits before. It
+// says nothing about the task, so horde done stops before it removes anything.
 type blockedError struct{ error }
 
 func (e blockedError) Unwrap() error { return e.error }
@@ -282,6 +282,7 @@ func branchHead(task, base, baseSHA, into string) (string, error) {
 	}
 	const retry = "a run without --into may prove the merge by Base"
 	extraInto := into != "" && into != base && into != def
+	noInto := slices.Clone(args) // args without what --into alone excludes
 	for _, name := range names {
 		if !usableRef(name) {
 			return "", fmt.Errorf("no usable base branch (%q)", name)
@@ -322,14 +323,22 @@ func branchHead(task, base, baseSHA, into string) (string, error) {
 			before = m + "^1"
 		}
 		args = append(args, "^"+before)
+		if name != into || !extraInto {
+			noInto = append(noInto, "^"+before)
+		}
 	}
 	work, err := repo.DoneRun(l.main, "git", args...)
 	if err != nil {
 		return "", err
 	}
 	if work == "" {
-		if extraInto { // it may be the one that held the commits
-			return "", blockedError{fmt.Errorf("%w; %s", ErrNoOwnWork, retry)}
+		if extraInto {
+			if work, err = repo.DoneRun(l.main, "git", noInto...); err != nil {
+				return "", err
+			}
+			if work != "" {
+				return "", blockedError{fmt.Errorf("%w: --into %s held its commits; %s", ErrNoOwnWork, into, retry)}
+			}
 		}
 		return "", ErrNoOwnWork
 	}
