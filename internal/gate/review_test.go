@@ -45,6 +45,161 @@ func TestRequiredReviewKindsRefusals(t *testing.T) {
 	}
 }
 
+func TestReviewLineRefusal(t *testing.T) {
+	_, taskDir := testkit.TaskFixture(t)
+	// requiredReviewKinds itself stays unchanged so running tasks with "or" are not refused at gate/ship.
+	const templateSpec = "lead (fresh reviewer + the matching specialist: security, performance or silent-failure)"
+	testkit.SetPackageReview(t, taskDir, templateSpec)
+	if got, err := requiredReviewKinds(taskDir); err != nil || strings.Join(got, ",") != "reviewer,security,performance,silent-failure" {
+		t.Fatalf("requiredReviewKinds changed: %v %v", got, err)
+	}
+
+	refused := map[string][]string{
+		"loose silent-failure": {
+			"lead (fresh reviewer + silent-failure)",
+			"names silent-failure outside a specialist list",
+		},
+		"template specialist list": {
+			templateSpec,
+			templateSpec,
+			"still offers a choice",
+			"comma",
+			"and",
+			"lead (fresh reviewer)",
+		},
+		"security or performance": {
+			"lead (fresh reviewer + the matching specialist: security or performance)",
+			"security or performance",
+			"still offers a choice",
+			"lead (fresh reviewer)",
+		},
+		"unknown specialist": {
+			"lead (fresh reviewer + the matching specialist: ui)",
+			"unknown specialist \"ui\"",
+		},
+		"template options": {
+			"lead (fresh reviewer) | none",
+			"still lists the template options",
+		},
+		"unclosed specialist list with or": {
+			"lead (fresh reviewer + the matching specialist: security or performance",
+			"still offers a choice",
+			"lead (fresh reviewer)",
+		},
+		"none with pipe": {
+			"none | lead (fresh reviewer)",
+			"none | lead (fresh reviewer)",
+			"still lists the template options",
+		},
+		"none or lead": {
+			"none or lead (fresh reviewer)",
+			"none or lead (fresh reviewer)",
+			"still offers a choice",
+		},
+		"dev-review-gate or fresh reviewer": {
+			"lead (dev-review-gate) or lead (fresh reviewer)",
+			"still offers a choice",
+		},
+		"dev-review-gate or fresh reviewer same parens": {
+			"lead (dev-review-gate or fresh reviewer)",
+			"still offers a choice",
+		},
+		"fresh reviewer or none": {
+			"lead (fresh reviewer) or none",
+			"still offers a choice",
+		},
+		"second specialist list": {
+			"lead (fresh reviewer + the matching specialist: security) (specialist: performance or silent-failure)",
+			"more than one specialist: list",
+		},
+		"empty specialist list": {
+			"lead (fresh reviewer + the matching specialist: )",
+			"empty specialist list",
+			"lead (fresh reviewer)",
+		},
+		"slash-separated specialists": {
+			"lead (fresh reviewer + the matching specialist: security/performance/silent-failure)",
+			"still offers a choice",
+			"comma",
+			"and",
+			"lead (fresh reviewer)",
+		},
+		"acceptance or fresh reviewer": {
+			"lead (acceptance by reading) or lead (fresh reviewer)",
+			"still offers a choice",
+		},
+	}
+	for name, tc := range refused {
+		t.Run("refused/"+name, func(t *testing.T) {
+			testkit.SetPackageReview(t, taskDir, tc[0])
+			got := ReviewLineRefusal(taskDir)
+			if got == "" {
+				t.Fatalf("ReviewLineRefusal(%q) = \"\", want refusal", tc[0])
+			}
+			for _, want := range tc[1:] {
+				if !strings.Contains(got, want) {
+					t.Errorf("ReviewLineRefusal(%q) = %q, want substring %q", tc[0], got, want)
+				}
+			}
+		})
+	}
+
+	// Missing Package review line.
+	t.Run("refused/missing line", func(t *testing.T) {
+		_, d := testkit.TaskFixture(t)
+		p := filepath.Join(d, "brief.md")
+		data, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var keep []string
+		for _, l := range strings.Split(string(data), "\n") {
+			if !strings.HasPrefix(l, "Package review:") {
+				keep = append(keep, l)
+			}
+		}
+		if err := os.WriteFile(p, []byte(strings.Join(keep, "\n")), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got := ReviewLineRefusal(d)
+		if !strings.Contains(got, "has no Package review line") {
+			t.Errorf("missing line: got %q", got)
+		}
+	})
+
+	// Missing brief.md returns requiredReviewKinds's error.
+	t.Run("refused/missing brief", func(t *testing.T) {
+		d := t.TempDir()
+		if got := ReviewLineRefusal(d); got == "" {
+			t.Error("missing brief.md returned empty refusal")
+		}
+	})
+
+	allowed := map[string]string{
+		"none":                  "none",
+		"none with reason":      "none - docs only",
+		"fresh reviewer":        "lead (fresh reviewer)",
+		"dev-review-gate":       "lead (dev-review-gate)",
+		"one specialist":        "lead (fresh reviewer + the matching specialist: security)",
+		"two comma":             "lead (fresh reviewer + the matching specialist: security, performance)",
+		"two and":               "lead (fresh reviewer + the matching specialist: security and performance)",
+		"or outside parens":     "lead (fresh reviewer + the matching specialist: security, performance) (perf or sec)",
+		"or inside comment":     "lead (fresh reviewer + the matching specialist: security) <!-- performance or silent-failure -->",
+		"none mentioning or":    "none - no specialist: security or performance",
+		"none reason options":   "none - the dev-review-gate or fresh reviewer runs on the integration branch",
+		"none reason paren or":  "none - (a) or lead runs it after merge",
+		"acceptance by reading": "lead (acceptance by reading; text only)",
+	}
+	for name, v := range allowed {
+		t.Run("allowed/"+name, func(t *testing.T) {
+			testkit.SetPackageReview(t, taskDir, v)
+			if got := ReviewLineRefusal(taskDir); got != "" {
+				t.Errorf("ReviewLineRefusal(%q) = %q, want \"\"", v, got)
+			}
+		})
+	}
+}
+
 func TestReviewWarnsOffFormat(t *testing.T) {
 	prose := "I read the diff.\nNo findings.\nVerdict: ship\n"
 	for name, c := range map[string]struct {

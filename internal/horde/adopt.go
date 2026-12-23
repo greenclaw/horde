@@ -114,6 +114,10 @@ func runAdopt(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
+	if why := gate.ReviewLineRefusal(task); why != "" {
+		return refuse("%s", why)
+	}
+
 	if why := gate.CritiqueRefusal(task); why != "" {
 		return refuse("%s", why)
 	}

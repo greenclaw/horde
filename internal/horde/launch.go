@@ -145,6 +145,9 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 			return refuse("task already has %s", name)
 		}
 	}
+	if why := gate.ReviewLineRefusal(dir); why != "" {
+		return refuse("%s", why)
+	}
 	if why := gate.CritiqueRefusal(dir); why != "" {
 		return refuse("%s", why)
 	}

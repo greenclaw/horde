@@ -37,6 +37,9 @@ var reviewKinds = []string{"reviewer", "security", "performance", "silent-failur
 
 var (
 	specialistSplitRe = regexp.MustCompile(`[,/+&]|\band\b|\bor\b`)
+	specialistOrRe    = regexp.MustCompile(`\bor\b`)
+	noneOrRe          = regexp.MustCompile(`(?i)^none\s+or\b`)
+	reviewOptionOrRe  = regexp.MustCompile(`(?i)(?:dev-review-gate|fresh reviewer|acceptance by reading)\)?\s+or\s+(?:lead\b|none\b|dev-review-gate\b|fresh reviewer\b|acceptance by reading\b)|\)\s+or\s+(?:lead\b|none\b|dev-review-gate\b|fresh reviewer\b|acceptance by reading\b)`)
 	looseSpecialistRe = regexp.MustCompile(`(?i)(?:^|[^\w/-])(security|performance|silent-failure)(?:[^\w/-]|$)`)
 	specialistListRe  = regexp.MustCompile(`specialist:[^)]*`)
 )
@@ -213,6 +216,53 @@ func requiredReviewKinds(taskDir string) ([]string, error) {
 		return kinds, nil
 	}
 	return nil, errors.New("brief.md has no Package review line; add it (none, lead (dev-review-gate) or lead (fresh reviewer + the matching specialist: ...))")
+}
+
+// ReviewLineRefusal returns why launch or adopt must refuse the brief's Package review line, or "".
+// requiredReviewKinds itself stays unchanged so running tasks that kept "or" are not refused by gate or ship.
+func ReviewLineRefusal(taskDir string) string {
+	if _, err := requiredReviewKinds(taskDir); err != nil {
+		return err.Error()
+	}
+	data, err := os.ReadFile(filepath.Join(taskDir, "brief.md"))
+	if err != nil {
+		return err.Error()
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		v, ok := strings.CutPrefix(line, "Package review:")
+		if !ok {
+			continue
+		}
+		trimmed := strings.TrimSpace(line)
+		v = strings.TrimSpace(repo.CommentRe.ReplaceAllString(strings.TrimSpace(v), ""))
+		switch {
+		case strings.Contains(v, " | "):
+			return fmt.Sprintf("the brief's line %q still lists the template options; pick one; fix it in brief.md", trimmed)
+		case noneOrRe.MatchString(v):
+			return fmt.Sprintf("the brief's line %q still offers a choice; pick one option; fix it in brief.md", trimmed)
+		case report.NoneRe.MatchString(v):
+			return ""
+		case reviewOptionOrRe.MatchString(v):
+			return fmt.Sprintf("the brief's line %q still offers a choice; pick one option; fix it in brief.md", trimmed)
+		case strings.HasPrefix(v, "lead (acceptance by reading"):
+			return ""
+		}
+		lists := specialistListRe.FindAllString(v, -1)
+		if len(lists) > 1 {
+			return fmt.Sprintf("the brief's line %q has more than one specialist: list, and the gate reads only the first; combine them into one list; fix it in brief.md", trimmed)
+		}
+		for _, list := range lists {
+			names := strings.TrimPrefix(list, "specialist:")
+			if strings.TrimSpace(names) == "" {
+				return fmt.Sprintf("the brief's line %q has an empty specialist list; keep only the specialists this change needs, joined by a comma or \"and\", or write lead (fresh reviewer) for none; fix it in brief.md", trimmed)
+			}
+			if specialistOrRe.MatchString(names) || strings.Contains(names, "/") {
+				return fmt.Sprintf("the brief's line %q still offers a choice in the specialist list; keep only the specialists this change needs, joined by a comma or \"and\", or write lead (fresh reviewer) for none; fix it in brief.md", trimmed)
+			}
+		}
+		return ""
+	}
+	return ""
 }
 
 func ReadReviewRows(taskDir string) ([]reviewRow, error) {
