@@ -161,7 +161,7 @@ func runAgyModel(dir string, sess deck.DeckSession, model, reason string, stdout
 			return "", fmt.Sprintf("no model agy lists in the status bar %q", repo.FirstRunes(b, 200))
 		}
 		lines := strings.Split(strings.TrimRight(pane, " \r\n"), "\n")
-		return "", fmt.Sprintf("no status bar (a line of three or more │ fields, not starting with │, among the pane's last 3 non-blank lines) in the pane; last line %q", repo.FirstRunes(strings.TrimSpace(lines[len(lines)-1]), 200))
+		return "", fmt.Sprintf("no status bar (a line of three or more │ fields, not starting with │, among the pane's last 3 non-blank lines) in the pane; last line %q; the bar comes from a statusLine command in ~/.gemini/antigravity-cli/settings.json that prints the model's display name as its last field", repo.FirstRunes(strings.TrimSpace(lines[len(lines)-1]), 200))
 	}
 	cur, why := bar()
 	switch {
