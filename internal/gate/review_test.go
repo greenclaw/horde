@@ -86,6 +86,48 @@ func TestReviewLineRefusal(t *testing.T) {
 			"still offers a choice",
 			"lead (fresh reviewer)",
 		},
+		"none with pipe": {
+			"none | lead (fresh reviewer)",
+			"none | lead (fresh reviewer)",
+			"still lists the template options",
+		},
+		"none or lead": {
+			"none or lead (fresh reviewer)",
+			"none or lead (fresh reviewer)",
+			"still offers a choice",
+		},
+		"dev-review-gate or fresh reviewer": {
+			"lead (dev-review-gate) or lead (fresh reviewer)",
+			"still offers a choice",
+		},
+		"dev-review-gate or fresh reviewer same parens": {
+			"lead (dev-review-gate or fresh reviewer)",
+			"still offers a choice",
+		},
+		"fresh reviewer or none": {
+			"lead (fresh reviewer) or none",
+			"still offers a choice",
+		},
+		"second specialist list": {
+			"lead (fresh reviewer + the matching specialist: security) (specialist: performance or silent-failure)",
+			"more than one specialist: list",
+		},
+		"empty specialist list": {
+			"lead (fresh reviewer + the matching specialist: )",
+			"empty specialist list",
+			"lead (fresh reviewer)",
+		},
+		"slash-separated specialists": {
+			"lead (fresh reviewer + the matching specialist: security/performance/silent-failure)",
+			"still offers a choice",
+			"comma",
+			"and",
+			"lead (fresh reviewer)",
+		},
+		"acceptance or fresh reviewer": {
+			"lead (acceptance by reading) or lead (fresh reviewer)",
+			"still offers a choice",
+		},
 	}
 	for name, tc := range refused {
 		t.Run("refused/"+name, func(t *testing.T) {

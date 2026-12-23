@@ -40,11 +40,36 @@ var reviewChoiceRefused = map[string]struct {
 		line: "Package review:     lead (fresh reviewer) | none",
 		want: []string{"still lists the template options"},
 	},
+	"none with pipe": {
+		line: "Package review:     none | lead (fresh reviewer)",
+		want: []string{"still lists the template options"},
+	},
+	"none or lead": {
+		line: "Package review:     none or lead (fresh reviewer)",
+		want: []string{"still offers a choice"},
+	},
+	"two review options with or": {
+		line: "Package review:     lead (dev-review-gate) or lead (fresh reviewer)",
+		want: []string{"still offers a choice"},
+	},
+	"second specialist list": {
+		line: "Package review:     lead (fresh reviewer + the matching specialist: security) (specialist: performance or silent-failure)",
+		want: []string{"more than one specialist: list"},
+	},
+	"empty specialist list": {
+		line: "Package review:     lead (fresh reviewer + the matching specialist: )",
+		want: []string{"empty specialist list"},
+	},
+	"slash-separated specialists": {
+		line: "Package review:     lead (fresh reviewer + the matching specialist: security/performance/silent-failure)",
+		want: []string{"still offers a choice", "lead (fresh reviewer)"},
+	},
 }
 
 var reviewChoiceAllowed = map[string]string{
 	"none":            "Package review:     none",
 	"none with why":   "Package review:     none - docs only",
+	"none docs or":    "Package review:     none - docs or tests only",
 	"fresh reviewer":  "Package review:     lead (fresh reviewer)",
 	"dev-review-gate": "Package review:     lead (dev-review-gate)",
 	"one specialist":  "Package review:     lead (fresh reviewer + the matching specialist: security)",
