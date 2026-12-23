@@ -29,9 +29,10 @@ import (
 )
 
 const (
-	anywayFlag = "--anyway"
-	sendUsage  = "usage: horde send [--keep-model] [--anyway] <task dir> <file> | --pause <task dir>"
-	pauseText  = "Pause: finish the command you are running, then stop and report your state (last commit, what is done, what is left). Do not start new work until the lead answers."
+	anywayFlag        = "--anyway"
+	sendUsage         = "usage: horde send [--keep-model] [--anyway] <task dir> <file> | --pause <task dir>"
+	pauseText         = "Pause: finish the command you are running, then stop and report your state (last commit, what is done, what is left). Do not start new work until the lead answers."
+	agyContinueHeader = "The task goes on; a message from the lead:"
 )
 
 // How long a queued send is asked about. agent-deck watches a typed message for two minutes before it settles it.
@@ -153,7 +154,11 @@ func RunSend(args []string, stdout, stderr io.Writer) int {
 	if err == nil {
 		var proven bool
 		if meta.Tool == "antigravity" {
-			row.Result, proven = sendDirect(sess, msg)
+			toSend := msg
+			if !pause {
+				toSend = withLaunchLine(dir, msg)
+			}
+			row.Result, proven = sendDirect(sess, toSend)
 		} else {
 			row.Result, row.SendID, at, proven = sendAndProve(sess, msg)
 		}
@@ -494,6 +499,21 @@ func sendAndProve(s deck.DeckSession, msg string) (result, sendID string, at tim
 			return fmt.Sprintf("uncertain: still %s after %s, it may yet arrive", st.State, SendPollLimit), sendID, submitted, false
 		}
 	}
+}
+
+// withLaunchLine puts the task's trimmed launch.txt line in front of msg unless launch.txt is absent, unreadable,
+// blank, or msg already starts with it. Antigravity starts a new conversation after a session restart, and the stop
+// hook knows an executor only by its first user message.
+func withLaunchLine(dir, msg string) string {
+	data, err := os.ReadFile(filepath.Join(dir, "launch.txt"))
+	if err != nil {
+		return msg
+	}
+	line := strings.TrimSpace(string(data))
+	if line == "" || strings.HasPrefix(strings.TrimSpace(msg), line) {
+		return msg
+	}
+	return line + "\n\n" + agyContinueHeader + "\n\n" + msg
 }
 
 // sendDirect is the send to an Antigravity session, whose composer agent-deck does not detect: --no-wait, no send_id,
