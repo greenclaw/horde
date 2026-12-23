@@ -19,6 +19,7 @@ func releaseRig(t *testing.T) (r *deckRig, task, shipped string) {
 	r = newDeckRig(t)
 	bare := filepath.Join(t.TempDir(), "origin.git")
 	testkit.Git(t, r.main, "init", "-q", "--bare", bare)
+	testkit.Git(t, bare, "symbolic-ref", "HEAD", "refs/heads/main")
 	testkit.Git(t, r.main, "remote", "add", "origin", bare)
 	testkit.Git(t, r.main, "tag", "v1.2.3")
 	testkit.Git(t, r.main, "push", "-q", "origin", "HEAD:refs/heads/main", "v1.2.3")

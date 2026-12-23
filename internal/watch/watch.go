@@ -108,6 +108,7 @@ type watchOffer struct {
 	Count   int       `json:"count"`            // offers that arrived or may have
 	Failed  int       `json:"failed"`           // attempts that did not arrive
 	Retry   bool      `json:"retry,omitempty"`  // the last attempt is to be repeated without waiting
+	Proven  bool      `json:"proven,omitempty"` // agent-deck answered landed for a send: what fires a release reminder
 
 	BlockedSince time.Time `json:"blocked_since,omitzero"` // first send of a streak a typed draft held back (composer_blocked)
 
@@ -136,7 +137,8 @@ type queuedSend struct {
 type sendOutcome int
 
 const (
-	arrived  sendOutcome = iota // delivered, or settled without proof either way
+	landed   sendOutcome = iota // delivered, proven
+	arrived                     // settled without proof either way; doubtful for a release notice
 	doubtful                    // may have arrived: counted, and repeated
 	lost                        // nothing was typed: repeated
 	blocked                     // the target's typed draft held it back (composer_blocked): repeated, not failed for blockedFor
@@ -431,6 +433,17 @@ func (s *watchState) delivered(id string) bool {
 	return false
 }
 
+// proven reports whether agent-deck answered landed for a send of id to any recipient; delivered also counts an
+// earlier offer that only may have arrived.
+func (s *watchState) proven(id string) bool {
+	for _, o := range s.Offers[id] {
+		if o != nil && o.Proven {
+			return true
+		}
+	}
+	return false
+}
+
 // checkSends asks agent-deck what became of each queued send. An uncertain one is left alone until agent-deck's
 // delivery window has passed, since it may still land.
 func (s *watchState) checkSends(say, warn func(string, ...any)) {
@@ -456,7 +469,7 @@ func (s *watchState) checkSends(say, warn func(string, ...any)) {
 			s.record(q.Events, q.Session, arrived, say, warn)
 		case st.State == "landed":
 			delivered++
-			s.record(q.Events, q.Session, arrived, say, warn)
+			s.record(q.Events, q.Session, landed, say, warn)
 		case st.State == "failed":
 			warn("send %s to %s failed: %s", q.SendID, q.Session, st.Reason)
 			failed++
@@ -493,7 +506,12 @@ func (s *watchState) record(events []string, session string, outcome sendOutcome
 		if strings.HasPrefix(id, "ex-") || strings.HasPrefix(id, "ow-") || strings.HasPrefix(id, "rr-") {
 			log = warn
 		}
-		o.Retry = outcome != arrived
+		outcome := outcome
+		if outcome == arrived && strings.HasPrefix(id, "rr-") { // fired means delivered: offered again up to the limits
+			outcome = doubtful
+		}
+		o.Proven = o.Proven || outcome == landed
+		o.Retry = outcome != landed && outcome != arrived
 		if outcome != blocked {
 			o.BlockedSince = time.Time{}
 		} else if o.BlockedSince.IsZero() {
@@ -741,10 +759,12 @@ func offerAll(main string, open []watchEvent, claims map[string]takeClaim, execs
 
 	for _, re := range releases {
 		ev := re.event
-		if state.delivered(ev.id) {
+		if state.proven(ev.id) {
 			continue
 		}
-		for _, s := range releaseRecipients(re, wd, warn) {
+		recipients := releaseRecipients(re, wd, warn)
+		state.noteSpent(re.repoMain, ev.id, recipients)
+		for _, s := range recipients {
 			if !state.inFlight(ev.id, s.ID) && state.Offers[ev.id][s.ID].dueOneShot() {
 				addFor(s, ev)
 			}
