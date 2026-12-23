@@ -39,8 +39,9 @@ var ticketPlaceholders = []string{"<board link or none>", "<board link, or none;
 	"<board link or t:#N, or none; with a Board in the profile: none - <why>>"}
 
 // ticketRefusal is launch's and adopt's ticket check: a header Ticket that is a bare #N is refused (owner 2026-12-15:
-// t:#N, pr:#N or owner/repo#N); with a Board in the main checkout's profile, a brief whose header Ticket is empty,
-// none or the template placeholder is refused too; "none - <why>" and any other value pass.
+// t:#N, pr:#N or owner/repo#N); an unreadable .horde/profile.md refuses (a missing one passes); with a Board in the main
+// checkout's profile, a brief whose header Ticket is empty, none or the template placeholder is refused too; "none -
+// <why>" and any other value pass.
 func ticketRefusal(main string, brief []byte) string {
 	if m := ticketBareRe.FindStringSubmatch(ticketValue(brief)); m != nil {
 		n := m[1]

@@ -256,9 +256,11 @@ func beckPrepareFirst(main string, m beckMode) (beckPlan, error) {
 // beckPlanFirst runs every check on the profile and the tree, on the lists as a classification leaves them, and writes
 // nothing (a profile that is not on disk like that yet passes through a temporary file, since internal/ship reads files).
 // A classifying run treats a TODO Code dirs as empty, keeps .horde first when rewriting a TODO Open dirs, and (with
-// todoOn) reads a TODO Dispatcher/Beck key as on; explicit none/empty Code dirs and Dispatcher: off refuse. Writes are
-// refused when HORDE_BECK_REPO is set unless window is true. The role text adds `gh pr create --head <branch>` only when
-// Ship command is an explicit none, and picks its Docker sentence from dockerPatterns.
+// todoOn) reads a TODO Dispatcher/Beck key as on. Explicit none Code dirs refuses in every run, empty or TODO Code dirs
+// only in a run that does not classify (or when classification leaves nothing closed), and Dispatcher: off only without
+// forceOn. Writes are refused when HORDE_BECK_REPO is set unless window is true. The role text adds
+// `gh pr create --head <branch>` only when Ship command is an explicit none, and picks its Docker sentence from
+// dockerPatterns.
 func beckPlanFirst(main string, m beckMode) (beckPlan, error) {
 	p := beckPlan{main: main, id: beckID(main), window: m.window}
 	profile := filepath.Join(main, ".horde", "profile.md")

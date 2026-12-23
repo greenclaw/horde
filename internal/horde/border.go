@@ -54,9 +54,10 @@ type border struct {
 	Projects []string `json:"shared_projects"` // main checkouts
 }
 
-// readBorder reads borderFile, which counts only when nobody but root can have written it: rejects missing, unreadable,
-// malformed, symlink, non-root-owned, or group/world-writable borderFile or directory, and requires protected_profile,
-// absolute non-root protected_dir, positive max_chars, and absolute shared_projects entries.
+// readBorder reads borderFile, which counts only when nobody but root can have written it: rejects a missing, unreadable
+// or malformed file, a symlink or other non-regular borderFile, non-root ownership or group/world write bits on
+// borderFile or its directory, and checks protected_profile, absolute non-root protected_dir, positive max_chars, and
+// absolute shared_projects entries.
 func readBorder() (border, error) {
 	var b border
 	for _, p := range []string{filepath.Dir(borderFile), borderFile} {
