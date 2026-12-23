@@ -561,9 +561,19 @@ func TestDoneWithoutStopCheckTakesNoOtherBranchsCommitForWork(t *testing.T) {
 			mergeOnOrigin(t, r, origin, "dev")
 			t.Setenv("FAKE_LS_REMOTE_FAIL", "1")
 		}, "", "", "ls-remote broke"},
+		// dev's merge of main looks like a merge of the task, only main's own line tells
+		"moved to the default branch, which then went into Base": {func(t *testing.T, r *doneRig, origin string) {
+			testkit.Git(t, r.tree, "reset", "-q", "--hard", "origin/main")
+			mergeOnOrigin(t, r, origin, "dev")
+		}, "", "", noWork},
+		// the same graph as the case above, so refused too: the named limit in branchHead
+		"merged into Base, the --into branch fast-forwarded to it": {func(t *testing.T, r *doneRig, origin string) {
+			testkit.Git(t, r.tree, "push", "-q", "origin", "HEAD:refs/heads/ff")
+			mergeOnOrigin(t, r, origin, "dev")
+		}, "ff", "", noWork},
 		"the --into branch cannot be read": {func(t *testing.T, r *doneRig, origin string) {
 			mergeOnOrigin(t, r, origin, "dev")
-		}, "nosuch", "", "nosuch"},
+		}, "nosuch", "", "a run without --into may prove the merge by Base"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r, origin := movedRig(t)

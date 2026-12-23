@@ -58,7 +58,7 @@ func releaseHint(task string, w io.Writer) {
 		return
 	}
 	main := filepath.Dir(common)
-	sym, err := repo.DoneRunFor(NetTimeout, nil, main, "git", "ls-remote", "--symref", "origin", "HEAD")
+	sym, err := repo.DoneRun(main, "git", "ls-remote", "--symref", "origin", "HEAD") // short: horde done's last line waits for it
 	if err != nil {
 		return
 	}
@@ -257,6 +257,13 @@ func findLeftover(task string, say func(string, ...any)) (leftover, error) {
 		return l, err
 	}
 	l.session, err = deck.ExecutorSession(l.tree, sc.Session, id, byBranch, treeDesc)
+	if err == nil && gone && l.branch == "" && l.session.ID == "" && !shippedOK(task) {
+		// never launched, or launched on a branch of another name; after a ship it is a second run
+		err = fmt.Errorf("no worktree, branch or agent-deck session of task %s was found", id)
+		if _, serr := os.Lstat(filepath.Join(task, "closed.json")); serr != nil {
+			err = fmt.Errorf("%w; horde close ends a task that did not ship", err)
+		}
+	}
 	return l, err
 }
 
@@ -272,7 +279,8 @@ func (l leftover) goneTree(wts []deck.WorktreeEntry, id string, noTree error) (s
 		if wt.Branch == "" {
 			return "", fmt.Errorf("%w; worktree %s is detached (or in a rebase) and may be the task's", noTree, wt.Path)
 		}
-		if dir := filepath.Base(wt.Path); dir == "feature-task-"+id || dir == "task-"+id {
+		// a branch under an agent-deck prefix (me/feature/task/<ID>) is the task's too, which WorktreeByTask does not find
+		if dir := filepath.Base(wt.Path); dir == "feature-task-"+id || dir == "task-"+id || strings.HasSuffix(wt.Branch, "/task/"+id) {
 			return "", fmt.Errorf("%w; worktree %s is on branch %s", noTree, wt.Path, wt.Branch)
 		}
 	}

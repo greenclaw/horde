@@ -692,9 +692,10 @@ func TestDoneWithoutStopCheckEndsWhenTheTreeIsGone(t *testing.T) {
 			testkit.Git(t, r.main, "worktree", "remove", r.tree)
 			if c.noBranch {
 				testkit.Git(t, r.main, "branch", "-D", r.branch)
+				r.shipped(7)
 			}
 			code, out := horde(t, "done", r.task)
-			if _, ok := r.record(); code != 0 || lastOf(out) != "done: ok" || r.hasBranch() || ok == c.noBranch {
+			if _, ok := r.record(); code != 0 || lastOf(out) != "done: ok" || r.hasBranch() || !ok {
 				t.Fatalf("%d branch %v record %v\n%s", code, r.hasBranch(), ok, out)
 			}
 			if strings.Contains(r.log(), " remove ad-1") != c.row {
@@ -705,6 +706,25 @@ func TestDoneWithoutStopCheckEndsWhenTheTreeIsGone(t *testing.T) {
 				t.Errorf("second run: %d\n%s", code, out)
 			}
 		})
+	}
+}
+
+// Nothing of the task is left to find and no ship is recorded: never launched, or on a branch of another name.
+func TestDoneWithoutStopCheckOrAnyTraceRefuses(t *testing.T) {
+	for file, text := range map[string]string{"": "", "ship.json": `{"pr":7,"ok":false}`, "closed.json": `{"reason":"x"}`} {
+		r := newDoneRig(t)
+		r.hookless()
+		testkit.Git(t, r.main, "worktree", "remove", r.tree)
+		testkit.Git(t, r.main, "branch", "-D", r.branch)
+		if file != "" {
+			testkit.Write(t, filepath.Join(r.task, file), text)
+		}
+		code, out := horde(t, "done", r.task)
+		last := lastOf(out)
+		if code != 1 || !strings.HasPrefix(last, "done: left everything: no worktree, branch or agent-deck session of task T1 was found") ||
+			strings.Contains(last, "horde close ends a task that did not ship") != (file != "closed.json") {
+			t.Errorf("%q: %d\n%s", file, code, out)
+		}
 	}
 }
 
@@ -756,6 +776,9 @@ func TestDoneWithoutStopCheckRefusesATreeThatMayExist(t *testing.T) {
 		"on another branch": {func(r *doneRig) {
 			named(r)
 			testkit.Git(r.t, r.tree, "checkout", "-q", "-b", "other")
+		}, ""},
+		"on the task's branch under a prefix": {func(r *doneRig) {
+			testkit.Git(r.t, r.tree, "checkout", "-q", "-b", "me/feature/task/T1")
 		}, ""},
 		"rebase in progress": {func(r *doneRig) {
 			cmd := exec.Command(testkit.RealGit, "-C", r.tree, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "rebase", "--force-rebase", "-x", "false", r.start)

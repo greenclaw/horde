@@ -275,6 +275,9 @@ func branchHead(task, base, baseSHA, into string) (string, error) {
 			return "", fmt.Errorf("no usable base branch (%q)", name)
 		}
 		ref, err := l.fetchedTip(name, origin)
+		if err != nil && name == into && name != base && name != def {
+			return "", fmt.Errorf("--into %s cannot be read, so no commit can be told to be the task's own; a run without --into may prove the merge by Base: %w", into, err)
+		}
 		if err != nil {
 			return "", fmt.Errorf("%s cannot be read, so no commit can be told to be the task's own: %w", name, err)
 		}
@@ -287,7 +290,10 @@ func branchHead(task, base, baseSHA, into string) (string, error) {
 				return "", err
 			}
 			// ponytail: a tip on a branch's first-parent line (a fast-forward) has no merge to tell its work from the
-			// branch's, so it is never taken, even when the lead fast-forwarded the task in: horde close ends it
+			// branch's, so it is never taken, even when the lead fast-forwarded the task in, nor when another branch
+			// brought it in with a merge: a branch fast-forwarded to the task's commit, and a task that only moved to
+			// that branch's commit before the branch went on into the other one, are the same graph. A missing record
+			// is the safe side: horde close ends the task, or a run without --into when that branch is the one
 			if m == tip {
 				return "", ErrNoOwnWork
 			}
