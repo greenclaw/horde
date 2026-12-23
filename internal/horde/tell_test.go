@@ -266,13 +266,13 @@ func TestTellDeliversToALeadInTheMainCheckout(t *testing.T) {
 
 // each guard alone: a finished task's stop check naming another tree, and an unfinished task's naming the main checkout
 func TestTellEachStopCheckGuardAlone(t *testing.T) {
-	for _, c := range []struct{ name, finished string }{{"finished task", "closed.json"}, {"finished by ship", "ship.json"}, {"main tree only", ""}} {
+	for _, c := range []struct{ name, finished, body string }{{"finished task", "closed.json", `{}`}, {"finished by ship", "ship.json", `{"ok":true}`}, {"main tree only", "", ""}} {
 		t.Run(c.name, func(t *testing.T) {
 			fake, main, msg := tellFake(t)
 			tree := main
 			if c.finished != "" {
 				tree = filepath.Join(main, ".worktrees", "gone")
-				testkit.Write(t, filepath.Join(main, ".horde", "tasks", "T7", c.finished), `{}`)
+				testkit.Write(t, filepath.Join(main, ".horde", "tasks", "T7", c.finished), c.body)
 			}
 			testkit.Write(t, filepath.Join(main, ".horde", "tasks", "T7", "stop-check.json"), `{"tree":"`+tree+`"}`)
 			testkit.Write(t, filepath.Join(fake, "rows-personal.json"), `[{"id":"me-1","title":"lead","tool":"claude","status":"running","status_source":"live"},
@@ -295,6 +295,34 @@ func TestTellRefusesAnExecutorByItsStopCheckTree(t *testing.T) {
 	var out, errb bytes.Buffer
 	if code := run([]string{"tell", "helper", "--message-file", msg}, &out, &errb); code != 1 || !strings.Contains(out.String(), "is a task executor (task T7") {
 		t.Errorf("exit %d: %s%s", code, out.String(), errb.String())
+	}
+}
+
+// a task reopened by a send after a failed ship still refuses messages to its executor
+func TestTellRefusesAnExecutorReopenedAfterFailedShip(t *testing.T) {
+	fake, main, msg := tellFake(t)
+	wt := filepath.Join(main, ".worktrees", "other")
+	taskDir := filepath.Join(main, ".horde", "tasks", "T7")
+	base := time.Date(2026, 12, 10, 12, 0, 0, 0, time.Local)
+	scPath := filepath.Join(taskDir, "stop-check.json")
+	shipPath := filepath.Join(taskDir, "ship.json")
+	sendsPath := filepath.Join(taskDir, "sends.jsonl")
+	testkit.Write(t, scPath, `{"tree":"`+wt+`"}`)
+	testkit.Write(t, shipPath, `{"ok":false,"last_line":"CI red"}`)
+	testkit.Write(t, sendsPath, `{"kind":"fix-round"}`+"\n")
+	for p, ts := range map[string]time.Time{scPath: base.Add(-time.Minute), shipPath: base, sendsPath: base.Add(time.Minute)} {
+		if err := os.Chtimes(p, ts, ts); err != nil {
+			t.Fatal(err)
+		}
+	}
+	testkit.Write(t, filepath.Join(fake, "rows-personal.json"), `[{"id":"me-1","title":"lead","tool":"claude","status":"running","status_source":"live"},
+{"id":"ad-1","title":"helper","tool":"claude","status":"idle","status_source":"live","path":"`+wt+`"}]`)
+	var out, errb bytes.Buffer
+	if code := run([]string{"tell", "helper", "--message-file", msg}, &out, &errb); code != 1 || !strings.Contains(out.String(), "is a task executor (task T7") {
+		t.Errorf("exit %d: %s%s", code, out.String(), errb.String())
+	}
+	if _, err := os.Stat(filepath.Join(fake, "sent")); err == nil {
+		t.Error("something was sent")
 	}
 }
 

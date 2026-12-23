@@ -356,3 +356,106 @@ func mustJSONString(t *testing.T, s string) string {
 	}
 	return string(b)
 }
+
+func TestEnded(t *testing.T) {
+	base := time.Date(2026, 12, 10, 12, 0, 0, 0, time.Local)
+	later := base.Add(time.Minute)
+	earlier := base.Add(-time.Minute)
+	setTime := func(t *testing.T, path string, ts time.Time) {
+		t.Helper()
+		if err := os.Chtimes(path, ts, ts); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cases := []struct {
+		name       string
+		files      map[string]string
+		times      map[string]time.Time
+		unreadable string
+		want       bool
+	}{
+		{
+			name:  "closed",
+			files: map[string]string{"closed.json": `{"reason":"superseded"}`, "ship.json": `{"ok":false}`, "sends.jsonl": "{}\n"},
+			times: map[string]time.Time{"ship.json": base, "sends.jsonl": later},
+			want:  true,
+		},
+		{
+			name:  "no file",
+			files: map[string]string{"brief.md": "# T\n"},
+			want:  false,
+		},
+		{
+			name:  "ok",
+			files: map[string]string{"ship.json": `{"ok":true,"pr":1}`},
+			want:  true,
+		},
+		{
+			name:  "ok with later stop check",
+			files: map[string]string{"ship.json": `{"ok":true,"pr":1}`, "stop-check.json": `{"ok":true}`},
+			times: map[string]time.Time{"ship.json": base, "stop-check.json": later},
+			want:  true,
+		},
+		{
+			name:  "failed untouched",
+			files: map[string]string{"ship.json": `{"ok":false,"last_line":"fail"}`, "stop-check.json": `{"ok":true}`},
+			times: map[string]time.Time{"ship.json": base, "stop-check.json": earlier},
+			want:  true,
+		},
+		{
+			name:  "failed same mtime",
+			files: map[string]string{"ship.json": `{"ok":false}`, "sends.jsonl": "{}\n"},
+			times: map[string]time.Time{"ship.json": base, "sends.jsonl": base},
+			want:  true,
+		},
+		{
+			name:  "failed with later send",
+			files: map[string]string{"ship.json": `{"ok":false}`, "sends.jsonl": "{}\n"},
+			times: map[string]time.Time{"ship.json": base, "sends.jsonl": later},
+			want:  false,
+		},
+		{
+			name:  "failed with later claim",
+			files: map[string]string{"ship.json": `{"ok":false}`, "stop-check.json": `{"ok":true}`},
+			times: map[string]time.Time{"ship.json": base, "stop-check.json": later},
+			want:  false,
+		},
+		{
+			name:  "invalid json",
+			files: map[string]string{"ship.json": `{not json`, "sends.jsonl": "{}\n"},
+			times: map[string]time.Time{"ship.json": base, "sends.jsonl": later},
+			want:  true,
+		},
+		{
+			name:       "unreadable",
+			files:      map[string]string{"ship.json": `{"ok":false}`, "sends.jsonl": "{}\n"},
+			times:      map[string]time.Time{"ship.json": base, "sends.jsonl": later},
+			unreadable: "ship.json",
+			want:       true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.unreadable != "" && os.Geteuid() == 0 {
+				t.Skip("root ignores chmod 000")
+			}
+			dir := t.TempDir()
+			for name, body := range tc.files {
+				testkit.Write(t, filepath.Join(dir, name), body)
+			}
+			for name, ts := range tc.times {
+				setTime(t, filepath.Join(dir, name), ts)
+			}
+			if tc.unreadable != "" {
+				p := filepath.Join(dir, tc.unreadable)
+				if err := os.Chmod(p, 0o000); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = os.Chmod(p, 0o644) })
+			}
+			if got := Ended(dir); got != tc.want {
+				t.Fatalf("Ended() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

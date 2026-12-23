@@ -20,12 +20,16 @@ func TestReviewRowTraceFields(t *testing.T) {
 	if err := json.Unmarshal([]byte(line), &m); err != nil {
 		t.Fatal(err)
 	}
+	if v, ok := m["from"]; !ok || v != "" {
+		t.Errorf("from: %v", m)
+	}
 	if v, ok := m["session_id"]; !ok || v != "" {
 		t.Errorf("session_id: %v", m)
 	}
 	if v, ok := m["transcript"]; !ok || v != "" {
 		t.Errorf("transcript: %v", m)
 	}
+	delete(m, "from")
 	delete(m, "session_id")
 	delete(m, "transcript")
 	m["head"] = "old"

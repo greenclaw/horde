@@ -25,6 +25,7 @@ import (
 	"github.com/greenclaw/horde/internal/feedback"
 	"github.com/greenclaw/horde/internal/repo"
 	"github.com/greenclaw/horde/internal/report"
+	"github.com/greenclaw/horde/internal/ship"
 )
 
 const (
@@ -342,7 +343,7 @@ func execRepoFromTaskDir(taskDir string) string {
 }
 
 // prune forgets every event that is no longer open: its note is gone or seeded, somebody finished it, or its task
-// was shipped/closed. Offers for a task that errored this tick are kept (unless ship.json/closed.json exists).
+// was ended. Offers for a task that errored this tick are kept (unless ship.Ended is true).
 func (s *watchState) prune(open []watchEvent, erroredTasks, erroredRepos map[string]bool, keepAllExec bool) {
 	s.forgetOwnerDays()
 	maps.DeleteFunc(s.ErrorSeen, func(_ string, e errorSeen) bool { return time.Since(e.Last) > errorForget })
@@ -377,7 +378,7 @@ func (s *watchState) prune(open []watchEvent, erroredTasks, erroredRepos map[str
 				return false
 			}
 			if taskDir != "" {
-				if repo.FileExists(filepath.Join(taskDir, "ship.json")) || repo.FileExists(filepath.Join(taskDir, "closed.json")) {
+				if ship.Ended(taskDir) {
 					return true
 				}
 				if keepAllExec || erroredTasks[taskDir] || erroredRepos[execRepoFromTaskDir(taskDir)] {
@@ -395,7 +396,7 @@ func (s *watchState) prune(open []watchEvent, erroredTasks, erroredRepos map[str
 		}
 		taskDir := s.ExecTasks[id]
 		if taskDir != "" {
-			if repo.FileExists(filepath.Join(taskDir, "ship.json")) || repo.FileExists(filepath.Join(taskDir, "closed.json")) {
+			if ship.Ended(taskDir) {
 				return true
 			}
 			if keepAllExec || erroredTasks[taskDir] || erroredRepos[execRepoFromTaskDir(taskDir)] {
@@ -408,14 +409,14 @@ func (s *watchState) prune(open []watchEvent, erroredTasks, erroredRepos map[str
 	})
 	maps.DeleteFunc(s.Resume, func(taskDir string, _ *resumeState) bool {
 		fi, err := os.Stat(taskDir)
-		return err != nil || !fi.IsDir() || repo.FileExists(filepath.Join(taskDir, "ship.json")) || repo.FileExists(filepath.Join(taskDir, "closed.json"))
+		return err != nil || !fi.IsDir() || ship.Ended(taskDir)
 	})
 	maps.DeleteFunc(s.ExecTasks, func(id, _ string) bool {
 		return s.Offers[id] == nil && s.GraceSkipped[id] == ""
 	})
 	s.PendingSeedTasks = slices.DeleteFunc(s.PendingSeedTasks, func(taskDir string) bool {
 		fi, err := os.Stat(taskDir)
-		return err != nil || !fi.IsDir() || repo.FileExists(filepath.Join(taskDir, "ship.json")) || repo.FileExists(filepath.Join(taskDir, "closed.json"))
+		return err != nil || !fi.IsDir() || ship.Ended(taskDir)
 	})
 }
 
@@ -579,6 +580,27 @@ func (s *watchState) inFlight(id, session string) bool {
 	return slices.ContainsFunc(s.Sends, func(q queuedSend) bool { return q.Session == session && slices.Contains(q.Events, id) })
 }
 
+// claimBeforeFailedShip marks a claim strictly older than an existing ship.json as already handled: a failed ship
+// reopened by a later non-answering sends.jsonl row (model, pause, menu or a refused send) must not re-offer the
+// claim the lead already tried to ship.
+func claimBeforeFailedShip(ee execEvent, state *watchState, say func(string, ...any)) bool {
+	if ee.srcAt.IsZero() {
+		return false
+	}
+	fi, err := os.Stat(filepath.Join(ee.taskDir, "ship.json"))
+	if err != nil || fi.IsDir() || !ee.srcAt.Before(fi.ModTime()) {
+		return false
+	}
+	o := state.track(ee.event.id, answeredBy)
+	o.Count, o.Retry = 1, false
+	if state.ExecTasks == nil {
+		state.ExecTasks = map[string]string{}
+	}
+	state.ExecTasks[ee.event.id] = ee.taskDir
+	say("%s: claim predates failed ship.json (%s), notice %s not sent", filepath.Base(ee.taskDir), fi.ModTime().UTC().Format(time.RFC3339), ee.event.id)
+	return true
+}
+
 // offerAll sends every due recipient one message combining feedback/reminder events (for main's live leads) and
 // executor events (for each task's brief lead, or fallback to that task repo's live leads), and records the sends.
 func offerAll(main string, open []watchEvent, claims map[string]takeClaim, execs []execEvent, owners []ownerEvent, releases []releaseEvent, wd *watchDeck, state *watchState, say, warn func(string, ...any)) error {
@@ -634,7 +656,7 @@ func offerAll(main string, open []watchEvent, claims map[string]takeClaim, execs
 		if slices.Contains(state.Seeded, ee.event.id) || state.delivered(ee.event.id) || claims[ee.event.id].DoneAt != nil || held(ee.event.id) {
 			continue
 		}
-		if ee.kind == "claimed" && staleClaim(ee, state, say, warn) { // watch_claim.go
+		if ee.kind == "claimed" && (staleClaim(ee, state, say, warn) || claimBeforeFailedShip(ee, state, say)) { // watch_claim.go
 			continue
 		}
 		rt, ok := routeExec(ee, wd, state, true, warn) // watch_route.go
@@ -1072,7 +1094,7 @@ func scanOpenTasks(repos []string, state *watchState, say, warn func(string, ...
 			}
 			taskID := entry.Name()
 			taskDir := filepath.Join(tasksDir, taskID)
-			if repo.FileExists(filepath.Join(taskDir, "ship.json")) || repo.FileExists(filepath.Join(taskDir, "closed.json")) {
+			if ship.Ended(taskDir) {
 				dropLaunchMarker(taskID, taskDir, say, warn)
 				continue
 			}

@@ -1746,6 +1746,148 @@ func TestWatchExecIdleTickSkipsAgentDeck(t *testing.T) {
 	}
 }
 
+func TestWatchFailedShipReopenedBySendAndClaim(t *testing.T) {
+	chtimes := func(t *testing.T, path string, ts time.Time) {
+		t.Helper()
+		if err := os.Chtimes(path, ts, ts); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oldAt := time.Now().Add(-30 * time.Minute).Truncate(time.Second)
+	shipAt := oldAt.Add(5 * time.Minute)
+	sendAt := shipAt.Add(5 * time.Minute)
+	newAt := sendAt.Add(5 * time.Minute)
+
+	t.Run("failed ship with later send and claim offers only the new claim", func(t *testing.T) {
+		r := newDeckRig(t)
+		r.registerRepos(r.main)
+		r.sessionsFull(fakeFullSession{id: "lead-1", title: "my-lead", profile: "personal", path: r.main, status: "waiting"})
+		r.tick() // seed empty repo
+
+		taskDir := r.writeBrief(r.main, "SR1", "my-lead")
+		oldSC := report.StopCheck{OK: true, ReportSHA256: "old", Head: "head1", CheckedAt: oldAt.Format(time.RFC3339)}
+		r.writeStopCheck(taskDir, oldSC)
+		chtimes(t, filepath.Join(taskDir, "stop-check.json"), oldAt)
+		shipPath := filepath.Join(taskDir, "ship.json")
+		testkit.Write(t, shipPath, `{"ok":false,"last_line":"CI red"}`)
+		chtimes(t, shipPath, shipAt)
+
+		// While untouched after the failed ship, nothing is offered.
+		r.tick()
+		if r.sends() != 0 {
+			t.Fatalf("untouched failed ship offered a notice: %d sends", r.sends())
+		}
+
+		// A send after the failed ship reopens the task; the old claim is answered so it is not offered.
+		sendsPath := filepath.Join(taskDir, "sends.jsonl")
+		testkit.Write(t, sendsPath, `{"at":"`+sendAt.UTC().Format(time.RFC3339)+`","kind":"fix-round","file":"/x/fix-round-1.md","result":"written"}`+"\n")
+		chtimes(t, sendsPath, sendAt)
+		r.tick()
+		if r.sends() != 0 {
+			t.Fatalf("answered old claim was offered after send: %d sends", r.sends())
+		}
+
+		// A new claim after the send reaches the lead on the next tick.
+		newSC := report.StopCheck{OK: true, ReportSHA256: "new", Head: "head2", CheckedAt: newAt.Format(time.RFC3339)}
+		r.writeStopCheck(taskDir, newSC)
+		chtimes(t, filepath.Join(taskDir, "stop-check.json"), newAt)
+		out := r.tick()
+		newID := claimedEventID(repo.Canon(taskDir), newSC)
+		if r.sends() != 1 || r.received("lead-1", newID) != 1 {
+			t.Fatalf("new claim after failed ship not offered: sends=%d\n%s", r.sends(), out)
+		}
+	})
+
+	t.Run("failed ship untouched stays quiet across ticks", func(t *testing.T) {
+		r := newDeckRig(t)
+		r.registerRepos(r.main)
+		r.sessionsFull(fakeFullSession{id: "lead-1", title: "my-lead", profile: "personal", path: r.main, status: "waiting"})
+		r.tick()
+
+		taskDir := r.writeBrief(r.main, "SR2", "my-lead")
+		oldSC := report.StopCheck{OK: true, ReportSHA256: "old", Head: "head1", CheckedAt: oldAt.Format(time.RFC3339)}
+		r.writeStopCheck(taskDir, oldSC)
+		chtimes(t, filepath.Join(taskDir, "stop-check.json"), oldAt)
+		shipPath := filepath.Join(taskDir, "ship.json")
+		testkit.Write(t, shipPath, `{"ok":false,"last_line":"CI red"}`)
+		chtimes(t, shipPath, shipAt)
+
+		for i := 0; i < 3; i++ {
+			if out := r.tick(); r.sends() != 0 {
+				t.Fatalf("tick %d offered notice for untouched failed ship: sends=%d\n%s", i+1, r.sends(), out)
+			}
+		}
+	})
+
+	t.Run("ok ship with later stop check stays quiet", func(t *testing.T) {
+		r := newDeckRig(t)
+		r.registerRepos(r.main)
+		r.sessionsFull(fakeFullSession{id: "lead-1", title: "my-lead", profile: "personal", path: r.main, status: "waiting"})
+		r.tick()
+
+		taskDir := r.writeBrief(r.main, "SR3", "my-lead")
+		shipPath := filepath.Join(taskDir, "ship.json")
+		testkit.Write(t, shipPath, `{"ok":true,"pr":7}`)
+		chtimes(t, shipPath, shipAt)
+		newSC := report.StopCheck{OK: true, ReportSHA256: "new", Head: "head2", CheckedAt: newAt.Format(time.RFC3339)}
+		r.writeStopCheck(taskDir, newSC)
+		chtimes(t, filepath.Join(taskDir, "stop-check.json"), newAt)
+
+		if out := r.tick(); r.sends() != 0 {
+			t.Fatalf("ok ship with later stop check offered a notice: sends=%d\n%s", r.sends(), out)
+		}
+	})
+
+	t.Run("failed ship reopened by non-answering send row does not re-offer old claim", func(t *testing.T) {
+		r := newDeckRig(t)
+		r.registerRepos(r.main)
+		r.sessionsFull(fakeFullSession{id: "lead-1", title: "my-lead", profile: "personal", path: r.main, status: "waiting"})
+		r.tick()
+
+		taskDir := r.writeBrief(r.main, "SR4", "my-lead")
+		oldSC := report.StopCheck{OK: true, ReportSHA256: "old", Head: "head1", CheckedAt: oldAt.Format(time.RFC3339)}
+		r.writeStopCheck(taskDir, oldSC)
+		chtimes(t, filepath.Join(taskDir, "stop-check.json"), oldAt)
+		// Deliver the original claim and let watch forget it once the failed ship lands.
+		r.tick()
+		r.tick()
+		if r.sends() != 1 {
+			t.Fatalf("initial claim not sent: sends=%d", r.sends())
+		}
+		shipPath := filepath.Join(taskDir, "ship.json")
+		testkit.Write(t, shipPath, `{"ok":false,"last_line":"CI red"}`)
+		chtimes(t, shipPath, shipAt)
+		r.tick()
+
+		// A model row (or pause/menu/refused send) reopens the task, but staleClaim ignores it.
+		sendsPath := filepath.Join(taskDir, "sends.jsonl")
+		testkit.Write(t, sendsPath, `{"at":"`+sendAt.UTC().Format(time.RFC3339)+`","kind":"model","model":"opus","result":"switched"}`+"\n")
+		chtimes(t, sendsPath, sendAt)
+		out := r.tick()
+		if r.sends() != 1 {
+			t.Fatalf("old claim before failed ship was re-offered: sends=%d\n%s", r.sends(), out)
+		}
+		if !strings.Contains(out, "SR4: claim predates failed ship.json") {
+			t.Fatalf("missing predates-failed-ship say line:\n%s", out)
+		}
+		// Next tick stays silent and does not repeat the line.
+		out = r.tick()
+		if r.sends() != 1 || strings.Contains(out, "predates failed ship.json") {
+			t.Fatalf("second tick re-offered or repeated line: sends=%d\n%s", r.sends(), out)
+		}
+
+		// A new claim written after the failed ship still reaches the lead.
+		newSC := report.StopCheck{OK: true, ReportSHA256: "new", Head: "head2", CheckedAt: newAt.Format(time.RFC3339)}
+		r.writeStopCheck(taskDir, newSC)
+		chtimes(t, filepath.Join(taskDir, "stop-check.json"), newAt)
+		out = r.tick()
+		newID := claimedEventID(repo.Canon(taskDir), newSC)
+		if r.sends() != 2 || r.received("lead-1", newID) != 1 {
+			t.Fatalf("new claim after failed ship not offered: sends=%d\n%s", r.sends(), out)
+		}
+	})
+}
+
 func TestWatchExecDeckListFailureRetriesNextTick(t *testing.T) {
 	r := newDeckRig(t)
 	r.registerRepos(r.main)
