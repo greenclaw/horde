@@ -45,21 +45,24 @@ type digest struct {
 		RefusalsPrevious int `json:"refusals_previous"`
 		Stop             int `json:"stop"`
 		StopPrevious     int `json:"stop_previous"`
+		Denied           int `json:"denied"` // calls stopped by a permission rule, or by the sandbox or system
+		DeniedPrevious   int `json:"denied_previous"`
 		LedgerRepeats    int `json:"ledger_repeats"`
 		Feedback         int `json:"feedback"`
 		Lessons          int `json:"lessons"`
 	} `json:"totals"`
 	Premise       []premiseRule     `json:"premise"` // every rule, the obsolete ones first
-	Groups        map[string]*group `json:"groups"`  // refusal and Stop-hook groups
+	Groups        map[string]*group `json:"groups"`  // refusal, denial and Stop-hook groups
 	LedgerRepeats []ledgerRepeat    `json:"ledger_repeats"`
 	Feedback      []feedbackKind    `json:"feedback"`
 	Lessons       []lesson          `json:"lessons"`
 	Rounds        []roundsRow       `json:"rounds"` // cumulative, not limited to the window
 	Notes         []string          `json:"notes"`  // what was skipped; none of it holds back the mark
 
-	unread []string // sources that could not be read: their events must stay unseen
-	skips  map[string]*skipped
-	hide   *regexp.Regexp // personal side: lines that must not be shown
+	unkeyed string   // the note on denials left out, also shown on stdout when there is nothing else
+	unread  []string // sources that could not be read: their events must stay unseen
+	skips   map[string]*skipped
+	hide    *regexp.Regexp // personal side: lines that must not be shown
 }
 
 // skipped counts the rows of one source that were left out.
@@ -157,14 +160,18 @@ func (d *digest) text() string {
 	var b strings.Builder
 	stamp := func(t time.Time) string { return t.Format(time.RFC3339) }
 	if d.empty() {
-		return fmt.Sprintf("no new signals for %s since %s\n", d.Side, stamp(d.Since)) + d.roundsText()
+		out := fmt.Sprintf("no new signals for %s since %s\n", d.Side, stamp(d.Since))
+		if d.unkeyed != "" { // unlike other notes: these are signals, left out
+			out += "note: " + d.unkeyed + "\n"
+		}
+		return out + d.roundsText()
 	}
 	line := func(format string, a ...any) { fmt.Fprintf(&b, format+"\n", a...) }
 	t := d.Totals
 	line("horde digest: side %s", d.Side)
 	line("window: %s .. %s (previous: the same length before it)", stamp(d.Since), stamp(d.Until))
-	line("totals: premise %d obsolete of %d, refusals %d, stop %d, ledger repeats %d, feedback %d, lessons %d",
-		t.Premise, len(d.Premise), t.Refusals, t.Stop, t.LedgerRepeats, t.Feedback, t.Lessons)
+	line("totals: premise %d obsolete of %d, refusals %d, denied %d, stop %d, ledger repeats %d, feedback %d, lessons %d",
+		t.Premise, len(d.Premise), t.Refusals, t.Denied, t.Stop, t.LedgerRepeats, t.Feedback, t.Lessons)
 	for _, n := range d.Notes {
 		line("note: %s", n)
 	}
@@ -200,7 +207,7 @@ func (d *digest) text() string {
 		for _, k := range keys {
 			g := d.Groups[k]
 			line("%s\n  total %d (main %d, subagent %d, workflow %d), previous %d", k, g.Total, g.Main, g.Subagent, g.Workflow, g.Previous)
-			if event == eventRefusal && len(g.Samples) == 0 {
+			if event != eventStop && len(g.Samples) == 0 {
 				line("  (no sample)")
 			}
 			for _, s := range g.Samples {
@@ -209,6 +216,7 @@ func (d *digest) text() string {
 		}
 	}
 	groups(eventRefusal, "PreToolUse refusals", t.Refusals, t.RefusalsPrevious)
+	groups(eventDenied, "Permission, sandbox or system denials", t.Denied, t.DeniedPrevious)
 	groups(eventStop, "Stop-hook feedback", t.Stop, t.StopPrevious)
 	if len(d.LedgerRepeats) > 0 {
 		line("\n## Ledger repeats (%d)", t.LedgerRepeats)

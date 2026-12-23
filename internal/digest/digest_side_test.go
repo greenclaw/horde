@@ -51,7 +51,7 @@ func TestDigestSideBoundary(t *testing.T) {
 				}
 			}
 			d := digestJSON(t, side)
-			want := map[string]int{"premise": 0, "refusals": 1, "refusals_previous": 0, "stop": 1, "stop_previous": 0, "ledger_repeats": 1, "feedback": 1, "lessons": 1}
+			want := map[string]int{"premise": 0, "refusals": 1, "refusals_previous": 0, "denied": 0, "denied_previous": 0, "stop": 1, "stop_previous": 0, "ledger_repeats": 1, "feedback": 1, "lessons": 1}
 			if !reflect.DeepEqual(d.Totals, want) {
 				t.Errorf("totals %v, want %v", d.Totals, want)
 			}
@@ -318,7 +318,7 @@ func TestDigestPersonalOutputHidesWorkPaths(t *testing.T) {
 	if !reflect.DeepEqual(totals, []int{1, 1, 2}) {
 		t.Errorf("group totals %v", totals)
 	}
-	want := map[string]int{"premise": 1, "refusals": 3, "refusals_previous": 0, "stop": 1, "stop_previous": 0, "ledger_repeats": 1, "feedback": 1, "lessons": 2}
+	want := map[string]int{"premise": 1, "refusals": 3, "refusals_previous": 0, "denied": 0, "denied_previous": 0, "stop": 1, "stop_previous": 0, "ledger_repeats": 1, "feedback": 1, "lessons": 2}
 	if !reflect.DeepEqual(d.Totals, want) || d.Premise[0].Rule != "glob" || d.Feedback[0].Latest[0].Text != hiddenText || d.LedgerRepeats[0].Command != hiddenText {
 		t.Errorf("totals %v, premise %+v, feedback %+v, ledger %+v", d.Totals, d.Premise, d.Feedback, d.LedgerRepeats)
 	}
