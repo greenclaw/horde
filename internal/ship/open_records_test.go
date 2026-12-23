@@ -44,6 +44,9 @@ func TestOpenRefForms(t *testing.T) {
 		{"[t:#26](https://github.com/o/r/issues/27)", name, []string{"t:#26", "t:#27"}, nil},
 		{"o/r#12 and pr:#13", name, []string{"t:#12", "pr:#13"}, []string{"t:#13"}},
 		{"_t:#26_", name, []string{"t:#26"}, nil},
+		{"**t:#26**     Lead session: l", name, []string{"t:#26", "o/r#26"}, nil},
+		{"`t:#26`, **_o/r#27_**", name, []string{"t:#26", "t:#27"}, nil},
+		{"[**t:#26**](https://github.com/o/r/issues/26), `pr:#27`", name, []string{"t:#26", "pr:#27"}, nil},
 		// the list of references ends at prose or a parenthesis: what the header only mentions was not shipped
 		{"t:#26 (follow-up of t:#12)", name, []string{"t:#26"}, []string{"t:#12"}},
 		{"o/r#26 (t:#12 before it)", name, []string{"t:#26"}, []string{"t:#12"}},

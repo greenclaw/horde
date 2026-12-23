@@ -205,7 +205,8 @@ func openRef(header, name string, pr int) *regexp.Regexp {
 	}
 	var value string
 	if m := openTicketRe.FindStringSubmatch(header); m != nil {
-		value = openEmphasisRe.ReplaceAllString(strings.TrimSpace(m[1]), "")
+		value = strings.NewReplacer("*", "", "`", "").Replace(m[1]) // Markdown around a reference is not prose
+		value = openEmphasisRe.ReplaceAllString(strings.TrimSpace(value), "")
 	}
 	for _, m := range ticketRefs(value) { // "none - after t:#26" is prose from its first word: no ticket
 		switch {
