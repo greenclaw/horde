@@ -39,6 +39,7 @@ const (
 var (
 	SendPollEvery = time.Second
 	SendPollLimit = 5 * time.Minute
+	SendNow       = time.Now
 )
 
 // SendRow is one line of sends.jsonl. at is, for a message horde send sent, when it was in front of the executor, when
@@ -67,6 +68,7 @@ func (r SendRow) Proven() bool {
 }
 
 func RunSend(args []string, stdout, stderr io.Writer) int {
+	var savedMsg string
 	if len(args) == 3 && args[1] == "-m" && !strings.HasPrefix(args[0], "-") {
 		task, text := args[0], args[2]
 		if strings.TrimSpace(text) == "" {
@@ -78,12 +80,13 @@ func RunSend(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "horde:", err)
 			return 1
 		}
-		name, err := repo.CreateUnique(dir, "message-"+time.Now().UTC().Format("20060102T150405Z"), []byte(text))
+		name, err := repo.CreateUnique(dir, "message-"+SendNow().UTC().Format("20060102T150405Z"), []byte(text))
 		if err != nil {
 			fmt.Fprintln(stderr, "horde:", err)
 			return 1
 		}
-		args = []string{dir, filepath.Join(dir, name)}
+		savedMsg = filepath.Join(dir, name)
+		args = []string{dir, savedMsg}
 	}
 	keep := slices.Contains(args, keepModelFlag)
 	anyway := slices.Contains(args, anywayFlag)
@@ -140,7 +143,11 @@ func RunSend(args []string, stdout, stderr io.Writer) int {
 	}
 	if err != nil {
 		row.Result = "refused: " + FoldLines(err.Error())
-		fmt.Fprintf(stderr, "horde: send %s\n", row.Result)
+		if savedMsg != "" {
+			fmt.Fprintf(stderr, "horde: send %s (message saved to %s)\n", row.Result, savedMsg)
+		} else {
+			fmt.Fprintf(stderr, "horde: send %s\n", row.Result)
+		}
 	} else if !pause {
 		if old, ok := needsCompact(row.File, sess, meta); ok {
 			// horde gate traps these signals, so the send reads them itself: an interrupt is no failed compaction

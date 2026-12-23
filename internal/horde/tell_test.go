@@ -527,4 +527,23 @@ func TestTellMessageFlag(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("over 64 KiB refuses like ReadCheckedFile", func(t *testing.T) {
+		fake, _, _ := tellFake(t)
+		var out, errb bytes.Buffer
+		big := strings.Repeat("a", repo.CheckedFileMax+1)
+		code := run([]string{"tell", "peer", "-m", big}, &out, &errb)
+		if code != 1 || !strings.Contains(out.String(), "tell: refused") || !strings.Contains(out.String(), "64 KiB") {
+			t.Errorf("over 64 KiB: exit %d, out=%q err=%q", code, out.String(), errb.String())
+		}
+		if _, err := os.Stat(filepath.Join(fake, "sent")); err == nil {
+			t.Error("over 64 KiB: something was sent")
+		}
+		out.Reset()
+		errb.Reset()
+		exact := strings.Repeat("a", repo.CheckedFileMax)
+		if code := run([]string{"tell", "peer", "-m", exact}, &out, &errb); code != 0 {
+			t.Errorf("exact 64 KiB: exit %d, out=%q err=%q", code, out.String(), errb.String())
+		}
+	})
 }

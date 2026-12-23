@@ -229,6 +229,9 @@ func tellPrepare(title, file, msg string, hasMsg bool, profile string, deadline 
 		known(p)
 	}
 	if hasMsg {
+		if len(msg) > repo.CheckedFileMax {
+			return fail("-m text is over 64 KiB")
+		}
 		p.text = strings.TrimSuffix(strings.TrimSuffix(msg, "\n"), "\r")
 		if strings.TrimSpace(p.text) == "" {
 			return fail("message is empty")

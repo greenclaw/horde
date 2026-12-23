@@ -781,12 +781,10 @@ func TestSendMessageFlag(t *testing.T) {
 	t.Run("two in the same second make two files", func(t *testing.T) {
 		r := newSendRig(t, "claude")
 		r.looked(0)
-		// Pre-create the file for this second and the next so both sends collide deterministically.
-		now := time.Now().UTC()
-		for _, off := range []time.Duration{0, time.Second} {
-			p := filepath.Join(r.taskDir, "message-"+now.Add(off).Format("20060102T150405Z")+".md")
-			testkit.Write(t, p, "existing\n")
-		}
+		fixed := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+		oldNow := executor.SendNow
+		executor.SendNow = func() time.Time { return fixed }
+		t.Cleanup(func() { executor.SendNow = oldNow })
 		if code, out, errOut := r.send(r.taskDir, "-m", "first"); code != 0 {
 			t.Fatalf("first exit %d: %q %q", code, out, errOut)
 		}
@@ -797,8 +795,11 @@ func TestSendMessageFlag(t *testing.T) {
 		if len(rows) != 2 {
 			t.Fatalf("rows = %d, want 2: %+v", len(rows), rows)
 		}
-		if rows[0].File == rows[1].File {
-			t.Errorf("both sends used the same file: %q", rows[0].File)
+		if want := filepath.Join(r.taskDir, "message-20261223T120000Z.md"); rows[0].File != want {
+			t.Errorf("first file = %q, want %q", rows[0].File, want)
+		}
+		if want := filepath.Join(r.taskDir, "message-20261223T120000Z-2.md"); rows[1].File != want {
+			t.Errorf("second file = %q, want %q", rows[1].File, want)
 		}
 		if got := testkit.Read(t, rows[0].File); got != "first" {
 			t.Errorf("first file = %q", got)
@@ -839,6 +840,26 @@ func TestSendMessageFlag(t *testing.T) {
 			if len(r.sends()) != 0 {
 				t.Errorf("%q: reached agent-deck: %v", text, r.sends())
 			}
+		}
+	})
+
+	t.Run("refused send names the saved file", func(t *testing.T) {
+		r := newSendRig(t, "claude")
+		r.looked(0)
+		r.session("claude", "stopped", "live")
+		code, _, errOut := r.send(r.taskDir, "-m", "retry me")
+		if code != 1 {
+			t.Fatalf("exit %d, want 1: %q", code, errOut)
+		}
+		files := messageFiles(t, r.taskDir)
+		if len(files) != 1 {
+			t.Fatalf("message files = %v, want 1", files)
+		}
+		if !strings.Contains(errOut, "message saved to "+files[0]) {
+			t.Errorf("stderr %q does not name saved file %q", errOut, files[0])
+		}
+		if row := r.onlyRow(); row.File != files[0] || !strings.HasPrefix(row.Result, "refused: ") {
+			t.Errorf("row %+v, want file %q", row, files[0])
 		}
 	})
 
