@@ -17,7 +17,7 @@ CLI router, repository setup, dispatcher sandbox, owner consent windows, cross-p
 - `tell.go`: `horde tell`, delivers `-m` or `--message-file` to a live non-executor Claude session; `runTell`, `tellPrepare`, `tellExecutor`.
 - `border.go`: cross-profile checks and the shared macOS owner dialog (`askOwner`, `borderDialog`); `borderRefusal`, `readBorder`, `leakRefusal`, `namedAt`.
 - `launch.go`, `launch_agy.go`: `horde launch`, starts `claude`, `kimi`, or `agy` executor sessions in their task worktree; `runLaunch`, `writeLaunchRecord`, `launchBranch`, `worktreeBranchPrefix`, `trustAgyWorkspace`.
-- `brief_ticket.go`, `brief_ids.go`, `brief_glob.go`: shared brief checks and post-launch warnings for `launch` and `adopt`; `ticketRefusal`, `duplicateTicketRefusal`, `reportMissingIDs`, `reportGlobs`.
+- `brief_ticket.go`, `brief_ids.go`, `brief_glob.go`, `brief_overlap.go`: shared brief checks and post-launch warnings for `launch` and `adopt`; `ticketRefusal`, `duplicateTicketRefusal`, `reportMissingIDs`, `reportGlobs`, `reportWriteOverlap`.
 - `adopt.go`: `horde adopt`, attaches a fresh owner-started Claude session to a task; `runAdopt`, `adoptSend`, `adoptFresh`.
 
 ## Rules
