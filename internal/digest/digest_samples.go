@@ -1,11 +1,13 @@
 package digest
 
-// Samples: the commands behind a refusal group, chosen so that a triage reader can tell a false positive.
+// Samples: the commands behind a refusal or denial group, chosen so that a triage reader can tell a false positive.
 
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"os"
 	"regexp"
 	"slices"
 	"sort"
@@ -159,12 +161,12 @@ func rawString(data json.RawMessage) (s string) {
 	return s
 }
 
-// collectCommands reads the tool_use items of the wanted ids from the file their refusal was counted in. Only the
-// levels it needs are decoded, so an odd field elsewhere does not drop a row and the input keeps its key order. It
-// stops at the last wanted id, so it counts no skipped rows.
-func collectCommands(path string, buf []byte, wanted map[string]occurrence, cands map[string][]sampleCand) error {
-	left := len(wanted)
-	return repo.EachLine(path, buf, func(line []byte) bool {
+// readCalls reads the tool_use items of the wanted ids from the file their event was counted in and hands each to
+// found. Only the levels it needs are decoded, so an odd field elsewhere does not drop a row and the input keeps its
+// key order. It takes each found id
+// out of wanted and stops at the last one, so it counts no skipped rows. A file that is gone holds no call.
+func (d *digest) readCalls(path string, buf []byte, wanted map[string]occurrence, found func(id string, o occurrence, tool string, input json.RawMessage)) {
+	err := repo.EachLine(path, buf, func(line []byte) bool {
 		if !bytes.Contains(line, []byte(`"tool_use"`)) {
 			return true
 		}
@@ -173,18 +175,16 @@ func collectCommands(path string, buf []byte, wanted map[string]occurrence, cand
 		for _, c := range content {
 			item := rawObject(c)
 			id := rawString(item["id"])
-			o, ok := wanted[id]
-			if !ok || rawString(item["type"]) != "tool_use" {
-				continue
+			if o, ok := wanted[id]; ok && rawString(item["type"]) == "tool_use" {
+				found(id, o, rawString(item["name"]), item["input"])
+				delete(wanted, id)
 			}
-			if command := commandOf(item["input"]); command != "" {
-				cands[o.key] = append(cands[o.key], newSample(o, id, command))
-			}
-			delete(wanted, id)
-			left--
 		}
-		return left > 0
+		return len(wanted) > 0
 	})
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		d.cannotRead("cannot read %s: %v", path, err)
+	}
 }
 
 func newSample(o occurrence, id, command string) sampleCand {

@@ -6,12 +6,14 @@ package digest
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"html"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -22,6 +24,9 @@ const (
 	eventRefusal = "refusal"
 	eventStop    = "stop"
 )
+
+// refusedPrefix opens the error result of a refused call, before the words of whatever refused it.
+const refusedPrefix = `\A(?:<tool_use_error>)?(?:Permission denied for [\w-]+: )?`
 
 type group struct {
 	Event    string   `json:"event"`
@@ -61,7 +66,7 @@ var (
 	// A refusal opens the refused call's own error result, bare or after <tool_use_error> and "Permission denied for <Tool>: ".
 	// The same words in a successful result, or later in any result, are quoted
 	// text (a script's output, a file read, a report); a script's refused inner call has a row of its own (DIGEST-QUOTE).
-	refusalRe  = regexp.MustCompile(`\A(?:<tool_use_error>)?(?:Permission denied for [\w-]+: )?PreToolUse:([\w-]+) hook error: `)
+	refusalRe  = regexp.MustCompile(refusedPrefix + `PreToolUse:([\w-]+) hook error: `)
 	backtickRe = regexp.MustCompile("`([^`]*)`")
 )
 
@@ -99,6 +104,9 @@ func rowEvents(row map[string]any, add func(rowEvent)) {
 		text := strings.Join(partsText(item["content"]), "")
 		m := refusalRe.FindStringSubmatchIndex(text)
 		if m == nil {
+			if class := deniedClass(text); class != "" {
+				add(rowEvent{id: eventID{eventDenied, repo.Str(item, "tool_use_id")}, key: class})
+			}
 			continue
 		}
 		reason, _, _ := strings.Cut(text[m[1]:], "\n")
@@ -170,9 +178,13 @@ func agentKind(rel string) int {
 	return kindMain
 }
 
+// a row holding none of these holds no event; "ermitted" covers the sandbox's words in any usual case
+var eventMarks = [][]byte{[]byte("hook error"), []byte("Stop hook feedback:"), []byte("been denied"),
+	[]byte("denied by your permission settings"), []byte("ermitted"), []byte("ERMITTED"), []byte("readonly database")}
+
 // mayHoldEvent is the cheap test that spares decoding every row.
 func mayHoldEvent(line []byte) bool {
-	return bytes.Contains(line, []byte("hook error")) || bytes.Contains(line, []byte("Stop hook feedback:"))
+	return slices.ContainsFunc(eventMarks, func(mark []byte) bool { return bytes.Contains(line, mark) })
 }
 
 func (d *digest) readTranscripts(home string) error {
@@ -240,11 +252,18 @@ func (d *digest) readEvents(path string, kind int, buf []byte, events map[eventI
 	})
 }
 
-// countEvents builds the groups from the deduplicated events and samples the refused commands.
+// countEvents builds the groups from the deduplicated events and samples the refused and denied commands.
 func (d *digest) countEvents(events map[eventID]occurrence, buf []byte) {
 	prevSince := d.Since.Add(-d.Until.Sub(d.Since))
+	d.keyDenied(events, prevSince, buf)
 	previous := map[string]int{}
-	wanted := map[string]map[string]occurrence{} // file -> tool_use id of a refusal in the window
+	t := &d.Totals
+	totals := map[string]struct{ now, before *int }{
+		eventRefusal: {&t.Refusals, &t.RefusalsPrevious},
+		eventStop:    {&t.Stop, &t.StopPrevious},
+		eventDenied:  {&t.Denied, &t.DeniedPrevious},
+	}
+	wanted := map[string]map[string]occurrence{} // file -> tool_use id of a refused or denied call in the window
 	for id, o := range events {
 		switch {
 		case !o.at.Before(d.Since) && o.at.Before(d.Until):
@@ -262,22 +281,17 @@ func (d *digest) countEvents(events map[eventID]occurrence, buf []byte) {
 			default:
 				g.Workflow++
 			}
+			*totals[id.event].now++
 			if id.event == eventStop {
-				d.Totals.Stop++
 				continue
 			}
-			d.Totals.Refusals++
 			if wanted[o.file] == nil {
 				wanted[o.file] = map[string]occurrence{}
 			}
 			wanted[o.file][id.id] = o
 		case !o.at.Before(prevSince) && o.at.Before(d.Since):
 			previous[o.key]++
-			if id.event == eventStop {
-				d.Totals.StopPrevious++
-			} else {
-				d.Totals.RefusalsPrevious++
-			}
+			*totals[id.event].before++
 		}
 	}
 	for key, g := range d.Groups {
@@ -285,9 +299,11 @@ func (d *digest) countEvents(events map[eventID]occurrence, buf []byte) {
 	}
 	cands := map[string][]sampleCand{}
 	for file, ids := range wanted {
-		if err := collectCommands(file, buf, ids, cands); err != nil && !errors.Is(err, os.ErrNotExist) {
-			d.cannotRead("cannot read %s: %v", file, err)
-		}
+		d.readCalls(file, buf, ids, func(id string, o occurrence, _ string, input json.RawMessage) {
+			if command := commandOf(input); command != "" {
+				cands[o.key] = append(cands[o.key], newSample(o, id, command))
+			}
+		})
 	}
 	for key, c := range cands {
 		d.Groups[key].Samples = pickSamples(c, d.shown)

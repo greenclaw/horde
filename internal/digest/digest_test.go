@@ -386,7 +386,7 @@ func TestDigestTextRanksGroupsAndShowsTrend(t *testing.T) {
 	for _, want := range []string{
 		"horde digest: side personal\n",
 		"window: " + winSince + " .. " + winUntil,
-		"totals: premise 0 obsolete of 0, refusals 3, stop 1, ledger repeats 0, feedback 0, lessons 0",
+		"totals: premise 0 obsolete of 0, refusals 3, denied 0, stop 1, ledger repeats 0, feedback 0, lessons 0",
 		"## PreToolUse refusals (3, previous window 1)",
 		cdKey + "\n  total 2 (main 2, subagent 0, workflow 0), previous 1\n  - cd /x\n",
 		"## Stop-hook feedback (1, previous window 0)",
