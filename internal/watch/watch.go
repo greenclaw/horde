@@ -762,7 +762,9 @@ func offerAll(main string, open []watchEvent, claims map[string]takeClaim, execs
 		if state.proven(ev.id) {
 			continue
 		}
-		for _, s := range releaseRecipients(re, wd, warn) {
+		recipients := releaseRecipients(re, wd, warn)
+		state.noteSpent(re.repoMain, ev.id, recipients)
+		for _, s := range recipients {
 			if !state.inFlight(ev.id, s.ID) && state.Offers[ev.id][s.ID].dueOneShot() {
 				addFor(s, ev)
 			}

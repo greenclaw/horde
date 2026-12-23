@@ -45,6 +45,8 @@ type releasePending struct {
 	IDs   []string `json:"ids"`
 	// Tags: the release of a check merged in from an earlier notice, when older than Tag
 	Tags map[string]string `json:"tags,omitempty"`
+	// Spent: at the last tick with a live lead, each of them had had its offers and nothing was in flight (noteSpent)
+	Spent bool `json:"spent,omitempty"`
 }
 
 // tagOf is the release that fired the check id: its own one from an earlier notice, else the notice's.
@@ -139,14 +141,15 @@ func remindOnRelease(args []string, stdout, stderr io.Writer) int {
 	if inTask {
 		briefOf = task
 	}
-	branches, branchErr := fetchBranches(main, briefOf) // first: a merge commit made on the server is not here yet
+	// first: a merge commit made on the server is not here yet
+	branches, baseErr, branchErr := fetchBranches(main, briefOf)
 	notMerged := func() int {
 		return refuse("%.12s, the head ship.json names, is not in origin's %s, so no release would fire this: a squash or rebase merge gave the work another commit, or it was merged elsewhere; give --commit <merge commit>",
-			shipped, strings.Join(branches, " or "))
+			shipped, branchNames(branches))
 	}
 	full, err := repo.DoneRun(main, "git", "rev-parse", "--verify", "-q", commit+"^{commit}")
 	if full = strings.TrimSpace(full); err != nil || full == "" {
-		if shipped != "" && branchErr == nil {
+		if shipped != "" && baseErr == nil && branchErr == nil {
 			return notMerged()
 		}
 		return refuse("commit %s is not in %s", commit, main)
@@ -180,12 +183,14 @@ func remindOnRelease(args []string, stdout, stderr io.Writer) int {
 	case branchErr != nil:
 		notes = append(notes, fmt.Sprintf("whether %.12s is merged: branches of origin not checked: %v", full, branchErr))
 	case in:
+	case baseErr != nil: // not in the default branch, which alone refuses nothing
+		notes = append(notes, fmt.Sprintf("whether %.12s is merged: not in origin's %s, and the brief's Base branch was not checked: %v; a squash or rebase merge would need --commit <merge commit>", full, branchNames(branches), baseErr))
 	case shipped != "":
 		return notMerged()
 	default:
 		where := "on no branch of origin"
 		if inTask {
-			where = "not in origin's " + strings.Join(branches, " or ") + " yet"
+			where = "not in origin's " + branchNames(branches) + " yet"
 		}
 		notes = append(notes, fmt.Sprintf("%.12s is %s: a squash or rebase merge would keep this reminder from ever firing; then close it (horde take --done <id>) and record it with --commit <merge commit>", full, where))
 	}
@@ -200,62 +205,67 @@ func remindOnRelease(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// fetchBranches fetches the branches of origin a commit is looked for in and returns their names: every one, or, with a
-// task, the effective base of its brief and the default branch.
-func fetchBranches(main, task string) ([]string, error) {
+// fetchBranches fetches the branches of origin a commit is looked for in and returns each with its commit id: every
+// one, or, with a task, the effective base of its brief and the default branch. baseErr: the base is not known, so the
+// default branch alone was taken. No ref is written: a stale origin/foo would block a new foo/bar.
+func fetchBranches(main, task string) (heads map[string]string, baseErr, err error) {
 	out, err := repo.DoneRun(main, "git", "ls-remote", "--symref", "origin", "HEAD", "refs/heads/*")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var names []string
+	heads = map[string]string{}
 	def := ""
 	for _, line := range strings.Split(out, "\n") {
 		left, right, _ := strings.Cut(line, "\t")
 		if ref, ok := strings.CutPrefix(left, "ref: refs/heads/"); ok {
 			def = ref
 		} else if name, ok := strings.CutPrefix(right, "refs/heads/"); ok {
-			names = append(names, name)
+			heads[name] = left
 		}
 	}
-	refspecs := []string{"+refs/heads/*:refs/remotes/origin/*"}
 	if task != "" {
-		brief, err := os.ReadFile(filepath.Join(task, "brief.md"))
-		if err != nil {
-			return nil, err
+		var base string
+		base, baseErr = taskBase(main, task)
+		if baseErr == nil && heads[base] == "" {
+			baseErr = fmt.Errorf("origin has no branch %q", base)
 		}
-		header, _, _ := strings.Cut(string(brief), "\n## ")
-		base := ""
-		if m := report.BaseBranchRe.FindStringSubmatch(header); m != nil {
-			sha := ""
-			if s := report.BaseRe.FindStringSubmatch(header); s != nil {
-				sha = s[1]
-			}
-			b := repo.EffectiveBase(context.Background(), main, m[1], sha)
-			if b.Err != nil {
-				return nil, b.Err
-			}
-			base = strings.TrimPrefix(b.Name, "origin/")
-		}
-		names = slices.DeleteFunc(names, func(n string) bool { return n != base && n != def })
-		refspecs = nil
-		for _, n := range names {
-			refspecs = append(refspecs, "+refs/heads/"+n+":refs/remotes/origin/"+n)
-		}
+		maps.DeleteFunc(heads, func(n, _ string) bool { return n != def && (baseErr != nil || n != base) })
 	}
-	if len(names) == 0 {
-		return nil, errors.New("origin has neither the brief's Base branch nor a default branch")
+	if len(heads) == 0 {
+		return nil, baseErr, errors.New("origin has neither the brief's Base branch nor a default branch")
 	}
-	_, err = repo.DoneRun(main, "git", append([]string{"fetch", "-q", "--no-tags", "origin"}, refspecs...)...)
-	return names, err
+	args := []string{"fetch", "-q", "--no-tags", "--refmap=", "origin"}
+	for name := range heads {
+		args = append(args, "refs/heads/"+name)
+	}
+	_, err = repo.DoneRun(main, "git", args...)
+	return heads, baseErr, err
 }
 
-// onBranches: one of origin's branches names, fetched before, holds commit. A remote-tracking branch origin no longer
-// has is not in names and proves nothing.
-func onBranches(main, commit string, names []string) (bool, error) {
-	out, err := repo.DoneRun(main, "git", "for-each-ref", "--contains", commit, "--format=%(refname)", "refs/remotes/origin/")
-	return slices.ContainsFunc(strings.Fields(out), func(ref string) bool {
-		return slices.Contains(names, strings.TrimPrefix(ref, "refs/remotes/origin/"))
-	}), err
+// taskBase is the effective base (repo.EffectiveBase) of the task's brief.
+func taskBase(main, task string) (string, error) {
+	brief, err := os.ReadFile(filepath.Join(task, "brief.md"))
+	if err != nil {
+		return "", err
+	}
+	header, _, _ := strings.Cut(string(brief), "\n## ")
+	m, sha := report.BaseBranchRe.FindStringSubmatch(header), report.BaseRe.FindStringSubmatch(header)
+	if m == nil || sha == nil {
+		return "", errors.New("no \"Base: <branch> @ <sha>\" in the brief's Base line")
+	}
+	b := repo.EffectiveBase(context.Background(), main, m[1], sha[1])
+	return strings.TrimPrefix(b.Name, "origin/"), b.Err
+}
+
+func branchNames(heads map[string]string) string {
+	return strings.Join(slices.Sorted(maps.Keys(heads)), " or ")
+}
+
+// onBranches: one of the fetched heads holds commit, i.e. nothing of it is left once they are excluded.
+func onBranches(main, commit string, heads map[string]string) (bool, error) {
+	args := []string{"rev-list", "-1", commit, "--not"}
+	out, err := repo.DoneRun(main, "git", slices.AppendSeq(args, maps.Values(heads))...)
+	return err == nil && out == "", err
 }
 
 // taskShippedHead is the head a ship.json with ok: true names (the pull request's head, else the accepted one).
@@ -352,7 +362,7 @@ func isAncestor(main, commit, of string) (bool, error) {
 	return err == nil, err
 }
 
-// noteWaiting sets Waiting of each unfired reminder whose notice is spent (exhausted), read from the watch state.
+// noteWaiting sets Waiting of each unfired reminder whose notice is spent, read from the watch state.
 func noteWaiting(dir string, rows []reminderRow) {
 	open := func(r reminderRow) bool { return r.Kind == kindOnRelease && r.Fired == "" }
 	if !slices.ContainsFunc(rows, open) {
@@ -368,7 +378,7 @@ func noteWaiting(dir string, rows []reminderRow) {
 			continue
 		}
 		p := state.ReleasePending[r.Repo]
-		if p != nil && slices.Contains(p.IDs, reminderID(r)) && state.exhausted(p.Event) {
+		if p != nil && slices.Contains(p.IDs, reminderID(r)) && p.Spent {
 			rows[i].Waiting = "offered to every lead at " + p.Tag + " without a proven delivery"
 		}
 	}
@@ -438,10 +448,16 @@ func releaseEvents(dir string, state *watchState, say, warn func(string, ...any)
 		if time.Since(checked[main]) < releaseRecheck {
 			continue
 		}
+		p := state.ReleasePending[main]
+		// A send still in flight is left to settle first, since replacing its notice would lose the record of that
+		// delivery; a delivered notice whose fired rows are not all written yet is finished by the next tick. The hour
+		// is not counted meanwhile: the tick that sees the send settled reads the tags.
+		if p != nil && (state.proven(p.Event) || state.anyInFlight(p.Event)) {
+			continue
+		}
 		checked[main] = time.Now()
 		tagsRead[main] = true
-		p := state.ReleasePending[main]
-		if p != nil && state.exhausted(p.Event) {
+		if p != nil && p.Spent {
 			warn("%s: offered to each recipient so far as often as allowed without a proven delivery; its checks stay waiting (horde remind list)", p.Event)
 		}
 		rel, ids, err := releasedReminders(main, rs, warn)
@@ -451,12 +467,7 @@ func releaseEvents(dir string, state *watchState, say, warn func(string, ...any)
 		}
 		var tags map[string]string
 		if p != nil {
-			// the pending notice's checks stay in it with their own release; the notice names the newest one.
-			// A send still in flight is left to settle first, since replacing its notice would lose the record of
-			// that delivery; a delivered one whose fired rows are not all written yet is finished by the next tick.
-			if state.proven(p.Event) || slices.ContainsFunc(state.Sends, func(q queuedSend) bool { return slices.Contains(q.Events, p.Event) }) {
-				continue
-			}
+			// the pending notice's checks stay in it with their own release; the notice names the newest one
 			for _, id := range p.IDs {
 				if _, open := byID[id]; !open {
 					continue
@@ -588,18 +599,21 @@ func releaseNotice(main string, p *releasePending, due []reminderRow) releaseEve
 }
 
 // releaseRecipients are the brief leads of the notice's tasks (each falling back to the repository's live leads) and,
-// for a check without a task, the repository's live leads. Nobody is one warning, with what the lookup said, and only in
-// the tick that read the tags: the notice stays pending and is looked at on every tick.
+// for a check without a task, the repository's live leads. Nobody is one warning, with what the lookup said. Warnings come only
+// in the tick that read the tags: the notice stays pending and is looked at on every tick.
 func releaseRecipients(re releaseEvent, wd *watchDeck, warnTick func(string, ...any)) []deck.DeckSession {
 	var out []deck.DeckSession
 	var why []string
 	warn := func(format string, a ...any) { why = append(why, fmt.Sprintf(format, a...)) }
 	defer func() {
+		if !re.tagsRead {
+			return
+		}
 		if len(out) > 0 {
 			for _, w := range why {
 				warnTick("%s", w)
 			}
-		} else if re.tagsRead {
+		} else {
 			warnTick("%s: no live lead to offer it to, its checks stay waiting: %s", re.event.id, strings.Join(why, "; "))
 		}
 	}()
@@ -625,16 +639,16 @@ func releaseRecipients(re releaseEvent, wd *watchDeck, warnTick func(string, ...
 	return out
 }
 
-// exhausted: the event was offered and no recipient may be offered it again, with nothing in flight.
-func (s *watchState) exhausted(id string) bool {
-	offers := s.Offers[id]
-	if len(offers) == 0 || s.proven(id) {
-		return false
+func (s *watchState) anyInFlight(id string) bool {
+	return slices.ContainsFunc(s.Sends, func(q queuedSend) bool { return slices.Contains(q.Events, id) })
+}
+
+// noteSpent records whether every recipient of this tick has had its offers of main's notice, with nothing in flight.
+// A lead that is gone does not count, whatever is left of its offers; with no recipient the last answer stays.
+func (s *watchState) noteSpent(main, id string, recipients []deck.DeckSession) {
+	p := s.ReleasePending[main]
+	if p == nil || p.Event != id || len(recipients) == 0 {
+		return
 	}
-	for session, o := range offers {
-		if o.dueOneShot() || s.inFlight(id, session) {
-			return false
-		}
-	}
-	return true
+	p.Spent = !s.anyInFlight(id) && !slices.ContainsFunc(recipients, func(r deck.DeckSession) bool { return s.Offers[id][r.ID].dueOneShot() })
 }

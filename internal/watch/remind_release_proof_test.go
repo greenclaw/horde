@@ -355,3 +355,94 @@ func TestRemindOnReleaseCutTextSaysSo(t *testing.T) {
 		t.Errorf("message:\n%s", msg)
 	}
 }
+
+// A lead that is gone with an offer still to repeat does not hide that every live lead has had its offers.
+func TestRemindOnReleaseSpentDespiteAGoneLead(t *testing.T) {
+	r, _, shipped := releaseRig(t)
+	r.sessions(fakeSession{"a", "personal", r.main, "waiting"}, fakeSession{"b", "personal", r.wt, "waiting"})
+	id, _ := remind(t, r.main, "--commit", shipped, "check X")
+	r.release("v1.2.4", shipped)
+	r.status("a", `{"state":"failed"}`)
+	r.status("b", `{"state":"failed"}`)
+	r.tick()
+	r.sessions(fakeSession{"b", "personal", r.wt, "waiting"})
+	for range 5 {
+		r.tick()
+	}
+	if _, list := horde(t, "remind", "list"); !strings.Contains(list, id+"  "+spentNote) {
+		t.Errorf("list:\n%s", list)
+	}
+	r.ageRelease()
+	if out := r.tick(); !strings.Contains(out, "without a proven delivery; its checks stay waiting") {
+		t.Errorf("no hourly warning:\n%s", out)
+	}
+	r.sessions(fakeSession{"late", "personal", r.wt, "waiting"}) // a new lead is offered it: not spent
+	r.tick()
+	if _, list := horde(t, "remind", "list"); strings.Contains(list, spentNote) {
+		t.Errorf("a new lead has it queued:\n%s", list)
+	}
+}
+
+// Without a readable Base line only the default branch is known, which is no ground to refuse.
+func TestRemindOnReleaseUnreadableBaseIsNotRefused(t *testing.T) {
+	r, task, _ := releaseRig(t)
+	head, _ := r.squashed()
+	shipJSON(t, task, "true", head)
+	testkit.Git(t, r.main, "push", "-q", "origin", head+":refs/heads/dev")
+	testkit.Write(t, filepath.Join(task, "brief.md"), "# Task T1: x\nLead session: lead     Base: dev\n\n## Run config\nMode: session\n")
+	_, stderr := remind(t, r.main, "--task", task, "x")
+	if strings.Count(stderr, "\n") != 1 || !strings.Contains(stderr, "Base line") || !strings.Contains(stderr, "--commit <merge commit>") {
+		t.Errorf("stderr %q", stderr)
+	}
+}
+
+// A stale origin/foo in the clone does not stop the look into origin's new foo/bar, and stays as it is.
+func TestRemindOnReleaseStaleBranchRefDoesNotBlock(t *testing.T) {
+	r, _, shipped := releaseRig(t)
+	testkit.Git(t, r.main, "update-ref", "refs/remotes/origin/foo", shipped)
+	origin := testkit.Git(t, r.main, "remote", "get-url", "origin")
+	other := filepath.Join(t.TempDir(), "other")
+	testkit.Git(t, r.main, "clone", "-q", "-b", "main", origin, other)
+	testkit.Git(t, other, "commit", "-q", "--allow-empty", "-m", "on the server")
+	testkit.Git(t, other, "push", "-q", "origin", "HEAD:refs/heads/foo/bar")
+	before := testkit.Git(t, r.main, "show-ref")
+	if _, stderr := remind(t, r.main, "--commit", testkit.Git(t, other, "rev-parse", "HEAD"), "x"); stderr != "" {
+		t.Errorf("stderr %q", stderr)
+	}
+	if after := testkit.Git(t, r.main, "show-ref"); after != before {
+		t.Errorf("refs written:\n%s\nwere\n%s", after, before)
+	}
+}
+
+func TestRemindOnReleaseReadsTagsAsSoonAsASendSettles(t *testing.T) {
+	r, task, shipped := releaseRig(t)
+	remind(t, r.main, "--task", task, "check X")
+	r.release("v1.2.4", shipped)
+	r.status("lead", `{"state":"queued"}`)
+	r.tick()
+	r.release("v1.2.5", shipped)
+	r.ageRelease()
+	r.tick() // the hour is over with the send still queued
+	r.status("lead", `{"state":"failed"}`)
+	r.tick()
+	if !strings.Contains(r.sent("lead"), "v1.2.5 released") {
+		t.Fatalf("the newer release waits another hour:\n%s", r.sent("lead"))
+	}
+}
+
+func TestRemindOnReleaseLookupWarningIsHourly(t *testing.T) {
+	r, task, shipped := releaseRig(t)
+	broken := filepath.Join(r.main, ".horde", "tasks", "T2")
+	mkdir(t, broken)
+	remind(t, r.main, "--task", task, "check X")
+	remind(t, r.main, "--task", broken, "--commit", shipped, "check Y")
+	r.release("v1.2.4", shipped)
+	r.status("lead", `{"state":"queued"}`)
+	const want = "T2: unreadable brief"
+	if out := r.tick(); strings.Count(out, want) != 1 || r.sends() != 1 {
+		t.Fatalf("%d sends, first tick:\n%s", r.sends(), out)
+	}
+	if out := r.tick(); strings.Contains(out, want) {
+		t.Errorf("again on the next tick:\n%s", out)
+	}
+}
