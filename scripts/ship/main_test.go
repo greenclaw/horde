@@ -1060,7 +1060,7 @@ func TestConflictingPRStopsBeforeTheWait(t *testing.T) {
 	t.Setenv("FAKE_MERGEABLE", "CONFLICTING")
 	r.checks(`[]`)
 	out := r.do(3, "PR CONFLICTS WITH BASE")
-	if r.count("gh pr merge") != 0 || r.count("gh pr checks") != 0 || r.count("make") != 0 || len(r.sleeps) != 0 {
+	if r.count("gh pr merge") != 0 || r.count("gh pr checks") != 0 || r.count("make") != 0 || len(r.sleeps) != 1 { // the one re-read
 		t.Errorf("sleeps %v, calls:\n%s", r.sleeps, strings.Join(r.calls(), "\n"))
 	}
 	if !strings.Contains(out, "DIRTY") || !strings.Contains(out, "ship: pr:#7 is CONFLICTING") {
@@ -1073,7 +1073,17 @@ func TestConflictAfterUnknownStopsBeforeTheTests(t *testing.T) {
 	r := newRig(t)
 	t.Setenv("FAKE_MERGEABLE", "UNKNOWN FAIL UNKNOWN CONFLICTING")
 	r.do(3, "PR CONFLICTS WITH BASE")
-	if r.count("make") != 0 || r.count("gh pr checks") != 0 || len(r.sleeps) != 3 {
+	if r.count("make") != 0 || r.count("gh pr checks") != 0 || len(r.sleeps) != 4 {
+		t.Errorf("sleeps %v, calls:\n%s", r.sleeps, strings.Join(r.calls(), "\n"))
+	}
+}
+
+// Right after a push GitHub may still answer for the head before it: one CONFLICTING before the tests is read again.
+func TestOneStaleConflictBeforeTheTestsIsReadAgain(t *testing.T) {
+	r := newRig(t)
+	t.Setenv("FAKE_MERGEABLE", "CONFLICTING UNKNOWN MERGEABLE")
+	r.do(0, "DONE")
+	if r.count("gh pr merge") != 1 || len(r.sleeps) != 2 {
 		t.Errorf("sleeps %v, calls:\n%s", r.sleeps, strings.Join(r.calls(), "\n"))
 	}
 }

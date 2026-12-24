@@ -166,6 +166,8 @@ func TestGateReviewCountsForTheSameTree(t *testing.T) {
 		t.Fatalf("round 1: %d %s", code, out)
 	}
 	r.shiftSends(time.Minute)
+	reviews := filepath.Join(r.taskDir, "reviews.jsonl")
+	testkit.Write(t, reviews, regexp.MustCompile(`"ts":"[^"]*"`).ReplaceAllString(testkit.Read(t, reviews), `"ts":"2026-01-02T03:04:05Z"`))
 	runs := len(r.runs())
 	reviewed := r.sameTree(2 * time.Minute)
 	code, out, last := r.gate()
@@ -177,7 +179,7 @@ func TestGateReviewCountsForTheSameTree(t *testing.T) {
 			t.Errorf("%s not named:\n%s", kind, out)
 		}
 	}
-	rows := strings.Split(strings.TrimSpace(testkit.Read(t, filepath.Join(r.taskDir, "reviews.jsonl"))), "\n")
+	rows := strings.Split(strings.TrimSpace(testkit.Read(t, reviews)), "\n")
 	for _, row := range rows[2:] {
 		if !strings.Contains(row, `"head":"`+r.headSHA+`","from":"`+r.baseSHA+`"`) || !strings.Contains(row, `"made_on":"`+reviewed+`"`) {
 			t.Errorf("row %s", row)
@@ -185,6 +187,10 @@ func TestGateReviewCountsForTheSameTree(t *testing.T) {
 	}
 	if len(rows) != 4 {
 		t.Errorf("%d rows, want 4", len(rows))
+	}
+	// the copy keeps the time of the report: the next review is told of every round sent since that one was made
+	if n := strings.Count(strings.Join(rows, "\n"), `"ts":"2026-01-02T03:04:05Z"`); n != 4 {
+		t.Errorf("%d of 4 rows hold the time of the report:\n%s", n, strings.Join(rows, "\n"))
 	}
 	r.shiftSends(time.Minute)
 	r.commitInWorktree("c.txt", "c\n", "fix: c")

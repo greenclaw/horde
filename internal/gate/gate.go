@@ -710,7 +710,7 @@ func (g *gateRun) reviewPhase(kinds []string, model string, delivered []sentRow,
 
 // recordSameTree records prev, a review of an earlier head with the head's own tree, on the head: a merge or a commit that
 // changes no file leaves a reviewer nothing to read. Findings and a report off the format stand as they are, so an open
-// finding stays open.
+// finding stays open; the row keeps the report's time, by which the next review lists the rounds sent since (sentSince).
 func (g *gateRun) recordSameTree(prev reviewRow) (reviewRow, error) {
 	row := prev
 	row.Head, row.MadeOn = g.head, cmp.Or(prev.MadeOn, prev.Head)

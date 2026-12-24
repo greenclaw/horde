@@ -48,7 +48,7 @@ var (
 // `horde review`, the head of its run for `horde gate`. from is the start of the range the gate's reviewer read
 // (empty for `horde review` and in rows older than it). session_id and transcript name the gate's reviewer run
 // (empty for `horde review` and in rows older than them). made_on is the head the report was made on, in the row of a
-// later head with the same tree (recordSameTree); from, session_id and transcript are then those of that report.
+// later head with the same tree (recordSameTree); ts, from, session_id and transcript are then those of that report.
 type reviewRow struct {
 	TS         string `json:"ts"`
 	Kind       string `json:"kind"`
@@ -135,8 +135,8 @@ func RecordReview(dir, kind, src, head string, stdout io.Writer) (string, error)
 	return recordReview(dir, src, reviewRow{Kind: kind, Head: head}, stdout)
 }
 
-// recordReview is RecordReview for a row that also holds what the gate knows of the run; it sets the row's time, file
-// and sum.
+// recordReview is RecordReview for a row that also holds what the gate knows of the run; it sets the row's file and
+// sum, and its time when the row has none.
 func recordReview(dir, src string, r reviewRow, stdout io.Writer) (string, error) {
 	kind := r.Kind
 	if !slices.Contains(reviewKinds, kind) {
@@ -158,7 +158,8 @@ func recordReview(dir, src string, r reviewRow, stdout io.Writer) (string, error
 		return "", fmt.Errorf("cannot write the copy: %w", err)
 	}
 	sum := sha256.Sum256(content)
-	r.TS, r.File, r.SHA256 = now.Format(time.RFC3339), name, hex.EncodeToString(sum[:])
+	r.TS = cmp.Or(r.TS, now.Format(time.RFC3339))
+	r.File, r.SHA256 = name, hex.EncodeToString(sum[:])
 	row, err := json.Marshal(r)
 	if err == nil {
 		err = repo.AppendLine(filepath.Join(dir, "reviews.jsonl"), append(row, '\n'))

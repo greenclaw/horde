@@ -775,9 +775,10 @@ func conflicting(pr, m, status string, out io.Writer) int {
 // waitForMergeable asks GitHub, before the long tests, whether it can merge the pull request: git merges a branch with
 // two merge bases that GitHub calls CONFLICTING (pr:#362, 2026-12-24: known only after 13 minutes of tests). UNKNOWN
 // (still computing) is asked again a few times, then the ship goes on: waitForChecks reads the answer again after the
-// tests. 0 goes on; another code has its lines printed.
+// tests. A first CONFLICTING is read once more: right after a push it may still be about the head before. 0 goes on;
+// another code has its lines printed.
 func waitForMergeable(pr, repo string, out io.Writer) int {
-	computing, unreadable := 0, 0
+	computing, unreadable, conflicts := 0, 0, 0
 	for ctx.Err() == nil {
 		m, status, raw, ok := mergeable(pr, repo)
 		switch {
@@ -790,7 +791,12 @@ func waitForMergeable(pr, repo string, out io.Writer) int {
 			sleep(retryEvery)
 			continue
 		case m == "CONFLICTING":
-			return conflicting(pr, m, status, out)
+			if conflicts++; conflicts > 1 {
+				return conflicting(pr, m, status, out)
+			}
+			unreadable = 0
+			sleep(pollEvery)
+			continue
 		case m != "UNKNOWN":
 			return 0
 		}
