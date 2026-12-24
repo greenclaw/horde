@@ -1,7 +1,7 @@
 export const meta = {
   name: 'plan-review-gate',
   description: 'Critique a plan, design or conclusion: independent critics, one lens each, then one triage agent merges duplicates, checks each objection with a quote and ranks the true ones; the report shows the top 5 (rest under more). Full: five plan lenses. quick: objective + facts (+ method for measurements)',
-  whenToUse: 'ultra-dev stage 1 (spec before code); before recommending a design or creating an epic / ticket set; mode quick for a design / architecture decision about to be given in chat (plain facts → Agent fact-check instead; the critique-gate Stop hook asks for one of them)',
+  whenToUse: 'a spec before code; a design before it is recommended; before creating a set of tickets; mode quick for a single design decision',
   phases: [
     { title: 'Critique', detail: 'five critics, each one lens, fresh context, evidence required, at most 4 objections each' },
     { title: 'Triage', detail: 'one agent sees every objection: merges duplicates, checks each with a quote, orders the true ones by importance; the report shows the top few' },

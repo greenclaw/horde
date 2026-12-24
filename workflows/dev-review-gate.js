@@ -1,6 +1,7 @@
 export const meta = {
   name: 'dev-review-gate',
-  description: 'Phase 4 of /dev as code: deterministic completion gate (tests + mandatory live smoke) then parallel reviewers with adversarial verification',
+  description: 'Review a finished change: refuses to start without green tests, a live-smoke result and a risk list, then parallel reviewers, each finding scored by independent verifiers',
+  whenToUse: 'a change is implemented and committed, its tests are green and the live smoke ran (or is pending); before it is merged',
   phases: [
     { title: 'Gate', detail: 'refuse to proceed without green tests + a live-smoke result' },
     { title: 'Review', detail: 'parallel reviewers over the changed files' },
@@ -8,13 +9,13 @@ export const meta = {
   ],
 }
 
-// Usage (lead after an executor's package, or /dev phase 4):
+// Usage (the lead, after an executor's package):
 //   Workflow({name: 'dev-review-gate', args: {files, specPath, changeType, testsGreen: true, branch, head,
 //     smoke: {tier, result: 'pass'}, risks: '<path to risks.md>', isBackend: true, hasDataAccess: true}})
 // Read the result in this order: blockers -> unreviewed (re-run, never "clean") -> findings (confirmed: fix)
 // -> contested (below the bar but a verifier rated it real: the lead triages EACH one, fix or refute with a
 // reason; 2026-12-03: 2 real defects sat here, mu 68 / sd 20 and mu 56 / sd 27) -> all_findings.
-// args (passed by /dev): {
+// args: {
 //   files: string[], specPath?: string, changeType?: string,
 //   testsGreen: boolean,
 //   branch: string,  // the branch under review; checked out in `tree`, or else in the SESSION cwd
@@ -35,9 +36,9 @@ const fileList = files.join('\n') || '(no file list provided — discover from g
 // --- Gate: the live-smoke + tests check, as code that cannot be rationalized past ---
 phase('Gate')
 const blockers = []
-if (!a.testsGreen) blockers.push('Phase 2a tests not green — fix before review')
+if (!a.testsGreen) blockers.push('tests not green — fix before review')
 if (!a.smoke || !a.smoke.result) {
-  blockers.push('Phase 2c LIVE SMOKE MISSING — it is mandatory; run it (or pass an explicit user-granted skip via smoke.userSkip)')
+  blockers.push('LIVE SMOKE MISSING — it is mandatory; run it (or pass an explicit user-granted skip via smoke.userSkip)')
 } else if (a.smoke.result === 'pending') {
   log('live smoke PENDING — reviewers run, but the verdict is "incomplete" until the gate is re-run with the result')
 } else if (!String(a.smoke.result).startsWith('pass') && !a.smoke.userSkip) {
