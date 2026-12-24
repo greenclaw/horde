@@ -1,4 +1,4 @@
-// Package hooks holds the Claude Code hook handlers (`horde hook post-tool|stop|session-start`).
+// Package hooks holds the Claude Code hook handlers (`horde hook pre-tool|post-tool|stop|session-start`).
 package hooks
 
 import (
@@ -51,24 +51,43 @@ var exit1Meaning = map[string]bool{
 	"Condition is false":                 true, // test, [
 }
 
-// RunHook handles one hook event. It never fails and prints only a hook output/decision: whatever goes wrong ends in exit 0.
+// RunHook handles one hook event. It never fails and prints only a hook output/decision: whatever goes wrong ends in exit 0,
+// for pre-tool with one line on stderr, since the call it could not judge passes.
 func RunHook(name string, in io.Reader, out io.Writer) (code int) {
-	defer func() { _ = recover() }()
+	unjudged := func(why any) {
+		if name == "pre-tool" {
+			fmt.Fprintf(os.Stderr, "horde hook pre-tool: the call passes unchecked: %s\n", repo.OneLine(fmt.Sprint(why), 300))
+		}
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			unjudged(r)
+		}
+	}()
 	if _, set := os.LookupEnv("HORDE_WORKER"); set {
 		return 0
 	}
 	data, err := io.ReadAll(in)
 	if err != nil {
+		unjudged(err)
 		return 0
 	}
 	var ev map[string]any
 	if len(strings.TrimSpace(string(data))) == 0 && name == "session-start" {
 		ev = map[string]any{}
-	} else if json.Unmarshal(data, &ev) != nil {
+	} else if err := json.Unmarshal(data, &ev); err != nil {
+		unjudged(err)
 		return 0
 	}
 	dumpEvent(name, ev, data)
 	switch name {
+	case "pre-tool":
+		reply, err := preTool(ev)
+		if err != nil {
+			unjudged(err)
+		} else if reply != "" {
+			fmt.Fprintln(out, reply)
+		}
 	case "post-tool":
 		postTool(ev)
 	case "stop":
