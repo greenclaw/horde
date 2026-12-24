@@ -635,7 +635,12 @@ func (g *gateRun) reviewPhase(kinds []string, model string, delivered []sentRow,
 		if pi >= 0 {
 			prev = &rows[pi]
 		}
-		if onHead == nil && g.sameTreeReview(kind, prev) {
+		if same := onHead == nil && g.sameTreeReview(kind, prev); same && g.rerunDue(rows, prev) {
+			onHead, prev = prev, nil // the re-run reads what the report on prev's head read
+			if _, pi := latestReview(g.tree, rows, kind, onHead.Head); pi >= 0 {
+				prev = &rows[pi]
+			}
+		} else if same {
 			row, err := g.recordSameTree(*prev)
 			if err != nil {
 				lines[i], missing[i] = fmt.Sprintf("review %s: failed (%s)", kind, executor.FoldLines(err.Error())), "review "+kind
@@ -650,12 +655,10 @@ func (g *gateRun) reviewPhase(kinds []string, model string, delivered []sentRow,
 			}
 		}
 		var recorded string
-		again := false // the one record on the head asks for the re-run a failed or interrupted run did not finish
+		again := false
 		if onHead != nil {
 			recorded = filepath.Join(g.dir, "reviews", filepath.Base(onHead.File))
-			data, err := os.ReadFile(recorded)
-			again = kind != "dev-review-gate" && err == nil && parseReview(string(data)).prose != "" &&
-				len(slices.DeleteFunc(slices.Clone(rows), func(r reviewRow) bool { return r.Kind != kind || r.Head != onHead.Head })) == 1
+			again = g.rerunDue(rows, onHead)
 		}
 		switch {
 		case onHead != nil && !again:
@@ -711,19 +714,28 @@ func (g *gateRun) reviewPhase(kinds []string, model string, delivered []sentRow,
 	return g.decide(kinds, files, delivered, bad)
 }
 
+// rerunDue: row, the one record of its kind on its head, has prose before "No findings." and asks for the re-run a failed
+// or interrupted run did not finish.
+func (g *gateRun) rerunDue(rows []reviewRow, row *reviewRow) bool {
+	data, err := os.ReadFile(filepath.Join(g.dir, "reviews", filepath.Base(row.File)))
+	return row.Kind != "dev-review-gate" && err == nil && parseReview(string(data)).prose != "" &&
+		len(slices.DeleteFunc(slices.Clone(rows), func(r reviewRow) bool { return r.Kind != row.Kind || r.Head != row.Head })) == 1
+}
+
 // sameTreeReview: prev, the nearest earlier review of kind, is of a head with the head's own tree: a merge or a commit that
-// changes no file leaves a reviewer nothing to read. Not for dev-review-gate, which the gate does not run, and not for the
+// changes no file leaves a reviewer nothing to read (sameTree). Not for dev-review-gate, which the gate does not run, and not for the
 // gate's own regenerated merge, which has its own carry.
 func (g *gateRun) sameTreeReview(kind string, prev *reviewRow) bool {
-	return prev != nil && kind != "dev-review-gate" && !g.regenCarry(prev) && sameTree(g.tree, prev.Head, g.head)
+	return prev != nil && kind != "dev-review-gate" && !g.regenCarry(prev) && sameTree(g.tree, prev.Head, g.head, g.rangeStart())
 }
 
 // answeredWithoutChange is why the lead decides when a sameTreeReview is not clean, "" otherwise: the executor answered
-// its findings in the report only, and another round would send the same ones. A report off the format is the lead's too.
+// its findings in the report only, and another round would send the same ones. A report off the format is the lead's too,
+// unless its re-run is still due.
 func (g *gateRun) answeredWithoutChange(rows []reviewRow, kinds []string, delivered []sentRow) string {
 	for _, kind := range kinds {
 		on, before := latestReview(g.tree, rows, kind, g.head)
-		if on >= 0 || before < 0 || !g.sameTreeReview(kind, &rows[before]) {
+		if on >= 0 || before < 0 || !g.sameTreeReview(kind, &rows[before]) || g.rerunDue(rows, &rows[before]) {
 			continue
 		}
 		data, err := os.ReadFile(filepath.Join(g.dir, "reviews", filepath.Base(rows[before].File)))
@@ -759,15 +771,31 @@ func (g *gateRun) recordSameTree(prev reviewRow) (reviewRow, error) {
 	return row, nil
 }
 
-// sameTree: every commit after a on b's first-parent line holds a's files. A change made and undone in between is not
-// that: it goes public in the history, where a reviewer can read it. False when git cannot say.
-func sameTree(dir, a, b string) bool {
+// sameTree: every commit after a up to b, but for the base's own (those start reaches), holds a's files, and each merge
+// among them is what git makes of its parents. A change made and undone in between is not that: it goes public in the
+// history, where a reviewer can read it. Nor is a merge that keeps a's files by dropping what the base brought: it
+// reverts the base. False when git cannot say.
+func sameTree(dir, a, b, start string) bool {
 	tree, err := repo.GitOut("-C", dir, "rev-parse", "--verify", a+"^{tree}")
 	if err != nil {
 		return false
 	}
-	trees, err := repo.GitOut("-C", dir, "log", "--first-parent", "--format=%T", a+".."+b)
-	return err == nil && trees != "" && !slices.ContainsFunc(strings.Fields(trees), func(t string) bool { return t != tree })
+	commits, err := repo.GitOut("-C", dir, "log", "--format=%T %P", a+".."+b, "^"+start)
+	if err != nil || commits == "" {
+		return false
+	}
+	for _, c := range strings.Split(commits, "\n") {
+		f := strings.Fields(c) // the tree, then the parents
+		if f[0] != tree || len(f) > 3 {
+			return false
+		}
+		if len(f) == 3 {
+			if merged, conflicts, err := repo.MergeTree(dir, f[1], f[2]); err != nil || len(conflicts) > 0 || merged != tree {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // carries says why prev, the nearest earlier review of kind, stands for the head ("" when it does not): the head is the

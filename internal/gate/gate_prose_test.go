@@ -203,3 +203,28 @@ func TestGateRerunAfterAFailedRerun(t *testing.T) {
 		t.Error("the second run is not the re-run")
 	}
 }
+
+// The re-run that failed is still due on a later head with the same files; it asks as it would have on the first head.
+func TestGateRerunStillDueOnTheSameTree(t *testing.T) {
+	g, out, fake := proseRig(t, "session", "", testkit.GateClean)
+	leadRecord(t, g, "security", testkit.Read(t, "testdata/review-prose-case2.md"))
+	testkit.Write(t, filepath.Join(fake, "answer-1"), testkit.JsonLine(t, map[string]any{"result": "boom", "is_error": true, "session_id": "run-1"}))
+	if code := g.reviewPhase([]string{"security"}, "sonnet", nil, 0); code != 2 || runs(t, fake) != 1 {
+		t.Fatalf("failed re-run: %d %s", code, out)
+	}
+	testkit.Git(t, g.tree, "commit", "-q", "--allow-empty", "-m", "no file changed")
+	g.head = testkit.Git(t, g.tree, "rev-parse", "HEAD")
+	t.Setenv("RANGE", g.base+".."+g.head)
+	out.Reset()
+	code := g.reviewPhase([]string{"security"}, "sonnet", nil, 0)
+	if lines := strings.Split(strings.TrimSpace(out.String()), "\n"); code != 0 || lines[len(lines)-1] != "gate: clean, ready for the lead's ship" || runs(t, fake) != 2 {
+		t.Fatalf("the new head: %d, %d runs %s", code, runs(t, fake), out)
+	}
+	if !strings.Contains(testkit.Read(t, filepath.Join(fake, "prompt-2")), rerunAsk) {
+		t.Error("the second run is not the re-run")
+	}
+	rows, err := ReadReviewRows(g.dir)
+	if err != nil || len(rows) != 2 || rows[1].Head != g.head || rows[1].From != g.base {
+		t.Errorf("rows %+v %v, want the re-run on the new head over the whole range", rows, err)
+	}
+}

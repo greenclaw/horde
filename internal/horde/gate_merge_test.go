@@ -221,6 +221,44 @@ func TestGateCleanReviewCountsForTheSameTree(t *testing.T) {
 	}
 }
 
+// A merge that drops what the base brought has the reviewed files too, and is not the same: a reviewer reads it.
+func TestGateReviewsAMergeThatDropsTheBase(t *testing.T) {
+	for name, c := range map[string]struct {
+		file string // what main changes: b.txt conflicts with the head, c.txt is new
+		side bool   // the merge is made on a branch of the task's, which is then merged
+	}{"a conflict kept on its own side": {"b.txt", false}, "a new file dropped": {"c.txt", false}, "on a side branch": {"c.txt", true}} {
+		t.Run(name, func(t *testing.T) {
+			gitIdentity(t)
+			r := newGateRig(t, testkit.GateClean)
+			r.origin(c.file, "theirs\n")
+			r.answered()
+			if code, out, _ := r.gate(); code != 0 {
+				t.Fatalf("first review: %d %s", code, out)
+			}
+			r.shiftSends(time.Minute)
+			runs, tree := len(r.runs()), testkit.Git(t, r.worktree, "rev-parse", "HEAD^{tree}")
+			testkit.Git(t, r.worktree, "fetch", "-q", "origin")
+			if c.side {
+				branch := testkit.Git(t, r.worktree, "branch", "--show-current")
+				testkit.Git(t, r.worktree, "checkout", "-q", "-b", "side")
+				testkit.Git(t, r.worktree, "merge", "-q", "-s", "ours", "--no-edit", "origin/main")
+				testkit.Git(t, r.worktree, "checkout", "-q", branch)
+				testkit.Git(t, r.worktree, "merge", "-q", "--no-ff", "--no-edit", "side")
+			} else {
+				testkit.Git(t, r.worktree, "merge", "-q", "-s", "ours", "--no-edit", "origin/main")
+			}
+			r.headSHA = testkit.Git(t, r.worktree, "rev-parse", "HEAD")
+			if got := testkit.Git(t, r.worktree, "rev-parse", "HEAD^{tree}"); got != tree {
+				t.Fatalf("the merge changed the files: %s, want %s", got, tree)
+			}
+			r.claim(2 * time.Minute)
+			if code, out, last := r.gate(); code != 0 || last != "gate: clean, ready for the lead's ship" || len(r.runs()) != runs+2 || strings.Contains(out, "(the same files)") {
+				t.Fatalf("%d, %d new runs %s", code, len(r.runs())-runs, out)
+			}
+		})
+	}
+}
+
 // Findings answered without a changed file are the lead's to read: no run, no second round with the same findings.
 func TestGateFindingsAnsweredWithoutAChange(t *testing.T) {
 	gitIdentity(t)
@@ -242,13 +280,13 @@ func TestGateFindingsAnsweredWithoutAChange(t *testing.T) {
 	}
 }
 
-// A report off the format stays the lead's on such a head: no re-run, which would have nothing to read.
+// A report off the format in more than the text before "No findings." stays the lead's on such a head: no run.
 func TestGateSameTreeKeepsAnUnparsedReview(t *testing.T) {
 	gitIdentity(t)
 	r := newGateRig(t, testkit.GateClean)
 	r.answered()
 	for _, kind := range []string{"reviewer", "silent-failure"} {
-		if _, err := gate.RecordReview(r.taskDir, kind, testkit.ReviewFile(t, "One.\n\nTwo.\n\n"+testkit.GateClean), r.headSHA, &strings.Builder{}); err != nil {
+		if _, err := gate.RecordReview(r.taskDir, kind, testkit.ReviewFile(t, "No findings.\nVerdict: fix first\n"), r.headSHA, &strings.Builder{}); err != nil {
 			t.Fatal(err)
 		}
 	}
