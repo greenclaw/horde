@@ -632,7 +632,7 @@ func (g *gateRun) reviewPhase(kinds []string, model string, delivered []sentRow,
 		if pi >= 0 {
 			prev = &rows[pi]
 		}
-		if onHead == nil && prev != nil && kind != "dev-review-gate" && sameTree(g.tree, prev.Head, g.head) {
+		if onHead == nil && prev != nil && kind != "dev-review-gate" && !g.regenCarry(prev) && sameTree(g.tree, prev.Head, g.head) {
 			row, err := g.recordSameTree(*prev)
 			if err != nil {
 				lines[i], missing[i] = fmt.Sprintf("review %s: failed (%s)", kind, executor.FoldLines(err.Error())), "review "+kind
