@@ -147,6 +147,41 @@ func TestGateUnprovenGoneBaseStopsForTheLead(t *testing.T) {
 	}
 }
 
+// A Base branch that was never pushed and whose commit no task holds (lead 2026-12-24): every form of horde ship goes to
+// main and says that the merge is not proven; the gate never ships it by itself.
+const loneNote = "base: wip is gone from origin; merge into main not proven (a squash?): using main"
+
+func TestShipOnANeverPushedBase(t *testing.T) {
+	r := newQueueRig(t, queueShip)
+	b := r.taskOn("B", "b.txt", "b\n", "wip", commitFiles(t, r.main, map[string]string{"x.txt": "x\n"}, "not pushed"))
+	testkit.Git(t, r.main, "push", "-q", "origin", "task/B")
+	testkit.Write(t, filepath.Join(r.fake, "pr7.branch"), "task/B")
+	testkit.Write(t, filepath.Join(r.fake, "pr7.base"), "main")
+	for _, args := range [][]string{{"ship", "--check", b.dir}, {"ship", "--keep", b.dir, "7"}, {"ship", b.dir}} {
+		if code, out := horde(t, args...); code != 0 || strings.Count(out, loneNote+"\n") != 1 {
+			t.Errorf("%v: %d %s", args, code, out)
+		}
+	}
+}
+
+func TestGateNeverPushedBaseStopsForTheLead(t *testing.T) {
+	r := newShipGateRig(t, shipOn)
+	bare := filepath.Join(t.TempDir(), "origin.git")
+	testkit.Git(t, r.mainDir, "clone", "-q", "--bare", r.mainDir, bare)
+	testkit.Git(t, r.mainDir, "remote", "add", "origin", bare)
+	wip := r.commitInWorktree("x.txt", "x\n", "not pushed")
+	r.commitInWorktree("w.txt", "w\n", "feat: w")
+	brief := filepath.Join(r.taskDir, "brief.md")
+	testkit.Write(t, brief, strings.Replace(testkit.Read(t, brief), "Base: main @ "+r.baseSHA, "Base: wip @ "+wip, 1))
+	r.baseSHA = wip
+	r.claim(0)
+	r.answered()
+	code, out, last := r.gate()
+	if code != 3 || !strings.HasPrefix(last, "gate: lead decides ("+loneNote+"; nothing ships on an unproven base: ") || r.shipLog() != "" {
+		t.Fatalf("%d %s", code, out)
+	}
+}
+
 // horde ship opens the pull request into origin's main and, on the next run, takes that open pull request as targeting
 // the base; a Base branch deleted without a proven merge goes to main too, with the other note.
 func TestShipOnAGoneBase(t *testing.T) {

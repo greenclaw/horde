@@ -58,6 +58,7 @@ cp $(BIN) $$tmp && mv -f $$tmp $(BINDIR)/horde || { rm -f $$tmp; exit 1; } && ec
 endef
 install: test build
 	$(COPY)
+	@echo "the delegate skill is refreshed by: horde install"
 # no tests: bin/horde-ship uses it for a commit whose files it has tested
 install-only: build
 	$(COPY)
