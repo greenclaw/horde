@@ -118,7 +118,11 @@ func split(procs int) int {
 		fmt.Fprintln(os.Stderr, "testkit:", err)
 		return 2
 	}
-	defer os.RemoveAll(dir) // with what a killed child left in it
+	defer func() { // with what a killed child left in it; a program it had started may still write there for a moment
+		for end := time.Now().Add(5 * time.Second); os.RemoveAll(dir) != nil && time.Now().Before(end); {
+			time.Sleep(50 * time.Millisecond)
+		}
+	}()
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

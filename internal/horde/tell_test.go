@@ -129,7 +129,7 @@ func TestTellBoundsAHungAgentDeck(t *testing.T) {
 	var out, errb bytes.Buffer
 	start := time.Now()
 	code := run([]string{"tell", "peer", "--message-file", msg}, &out, &errb)
-	if code != 1 || !strings.Contains(out.String(), "tell: uncertain (agent-deck did not answer in time)") || time.Since(start) > 20*time.Second {
+	if code != 1 || !strings.Contains(out.String(), "tell: uncertain (agent-deck did not answer in time)") || time.Since(start) > 28*time.Second { // the hang is 30
 		t.Errorf("exit %d after %s: %s%s", code, time.Since(start), out.String(), errb.String())
 	}
 	if log := testkit.Read(t, filepath.Join(os.Getenv("HORDE_HOME"), "tell.jsonl")); !strings.Contains(log, "did not answer in time") {

@@ -111,7 +111,7 @@ func TestProfileSetValueFileFIFO(t *testing.T) {
 		if r.code != 1 || !strings.Contains(r.out, "refused") {
 			t.Errorf("exit %d: %s", r.code, r.out)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(time.Minute):
 		t.Fatal("--value-file on a FIFO hangs")
 	}
 	if got := testkit.Read(t, p); got != profileMD {

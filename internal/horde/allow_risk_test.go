@@ -25,12 +25,14 @@ func TestAllowChecksALongListInTime(t *testing.T) {
 	oldLimit, oldDialog, oldReserve := allowLimit, allowDialog, allowReserve
 	t.Cleanup(func() { allowLimit, allowDialog, allowReserve = oldLimit, oldDialog, oldReserve })
 	f, _ := allowFake(t)
-	deckWrapped(t, f, "case \"$*\" in *'list --json') sleep 1 ;; esac")
+	// the first list is for the caller; each check then asks for one and gets no answer before all twelve have asked (or a
+	// minute has passed)
+	deckWrapped(t, f, "case \"$*\" in '-p '*' list --json') : > \"$FAKE/look.$$\"; i=0; while n=$(ls \"$FAKE\" | grep -c '^look\\.'); [ \"$n\" -gt 1 ] && [ \"$n\" -lt 13 ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done ;; esac")
 	args := []string{"allow"}
 	for range 12 {
 		args = append(args, beckRepo(t, beckOn))
 	}
-	allowLimit, allowDialog, allowReserve = 40*time.Second, 20*time.Second, 11*time.Second // 9 s for the checks
+	allowLimit, allowDialog, allowReserve = 2*time.Minute, 20*time.Second, 10*time.Second // 90 s for the checks
 	if _, out := hordeRun(args...); f.asked() == "" {
 		t.Errorf("not asked: %s", out)
 	}

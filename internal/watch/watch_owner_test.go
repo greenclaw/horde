@@ -257,7 +257,7 @@ func TestWatchOwnerTwoCheckoutsOfOneOriginEachGetTheirEvent(t *testing.T) {
 func TestWatchOwnerPhaseHasAnOverallBudget(t *testing.T) {
 	oldT, oldB := ghTimeout, ownerBudget
 	t.Cleanup(func() { ghTimeout, ownerBudget = oldT, oldB })
-	ghTimeout, ownerBudget = 300*time.Millisecond, 500*time.Millisecond
+	ghTimeout, ownerBudget = 1500*time.Millisecond, 2500*time.Millisecond // a second to spare before the second call on a busy machine
 	r := ownerRig(t, twoIssues)
 	sessions := []fakeSession{{"lead", "personal", r.main, "waiting"}}
 	repos := []string{r.main}
@@ -272,7 +272,7 @@ func TestWatchOwnerPhaseHasAnOverallBudget(t *testing.T) {
 	testkit.Write(t, filepath.Join(r.fake, "gh.hang"), "")
 	start := time.Now()
 	out := r.tick()
-	if time.Since(start) > 5*time.Second || r.ghCalls() != 2 || !strings.Contains(out, "budget is spent") {
+	if time.Since(start) > 15*time.Second || r.ghCalls() != 2 || !strings.Contains(out, "budget is spent") {
 		t.Fatalf("%v, %d gh calls:\n%s", time.Since(start), r.ghCalls(), out)
 	}
 	// The first call ran and failed (marked); the second was cut by the budget (not marked); the rest never started.

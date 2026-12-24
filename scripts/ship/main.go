@@ -144,7 +144,7 @@ func shipRun(args []string, out io.Writer) (code int) {
 		}
 		return unreachable()
 	}
-	if state == "CLOSED" { // before the ten minutes of tests
+	if state == "CLOSED" { // before the minutes of tests
 		say("pr:#%s is closed and not merged", pr)
 		return fail("MERGE FAILED", 2)
 	}
@@ -388,7 +388,7 @@ func testMerged(root, head string, out io.Writer) (tree string, code int) {
 		fmt.Fprintln(out, "LOCAL MERGE FAILED")
 		return "", 2
 	}
-	fmt.Fprintf(out, "ship: running the full tests here on %s merged into main %s; this takes about ten minutes\n", head, base)
+	fmt.Fprintf(out, "ship: running the full tests here on %s merged into main %s; this takes a few minutes\n", head, base)
 	if c := testFull(wt, out); c != 0 {
 		if c == 2 {
 			fmt.Fprintln(out, "LOCAL TESTS FAILED")

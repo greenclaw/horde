@@ -54,7 +54,7 @@ CLI router, repository setup, dispatcher sandbox, owner consent windows, cross-p
 
 ## Tests
 
-`TestMain` is `testkit.Main`: a plain full run deals the tests out to several processes side by side (`HORDE_TEST_PROCS`), so no test may count on another one having run before it or on a path or name outside its own temporary directories.
+`TestMain` is `testkit.Main`: a plain full run deals the tests out to several processes side by side (`HORDE_TEST_PROCS`), so no test may count on another one having run before it or on a path or name outside its own temporary directories. The machine is busy then: a test that measures time sets its own limit with a margin of many seconds, or counts calls instead.
 
 ## Names tests override
 

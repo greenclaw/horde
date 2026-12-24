@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/greenclaw/horde/internal/testkit"
 )
@@ -70,6 +71,7 @@ func TestGateRegenOnAGoneBase(t *testing.T) {
 			r.claim(0)
 			landA(t, r.mainDir, clone, mode, map[string]string{"gen.txt": "base\n"})
 			r.answered()
+			r.claim(time.Minute) // later than the gate's own merge, however slow the machine is
 			claimed := r.headSHA
 			code, out, last := r.gate()
 			head := r.treeHead()

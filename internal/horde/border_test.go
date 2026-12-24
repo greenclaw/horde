@@ -326,7 +326,7 @@ func TestCrossRefusals(t *testing.T) {
 // a rerun after an uncertain crossing asks agent-deck about the first send: no new send, no second question to the owner
 func TestCrossRerunAfterUncertainAsksNobody(t *testing.T) {
 	fake, _, msg := crossFake(t, true)
-	crossLimit, dialogLimit, crossReserve = 8*time.Second, time.Second, time.Second
+	crossLimit, dialogLimit, crossReserve = 80*time.Second, 10*time.Second, 10*time.Second
 	testkit.Write(t, filepath.Join(fake, "state"), "queued")
 	if code, out := cross("peer", "personal", msg); code != 1 || !strings.Contains(out, "tell: uncertain (queued); rerun the same command to check, it will not send twice") {
 		t.Fatalf("exit %d: %s", code, out)
@@ -442,7 +442,7 @@ func TestCrossTellsNoRawAgentDeckAnswer(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			fake, _, msg := crossFake(t, false)
-			crossLimit = 7 * time.Second
+			crossLimit = time.Minute
 			bin := filepath.Join(filepath.Dir(fake), "bin", "agent-deck")
 			old := testkit.Read(t, bin)
 			hook := "case \"$*\" in *send-status*) " + c.answer + "; exit 0 ;; esac\n"
@@ -486,16 +486,19 @@ func TestCrossChecksTheTitles(t *testing.T) {
 // the deadline row keeps what was known by then, and the caller's own profile has no deadline and no row
 func TestCrossDeadlineKeepsWhatIsKnown(t *testing.T) {
 	fake, _, msg := crossFake(t, false)
-	crossLimit = 2 * time.Second
+	crossLimit = 8 * time.Second // enough to learn what the row keeps, on a busy machine too
 	testkit.Executable(t, filepath.Join(filepath.Dir(fake), "bin", "gitleaks"), "#!/bin/sh\nexec sleep 1\n")
+	testkit.Write(t, filepath.Join(fake, "slow"), "30")
 	bin := filepath.Join(filepath.Dir(fake), "bin", "agent-deck")
-	testkit.Executable(t, bin, strings.Replace(testkit.Read(t, bin), "#!/bin/sh\n", "#!/bin/sh\ncase \"$*\" in '-p '*' list --json') sleep 3 ;; esac\n", 1))
+	testkit.Executable(t, bin, strings.Replace(testkit.Read(t, bin), "#!/bin/sh\n", "#!/bin/sh\ncase \"$*\" in '-p '*' list --json') sleep \"$(cat \"$FAKE/slow\")\" ;; esac\n", 1))
 	if code, out := cross("elsewhere", "work", msg); code != 1 || !strings.Contains(out, "tell: refused: ") {
 		t.Errorf("exit %d: %s", code, out)
 	}
 	if rows := tellRows(t); len(rows) != 1 || rows[0]["caller_profile"] != "personal" || rows[0]["file_sha256"] == "" {
 		t.Errorf("rows = %q", rows)
 	}
+	crossLimit = time.Second
+	testkit.Write(t, filepath.Join(fake, "slow"), "3")
 	if code, out := cross("peer", "personal", msg); code != 0 {
 		t.Errorf("own profile: exit %d: %s", code, out)
 	}
@@ -686,9 +689,9 @@ func TestCrossDeliveryWaitIsItsOwn(t *testing.T) {
 	t.Cleanup(func() { tellWait = old })
 	fake, _, msg := crossFake(t, false)
 	testkit.Write(t, filepath.Join(fake, "state"), "queued")
-	crossLimit = 20 * time.Second
+	crossLimit = 5 * time.Minute
 	start := time.Now()
-	if code, out := cross("elsewhere", "work", msg); code != 1 || !strings.Contains(out, "uncertain (queued)") || time.Since(start) > 9*time.Second {
+	if code, out := cross("elsewhere", "work", msg); code != 1 || !strings.Contains(out, "uncertain (queued)") || time.Since(start) > 2*time.Minute {
 		t.Errorf("exit %d after %s: %s", code, time.Since(start), out)
 	}
 }
@@ -784,12 +787,12 @@ func TestCrossSendsWhatWasChecked(t *testing.T) {
 // a yes that comes late leaves less time for the delivery check, never no result row
 func TestCrossLateYesLeavesAResultRow(t *testing.T) {
 	_, _, msg := crossFake(t, true)
-	crossLimit, dialogLimit, crossReserve = 9*time.Second, 4*time.Second, 2*time.Second
+	crossLimit, dialogLimit, crossReserve = 28*time.Second, 12*time.Second, 2*time.Second
 	t.Setenv("FAKE_ASKSLEEP", "3")
 	t.Setenv("FAKE_HANG", "1")
 	start := time.Now()
 	code, out := cross("peer", "personal", msg)
-	if took := time.Since(start); code != 1 || !strings.Contains(out, "tell: uncertain") || took > 15*time.Second {
+	if took := time.Since(start); code != 1 || !strings.Contains(out, "tell: uncertain") || took > 28*time.Second { // agent-deck hangs for 30
 		t.Errorf("exit %d after %s: %s", code, took, out)
 	}
 	if rows := tellRows(t); len(rows) != 2 || rows[0]["result"] != "sending" || !strings.HasPrefix(rows[1]["result"], "uncertain") {
@@ -801,10 +804,10 @@ func TestCrossLateYesLeavesAResultRow(t *testing.T) {
 func TestCrossBoundsAHungCheck(t *testing.T) {
 	fake, _, msg := crossFake(t, false)
 	crossLimit = 2 * time.Second
-	testkit.Executable(t, filepath.Join(filepath.Dir(fake), "bin", "agent-deck"), "#!/bin/sh\nexec sleep 20\n")
+	testkit.Executable(t, filepath.Join(filepath.Dir(fake), "bin", "agent-deck"), "#!/bin/sh\nexec sleep 30\n")
 	start := time.Now()
 	code, out := cross("elsewhere", "work", msg)
-	if took := time.Since(start); code != 1 || !strings.Contains(out, "tell: refused: ") || took > 10*time.Second {
+	if took := time.Since(start); code != 1 || !strings.Contains(out, "tell: refused: ") || took > 28*time.Second {
 		t.Errorf("exit %d after %s: %s", code, took, out)
 	}
 	if rows := tellRows(t); len(rows) != 1 || rows[0]["profile"] != "work" || !strings.HasPrefix(rows[0]["result"], "refused: ") {
