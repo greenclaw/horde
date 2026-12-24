@@ -91,7 +91,7 @@ Horde also needs the programs below. `horde install` names each one it does not 
 | [agent-deck](https://github.com/asheshgoplani/agent-deck), tmux | launching and messaging executor sessions |
 | sqlite3 | only for `horde status` on Antigravity executors |
 
-`horde install` writes the `delegate` skill to `<claude dir>/skills/delegate` and merges the five hooks below into `<claude dir>/settings.json` (`<claude dir>` is `--claude-dir`, else `$CLAUDE_CONFIG_DIR`, else `~/.claude`). A binary that is not on your `PATH` is copied to `~/.local/bin` (or `--dir`). Your other settings and hooks stay, a changed settings file is backed up next to it first, and a skill you edited is left alone. It writes no settings, and prints the hooks instead, with `--print-only`, when the settings file is not a JSON object, and when your managed settings set `allowManagedHooksOnly`.
+`horde install` writes the `delegate` skill to `<claude dir>/skills/delegate` and merges the five hooks below into `<claude dir>/settings.json` (`<claude dir>` is `--claude-dir`, else `$CLAUDE_CONFIG_DIR`, else `~/.claude`). A binary that is not on your `PATH` is copied to `~/.local/bin` (or `--dir`). Your other settings and hooks stay, a changed settings file is backed up next to it first, and a skill you edited is moved to `skill-backup/` in Horde's data directory before the new one takes its place. It writes no settings, and prints the hooks instead, with `--print-only`, when the settings file is not a JSON object, and when your managed settings set `allowManagedHooksOnly`.
 
 <details>
 <summary>The five hooks it registers</summary>

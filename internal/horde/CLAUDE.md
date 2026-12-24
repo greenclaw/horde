@@ -6,7 +6,7 @@ CLI router, repository setup, dispatcher sandbox, owner consent windows, cross-p
 
 - `main.go`: CLI router, `init` core, embedded templates (`HORDE.md`, `profile.md`, `brief.md`); `Main`, `run`, `initRepo`, `initRepoAsk`.
 - `repos.go`, `init_profile.go`: `horde init [dir] | --all`, `<data dir>/repos` registry, profile derivation, terminal questions; `runInit`, `initAll`, `register`, `deriveLines`, `topLevelOpen`, `askProfile`.
-- `install.go`, `install_skill.go`, `install_check.go`, `install_settings.go`: `horde install`, binary copy/keep, `delegate` skill install, program checks, user `settings.json` hook merge; `runInstall`, `planSkill`, `checkPrograms`, `planSettings`.
+- `install.go`, `install_skill.go`, `install_check.go`, `install_settings.go`: `horde install`, binary copy/keep, `delegate` skill install, program checks, user `settings.json` hook merge; `runInstall`, `installSkill`, `checkPrograms`, `planSettings`.
 - `commit.go`, `commit_from.go`: `horde commit`, post-accept edits or `--from <dir>` committed in the task's tree with safe git config; `runCommit`, `planFrom`.
 - `profile_cmd.go`: `horde profile set`, rewrites one profile key (guarded keys through the owner's window); `runProfile`, `profileAsk`.
 - `docker.go`: `horde docker list | stop | remove`, project-scoped Docker cleanup by profile patterns; `runDocker`, `dockerDo`, `dockerPatterns`.
