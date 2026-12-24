@@ -112,8 +112,9 @@ func beckName(args []string, i int) (part string, next int, ok bool) {
 // quoted or escaped (double quotes, $name, |, ; and > inside single quotes do match); a subagent's Bash honours the same entries. So there is no "git -C" entry: the beck fetches and pushes in the
 // tree itself (a sandboxed git -C fetch or push still reaches the remote through allowRead ~/.ssh), and a profile value with
 // a backtick or $( goes through horde profile set --value-file, a feedback text through horde feedback --file.
-// A running dispatcher picks up a new binary's beckExcluded entries (and an updated role text, including the Docker
-// sentence from beckPlanFirst) only at its next start or `horde dispatcher --on`.
+// A new binary's beckExcluded entries (and an updated role text, including the Docker sentence from beckPlanFirst) reach
+// the files of an existing dispatcher at its next start, at `horde dispatcher --on` and at `horde init --all`
+// (beckRefresh), which horde's ship and the documented update run; a running session takes them for certain after a restart.
 var beckExcluded = []string{
 	"horde report *", "horde ship *", "horde close *", "horde done *", "horde adopt *", "horde tasks *", "horde status *",
 	"horde send *", "horde take *", "horde feedback *", "horde remind *", "horde launch *", "horde spawn *", "horde allow *", "horde tell *", "horde digest *", "horde version",
@@ -215,6 +216,8 @@ type beckMode struct {
 	window bool
 	// horde profile set's window: the profile as it would be, planned instead of the file on disk; "" for the file
 	text string
+	// horde init --all only (beckRefresh): the config directories whose settings are denied, in this order; nil for beckConfigDirs
+	configDirs []string
 }
 
 // beckCacheRoot is the directory the sandbox lets a dispatcher write (probed 2026-12-18); the same form on every platform.
@@ -360,7 +363,11 @@ func beckPlanFirst(main string, m beckMode) (beckPlan, error) {
 	if err != nil {
 		return p, err
 	}
-	out, err := json.MarshalIndent(beckSettings(main, dir, deny, others), "", "  ")
+	configDirs := m.configDirs
+	if configDirs == nil {
+		configDirs = beckConfigDirs()
+	}
+	out, err := json.MarshalIndent(beckSettings(main, dir, deny, others, configDirs), "", "  ")
 	if err != nil {
 		return p, err
 	}
@@ -477,9 +484,9 @@ func beckMatches(entries []string, name string) bool {
 // worktree under .worktrees/ (the sandbox covers Bash and what it starts, the Edit deny rules cover Edit, Write and
 // NotebookEdit), and so are the main checkout's git hooks and config and the restriction's own inputs: the profile and
 // <data dir>/beck. others (beckOthers) are closed to the file tools only: the sandbox's write list already refuses a shell
-// write there. It reopens only ~/.ssh (allowRead), premise-check.json (allowWrite), and enables
+// write there. The settings files of configDirs are denied to both. It reopens only ~/.ssh (allowRead), premise-check.json (allowWrite), and enables
 // enableWeakerNetworkIsolation (macOS trust service for gh); env sets HORDE_BECK_REPO, UV_CACHE_DIR and GOCACHE.
-func beckSettings(main, beckDir string, closed, others []string) map[string]any {
+func beckSettings(main, beckDir string, closed, others, configDirs []string) map[string]any {
 	var deny, edit []string
 	for _, tree := range []string{main, filepath.Join(main, ".worktrees", "*")} {
 		for _, e := range closed {
@@ -493,7 +500,7 @@ func beckSettings(main, beckDir string, closed, others []string) map[string]any 
 		s := filepath.Join(tree, ".claude", "settings*.json")
 		deny, edit = append(deny, s), append(edit, "Edit(/"+s+")")
 	}
-	for _, dir := range beckConfigDirs() {
+	for _, dir := range configDirs {
 		s := filepath.Join(dir, "settings*.json")
 		deny, edit = append(deny, s), append(edit, "Edit(/"+s+")")
 	}
@@ -774,10 +781,11 @@ func runBeck(args []string, stdout, stderr io.Writer) int {
 // beckStart checks the tree and the profile, writes the settings and launches the beck of main titled title in abs with the
 // extra agent-deck flags pass (or only prints the settings path), in the agent-deck profile deck.CallerProfile resolves
 // from profileFlag (foreign: main is another repository, horde spawn; restart: its --restart). Shared by horde beck and horde spawn.
-// For a non-foreign start, an existing session titled <repo>[-<part>]-dispatcher or -beck (any state, beckTitled) is
+// For a non-foreign start, an existing session titled <repo>[-<part>]-dispatcher or -beck (any state) is
 // refused with the stop/remove/restart hint, naming horde tell --profile (never raw agent-deck session send) when the
 // caller is in another profile; a message flag (beckMessage) across profiles is also refused. Before launching, it prints
-// beckWarnLeads warnings for other live non-executor coordinators in the repository.
+// beckWarnLeads warnings for other live non-executor coordinators in the repository. The session starts in beckGroup's
+// agent-deck group, unless pass names another (agent-deck takes the last -g).
 func beckStart(main, abs, title, profileFlag string, foreign, restart bool, pass []string, settingsOnly bool, stdout, stderr io.Writer, fail func(string, ...any) int) int {
 	abs = repo.RealPath(abs)
 	if abs != main && !strings.HasPrefix(abs, filepath.Join(main, ".worktrees")+string(filepath.Separator)) {
@@ -812,10 +820,12 @@ func beckStart(main, abs, title, profileFlag string, foreign, restart bool, pass
 	// agent-deck silently drops a launch whose title exists (any state): a handover would be lost behind exit 0; a beck
 	// started before the rename still runs under its old title, and a second coordinator must not join it
 	old := strings.TrimSuffix(title, "-dispatcher") + "-beck"
-	found, err := beckTitled(profile, title, old)
+	rows, err := beckRows(profile)
 	if err != nil {
 		return fail("%v", err)
 	}
+	group := beckGroup(main, rows)
+	found := slices.DeleteFunc(rows, func(r beckRow) bool { return r.Title != title && r.Title != old })
 	if foreign && len(found) > 0 { // horde spawn: pass is -message-file <file>
 		return spawnExisting(p, found, pass[1], crossing, restart, stdout, stderr, fail)
 	}
@@ -839,7 +849,7 @@ func beckStart(main, abs, title, profileFlag string, foreign, restart bool, pass
 		return fail("%v", err)
 	}
 	beckWarnLeads(main, profile, stdout)
-	launch := append([]string{"launch", "-c", "claude", "-t", title, "-g", filepath.Base(main),
+	launch := append([]string{"launch", "-c", "claude", "-t", title, "-g", group,
 		"-model", "opus", "-effort", "high", "-no-parent", "-json", "-extra-arg", "--settings", "-extra-arg", p.settings,
 		"-instructions-file", p.role}, pass...)
 	out, err := deck.Run(".", deck.DeckArgs(profile, append(launch, abs)...)...)
@@ -876,6 +886,7 @@ type beckRow struct {
 	ID        string   `json:"id"`
 	Title     string   `json:"title"`
 	Path      string   `json:"path"`
+	Group     string   `json:"group"`
 	Tool      string   `json:"tool"`
 	Status    string   `json:"status"`
 	Substate  string   `json:"substate"`
@@ -892,10 +903,31 @@ func (r beckRow) live() (bool, error) {
 	return (&deck.Deck{Profiles: map[string]deck.DeckProfile{}, Reread: true}).Live(r.session())
 }
 
-// beckTitled are the sessions of profile, in any state, with one of titles.
-func beckTitled(profile string, titles ...string) ([]beckRow, error) {
-	rows, err := beckRows(profile)
-	return slices.DeleteFunc(rows, func(r beckRow) bool { return !slices.Contains(titles, r.Title) }), err
+// beckGroup is the agent-deck group a dispatcher of main starts in: the one all of main's sessions in rows share (path in
+// the main checkout or a tree under it, any state; a repository nested there is another one), else the directory name. A
+// group agent-deck gives by default says nothing about the repository: for a path the parent folder's name, for a tree in
+// the hidden .worktrees its own name (extractGroupPath in agent-deck's source, read 2026-12-24); an executor inherits its
+// lead's, so main's default counts for a tree too.
+func beckGroup(main string, rows []beckRow) string {
+	group, own := "", filepath.Base(main)
+	for _, r := range rows {
+		p := repo.RealPath(r.Path)
+		if p != main && !strings.HasPrefix(p, main+string(filepath.Separator)) {
+			continue
+		}
+		if at, _ := repo.MainCheckout(p); !repo.SamePath(at, main) {
+			continue
+		}
+		if r.Group == "" || group != "" && r.Group != group ||
+			slices.Contains([]string{filepath.Base(filepath.Dir(main)), filepath.Base(filepath.Dir(r.Path)), filepath.Base(r.Path)}, r.Group) {
+			return own
+		}
+		group = r.Group
+	}
+	if group == "" {
+		return own
+	}
+	return group
 }
 
 // beckRows are the sessions of profile, in any state.

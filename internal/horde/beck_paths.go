@@ -73,6 +73,11 @@ func beckTreeNames(main, rel string) ([]string, error) {
 	return names, nil
 }
 
+// beckUnsorted is the refusal for tracked top-level entries neither list names, which horde dispatcher --on sorts.
+type beckUnsorted string
+
+func (e beckUnsorted) Error() string { return string(e) }
+
 // beckDenies are the paths, relative to a tree root, a beck may not write: every Code dirs entry, and every top-level
 // entry on disk (main checkout and .worktrees trees) that is not tracked and that Open dirs does not list (closed by
 // default; such an entry never refuses a start, caches come and go). A tracked entry in neither list refuses, as before.
@@ -200,7 +205,7 @@ func beckClassify(main, profile string, code, open []string, m beckMode) (addCod
 	refusal := fmt.Sprintf("top-level entries in neither Code dirs nor Open dirs of %s (a new code dir would stay open): %s", profile, strings.Join(names, ", "))
 	switch {
 	case !m.classify:
-		return nil, nil, errors.New(refusal)
+		return nil, nil, beckUnsorted(refusal)
 	case os.Getenv("HORDE_BECK_REPO") != "" && !m.window:
 		return nil, nil, fmt.Errorf("%s; HORDE_BECK_REPO is set, so the caller is a dispatcher, which never classifies entries: the owner runs horde dispatcher", refusal)
 	}
@@ -223,7 +228,7 @@ func beckClassify(main, profile string, code, open []string, m beckMode) (addCod
 
 // beckOthers are the rule paths outside main a dispatcher's file tools may not write: the main checkout of every
 // repository in the horde registry and every other directory beside main, symlinks resolved, each once, as <dir>/**. They
-// are read at a start and at --on, so a repository registered later is open until the next one; a repository elsewhere
+// are read at a start, at --on and at horde init --all, so a repository registered later is open until the next one; a repository elsewhere
 // that horde does not know stays open. What the dispatcher itself writes stays open: main (its own lists decide there),
 // Claude Code's config directory with its memory, the premise record and its caches; inside these only another
 // repository's checkout is closed. A directory that holds one of them is
