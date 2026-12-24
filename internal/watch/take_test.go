@@ -118,6 +118,9 @@ func TestTakeHoldChecksKnownEvent(t *testing.T) {
 
 	// Corrupt claim file for an unknown id is refused and left unchanged.
 	badClaim := filepath.Join(r.home, "claims", "fb-0000000000.json")
+	if err := os.MkdirAll(filepath.Dir(badClaim), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	testkit.Write(t, badClaim, "{bad")
 	takeCode, takeOut := horde(t, "take", "fb-0000000000")
 	holdCode, holdOut := horde(t, "take", "--hold", "fb-0000000000")
