@@ -160,8 +160,8 @@ func TestPassCarriesFromTheHeadItRanOn(t *testing.T) {
 }
 
 // The line for a lead check lets a run the accepted claim proves count (t:#354), on the claimed head: not for smoke and
-// docs, not on a regenerated merge, where horde gate --record refuses that head, and not after a fail the lead recorded on
-// the claimed head or a tip of it: that run is older than the fail.
+// docs, not on a regenerated merge, where horde gate --record refuses that head, and not after any fail the lead recorded,
+// on whatever head: that run may be older than the fail.
 func TestAwaitingTakesTheClaimsRun(t *testing.T) {
 	_, tree := testkit.Repo(t)
 	commit := func(msg string) string {
