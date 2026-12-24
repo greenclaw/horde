@@ -701,16 +701,35 @@ func ExecutorSession(tree, claude, id string, byBranch bool, treeDesc string) (D
 			return none, fmt.Errorf("agent-deck session %s is in %s, not in %s", none.ID, none.Path, treeDesc)
 		}
 	}
-	// a session below the tree loses its directory with it; a main checkout (a subagent's tree) is never removed, and the
-	// worktrees below it are other sessions' trees
-	at, _ := repo.CheckoutAt(tree)
-	isMain := at != "" && repo.SamePath(at, tree)
 	for _, s := range all {
-		if s.ID != none.ID && (repo.SamePath(s.Path, tree) || !isMain && filepath.IsAbs(s.Path) && repo.Within(tree, s.Path)) {
+		if s.ID != none.ID && repo.SamePath(s.Path, tree) {
 			return none, fmt.Errorf("agent-deck session %s (%s) also uses %s", s.ID, s.Title, tree)
 		}
 	}
 	return none, nil
+}
+
+// TreeInUse is the error that names a session other than own, not stopped, whose directory is tree or below it: it
+// loses that directory when horde done removes the tree. One in error counts, and so does one whose state cannot be read.
+func TreeInUse(tree, own string) error {
+	var all []DeckSession
+	if err := ListAll(&all); err != nil {
+		return err
+	}
+	d := &Deck{All: all, Profiles: map[string]DeckProfile{}, ErrorStands: func(string, bool) bool { return false }}
+	for _, s := range all {
+		if s.ID == own || !filepath.IsAbs(s.Path) || !repo.Within(tree, s.Path) {
+			continue
+		}
+		live, err := d.Live(s)
+		if err != nil {
+			return fmt.Errorf("agent-deck session %s (%s) is in %s, and whether it is stopped is unknown: %w", s.ID, s.Title, s.Path, err)
+		}
+		if live {
+			return fmt.Errorf("agent-deck session %s (%s) also uses %s: it is in %s", s.ID, s.Title, tree, s.Path)
+		}
+	}
+	return nil
 }
 
 // TmuxPaneInTree returns a session with a pane at or below tree, including panes agent-deck no longer lists.

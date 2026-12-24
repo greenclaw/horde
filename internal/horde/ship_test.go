@@ -248,7 +248,7 @@ func TestShipSessionModeAlwaysHoldsTheHeadRule(t *testing.T) {
 		"dirty":   {`"head": "` + old + `", "dirty": true`, "the accepted work is at " + old},
 		"no head": {"", "stop-check.json has no head"},
 	} {
-		for _, mode := range []string{"session", ""} { // a brief without a mode is held too
+		for _, mode := range []string{"session", "", "subagent-x", "subagent | session"} { // only an exact subagent is not held
 			_, taskDir, _ := shipFixture(t, shipLabel+"echo DONE")
 			if mode != "" {
 				taskMode(t, taskDir, mode)

@@ -179,9 +179,8 @@ func ShipCommand(profile string) string {
 // ShipCommandNone reports an explicit `none` (labelled or quoted forms included); TODO and an absent line are not.
 func ShipCommandNone(profile string) bool { return strings.EqualFold(shipValue(profile), "none") }
 
-// shipValue is what stands after the key on the Ship command line, minus a trailing HTML comment and nothing else (the
-// shell reads its quotes and parentheses), "" when absent. A quoted none, merge or TODO is that word, and a value that is
-// one Markdown code span is its text: the shell would run the command and then its output as a second one.
+// shipValue is what stands after the key on the Ship command line, minus a trailing HTML comment and one pair of quotes
+// around the whole value (repo.Unquote), "" when absent; no parenthesis or quote inside it is cut.
 func shipValue(profile string) string {
 	data, _ := os.ReadFile(profile)
 	for _, line := range strings.Split(string(data), "\n") {
@@ -194,10 +193,7 @@ func shipValue(profile string) string {
 			return ""
 		}
 		v = strings.TrimSpace(repo.CommentRe.ReplaceAllString(strings.TrimSpace(v), ""))
-		if w := repo.Unquote(v); strings.HasPrefix(v, "`") || strings.EqualFold(w, "none") || w == mergeCommand || strings.HasPrefix(w, "TODO") {
-			return w
-		}
-		return v
+		return repo.Unquote(v)
 	}
 	return ""
 }
@@ -609,12 +605,12 @@ func preShip(taskDir, profile string, stderr io.Writer) (sc report.StopCheck, su
 	return sc, summary, reasons, len(all)
 }
 
-// leadCommits: the brief says Mode: subagent, whose work the lead commits after the stop check. Any other executor
+// leadCommits: the brief says exactly Mode: subagent, whose work the lead commits after the stop check. Any other executor
 // commits itself; a brief that cannot be read or names no mode is held to the head rule too.
 func leadCommits(taskDir string) bool {
 	brief, _ := os.ReadFile(filepath.Join(taskDir, "brief.md"))
 	m := report.ModeRe.FindSubmatch(brief)
-	return m != nil && strings.HasPrefix(string(m[1]), "subagent")
+	return m != nil && string(m[1]) == "subagent"
 }
 
 // headRuleOff: the stop check saw no commit that holds all the work, and the lead makes one after it. Otherwise only the

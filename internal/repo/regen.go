@@ -29,7 +29,7 @@ func ParseRegenerable(profile []byte) (Regenerable, error) {
 		return Regenerable{}, nil
 	}
 	p, c, ok := strings.Cut(v, " -> ")
-	p, c = Unquote(strings.TrimSpace(p)), strings.TrimSpace(c)
+	p, c = Unquote(strings.TrimSpace(p)), Unquote(strings.TrimSpace(c))
 	switch {
 	case !ok:
 		return Regenerable{}, fmt.Errorf("%q has no \" -> \"; write Regenerable: <repo-relative path> -> <command>", v)
