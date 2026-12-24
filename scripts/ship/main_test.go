@@ -102,7 +102,9 @@ exit ${FAKE_MAKE_RC:-0}
 
 const fakeHorde = `#!/bin/sh
 echo "horde $*" >> "$FAKE_LOG"
-case "$1" in version) echo "$FAKE_VERSION";; init) [ "$2" = --all ] && exit ${FAKE_ALL_RC:-0}; exit ${FAKE_INIT_RC:-0};; esac
+case "$1" in version) echo "$FAKE_VERSION";; install) printf 'binary stays at:  x\nskill backup:      /b\nskill installed:   /s\nworkflow up to date: /w\n{"hooks": 1}\n'
+  [ -n "$FAKE_HORDE_INSTALL_RC" ] && { echo "horde: no backup" >&2; exit "$FAKE_HORDE_INSTALL_RC"; }; exit 0;;
+init) [ "$2" = --all ] && exit ${FAKE_ALL_RC:-0}; exit ${FAKE_INIT_RC:-0};; esac
 `
 
 // rig puts fake gh, git, make and horde first on PATH and a clock that only sleep advances.
@@ -553,6 +555,34 @@ func TestMakeInstallFails(t *testing.T) {
 	r := newRig(t)
 	t.Setenv("FAKE_MAKE_RC", "2")
 	r.do(2, "INSTALL FAILED")
+}
+
+// The skill follows the binary: the installed horde installs it, once it is proven to be the merged commit. It comes last,
+// so a skills directory that cannot be written stops nothing else.
+func TestShipRefreshesTheSkill(t *testing.T) {
+	r := newRig(t)
+	out := r.do(0, "DONE")
+	var horde []string
+	for _, l := range r.calls() {
+		if strings.HasPrefix(l, "horde ") {
+			horde = append(horde, strings.Fields(l)[1])
+		}
+	}
+	if want := []string{"version", "init", "init", "install"}; !slices.Equal(horde, want) {
+		t.Errorf("horde calls %v, want %v", horde, want)
+	}
+	if !strings.Contains(out, "skill backup:      /b\nskill installed:   /s\nworkflow up to date: /w\n") || strings.Contains(out, "hooks") || strings.Contains(out, "binary stays") {
+		t.Errorf("want the skill and workflow lines of horde install and no other:\n%s", out)
+	}
+}
+
+func TestFailingSkillInstallIsNotDone(t *testing.T) {
+	r := newRig(t)
+	t.Setenv("FAKE_HORDE_INSTALL_RC", "1")
+	out := r.do(2, "INSTALL FAILED (horde install)")
+	if !strings.Contains(out, "horde: no backup") || !strings.Contains(out, "binary stays") || r.count("horde init") != 2 {
+		t.Errorf("%s", out)
+	}
 }
 
 func TestInstalledVersionDiffers(t *testing.T) {

@@ -23,14 +23,14 @@ import (
 const profileUsage = "usage: horde profile set <key> <value...>|--value-file <file> [--dir <dir>]\n       a key that needs the owner's yes " + timeoutHint
 
 // profileGuarded are the keys no agent sets on its own word: the owner's yes in a window does (profileAsk), whoever calls.
-// opens is what the window says of the key. Ship command none or merge and Regenerable none run no command,
+// opens is what the window says of the key. Ship command none or merge and Regenerable none run no command (pr-merge merges on GitHub, so it asks),
 // Post-accept paths none and Docker none only narrow: these need no window in the caller's own repository.
 // Dispatcher and Beck are no such keys: horde dispatcher and horde allow set them.
 var profileGuarded = []struct{ key, opens string }{
 	{"Docker", "The names a dispatcher of this repository may stop and remove in Docker: containers and images, and the volumes and networks of task trees. Docker is shared by every project on this machine, and a removed volume cannot be brought back."},
 	{"Post-accept paths", "Changes to these paths made after acceptance ship without a review."},
 	{"Regenerable", "horde gate runs this command outside the dispatcher's sandbox and commits the file it rebuilds."},
-	{"Ship command", "horde ship runs this command outside the dispatcher's sandbox to ship accepted work."},
+	{"Ship command", "horde ship runs this command outside the dispatcher's sandbox to ship accepted work. The value pr-merge is no command: horde itself waits for the checks and merges the accepted pull request on GitHub."},
 	{"Code dirs", "The entries a dispatcher may not write. What is taken out of this list can become open to it."},
 	{"Open dirs", "The entries a dispatcher may write, without an executor or a review."},
 }
@@ -373,7 +373,7 @@ func profileAsk(c profileChange, stdout, stderr io.Writer) int {
 	}
 	if x.restart {
 		told := make(chan string, 1)
-		go func() { told <- profileRestarts(c.main, r.profile, r.me) }()
+		go func() { told <- profileRestarts("profile", c.main, r.profile, r.me) }()
 		select {
 		case s := <-told:
 			fmt.Fprint(stdout, s)
@@ -493,11 +493,12 @@ func sessionOwn(main string, me tellRow) bool {
 
 // profileRestarts names the live dispatchers of main, which run with the settings from before the change, and who restarts
 // them: horde spawn --restart refuses the caller's own repository and another agent-deck profile. me is empty for a terminal.
-func profileRestarts(main, profile string, me tellRow) string {
+// Each line starts with prefix. "For certain": whether a live session reads a changed --settings file by itself is not checked.
+func profileRestarts(prefix, main, profile string, me tellRow) string {
 	owner := "the owner runs horde dispatcher --on " + beckQuote(main)
 	d, sessions, err := beckSessions(main, "", "", false)
 	if err != nil {
-		return fmt.Sprintf("profile: the sessions could not be listed: a running dispatcher there needs a restart: %s\n", owner)
+		return fmt.Sprintf("%s: the sessions could not be listed: a running dispatcher there takes the new settings for certain after a restart: %s\n", prefix, owner)
 	}
 	own := spawnOwn(main) != "" || sessionOwn(main, me)
 	var out strings.Builder
@@ -518,10 +519,10 @@ func profileRestarts(main, profile string, me tellRow) string {
 		if own {
 			how = fmt.Sprintf("a coordinator of another repository runs %s, or %s", how, owner)
 		}
-		fmt.Fprintf(&out, "profile: dispatcher session %s (%s) takes the new settings only with a restart: %s\n", s.Title, s.ID, how)
+		fmt.Fprintf(&out, "%s: dispatcher session %s (%s) takes the new settings for certain after a restart: %s\n", prefix, s.Title, s.ID, how)
 	}
 	if elsewhere {
-		fmt.Fprintf(&out, "profile: a dispatcher there in another agent-deck profile takes the new settings only with a restart: %s\n", owner)
+		fmt.Fprintf(&out, "%s: a dispatcher there in another agent-deck profile takes the new settings for certain after a restart: %s\n", prefix, owner)
 	}
 	return out.String()
 }

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/greenclaw/horde/internal/gate"
 	"github.com/greenclaw/horde/internal/testkit"
 )
 
@@ -91,6 +92,9 @@ func TestGateRegenOnAGoneBase(t *testing.T) {
 				!strings.Contains(out, ": run horde gate --record again once origin can be read") {
 				t.Fatalf("record, unreadable origin: %d %s", code, out)
 			}
+			if whys, _ := gate.LeadCheckRefusals(r.taskDir, r.mainDir, claimed, head, true, nil); len(whys) != 1 || !strings.HasSuffix(whys[0], "; run horde ship again once origin can be read") {
+				t.Errorf("refusals, unreadable origin: %q", whys)
+			}
 			testkit.Git(t, r.mainDir, "remote", "set-url", "origin", url)
 			if code, out := r.record("smoke", "pass", "ok\n"); code != 0 || !strings.Contains(out, "gate: recorded smoke pass on "+claimed[:7]) {
 				t.Fatalf("record: %d %s", code, out)
@@ -142,6 +146,41 @@ func TestGateUnprovenGoneBaseStopsForTheLead(t *testing.T) {
 	// reviewer F1 of d553e08: the lead ships by hand, so the clean verdict's notes come with the stop
 	if !strings.Contains(out, "gate: note: docs edits after acceptance (docs/**) go in with horde commit ") {
 		t.Errorf("no clean notes before the stop:\n%s", out)
+	}
+}
+
+// A Base branch that was never pushed and whose commit no task holds (lead 2026-12-24): every form of horde ship goes to
+// main and says that the merge is not proven; the gate never ships it by itself.
+const loneNote = "base: wip is gone from origin; merge into main not proven (a squash?): using main"
+
+func TestShipOnANeverPushedBase(t *testing.T) {
+	r := newQueueRig(t, queueShip)
+	b := r.taskOn("B", "b.txt", "b\n", "wip", commitFiles(t, r.main, map[string]string{"x.txt": "x\n"}, "not pushed"))
+	testkit.Git(t, r.main, "push", "-q", "origin", "task/B")
+	testkit.Write(t, filepath.Join(r.fake, "pr7.branch"), "task/B")
+	testkit.Write(t, filepath.Join(r.fake, "pr7.base"), "main")
+	for _, args := range [][]string{{"ship", "--check", b.dir}, {"ship", "--keep", b.dir, "7"}, {"ship", b.dir}} {
+		if code, out := horde(t, args...); code != 0 || strings.Count(out, loneNote+"\n") != 1 {
+			t.Errorf("%v: %d %s", args, code, out)
+		}
+	}
+}
+
+func TestGateNeverPushedBaseStopsForTheLead(t *testing.T) {
+	r := newShipGateRig(t, shipOn)
+	bare := filepath.Join(t.TempDir(), "origin.git")
+	testkit.Git(t, r.mainDir, "clone", "-q", "--bare", r.mainDir, bare)
+	testkit.Git(t, r.mainDir, "remote", "add", "origin", bare)
+	wip := r.commitInWorktree("x.txt", "x\n", "not pushed")
+	r.commitInWorktree("w.txt", "w\n", "feat: w")
+	brief := filepath.Join(r.taskDir, "brief.md")
+	testkit.Write(t, brief, strings.Replace(testkit.Read(t, brief), "Base: main @ "+r.baseSHA, "Base: wip @ "+wip, 1))
+	r.baseSHA = wip
+	r.claim(0)
+	r.answered()
+	code, out, last := r.gate()
+	if code != 3 || !strings.HasPrefix(last, "gate: lead decides ("+loneNote+"; nothing ships on an unproven base: ") || r.shipLog() != "" {
+		t.Fatalf("%d %s", code, out)
 	}
 }
 

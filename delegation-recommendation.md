@@ -318,9 +318,9 @@ Stop and report what is missing. Do not mock, substitute or guess.
   "branch": "task/BILL-142", "head_sha": "abc123",
   "summary": "2-4 sentences",
   "stages": [
-    {"name": "spec_vs_code",  "status": "done", "evidence": "2 amendments, see deviations"},
+    {"name": "spec_vs_code",  "status": "done"},
     {"name": "implement",     "status": "done"},
-    {"name": "completeness",  "status": "done", "evidence": "every spec item mapped to code, call site and test"},
+    {"name": "completeness",  "status": "done"},
     {"name": "gate",          "status": "done"},
     {"name": "smoke",         "status": "skipped", "reason": "owner: lead after integration"}
   ],
@@ -334,14 +334,13 @@ Stop and report what is missing. Do not mock, substitute or guess.
   "shared_file_requests": [],
   "out_of_scope_failures": [],
   "residual_risk": "No test for concurrent webhook retries",
-  "reading_list": ["apps/billing/services.py", "docs/specs/<spec>.md"],
   "lessons": ["Brief did not say which serializer is the read one"]
 }
 ```
 
 In subagent mode `branch` and `head_sha` are empty, and the checks are tied to the lead's tree. The executor does not write the stages the lead owns (plan critique, package review) into the report.
 
-`reading_list` is the list of files for the reviewer (4.5). `lessons` is input for the learning loop (6.3).
+`lessons` is input for the learning loop (6.3).
 
 The lead's acceptance:
 
@@ -365,10 +364,10 @@ flowchart TD
 |---|---|---|
 | Target | The package diff and `brief.md` | Executor and lead |
 | Claims | Three report fields: `decisions_made`, `deviations`, `residual_risk`, marked "check" | Executor |
-| Reading list | `reading_list` from the report plus files the lead added | Both |
+| Reading list | Files the lead added | Lead |
 | Standard | The project's criteria file: what counts as a defect in this project | Project |
 
-The executor influences what the reviewer reads, and does not influence the criteria. A decision the executor did not write into the report, the reviewer will see only in the diff.
+The executor influences which claims the reviewer checks, and does not influence the criteria. A decision the executor did not write into the report, the reviewer will see only in the diff.
 
 Rules taken from the same source [EGM]:
 
@@ -470,7 +469,7 @@ Delegation multiplies tokens by 4–15 times by vendor estimates [synthesis R8].
 
 **2. Which model for which role?** By task class, table 4.2. `opus` stays where it is measurably better than `sonnet`; the measurements of 2026-11-24 found one such class, plan critique in a large working repository. The reviewer and the executor of hard tasks keep `opus` until a measurement on a seeded corpus. `haiku` is allowed for mechanical work.
 
-**3. What must the report contain?** The schema from 4.4. The report attests the executor's stages, gives the check commands with their commit, and separately lists what needs judgement: decisions, deviations, requests for shared files, residual risk. Two new fields: the reading list for the reviewer and the lessons for the learning loop.
+**3. What must the report contain?** The schema from 4.4. The report attests the executor's stages, gives the check commands with their commit, and separately lists what needs judgement: decisions, deviations, requests for shared files, residual risk. One new field: the lessons for the learning loop.
 
 **4. What does the script enforce, and what stays an instruction?** The script: model and effort at launch, the presence of the methodology and the owners in the brief, the report schema, the match of checks against the run ledger. The instruction: everything from 4.8. The hook checks the form of a stage, not its quality; a fresh reviewer and `dev-review-gate` catch quality. Basis: [D-bp], [GT-WIT], [OAI-HE], [CU-SELF].
 

@@ -140,7 +140,7 @@ func TestDeriveProfileNodeAndShipWatch(t *testing.T) {
 }
 
 func TestInstallBinarySkillAndHooksJSON(t *testing.T) {
-	_, worktree, skillDir := hordeClone(t)
+	_, worktree, _ := hordeClone(t)
 
 	fakeBin := filepath.Join(t.TempDir(), "fake-horde")
 	testkit.Write(t, fakeBin, "#!/bin/sh\necho fake\n")
@@ -184,15 +184,9 @@ func TestInstallBinarySkillAndHooksJSON(t *testing.T) {
 		t.Errorf("unexpected files in binDir: %v", entries)
 	}
 
-	// Skill symlink points to main checkout's skills/delegate even when run from worktree.
+	// In a clone too the skill is a copy of the binary's, not a link to the checkout.
 	skillDst := filepath.Join(claudeDir, "skills", "delegate")
-	target, err := os.Readlink(skillDst)
-	if err != nil {
-		t.Fatalf("skill symlink missing: %v", err)
-	}
-	if target != skillDir {
-		t.Errorf("symlink target = %q, want %q", target, skillDir)
-	}
+	wantCurrentSkill(t, skillDst)
 
 	// Output contains paths and valid hooks JSON snippet.
 	stdout := out.String()
@@ -210,6 +204,9 @@ func TestInstallBinarySkillAndHooksJSON(t *testing.T) {
 	if got := parsed.Hooks.SessionStart[0].Hooks[0].Command; got != binDst+" hook session-start" {
 		t.Errorf("SessionStart command = %q", got)
 	}
+	if got := parsed.Hooks.PreToolUse; len(got) != 1 || got[0].Matcher != "Agent" || got[0].Hooks[0].Command != binDst+" hook pre-tool" {
+		t.Errorf("PreToolUse = %+v", got)
+	}
 	if got := parsed.Hooks.PostToolUse[0].Matcher; got != "Bash" {
 		t.Errorf("PostToolUse matcher = %q", got)
 	}
@@ -226,7 +223,7 @@ func TestInstallBinarySkillAndHooksJSON(t *testing.T) {
 		t.Errorf("SubagentStop command = %q", got)
 	}
 
-	// Re-running install updates an existing symlink cleanly.
+	// A second run over the first one's files.
 	out.Reset()
 	errb.Reset()
 	if code := run([]string{"install", "--dir=" + binDir, "--claude-dir=" + claudeDir}, &out, &errb); code != 0 {
@@ -234,7 +231,7 @@ func TestInstallBinarySkillAndHooksJSON(t *testing.T) {
 	}
 }
 
-func TestInstallRejectsBadArgsAndAForeignSkillInTheClone(t *testing.T) {
+func TestInstallRejectsBadArgs(t *testing.T) {
 	cases := [][]string{
 		{"install", "--unknown"},
 		{"install", "--dir"},
@@ -267,29 +264,6 @@ func TestInstallRejectsBadArgsAndAForeignSkillInTheClone(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer os.Chdir(oldWD)
-
-	t.Run("non-symlink skill dir refused without writing bin", func(t *testing.T) {
-		mainDir, _, _ := hordeClone(t)
-		if err := os.Chdir(mainDir); err != nil {
-			t.Fatal(err)
-		}
-
-		tmp := t.TempDir()
-		binDir := filepath.Join(tmp, "bin")
-		claudeDir := filepath.Join(tmp, "claude")
-		if err := os.MkdirAll(filepath.Join(claudeDir, "skills", "delegate"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-
-		var out, errb strings.Builder
-		code := run([]string{"install", "--dir", binDir, "--claude-dir", claudeDir}, &out, &errb)
-		if code != 1 || !strings.Contains(errb.String(), "not a symlink") {
-			t.Errorf("non-symlink dir: exit %d, stderr=%q", code, errb.String())
-		}
-		if _, err := os.Stat(filepath.Join(binDir, "horde")); !os.IsNotExist(err) {
-			t.Errorf("refused install must not write binary, stat err = %v", err)
-		}
-	})
 
 	t.Run("relative dir resolves to absolute path in hooks JSON", func(t *testing.T) {
 		mainDir, _, _ := hordeClone(t)

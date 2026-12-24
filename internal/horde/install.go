@@ -196,7 +196,7 @@ type derived struct {
 // deriveLines derives every profile line init can fill from the files in repoRoot, each with its reason. Tests and
 // Lint prefer matching GitHub Actions jobs (deriveCIChecks), falling back to go.mod, pyproject.toml, package.json, or
 // TODO with the omitted marker when no fallback exists. Setup comes from the lock file, Ship command is none with an
-// origin remote and merge otherwise (executable ship scripts are only candidates in the marker), Repository size class
+// origin remote and merge otherwise (pr-merge and executable ship scripts are only candidates in the marker), Repository size class
 // splits at 2000 tracked files, Migrations takes the first tracked migrations/alembic dir, Dispatcher defaults to on,
 // and Code dirs / Open dirs split tracked top-level entries (docs-like open, the rest closed).
 func deriveLines(repoRoot string) []derived {
@@ -266,8 +266,8 @@ func deriveLines(repoRoot string) []derived {
 	add("Executor agent types", "none", "no default")
 	candidates, hasOrigin := shipCandidates(repoRoot)
 	ship, why := "merge", "no origin remote"
-	if hasOrigin {
-		ship, why = "none", "origin remote"
+	if hasOrigin { // pr-merge is only named: a derived value works before anyone has confirmed it
+		ship, why, candidates = "none", "origin remote", append([]string{"pr-merge"}, candidates...)
 	}
 	if len(candidates) > 0 {
 		why += "; candidates to confirm: " + strings.Join(candidates, ", ")
@@ -333,6 +333,7 @@ type hookMatcher struct {
 type hooksSnippet struct {
 	Hooks struct {
 		SessionStart       []hookMatcher `json:"SessionStart"`
+		PreToolUse         []hookMatcher `json:"PreToolUse"`
 		PostToolUse        []hookMatcher `json:"PostToolUse"`
 		PostToolUseFailure []hookMatcher `json:"PostToolUseFailure"`
 		Stop               []hookMatcher `json:"Stop"`
@@ -346,12 +347,12 @@ const remoteNotChecked = "not checked: settings an organisation pushes from the 
 
 // runInstall handles `horde install [--dir <bin-dir>] [--claude-dir <claude-dir>] [--print-only]` from any directory.
 // It copies the running binary into --dir (default ~/.local/bin), or without --dir leaves a `horde` already on PATH
-// (such as go install) in place and points the hooks there; installs the delegate skill (planSkill); and merges
-// horde's five hooks (hordeHooks: 10 s timeout, 60 s for stop) into <claude dir>/settings.json (--claude-dir, else
+// (such as go install) in place and points the hooks there; copies the delegate skill and the review workflows (installShipped); and merges
+// horde's six hooks (hordeHooks: 10 s timeout, 60 s for stop) into <claude dir>/settings.json (--claude-dir, else
 // repo.ClaudeConfigDir). A settings file that is not a JSON object or has invalid hooks fails with the snippet printed
 // and exit 1 before the binary is copied. When managed settings or a macOS configuration-profile plist sets
 // allowManagedHooksOnly true, it writes no settings and prints the snippet for the administrator (exit 0); an
-// unreadable managed file is named and hooks are written anyway. --print-only still installs the binary and skill,
+// unreadable managed file is named and hooks are written anyway. --print-only still installs the binary, skill and workflows,
 // writing no settings. Every exit 0 run ends with pathNote (when needed), checkPrograms lines, and the next command.
 func runInstall(args []string, stdout, stderr io.Writer) int {
 	home, err := os.UserHomeDir()
@@ -408,18 +409,6 @@ func runInstall(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	// Validate skill source and destination before writing the binary so a failed install leaves no partial state.
-	cwd, err := os.Getwd()
-	if err != nil {
-		fmt.Fprintln(stderr, "horde:", err)
-		return 1
-	}
-	skill, err := planSkill(cwd, filepath.Join(claudeDir, "skills", "delegate"))
-	if err != nil {
-		fmt.Fprintln(stderr, "horde:", err)
-		return 1
-	}
-
 	exe, err := executablePath()
 	if err != nil {
 		fmt.Fprintln(stderr, "horde:", err)
@@ -456,6 +445,18 @@ func runInstall(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
+	// The skill and the workflows first: when an edited one cannot be backed up, the binary is not replaced either.
+	items, err := shippedItems()
+	if err != nil {
+		fmt.Fprintln(stderr, "horde:", err)
+		return 1
+	}
+	for _, it := range items {
+		if err := installShipped(it, claudeDir, stdout); err != nil {
+			fmt.Fprintln(stderr, "horde:", err)
+			return 1
+		}
+	}
 	if stays {
 		fmt.Fprintf(stdout, "binary stays at:  %s\n", binDst)
 	} else {
@@ -473,10 +474,6 @@ func runInstall(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		fmt.Fprintf(stdout, "installed binary: %s\n", binDst)
-	}
-	if err := skill.write(stdout); err != nil {
-		fmt.Fprintln(stderr, "horde:", err)
-		return 1
 	}
 	for _, f := range unreadable {
 		fmt.Fprintf(stdout, "managed settings %s cannot be read, so whether it allows user hooks is unknown\n", f)

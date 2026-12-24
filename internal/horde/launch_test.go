@@ -240,6 +240,8 @@ func TestLaunchRefusals(t *testing.T) {
 		{"methodology unchosen", []string{"Methodology: dev", "Methodology: dev | ultra-dev"}, nil, "Methodology", 1},
 		{"no stage owners", []string{"## Stage owners", "## Owners"}, nil, "Stage owners", 1},
 		{"no done when", []string{"## Done when", "## Checks"}, nil, "Done when", 1},
+		{"alternative left in Run config", []string{"Mode: session", "Mode: session\nCommit: own branch | none"}, nil, "alternatives for Commit", 1},
+		{"alternative left in Stage owners", []string{"## Stage owners", "## Stage owners\nFact-check: lead | executor"}, nil, "alternatives for Fact-check", 1},
 		{"model alternatives", []string{"Model: sonnet          Effort: medium", "Model: sonnet | opus     Effort: low | high"}, nil, "no model", 1},
 		{"kimi other model", nil, []string{"--model", "opus", "--harness", "kimi"}, "k3-256k", 1},
 		{"unknown harness", nil, []string{"--harness", "codex"}, "launch: refused harness \"codex\": only claude, kimi and agy", 1},

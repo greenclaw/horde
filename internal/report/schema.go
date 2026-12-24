@@ -61,13 +61,13 @@ func schemaProblems(r map[string]any) []string {
 
 	stages, isArr := r["stages"].([]any)
 	if !isArr {
-		add("stages: expected an array of {name,status,evidence}, got %s; %s", typeName(r["stages"]), skeletonHint)
+		add("stages: expected an array of {name,status}, got %s; %s", typeName(r["stages"]), skeletonHint)
 	}
 	for i, it := range stages {
 		path := fmt.Sprintf("stages[%d]", i)
 		m, ok := it.(map[string]any)
 		if !ok {
-			add("%s: expected an object {name,status,evidence}, got %s", path, typeName(it))
+			add("%s: expected an object {name,status}, got %s", path, typeName(it))
 			continue
 		}
 		if s, ok := m["name"].(string); !ok || s == "" {

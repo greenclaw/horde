@@ -158,3 +158,70 @@ func TestPassCarriesFromTheHeadItRanOn(t *testing.T) {
 		}
 	}
 }
+
+// horde ship's own commands judge a record by the gate's rule: on the head, on the claimed head of a base merge, or carried.
+func TestLeadCheckRefusals(t *testing.T) {
+	dir := preshipDir(t, "Lead checks before ship: docs\n", "executor")
+	tree := filepath.Dir(filepath.Dir(filepath.Dir(dir)))
+	claimed, head := testkit.Git(t, tree, "rev-parse", "HEAD"), strings.Repeat("b", 40)
+	if err := os.MkdirAll(filepath.Join(dir, "preship"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		result, on, claimed string
+		merged, ok          bool
+	}{
+		{"pass", head, claimed, false, true},
+		{"fail", head, claimed, false, false},
+		{"pass", claimed, claimed, true, true},
+		{"fail", claimed, claimed, true, false},
+		{"pass", claimed, claimed, false, false},
+		{"pass", claimed, "", true, false},
+		{"", "", "", true, false},
+	} {
+		testkit.Write(t, filepath.Join(dir, "preship", "docs.json"), testkit.JsonLine(t, PreshipRecord{Check: "docs", Result: c.result, Head: c.on}))
+		if got, _ := LeadCheckRefusals(dir, tree, c.claimed, head, c.merged, nil); (len(got) == 0) != c.ok {
+			t.Errorf("%+v: %q", c, got)
+		}
+	}
+	testkit.Write(t, filepath.Join(dir, "preship", "docs.json"), "not json")
+	if got, _ := LeadCheckRefusals(dir, tree, head, head, false, nil); len(got) != 1 || !strings.Contains(got[0], "preship/docs.json") {
+		t.Errorf("unreadable record: %q", got)
+	}
+}
+
+// The line for a lead check lets a run the accepted claim proves count (t:#354), on the claimed head: not for smoke and
+// docs, not on a regenerated merge, where horde gate --record refuses that head, and not after any fail the lead recorded,
+// on whatever head: that run may be older than the fail.
+func TestAwaitingTakesTheClaimsRun(t *testing.T) {
+	_, tree := testkit.Repo(t)
+	commit := func(msg string) string {
+		testkit.Git(t, tree, "commit", "-q", "--allow-empty", "-m", msg)
+		return testkit.Git(t, tree, "rev-parse", "HEAD")
+	}
+	old, claimed, tip, next := commit("old"), commit("claimed"), commit("tip"), commit("next")
+	const only = "run it (--started is true only for a run begun after this line on that head: repeat an earlier or a refused run), then "
+	proven := "run it (--started is true only for a run begun after this line on that head, or for a run of the check's exact command that the accepted claim proves (a done_when row with result pass): record that one with --started " +
+		claimed[:7] + " and name it in the notes; repeat any other earlier or a refused run), then "
+	for name, c := range map[string]struct {
+		check, head, regenTo, failOn, want string
+	}{
+		"other check":            {"lint", claimed, "", "", proven},
+		"on a post-accept tip":   {"lint", next, "", "", proven},
+		"on a regen merge":       {"lint", next, next, "", only},
+		"smoke":                  {"smoke", claimed, "", "", only},
+		"docs":                   {"docs", claimed, "", "", only},
+		"fail on the claim":      {"lint", next, "", claimed, only},
+		"fail on an earlier tip": {"lint", next, "", tip, only},
+		"fail before the claim":  {"lint", claimed, "", old, only},
+	} {
+		g := &gateRun{dir: t.TempDir(), tree: tree, head: c.head, claimed: claimed, regenTo: c.regenTo}
+		rec := PreshipRecord{}
+		if c.failOn != "" {
+			rec = PreshipRecord{Result: "fail", Head: c.failOn}
+		}
+		if got := g.awaiting(c.check, rec); !strings.Contains(got, c.want+"horde gate --record "+c.check+" ") || !strings.HasSuffix(got, " --started "+c.head[:7]) {
+			t.Errorf("%s: %s", name, got)
+		}
+	}
+}

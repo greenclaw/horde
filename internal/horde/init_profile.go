@@ -278,12 +278,15 @@ type ciStep struct {
 	hasRun, multiLine              bool
 	hasCond, hasEnv, continueOnErr bool
 	workDir, shell                 string
+	unread                         bool // in a YAML form this reader does not know
 }
 
 type ciJob struct {
 	file, id, name                 string
 	workDir, shell                 string
 	hasCond, continueOnErr, winRun bool
+	hasEnv                         bool // variables of the job, the workflow, a container or $GITHUB_ENV
+	unread                         bool // the job, its steps or its defaults are in a YAML form this reader does not know
 	steps                          []ciStep
 }
 
@@ -333,6 +336,7 @@ func deriveCIChecks(repoRoot string) (tests, lint ciCheck) {
 		return names[i] < names[j]
 	})
 	bestTest, bestLint := 99, 99
+	var unreadFiles []string
 	better := func(tier int, res ciCheck, bestTier int, best ciCheck) bool {
 		if tier < 0 {
 			return false
@@ -347,7 +351,11 @@ func deriveCIChecks(repoRoot string) (tests, lint ciCheck) {
 		if err != nil {
 			continue
 		}
-		for _, job := range parseCIJobs(".github/workflows/"+name, string(data)) {
+		jobs, unread := parseCIJobs(".github/workflows/"+name, string(data))
+		if unread {
+			unreadFiles = append(unreadFiles, ".github/workflows/"+name+" omitted: jobs (unread YAML)")
+		}
+		for _, job := range jobs {
 			if !safeProfileText(job.id) {
 				continue
 			}
@@ -360,6 +368,19 @@ func deriveCIChecks(repoRoot string) (tests, lint ciCheck) {
 			}
 			if tier := ciJobTier(job, "lint"); better(tier, res, bestLint, lint) {
 				bestLint, lint = tier, res
+			}
+		}
+	}
+	if len(unreadFiles) > 0 { // either check may be among jobs whose ids are not known
+		note := strings.Join(unreadFiles, "; ")
+		for _, c := range []*ciCheck{&tests, &lint} {
+			switch {
+			case c.cmd != "":
+				c.why += "; " + note
+			case c.omitted != "":
+				c.omitted += "; " + note
+			default:
+				c.omitted = note
 			}
 		}
 	}
@@ -411,12 +432,16 @@ func isPosixShell(sh string) bool {
 var shellAssignWordRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
 
 // shellStepIssue reports why a single-line run command cannot safely be joined with && across steps:
-// "comment" for an unquoted '#' comment, "compound shell" for top-level ';', '||' or background '&', or
-// "shell state" for a top-level shell-state builtin (cd, pushd, popd, export, unset, source, ., set, shopt,
+// "comment" for an unquoted '#' comment, "unclosed" for a quote, parenthesis, ${, backtick or trailing backslash that
+// would reach into the next command, "ANSI-C quote" for $'...', "compound shell" for top-level ';', '||' or
+// background '&', or "shell state" for a top-level shell-state builtin (cd, pushd, popd, export, unset, source, ., set, shopt,
 // exit, exec, eval, trap, return) or bare variable assignment that would leak into or short-circuit following steps.
 func shellStepIssue(cmd string) string {
+	if substCommentRe.MatchString(cmd) {
+		return "comment"
+	}
 	var quote byte
-	depth := 0
+	depth, backticks, substs, braces := 0, 0, 0, 0 // substs: parentheses open since a $( within double quotes
 	var words []string
 	var cur strings.Builder
 	inWord := false
@@ -458,6 +483,19 @@ func shellStepIssue(cmd string) string {
 	}
 	for i := 0; i < len(cmd); i++ {
 		c := cmd[i]
+		if c == '`' && quote != '\'' {
+			backticks++
+		}
+		if c == '{' && quote != '\'' && i > 0 && cmd[i-1] == '$' {
+			braces++
+		} else if c == '}' && quote != '\'' && braces > 0 {
+			braces--
+		}
+		if quote == '"' && c == '(' && (substs > 0 || cmd[i-1] == '$') {
+			substs++
+		} else if quote == '"' && c == ')' && substs > 0 {
+			substs--
+		}
 		if quote != 0 {
 			if quote == '"' && c == '\\' && i+1 < len(cmd) {
 				i++
@@ -475,13 +513,19 @@ func shellStepIssue(cmd string) string {
 			}
 			continue
 		}
-		if c == '\\' && i+1 < len(cmd) {
+		if c == '\\' {
+			if i+1 == len(cmd) {
+				return "unclosed"
+			}
 			i++
 			if depth == 0 {
 				cur.WriteByte(cmd[i])
 				inWord = true
 			}
 			continue
+		}
+		if c == '\'' && i > 0 && cmd[i-1] == '$' {
+			return "ANSI-C quote"
 		}
 		if c == '\'' || c == '"' {
 			quote = c
@@ -498,9 +542,10 @@ func shellStepIssue(cmd string) string {
 			continue
 		}
 		if c == ')' {
-			if depth > 0 {
-				depth--
+			if depth == 0 {
+				return "unclosed"
 			}
+			depth--
 			continue
 		}
 		if depth > 0 {
@@ -544,11 +589,23 @@ func shellStepIssue(cmd string) string {
 			inWord = true
 		}
 	}
-	if depth == 0 && checkSegment() {
+	if quote != 0 || depth > 0 || substs > 0 || braces > 0 || backticks%2 != 0 {
+		return "unclosed"
+	}
+	if checkSegment() {
 		return "shell state"
 	}
 	return ""
 }
+
+var (
+	// substCommentRe finds a '#' comment inside parentheses, which hides the closing one also within double quotes.
+	substCommentRe = regexp.MustCompile(`\([^)]*[\s(]#`)
+	ciVariableRe   = regexp.MustCompile(`\b(GITHUB|RUNNER)_[A-Z]`) // also without $: $((GITHUB_X+1)), printenv GITHUB_X
+	// readsVariableRe finds a variable or substitution whatever the quotes or a backslash before it: a nested shell
+	// (sh -c '...', npx -c '...') reads the text again. '^X$' and awk's $1 do not count.
+	readsVariableRe = regexp.MustCompile(`\$[A-Za-z_{(]`)
+)
 
 func isTruthyOrExpr(v string) bool {
 	v = strings.TrimSpace(v)
@@ -557,16 +614,24 @@ func isTruthyOrExpr(v string) bool {
 
 // formatCIJob collects a job's usable single-line run: commands joined with && and names every omitted run: step
 // (job or step conditional `if:`, `continue-on-error`, multi-line, unsafe text, CI expression, step `env:`,
-// `working-directory`, non-POSIX `shell:` or Windows default shell, placeholder, or shellStepIssue).
+// `working-directory`, non-POSIX `shell:` or Windows default shell, placeholder, a variable only CI sets, YAML this
+// reader does not know, or shellStepIssue).
 func formatCIJob(job ciJob) ciCheck {
+	if job.unread {
+		return ciCheck{omitted: fmt.Sprintf("%s job %s omitted: every step (unread YAML)", job.file, job.id)}
+	}
 	var included, omitted []string
 	for _, s := range job.steps {
-		if !s.hasRun {
+		if !s.hasRun && !s.unread {
 			continue
 		}
 		label := fmt.Sprintf("step %d", s.index)
 		if s.name != "" && safeProfileText(s.name) {
 			label = s.name
+		}
+		if s.unread {
+			omitted = append(omitted, label+" (unread YAML)")
+			continue
 		}
 		if job.hasCond {
 			omitted = append(omitted, label+" (conditional)")
@@ -596,7 +661,9 @@ func formatCIJob(job ciJob) ciCheck {
 			omitted = append(omitted, label+" (unsafe)")
 		case strings.Contains(cmd, "${{"):
 			omitted = append(omitted, label+" (CI expression)")
-		case s.hasEnv:
+		case ciVariableRe.MatchString(cmd):
+			omitted = append(omitted, label+" (CI variable)")
+		case s.hasEnv || (job.hasEnv && readsVariableRe.MatchString(cmd)):
 			omitted = append(omitted, label+" (env)")
 		case workDir != "" && workDir != "." && workDir != "./":
 			omitted = append(omitted, label+" (working-directory)")
@@ -628,33 +695,40 @@ func formatCIJob(job ciJob) ciCheck {
 }
 
 // parseCIJobs extracts top-level jobs and their steps from a GitHub Actions workflow YAML file using stdlib only.
-func parseCIJobs(relPath, content string) []ciJob {
+// It is no YAML parser: it knows block mappings and plain, quoted and block scalars. Where another form (a flow
+// collection, an alias, an anchor, a tag, a merge key) could change a run: step, it marks the step or the job unread.
+// unread says that the file's jobs, or some of them, are in such a form themselves, so not even their ids are known.
+func parseCIJobs(relPath, content string) (jobs []ciJob, unread bool) {
 	lines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
-	var jobs []ciJob
 	section, jobSub := 0, 0 // section: 0 none, 1 wf defaults, 2 jobs; jobSub: 0 none, 1 defaults, 2 steps
 	wfWorkDir, wfShell := "", ""
+	wfUnread := false                                // defaults that apply to every job
+	wfEnv := strings.Contains(content, "GITHUB_ENV") // a step can set variables for the later ones
 	wfDefRun, jobDefRun := -1, -1
 	jobIndent, fieldIndent, stepDash, stepKey := -1, -1, -1, -1
 
-	readDefaults := func(k, rest string, indent int, i *int, runIndent *int, workDir, shell *string) {
+	readDefaults := func(k, rest string, indent int, i *int, runIndent *int, workDir, shell *string, unread *bool) {
 		if *runIndent >= 0 && indent > *runIndent {
-			if v, multi := readYAMLFieldValue(lines, i, indent, rest); !multi {
-				if k == "working-directory" {
-					*workDir = v
-				} else if k == "shell" {
-					*shell = v
-				}
+			v, multi := readYAMLFieldValue(lines, i, indent, rest)
+			switch {
+			case multi:
+				*unread = true
+			case k == "working-directory":
+				*workDir = v
+			case k == "shell":
+				*shell = v
+			default:
+				*unread = true
 			}
-		} else if k == "run" && yamlTrimComment(rest) == "" {
+		} else if k == "run" && yamlEmpty(rest) {
 			*runIndent = indent
 		} else {
-			*runIndent = -1
+			*unread = true
 		}
 	}
 	hasIndentedBody := func(i *int, keyIndent int, rest string) bool {
-		t := yamlTrimComment(rest)
-		if t != "" {
-			return t != "{}" && t != "[]" && !strings.EqualFold(t, "null") && t != "~"
+		if yamlTrimComment(rest) != "" {
+			return !yamlEmpty(rest)
 		}
 		found := false
 		for *i+1 < len(lines) {
@@ -664,7 +738,7 @@ func parseCIJobs(relPath, content string) []ciJob {
 				*i++
 				continue
 			}
-			if ni, ok := spaceIndent(next); !ok || ni <= keyIndent {
+			if ni, ok := spaceIndent(next); ok && ni <= keyIndent {
 				break
 			}
 			found = true
@@ -675,7 +749,7 @@ func parseCIJobs(relPath, content string) []ciJob {
 	hasWindowsRunner := func(i *int, keyIndent int, rest string) bool {
 		if t := yamlTrimComment(rest); t != "" {
 			v, _ := readYAMLFieldValue(lines, i, keyIndent, rest)
-			return strings.Contains(strings.ToLower(t), "windows") || strings.Contains(strings.ToLower(v), "windows")
+			return windowsRunner(t) || windowsRunner(v)
 		}
 		win := false
 		for *i+1 < len(lines) {
@@ -686,10 +760,10 @@ func parseCIJobs(relPath, content string) []ciJob {
 				continue
 			}
 			ni, ok := spaceIndent(next)
-			if !ok || ni < keyIndent || (ni == keyIndent && !strings.HasPrefix(nt, "- ") && nt != "-") {
+			if (!ok && ni <= keyIndent) || ni < keyIndent || (ni == keyIndent && !strings.HasPrefix(nt, "- ") && nt != "-") {
 				break
 			}
-			if strings.Contains(strings.ToLower(yamlTrimComment(nt)), "windows") {
+			if windowsRunner(yamlTrimComment(nt)) {
 				win = true
 			}
 			*i++
@@ -704,6 +778,9 @@ func parseCIJobs(relPath, content string) []ciJob {
 			}
 			return
 		case "name", "run", "if", "working-directory", "shell", "continue-on-error":
+		case "<<":
+			step.unread = true
+			return
 		default:
 			if _, _, ok := parseBlockIndicator(rest); ok {
 				readYAMLFieldValue(lines, i, indent, rest)
@@ -711,6 +788,10 @@ func parseCIJobs(relPath, content string) []ciJob {
 			return
 		}
 		val, multi := readYAMLFieldValue(lines, i, indent, rest)
+		switch k {
+		case "run", "working-directory", "shell":
+			step.unread = step.unread || yamlOpaque(rest) || (multi && k != "run")
+		}
 		switch k {
 		case "name":
 			if !multi {
@@ -723,13 +804,16 @@ func parseCIJobs(relPath, content string) []ciJob {
 		case "continue-on-error":
 			step.continueOnErr = step.continueOnErr || multi || isTruthyOrExpr(val)
 		case "working-directory":
-			if !multi {
-				step.workDir = val
-			}
+			step.workDir = val
 		case "shell":
-			if !multi {
-				step.shell = val
-			}
+			step.shell = val
+		}
+	}
+	readStepKey := func(step *ciStep, text string, indent int, i *int) {
+		if k, rest, ok := yamlKeyValue(text); ok && !yamlOpaque(text) {
+			applyStep(step, k, rest, indent, i)
+		} else {
+			step.unread = true
 		}
 	}
 
@@ -741,23 +825,36 @@ func parseCIJobs(relPath, content string) []ciJob {
 		}
 		indent, ok := spaceIndent(line)
 		if !ok {
+			if section == 2 && len(jobs) > 0 && indent <= max(fieldIndent, stepKey) {
+				jobs[len(jobs)-1].unread = true
+			}
 			continue
+		}
+		if strings.Trim(yamlTrimComment(trimmed), "]}") == "" {
+			continue // the end of a flow collection that began on an earlier line
 		}
 		if indent == 0 {
 			section, jobSub, wfDefRun, jobDefRun = 0, 0, -1, -1
 			jobIndent, fieldIndent, stepDash, stepKey = -1, -1, -1, -1
-			if k, rest, ok := yamlKeyValue(trimmed); ok && yamlTrimComment(rest) == "" {
-				if k == "jobs" {
-					section = 2
-				} else if k == "defaults" {
-					section = 1
-				}
+			switch k, rest, _ := yamlKeyValue(trimmed); {
+			case k == "jobs" && yamlTrimComment(rest) == "":
+				section = 2
+			case (k == "jobs" && !yamlEmpty(rest)) || trimmed[0] == '{' || trimmed[0] == '*':
+				unread = true
+			case k == "defaults" && yamlEmpty(rest):
+				section = 1
+			case k == "defaults" || k == "<<":
+				wfUnread = true
+			case k == "env" && hasIndentedBody(&i, indent, rest):
+				wfEnv = true
 			}
 			continue
 		}
 		if section == 1 {
 			if k, rest, ok := yamlKeyValue(trimmed); ok {
-				readDefaults(k, rest, indent, &i, &wfDefRun, &wfWorkDir, &wfShell)
+				readDefaults(k, rest, indent, &i, &wfDefRun, &wfWorkDir, &wfShell, &wfUnread)
+			} else {
+				wfUnread = true
 			}
 			continue
 		}
@@ -772,8 +869,11 @@ func parseCIJobs(relPath, content string) []ciJob {
 			continue
 		}
 		if indent == jobIndent {
-			if k, _, ok := yamlKeyValue(trimmed); ok && trimmed != "-" && !strings.HasPrefix(trimmed, "- ") {
-				jobs = append(jobs, ciJob{file: relPath, id: k})
+			if k, rest, ok := yamlKeyValue(trimmed); !ok || k == "<<" || yamlOpaque(trimmed) {
+				unread = true
+				fieldIndent, jobSub, jobDefRun, stepDash, stepKey = -1, 0, -1, -1, -1
+			} else if trimmed != "-" && !strings.HasPrefix(trimmed, "- ") {
+				jobs = append(jobs, ciJob{file: relPath, id: k, unread: !yamlEmpty(rest)})
 				fieldIndent, jobSub, jobDefRun, stepDash, stepKey = -1, 0, -1, -1, -1
 			}
 			continue
@@ -785,10 +885,13 @@ func parseCIJobs(relPath, content string) []ciJob {
 		if fieldIndent < 0 {
 			fieldIndent = indent
 		}
-		isDash := trimmed == "-" || strings.HasPrefix(trimmed, "- ")
-		if indent == fieldIndent && !(jobSub == 2 && isDash) {
+		isDash := trimmed == "-" || strings.HasPrefix(trimmed, "- ") || strings.HasPrefix(trimmed, "-\t")
+		if indent == fieldIndent && isDash && jobSub != 2 {
+			continue // a list written at the indent of its key, such as needs
+		}
+		if indent == fieldIndent && !isDash {
 			jobSub, jobDefRun, stepDash, stepKey = 0, -1, -1, -1
-			if k, rest, ok := yamlKeyValue(trimmed); ok {
+			if k, rest, ok := yamlKeyValue(trimmed); ok && !yamlOpaque(trimmed) {
 				switch {
 				case k == "name":
 					if v, multi := readYAMLFieldValue(lines, &i, indent, rest); !multi {
@@ -806,28 +909,42 @@ func parseCIJobs(relPath, content string) []ciJob {
 					if hasWindowsRunner(&i, indent, rest) {
 						cur.winRun = true
 					}
-				case k == "steps" && yamlTrimComment(rest) == "":
+				case k == "steps" && yamlEmpty(rest):
 					jobSub = 2
-				case k == "defaults" && yamlTrimComment(rest) == "":
+				case k == "defaults" && yamlEmpty(rest):
 					jobSub = 1
+				case k == "steps" || k == "defaults" || k == "<<":
+					cur.unread = true
+				case k == "env" || k == "container":
+					if hasIndentedBody(&i, indent, rest) {
+						cur.hasEnv = true
+					}
 				default:
 					if _, _, isBlock := parseBlockIndicator(rest); isBlock {
 						readYAMLFieldValue(lines, &i, indent, rest)
 					}
 				}
+			} else {
+				cur.unread = true
 			}
 			continue
 		}
 		if jobSub == 1 {
 			if k, rest, ok := yamlKeyValue(trimmed); ok {
-				readDefaults(k, rest, indent, &i, &jobDefRun, &cur.workDir, &cur.shell)
+				readDefaults(k, rest, indent, &i, &jobDefRun, &cur.workDir, &cur.shell, &cur.unread)
+			} else {
+				cur.unread = true
 			}
 			continue
 		}
 		if jobSub != 2 {
 			continue
 		}
-		if stepDash < 0 && isDash {
+		if stepDash < 0 {
+			if !isDash {
+				cur.unread = true
+				continue
+			}
 			stepDash = indent
 		}
 		if indent == stepDash && isDash {
@@ -835,25 +952,24 @@ func parseCIJobs(relPath, content string) []ciJob {
 			stepKey = -1
 			after := strings.TrimPrefix(trimmed, "-")
 			if lt := strings.TrimLeft(after, " "); lt != "" && !strings.HasPrefix(lt, "#") {
-				stepKey = indent + 1 + len(after) - len(lt)
-				if k, rest, ok := yamlKeyValue(lt); ok {
-					applyStep(&cur.steps[len(cur.steps)-1], k, rest, stepKey, &i)
+				if lt[0] == '\t' { // the column of the key, and so of the step's other keys, is not known
+					cur.steps[len(cur.steps)-1].unread = true
 				}
+				stepKey = indent + 1 + len(after) - len(lt)
+				readStepKey(&cur.steps[len(cur.steps)-1], lt, stepKey, &i)
 			}
 			continue
 		}
-		if len(cur.steps) > 0 && stepDash >= 0 && indent > stepDash {
-			if stepKey < 0 {
-				stepKey = indent
-			}
-			if indent == stepKey {
-				if k, rest, ok := yamlKeyValue(trimmed); ok {
-					applyStep(&cur.steps[len(cur.steps)-1], k, rest, stepKey, &i)
-				}
-			}
+		if stepKey < 0 {
+			stepKey = indent
+		}
+		if indent <= stepKey {
+			readStepKey(&cur.steps[len(cur.steps)-1], trimmed, stepKey, &i)
 		}
 	}
 	for i := range jobs {
+		jobs[i].hasEnv = jobs[i].hasEnv || wfEnv
+		jobs[i].unread = jobs[i].unread || (wfUnread && len(jobs[i].steps) > 0)
 		if jobs[i].workDir == "" {
 			jobs[i].workDir = wfWorkDir
 		}
@@ -861,7 +977,7 @@ func parseCIJobs(relPath, content string) []ciJob {
 			jobs[i].shell = wfShell
 		}
 	}
-	return jobs
+	return jobs, unread
 }
 
 func spaceIndent(line string) (int, bool) {
@@ -901,6 +1017,29 @@ func yamlKeyValue(s string) (key, rest string, ok bool) {
 	return "", "", false
 }
 
+// yamlOpaque says whether a value begins like a YAML form other than a plain, quoted or block scalar: a flow
+// collection, an alias, an anchor, a tag, a nested list, or a character no plain scalar can begin with.
+func yamlOpaque(s string) bool {
+	if _, _, ok := parseBlockIndicator(s); ok {
+		return false
+	}
+	if s = yamlTrimComment(s); s == "" {
+		return false
+	}
+	return strings.ContainsRune("{}[]&*!|>%@`,", rune(s[0])) || strings.HasPrefix(s, "- ") || strings.HasPrefix(s, "? ")
+}
+
+// yamlEmpty says whether the text after a key leaves the value to the next lines or states an empty one.
+func yamlEmpty(rest string) bool {
+	t := yamlTrimComment(rest)
+	return t == "" || t == "{}" || t == "[]" || t == "~" || strings.EqualFold(t, "null")
+}
+
+// windowsRunner says whether a runs-on value names Windows, or may: an alias hides the name.
+func windowsRunner(v string) bool {
+	return strings.Contains(strings.ToLower(v), "windows") || strings.HasPrefix(strings.TrimLeft(v, "-[ "), "*")
+}
+
 func yamlTrimComment(s string) string {
 	s = strings.TrimSpace(s)
 	for i := 0; i < len(s); i++ {
@@ -926,6 +1065,8 @@ func parseBlockIndicator(s string) (style byte, explicitIndent int, ok bool) {
 	return s[0], explicitIndent, true
 }
 
+// readYAMLFieldValue reads the scalar after a key, moving idx over its lines. multiLine means the value is not one
+// line this reader can give back whole: more lines, or a form yamlOpaque names.
 func readYAMLFieldValue(lines []string, idx *int, keyIndent int, rest string) (val string, multiLine bool) {
 	if style, exp, ok := parseBlockIndicator(rest); ok {
 		return readYAMLBlock(lines, idx, keyIndent, style, exp)
@@ -936,22 +1077,19 @@ func readYAMLFieldValue(lines []string, idx *int, keyIndent int, rest string) (v
 		for *idx+1 < len(lines) {
 			next := strings.TrimSuffix(lines[*idx+1], "\r")
 			nt := strings.TrimSpace(next)
-			if nt == "" {
-				break
-			}
-			if ni, ok := spaceIndent(next); !ok || ni <= keyIndent {
+			if ni, _ := spaceIndent(next); nt != "" && ni <= keyIndent {
 				break
 			}
 			*idx++
-			if !strings.HasPrefix(nt, "#") {
+			if nt != "" && !strings.HasPrefix(nt, "#") {
 				extra = append(extra, yamlTrimComment(nt))
 			}
 		}
-		if len(extra) == 1 {
+		if len(extra) == 1 && !yamlOpaque(extra[0]) {
 			v, m, _ := yamlUnquoteScalar(extra[0])
 			return v, m
 		}
-		return "", len(extra) > 1
+		return "", len(extra) > 0
 	}
 	if trimmed[0] == '\'' || trimmed[0] == '"' {
 		v, m, closed := yamlUnquoteScalar(trimmed)
@@ -969,18 +1107,15 @@ func readYAMLFieldValue(lines []string, idx *int, keyIndent int, rest string) (v
 		}
 		return "", true
 	}
-	val = yamlTrimComment(trimmed)
+	val, multiLine = yamlTrimComment(trimmed), yamlOpaque(trimmed)
 	for *idx+1 < len(lines) {
 		next := strings.TrimSuffix(lines[*idx+1], "\r")
 		nt := strings.TrimSpace(next)
-		if nt == "" || strings.HasPrefix(nt, "#") {
-			break
-		}
-		if ni, ok := spaceIndent(next); !ok || ni <= keyIndent {
+		if ni, _ := spaceIndent(next); nt != "" && ni <= keyIndent {
 			break
 		}
 		*idx++
-		multiLine = true
+		multiLine = multiLine || (nt != "" && !strings.HasPrefix(nt, "#"))
 	}
 	return val, multiLine
 }
@@ -998,7 +1133,7 @@ func readYAMLBlock(lines []string, idx *int, keyIndent int, style byte, explicit
 			*idx++
 			continue
 		}
-		if ni, ok := spaceIndent(next); !ok || ni <= keyIndent {
+		if ni, _ := spaceIndent(next); ni <= keyIndent {
 			break
 		} else if contentIndent < 0 {
 			contentIndent = ni
@@ -1034,7 +1169,10 @@ func readYAMLBlock(lines []string, idx *int, keyIndent int, style byte, explicit
 			nonComment = append(nonComment, t)
 		}
 	}
-	if canFold && len(nonComment) > 0 {
+	if style == '>' { // folded with a # or indented line, the text is not the sum of its other lines
+		if !canFold {
+			return "", true
+		}
 		return strings.Join(nonComment, " "), false
 	}
 	if len(nonComment) == 1 {
@@ -1087,16 +1225,18 @@ func yamlUnquoteScalar(s string) (val string, multiLine bool, closed bool) {
 				case 'x', 'u', 'U':
 					w := map[byte]int{'x': 2, 'u': 4, 'U': 8}[s[i]]
 					if i+w < len(s) {
-						if r, err := strconv.ParseInt(s[i+1:i+1+w], 16, 32); err == nil {
+						if r, err := strconv.ParseInt(s[i+1:i+1+w], 16, 32); err == nil && utf8.ValidRune(rune(r)) {
 							sb.WriteRune(rune(r))
 							multiLine = multiLine || r == '\n' || r == '\r'
 							i += w
 							continue
 						}
 					}
-					sb.WriteByte(s[i])
-				default:
-					sb.WriteByte(s[i])
+					multiLine = true
+				case ' ':
+					sb.WriteByte(' ')
+				default: // an escape this reader does not know: the value is not usable
+					multiLine = true
 				}
 				continue
 			}

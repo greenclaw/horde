@@ -33,6 +33,8 @@ type shipTask struct {
 	tree                                                   string // the executor's tree the stop check recorded
 	checks                                                 int    // how many of preShip's checks ran
 	postAccept                                             *postAcceptRecord
+	stop                                                   report.StopCheck
+	checkNotes                                             []string // the lead checks' passes made on another commit than tip
 }
 
 // integrationShip is ship.json of a task shipped through an integration pull request.
@@ -43,11 +45,12 @@ type integrationShip struct {
 }
 
 // gateTask applies what `horde ship <task> <pr>` applies, with the branch tip in the place of the pull request head.
-// pr is the integration pull request being shipped, 0 when there is none yet. exact (Ship command: merge) holds the tip
-// to the committed accepted head: no dirty or headless stop check, no post-accept commits, so never a fetch.
+// pr is the integration pull request being shipped, 0 when there is none yet. reserved is the Ship command value merge or
+// pr-merge, "" otherwise: both refuse a dirty or headless stop check and a lead check without a pass on the tip, and merge also holds the tip to the accepted head
+// (no post-accept commits), so never a fetch.
 // command adds the check that the profile names a ship command.
 // bases holds the effective bases this run already resolved (one note per Base line, however many tasks share it).
-func gateTask(arg string, pr int, exact, command bool, bases baseCache, stderr io.Writer) (t shipTask, err error) {
+func gateTask(arg string, pr int, reserved string, command bool, bases baseCache, stderr io.Writer) (t shipTask, err error) {
 	t, sc, err := gateChecks(arg, command, stderr)
 	if err != nil {
 		return t, err
@@ -60,7 +63,13 @@ func gateTask(arg string, pr int, exact, command bool, bases baseCache, stderr i
 		return fail("%w", err)
 	}
 	header, _, _ := strings.Cut(string(brief), "\n## ")
-	t.base = bases.base(t.main, header, stderr) // a Base branch merged and deleted: origin's default branch
+	// a Base branch merged and deleted: origin's default branch
+	if t.base, err = bases.base(t.main, header, stderr); err != nil {
+		if !mergeBesideOrigin(t.main) {
+			return fail("%w", err)
+		}
+		t.base, _ = briefBaseLine(brief)
+	}
 	if !usableRef(t.base) {
 		return fail("the brief's Base line names no branch")
 	}
@@ -70,12 +79,11 @@ func gateTask(arg string, pr int, exact, command bool, bases baseCache, stderr i
 		return fail("%w", err)
 	}
 	const again = "; the executor must claim completion again on the new head"
+	if why := uncommittedRefusal(reserved, sc); reserved != "" && why != "" {
+		return fail("%s", why)
+	}
 	switch {
-	case exact && sc.Head == "":
-		return fail("stop-check.json has no head, so what Ship command merge would merge is unknown; the executor must claim completion again")
-	case exact && sc.Dirty:
-		return fail("the executor's tree had uncommitted changes at the stop check, so what Ship command merge would merge is unknown; the executor must claim completion again")
-	case exact && t.tip != sc.Head:
+	case reserved == mergeCommand && t.tip != sc.Head:
 		return fail("its tip is %s but the accepted work is at %s%s", t.tip, sc.Head, again)
 	case sc.Head == "":
 		t.note = "stop-check.json has no head (written by an older binary); the head rule is skipped"
@@ -91,10 +99,19 @@ func gateTask(arg string, pr int, exact, command bool, bases baseCache, stderr i
 		var reason string
 		var lead bool
 		// 0: t.tip is the task's branch tip, never the head of integration PR pr
-		if t.postAccept, reason, lead = checkPostAccept(t.main, t.base, sc.Head, t.tip, 0, globs, regen); lead {
+		if t.postAccept, reason, lead = checkPostAccept(t.main, t.base, sc.Head, t.tip, 0, globs, regen); reserved == prMergeCommand {
+			reason = mergedInstead(t.main, t.dir, t.branch, t.base, 0, t.tip, reason)
+		}
+		if lead {
 			return fail("%s", reason)
 		} else if reason != "" {
 			return fail("%s", refused+" ("+reason+")"+again)
+		}
+	}
+	if reserved != "" {
+		var whys []string
+		if whys, t.checkNotes = leadCheckRefusals(t.dir, t.main, sc, t.tip, t.postAccept); len(whys) > 0 {
+			return t, fmt.Errorf("task %s:%s", t.id, reasonList(whys))
 		}
 	}
 	return t, nil
@@ -119,19 +136,19 @@ func gateChecks(arg string, command bool, stderr io.Writer) (t shipTask, sc repo
 	if sc, t.summary, reasons, t.checks = preShip(t.dir, profile, stderr); len(reasons) > 0 {
 		return t, sc, fmt.Errorf("task %s:%s", t.id, reasonList(reasons))
 	}
-	t.tree = sc.Tree
+	t.tree, t.stop = sc.Tree, sc
 	return t, sc, nil
 }
 
 // shipCheck is `horde ship --check <task>`: every check the one-argument form runs before its push or merge, and
 // nothing else: no push, no pull request, no ship command, no merge, no ship.json. The count is preShip's list.
 func shipCheck(arg string, stdout, stderr io.Writer) int {
-	merge := mergeMode(arg)
-	t, err := gateTask(arg, 0, merge, true, baseCache{}, stderr)
+	reserved := reservedCommand(arg)
+	t, err := gateTask(arg, 0, reserved, true, baseCache{}, stderr)
 	if err != nil {
 		return notAccepted(stdout, err)
 	}
-	if merge {
+	if reserved == mergeCommand {
 		if why := mergeReady(t, stderr); why != "" {
 			return notAccepted(stdout, "task "+t.id+": "+why)
 		}
@@ -141,6 +158,7 @@ func shipCheck(arg string, stdout, stderr io.Writer) int {
 		}
 		t.checks++ // the PR text
 	}
+	printLines(stdout, "", t.checkNotes)
 	fmt.Fprintf(stdout, "ready: %d check(s) passed\n", t.checks)
 	return 0
 }
@@ -174,7 +192,7 @@ func gateTasks(args []string, pr int, stderr io.Writer) ([]shipTask, error) {
 	var tasks []shipTask
 	bases := baseCache{}
 	for _, arg := range args {
-		t, err := gateTask(arg, pr, false, false, bases, stderr)
+		t, err := gateTask(arg, pr, "", false, bases, stderr)
 		if err != nil {
 			return nil, err
 		}
@@ -188,7 +206,7 @@ func gateTasks(args []string, pr int, stderr io.Writer) ([]shipTask, error) {
 			case !repo.SamePath(first.main, t.main):
 				return nil, fmt.Errorf("task %s is in another repository than task %s", t.id, first.id)
 			case first.base != t.base:
-				return nil, fmt.Errorf("task %s: its base is %s but the base of task %s is %s", t.id, t.base, first.id, first.base)
+				return nil, fmt.Errorf("task %s: its base is %s but the base of task %s is %s; for a task cut from another one, ship the parent first, then the child", t.id, t.base, first.id, first.base)
 			}
 		}
 		if t.note != "" {
@@ -309,12 +327,13 @@ func shipOpen(arg string, keep bool, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, ShipUsage)
 		return 64
 	}
-	merge := mergeMode(arg)
-	t, err := gateTask(arg, 0, merge, true, baseCache{}, stderr)
+	reserved := reservedCommand(arg)
+	t, err := gateTask(arg, 0, reserved, true, baseCache{}, stderr)
 	if err != nil {
 		return notAccepted(stdout, err)
 	}
-	if merge { // ship_merge.go
+	if reserved == mergeCommand { // ship_merge.go
+		printLines(stdout, "", t.checkNotes) // with pr-merge RunShip prints them
 		return openRecordsBeforeDone([]string{t.dir}, stdout, stderr, func(w io.Writer) int { return shipMerge(t, keep, w, stderr) })
 	}
 	pr, err := pushAndOpen(t.main, t.branch, t.base, t.title, prBody(t), nil)
@@ -331,7 +350,7 @@ func shipOpen(arg string, keep bool, stdout, stderr io.Writer) int {
 	if keep {
 		args = append([]string{"--keep"}, args...)
 	}
-	return RunShip(args, stdout, stderr)
+	return shipPR(args, t.base, stdout, stderr)
 }
 
 // shipTasks parses what follows --tasks: without --review and --head it builds, with them it ships.
@@ -407,6 +426,9 @@ func shipBuild(args []string, stdout, stderr io.Writer) int {
 		return notAccepted(stdout, err)
 	}
 	main, base := tasks[0].main, tasks[0].base
+	if ShipCommand(filepath.Join(main, ".horde", "profile.md")) == mergeCommand {
+		return notAccepted(stdout, mergeRefusal(main, ""))
+	}
 	l := leftover{main: main}
 	fail := func(err error) int {
 		fmt.Fprintf(stderr, "horde: %v\n", err)

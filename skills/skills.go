@@ -1,4 +1,4 @@
-// Package skills embeds the delegate skill, so a horde built without a clone (go install) can install it. It sits beside
+// Package skills embeds the delegate skill: horde install copies it from the binary, in a clone too. It sits beside
 // the skill because go:embed cannot reach a parent directory.
 package skills
 

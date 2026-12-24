@@ -86,7 +86,7 @@ func TestInitFillsProfileGoWithOrigin(t *testing.T) {
 		"Open dirs: .horde, .claude, CLAUDE.md, LICENSE <!-- derived: docs-like top-level entries and .horde -->",
 		"Code dirs: a.txt, app, go.mod <!-- derived: every top-level entry that is not docs-like (fail closed) -->",
 	)
-	if !strings.Contains(got, "pull request number): none <!-- derived: origin remote; candidates to confirm: scripts/ship.sh --> <!-- merge:") {
+	if !strings.Contains(got, "pull request number): none <!-- derived: origin remote; candidates to confirm: pr-merge, scripts/ship.sh --> <!-- merge:") {
 		t.Errorf("Ship command must be none with origin, the script only named in the comment:\n%s", got)
 	}
 }

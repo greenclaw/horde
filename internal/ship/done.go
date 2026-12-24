@@ -52,9 +52,9 @@ func releaseHint(task string, w io.Writer) {
 	if err != nil {
 		return
 	}
-	base, _ := briefBaseLine(brief)
+	base, _, berr := shippedBase(task, brief)
 	common, err := repo.CommonDir(task)
-	if base == "" || err != nil {
+	if base == "" || err != nil || berr != nil {
 		return
 	}
 	main := filepath.Dir(common)
@@ -108,6 +108,9 @@ func CleanupIfMerged(task string, w io.Writer) (recorded, clean bool) {
 func cleanupRun(task, into string, onlyMerged bool, w io.Writer) (last string, recorded, clean bool) {
 	say := func(format string, a ...any) { fmt.Fprintf(w, "cleanup: "+format+"\n", a...) }
 	refuse := func(err error) (string, bool, bool) {
+		if onlyMerged && !recorded { // the line horde watch reports and starts its unproven clock by
+			fmt.Fprintf(w, "done: no record: %s\n", repo.CollapseSpace(err.Error()))
+		}
 		return "done: left everything: " + repo.CollapseSpace(err.Error()), recorded, false
 	}
 	brief, err := os.ReadFile(filepath.Join(task, "brief.md"))
@@ -117,7 +120,11 @@ func cleanupRun(task, into string, onlyMerged bool, w io.Writer) (last string, r
 	if m := report.ModeRe.FindSubmatch(brief); m == nil || string(m[1]) != "session" {
 		return "done: subagent task, nothing to clean", false, true
 	}
-	base, baseSHA := briefBaseLine(brief)
+	_, baseSHA := briefBaseLine(brief)
+	base, _, err := shippedBase(task, brief) // a stacked task went where its shipped parent did
+	if err != nil {                          // where is unknown: the parent's branch must not prove the merge
+		return refuse(fmt.Errorf("the task this one was cut from cannot be read: %w", err))
+	}
 	// before findLeftover: the record says "merged", whatever the cleanup can still remove
 	wrote, blocked := recordMerged(task, baseSHA, base, into, w)
 	if onlyMerged {
