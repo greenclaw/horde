@@ -230,17 +230,17 @@ func beckClassify(main, profile string, code, open []string, m beckMode) (addCod
 // repository in the horde registry and every other directory beside main, symlinks resolved, each once, as <dir>/**. They
 // are read at a start, at --on and at horde init --all, so a repository registered later is open until the next one; a repository elsewhere
 // that horde does not know stays open. What the dispatcher itself writes stays open: main (its own lists decide there),
-// Claude Code's config directory with its memory, the premise record and its caches; inside these only another
+// Claude Code's config directories (configDirs) with their memory, the premise record and its caches; inside these only another
 // repository's checkout is closed. A directory that holds one of them is
 // closed entry by entry around it, so only a new entry right beside it stays open. An unreadable registry or a path
 // holding `*`, `?`, `[`, `]`, `\` or a newline refuses the start.
-func beckOthers(main string) ([]string, error) {
+func beckOthers(main string, configDirs []string) ([]string, error) {
 	repos, err := repo.ReadRepos()
 	if err != nil {
 		reg, _ := repo.ReposFile()
 		return nil, fmt.Errorf("cannot read the horde registry %s: %v: the dispatcher cannot close what it cannot see", reg, err)
 	}
-	keep := append([]string{main, beckCacheDir(main)}, beckConfigDirs()...)
+	keep := append([]string{main, beckCacheDir(main)}, configDirs...)
 	if home, err := os.UserHomeDir(); err == nil {
 		keep = append(keep, beckPremise(home))
 	}

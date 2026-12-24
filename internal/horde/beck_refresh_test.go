@@ -1,9 +1,11 @@
 package horde
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -192,6 +194,73 @@ func TestInitAllKeepsTheConfigDirDenies(t *testing.T) {
 	}
 }
 
+// the dispatcher's own config directory beside the main checkout holds its memory: an update without the variable must not
+// close it, nor pass over a settings file there that reopens the sandbox
+func TestInitAllConfigDirBesideMain(t *testing.T) {
+	_, main, settings := refreshRepo(t)
+	dir := filepath.Join(filepath.Dir(main), "claude-config")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CLAUDE_CONFIG_DIR", dir)
+	if _, err := beckPrepare(main, false, false); err != nil {
+		t.Fatal(err)
+	}
+	want := testkit.Read(t, settings)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	swapIn(t, settings, "horde tell *", "horde old *")
+	initAllOut(t)
+	if got := testkit.Read(t, settings); got != want {
+		t.Errorf("the config directory is closed: %v", strings.Contains(got, "Edit(/"+dir+"/**)"))
+	}
+	swapIn(t, settings, "horde tell *", "horde old *")
+	old := testkit.Read(t, settings)
+	for _, s := range []string{`{"permissions":{"allow":["Edit"]}}`, `{"sandbox":{"excludedCommands":["x"]}}`} {
+		testkit.Write(t, filepath.Join(dir, "settings.json"), s)
+		if out := initAllOut(t); !strings.Contains(out, "dispatcher settings not refreshed: "+filepath.Join(dir, "settings.json")) || testkit.Read(t, settings) != old {
+			t.Errorf("%s: output: %s", s, out)
+		}
+	}
+}
+
+// a horde profile set or --on that lands while the refresh plans must not be overwritten by the older plan: the refresh
+// starts over, and gives up when it happens each time
+func TestBeckRefreshYieldsToAConcurrentWriter(t *testing.T) {
+	for _, c := range []struct{ name, write string }{
+		{"profile once", `[ ! -f "$D/next" ] || mv "$D/next" "$PROFILE"`},
+		{"settings once", `[ -f "$D/did" ] || { : > "$D/did"; echo >> "$SETTINGS"; }`},
+		{"profile each time", `echo >> "$PROFILE"`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			_, main, settings := refreshRepo(t)
+			profile := filepath.Join(main, ".horde", "profile.md")
+			swapIn(t, settings, "horde tell *", "horde old *")
+			old := testkit.Read(t, settings)
+			git, err := exec.LookPath("git")
+			if err != nil {
+				t.Fatal(err)
+			}
+			bin := t.TempDir()
+			testkit.Write(t, filepath.Join(bin, "next"), strings.Replace(testkit.Read(t, profile), "Code dirs: backend", "Code dirs: docs, backend", 1))
+			testkit.Executable(t, filepath.Join(bin, "git"), fmt.Sprintf("#!/bin/sh\nD='%s' PROFILE='%s' SETTINGS='%s'\ncase \"$*\" in *ls-files*) %s ;; esac\nexec '%s' \"$@\"\n", bin, profile, settings, c.write, git))
+			t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+			var out, errb bytes.Buffer
+			beckRefresh(main, &out, &errb)
+			got := testkit.Read(t, settings)
+			if c.name == "profile each time" {
+				if got != old || out.String() != "dispatcher settings not refreshed: changed meanwhile: run horde init --all again\n" {
+					t.Errorf("output: %s", out.String())
+				}
+				return
+			}
+			p, err := beckPlanFirst(main, beckMode{})
+			if err != nil || got != string(p.settingsText) || strings.Contains(got, main+"/docs") != (c.name == "profile once") || !strings.HasPrefix(out.String(), "dispatcher settings refreshed") {
+				t.Errorf("%v, output: %s", err, out.String())
+			}
+		})
+	}
+}
+
 // a new folder beside the main checkout changes every dispatcher's file: no restart is asked for that
 func TestInitAllNeighbourChangeNamesNoRestart(t *testing.T) {
 	f, main, settings := refreshRepo(t)
@@ -234,7 +303,7 @@ func TestInitAllNamesSettingsOfUnregisteredRepositories(t *testing.T) {
 	check := func() {
 		t.Helper()
 		out := initAllOut(t)
-		if strings.Count(out, "dispatcher settings not refreshed: /nowhere/gone ") != 1 || strings.Contains(out, "linked-1") || strings.Count(out, "half-1.json") != 1 {
+		if strings.Count(out, "dispatcher settings not refreshed: /nowhere/gone ") != 1 || strings.Count(out, "dispatcher settings not refreshed: "+link+" is an older path") != 1 || strings.Count(out, "half-1.json") != 1 {
 			t.Errorf("output: %s", out)
 		}
 	}
@@ -266,6 +335,8 @@ func TestBeckStartGroup(t *testing.T) {
 		{"agent-deck's default", []row{{"@", "^"}}, nil, ""},
 		{"the default an executor inherited", []row{{"@/.worktrees/x", "^"}}, nil, ""},
 		{"the default of a tree", []row{{"@/.worktrees/x", "x"}}, nil, ""},
+		{"the default, as agent-deck spells a group", []row{{"@/.worktrees/My Tree.x", "my-tree-x"}}, nil, ""},
+		{"agent-deck's group for none", []row{{"@", "my-sessions"}}, nil, ""},
 		{"none", nil, nil, ""},
 		{"a group after --", []row{{"@", "team"}}, []string{"--", "-g", "mine"}, "mine"},
 	} {

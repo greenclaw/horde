@@ -216,7 +216,7 @@ type beckMode struct {
 	window bool
 	// horde profile set's window: the profile as it would be, planned instead of the file on disk; "" for the file
 	text string
-	// horde init --all only (beckRefresh): the config directories whose settings are denied, in this order; nil for beckConfigDirs
+	// horde init --all only (beckRefresh): the dispatcher's Claude config directories, in this order; nil for beckConfigDirs
 	configDirs []string
 }
 
@@ -347,7 +347,12 @@ func beckPlanFirst(main string, m beckMode) (beckPlan, error) {
 	if err := beckCommandCheck(main, profile, ship.ShipCommand(shipFile), data, deny); err != nil {
 		return p, err
 	}
-	if err := beckProjectSettings(main); err != nil {
+	configDirs, read := m.configDirs, m.configDirs
+	if configDirs == nil {
+		configDirs = beckConfigDirs()
+		read = configDirs[max(0, len(configDirs)-1):] // the one Claude Code reads
+	}
+	if err := beckProjectSettings(main, read); err != nil {
 		return p, err
 	}
 	data2, err := repo.DataDir()
@@ -359,13 +364,9 @@ func beckPlanFirst(main string, m beckMode) (beckPlan, error) {
 	if strings.ContainsAny(p.settings, " \t") {
 		return p, fmt.Errorf("settings path %s has whitespace: agent-deck stores --settings as a split string", p.settings)
 	}
-	others, err := beckOthers(main)
+	others, err := beckOthers(main, configDirs)
 	if err != nil {
 		return p, err
-	}
-	configDirs := m.configDirs
-	if configDirs == nil {
-		configDirs = beckConfigDirs()
 	}
 	out, err := json.MarshalIndent(beckSettings(main, dir, deny, others, configDirs), "", "  ")
 	if err != nil {
@@ -425,10 +426,11 @@ func beckConfigDirs() []string {
 
 // beckProjectSettings refuses a start whose settings already reopen what the beck's settings close: settings arrays merge
 // across scopes, so sandbox.excludedCommands there frees a command from the sandbox, and an Edit, Write or NotebookEdit
-// allow rule is the permission side of the same thing. It reads the user-scope settings.json (Claude Code's
-// $CLAUDE_CONFIG_DIR, else ~/.claude), the main tree's .claude/settings*.json and those one level under .worktrees/ (the
-// depth the deny globs cover). A file it cannot read or parse refuses the start: an unchecked file would fail open.
-func beckProjectSettings(main string) error {
+// allow rule is the permission side of the same thing. It reads the user-scope settings.json of each of configDirs (at a
+// start the one Claude Code reads, $CLAUDE_CONFIG_DIR, else ~/.claude; at a refresh every one the file names), the main
+// tree's .claude/settings*.json and those one level under .worktrees/ (the depth the deny globs cover). A file it cannot
+// read or parse refuses the start: an unchecked file would fail open.
+func beckProjectSettings(main string, configDirs []string) error {
 	var files []string
 	for _, pattern := range []string{filepath.Join(main, ".claude", "settings*.json"), filepath.Join(main, ".worktrees", "*", ".claude", "settings*.json")} {
 		got, err := filepath.Glob(pattern)
@@ -437,8 +439,8 @@ func beckProjectSettings(main string) error {
 		}
 		files = append(files, got...)
 	}
-	if dirs := beckConfigDirs(); len(dirs) > 0 {
-		user := filepath.Join(dirs[len(dirs)-1], "settings.json")
+	for _, dir := range configDirs {
+		user := filepath.Join(dir, "settings.json")
 		if _, err := os.Stat(user); !errors.Is(err, os.ErrNotExist) { // any other outcome, a permission error included, goes to the read below
 			files = append(files, user)
 		}
@@ -907,9 +909,12 @@ func (r beckRow) live() (bool, error) {
 // the main checkout or a tree under it, any state; a repository nested there is another one), else the directory name. A
 // group agent-deck gives by default says nothing about the repository: for a path the parent folder's name, for a tree in
 // the hidden .worktrees its own name (extractGroupPath in agent-deck's source, read 2026-12-24); an executor inherits its
-// lead's, so main's default counts for a tree too.
+// lead's, so main's default counts for a tree too. my-sessions holds the sessions without a group (DefaultGroupPath).
+// Compared without case and punctuation: agent-deck keeps the folder's spelling in a default group, but writes "-" for a
+// space, a slash or a dot in one it creates by name (sanitizeGroupName, CreateGroup).
 func beckGroup(main string, rows []beckRow) string {
 	group, own := "", filepath.Base(main)
+	plain := func(s string) string { return report.NonAlnumRe.ReplaceAllString(strings.ToLower(s), "-") }
 	for _, r := range rows {
 		p := repo.RealPath(r.Path)
 		if p != main && !strings.HasPrefix(p, main+string(filepath.Separator)) {
@@ -918,8 +923,8 @@ func beckGroup(main string, rows []beckRow) string {
 		if at, _ := repo.MainCheckout(p); !repo.SamePath(at, main) {
 			continue
 		}
-		if r.Group == "" || group != "" && r.Group != group ||
-			slices.Contains([]string{filepath.Base(filepath.Dir(main)), filepath.Base(filepath.Dir(r.Path)), filepath.Base(r.Path)}, r.Group) {
+		if r.Group == "" || group != "" && r.Group != group || slices.Contains([]string{"my-sessions", plain(filepath.Base(filepath.Dir(main))),
+			plain(filepath.Base(filepath.Dir(r.Path))), plain(filepath.Base(r.Path))}, plain(r.Group)) {
 			return own
 		}
 		group = r.Group
