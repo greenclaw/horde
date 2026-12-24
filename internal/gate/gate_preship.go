@@ -176,7 +176,9 @@ func (g *gateRun) preship(delivered []sentRow, bad int) (code int, stop bool) {
 // awaiting is the lead call for a check without a pass on the head: what to run and, last, the exact record command with
 // the head to run it on as --started. For a check other than smoke and docs the executor's own run counts when the
 // accepted claim proves it (t:#354); whether its command is the check's is the lead's to say, since the profile names
-// checks, not commands. That run was on the claimed head, which --record takes unless a regeneration merged the base in.
+// checks, not commands. That run was on the claimed head, which --record takes unless a regeneration merged the base in. It does not
+// count after a fail the lead recorded on the claimed head or a tip of it: it is older, and the docs commit since may be
+// the answer to that fail.
 func (g *gateRun) awaiting(check string, rec PreshipRecord) string {
 	why := "no result recorded"
 	switch {
@@ -201,7 +203,8 @@ func (g *gateRun) awaiting(check string, rec PreshipRecord) string {
 		return s
 	}
 	proven := ": repeat an earlier or a refused run"
-	if check != "smoke" && check != "docs" && g.regenTo != g.head {
+	failed := rec.Result == "fail" && isAncestor(g.tree, g.claimed, rec.Head)
+	if check != "smoke" && check != "docs" && g.regenTo != g.head && !failed {
 		proven = ", or for a run of the check's exact command that the accepted claim proves (a done_when row with result pass): record that one with --started " +
 			short(g.claimed) + " and name it in the notes; repeat any other earlier or a refused run"
 	}
