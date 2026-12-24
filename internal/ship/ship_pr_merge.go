@@ -77,13 +77,13 @@ func mergePR(main, base string, pr int, head string, out io.Writer) int {
 func (m *prMerge) say(format string, a ...any) { fmt.Fprintf(m.out, "pr-merge: "+format+"\n", a...) }
 
 // run returns 0, or an exit code and its reason. The target and the merge queue are read before the wait, to refuse
-// early, and again right before the merge, since both can change meanwhile.
+// early, and again by wait right before its last reading of the checks, since both can change meanwhile.
 func (m *prMerge) run() (code int, why string) {
 	if err := m.ask(m.readRepo); err != nil {
 		return unreadable(err)
 	}
 	merged, code, why := m.state()
-	if code == 0 {
+	if code == 0 && !merged {
 		code, why = m.target()
 	}
 	if code != 0 {
@@ -97,18 +97,15 @@ func (m *prMerge) run() (code int, why string) {
 		if code == 0 {
 			merged, code, why = m.wait()
 		}
-		if code == 0 {
-			code, why = m.target()
-		}
 		if code == 0 && !merged {
-			code, why = m.queue()
+			return m.merge(method)
 		}
 		if code != 0 {
 			return code, why
 		}
-		if !merged {
-			return m.merge(method)
-		}
+	}
+	if code, why := m.mergedTarget(); code != 0 {
+		return code, why
 	}
 	m.say("pr:#%d is already merged at %s", m.pr, m.head)
 	return 0, ""
@@ -215,7 +212,35 @@ func (m *prMerge) state() (merged bool, code int, why string) {
 	return m.judge(s)
 }
 
-// target refuses a pull request into another branch than the task's effective base, or one whose target is unreadable.
+// mergedTarget is target for a pull request that is already merged. Its own target may have been merged and deleted
+// since (the effective base is then the default branch), so a merge commit that origin's base holds is as good.
+func (m *prMerge) mergedTarget() (code int, why string) {
+	code, why = m.target()
+	if code != 2 {
+		return code, why
+	}
+	why = strings.TrimSuffix(why, nothingMerged)
+	var v struct{ MergeCommit struct{ Oid string } }
+	err := m.ask(func() error {
+		err := m.gh(&v, "pr", "view", strconv.Itoa(m.pr), "--json", "mergeCommit")
+		if err == nil && !sha40Re.MatchString(v.MergeCommit.Oid) {
+			err = fmt.Errorf("gh pr view %d: no merge commit in the answer", m.pr)
+		}
+		return err
+	})
+	if err == nil {
+		_, err = repo.DoneRunFor(NetTimeout, nil, m.main, "git", "fetch", "origin", "+refs/heads/"+m.base+":refs/remotes/origin/"+m.base)
+	}
+	if err == nil {
+		err = leftover{main: m.main}.ancestor(v.MergeCommit.Oid, "refs/remotes/origin/"+m.base)
+	}
+	if err != nil {
+		return 2, fmt.Sprintf("%s; pr:#%d is merged, but its merge is not proven in %s (%s): run horde done <task dir>, which tries its own proofs", why, m.pr, m.base, repo.CollapseSpace(err.Error()))
+	}
+	return 0, ""
+}
+
+// target refuses a pull request into another branch than base, or one whose target is unreadable.
 func (m *prMerge) target() (code int, why string) {
 	err := m.ask(func() error {
 		text, unknown := ShipPRTarget(m.main, m.pr, m.base)
@@ -301,7 +326,8 @@ func (m *prMerge) method() (method string, code int, why string) {
 }
 
 // wait polls until the checks of the accepted head are green on two readings prSettle apart, or the pull request is
-// merged by someone else; the whole wait has one deadline.
+// merged by someone else; the whole wait has one deadline. The target and the merge queue are read again before the
+// second reading, whose retries may take minutes, so that the checks are the last thing read before the merge.
 func (m *prMerge) wait() (merged bool, code int, why string) {
 	start := ShipNow()
 	lastSay := start.Add(-prSayEvery)
@@ -315,6 +341,15 @@ func (m *prMerge) wait() (merged bool, code int, why string) {
 		if err == nil {
 			if merged, code, why := m.judge(s); merged || code != 0 {
 				return merged, code, why
+			}
+			if settled != "" {
+				code, why := m.target()
+				if code == 0 {
+					code, why = m.queue()
+				}
+				if code != 0 {
+					return false, code, why
+				}
 			}
 			c, err = m.readChecks()
 		}
@@ -341,8 +376,10 @@ func (m *prMerge) wait() (merged bool, code int, why string) {
 				return false, 3, fmt.Sprintf("no check reported on %s after %s; a repository without any checks needs a ship command of its own", m.head, elapsed.Round(time.Second)) + nothingMerged
 			}
 			waiting = "the first check to be reported"
-		case c.pending > 0:
-			waiting = fmt.Sprintf("%d check(s) or workflow run(s) to finish", c.pending)
+		case c.pending > 0 || c.set == "": // a run without a check yet is no result either
+			if waiting = fmt.Sprintf("%d check(s) or workflow run(s) to finish", c.pending); c.pending == 0 {
+				waiting = "a check of the finished workflow runs"
+			}
 		case c.set == settled && at.Sub(settledAt) >= prSettle:
 			if !c.passed {
 				return false, 3, "every check of " + m.head + " was skipped, none passed" + nothingMerged
@@ -370,7 +407,8 @@ func (m *prMerge) wait() (merged bool, code int, why string) {
 type checksRead struct {
 	failed, cancelled []string
 	pending           int
-	none, passed      bool
+	none              bool // no workflow run and no check
+	passed            bool
 	set               string // every run and check with its result, when all of them have finished; else ""
 }
 
@@ -423,7 +461,7 @@ func (m *prMerge) readChecks() (c checksRead, err error) {
 	var checks []struct{ Name, State, Bucket, Workflow string }
 	if err := ghJSON(out, &checks, args...); err != nil {
 		if exit == 1 && strings.Contains(ghStderr(callErr), "no checks reported") {
-			c.none = true
+			c.none = len(runs) == 0
 			return c, nil
 		}
 		if callErr != nil {
@@ -452,22 +490,32 @@ func (m *prMerge) readChecks() (c checksRead, err error) {
 	if exit != 0 && (!bad || exit != 1 && exit != 8) {
 		return c, fmt.Errorf("%w (exit %d, but no failed or pending check in its answer)", ghFailed(callErr, args), exit)
 	}
-	c.none = len(checks) == 0
-	if c.pending == 0 && !c.none {
+	c.none = len(runs)+len(checks) == 0
+	if c.pending == 0 && len(checks) > 0 {
 		slices.Sort(set)
 		c.set = strings.Join(set, "\n")
 	}
 	return c, nil
 }
 
+// mergeRefusedRe matches gh's own refusal and GitHub's answer to the merge itself: that merge did not happen. Any other
+// failure (a lost connection, a 5xx) leaves the outcome unknown.
+var mergeRefusedRe = regexp.MustCompile(`(?i)is not mergeable|\(mergePullRequest\)`)
+
 // merge calls gh pr merge once and believes only the state read afterwards: a lost reply may hide a merge, and an
 // accepted call may have only queued one.
 func (m *prMerge) merge(method string) (code int, why string) {
 	m.say("merging pr:#%d at the accepted head %s (%s)", m.pr, m.head, method)
 	args := []string{"pr", "merge", strconv.Itoa(m.pr), "--" + method, "--match-head-commit", m.head}
-	said := ""
+	said, refused := "", false // gh's reason, first in every line about a failed call
 	if _, err := repo.DoneRunFor(prMergeTimeout, nil, m.main, "gh", args...); err != nil {
-		said = "; " + ghFailed(err, args).Error()
+		said = ghFailed(err, args).Error() + "; "
+		refused = mergeRefusedRe.MatchString(ghStderr(err)) && !strings.Contains(ghStderr(err), "Something went wrong")
+		if refused {
+			said = "GitHub refused the merge: " + said
+		} else {
+			said = "the merge call failed: " + said
+		}
 	}
 	var s prState
 	var err error
@@ -475,11 +523,18 @@ func (m *prMerge) merge(method string) (code int, why string) {
 		if s, err = m.readState(); err == nil && s.State == "MERGED" {
 			break
 		}
-		if n >= prMaxFailures {
+		if n >= prMaxFailures || refused && err == nil {
 			if err != nil {
-				return 2, fmt.Sprintf("whether pr:#%d is merged is unknown (%v)%s; run horde ship again with its number: a merged one goes on with the clean-up", m.pr, err, said)
+				return 2, fmt.Sprintf("%swhether pr:#%d is merged is unknown (%v); run horde ship again with its number: a merged one goes on with the clean-up", said, m.pr, err)
 			}
-			return 2, fmt.Sprintf("pr:#%d is %s after the merge call and may be queued or land later: look at it on GitHub before anything else%s", m.pr, strings.ToLower(s.State), said)
+			state := strings.ToLower(s.State)
+			if s.HeadRefOid != m.head {
+				state += " at head " + s.HeadRefOid + ", not the accepted " + m.head + ","
+			}
+			if refused {
+				return 2, fmt.Sprintf("%spr:#%d is still %s", said, m.pr, state)
+			}
+			return 2, fmt.Sprintf("%spr:#%d is %s after the merge call and may be queued or land later: look at it on GitHub", said, m.pr, state)
 		}
 		if err != nil {
 			ShipSleep(prRetryEvery)
@@ -491,7 +546,7 @@ func (m *prMerge) merge(method string) (code int, why string) {
 		return 2, fmt.Sprintf("pr:#%d is merged at head %s, not at the accepted %s", m.pr, s.HeadRefOid, m.head)
 	}
 	if said != "" {
-		m.say("the merge call failed, but pr:#%d is merged: going on%s", m.pr, said)
+		m.say("%sbut pr:#%d is merged: going on", said, m.pr)
 	}
 	return 0, ""
 }

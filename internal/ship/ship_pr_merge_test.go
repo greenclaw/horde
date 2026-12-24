@@ -39,6 +39,7 @@ case "$1 $2" in
 "pr view") case "$5" in
   state*) [ ! -e "$FAKE/state.err" ] || say state
     echo "{\"state\":\"$(cat "$FAKE/state")\",\"headRefOid\":\"$(head)\",\"mergeable\":\"$(cat "$FAKE/mergeable")\"}"; exit 0 ;;
+  mergeCommit) echo "{\"mergeCommit\":{\"oid\":\"$(cat "$FAKE/mergecommit")\"}}"; exit 0 ;;
   baseRefName*) [ ! -e "$FAKE/target.err" ] || say target ;;
   esac ;;
 esac
@@ -172,6 +173,15 @@ func TestPRMergeWaitsForPendingChecks(t *testing.T) {
 	}
 }
 
+// Queued runs promise a check: the five minutes without one count only when nothing is pending.
+func TestPRMergeWaitsForQueuedRunsWithoutAPRCheck(t *testing.T) {
+	r := newPRMergeRig(t)
+	r.set(files{"checks.err": "no checks reported on the 'task/A' branch", "runs": pendingRuns})
+	r.at[8*time.Minute] = files{"checks.err": "-", "runs": greenRuns}
+	code, stdout, stderr := runShip(r.a.dir)
+	r.shipped("merge", code, stdout, stderr)
+}
+
 func TestPRMergeSurvivesUnreadableAnswers(t *testing.T) {
 	r := newPRMergeRig(t)
 	r.set(files{"checks.err": "HTTP 502", "runs": "not json"})
@@ -216,8 +226,10 @@ func TestPRMergeStopsAndMergesNothing(t *testing.T) {
 			5 * time.Minute:  {"checks": late("fail"), "checks.exit": "1", "runs": lateRun("completed", "failure")}}, 2, `"slow"`},
 		"late run without a check fails to start": {nil, map[time.Duration]files{
 			20 * time.Second: {"runs": lateRun("queued", "")}, 3 * time.Minute: {"runs": lateRun("completed", "startup_failure")}}, 2, `"late"`},
-		"run never completes":          {files{"runs": pendingRuns}, nil, 3, "after 1h0m0s"},
-		"no checks reported":           {files{"checks.err": "no checks reported on the 'task/A' branch", "runs": "[]"}, nil, 3, "a ship command of its own"},
+		"run never completes, no check": {files{"checks.err": "no checks reported on the 'task/A' branch", "runs": pendingRuns}, nil, 3, "after 1h0m0s"},
+		"no checks reported":            {files{"checks.err": "no checks reported on the 'task/A' branch", "runs": "[]"}, nil, 3, "a ship command of its own"},
+		"check fails while the target is asked again": {nil, map[time.Duration]files{
+			20 * time.Second: {"target.err": "HTTP 502"}, 45 * time.Second: {"target.err": "-", "checks": late("fail"), "checks.exit": "1"}}, 2, `"slow"`},
 		"checks unreadable":            {files{"checks": "not json"}, nil, 3, "gh pr checks 7"},
 		"checks call fails":            {files{"checks.err": "HTTP 502"}, nil, 3, "HTTP 502"},
 		"no-checks text, another exit": {files{"checks.err": "no checks reported", "checks.exit": "4"}, nil, 3, "no usable answer"},
@@ -280,13 +292,15 @@ func TestPRMergeStillOpenAfterTheCall(t *testing.T) {
 		want string
 	}{
 		"accepted by gh":    {files{"merge.noop": ""}, "queued"},
-		"refused by a rule": {files{"merge.noop": "", "merge.err": "the base branch policy prohibits the merge."}, "the base branch policy prohibits the merge."},
+		"outcome unknown":   {files{"merge.noop": "", "merge.err": "connection reset\n"}, "pr-merge: the merge call failed: gh pr merge 7: connection reset; "},
+		"refused by gh":     {files{"merge.noop": "", "merge.err": "X Pull request o/r#7 is not mergeable: the base branch policy prohibits the merge."}, "pr-merge: GitHub refused the merge: gh pr merge 7: X Pull request o/r#7 is not mergeable"},
+		"refused by GitHub": {files{"merge.noop": "", "merge.err": "GraphQL: Head branch was modified. (mergePullRequest)"}, "pr-merge: GitHub refused the merge: gh pr merge 7: GraphQL: Head branch"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newPRMergeRig(t)
 			r.set(c.set)
 			code, stdout, stderr := runShip(r.a.dir)
-			if code != 2 || !strings.Contains(stdout, c.want) || !strings.Contains(stdout, "may be queued") || strings.Contains(stdout, "nothing merged") || strings.Contains(stdout, "DONE") {
+			if code != 2 || !strings.Contains(stdout, c.want) || strings.Contains(stdout, "may be queued") == strings.HasPrefix(name, "refused") || strings.Contains(stdout, "nothing merged") || strings.Contains(stdout, "DONE") {
 				t.Errorf("%d\n%s\n%s", code, stdout, stderr)
 			}
 			if len(r.merges()) != 1 || r.cleaned() {
@@ -308,6 +322,43 @@ func TestPRMergeSecondRunOnAMergedPullRequest(t *testing.T) {
 	r.set(files{"state.err": "-", "log": "", "checks": "not json"})
 	code, stdout, stderr = runShip(r.a.dir, "7")
 	r.shipped("", code, stdout, stderr)
+}
+
+// The Base branch the pull request went into is gone by the second run, so the effective base is main: the clean-up runs
+// only when main holds the merge commit, else horde done is named.
+func TestPRMergeSecondRunAfterTheBaseIsGone(t *testing.T) {
+	for _, proven := range []bool{true, false} {
+		r := baseGoneRig(t)
+		commit := r.a.head
+		if proven {
+			commit = r.start
+		}
+		r.set(files{"mergecommit": commit})
+		code, stdout, stderr := runShip(r.a.dir, "7")
+		if !strings.Contains(stderr, "base: rel is gone from origin") || len(r.merges()) > 0 {
+			t.Errorf("merges %q: %s", r.merges(), stderr)
+		}
+		if proven && (code != 0 || !r.cleaned() || !strings.Contains(stdout, "done: ok\n") || !strings.HasSuffix(stdout, "\nDONE\n")) {
+			t.Errorf("%d\n%s", code, stdout)
+		}
+		if !proven && (code != 2 || r.cleaned() || !strings.Contains(stdout, "run horde done") || strings.Contains(stdout, "nothing merged")) {
+			t.Errorf("%d\n%s", code, stdout)
+		}
+	}
+}
+
+// baseGoneRig is a task shipped with --keep into rel, which origin has deleted since.
+func baseGoneRig(t *testing.T) *prMergeRig {
+	r := newPRMergeRig(t)
+	testkit.Git(t, r.main, "push", "-q", "origin", "main:refs/heads/rel")
+	brief := filepath.Join(r.a.dir, "brief.md")
+	testkit.Write(t, brief, strings.Replace(testkit.Read(t, brief), "Base: main", "Base: rel", 1))
+	if code, stdout, stderr := runShip("--keep", r.a.dir); code != 0 || r.cleaned() {
+		t.Fatalf("%d\n%s\n%s", code, stdout, stderr)
+	}
+	testkit.Git(t, r.origin, "update-ref", "-d", "refs/heads/rel")
+	r.set(files{"log": ""})
+	return r
 }
 
 // What the stop check did not record as committed was accepted by nobody: refused before the push and with a number.

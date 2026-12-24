@@ -370,7 +370,7 @@ func beckPlanFirst(main string, m beckMode) (beckPlan, error) {
 		shipNone = "With Ship command none, push the task branch in its own tree and open the pull request with gh pr create --head <branch>; the project's own ship script runs sandboxed and may fail on git files of other worktrees.\n"
 	}
 	if ship.ShipCommand(shipFile) == "pr-merge" {
-		shipNone = "With Ship command pr-merge, horde ship itself waits for the checks, up to an hour, and merges the pull request at the accepted head: run it in the background.\n"
+		shipNone = "With Ship command pr-merge, horde ship itself waits for the checks, up to an hour, and merges the pull request at the accepted head: run it in the background, and horde gate too when Ship by gate is on.\n"
 	}
 	docker := "Docker is closed to you here: give the clean-up of containers and images to an executor, or propose this project's name patterns with horde profile set Docker \"clean-up <pattern>\" (the owner answers in a window); do not ask the owner to type docker commands.\n"
 	if _, err := dockerPatterns(text); err == nil {
