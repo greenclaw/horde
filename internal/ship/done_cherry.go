@@ -228,7 +228,8 @@ func BranchHead(task string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	base, sha := briefBaseLine(brief)
+	_, sha := briefBaseLine(brief)
+	base, _, _ := shippedBase(task, brief)
 	return branchHead(task, base, sha, "")
 }
 

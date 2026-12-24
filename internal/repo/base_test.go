@@ -2,6 +2,7 @@ package repo
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -69,6 +70,66 @@ func TestEffectiveBase(t *testing.T) {
 				t.Errorf("got %+v; want %q, %q", b, c.base, c.note)
 			}
 		})
+	}
+}
+
+// FindParent tells a task's parent from its siblings, from tasks cut later and from closed or merged-in work, and
+// EffectiveBase follows a chain of shipped parents to the base of the first.
+func TestFindParentAndChain(t *testing.T) {
+	main, start := testkit.Repo(t) // no origin: the local branches stand in
+	start = testkit.Git(t, main, "rev-parse", "HEAD")
+	task := func(id, branch, base, sha, from string) (head string) {
+		testkit.Git(t, main, "checkout", "-q", "-b", branch, from)
+		testkit.Write(t, filepath.Join(main, "work-"+id), id)
+		testkit.Git(t, main, "add", "work-"+id)
+		testkit.Git(t, main, "commit", "-q", "-m", id)
+		head = testkit.Git(t, main, "rev-parse", "HEAD")
+		testkit.Git(t, main, "checkout", "-q", "main")
+		if err := os.MkdirAll(filepath.Join(main, ".horde", "tasks", id), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		testkit.Write(t, filepath.Join(main, ".horde", "tasks", id, "brief.md"), "# Task "+id+": x\nBase: "+base+" @ "+sha+"\n\n## Objective\n")
+		return head
+	}
+	ship := func(id, json string) { testkit.Write(t, filepath.Join(main, ".horde", "tasks", id, "ship.json"), json) }
+	p := task("P", "me/task/P", "dev", start, start)
+	b := task("B", "task/B", "main", p, p)
+	task("A", "task/A", "main", p, p) // a sibling, first by name
+	task("C", "task/C", "task/B", b, b)
+
+	find := func(branch, sha string) Parent {
+		t.Helper()
+		got, err := FindParent(context.Background(), main, branch, sha)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	if got := find("main", start); got.Stacked {
+		t.Errorf("ordinary: %+v", got)
+	}
+	if got := find("main", p); !got.Stacked || filepath.Base(got.Dir) != "P" || got.Holds {
+		t.Errorf("by commit: %+v", got)
+	}
+	if got := find("main", b[:9]); filepath.Base(got.Dir) != "B" {
+		t.Errorf("by short commit: %+v", got)
+	}
+	if got := find("task/gone", b); filepath.Base(got.Dir) != "B" {
+		t.Errorf("no task of that name: %+v", got)
+	}
+	ship("P", `{"ok":true,"head":"`+p+`"}`)
+	ship("B", `{"ok":true,"head":"`+start+`","pr_head":"`+start+`","tip":"`+b+`"}`) // an integration pull request: tip counts
+	if got := EffectiveBase(context.Background(), main, "task/B", b); got.Name != "dev" || got.Err != nil || !strings.Contains(got.Note, "cut from task B, which has shipped: using dev") {
+		t.Errorf("chain: %+v", got)
+	}
+	ship("P", "{")
+	if got := EffectiveBase(context.Background(), main, "task/B", b); got.Err == nil {
+		t.Errorf("unreadable grandparent: %+v", got)
+	}
+	// two briefs that name each other end
+	testkit.Write(t, filepath.Join(main, ".horde", "tasks", "B", "brief.md"), "# Task B: x\nBase: task/B @ "+b+"\n")
+	if got := EffectiveBase(context.Background(), main, "task/B", b); got.Err == nil || !strings.Contains(got.Err.Error(), "stacked tasks") {
+		t.Errorf("cycle: %+v", got)
 	}
 }
 

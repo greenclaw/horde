@@ -188,7 +188,7 @@ func gateTasks(args []string, pr int, stderr io.Writer) ([]shipTask, error) {
 			case !repo.SamePath(first.main, t.main):
 				return nil, fmt.Errorf("task %s is in another repository than task %s", t.id, first.id)
 			case first.base != t.base:
-				return nil, fmt.Errorf("task %s: its base is %s but the base of task %s is %s", t.id, t.base, first.id, first.base)
+				return nil, fmt.Errorf("task %s: its base is %s but the base of task %s is %s; for a task cut from another one, ship the parent first, then the child", t.id, t.base, first.id, first.base)
 			}
 		}
 		if t.note != "" {

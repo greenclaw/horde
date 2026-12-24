@@ -560,6 +560,7 @@ func preShip(taskDir, profile string, stderr io.Writer) (sc report.StopCheck, su
 		},
 		func() []string { return one(gate.ReviewGate(taskDir, sc.Head, !accepted || sc.Head == "" || sc.Dirty)) },
 		func() []string { return one(gate.CritiqueRefusal(taskDir)) },
+		func() []string { return one(stackRefusal(taskDir)) }, // ship_stack.go
 	}
 	if profile != "" {
 		all = append(all, func() []string {
@@ -656,6 +657,17 @@ func RunShip(args []string, stdout, stderr io.Writer) int {
 	}
 	if why, err := prTextRefusal(main, pr); why != "" || err != nil {
 		return notAccepted(stdout, cmp.Or(why, fmt.Sprint(err)))
+	}
+	if !noTask {
+		// a pull request opened into the parent's branch would merge there, where nothing ships from any more
+		brief, _ := os.ReadFile(filepath.Join(taskDir, "brief.md")) // preShip has read it
+		if base, stacked, err := shippedBase(taskDir, brief); err != nil {
+			return notAccepted(stdout, fmt.Sprintf("the base of this task is unknown: %v; run horde ship again", err))
+		} else if stacked {
+			if why, _ := ShipPRTarget(main, pr, base); why != "" {
+				return notAccepted(stdout, why)
+			}
+		}
 	}
 	var postAccept *postAcceptRecord
 	if !noTask {

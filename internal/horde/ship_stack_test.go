@@ -1,0 +1,224 @@
+package horde
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/greenclaw/horde/internal/testkit"
+)
+
+// A task cut from the branch of another task that is accepted but not merged (t:#98): it ships only after its parent,
+// and then into the parent's own base.
+
+// shipped records q as shipped at head.
+func (r *queueRig) shipped(q queueTask, head string) {
+	testkit.Write(r.t, filepath.Join(q.dir, "ship.json"), `{"pr":3,"ok":true,"pr_head":"`+head+`","head":"`+r.start+`"}`)
+}
+
+// squash lands branch on origin's base as one commit and moves base on; the branch stays on origin.
+func (r *queueRig) squash(branch, base string) {
+	r.t.Helper()
+	clone := filepath.Join(r.t.TempDir(), "c")
+	testkit.Git(r.t, r.main, "clone", "-q", "-b", base, r.origin, clone)
+	testkit.Git(r.t, clone, "merge", "-q", "--squash", "origin/"+branch)
+	testkit.Git(r.t, clone, "commit", "-q", "-m", "squashed "+branch)
+	commitFiles(r.t, clone, map[string]string{"moved.txt": "m\n"}, "moved")
+	testkit.Git(r.t, clone, "push", "-q", "origin", base)
+}
+
+// refusedShip: every form refuses with want; nothing is pushed, opened or run.
+func (r *queueRig) refusedShip(q queueTask, want ...string) {
+	r.t.Helper()
+	for _, args := range [][]string{{"ship", "--check", q.dir}, {"ship", q.dir}, {"ship", q.dir, "7"}} {
+		code, out := horde(r.t, args...)
+		if code != 1 || !strings.Contains(out, "not accepted, nothing was run:") {
+			r.t.Errorf("%v: %d %s", args, code, out)
+		}
+		for _, w := range want {
+			if !strings.Contains(out, w) {
+				r.t.Errorf("%v: no %q in %s", args, w, out)
+			}
+		}
+	}
+	log, _ := os.ReadFile(filepath.Join(r.fake, "log"))
+	if r.originRef("refs/heads/task/"+q.id) != "" || strings.Contains(string(log), "pr create") || r.ran() != 0 || exists(filepath.Join(q.dir, "ship.json")) {
+		r.t.Errorf("something was shipped: %s", log)
+	}
+}
+
+func TestShipStackedWaitsForItsParent(t *testing.T) {
+	for name, c := range map[string]struct {
+		base string
+		push bool
+	}{
+		"parent branch on origin":    {"task/A", true},
+		"parent branch never pushed": {"task/A", false},
+		"origin/ prefix":             {"origin/task/A", true},
+		"Base names main":            {"main", false},
+		"another branch prefix":      {"me/feature/task/A", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newQueueRig(t, queueShip)
+			a := r.task("A", "p.txt", "a\n")
+			if c.push {
+				testkit.Git(t, r.main, "push", "-q", "origin", "task/A")
+			}
+			r.taskOn("S", "s.txt", "s\n", c.base, a.head) // a sibling holds the commit too and is not the parent
+			b := r.taskOn("B", "b.txt", "b\n", c.base, a.head)
+			r.refusedShip(b, "ship A first: this task is cut from its branch", "horde done "+a.dir)
+		})
+	}
+}
+
+func TestShipStackedRefusals(t *testing.T) {
+	for name, c := range map[string]struct {
+		setup func(r *queueRig, a queueTask)
+		want  string
+	}{
+		"parent closed": {func(r *queueRig, a queueTask) {
+			testkit.Write(r.t, filepath.Join(a.dir, "closed.json"), `{"reason":"no"}`)
+		}, "task A was closed and will not ship: rebase this task onto main"},
+		"parent rewritten":     {func(r *queueRig, a queueTask) { r.shipped(a, r.start) }, "was rewritten after this task was cut: rebase this task onto main"},
+		"unreadable ship.json": {func(r *queueRig, a queueTask) { testkit.Write(r.t, filepath.Join(a.dir, "ship.json"), "{") }, "ship.json"},
+		"ship without a head":  {func(r *queueRig, a queueTask) { testkit.Write(r.t, filepath.Join(a.dir, "ship.json"), `{"ok":true}`) }, "names no shipped head"},
+		"unknown shipped head": {func(r *queueRig, a queueTask) { r.shipped(a, strings.Repeat("1", 40)) }, "git merge-base --is-ancestor"},
+		"unreadable brief": {func(r *queueRig, a queueTask) {
+			r.shipped(a, a.head)
+			_ = os.Remove(filepath.Join(a.dir, "brief.md"))
+		}, "brief.md"},
+		"unreadable grandparent": {func(r *queueRig, a queueTask) {
+			r.shipped(a, a.head)
+			brief := filepath.Join(a.dir, "brief.md")
+			testkit.Write(r.t, brief, strings.Replace(testkit.Read(r.t, brief), "Base: main @", "Base: task/G @", 1))
+			if err := os.MkdirAll(filepath.Join(r.main, ".horde", "tasks", "G"), 0o755); err != nil {
+				r.t.Fatal(err)
+			}
+		}, filepath.Join("tasks", "G", "brief.md")},
+		"failed parent ship": {func(r *queueRig, a queueTask) {
+			testkit.Write(r.t, filepath.Join(a.dir, "ship.json"), `{"pr":3,"ok":false}`)
+		}, "ship A first"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newQueueRig(t, queueShip)
+			a := r.task("A", "p.txt", "a\n")
+			b := r.taskOn("B", "b.txt", "b\n", "task/A", a.head)
+			c.setup(r, a)
+			r.refusedShip(b, c.want)
+		})
+	}
+	t.Run("no parent", func(t *testing.T) {
+		r := newQueueRig(t, queueShip)
+		loose := commitFiles(t, r.main, map[string]string{"x.txt": "x\n"}, "not pushed")
+		r.refusedShip(r.taskOn("B", "b.txt", "b\n", "main", loose), "Base commit "+loose[:12]+" is not in origin/main")
+	})
+	t.Run("task branch without a task", func(t *testing.T) {
+		r := newQueueRig(t, queueShip)
+		loose := commitFiles(t, r.main, map[string]string{"x.txt": "x\n"}, "of a removed task")
+		testkit.Git(t, r.main, "push", "-q", "origin", loose+":refs/heads/task/X")
+		b := r.taskOn("B", "b.txt", "b\n", "task/X", loose)
+		r.refusedShip(b, "the brief's Base branch task/X is a task's, and no task here has that name")
+		// merged and deleted: its commit is proven in main, so the task is an ordinary one
+		testkit.Git(t, r.main, "push", "-q", "origin", loose+":refs/heads/main", ":task/X")
+		if code, out := horde(t, "ship", b.dir); code != 0 || testkit.Read(t, filepath.Join(r.fake, "pr7.base")) != "main" {
+			t.Errorf("%d %s", code, out)
+		}
+	})
+	t.Run("unreadable origin", func(t *testing.T) {
+		r := newQueueRig(t, queueShip)
+		a := r.task("A", "p.txt", "a\n")
+		b := r.taskOn("B", "b.txt", "b\n", "main", a.head)
+		testkit.Git(t, r.main, "remote", "set-url", "origin", filepath.Join(t.TempDir(), "gone.git"))
+		r.refusedShip(b, "git ls-remote --heads origin refs/heads/main")
+	})
+}
+
+// After the parent's squash merge its branch is still on origin: the child goes to the parent's own base and adds only
+// its own change, also when that base is not the default branch.
+func TestShipStackedAfterTheParent(t *testing.T) {
+	for _, into := range []string{"main", "dev"} {
+		for _, line := range []string{"task/A", "main"} {
+			t.Run(line+" into "+into, func(t *testing.T) {
+				r := newQueueRig(t, queueShip)
+				testkit.Git(t, r.main, "push", "-q", "origin", "main:dev")
+				testkit.Git(t, r.main, "fetch", "-q", "origin")
+				a := r.taskOn("A", "p.txt", "a\n", into, r.start)
+				testkit.Git(t, r.main, "push", "-q", "origin", "task/A")
+				b := r.taskOn("B", "b.txt", "b\n", line, a.head)
+				r.squash("task/A", into)
+				r.shipped(a, a.head)
+				code, out := horde(t, "ship", b.dir)
+				if code != 0 || r.ran() != 1 || !strings.Contains(out, "\nDONE\n") || strings.Contains(out, "hint: a check") != (into != "main") {
+					t.Fatalf("%d %s", code, out)
+				}
+				if got := testkit.Read(t, filepath.Join(r.fake, "pr7.base")); got != into {
+					t.Errorf("pull request into %q, want %s", got, into)
+				}
+				clone := filepath.Join(t.TempDir(), "m")
+				testkit.Git(t, r.main, "clone", "-q", "-b", into, r.origin, clone)
+				testkit.Git(t, clone, "merge", "-q", "--no-ff", "-m", "m", "origin/task/B")
+				if got := testkit.Git(t, clone, "diff", "--name-only", "HEAD^1", "HEAD"); got != "b.txt" {
+					t.Errorf("the merge adds %q, want only b.txt", got)
+				}
+			})
+		}
+	}
+}
+
+// A pull request opened by hand into the parent's branch would merge there after the parent has shipped.
+func TestShipStackedRefusesAPRIntoTheParentsBranch(t *testing.T) {
+	r := newQueueRig(t, queueShip)
+	a := r.task("A", "p.txt", "a\n")
+	b := r.taskOn("B", "b.txt", "b\n", "task/A", a.head)
+	testkit.Git(t, r.main, "push", "-q", "origin", "task/A", "task/B")
+	r.shipped(a, a.head)
+	testkit.Write(t, filepath.Join(r.fake, "pr7.branch"), "task/B")
+	testkit.Write(t, filepath.Join(r.fake, "pr7.base"), "task/A")
+	if code, out := horde(t, "ship", b.dir, "7"); code != 1 || !strings.Contains(out, "targets task/A, not main") || r.ran() != 0 {
+		t.Errorf("%d %s", code, out)
+	}
+}
+
+// Ship command merge, no remote: the same refusal, then a merge into the parent's base and a full cleanup.
+func TestShipStackedMergeCommand(t *testing.T) {
+	r := newQueueRig(t, "merge")
+	testkit.Git(t, r.main, "remote", "remove", "origin")
+	a := r.task("A", "p.txt", "a\n")
+	b := r.taskOn("B", "b.txt", "b\n", "task/A", a.head)
+	if code, out := horde(t, "ship", b.dir); code != 1 || !strings.Contains(out, "ship A first") {
+		t.Fatalf("%d %s", code, out)
+	}
+	if code, out := horde(t, "ship", a.dir); code != 0 {
+		t.Fatalf("parent: %d %s", code, out)
+	}
+	code, out := horde(t, "ship", b.dir)
+	if code != 0 || !strings.Contains(out, "into main\n") || !strings.Contains(out, "done: ok") {
+		t.Fatalf("child: %d %s", code, out)
+	}
+}
+
+// An ordinary task on a main that moved passes, also when the local origin/main is behind the brief's Base.
+func TestShipOrdinaryTaskOnAMovedMain(t *testing.T) {
+	r := newQueueRig(t, queueShip)
+	next := commitFiles(t, r.main, map[string]string{"n.txt": "n\n"}, "next")
+	testkit.Git(t, r.main, "push", "-q", "origin", "main")
+	testkit.Git(t, r.main, "update-ref", "refs/remotes/origin/main", r.start)
+	r.task("A", "p.txt", "a\n")
+	b := r.taskOn("B", "b.txt", "b\n", "main", next)
+	commitFiles(t, r.main, map[string]string{"n2.txt": "n\n"}, "moved on")
+	testkit.Git(t, r.main, "push", "-q", "origin", "main")
+	testkit.Git(t, r.main, "update-ref", "refs/remotes/origin/main", r.start)
+	if code, out := horde(t, "ship", b.dir); code != 0 || r.ran() != 1 {
+		t.Fatalf("%d %s", code, out)
+	}
+}
+
+func TestShipTasksNamesTheStackedWay(t *testing.T) {
+	r := newQueueRig(t, queueShip)
+	testkit.Git(t, r.main, "push", "-q", "origin", "main:dev")
+	a, b := r.task("A", "p.txt", "a\n"), r.taskOn("B", "b.txt", "b\n", "dev", r.start)
+	if code, out := horde(t, "ship", "--tasks", a.dir, b.dir); code != 1 || !strings.Contains(out, "ship the parent first, then the child") {
+		t.Errorf("%d %s", code, out)
+	}
+}

@@ -52,7 +52,7 @@ func releaseHint(task string, w io.Writer) {
 	if err != nil {
 		return
 	}
-	base, _ := briefBaseLine(brief)
+	base, _, _ := shippedBase(task, brief)
 	common, err := repo.CommonDir(task)
 	if base == "" || err != nil {
 		return
@@ -117,7 +117,8 @@ func cleanupRun(task, into string, onlyMerged bool, w io.Writer) (last string, r
 	if m := report.ModeRe.FindSubmatch(brief); m == nil || string(m[1]) != "session" {
 		return "done: subagent task, nothing to clean", false, true
 	}
-	base, baseSHA := briefBaseLine(brief)
+	_, baseSHA := briefBaseLine(brief)
+	base, _, _ := shippedBase(task, brief) // a stacked task went where its shipped parent did
 	// before findLeftover: the record says "merged", whatever the cleanup can still remove
 	wrote, blocked := recordMerged(task, baseSHA, base, into, w)
 	if onlyMerged {
