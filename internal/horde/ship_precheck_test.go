@@ -93,7 +93,12 @@ func TestShipCheckRunsTheLaterRules(t *testing.T) {
 		setup   func(r *doneRig)
 		want    string
 	}{
-		"tip moved":            {"echo DONE", func(r *doneRig) { commitFiles(t, r.tree, map[string]string{"c.txt": "c\n"}, "late") }, "claim completion again"},
+		"tip moved": {"echo DONE", func(r *doneRig) { commitFiles(t, r.tree, map[string]string{"c.txt": "c\n"}, "late") }, "claim completion again"},
+		"tip moved, dirty claim": {"echo DONE", func(r *doneRig) {
+			commitFiles(t, r.tree, map[string]string{"c.txt": "c\n"}, "late")
+			r.dirtyClaim = true
+		}, "claim completion again"},
+		"no recorded head":     {"echo DONE", func(r *doneRig) { r.head = "" }, "stop-check.json has no head"},
 		"merge with origin":    {"merge", func(r *doneRig) { testkit.Git(t, r.main, "remote", "add", "origin", t.TempDir()) }, "without an origin remote"},
 		"merge, main off Base": {"merge", func(r *doneRig) { testkit.Git(t, r.main, "switch", "-q", "-c", "other") }, "not the brief's Base main"},
 	} {
