@@ -41,6 +41,7 @@ type doneRig struct {
 	t                                    *testing.T
 	main, tree, task, fake, head, branch string
 	start                                string // main when the task was cut: the brief's Base commit
+	dirtyClaim                           bool   // shipLocal's stop check saw uncommitted files
 }
 
 func newDoneRig(t *testing.T) *doneRig {
@@ -461,6 +462,9 @@ func TestDoneRefusals(t *testing.T) {
 		}, "the tree on branch feature/task/T1 is the main checkout"},
 		"another session shares the tree": {func(t *testing.T, r *doneRig) {
 			r.sessions(r.session("ad-1", "T1", r.tree, "claude-1", "default"), r.session("ad-2", "other", r.tree, "claude-2", "default"))
+		}, "ad-2"},
+		"another session below the tree": {func(t *testing.T, r *doneRig) {
+			r.sessions(r.session("ad-1", "T1", r.tree, "claude-1", "default"), r.session("ad-2", "other", filepath.Join(r.tree, "sub"), "claude-2", "default"))
 		}, "ad-2"},
 		"unknown session in the tree": {func(t *testing.T, r *doneRig) { r.sessions(r.session("ad-2", "other", r.tree, "claude-2", "default")) }, "ad-2"},
 		"empty session id requires the task title": {func(t *testing.T, r *doneRig) {

@@ -701,8 +701,12 @@ func ExecutorSession(tree, claude, id string, byBranch bool, treeDesc string) (D
 			return none, fmt.Errorf("agent-deck session %s is in %s, not in %s", none.ID, none.Path, treeDesc)
 		}
 	}
+	// a session below the tree loses its directory with it; a main checkout (a subagent's tree) is never removed, and the
+	// worktrees below it are other sessions' trees
+	at, _ := repo.CheckoutAt(tree)
+	isMain := at != "" && repo.SamePath(at, tree)
 	for _, s := range all {
-		if s.ID != none.ID && repo.SamePath(s.Path, tree) {
+		if s.ID != none.ID && (repo.SamePath(s.Path, tree) || !isMain && filepath.IsAbs(s.Path) && repo.Within(tree, s.Path)) {
 			return none, fmt.Errorf("agent-deck session %s (%s) also uses %s", s.ID, s.Title, tree)
 		}
 	}
