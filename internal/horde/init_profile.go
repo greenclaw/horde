@@ -602,7 +602,7 @@ var (
 	// substCommentRe finds a '#' comment inside parentheses, which hides the closing one also within double quotes.
 	substCommentRe = regexp.MustCompile(`\([^)]*[\s(]#`)
 	ciVariableRe   = regexp.MustCompile(`\b(GITHUB|RUNNER)_[A-Z]`) // also without $: $((GITHUB_X+1)), printenv GITHUB_X
-	shellDashCRe   = regexp.MustCompile(`\s-\w*c\b`)
+	shellDashCRe   = regexp.MustCompile(`\s-\w*c`)                 // -c, also within grouped flags: -ce, -lc
 )
 
 // readsVariable says whether cmd holds an unescaped '$' outside single quotes, or any '$' at all when a nested shell
@@ -910,9 +910,12 @@ func parseCIJobs(relPath, content string) (jobs []ciJob, unread bool) {
 			fieldIndent = indent
 		}
 		isDash := trimmed == "-" || strings.HasPrefix(trimmed, "- ") || strings.HasPrefix(trimmed, "-\t")
-		if indent == fieldIndent && !(jobSub == 2 && isDash) {
+		if indent == fieldIndent && isDash && jobSub != 2 {
+			continue // a list written at the indent of its key, such as needs
+		}
+		if indent == fieldIndent && !isDash {
 			jobSub, jobDefRun, stepDash, stepKey = 0, -1, -1, -1
-			if k, rest, ok := yamlKeyValue(trimmed); ok {
+			if k, rest, ok := yamlKeyValue(trimmed); ok && !yamlOpaque(trimmed) {
 				switch {
 				case k == "name":
 					if v, multi := readYAMLFieldValue(lines, &i, indent, rest); !multi {

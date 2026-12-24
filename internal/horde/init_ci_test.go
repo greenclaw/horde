@@ -50,6 +50,7 @@ func TestDeriveCILeavesOutWhatItCannotRead(t *testing.T) {
 		{"container", job + "    container:\n      image: x\n      env:\n        OUT: build\n    steps:\n      - run: " + rm + "\n" + good, "go test ./...", "step 1 (env)"},
 		{"env set through GITHUB_ENV", steps + "      - run: |\n          a=1\n          echo OUT=build >> \"$GITHUB_ENV\"\n      - run: " + rm + "\n" + good, "go test ./...", "step 1 (multi-line), step 2 (env)"},
 		{"env, nested shell", job + "    env: {OUT: build}\n    steps:\n      - run: bash -c 'rm -rf \"$OUT\"/*'\n" + good, "go test ./...", "step 1 (env)"},
+		{"env, nested shell with grouped flags", job + "    env: {OUT: build}\n    steps:\n      - run: sh -ce 'rm -rf \"$OUT\"/*'\n      - run: bash -cx 'rm -rf \"$OUT\"/*'\n" + good, "go test ./...", "step 1 (env), step 2 (env)"},
 		{"env, no variable read", job + "    env: {OUT: build}\n    steps:\n      - run: awk '{print $1}' f\n      - run: echo \\$5\n" + good, "awk '{print $1}' f && echo \\$5 && go test ./...", ""},
 		{"empty env", job + "    env: {}\n    steps:\n      - run: test -z \"$(gofmt -l .)\"\n", `test -z "$(gofmt -l .)"`, ""},
 		{"no env", steps + "      - run: test -z \"$(gofmt -l .)\"\n", `test -z "$(gofmt -l .)"`, ""},
@@ -76,6 +77,9 @@ func TestDeriveCILeavesOutWhatItCannotRead(t *testing.T) {
 		{"JSON file", "{\n  \"jobs\": {\n    \"test\": {\"steps\": [{\"run\": \"gosec ./...\"}]}\n  }\n}\n", "", "jobs (unread YAML)"},
 		{"no jobs", "jobs: {}\n", "", ""},
 		{"merge key in the job", job + "    <<: *job\n    steps:\n" + good, "", "every step (unread YAML)"},
+		{"flow job on the next line", "jobs:\n  test:\n    {steps: [{run: gosec ./...}]}\n", "", "every step (unread YAML)"},
+		{"list at the key's indent before steps", job + "    needs:\n    - build\n    steps:\n" + good, "go test ./...", ""},
+		{"list at the key's indent after steps", steps + good + "    needs:\n    - build\n    - a: b\n", "go test ./...", ""},
 		{"closing bracket at the key's indent", job + "    needs: [\n      a,\n    ]\n    steps:\n" + good, "go test ./...", ""},
 
 		// N3: defaults that say where or how the steps run
