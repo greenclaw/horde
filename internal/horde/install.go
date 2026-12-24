@@ -347,7 +347,7 @@ const remoteNotChecked = "not checked: settings an organisation pushes from the 
 
 // runInstall handles `horde install [--dir <bin-dir>] [--claude-dir <claude-dir>] [--print-only]` from any directory.
 // It copies the running binary into --dir (default ~/.local/bin), or without --dir leaves a `horde` already on PATH
-// (such as go install) in place and points the hooks there; installs the delegate skill (planSkill); and merges
+// (such as go install) in place and points the hooks there; installs the delegate skill (installSkill); and merges
 // horde's six hooks (hordeHooks: 10 s timeout, 60 s for stop) into <claude dir>/settings.json (--claude-dir, else
 // repo.ClaudeConfigDir). A settings file that is not a JSON object or has invalid hooks fails with the snippet printed
 // and exit 1 before the binary is copied. When managed settings or a macOS configuration-profile plist sets
@@ -409,18 +409,6 @@ func runInstall(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	// Validate skill source and destination before writing the binary so a failed install leaves no partial state.
-	cwd, err := os.Getwd()
-	if err != nil {
-		fmt.Fprintln(stderr, "horde:", err)
-		return 1
-	}
-	skill, err := planSkill(cwd, filepath.Join(claudeDir, "skills", "delegate"))
-	if err != nil {
-		fmt.Fprintln(stderr, "horde:", err)
-		return 1
-	}
-
 	exe, err := executablePath()
 	if err != nil {
 		fmt.Fprintln(stderr, "horde:", err)
@@ -457,6 +445,11 @@ func runInstall(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
+	// The skill first: when an edited one cannot be backed up, the binary is not replaced either.
+	if err := installSkill(filepath.Join(claudeDir, "skills", "delegate"), stdout); err != nil {
+		fmt.Fprintln(stderr, "horde:", err)
+		return 1
+	}
 	if stays {
 		fmt.Fprintf(stdout, "binary stays at:  %s\n", binDst)
 	} else {
@@ -474,10 +467,6 @@ func runInstall(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		fmt.Fprintf(stdout, "installed binary: %s\n", binDst)
-	}
-	if err := skill.write(stdout); err != nil {
-		fmt.Fprintln(stderr, "horde:", err)
-		return 1
 	}
 	for _, f := range unreadable {
 		fmt.Fprintf(stdout, "managed settings %s cannot be read, so whether it allows user hooks is unknown\n", f)
