@@ -429,9 +429,9 @@ func TestDigestPrompt(t *testing.T) {
 	if want := testkit.Read(t, "templates/triage.md") + "---\n" + plain; out != want {
 		t.Errorf("--prompt:\n%s\nwant:\n%s", out, want)
 	}
-	if !strings.HasPrefix(out, "<!-- horde-version: 6 -->\nYou are the triage step of horde's learning loop.") ||
-		!strings.Contains(out, "- label: obsolete-rule") || !strings.Contains(out, "must be among your candidates, however few refusals it caused") || !strings.Contains(out, "do not propose loosening it unless a sample shows a harmless form it blocks.\n- evidence:") ||
-		!strings.Contains(out, "consider opus for this size") || !strings.Contains(plain, cdKey) {
+	if !strings.HasPrefix(out, "<!-- horde-version: 7 -->\nYou are the triage step of horde's learning loop.") ||
+		!strings.Contains(out, "- label: obsolete-rule") || !strings.Contains(out, "however few refusals it caused") || !strings.Contains(out, "do not propose loosening it unless a sample shows a harmless form it blocks.\n- evidence:") ||
+		strings.Contains(out, "consider opus for this size") || !strings.Contains(out, "[brief] findings of two or more tasks") || !strings.Contains(out, "`OBSOLETE <rule>`") || !strings.Contains(plain, cdKey) {
 		t.Errorf("template or digest missing:\n%s", out)
 	}
 }
