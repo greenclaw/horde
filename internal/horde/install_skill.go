@@ -63,8 +63,9 @@ func shippedItems() ([]shipped, error) {
 // whatever lies in the checkout live for every project (t:#21). What is at its place (dst) now decides:
 //   - this version's copy: nothing is written;
 //   - an older copy nobody edited, or a link to the same path of a horde clone (older installs made one): replaced;
-//   - any other link, a dead one included: left alone with a "<label> not updated" line, no error; so is everything in a
-//     linked directory (skills, workflows) that is dead or a horde clone's, whose tracked files a copy would replace;
+//   - any other link, one that cannot be followed included: left alone with a "<label> not updated" line, no error; so is
+//     everything in a linked directory (skills, workflows) that cannot be followed or is a horde clone's, whose tracked
+//     files a copy would replace;
 //   - anything else, such as an edited copy: moved to <data dir>/<label>-backup/<name>-<time>, outside the directory
 //     where Claude Code would load it (backupShipped). When that fails nothing is replaced.
 //
@@ -155,7 +156,7 @@ func installShipped(it shipped, claudeDir string, stdout io.Writer) (err error) 
 		}
 		return err
 	}
-	fmt.Fprintf(stdout, "%s installed: %s\n", it.label, dst)
+	fmt.Fprintf(stdout, "%s installed:  %s\n", it.label, dst)
 	return removeOld(old)
 }
 
@@ -301,11 +302,8 @@ func foreignLink(dst string, it shipped) (string, error) {
 		return "", err
 	}
 	to, err := filepath.EvalSymlinks(dst)
-	if errors.Is(err, fs.ErrNotExist) {
-		return "a dead link to " + target, nil
-	}
 	if err != nil {
-		return "", err
+		return brokenLink(target, err), nil
 	}
 	if inClone(to, it) {
 		return "", nil
@@ -313,15 +311,23 @@ func foreignLink(dst string, it shipped) (string, error) {
 	return "a link to " + target, nil
 }
 
-// closedParent says why nothing may be written through parent, the directory of it's place: a dead link, or one into a
-// horde clone; "" for any other, a link to the user's own directory included.
+// brokenLink says what a link to target is that err keeps from being followed: dead only when the target does not exist.
+func brokenLink(target string, err error) string {
+	if errors.Is(err, fs.ErrNotExist) {
+		return "a dead link to " + target
+	}
+	return fmt.Sprintf("a link to %s that cannot be followed (%v)", target, err)
+}
+
+// closedParent says why nothing may be written through parent, the directory of it's place: a link that cannot be
+// followed, or one into a horde clone; "" for any other, a link to the user's own directory included.
 func closedParent(parent string, it shipped) string {
 	to, err := filepath.EvalSymlinks(parent)
-	if err != nil { // not there yet, or MkdirAll names the error
-		if target, err := os.Readlink(parent); err == nil {
-			return "is a dead link to " + target
+	if err != nil {
+		if target, linkErr := os.Readlink(parent); linkErr == nil {
+			return "is " + brokenLink(target, err)
 		}
-		return ""
+		return "" // no link: not there yet, or MkdirAll names the error
 	}
 	if inClone(filepath.Join(to, filepath.Base(it.path)), it) {
 		return "lies in a horde clone (" + to + ")"

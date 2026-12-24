@@ -77,7 +77,7 @@ func TestInstallCopiesTheWorkflows(t *testing.T) {
 	// an older version's copy nobody edited, and this version's text without the checksum line, are no edits
 	for _, old := range []string{stamped("old version\n"), testkit.Read(t, filepath.Join(repoRoot(t), "workflows", "plan-review-gate.js"))} {
 		testkit.Write(t, dst, old)
-		if out := installOK(t, binDir, claudeDir); !strings.Contains(out, "workflow installed: "+dst+"\n") {
+		if out := installOK(t, binDir, claudeDir); !strings.Contains(out, "workflow installed:  "+dst+"\n") {
 			t.Errorf("stdout does not name %s:\n%s", dst, out)
 		}
 		wantCurrentWorkflows(t, claudeDir)
@@ -118,7 +118,7 @@ func TestInstallAndALinkInAWorkflowsPlace(t *testing.T) {
 		stays              bool
 		says               string
 	}{
-		{"a horde clone", "github.com/greenclaw/horde", "plan-review-gate.js", false, "workflow installed: "},
+		{"a horde clone", "github.com/greenclaw/horde", "plan-review-gate.js", false, "workflow installed:  "},
 		{"another file of the clone", "github.com/greenclaw/horde", "other.js", true, " is a link to "},
 		{"another repository", "example.com/other", "plan-review-gate.js", true, " is a link to "},
 		{"a dead link", "", "plan-review-gate.js", true, " is a dead link to "},
@@ -212,6 +212,49 @@ func TestInstallNamesALinkToADirectory(t *testing.T) {
 	}
 	if out := installOK(t, binDir, claudeDir); !strings.Contains(out, "workflow not updated: "+dst+" is a link to "+target) {
 		t.Errorf("stdout:\n%s", out)
+	}
+}
+
+// A link that cannot be followed for another reason than a missing target is not called dead, and stops nothing: it stays
+// with a line that names the reason, in an item's place and in its directory's.
+func TestInstallNamesALinkItCannotFollow(t *testing.T) {
+	for _, place := range []struct{ label, path string }{
+		{"skill", "skills/delegate"}, {"skill", "skills"},
+		{"workflow", "workflows/plan-review-gate.js"}, {"workflow", "workflows"},
+	} {
+		for name, c := range map[string]struct{ target, says string }{
+			"a loop":         {"", "too many links"},
+			"through a file": {"file/x", "not a directory"},
+		} {
+			t.Run(place.path+" "+name, func(t *testing.T) {
+				t.Setenv("HORDE_HOME", t.TempDir())
+				binDir, claudeDir := outsideClone(t)
+				root := t.TempDir()
+				testkit.Write(t, filepath.Join(root, "file"), "")
+				link := filepath.Join(claudeDir, filepath.FromSlash(place.path))
+				target := link
+				if c.target != "" {
+					target = filepath.Join(root, c.target)
+				}
+				if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(target, link); err != nil {
+					t.Fatal(err)
+				}
+				out := installOK(t, binDir, claudeDir)
+				if !strings.Contains(out, place.label+" not updated: "+link+" is a link to "+target+" that cannot be followed (") ||
+					!strings.Contains(out, c.says) || strings.Contains(out, "dead link") {
+					t.Errorf("stdout:\n%s", out)
+				}
+				if now, _ := os.Readlink(link); now != target {
+					t.Errorf("the link leads to %q now", now)
+				}
+				if !repo.FileExists(filepath.Join(binDir, "horde")) {
+					t.Error("the binary was not installed")
+				}
+			})
+		}
 	}
 }
 
