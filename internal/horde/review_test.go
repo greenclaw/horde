@@ -83,6 +83,7 @@ func TestShipNeedsReviewOnAcceptedHead(t *testing.T) {
 	if code, out := horde(t, "ship", taskDir, "7"); code != 1 || !strings.Contains(out, "accepted head "+head) {
 		t.Fatalf("%d %s", code, out)
 	}
+	taskMode(t, taskDir, "subagent")
 	stopCheckWith(t, taskDir, `"head": "`+head+`", "dirty": true`) // head rule skipped: any record suffices
 	if code, out := horde(t, "ship", taskDir, "7"); code != 0 {
 		t.Fatalf("dirty: %d %s", code, out)

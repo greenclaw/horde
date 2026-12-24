@@ -214,7 +214,7 @@ func TestShipMovesACarriedLeadCheck(t *testing.T) {
 	}
 }
 
-// An unreadable record does not hold back a later check's pass, and a claim with uncommitted changes carries none: what
+// An unreadable record does not hold back a later check's pass, and a subagent's claim with uncommitted changes carries none: what
 // the lead commits after it was never smoked.
 func TestShipCarryOneBadRecordAndDirtyClaim(t *testing.T) {
 	for dirty, want := range map[string]int{"false": 0, "true": 1} {
@@ -232,6 +232,7 @@ func TestShipCarryOneBadRecordAndDirtyClaim(t *testing.T) {
 			testkit.Git(t, mainDir, "add", "docs/a.md")
 			testkit.Git(t, mainDir, "commit", "-q", "-m", "docs")
 			head := testkit.Git(t, mainDir, "rev-parse", "HEAD")
+			taskMode(t, taskDir, "subagent")
 			stopCheckWith(t, taskDir, `"head": "`+head+`", "dirty": `+dirty)
 			setPRHead(t, head, nil)
 			code, out := horde(t, "ship", "--keep", taskDir, "7")

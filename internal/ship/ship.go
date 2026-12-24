@@ -180,7 +180,8 @@ func ShipCommand(profile string) string {
 func ShipCommandNone(profile string) bool { return strings.EqualFold(shipValue(profile), "none") }
 
 // shipValue is what stands after the key on the Ship command line, minus a trailing HTML comment and nothing else (the
-// shell reads its quotes and parentheses), "" when absent; a quoted none, merge or TODO is that word.
+// shell reads its quotes and parentheses), "" when absent. A quoted none, merge or TODO is that word, and a value that is
+// one Markdown code span is its text: the shell would run the command and then its output as a second one.
 func shipValue(profile string) string {
 	data, _ := os.ReadFile(profile)
 	for _, line := range strings.Split(string(data), "\n") {
@@ -193,7 +194,7 @@ func shipValue(profile string) string {
 			return ""
 		}
 		v = strings.TrimSpace(repo.CommentRe.ReplaceAllString(strings.TrimSpace(v), ""))
-		if w := repo.Unquote(v); strings.EqualFold(w, "none") || w == mergeCommand || strings.HasPrefix(w, "TODO") {
+		if w := repo.Unquote(v); strings.HasPrefix(v, "`") || strings.EqualFold(w, "none") || w == mergeCommand || strings.HasPrefix(w, "TODO") {
 			return w
 		}
 		return v

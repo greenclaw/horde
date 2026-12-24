@@ -133,6 +133,8 @@ func TestShipCommandIsTheWholeValue(t *testing.T) {
 		"Ship command (label): none":                                      "",
 		"Ship command: \"none\"":                                          "",
 		"Ship command: `merge`":                                           "merge",
+		"Ship command: `make ship {pr}` <!-- c -->":                       "make ship {pr}",
+		"Ship command: `a` && `b`":                                        "`a` && `b`",
 		"Ship command (x (y)): TODO, or none":                             "",
 		"Ship command: ":                                                  "",
 		"Ship command (the lead): make ship <!-- the (old) one: none -->": "make ship",

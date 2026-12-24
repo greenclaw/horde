@@ -309,7 +309,7 @@ func TestAcceptNeedsAStopCheckOfThisReport(t *testing.T) {
 		t.Errorf("%d %s", code, out)
 	}
 	stop := filepath.Join(taskDir, "stop-check.json")
-	testkit.Write(t, stop, `{"ok": true, "report_sha256": "`+report.FileSum(filepath.Join(taskDir, "report.json"))+`"}`)
+	testkit.Write(t, stop, `{"ok": true, "checked_at": "2020-01-01T00:00:00Z", "report_sha256": "`+report.FileSum(filepath.Join(taskDir, "report.json"))+`"}`)
 	if code, out := acc(); code != 0 {
 		t.Errorf("%d %s", code, out)
 	}
