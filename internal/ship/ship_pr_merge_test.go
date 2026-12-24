@@ -557,3 +557,38 @@ func TestPRMergeIntegrationNeedsTheLeadChecksOfEveryTask(t *testing.T) {
 		t.Errorf("%d\n%s\n%s", code, stdout, stderr)
 	}
 }
+
+// The lead merged the base in after acceptance: horde gate --record takes no result there, so a missing pass asks for a
+// new claim, not for that command; a pass made on the claimed head ships, and horde says where it was made.
+func TestPRMergeLeadChecksAfterABaseMerge(t *testing.T) {
+	r := newPRMergeRig(t)
+	r.profile("Post-accept paths: docs/**\nLead checks before ship: smoke, docs")
+	base := r.commit(r.main, "base.txt", "base\n", "advance main")
+	testkit.Git(t, r.main, "push", "-q", "origin", base+":refs/heads/main")
+	testkit.Git(t, r.a.tree, "merge", "-q", "--no-ff", "-m", "merge main", base)
+	head := testkit.Git(t, r.a.tree, "rev-parse", "HEAD")
+	testkit.Git(t, r.main, "push", "-q", "origin", "task/A")
+	testkit.Git(t, r.origin, "update-ref", "refs/pull/7/head", head)
+	r.set(files{"pr7.branch": "task/A", "pr7.base": "main", "pr7.title": "t"})
+	forms := [][]string{{r.a.dir}, {"--check", r.a.dir}, {r.a.dir, "7"}}
+	for _, args := range forms {
+		code, stdout, stderr := runShip(args...)
+		if code != 1 || strings.Count(stdout, "the executor must claim completion again on that head") != 2 || strings.Contains(stdout, "pass|fail") || len(r.merges()) > 0 {
+			t.Errorf("%q: %d\n%s\n%s", args, code, stdout, stderr)
+		}
+	}
+	r.leadCheck(r.a.dir, "smoke", "pass", r.a.head, time.Now())
+	r.leadCheck(r.a.dir, "docs", "pass", r.a.head, time.Now())
+	for _, args := range [][]string{forms[1], forms[0]} {
+		code, stdout, stderr := runShip(args...)
+		for _, c := range []string{"smoke", "docs"} {
+			note := "lead check " + c + ": its pass was made on " + r.a.head[:7] + ", not on the head " + head[:7] + " (it did not see the base merged in since)\n"
+			if code != 0 || strings.Count(stdout, note) != 1 {
+				t.Errorf("%q: %d, want once %q\n%s\n%s", args, code, note, stdout, stderr)
+			}
+		}
+	}
+	if len(r.merges()) != 1 || !r.cleaned() {
+		t.Errorf("merges %q", r.merges())
+	}
+}

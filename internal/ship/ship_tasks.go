@@ -34,6 +34,7 @@ type shipTask struct {
 	checks                                                 int    // how many of preShip's checks ran
 	postAccept                                             *postAcceptRecord
 	stop                                                   report.StopCheck
+	checkNotes                                             []string // the lead checks' passes made on another commit than tip
 }
 
 // integrationShip is ship.json of a task shipped through an integration pull request.
@@ -102,7 +103,8 @@ func gateTask(arg string, pr int, reserved string, command bool, bases baseCache
 		}
 	}
 	if reserved != "" {
-		if whys := leadCheckRefusals(t.dir, t.main, sc, t.tip, t.postAccept); len(whys) > 0 {
+		var whys []string
+		if whys, t.checkNotes = leadCheckRefusals(t.dir, t.main, sc, t.tip, t.postAccept); len(whys) > 0 {
 			return t, fmt.Errorf("task %s:%s", t.id, reasonList(whys))
 		}
 	}
@@ -150,6 +152,7 @@ func shipCheck(arg string, stdout, stderr io.Writer) int {
 		}
 		t.checks++ // the PR text
 	}
+	printLines(stdout, "", t.checkNotes)
 	fmt.Fprintf(stdout, "ready: %d check(s) passed\n", t.checks)
 	return 0
 }
@@ -324,6 +327,7 @@ func shipOpen(arg string, keep bool, stdout, stderr io.Writer) int {
 		return notAccepted(stdout, err)
 	}
 	if reserved == mergeCommand { // ship_merge.go
+		printLines(stdout, "", t.checkNotes) // with pr-merge RunShip prints them
 		return openRecordsBeforeDone([]string{t.dir}, stdout, stderr, func(w io.Writer) int { return shipMerge(t, keep, w, stderr) })
 	}
 	pr, err := pushAndOpen(t.main, t.branch, t.base, t.title, prBody(t), nil)

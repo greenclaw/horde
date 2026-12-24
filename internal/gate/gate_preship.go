@@ -18,6 +18,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/greenclaw/horde/internal/repo"
@@ -130,25 +131,70 @@ func leadCheckOnHead(tree, check string, rec PreshipRecord, claimed, head string
 // LeadCheckRefusals are the reasons why head may not ship yet, one for each lead check of the task without a pass on it by
 // the gate's rule (leadCheckOnHead). It is for the ship commands built into horde (merge, pr-merge), which run no
 // script that could read the records. tree is any checkout of the repository; claimed is "" for a stop check that names no
-// committed head.
-func LeadCheckRefusals(dir, tree, claimed, head string, merged bool, globs []string) (whys []string) {
+// committed head. notes name each pass that counts but was made on another commit than head.
+func LeadCheckRefusals(dir, tree, claimed, head string, merged bool, globs []string) (whys, notes []string) {
 	checks, err := leadChecks(dir)
 	if err != nil {
-		return []string{"lead checks: " + repo.OneLine(err.Error(), 200)}
+		return []string{"lead checks: " + repo.OneLine(err.Error(), 200)}, nil
 	}
-	g := &gateRun{dir: dir, tree: tree, claimed: claimed, head: head}
-	if merged || claimed == "" { // awaiting then offers no run of the claimed head
-		g.regenTo = head
-	}
+	g := &gateRun{dir: dir, tree: tree, claimed: claimed, head: head, globs: globs}
+	closed := sync.OnceValue(g.recordClosed)
 	for _, c := range checks {
 		rec, err := readPreship(dir, c)
 		if err != nil {
 			whys = append(whys, "lead check "+c+": "+repo.OneLine(err.Error(), 200))
 		} else if on, _ := leadCheckOnHead(tree, c, rec, claimed, head, merged, globs); !on || rec.Result != "pass" {
-			whys = append(whys, g.awaiting(c, rec))
+			if way := closed(); way != "" {
+				whys = append(whys, fmt.Sprintf("lead check %s on %.7s: %s; horde gate --record takes no result for that head: %s", c, head, g.noPass(rec), way))
+			} else {
+				whys = append(whys, g.awaiting(c, rec))
+			}
+		} else if ran := cmp.Or(rec.MadeOn, rec.Started, rec.Head); ran != head { // Started: a pass made on a Post-accept tip is stored on the claimed head
+			why := "it did not see the base merged in since"
+			if repo.PostAcceptOnly(tree, ran, head, globs) {
+				why = postAcceptWhy
+			}
+			notes = append(notes, fmt.Sprintf("lead check %s: its pass was made on %.7s, not on the head %.7s (%s)", c, ran, head, why))
 		}
 	}
-	return whys
+	return whys, notes
+}
+
+// recordClosed is the way on when horde gate --record takes no result that would count for the head (runRecord): the
+// head is neither the claimed one, nor a Post-accept-only tip of it, nor the gate's regenerated merge of it (regenTo is set
+// then), but, say, a merge of the base by the lead. "" when it takes one.
+func (g *gateRun) recordClosed() string {
+	const claim = "the executor must claim completion again on that head, then run the check there and record it"
+	if g.claimed == "" {
+		return claim
+	}
+	if g.head == g.claimed || repo.PostAcceptOnly(g.tree, g.claimed, g.head, g.globs) {
+		return ""
+	}
+	sc, err := report.ReadStopCheck(g.dir)
+	if err == nil {
+		g.regenTo, err = regenHead(g.dir, sc, newEffBase(g.dir, func(string) {}).resolve)
+	}
+	switch {
+	case errors.Is(err, errBaseUnresolved): // a new claim would drop what regen.json carries
+		return "regen.json: " + repo.OneLine(err.Error(), 200) + "; run horde ship again once origin can be read"
+	case err != nil:
+		return claim + " (regen.json: " + repo.OneLine(err.Error(), 200) + ")"
+	case g.regenTo == g.head:
+		return ""
+	}
+	return claim
+}
+
+// noPass is why rec gives the head no pass.
+func (g *gateRun) noPass(rec PreshipRecord) string {
+	switch {
+	case rec.Head != "" && rec.Head != g.head:
+		return fmt.Sprintf("its %s record is on %.7s, not the head", rec.Result, rec.Head)
+	case rec.Head != "":
+		return fmt.Sprintf("its record says %q", rec.Result)
+	}
+	return "no result recorded"
 }
 
 // preship runs after a clean base check: send a fix round with every check that failed on the head (the head will
@@ -211,13 +257,6 @@ func (g *gateRun) preship(delivered []sentRow, bad int) (code int, stop bool) {
 // offered after a fail the lead recorded, on whatever head: a commit touching only Post-accept paths keeps an older run
 // valid for the next claim, so the run may be older than the fail and its fix.
 func (g *gateRun) awaiting(check string, rec PreshipRecord) string {
-	why := "no result recorded"
-	switch {
-	case rec.Head != "" && rec.Head != g.head:
-		why = fmt.Sprintf("its %s record is on %.7s, not the head", rec.Result, rec.Head)
-	case rec.Head != "":
-		why = fmt.Sprintf("its record says %q", rec.Result)
-	}
 	what := ""
 	if check == "smoke" {
 		if brief, err := os.ReadFile(filepath.Join(g.dir, "brief.md")); err == nil {
@@ -238,7 +277,7 @@ func (g *gateRun) awaiting(check string, rec PreshipRecord) string {
 		proven = ", or for a run of the check's exact command that the accepted claim proves (a done_when row with result pass): record that one with --started " +
 			short(g.claimed) + " and name it in the notes; repeat any other earlier or a refused run"
 	}
-	return fmt.Sprintf("lead check %s on %.7s: %s%s; run it (--started is true only for a run begun after this line on that head%s), then horde gate --record %s %s pass|fail <notes file> --started %s", check, g.head, why, what, proven, check, g.dir, short(g.head))
+	return fmt.Sprintf("lead check %s on %.7s: %s%s; run it (--started is true only for a run begun after this line on that head%s), then horde gate --record %s %s pass|fail <notes file> --started %s", check, g.head, g.noPass(rec), what, proven, check, g.dir, short(g.head))
 }
 
 // leadFinding is one finding of a failed check: [smoke] and [docs] by name, [check] <name>: for any other; the notes'

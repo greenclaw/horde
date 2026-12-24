@@ -56,9 +56,11 @@ func shipIntegration(args []string, pr int, review, reviewed string, keep bool, 
 	}
 	if command == prMergeCommand {
 		for _, t := range tasks {
-			if whys := leadCheckRefusals(t.dir, main, t.stop, t.tip, t.postAccept); len(whys) > 0 {
+			whys, notes := leadCheckRefusals(t.dir, main, t.stop, t.tip, t.postAccept)
+			if len(whys) > 0 {
 				return notAccepted(stdout, "task "+t.id+":"+reasonList(whys))
 			}
+			printLines(stdout, "task "+t.id+": ", notes)
 		}
 	}
 	head, waited, refuse, err := readPRHead(main, pr, stderr)

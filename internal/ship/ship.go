@@ -580,8 +580,9 @@ func preShip(taskDir, profile string, stderr io.Writer) (sc report.StopCheck, su
 }
 
 // leadCheckRefusals are the lead checks without a pass on head, the commit of the task in taskDir that Ship command merge or
-// pr-merge would ship: they run no script that could read the records, as a project's own ship command can.
-func leadCheckRefusals(taskDir, main string, sc report.StopCheck, head string, pa *postAcceptRecord) []string {
+// pr-merge would ship: they run no script that could read the records, as a project's own ship command can. notes are the
+// passes made on another commit.
+func leadCheckRefusals(taskDir, main string, sc report.StopCheck, head string, pa *postAcceptRecord) (whys, notes []string) {
 	claimed := sc.Head
 	if sc.Dirty { // the lead committed work after it that no check of it saw
 		claimed = ""
@@ -589,6 +590,12 @@ func leadCheckRefusals(taskDir, main string, sc report.StopCheck, head string, p
 	// a base merge on the claimed head and nothing else; with other files a record on the claimed head has to carry
 	merged := pa != nil && len(pa.Merges) > 0 && !slices.ContainsFunc(pa.Files, func(f string) bool { return f != pa.Regenerated })
 	return gate.LeadCheckRefusals(taskDir, main, claimed, head, merged, PostAcceptPaths(filepath.Join(main, ".horde", "profile.md")))
+}
+
+func printLines(w io.Writer, prefix string, lines []string) {
+	for _, l := range lines {
+		fmt.Fprintln(w, prefix+l)
+	}
 }
 
 // reasonList follows the "not accepted, nothing was run:" header: one reason on its line, several one per line below.
@@ -727,10 +734,12 @@ func RunShip(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	if command == prMergeCommand {
-		if whys := leadCheckRefusals(taskDir, main, sc, head, postAccept); len(whys) > 0 {
+		whys, notes := leadCheckRefusals(taskDir, main, sc, head, postAccept)
+		if len(whys) > 0 {
 			fmt.Fprintln(stdout, "not accepted, nothing was run:"+reasonList(whys))
 			return 1
 		}
+		printLines(stdout, "", notes)
 	}
 	var env []string
 	if !noTask { // a project's script reads the lead checks' records as $HORDE_TASK_DIR/preship/<check>.json

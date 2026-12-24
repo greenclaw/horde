@@ -180,12 +180,12 @@ func TestLeadCheckRefusals(t *testing.T) {
 		{"", "", "", true, false},
 	} {
 		testkit.Write(t, filepath.Join(dir, "preship", "docs.json"), testkit.JsonLine(t, PreshipRecord{Check: "docs", Result: c.result, Head: c.on}))
-		if got := LeadCheckRefusals(dir, tree, c.claimed, head, c.merged, nil); (len(got) == 0) != c.ok {
+		if got, _ := LeadCheckRefusals(dir, tree, c.claimed, head, c.merged, nil); (len(got) == 0) != c.ok {
 			t.Errorf("%+v: %q", c, got)
 		}
 	}
 	testkit.Write(t, filepath.Join(dir, "preship", "docs.json"), "not json")
-	if got := LeadCheckRefusals(dir, tree, head, head, false, nil); len(got) != 1 || !strings.Contains(got[0], "preship/docs.json") {
+	if got, _ := LeadCheckRefusals(dir, tree, head, head, false, nil); len(got) != 1 || !strings.Contains(got[0], "preship/docs.json") {
 		t.Errorf("unreadable record: %q", got)
 	}
 }
