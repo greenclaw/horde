@@ -22,7 +22,7 @@ The change under review: `git diff {{.From}}..{{.Head}}` (the working tree is at
 {{- end}}
 {{- if .Merges}}
 
-That diff does not show what a merge dropped. These merges are not what git makes of their parents; each command prints only what the author decided:{{range .Merges}}
+That diff does not show what a merge dropped. These merges are not what git makes of their parents; each command prints only what the author decided; run each whole, without a path:{{range .Merges}}
 - `git show --remerge-diff {{.}}`{{end}}
 Does each conflict keep both sides? A dropped change of the base is a finding, unless the brief decides it.
 {{- end}}

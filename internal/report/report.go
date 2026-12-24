@@ -181,7 +181,7 @@ func (b BriefInfo) Problem() string {
 func (b BriefInfo) exitsProblem() string {
 	for _, d := range b.doneWhen {
 		if d.ambiguous {
-			return fmt.Sprintf("brief Done when: the bullet of %q names several commands and one exit code: write one command per bullet with `exits N`", d.Check)
+			return fmt.Sprintf("brief Done when: the bullet of %q names several commands and one exit code other than 0: write one command per bullet with `exits N`", d.Check)
 		}
 	}
 	return ""
@@ -193,7 +193,7 @@ var (
 	behRe          = regexp.MustCompile(`(?i)^behaviou?r:`) // a Behaviour bullet is never a command
 	joinRe         = regexp.MustCompile(`^\s*(?:and|then|,|&&)\s*`)
 	expectedExitRe = regexp.MustCompile(`^\s*exits\s+([0-9]+)\b`)
-	orExitsRe      = regexp.MustCompile("^\\s*or\\s+`[^`]+`\\s*exits\\s+[0-9]")
+	orExitsRe      = regexp.MustCompile("^\\s*or\\s+`[^`]+`\\s*exits\\s+0*[1-9]")
 	smokeRe        = regexp.MustCompile(`(?i)^smoke:\s`)
 	NoneRe         = regexp.MustCompile(`^none(?:$|[\s\p{P}])`)
 )
@@ -201,7 +201,7 @@ var (
 // bulletChecks turns one "Done when" bullet into checks: a bullet that starts (after an optional label such as
 // "Tests:") with backtick spans yields one command check per span, joined only by and/then/comma/&&, and a span with
 // && inside yields one per segment; prose after the spans, with any span in it, is ignored. A first span of one command
-// with "exits N" directly behind it declares expected exit N; "exits N" behind several commands (joined, or "or") marks
+// with "exits N" directly behind it declares expected exit N; N other than 0 behind several commands (joined, or "or") marks
 // the bullet ambiguous (exitsProblem). "none" yields nothing, as does a "Smoke:" bullet that starts with the
 // word "none"; any other bullet is one behaviour check. report new and rule 8 both use it, through ParseBrief.
 func bulletChecks(text string) []doneItem {
@@ -238,13 +238,14 @@ func bulletChecks(text string) []doneItem {
 		}
 		rest = rest[len(j):]
 	}
-	switch expected := expectedExitRe.FindStringSubmatch(rest); {
-	case len(out) > 1 && expected != nil, orExitsRe.MatchString(rest):
+	exit := 0 // also what "exits 0" says: the default, no declaration
+	if m := expectedExitRe.FindStringSubmatch(rest); m != nil {
+		exit, _ = strconv.Atoi(m[1])
+	}
+	if len(out) > 1 && exit != 0 || orExitsRe.MatchString(rest) {
 		out[0].ambiguous = true
-	case expected != nil:
-		if n, err := strconv.Atoi(expected[1]); err == nil {
-			out[0].expectedExit = n
-		}
+	} else {
+		out[0].expectedExit = exit
 	}
 	return out
 }

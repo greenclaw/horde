@@ -2,6 +2,7 @@ package horde
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -417,5 +418,30 @@ func TestLeadCheckRefusalOnARegeneratedMerge(t *testing.T) {
 	whys, _ := gate.LeadCheckRefusals(r.taskDir, r.mainDir, claimed, r.treeHead(), true, nil)
 	if len(whys) != 1 || !strings.Contains(whys[0], "horde gate --record smoke ") || strings.Contains(whys[0], "claim completion again") {
 		t.Errorf("%q", whys)
+	}
+}
+
+// The gate's own regeneration merge is no merge a reviewer must read against git's result; the same merge without the
+// gate's record is a hand-made one.
+func TestGateReviewLeavesOutItsOwnRegeneration(t *testing.T) {
+	for _, own := range []bool{true, false} {
+		t.Run(fmt.Sprintf("recorded %v", own), func(t *testing.T) {
+			r, _ := newRegenRig(t, regenScript, map[string]string{"gen.txt": "base\n"}, "Lead checks before ship: smoke\n")
+			if code, out, _ := r.gate(); code != 3 || !strings.Contains(out, "gate: regenerated gen.txt") {
+				t.Fatalf("first run: %d %s", code, out)
+			}
+			if !own {
+				os.Remove(filepath.Join(r.taskDir, "regen.json"))
+			}
+			r.commitInWorktree("d.txt", "d\n", "fix: d")
+			r.claim(2 * time.Minute)
+			runs := len(r.runs())
+			if code, out, _ := r.gate(); code != 3 || len(r.runs()) != runs+2 {
+				t.Fatalf("%d %s", code, out)
+			}
+			if got := remergeRe.MatchString(r.prompts("reviewer")); got == own {
+				t.Errorf("merge named: %v", got)
+			}
+		})
 	}
 }

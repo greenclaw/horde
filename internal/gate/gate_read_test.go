@@ -16,60 +16,56 @@ func TestReadsRange(t *testing.T) {
 	trees := []string{tree}
 	const no, exact, wide = 0, 1, 2
 	for cmd, want := range map[string]int{
-		"git diff aaaaaaa..bbbbbbb":                              exact,
-		"git diff aaaaaaa...HEAD -- a.go":                        exact,
-		"git diff aaaaaaa bbbbbbb":                               exact,
-		"git diff aaaaaaa..bbbbbbb 2>&1":                         exact,
-		`git diff "aaaaaaa..bbbbbbb"`:                            exact,
-		"git diff aaaaaaa..":                                     exact,
-		"git diff aaaaaaa..bbbbbbb 2>/dev/null":                  no,
-		"git diff aaaaaaa1111111":                                exact,
-		"git diff -U5 aaaaaaa HEAD -- a.go":                      exact,
-		"git diff aaaaaaa ccccccc":                               no,
-		"git diff HEAD":                                          no,
-		"git diff aaaaaaa bbbbbbb a.go":                          wide,
-		"git -C /w/t diff aaaaaaa..bbbbbbb2222222":               exact,
-		"git -C '/w/t' diff aaaaaaa..HEAD":                       exact,
-		"git show bbbbbbb":                                       exact,
-		"git log -p aaaaaaa..bbbbbbb":                            exact,
-		"git log --patch aaaaaaa..HEAD":                          exact,
-		"git diff aaaaaaa..bbbbbbb | head":                       no,
-		"git diff aaaaaaa..bbbbbbb; cat /dev/null":               no,
-		"git -C /other diff aaaaaaa..bbbbbbb":                    no,
-		"git diff ccccccc..bbbbbbb":                              wide,
-		"git diff aaaaaaa..ccccccc":                              no,
-		"git diff aaa..bbb":                                      no,
-		"git diff":                                               no,
-		"git blame bbbbbbb a.go":                                 no,
-		"git diff bbbbbbb^2 bbbbbbb":                             wide,
-		"git diff HEAD^2 HEAD":                                   wide,
-		"git diff origin/main HEAD -- a.go":                      wide,
-		"git diff --stat origin/main...HEAD":                     wide,
-		"git diff origin/main..":                                 wide,
-		"git -C /w/t diff HEAD~3..bbbbbbb":                       wide,
-		"git -C /other diff HEAD~3..HEAD":                        no,
-		"git diff origin/main ccccccc":                           no,
-		"git diff origin/main..ccccccc":                          no,
-		"git diff ..HEAD":                                        no,
-		"git diff origin/main HEAD a.go":                         wide,
-		"git diff x..HEAD y..HEAD":                               no,
-		"git diff HEAD~1 HEAD | cat":                             no,
-		"git diff HEAD~1 HEAD > /tmp/x":                          no,
-		"git diff origin/main..HEAD a.go b.go":                   wide,
-		"git diff a.go origin/main..HEAD":                        no,
-		"git diff --no-index a.go HEAD":                          no,
-		"git diff --output=x HEAD~1 HEAD":                        no,
-		"git diff --output x HEAD~1 HEAD":                        no,
-		"git diff origin/main HEAD x..y":                         no,
-		"git log HEAD~1..HEAD":                                   no,
-		"git show --remerge-diff ddddddd":                        exact,
-		"git -C /w/t show --remerge-diff ddddddd3333333 -- a.go": exact,
-		"git show ddddddd":                                       no,
-		"git show --remerge-diff ccccccc":                        no,
-		"git show --remerge-diff ddddddd | head":                 no,
-		"git show HEAD~1":                                        no,
+		"git diff aaaaaaa..bbbbbbb":                exact,
+		"git diff aaaaaaa...HEAD -- a.go":          exact,
+		"git diff aaaaaaa bbbbbbb":                 exact,
+		"git diff aaaaaaa..bbbbbbb 2>&1":           exact,
+		`git diff "aaaaaaa..bbbbbbb"`:              exact,
+		"git diff aaaaaaa..":                       exact,
+		"git diff aaaaaaa..bbbbbbb 2>/dev/null":    no,
+		"git diff aaaaaaa1111111":                  exact,
+		"git diff -U5 aaaaaaa HEAD -- a.go":        exact,
+		"git diff aaaaaaa ccccccc":                 no,
+		"git diff HEAD":                            no,
+		"git diff aaaaaaa bbbbbbb a.go":            wide,
+		"git -C /w/t diff aaaaaaa..bbbbbbb2222222": exact,
+		"git -C '/w/t' diff aaaaaaa..HEAD":         exact,
+		"git show bbbbbbb":                         exact,
+		"git log -p aaaaaaa..bbbbbbb":              exact,
+		"git log --patch aaaaaaa..HEAD":            exact,
+		"git diff aaaaaaa..bbbbbbb | head":         no,
+		"git diff aaaaaaa..bbbbbbb; cat /dev/null": no,
+		"git -C /other diff aaaaaaa..bbbbbbb":      no,
+		"git diff ccccccc..bbbbbbb":                wide,
+		"git diff aaaaaaa..ccccccc":                no,
+		"git diff aaa..bbb":                        no,
+		"git diff":                                 no,
+		"git blame bbbbbbb a.go":                   no,
+		"git diff bbbbbbb^2 bbbbbbb":               wide,
+		"git diff HEAD^2 HEAD":                     wide,
+		"git diff origin/main HEAD -- a.go":        wide,
+		"git diff --stat origin/main...HEAD":       wide,
+		"git diff origin/main..":                   wide,
+		"git -C /w/t diff HEAD~3..bbbbbbb":         wide,
+		"git -C /other diff HEAD~3..HEAD":          no,
+		"git diff origin/main ccccccc":             no,
+		"git diff origin/main..ccccccc":            no,
+		"git diff ..HEAD":                          no,
+		"git diff origin/main HEAD a.go":           wide,
+		"git diff x..HEAD y..HEAD":                 no,
+		"git diff HEAD~1 HEAD | cat":               no,
+		"git diff HEAD~1 HEAD > /tmp/x":            no,
+		"git diff origin/main..HEAD a.go b.go":     wide,
+		"git diff a.go origin/main..HEAD":          no,
+		"git diff --no-index a.go HEAD":            no,
+		"git diff --output=x HEAD~1 HEAD":          no,
+		"git diff --output x HEAD~1 HEAD":          no,
+		"git diff origin/main HEAD x..y":           no,
+		"git log HEAD~1..HEAD":                     no,
+		"git show --remerge-diff bbbbbbb":          no, // what a merge's author decided, not the range
+		"git show HEAD~1":                          no,
 	} {
-		e, w := readsRange(cmd, trees, from, head, []string{"ddddddd3333333"})
+		e, w := readsRange(cmd, trees, from, head)
 		if got := map[[2]bool]int{{true, false}: exact, {false, true}: wide}[[2]bool{e, w}]; got != want || e && w {
 			t.Errorf("%q: exact %v wide %v, want %d", cmd, e, w, want)
 		}
@@ -235,14 +231,12 @@ func TestReadTheChangeWiderDiffToHead(t *testing.T) {
 		"saved wide diff, file shows no touched file": {[]readCall{{"Bash", "git diff HEAD^2 HEAD", "<persisted-output>\nPreview (first 2KB):\n" + bOnly, saved},
 			{"Read", saved, numberedRead(untouched), ""}}, false},
 		"saved wide diff, never read":            {[]readCall{{"Bash", "git diff HEAD^2 HEAD", "<persisted-output>\nPreview (first 2KB):\n" + bOnly, saved}}, false},
-		"a named merge, what its author decided": {[]readCall{{"Bash", "git show --remerge-diff " + head, untouched, ""}}, true},
-		"a named merge without a patch":          {[]readCall{{"Bash", "git show --remerge-diff --stat " + head, " b.txt | 1 +\n", ""}}, false},
 		"exact range, any patch counts as today": {[]readCall{{"Bash", "git diff " + from[:7] + ".." + head, untouched, ""}}, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			id := "s-" + strings.NewReplacer(" ", "-", ",", "", "^", "", ".", "", "-", "").Replace(name)
 			writeReadTranscript(t, tree, id, tc.calls...)
-			err := readTheChange(tree, id, from, head, []string{head})
+			err := readTheChange(tree, id, from, head, nil)
 			if tc.read && err != nil {
 				t.Errorf("not read: %v", err)
 			}
@@ -458,6 +452,44 @@ func TestReadTheChangeGraphAndColour(t *testing.T) {
 			want := "the run did not read the change: no successful git diff, show or log of " + from[:7] + ".." + target[:7]
 			if !tc.read && (err == nil || !strings.HasPrefix(err.Error(), want)) {
 				t.Errorf("got %v, want %q...", err, want)
+			}
+		})
+	}
+}
+
+// A named merge is read by its git show --remerge-diff without a path, beside the change itself; neither stands for the
+// other, also when the merge is the head.
+func TestReadTheChangeNeedsEachNamedMerge(t *testing.T) {
+	tree, from, head := readRig(t)
+	patch := "diff --git a/z.txt b/z.txt\n--- a/z.txt\n+++ b/z.txt\n@@ -1 +1 @@\n-a\n+x\n"
+	usual := readCall{"Bash", "git diff " + from + ".." + head, patch, ""}
+	show := "git show --remerge-diff " + head
+	const noMerge, noChange = "the run did not read what a merge dropped", "the run did not read the change"
+	saved := "/c/tool-results/m.txt"
+	for name, tc := range map[string]struct {
+		calls []readCall
+		want  string
+	}{
+		"both":                    {[]readCall{usual, {"Bash", show, patch, ""}}, ""},
+		"both, the merge first":   {[]readCall{{"Bash", "git -C " + tree + " show --format= --remerge-diff " + head[:8], patch, ""}, usual}, ""},
+		"both, HEAD":              {[]readCall{usual, {"Bash", "git show --remerge-diff HEAD --", patch, ""}}, ""},
+		"both, saved":             {[]readCall{usual, {"Bash", show, "Preview", saved}, {"Read", saved, numberedRead(patch), ""}}, ""},
+		"saved, never read":       {[]readCall{usual, {"Bash", show, patch, saved}}, noMerge},
+		"only the change":         {[]readCall{usual}, noMerge},
+		"only the merge":          {[]readCall{{"Bash", show, patch, ""}}, noChange},
+		"the merge behind a path": {[]readCall{usual, {"Bash", show + " -- z.txt", patch, ""}}, noMerge},
+		"a path without --":       {[]readCall{usual, {"Bash", show + " z.txt", patch, ""}}, noMerge},
+		"no patch":                {[]readCall{usual, {"Bash", show + " --stat", " z.txt | 1 +\n", ""}}, noMerge},
+		"another merge":           {[]readCall{usual, {"Bash", "git show --remerge-diff " + from, patch, ""}}, noMerge},
+		"without --remerge-diff":  {[]readCall{usual, {"Bash", "git show " + head, patch, ""}}, noMerge},
+		"cut by a pipe":           {[]readCall{usual, {"Bash", show + " | head", patch, ""}}, noMerge},
+	} {
+		t.Run(name, func(t *testing.T) {
+			id := "m-" + strings.NewReplacer(" ", "-", ",", "", "-", "").Replace(name)
+			writeReadTranscript(t, tree, id, tc.calls...)
+			err := readTheChange(tree, id, from, head, []string{head})
+			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.HasPrefix(err.Error(), tc.want)) {
+				t.Errorf("got %v, want %q", err, tc.want)
 			}
 		})
 	}

@@ -91,17 +91,27 @@ func TestGateRegenOnAGoneBase(t *testing.T) {
 			// silent-failure F2 of 855aae2: an origin that cannot be read is named, not taken for a bad regen.json
 			url := testkit.Git(t, r.mainDir, "remote", "get-url", "origin")
 			testkit.Git(t, r.mainDir, "remote", "set-url", "origin", filepath.Join(t.TempDir(), "gone.git"))
-			if code, out, _ := r.gate(); code != 1 || !strings.Contains(out, "the Base branch could not be resolved on origin (git ls-remote") ||
-				!strings.Contains(out, "; run horde gate again once origin can be read") || strings.Contains(out, "claim completion again") {
-				t.Fatalf("unreadable origin: %d %s", code, out)
+			unreadable := func(who string) {
+				t.Helper()
+				if code, out, _ := r.gate(); code != 1 || !strings.Contains(out, "the Base branch could not be resolved on origin (git ls-remote") ||
+					!strings.Contains(out, "; run horde gate again once origin can be read") || strings.Contains(out, "claim completion again") {
+					t.Fatalf("unreadable origin, %s: %d %s", who, code, out)
+				}
 			}
-			// only the merge itself is excused: an edit on it is a change after the claim
+			unreadable("refused by the acceptance: the merge is newer than the claim")
 			gen := testkit.Read(t, filepath.Join(r.worktree, "gen.txt"))
 			testkit.Write(t, filepath.Join(r.worktree, "gen.txt"), gen+"edited\n")
-			if code, out, _ := r.gate(); code != 1 || !strings.Contains(out, "gen.txt changed at ") {
+			if code, out, _ := r.gate(); code != 1 || !strings.Contains(out, "claim completion again") {
 				t.Fatalf("an edit on the merge: %d %s", code, out)
 			}
 			testkit.Write(t, filepath.Join(r.worktree, "gen.txt"), gen)
+			testkit.Git(t, r.mainDir, "remote", "set-url", "origin", url)
+			if code, out, _ := r.gate(); code != 1 || !strings.Contains(out, "after the stop check at ") || !strings.Contains(out, "claim completion again") {
+				t.Fatalf("a readable origin accepts no more than before: %d %s", code, out)
+			}
+			testkit.Git(t, r.mainDir, "remote", "set-url", "origin", filepath.Join(t.TempDir(), "gone.git"))
+			r.claim(time.Minute) // the dates out of the way: the gate's own check of the merge
+			unreadable("refused by the gate")
 			if code, out := r.record("smoke", "pass", "ok\n"); code != 1 || !strings.Contains(out, "(regen.json: it merged \"origin/main\", not origin/A, and the Base branch could not be resolved") ||
 				!strings.Contains(out, ": run horde gate --record again once origin can be read") {
 				t.Fatalf("record, unreadable origin: %d %s", code, out)
@@ -113,8 +123,8 @@ func TestGateRegenOnAGoneBase(t *testing.T) {
 			if code, out := r.record("smoke", "pass", "ok\n"); code != 0 || !strings.Contains(out, "gate: recorded smoke pass on "+claimed[:7]) {
 				t.Fatalf("record: %d %s", code, out)
 			}
-			code, out, _ = r.gate() // the last line is the acceptance's note on stderr
-			if code != 0 || !strings.Contains(out, "\ngate: shipped (pr:#7)\n") || strings.Count(out, goneNote) != 1 {
+			code, out, last = r.gate()
+			if code != 0 || last != "gate: shipped (pr:#7)" || strings.Count(out, goneNote) != 1 {
 				t.Fatalf("rerun: %d %s", code, out)
 			}
 		})

@@ -248,6 +248,8 @@ func TestExpectedExitNeedsOneCommandPerBullet(t *testing.T) {
 		{"and segments", "`" + cmd + " && true` exits 1", []string{cmd, "true"}, true},
 		{"an alternative span", "`" + cmd + "` or `true` exits 1", []string{cmd}, true},
 		{"a labelled bullet", "Audit: `" + cmd + "`, `true` exits 1", []string{cmd, "true"}, true},
+		{"the default code", "`" + cmd + "` and `true` exits 0", []string{cmd, "true"}, false},
+		{"the default code of an alternative", "`" + cmd + "` or `true` exits 0", []string{cmd}, false},
 		{"no code", "`" + cmd + "` and `true` pass", []string{cmd, "true"}, false},
 		{"a code in the prose", "`" + cmd + "` passes; `true` exits 1 elsewhere", []string{cmd}, false},
 		{"behind the first", "`" + cmd + "` exits 1 and `true` exits 0", []string{cmd}, false},

@@ -1,6 +1,7 @@
 package report
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -117,11 +118,10 @@ func acceptProblems(dir string, stderr io.Writer, clock bool, out *StopCheck) []
 	if !newest.After(at) {
 		return nil
 	}
-	if atRegeneration(dir, *sc) {
-		fmt.Fprintln(stderr, "note: the tree is at the merge horde gate made of the claimed head (regen.json), which horde gate checks; dates after the stop check are that merge's")
-		return nil
-	}
 	refuse := func(name string, newest time.Time, why string) []string {
+		if origin := unreadableBase(dir, *sc); origin != "" {
+			return []string{"stop-check.json: " + origin}
+		}
 		return []string{fmt.Sprintf("stop-check.json: %s changed at %s, after the stop check at %s%s; the executor must claim completion again", name, newest.Format(time.RFC3339), at.Format(time.RFC3339), why)}
 	}
 	// A change under the profile's Post-accept paths (a lead's docs fix) does not void the check, as horde ship
@@ -170,21 +170,37 @@ func acceptProblems(dir string, stderr io.Writer, clock bool, out *StopCheck) []
 	return nil
 }
 
-// atRegeneration: the tree is clean at the merge that regen.json says horde gate made from the claimed head. Its files
-// are newer than the stop check without a change of the executor's; whether it is such a merge the gate itself proves
-// (regenHead, repo.RegenMerged), which also names an origin it cannot read, and a new claim would drop regen.json.
-func atRegeneration(dir string, sc StopCheck) bool {
-	var rec struct{ From, To string }
+// unreadableBase replaces the refusal of a tree that changed after the stop check when the tree is clean at the merge regen.json
+// says horde gate made of the claimed head and origin cannot be read now ("" otherwise): what the merge brought in
+// cannot be told then, and it is not the executor's to claim again for. It stays a refusal, so regen.json opens nothing.
+func unreadableBase(dir string, sc StopCheck) string {
+	var rec struct{ From, To, Ref string }
 	data, err := os.ReadFile(filepath.Join(dir, "regen.json"))
 	if err != nil || json.Unmarshal(data, &rec) != nil || sc.Head == "" || rec.From != sc.Head {
-		return false
+		return ""
 	}
-	at, err := repo.GitOut("-C", sc.Tree, "rev-parse", "HEAD")
-	if err != nil || at != rec.To {
-		return false
+	if at, err := repo.GitOut("-C", sc.Tree, "rev-parse", "HEAD"); err != nil || at != rec.To {
+		return ""
 	}
-	st, err := repo.GitOut("-C", sc.Tree, "status", "--porcelain", "--untracked-files=normal")
-	return err == nil && st == ""
+	if st, err := repo.GitOut("-C", sc.Tree, "status", "--porcelain", "--untracked-files=normal"); err != nil || st != "" {
+		return "" // an edit on the merge is the executor's
+	}
+	brief, err := os.ReadFile(filepath.Join(dir, "brief.md"))
+	main, ok := repo.MainCheckout(dir)
+	if err != nil || !ok {
+		return ""
+	}
+	header, _, _ := strings.Cut(string(brief), "\n## ") // only the header names the branch, as in horde gate
+	branch, sha := BaseBranchRe.FindStringSubmatch(header), BaseRe.FindStringSubmatch(header)
+	if branch == nil || branch[1] == "" || sha == nil {
+		return ""
+	}
+	b := repo.EffectiveBase(context.Background(), main, branch[1], sha[1])
+	if b.Err == nil {
+		return ""
+	}
+	return fmt.Sprintf("the tree is at the merge of %s that horde gate made of the claimed head (regen.json), and the Base branch could not be resolved on origin (%s); run horde gate again once origin can be read",
+		repo.OneLine(rec.Ref, 100), repo.OneLine(b.Err.Error(), 200))
 }
 
 type StopCheck struct {

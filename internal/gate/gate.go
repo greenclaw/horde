@@ -867,7 +867,7 @@ func (g *gateRun) review(kind, model string, prev *reviewRow, delivered []sentRo
 	if prev != nil {
 		since = prev.Head
 	}
-	merges, err := repo.HandMerges(g.tree, since+".."+g.head, "^"+g.rangeStart())
+	merges, err := g.handMerges(since)
 	if err != nil {
 		g.say(fmt.Sprintf("warning: review %s: what a merge since %.7s dropped cannot be shown (%s); the review reads the whole range", kind, since, repo.OneLine(err.Error(), 200)))
 		data["Uncompared"], data["From"] = true, g.rangeStart()
@@ -925,6 +925,43 @@ func (g *gateRun) review(kind, model string, prev *reviewRow, delivered []sentRo
 		return recorded, fmt.Sprintf("review %s: recorded, but %s could not be written (%v); the report is in %s", kind, file, executor.FoldLines(err.Error()), recorded), nil
 	}
 	return file, "", nil
+}
+
+// handMerges are the merges after since up to the head, the base's own left out, whose git show --remerge-diff a reviewer
+// must read (repo.HandMerges), without the gate's own regeneration, whose one conflict is the generated file. An error
+// also for a merge that command prints no patch for: a run could never prove that it read it.
+func (g *gateRun) handMerges(since string) ([]string, error) {
+	hand, err := repo.HandMerges(g.tree, since+".."+g.head, "^"+g.rangeStart())
+	if err != nil {
+		return nil, err
+	}
+	hand = slices.DeleteFunc(hand, g.ownRegeneration)
+	for _, m := range hand {
+		out, err := repo.GitOut("-C", g.tree, "show", "--no-color", "--format=", "--remerge-diff", m)
+		if err != nil {
+			return nil, err
+		}
+		if !hasPatch(out, false, false) {
+			return nil, fmt.Errorf("git show --remerge-diff %.7s prints no patch", m)
+		}
+	}
+	return hand, nil
+}
+
+// ownRegeneration: merge is the one regen.json records, and git shows it to be a regeneration (repo.RegenMerged): a
+// merge of origin's base that differs from git's own result in the Regenerable file only.
+func (g *gateRun) ownRegeneration(merge string) bool {
+	var rec RegenRecord
+	data, err := os.ReadFile(filepath.Join(g.dir, "regen.json"))
+	if err != nil || json.Unmarshal(data, &rec) != nil || rec.To != merge {
+		return false
+	}
+	profile, err := os.ReadFile(filepath.Join(g.dir, "..", "..", "profile.md"))
+	if err != nil {
+		return false
+	}
+	regen, err := repo.ParseRegenerable(profile)
+	return err == nil && repo.RegenMerged(g.tree, rec.From, rec.To, "refs/remotes/"+rec.Ref, regen.Path, nil) == nil
 }
 
 // profileStandard is the profile's Reviewer standard, or the repository's CLAUDE.md when it names none.

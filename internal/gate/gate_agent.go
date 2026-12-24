@@ -295,7 +295,7 @@ func (g *gateRun) allowedText() string {
 // claude is one headless read-only run in the executor's tree. No user, project or local settings load, so no allow
 // rule of theirs widens the list (managed settings still apply); there is no tool that edits files or starts agents.
 // A Stop hook can make the run answer twice: the JSON result is the last answer. refused names the refused calls; the
-// run fails when its transcript shows no successful read of the change from..head or of one of merges (readTheChange).
+// run fails when its transcript shows no successful read of the change from..head and of each of merges (readTheChange).
 var errInterrupted = errors.New("interrupted")
 
 // agentRun is what one claude run gave: its answer, the refused calls and, for the owner's audit, its session id and

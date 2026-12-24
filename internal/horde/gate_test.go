@@ -44,9 +44,12 @@ sid=$(basename "$f" | tr -c 'A-Za-z0-9\n' -)
 d="$CLAUDE_CONFIG_DIR/projects/$(pwd -P | tr -c 'A-Za-z0-9\n' -)"
 mkdir -p "$d"
 if [ -f "$FAKE/transcript-$k" ]; then cp "$FAKE/transcript-$k" "$d/$sid.jsonl"
-elif [ ! -f "$FAKE/notranscript-$k" ]; then # by default the run reads the range its prompt names
+elif [ ! -f "$FAKE/notranscript-$k" ]; then # by default the run reads the range and the merges its prompt names
 	c=$(grep -o 'git diff [0-9a-f]*\.\.[0-9a-f]*' "$f.$k" | head -1)
 	printf '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"%s"}}]}}\n{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","is_error":false,"content":"diff --git a/b.txt b/b.txt"}]}}\n' "$c" > "$d/$sid.jsonl"
+	grep -o 'git show --remerge-diff [0-9a-f]*' "$f.$k" | while read -r c; do
+		printf '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t2","name":"Bash","input":{"command":"%s"}}]}}\n{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t2","is_error":false,"content":"diff --git a/b.txt b/b.txt"}]}}\n' "$c"
+	done >> "$d/$sid.jsonl"
 fi
 sed "s/^{/{\"session_id\":\"$sid\",/" "$FAKE/answer-$k"
 `)
