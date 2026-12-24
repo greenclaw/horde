@@ -112,6 +112,31 @@ func TestWatchResumeTemporaryAPIErrorTable(t *testing.T) {
 			entry:  `{"type":"assistant","isSidechain":false,"timestamp":"2026-12-24T10:14:00.000Z","message":{"model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"API Error: 600"}]},"error":"server_error","isApiErrorMessage":true,"apiErrorStatus":600}`,
 			resume: false,
 		},
+		{
+			name:   "server_error string status 529",
+			entry:  `{"type":"assistant","isSidechain":false,"timestamp":"2026-12-24T10:15:00.000Z","message":{"model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"API Error: 529"}]},"error":"server_error","isApiErrorMessage":true,"apiErrorStatus":"529"}`,
+			resume: true,
+		},
+		{
+			name:   "server_error string status 400",
+			entry:  `{"type":"assistant","isSidechain":false,"timestamp":"2026-12-24T10:16:00.000Z","message":{"model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"API Error: 400"}]},"error":"server_error","isApiErrorMessage":true,"apiErrorStatus":"400"}`,
+			resume: false,
+		},
+		{
+			name:   "server_error invalid string status",
+			entry:  `{"type":"assistant","isSidechain":false,"timestamp":"2026-12-24T10:17:00.000Z","message":{"model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"API Error"}]},"error":"server_error","isApiErrorMessage":true,"apiErrorStatus":"bad"}`,
+			resume: false,
+		},
+		{
+			name:   "non-string error after temp error",
+			entry:  overloadEntry + "\n" + `{"type":"assistant","isSidechain":false,"timestamp":"2026-12-24T10:18:00.000Z","message":{"role":"assistant","content":[{"type":"text","text":"other"}]},"error":{"code":"other"}}`,
+			resume: false,
+		},
+		{
+			name:   "invalid string status after temp error",
+			entry:  overloadEntry + "\n" + `{"type":"assistant","isSidechain":false,"timestamp":"2026-12-24T10:19:00.000Z","message":{"role":"assistant","content":[{"type":"text","text":"other"}]},"error":"server_error","isApiErrorMessage":true,"apiErrorStatus":"bad"}`,
+			resume: false,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

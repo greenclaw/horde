@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -262,22 +263,52 @@ func lastTempAPIError(path string) (at string, tempErr bool, err error) {
 			return true
 		}
 		var e struct {
-			Type              string `json:"type"`
-			IsSidechain       bool   `json:"isSidechain"`
-			Timestamp         string `json:"timestamp"`
-			Error             string `json:"error"`
-			IsAPIErrorMessage bool   `json:"isApiErrorMessage"`
-			APIErrorType      string `json:"apiErrorType"`
-			APIErrorStatus    *int   `json:"apiErrorStatus"`
+			Type              string          `json:"type"`
+			IsSidechain       bool            `json:"isSidechain"`
+			Timestamp         string          `json:"timestamp"`
+			Error             json.RawMessage `json:"error"`
+			IsAPIErrorMessage bool            `json:"isApiErrorMessage"`
+			APIErrorType      string          `json:"apiErrorType"`
+			APIErrorStatus    json.RawMessage `json:"apiErrorStatus"`
 		}
 		if json.Unmarshal(line, &e) != nil || e.Type != "assistant" && e.Type != "user" || e.IsSidechain {
 			return true
 		}
 		found = true
 		at = e.Timestamp
-		is5xx := e.APIErrorStatus != nil && *e.APIErrorStatus >= 500 && *e.APIErrorStatus <= 599
-		tempErr = e.Type == "assistant" && e.IsAPIErrorMessage && (e.Error == "server_error" && (e.APIErrorStatus == nil || is5xx) || e.Error == "" && e.APIErrorType == "overloaded_error" && is5xx)
+		errKind, errMissing := parseErrorKind(e.Error)
+		status, statusMissing, statusOK := parseAPIStatus(e.APIErrorStatus)
+		is5xx := statusOK && !statusMissing && status >= 500 && status <= 599
+		tempErr = e.Type == "assistant" && e.IsAPIErrorMessage && (errKind == "server_error" && (statusMissing || is5xx) || errMissing && e.APIErrorType == "overloaded_error" && is5xx)
 		return true
 	})
 	return at, tempErr && found, err // no assistant entry yet: not a candidate
+}
+
+func parseErrorKind(raw json.RawMessage) (kind string, missing bool) {
+	b := bytes.TrimSpace(raw)
+	if len(b) == 0 || bytes.Equal(b, []byte("null")) {
+		return "", true
+	}
+	var s string
+	if json.Unmarshal(b, &s) == nil {
+		return s, false
+	}
+	return "", false
+}
+
+func parseAPIStatus(raw json.RawMessage) (status int, missing, ok bool) {
+	b := bytes.TrimSpace(raw)
+	if len(b) == 0 || bytes.Equal(b, []byte("null")) {
+		return 0, true, true
+	}
+	if json.Unmarshal(b, &status) == nil {
+		return status, false, true
+	}
+	var s string
+	if json.Unmarshal(b, &s) == nil {
+		n, err := strconv.Atoi(s)
+		return n, false, err == nil
+	}
+	return 0, false, false
 }
