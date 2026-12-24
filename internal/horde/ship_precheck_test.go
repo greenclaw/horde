@@ -70,7 +70,7 @@ func TestShipListsEveryMissingPrecondition(t *testing.T) {
 func TestShipCheckOnAReadyTask(t *testing.T) {
 	r := newDoneRig(t)
 	code, out := r.shipLocal("echo DONE", "--check", r.task)
-	if code != 0 || out != "ready: 6 check(s) passed\n" { // the five of preShip and the PR text
+	if code != 0 || out != "ready: 7 check(s) passed\n" { // the six of preShip and the PR text
 		t.Errorf("%d %q", code, out)
 	}
 	r.nothingShipped("ready", out)
@@ -111,7 +111,7 @@ func TestShipCheckRunsTheLaterRules(t *testing.T) {
 	}
 	r := newDoneRig(t)
 	before := testkit.Git(t, r.main, "rev-parse", "HEAD")
-	if code, out := r.shipLocal("merge", "--check", r.task); code != 0 || !strings.HasSuffix(out, "ready: 5 check(s) passed\n") {
+	if code, out := r.shipLocal("merge", "--check", r.task); code != 0 || !strings.HasSuffix(out, "ready: 6 check(s) passed\n") {
 		t.Errorf("merge ready: %d %s", code, out)
 	}
 	r.unchanged("merge ready", before, "")

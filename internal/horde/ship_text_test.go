@@ -247,7 +247,7 @@ func TestShipCheckReadsTheOpenPRText(t *testing.T) {
 		t.Errorf("%s", log)
 	}
 	r = checkRig(t, "fix: x", "Summary.\n\nTask: T1")
-	if code, out := r.shipLocal("echo DONE", "--check", r.task); code != 0 || out != "ready: 6 check(s) passed\n" {
+	if code, out := r.shipLocal("echo DONE", "--check", r.task); code != 0 || out != "ready: 7 check(s) passed\n" {
 		t.Errorf("clean: %d %q", code, out)
 	}
 }
