@@ -315,12 +315,12 @@ func (g *gateRun) claude(model, effort string, timeout time.Duration, prompt, fr
 		"--setting-sources", "", "--strict-mcp-config", "--permission-mode", "dontAsk", "--tools", "Read,Grep,Glob,Bash"}
 	args = append(append(args, "--allowedTools"), allow...)
 	args = append(append(args, "--disallowedTools"), deny...)
-	if schema != "" {
-		args = append(args, "--json-schema", schema)
-	}
 	if id, path := newSession(g.tree); id != "" {
 		args = append(args, "--session-id", id)
 		started += ", transcript " + path
+	}
+	if schema != "" {
+		args = append(args, "--json-schema", schema)
 	}
 	g.say(started)
 	ctx, cancel := context.WithTimeout(g.ctx, timeout)

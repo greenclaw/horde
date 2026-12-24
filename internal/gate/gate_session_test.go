@@ -11,7 +11,7 @@ import (
 	"github.com/greenclaw/horde/internal/testkit"
 )
 
-var givenIDRe = regexp.MustCompile(` --session-id ([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\n`)
+var givenIDRe = regexp.MustCompile(` --session-id ([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\s`)
 
 // startedPath is the transcript path the started line with prefix must name for run n of the fake: the one of the id
 // that run was given.
