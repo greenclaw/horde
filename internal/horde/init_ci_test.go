@@ -51,6 +51,8 @@ func TestDeriveCILeavesOutWhatItCannotRead(t *testing.T) {
 		{"env set through GITHUB_ENV", steps + "      - run: |\n          a=1\n          echo OUT=build >> \"$GITHUB_ENV\"\n      - run: " + rm + "\n" + good, "go test ./...", "step 1 (multi-line), step 2 (env)"},
 		{"env, nested shell", job + "    env: {OUT: build}\n    steps:\n      - run: bash -c 'rm -rf \"$OUT\"/*'\n" + good, "go test ./...", "step 1 (env)"},
 		{"env, nested shell with grouped flags", job + "    env: {OUT: build}\n    steps:\n      - run: sh -ce 'rm -rf \"$OUT\"/*'\n      - run: bash -cx 'rm -rf \"$OUT\"/*'\n" + good, "go test ./...", "step 1 (env), step 2 (env)"},
+		{"env, nested shell after other options", job + "    env: {OUT: build}\n    steps:\n      - run: /bin/bash -e -o pipefail -c 'rm -rf \"$OUT\"/*'\n      - run: sh -c \"rm -rf \\$OUT/*\"\n" + good, "go test ./...", "step 1 (env), step 2 (env)"},
+		{"env, a flag with a c is no nested shell", job + "    env: {OUT: build}\n    steps:\n      - run: go test -race -count=1 -run '^TestUnit$' ./...\n      - run: bash run.sh -race '^X$'\n", "go test -race -count=1 -run '^TestUnit$' ./... && bash run.sh -race '^X$'", ""},
 		{"env, no variable read", job + "    env: {OUT: build}\n    steps:\n      - run: awk '{print $1}' f\n      - run: echo \\$5\n" + good, "awk '{print $1}' f && echo \\$5 && go test ./...", ""},
 		{"empty env", job + "    env: {}\n    steps:\n      - run: test -z \"$(gofmt -l .)\"\n", `test -z "$(gofmt -l .)"`, ""},
 		{"no env", steps + "      - run: test -z \"$(gofmt -l .)\"\n", `test -z "$(gofmt -l .)"`, ""},

@@ -602,7 +602,8 @@ var (
 	// substCommentRe finds a '#' comment inside parentheses, which hides the closing one also within double quotes.
 	substCommentRe = regexp.MustCompile(`\([^)]*[\s(]#`)
 	ciVariableRe   = regexp.MustCompile(`\b(GITHUB|RUNNER)_[A-Z]`) // also without $: $((GITHUB_X+1)), printenv GITHUB_X
-	shellDashCRe   = regexp.MustCompile(`\s-\w*c`)                 // -c, also within grouped flags: -ce, -lc
+	// shellDashCRe finds a shell called with -c, also after other options and within grouped flags (-ce, -lc).
+	shellDashCRe = regexp.MustCompile(`(?:^|[\s/(])(?:(?:ba|da|k|z)?sh|su(?:\s+\w+)?)\s+(?:[-+]\S+\s+(?:[^\s-]\S*\s+)?)*-\w*c`)
 )
 
 // readsVariable says whether cmd holds an unescaped '$' outside single quotes, or any '$' at all when a nested shell
