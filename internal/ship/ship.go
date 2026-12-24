@@ -596,6 +596,7 @@ func reasonList(reasons []string) string {
 }
 
 func RunShip(args []string, stdout, stderr io.Writer) int {
+	repo.KeepAwake()
 	return shipPR(args, "", stdout, stderr)
 }
 
