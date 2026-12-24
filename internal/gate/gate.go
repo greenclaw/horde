@@ -837,8 +837,9 @@ func (g *gateRun) say(line string) {
 }
 
 // review runs one reviewer and records its report on the head. prev, an earlier record on an ancestor, makes it a
-// review of the change since then. prose, the text an earlier answer had before "No findings.", is quoted back with
-// the request to write it as an F line when it describes a defect (a re-run must not drop it).
+// review of the change since then, or of the whole range when the files are the same (sameTree refused it). prose, the
+// text an earlier answer had before "No findings.", is quoted back with the request to write it as an F line when it
+// describes a defect (a re-run must not drop it).
 // note, when not empty, says the record exists but review-<kind>.md could not be written; file is then the recorded copy.
 func (g *gateRun) review(kind, model string, prev *reviewRow, delivered []sentRow, prose string) (file, note string, err error) {
 	// An earlier round's file must not read as this round's answer; its recorded copy stays in reviews/.
@@ -846,7 +847,7 @@ func (g *gateRun) review(kind, model string, prev *reviewRow, delivered []sentRo
 	if err := os.Remove(file); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return "", "", err
 	}
-	data := map[string]any{"Kind": kind, "Brief": filepath.Join(g.dir, "brief.md"), "From": g.rangeStart(), "Head": g.head, "Prev": "", "Risk": "",
+	data := map[string]any{"Kind": kind, "Brief": filepath.Join(g.dir, "brief.md"), "From": g.rangeStart(), "Head": g.head, "Prev": "", "SameAs": "", "Risk": "",
 		"UserMD": userInstructions(), "Standard": g.standard, "Allowed": g.allowedText(), "Prose": prose}
 	briefData, err := os.ReadFile(filepath.Join(g.dir, "brief.md"))
 	if err != nil {
@@ -858,7 +859,16 @@ func (g *gateRun) review(kind, model string, prev *reviewRow, delivered []sentRo
 		if err != nil {
 			return "", "", err
 		}
-		data["From"], data["Prev"], data["Delivered"] = prev.Head, filepath.Join(g.dir, "reviews", filepath.Base(prev.File)), sent
+		data["Prev"], data["Delivered"] = filepath.Join(g.dir, "reviews", filepath.Base(prev.File)), sent
+		trees, err := repo.GitOut("-C", g.tree, "rev-parse", prev.Head+"^{tree}", g.head+"^{tree}")
+		if err != nil {
+			return "", "", err
+		}
+		if t := strings.Fields(trees); t[0] == t[1] { // the diff from prev is empty, and what a merge dropped shows only against the base
+			data["SameAs"] = prev.Head
+		} else {
+			data["From"] = prev.Head
+		}
 	}
 	if risk := filepath.Join(g.dir, riskName); report.FileSum(risk) != "" {
 		data["Risk"] = risk

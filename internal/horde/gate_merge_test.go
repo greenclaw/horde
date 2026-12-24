@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -254,6 +255,16 @@ func TestGateReviewsAMergeThatDropsTheBase(t *testing.T) {
 			r.claim(2 * time.Minute)
 			if code, out, last := r.gate(); code != 0 || last != "gate: clean, ready for the lead's ship" || len(r.runs()) != runs+2 || strings.Contains(out, "(the same files)") {
 				t.Fatalf("%d, %d new runs %s", code, len(r.runs())-runs, out)
+			}
+			// the diff from the reviewed head is empty: the prompt names the one from main's tip, which shows what was dropped
+			whole := testkit.Git(t, r.worktree, "rev-parse", "origin/main") + ".." + r.headSHA
+			if names := testkit.Git(t, r.worktree, "diff", "--name-only", whole); !slices.Contains(strings.Fields(names), c.file) {
+				t.Fatalf("%s is not in the diff of %s: %q", c.file, whole, names)
+			}
+			for _, kind := range []string{"reviewer", "silent-failure"} {
+				if p := r.prompts(kind); !strings.Contains(p, "Read the whole change again: `git diff "+whole+"`") || !strings.Contains(p, "Your earlier report: ") {
+					t.Errorf("%s was not given %s:\n%s", kind, whole, p)
+				}
 			}
 		})
 	}
