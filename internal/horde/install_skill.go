@@ -72,7 +72,7 @@ func installSkill(dst string, stdout io.Writer) (err error) {
 		own, current := skillState(dst, files)
 		if current {
 			fmt.Fprintf(stdout, "skill up to date: %s\n", dst)
-			return errors.Join(os.RemoveAll(next), os.RemoveAll(old))
+			return errors.Join(os.RemoveAll(next), removeOld(old))
 		}
 		edited = !own
 	}
@@ -97,7 +97,7 @@ func installSkill(dst string, stdout io.Writer) (err error) {
 		fmt.Fprintf(stdout, "skill backup:     %s (%s was edited, or not written by horde install)\n", backup, dst)
 	}
 	if exists {
-		if err := os.RemoveAll(old); err != nil { // a leftover: dst and next are both whole now
+		if err := removeOld(old); err != nil { // a leftover: dst and next are both whole now
 			return err
 		}
 		if err := os.Rename(dst, old); err != nil {
@@ -111,12 +111,32 @@ func installSkill(dst string, stdout io.Writer) (err error) {
 		return err
 	}
 	fmt.Fprintf(stdout, "skill installed:  %s\n", dst)
-	return os.RemoveAll(old) // of a link, the link alone
+	return removeOld(old)
 }
 
-// backupSkill copies the directory dst to the new directory backup and compares the two; the caller removes dst. A copy
-// and not a rename: the data directory may be on another volume. Only the user can read backup and its parent (an edited
-// skill may hold anything), what is in it keeps its modes. A failed copy leaves nothing there.
+// removeOld removes the old copy once a whole skill is in place.
+func removeOld(old string) error {
+	if err := removeTree(old); err != nil {
+		return fmt.Errorf("a whole skill is in place, but the old copy %s cannot be removed, remove it by hand: %w", old, err)
+	}
+	return nil
+}
+
+// removeTree is os.RemoveAll (of a link, the link alone) that makes directories writable first: a user's read-only one
+// would stop every later install at the same leftover.
+func removeTree(dir string) error {
+	_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err == nil && d.IsDir() {
+			_ = os.Chmod(path, 0o700) // what still cannot be removed is reported below
+		}
+		return nil
+	})
+	return os.RemoveAll(dir)
+}
+
+// backupSkill copies dst, a directory or a file in its place, to the new directory backup and compares the two; the
+// caller removes dst. A copy and not a rename: the data directory may be on another volume. Only the user can read backup
+// and its parent (an edited skill may hold anything), what is in it keeps its modes. A failed copy leaves nothing there.
 func backupSkill(dst, backup string) error {
 	if err := os.MkdirAll(filepath.Dir(backup), 0o700); err != nil {
 		return err
@@ -124,21 +144,35 @@ func backupSkill(dst, backup string) error {
 	if err := os.Mkdir(backup, 0o700); err != nil {
 		return err
 	}
-	err := os.CopyFS(backup, os.DirFS(dst))
+	fi, err := os.Lstat(dst)
+	to := backup
+	switch {
+	case err != nil:
+	case fi.IsDir():
+		err = os.CopyFS(to, os.DirFS(dst))
+	case fi.Mode().IsRegular():
+		to = filepath.Join(backup, filepath.Base(dst))
+		var data []byte
+		if data, err = os.ReadFile(dst); err == nil {
+			err = os.WriteFile(to, data, 0o600)
+		}
+	default:
+		err = fmt.Errorf("it is neither a directory nor a file (%s)", fi.Mode().Type())
+	}
 	if err == nil {
-		err = matchCopy(dst, backup)
+		err = matchCopy(dst, to)
 	}
 	if err != nil {
-		return errors.Join(err, os.RemoveAll(backup))
+		return errors.Join(err, removeTree(backup))
 	}
 	return nil
 }
 
-// matchCopy proves that everything under src is in its copy and gives files and directories their modes, which
-// os.CopyFS does not keep.
+// matchCopy proves that src and everything under it is in its copy and gives it the modes, which os.CopyFS does not keep;
+// only a directory src itself leaves its copy's mode alone.
 func matchCopy(src, copied string) error {
 	return filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || path == src {
+		if err != nil || path == src && d.IsDir() {
 			return err
 		}
 		rel, err := filepath.Rel(src, path)

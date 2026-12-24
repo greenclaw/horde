@@ -343,6 +343,60 @@ func TestInstallKeepsTheOnlyCopyWhenItFails(t *testing.T) {
 	}
 }
 
+func TestInstallBacksUpAFileInTheSkillsPlace(t *testing.T) {
+	t.Setenv("HORDE_HOME", t.TempDir())
+	binDir, claudeDir := outsideClone(t)
+	dst := filepath.Join(claudeDir, "skills", "delegate")
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, dst, "my file\n")
+	if err := os.Chmod(dst, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out := installOK(t, binDir, claudeDir)
+	wantCurrentSkill(t, dst)
+	b := skillBackups(t)
+	if len(b) != 1 || !strings.Contains(out, b[0]) {
+		t.Fatalf("backups %v, stdout:\n%s", b, out)
+	}
+	kept := filepath.Join(b[0], "delegate")
+	if fi, err := os.Stat(kept); err != nil || fi.Mode().Perm() != 0o600 || testkit.Read(t, kept) != "my file\n" {
+		t.Errorf("the file is not in the backup as it was: %v %v", fi, err)
+	}
+}
+
+// A read-only directory in the old skill does not keep the old copy from being removed.
+func TestInstallRemovesAnOldCopyWithAReadOnlyDirectory(t *testing.T) {
+	t.Setenv("HORDE_HOME", t.TempDir())
+	binDir, claudeDir := outsideClone(t)
+	dst := filepath.Join(claudeDir, "skills", "delegate")
+	installOK(t, binDir, claudeDir)
+	refs := filepath.Join(dst, "refs")
+	if err := os.Mkdir(refs, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, filepath.Join(refs, "a.md"), "my edit\n")
+	if err := os.Chmod(refs, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { // or the temporary directories cannot be removed
+		left, _ := filepath.Glob(filepath.Join(os.Getenv("HORDE_HOME"), "skill-backup", "*", "refs"))
+		for _, d := range append(left, refs, filepath.Join(filepath.Dir(dst), ".delegate-old", "refs")) {
+			os.Chmod(d, 0o755)
+		}
+	})
+	installOK(t, binDir, claudeDir)
+	wantCurrentSkill(t, dst)
+	b := skillBackups(t)
+	if len(b) != 1 || testkit.Read(t, filepath.Join(b[0], "refs", "a.md")) != "my edit\n" {
+		t.Fatalf("backups %v", b)
+	}
+	if fi, err := os.Stat(filepath.Join(b[0], "refs")); err != nil || fi.Mode().Perm() != 0o555 {
+		t.Errorf("the backup lost the mode: %v %v", fi, err)
+	}
+}
+
 // A backup that cannot be made whole is removed, and the edited skill stays.
 func TestInstallKeepsAnEditItCannotCopy(t *testing.T) {
 	t.Setenv("HORDE_HOME", t.TempDir())
