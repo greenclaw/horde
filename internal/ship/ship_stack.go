@@ -32,18 +32,24 @@ func stackRefusal(taskDir string) string {
 	main := filepath.Dir(common)
 	if ShipCommand(filepath.Join(main, ".horde", "profile.md")) == mergeCommand {
 		if origin, err := hasOrigin(main); err == nil && origin {
-			return "" // every form refuses Ship command merge beside an origin remote, and names the profile line
+			return "" // every form refuses Ship command merge beside an origin remote (shipBuild too), and names the profile line
 		}
 	}
 	p, err := repo.FindParent(context.Background(), main, base, sha)
+	if err == nil && p.Holds { // the whole chain up can be read, and ends
+		err = repo.EffectiveBase(context.Background(), main, base, sha).Err
+	}
+	for err == nil && p.Holds {
+		// the parent went into its own Base branch, which may be a task's that has not shipped. A parent whose Base line
+		// names no task branch took the commits it was cut from along
+		base, sha = p.Base, p.BaseSHA
+		if p, err = repo.FindParent(context.Background(), main, base, sha); err == nil && !p.Holds && !repo.IsTaskBranch(base) {
+			return ""
+		}
+	}
 	switch {
 	case err != nil:
 		return unknown(err)
-	case p.Holds: // the parent's base may be another parent's: one that cannot be read must not leave this task's Base branch
-		if b := repo.EffectiveBase(context.Background(), main, base, sha); b.Err != nil {
-			return unknown(b.Err)
-		}
-		return ""
 	case !p.Stacked:
 		return ""
 	case p.Dir == "":
@@ -57,7 +63,7 @@ func stackRefusal(taskDir string) string {
 	case !finished:
 		return fmt.Sprintf("ship %s first: this task is cut from its branch (when it is merged already: horde done %s)", id, p.Dir)
 	}
-	return fmt.Sprintf("task %s shipped %.12s, which does not hold this task's Base commit %.12s: it was rewritten after this task was cut: %s", id, p.Head, sha, rebase)
+	return fmt.Sprintf("task %s shipped %.12s, which does not hold the commit %.12s this task was cut from, and neither does %s: it was rewritten after this task was cut: %s", id, p.Head, sha, p.Base, rebase)
 }
 
 // orphanRefusal is stackRefusal for a Base commit that no task here holds. A Base branch gone from origin passes as
@@ -84,7 +90,7 @@ func orphanRefusal(main, base, sha string, gone bool) string {
 
 // shippedBase is the Base branch of a brief (briefBaseLine), or, for a task stacked on one that has shipped, that
 // task's own effective base, where this one ships too (stacked). A parent that cannot be read is an error beside the
-// brief's branch: horde done goes on with that, since nothing is proven merged on it.
+// brief's branch.
 func shippedBase(taskDir string, brief []byte) (base string, stacked bool, err error) {
 	base, sha := briefBaseLine(brief)
 	if base == "" {

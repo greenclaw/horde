@@ -407,6 +407,9 @@ func shipBuild(args []string, stdout, stderr io.Writer) int {
 		return notAccepted(stdout, err)
 	}
 	main, base := tasks[0].main, tasks[0].base
+	if ShipCommand(filepath.Join(main, ".horde", "profile.md")) == mergeCommand {
+		return notAccepted(stdout, mergeRefusal(main, ""))
+	}
 	l := leftover{main: main}
 	fail := func(err error) int {
 		fmt.Fprintf(stderr, "horde: %v\n", err)

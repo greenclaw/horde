@@ -196,12 +196,22 @@ func recordMerged(task, baseSHA, base, into string, w io.Writer) (wrote bool, bl
 	if sc.Head == "" {
 		return true, nil
 	}
+	tip := "" // read before the proof, which holds for every task branch's tip then
+	if common, err := repo.CommonDir(task); err == nil {
+		l := leftover{main: filepath.Dir(common)}
+		if branch, err := l.branchByTask(filepath.Base(task)); err == nil && branch != "" {
+			tip, _ = l.branchTip(branch) // none: the record names the head alone
+		}
+	}
 	proof, pr, err := proveMerged(task, sc, baseSHA, base, into)
 	if err != nil {
 		return none(err)
 	}
 	now := time.Now().Format(time.RFC3339)
 	rec := ShipRecord{Command: "horde done", StartedAt: now, FinishedAt: now, LastLine: "DONE", OK: true, Head: sc.Head, Proof: proof, PR: pr.number, PRHead: pr.head}
+	if pr.number == 0 && tip != sc.Head {
+		rec.Tip = tip
+	}
 	if err := repo.WriteJSONMode(filepath.Join(task, "ship.json"), rec, 0o600); err != nil { // one mode for ship.json, whoever writes it
 		fmt.Fprintf(w, "done: record not written: %v\n", err)
 		return false, nil
@@ -229,7 +239,10 @@ func BranchHead(task string) (string, error) {
 		return "", err
 	}
 	_, sha := briefBaseLine(brief)
-	base, _, _ := shippedBase(task, brief)
+	base, _, err := shippedBase(task, brief)
+	if err != nil {
+		return "", err
+	}
 	return branchHead(task, base, sha, "")
 }
 

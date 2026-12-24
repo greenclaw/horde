@@ -178,7 +178,7 @@ type Parent struct {
 	Dir           string // the parent's task directory, "" when none was found
 	Base, BaseSHA string // the parent's own Base line, without origin/
 	Head          string // the head it shipped, "" while it has not
-	Holds         bool   // it shipped and the Base commit is in Head
+	Holds         bool   // it shipped and the Base commit is in Head, or in the parent's base
 }
 
 var (
@@ -229,11 +229,32 @@ func FindParent(ctx context.Context, main, branch, sha string) (p Parent, err er
 	if p.Base, p.BaseSHA, err = briefBase(p.Dir); err != nil {
 		return p, err
 	}
-	if p.Head, err = shippedHead(p.Dir); err != nil || p.Head == "" {
+	pr := 0
+	if p.Head, pr, err = shippedHead(p.Dir); err != nil || p.Head == "" {
 		return p, err
 	}
-	p.Holds, err = isIn(git, sha, p.Head)
+	if err := haveCommit(git, p.Head, pr); err != nil {
+		return p, fmt.Errorf("the head %.12s that task %s shipped is not in this repository (%w); the way out: merge %s into this task and set the brief's Base line to %s @ <its commit>",
+			p.Head, filepath.Base(p.Dir), err, p.Base, p.Base)
+	}
+	if p.Holds, err = isIn(git, sha, p.Head); err == nil && !p.Holds {
+		// a commit after the head on record (horde done, before it recorded the branch tip) that was merged with the rest
+		p.Holds, _, err = baseHolds(git, p.Base, sha)
+	}
 	return p, err
+}
+
+// haveCommit: commit is here, after one fetch of pull request pr's head when it was not (pruned, or never fetched).
+func haveCommit(git gitFunc, commit string, pr int) error {
+	_, err := git("cat-file", "-e", commit+"^{commit}")
+	if err == nil || pr == 0 {
+		return err
+	}
+	if _, err := git("fetch", "-q", "origin", fmt.Sprintf("refs/pull/%d/head", pr)); err != nil {
+		return err
+	}
+	_, err = git("cat-file", "-e", commit+"^{commit}")
+	return err
 }
 
 // baseHolds: origin's copy of branch name holds sha, asked locally first; gone: origin has no such branch.
@@ -305,7 +326,7 @@ func holder(git gitFunc, tasks, sha string) (string, error) {
 	args := []string{"rev-list", "--ignore-missing", "--ancestry-path", "^" + full}
 	for _, e := range entries {
 		// a ship.json that cannot be read refuses once its task is the parent; here it only names no head
-		if head, err := shippedHead(filepath.Join(tasks, e.Name())); err == nil && head != "" {
+		if head, _, err := shippedHead(filepath.Join(tasks, e.Name())); err == nil && head != "" {
 			heads[e.Name()] = append(heads[e.Name()], head)
 		}
 		args = append(args, heads[e.Name()]...)
@@ -335,7 +356,7 @@ func holder(git gitFunc, tasks, sha string) (string, error) {
 			continue // cut after sha: the task itself, a sibling or a later one
 		}
 		r := 2
-		if head, err := shippedHead(dir); err == nil && holds[head] {
+		if head, _, err := shippedHead(dir); err == nil && holds[head] {
 			r = 3
 		} else if FileExists(filepath.Join(dir, "closed.json")) {
 			r = 1
@@ -363,36 +384,37 @@ func briefBase(dir string) (branch, sha string, err error) {
 }
 
 // shippedHead is the task's own commit its ship.json records (its tip in an integration pull request, else the pull
-// request's head, else the head), "" for a task that has not shipped or was closed.
-func shippedHead(dir string) (string, error) {
+// request's head, else the head) and its pull request, "" for a task that has not shipped or was closed.
+func shippedHead(dir string) (head string, pr int, err error) {
 	if FileExists(filepath.Join(dir, "closed.json")) {
-		return "", nil
+		return "", 0, nil
 	}
 	path := filepath.Join(dir, "ship.json")
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return "", nil
+		return "", 0, nil
 	}
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	var rec struct {
 		OK     bool   `json:"ok"`
+		PR     int    `json:"pr"`
 		Tip    string `json:"tip"`
 		PRHead string `json:"pr_head"`
 		Head   string `json:"head"`
 	}
 	if err := json.Unmarshal(data, &rec); err != nil {
-		return "", fmt.Errorf("%s: %w", path, err)
+		return "", 0, fmt.Errorf("%s: %w", path, err)
 	}
 	if !rec.OK {
-		return "", nil
+		return "", 0, nil
 	}
-	head := cmp.Or(rec.Tip, rec.PRHead, rec.Head)
+	head = cmp.Or(rec.Tip, rec.PRHead, rec.Head)
 	if !fullCommitRe.MatchString(head) {
-		return "", fmt.Errorf("%s names no shipped head", path)
+		return "", 0, fmt.Errorf("%s names no shipped head", path)
 	}
-	return head, nil
+	return head, rec.PR, nil
 }
 
 // usableBranch: a name goes to git as an argument and must not read as an option or a refspec.

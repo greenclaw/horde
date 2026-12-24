@@ -3,6 +3,7 @@ package horde
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -83,7 +84,7 @@ func TestShipStackedRefusals(t *testing.T) {
 		"parent rewritten":     {func(r *queueRig, a queueTask) { r.shipped(a, r.start) }, "was rewritten after this task was cut: rebase this task onto main"},
 		"unreadable ship.json": {func(r *queueRig, a queueTask) { testkit.Write(r.t, filepath.Join(a.dir, "ship.json"), "{") }, "ship.json"},
 		"ship without a head":  {func(r *queueRig, a queueTask) { testkit.Write(r.t, filepath.Join(a.dir, "ship.json"), `{"ok":true}`) }, "names no shipped head"},
-		"unknown shipped head": {func(r *queueRig, a queueTask) { r.shipped(a, strings.Repeat("1", 40)) }, "git merge-base --is-ancestor"},
+		"unknown shipped head": {func(r *queueRig, a queueTask) { r.shipped(a, strings.Repeat("1", 40)) }, "is not in this repository"},
 		"unreadable brief": {func(r *queueRig, a queueTask) {
 			r.shipped(a, a.head)
 			_ = os.Remove(filepath.Join(a.dir, "brief.md"))
@@ -219,6 +220,90 @@ func TestShipTasksNamesTheStackedWay(t *testing.T) {
 	testkit.Git(t, r.main, "push", "-q", "origin", "main:dev")
 	a, b := r.task("A", "p.txt", "a\n"), r.taskOn("B", "b.txt", "b\n", "dev", r.start)
 	if code, out := horde(t, "ship", "--tasks", a.dir, b.dir); code != 1 || !strings.Contains(out, "ship the parent first, then the child") {
+		t.Errorf("%d %s", code, out)
+	}
+}
+
+// The parent shipped into the branch of a task that has not shipped itself: the child waits for that one.
+func TestShipStackedWaitsForItsGrandparent(t *testing.T) {
+	for _, push := range []bool{true, false} {
+		for _, line := range []string{"task/A", "main"} {
+			t.Run(line+" pushed "+strconv.FormatBool(push), func(t *testing.T) {
+				r := newQueueRig(t, queueShip)
+				g := r.task("G", "g.txt", "g\n")
+				if push {
+					testkit.Git(t, r.main, "push", "-q", "origin", "task/G")
+				}
+				a := r.taskOn("A", "p.txt", "a\n", "task/G", g.head)
+				r.shipped(a, a.head)
+				b := r.taskOn("B", "b.txt", "b\n", line, a.head)
+				r.refusedShip(b, "ship G first", "horde done "+g.dir)
+			})
+		}
+	}
+}
+
+// Ship command merge beside an origin: the --tasks build refuses as every other form does.
+func TestShipTasksBuildRefusesShipCommandMerge(t *testing.T) {
+	r := newQueueRig(t, "merge")
+	a := r.task("A", "p.txt", "a\n")
+	b, c := r.taskOn("B", "b.txt", "b\n", "task/A", a.head), r.taskOn("C", "c.txt", "c\n", "task/A", a.head)
+	code, out := horde(t, "ship", "--tasks", b.dir, c.dir)
+	if code != 1 || !strings.Contains(out, "Ship command: merge") || exists(filepath.Join(r.fake, "pr7.branch")) || r.originRef("refs/heads/integration/*") != "" {
+		t.Errorf("%d %s", code, out)
+	}
+}
+
+// horde done records the branch tip it proved, so a child cut from a commit after the parent's claim ships.
+func TestShipStackedOnACommitAfterTheParentsClaim(t *testing.T) {
+	r := newQueueRig(t, queueShip)
+	a := r.task("A", "p.txt", "a\n")
+	tip := commitFiles(t, a.tree, map[string]string{"doc.md": "d\n"}, "docs after the claim")
+	b := r.taskOn("B", "b.txt", "b\n", "task/A", tip)
+	testkit.Git(t, r.main, "merge", "-q", "--no-ff", "-m", "merge A", "task/A")
+	testkit.Git(t, r.main, "push", "-q", "origin", "main")
+	if code, out := horde(t, "done", a.dir); code != 0 {
+		t.Fatalf("done: %d %s", code, out)
+	}
+	if code, out := horde(t, "ship", b.dir); code != 0 || testkit.Read(t, filepath.Join(r.fake, "pr7.base")) != "main" {
+		t.Errorf("%d %s", code, out)
+	}
+}
+
+// With a parent that cannot be read, a child merged only into the parent's branch is neither recorded nor cleaned up,
+// closed or not, until the parent can be read.
+func TestDoneStackedOnAnUnreadableParent(t *testing.T) {
+	r := newQueueRig(t, queueShip)
+	a := r.task("A", "p.txt", "a\n")
+	b := r.taskOn("B", "b.txt", "b\n", "task/A", a.head)
+	testkit.Git(t, a.tree, "merge", "-q", "--no-ff", "-m", "merge B", "task/B")
+	testkit.Git(t, r.main, "push", "-q", "origin", "task/A")
+	testkit.Write(t, filepath.Join(a.dir, "ship.json"), "{")
+	code, out := horde(t, "done", b.dir)
+	if code != 1 || !strings.Contains(out, "done: left everything: ") || !strings.Contains(out, "ship.json") || exists(filepath.Join(b.dir, "ship.json")) || !exists(b.tree) {
+		t.Errorf("%d %s", code, out)
+	}
+	if code, out := horde(t, "close", b.dir, "not needed"); !exists(b.tree) {
+		t.Errorf("close: %d %s", code, out)
+	}
+	_ = os.Remove(filepath.Join(a.dir, "ship.json"))
+	if code, out := horde(t, "done", b.dir); exists(b.tree) {
+		t.Errorf("readable again: %d %s", code, out)
+	}
+}
+
+// The parent's shipped head is not in this repository (pruned, or pushed from elsewhere): its pull request brings it.
+func TestShipStackedFetchesTheParentsHead(t *testing.T) {
+	r := newQueueRig(t, queueShip)
+	a := r.task("A", "p.txt", "a\n")
+	testkit.Git(t, r.main, "push", "-q", "origin", "task/A")
+	b := r.taskOn("B", "b.txt", "b\n", "task/A", a.head)
+	clone := filepath.Join(t.TempDir(), "c")
+	testkit.Git(t, r.main, "clone", "-q", "-b", "task/A", r.origin, clone)
+	head := commitFiles(t, clone, map[string]string{"fix.txt": "f\n"}, "fix round")
+	testkit.Git(t, clone, "push", "-q", "origin", "HEAD:refs/pull/3/head")
+	r.shipped(a, head)
+	if code, out := horde(t, "ship", b.dir); code != 0 || r.ran() != 1 {
 		t.Errorf("%d %s", code, out)
 	}
 }

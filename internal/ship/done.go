@@ -52,9 +52,9 @@ func releaseHint(task string, w io.Writer) {
 	if err != nil {
 		return
 	}
-	base, _, _ := shippedBase(task, brief)
+	base, _, berr := shippedBase(task, brief)
 	common, err := repo.CommonDir(task)
-	if base == "" || err != nil {
+	if base == "" || err != nil || berr != nil {
 		return
 	}
 	main := filepath.Dir(common)
@@ -118,7 +118,10 @@ func cleanupRun(task, into string, onlyMerged bool, w io.Writer) (last string, r
 		return "done: subagent task, nothing to clean", false, true
 	}
 	_, baseSHA := briefBaseLine(brief)
-	base, _, _ := shippedBase(task, brief) // a stacked task went where its shipped parent did
+	base, _, err := shippedBase(task, brief) // a stacked task went where its shipped parent did
+	if err != nil {                          // where is unknown: the parent's branch must not prove the merge
+		return refuse(fmt.Errorf("the task this one was cut from cannot be read: %w", err))
+	}
 	// before findLeftover: the record says "merged", whatever the cleanup can still remove
 	wrote, blocked := recordMerged(task, baseSHA, base, into, w)
 	if onlyMerged {

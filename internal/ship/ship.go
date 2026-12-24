@@ -528,6 +528,7 @@ type ShipRecord struct {
 	OK         bool              `json:"ok"`
 	PRHead     string            `json:"pr_head"`
 	Head       string            `json:"head"`
+	Tip        string            `json:"tip,omitempty"` // horde done without a pull request: the merged branch tip, when it is not Head
 	PostAccept *postAcceptRecord `json:"post_accept,omitempty"`
 	Waited     *waitedRecord     `json:"waited,omitempty"`
 	Proof      string            `json:"proof,omitempty"` // no pull request: how horde done proved the merge, or the base Ship command merge merged into
