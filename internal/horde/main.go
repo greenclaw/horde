@@ -223,7 +223,8 @@ func initRepo(dir string) ([]string, error) { return initRepoAsk(dir, nil) }
 // It creates or updates .horde/ in the main checkout (found through the git common dir, so it works from a worktree),
 // excludes .horde/ through .git/info/exclude, and never touches CLAUDE.md or .gitignore. A new profile.md gets lines
 // from deriveLines marked with `<!-- derived: <why> -->` until confirmed; while any marker remains it prints one line
-// naming Setup, Smoke skill or command, Ship command and Reviewer standard to confirm. On an existing profile.md it
+// naming Setup, Smoke skill or command, Ship command and Reviewer standard to confirm, and before them Tests and Lint
+// when a CI file gave their command: it is repository text that agents will run. On an existing profile.md it
 // removes retired keys (dropRetiredKeys), renames Beck: to Dispatcher: in place (renameBeckKey), and appends missing
 // keys (syncProfile), printing one line per changed key.
 func initRepoAsk(dir string, ask func(tmpl string, lines []derived) []derived) ([]string, error) {
@@ -285,7 +286,7 @@ func initRepoAsk(dir string, ask func(tmpl string, lines []derived) []derived) (
 		}
 		actions = append(actions, created)
 		if strings.Contains(content, "<!-- derived:") {
-			actions = append(actions, "confirm the derived lines Setup, Smoke skill or command, Ship command and Reviewer standard of "+profile+" with the owner (horde profile set)")
+			actions = append(actions, "confirm the derived lines "+ciCheckKeys(lines)+"Setup, Smoke skill or command, Ship command and Reviewer standard of "+profile+" with the owner (horde profile set)")
 		}
 	case err != nil:
 		return nil, err
@@ -320,6 +321,17 @@ func initRepoAsk(dir string, ask func(tmpl string, lines []derived) []derived) (
 		actions = append(actions, "excluded .horde/ from git in "+filepath.Join(common, "info", "exclude"))
 	}
 	return actions, nil
+}
+
+// ciCheckKeys names the unconfirmed Tests and Lint lines whose command came from a CI file, each with ", " after it.
+func ciCheckKeys(lines []derived) string {
+	names := ""
+	for _, d := range lines {
+		if (d.key == "Tests" || d.key == "Lint") && !d.confirmed && d.value != "TODO" && strings.HasPrefix(d.why, ".github/workflows/") {
+			names += d.key + ", "
+		}
+	}
+	return names
 }
 
 // exclude keeps .horde/ out of git through the local exclude file, so no tracked file changes.
