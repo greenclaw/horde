@@ -600,6 +600,7 @@ func reasonList(reasons []string) string {
 }
 
 func RunShip(args []string, stdout, stderr io.Writer) int {
+	repo.KeepAwake()
 	keep := len(args) > 0 && args[0] == "--keep"
 	if keep {
 		args = args[1:]

@@ -82,6 +82,7 @@ func execRun(c context.Context, name string, args ...string) (stdout, stderr str
 }
 
 func main() {
+	repo.KeepAwake()
 	var stop context.CancelFunc
 	stops := []os.Signal{syscall.SIGINT, syscall.SIGTERM}
 	if !signal.Ignored(syscall.SIGHUP) { // a closed terminal; under nohup it stays ignored
