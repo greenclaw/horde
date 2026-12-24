@@ -602,35 +602,10 @@ var (
 	// substCommentRe finds a '#' comment inside parentheses, which hides the closing one also within double quotes.
 	substCommentRe = regexp.MustCompile(`\([^)]*[\s(]#`)
 	ciVariableRe   = regexp.MustCompile(`\b(GITHUB|RUNNER)_[A-Z]`) // also without $: $((GITHUB_X+1)), printenv GITHUB_X
-	// shellDashCRe finds a shell called with -c, also after other options and within grouped flags (-ce, -lc).
-	shellDashCRe = regexp.MustCompile(`(?:^|[\s/(])(?:(?:ba|da|k|z)?sh|su(?:\s+\w+)?)\s+(?:[-+]\S+\s+(?:[^\s-]\S*\s+)?)*-\w*c`)
+	// readsVariableRe finds a variable or substitution whatever the quotes or a backslash before it: a nested shell
+	// (sh -c '...', npx -c '...') reads the text again. '^X$' and awk's $1 do not count.
+	readsVariableRe = regexp.MustCompile(`\$[A-Za-z_{(]`)
 )
-
-// readsVariable says whether cmd holds an unescaped '$' outside single quotes, or any '$' at all when a nested shell
-// (sh -c '...') reads the text again.
-func readsVariable(cmd string) bool {
-	if shellDashCRe.MatchString(cmd) {
-		return strings.Contains(cmd, "$")
-	}
-	var quote byte
-	for i := 0; i < len(cmd); i++ {
-		switch c := cmd[i]; {
-		case quote == '\'':
-			if c == quote {
-				quote = 0
-			}
-		case c == '\\':
-			i++
-		case c == '$':
-			return true
-		case c == quote:
-			quote = 0
-		case quote == 0 && (c == '\'' || c == '"'):
-			quote = c
-		}
-	}
-	return false
-}
 
 func isTruthyOrExpr(v string) bool {
 	v = strings.TrimSpace(v)
@@ -688,7 +663,7 @@ func formatCIJob(job ciJob) ciCheck {
 			omitted = append(omitted, label+" (CI expression)")
 		case ciVariableRe.MatchString(cmd):
 			omitted = append(omitted, label+" (CI variable)")
-		case s.hasEnv || (job.hasEnv && readsVariable(cmd)):
+		case s.hasEnv || (job.hasEnv && readsVariableRe.MatchString(cmd)):
 			omitted = append(omitted, label+" (env)")
 		case workDir != "" && workDir != "." && workDir != "./":
 			omitted = append(omitted, label+" (working-directory)")
