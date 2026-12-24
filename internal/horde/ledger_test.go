@@ -158,6 +158,10 @@ func TestExpectedNonZeroExit(t *testing.T) {
 func TestExpectedExitRedRunOnBaseWorktree(t *testing.T) {
 	const cmd = "go -C /repo/.horde/tasks/T-1/base test -run TestBug ./pkg"
 	taskDir := expectedExitTask(t, "`"+cmd+"` exits 1", []string{cmd})
+	inBase := testkit.JsonLine(t, map[string]any{"ts": time.Now().Format(time.RFC3339Nano), "agent": "", "ok": false, "exit": 1, "cmd": cmd, "tree": t.TempDir()})
+	if code, out := horde(t, "report", "check", taskDir, "--ledger", ledgerFile(t, inBase)); code != 1 || !strings.Contains(out, "ran only in another tree") {
+		t.Errorf("a run from inside the base worktree: exit %d:\n%s", code, out)
+	}
 	tree, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)

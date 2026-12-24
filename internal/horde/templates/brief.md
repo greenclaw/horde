@@ -45,7 +45,7 @@ Scratch: only under `.horde/tasks/<ID>/`; delete nothing you did not create; nev
 Out of scope: pre-existing failures elsewhere
 
 ## Done when
-- `<a check command from .horde/profile.md, narrowed to the touched paths>` passes   <!-- a bullet is a command check only when it starts with the command in backticks; follow one single-command span with `exits N` to require exit N; research: check that the artifact exists, not the measured value; a `.horde/` path is absolute; run each command alone, not piped and not chained, after the last change; a bug fix may add the red run: `go -C <main checkout>/.horde/tasks/<ID>/base test -run <Test> ./pkg` exits 1 (worktree at Base; a build failure exits 1 too, so the report quotes the failing line) -->
+- `<a check command from .horde/profile.md, narrowed to the touched paths>` passes   <!-- a bullet is a command check only when it starts with the command in backticks; follow one single-command span with `exits N` to require exit N; research: check that the artifact exists, not the measured value; a `.horde/` path is absolute; run each command alone, not piped and not chained, after the last change; a bug fix may add the red run: `go -C <main checkout>/.horde/tasks/<ID>/base test -run <Test> ./pkg` exits 1 (worktree at Base; run it from your own tree; a build failure exits 1 too, so the report quotes the failing line) -->
 - `<the profile's Docs: command>` passes   <!-- omit when the profile says Docs: none -->
 - Behaviour: <observable result>
 - Smoke: <command the smoke owner runs, or none>
