@@ -119,10 +119,7 @@ func acceptProblems(dir string, stderr io.Writer, clock bool, out *StopCheck) []
 		return nil
 	}
 	refuse := func(name string, newest time.Time, why string) []string {
-		if origin := unreadableBase(dir, *sc); origin != "" {
-			return []string{"stop-check.json: " + origin}
-		}
-		return []string{fmt.Sprintf("stop-check.json: %s changed at %s, after the stop check at %s%s; the executor must claim completion again", name, newest.Format(time.RFC3339), at.Format(time.RFC3339), why)}
+		return []string{fmt.Sprintf("stop-check.json: %s changed at %s, after the stop check at %s%s; the executor must claim completion again%s", name, newest.Format(time.RFC3339), at.Format(time.RFC3339), why, unreadableBase(dir, *sc))}
 	}
 	// A change under the profile's Post-accept paths (a lead's docs fix) does not void the check, as horde ship
 	// accepts commits touching only them.
@@ -170,9 +167,9 @@ func acceptProblems(dir string, stderr io.Writer, clock bool, out *StopCheck) []
 	return nil
 }
 
-// unreadableBase replaces the refusal of a tree that changed after the stop check when the tree is clean at the merge regen.json
-// says horde gate made of the claimed head and origin cannot be read now ("" otherwise): what the merge brought in
-// cannot be told then, and it is not the executor's to claim again for. It stays a refusal, so regen.json opens nothing.
+// unreadableBase is what the refusal of a tree that changed after the stop check adds when the tree is at the merge
+// regen.json says horde gate made of the claimed head and origin cannot be read now ("" otherwise): a new claim is
+// needed either way, and the gate needs origin to take it. It only adds words, so regen.json opens nothing.
 func unreadableBase(dir string, sc StopCheck) string {
 	var rec struct{ From, To, Ref string }
 	data, err := os.ReadFile(filepath.Join(dir, "regen.json"))
@@ -181,9 +178,6 @@ func unreadableBase(dir string, sc StopCheck) string {
 	}
 	if at, err := repo.GitOut("-C", sc.Tree, "rev-parse", "HEAD"); err != nil || at != rec.To {
 		return ""
-	}
-	if st, err := repo.GitOut("-C", sc.Tree, "status", "--porcelain", "--untracked-files=normal"); err != nil || st != "" {
-		return "" // an edit on the merge is the executor's
 	}
 	brief, err := os.ReadFile(filepath.Join(dir, "brief.md"))
 	main, ok := repo.MainCheckout(dir)
@@ -199,7 +193,7 @@ func unreadableBase(dir string, sc StopCheck) string {
 	if b.Err == nil {
 		return ""
 	}
-	return fmt.Sprintf("the tree is at the merge of %s that horde gate made of the claimed head (regen.json), and the Base branch could not be resolved on origin (%s); run horde gate again once origin can be read",
+	return fmt.Sprintf(", once origin can be read: the tree is at the merge of %s that horde gate made of the claimed head (regen.json), and the Base branch could not be resolved on origin (%s)",
 		repo.OneLine(rec.Ref, 100), repo.OneLine(b.Err.Error(), 200))
 }
 

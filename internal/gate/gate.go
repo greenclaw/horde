@@ -64,8 +64,9 @@ type gateRun struct {
 	dir, tree, base, head, mode string
 	branch                      string // the brief's Base branch, "" when it names none
 	standard                    string
-	globs                       []string // the profile's Post-accept paths: a review whose later commits touch only these is carried over
-	allow, deny                 []string // the tool rules of every agent
+	regen                       repo.Regenerable // the profile's, for the reviewer's prompt
+	globs                       []string         // the profile's Post-accept paths: a review whose later commits touch only these is carried over
+	allow, deny                 []string         // the tool rules of every agent
 	stdout, stderr              io.Writer
 	ctx                         context.Context // cancelled by SIGINT, SIGTERM or SIGHUP: every agent's group is killed
 	mu                          sync.Mutex      // reviewers print and record from their own goroutines
@@ -220,6 +221,7 @@ func RunGate(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	g.allow, g.deny = toolRules(g.tree)
 	g.standard = profileStandard(profile)
 	g.globs = repo.ParsePostAcceptPaths(profile)
+	g.regen, _ = repo.ParseRegenerable(profile) // only for the prompt; a bad value is named where the gate would regenerate
 
 	rows, bad, err := deliveredRows(dir)
 	if err != nil {
@@ -840,7 +842,7 @@ func (g *gateRun) review(kind, model string, prev *reviewRow, delivered []sentRo
 	if err := os.Remove(file); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return "", "", err
 	}
-	data := map[string]any{"Kind": kind, "Brief": filepath.Join(g.dir, "brief.md"), "From": g.rangeStart(), "Head": g.head, "Prev": "", "SameAs": "", "Uncompared": false, "Risk": "",
+	data := map[string]any{"Kind": kind, "Brief": filepath.Join(g.dir, "brief.md"), "From": g.rangeStart(), "Head": g.head, "Prev": "", "SameAs": "", "Uncompared": "", "Risk": "",
 		"UserMD": userInstructions(), "Standard": g.standard, "Allowed": g.allowedText(), "Prose": prose}
 	briefData, err := os.ReadFile(filepath.Join(g.dir, "brief.md"))
 	if err != nil {
@@ -870,9 +872,9 @@ func (g *gateRun) review(kind, model string, prev *reviewRow, delivered []sentRo
 	merges, err := g.handMerges(since)
 	if err != nil {
 		g.say(fmt.Sprintf("warning: review %s: what a merge since %.7s dropped cannot be shown (%s); the review reads the whole range", kind, since, repo.OneLine(err.Error(), 200)))
-		data["Uncompared"], data["From"] = true, g.rangeStart()
+		data["Uncompared"], data["From"] = repo.OneLine(err.Error(), 200), g.rangeStart()
 	}
-	data["Merges"] = merges
+	data["Merges"], data["Regen"] = merges, g.regen
 	if risk := filepath.Join(g.dir, riskName); report.FileSum(risk) != "" {
 		data["Risk"] = risk
 	}
@@ -928,40 +930,23 @@ func (g *gateRun) review(kind, model string, prev *reviewRow, delivered []sentRo
 }
 
 // handMerges are the merges after since up to the head, the base's own left out, whose git show --remerge-diff a reviewer
-// must read (repo.HandMerges), without the gate's own regeneration, whose one conflict is the generated file. An error
-// also for a merge that command prints no patch for: a run could never prove that it read it.
+// must read (repo.HandMerges), the gate's own regeneration included. An error names what could not be compared, beside the
+// merges that could: also a merge that command prints no patch for, as a run could never prove that it read it.
 func (g *gateRun) handMerges(since string) ([]string, error) {
 	hand, err := repo.HandMerges(g.tree, since+".."+g.head, "^"+g.rangeStart())
-	if err != nil {
-		return nil, err
-	}
-	hand = slices.DeleteFunc(hand, g.ownRegeneration)
+	var named []string
 	for _, m := range hand {
-		out, err := repo.GitOut("-C", g.tree, "show", "--no-color", "--format=", "--remerge-diff", m)
-		if err != nil {
-			return nil, err
+		out, serr := repo.GitOut("-C", g.tree, "show", "--no-color", "--format=", "--remerge-diff", m)
+		if serr == nil && !hasPatch(out, false, false) {
+			serr = fmt.Errorf("git show --remerge-diff %.7s prints no patch", m)
 		}
-		if !hasPatch(out, false, false) {
-			return nil, fmt.Errorf("git show --remerge-diff %.7s prints no patch", m)
+		if serr != nil {
+			err = errors.Join(err, serr)
+			continue
 		}
+		named = append(named, m)
 	}
-	return hand, nil
-}
-
-// ownRegeneration: merge is the one regen.json records, and git shows it to be a regeneration (repo.RegenMerged): a
-// merge of origin's base that differs from git's own result in the Regenerable file only.
-func (g *gateRun) ownRegeneration(merge string) bool {
-	var rec RegenRecord
-	data, err := os.ReadFile(filepath.Join(g.dir, "regen.json"))
-	if err != nil || json.Unmarshal(data, &rec) != nil || rec.To != merge {
-		return false
-	}
-	profile, err := os.ReadFile(filepath.Join(g.dir, "..", "..", "profile.md"))
-	if err != nil {
-		return false
-	}
-	regen, err := repo.ParseRegenerable(profile)
-	return err == nil && repo.RegenMerged(g.tree, rec.From, rec.To, "refs/remotes/"+rec.Ref, regen.Path, nil) == nil
+	return named, err
 }
 
 // profileStandard is the profile's Reviewer standard, or the repository's CLAUDE.md when it names none.

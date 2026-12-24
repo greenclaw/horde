@@ -133,7 +133,7 @@ func TestExpectedNonZeroExit(t *testing.T) {
 		{"declared exit one passes", bullet, []string{line(1)}, 0, ""},
 		{"another declared code passes", "`" + cmd + "` exits 42", []string{line(42)}, 0, ""},
 		{"a label does not hide the declaration", "Audit: `" + cmd + "` exits 1", []string{line(1)}, 0, ""},
-		{"a note with spans behind the code is prose", bullet + " (the report quotes its `--- FAIL: TestX` line; a missing directory `x | y` exits 1 too)", []string{line(1)}, 0, ""},
+		{"a note with spans behind the code is prose", bullet + " (the report quotes its `--- FAIL: TestX` line; a missing directory exits 1 too and does not count)", []string{line(1)}, 0, ""},
 		{"a second command behind the code is prose", bullet + " and `true`", []string{line(1)}, 0, ""},
 		{"both events of one call pass", bullet, []string{
 			ledgerExitLine(t, now, 1, cmd, "toolu_A"), ledgerExitLine(t, now, 1, cmd, "toolu_A")}, 0, ""},
@@ -252,7 +252,12 @@ func TestExpectedExitNeedsOneCommandPerBullet(t *testing.T) {
 		{"the default code of an alternative", "`" + cmd + "` or `true` exits 0", []string{cmd}, false},
 		{"no code", "`" + cmd + "` and `true` pass", []string{cmd, "true"}, false},
 		{"a code in the prose", "`" + cmd + "` passes; `true` exits 1 elsewhere", []string{cmd}, false},
-		{"behind the first", "`" + cmd + "` exits 1 and `true` exits 0", []string{cmd}, false},
+		{"a second outcome", "`" + cmd + "` exits 1 and `true` exits 0", []string{cmd}, true},
+		{"a second code", "`" + cmd + "` exits 1, `true` exits 1", []string{cmd}, true},
+		{"a second check that passes", "`" + cmd + "` exits 1 and then `true` passes", []string{cmd}, true},
+		{"a code behind the default", "`" + cmd + "` exits 0 and `true` exits 1", []string{cmd}, true},
+		{"defaults only", "`" + cmd + "` exits 0 and `true` passes", []string{cmd}, false},
+		{"a span between two others", "`" + cmd + "` exits 1 (quotes `x`, not `y`: it passes)", []string{cmd}, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			taskDir := expectedExitTask(t, c.bullet, c.checks)

@@ -100,29 +100,30 @@ func MergeTree(dir, a, b string) (tree string, conflicts []string, err error) {
 }
 
 // HandMerges are the merges among revs (git log arguments), oldest first, that are not what git itself makes of their
-// parents: a conflict somebody resolved, or a clean merge changed by hand. An error when git cannot say: a failed
-// merge-tree (git before 2.38 has no --write-tree) or a merge of more than two parents, which git show --remerge-diff
-// (git 2.35) cannot compare either.
+// parents: a conflict somebody resolved, or a clean merge changed by hand. An error, beside the merges git could compare,
+// names each it could not: a failed merge-tree (git before 2.38 has no --write-tree) or a merge of more than two
+// parents, which git show --remerge-diff (git 2.35) cannot compare either.
 func HandMerges(dir string, revs ...string) ([]string, error) {
 	out, err := GitOut(append([]string{"-C", dir, "log", "--merges", "--reverse", "--format=%H %T %P"}, revs...)...)
 	if err != nil || out == "" {
 		return nil, err
 	}
 	var hand []string
+	var errs []error
 	for _, line := range strings.Split(out, "\n") {
 		f := strings.Fields(line) // the commit, its tree, the parents
 		if len(f) != 4 {
-			return nil, fmt.Errorf("the merge %.7s has %d parents", f[0], len(f)-2)
+			errs = append(errs, fmt.Errorf("the merge %.7s has %d parents", f[0], len(f)-2))
+			continue
 		}
 		tree, conflicts, err := MergeTree(dir, f[2], f[3])
 		if err != nil {
-			return nil, err
-		}
-		if len(conflicts) > 0 || tree != f[1] {
+			errs = append(errs, fmt.Errorf("the merge %.7s: %w", f[0], err))
+		} else if len(conflicts) > 0 || tree != f[1] {
 			hand = append(hand, f[0])
 		}
 	}
-	return hand, nil
+	return hand, errors.Join(errs...)
 }
 
 // MergedBase is the rule horde ship and horde gate read a head against after a merge of the base commit b into from:

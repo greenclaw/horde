@@ -181,7 +181,7 @@ func (b BriefInfo) Problem() string {
 func (b BriefInfo) exitsProblem() string {
 	for _, d := range b.doneWhen {
 		if d.ambiguous {
-			return fmt.Sprintf("brief Done when: the bullet of %q names several commands and one exit code other than 0: write one command per bullet with `exits N`", d.Check)
+			return fmt.Sprintf("brief Done when: the bullet of %q names several commands and an exit code other than 0: write one command per bullet with `exits N`", d.Check)
 		}
 	}
 	return ""
@@ -194,6 +194,7 @@ var (
 	joinRe         = regexp.MustCompile(`^\s*(?:and|then|,|&&)\s*`)
 	expectedExitRe = regexp.MustCompile(`^\s*exits\s+([0-9]+)\b`)
 	orExitsRe      = regexp.MustCompile("^\\s*or\\s+`[^`]+`\\s*exits\\s+0*[1-9]")
+	spanOutcomeRe  = regexp.MustCompile("`[^`]+`(?:\\s*(?:(passes)\\b|exits\\s+([0-9]+)\\b))?") // a span, and the outcome directly behind it
 	smokeRe        = regexp.MustCompile(`(?i)^smoke:\s`)
 	NoneRe         = regexp.MustCompile(`^none(?:$|[\s\p{P}])`)
 )
@@ -201,9 +202,10 @@ var (
 // bulletChecks turns one "Done when" bullet into checks: a bullet that starts (after an optional label such as
 // "Tests:") with backtick spans yields one command check per span, joined only by and/then/comma/&&, and a span with
 // && inside yields one per segment; prose after the spans, with any span in it, is ignored. A first span of one command
-// with "exits N" directly behind it declares expected exit N; N other than 0 behind several commands (joined, or "or") marks
-// the bullet ambiguous (exitsProblem). "none" yields nothing, as does a "Smoke:" bullet that starts with the
-// word "none"; any other bullet is one behaviour check. report new and rule 8 both use it, through ParseBrief.
+// with "exits N" directly behind it declares expected exit N; N other than 0 marks the bullet ambiguous (exitsProblem) when
+// it stands behind several commands (joined, or "or"), or when a later span has "passes" or "exits N" directly behind
+// it. "none" yields nothing, as does a "Smoke:" bullet that starts with the word "none"; any other bullet is one
+// behaviour check. report new and rule 8 both use it, through ParseBrief.
 func bulletChecks(text string) []doneItem {
 	rest := strings.TrimSpace(labelRe.ReplaceAllString(text, ""))
 	if strings.TrimRight(rest, ". ") == "none" || smokeRe.MatchString(text) && NoneRe.MatchString(rest) {
@@ -238,11 +240,16 @@ func bulletChecks(text string) []doneItem {
 		}
 		rest = rest[len(j):]
 	}
-	exit := 0 // also what "exits 0" says: the default, no declaration
+	exit := 0       // also what "exits 0" says: the default, no declaration
+	second := false // a later span with an outcome of its own is a second check, any other is prose
 	if m := expectedExitRe.FindStringSubmatch(rest); m != nil {
 		exit, _ = strconv.Atoi(m[1])
+		for _, s := range spanOutcomeRe.FindAllStringSubmatch(rest, -1) {
+			n, _ := strconv.Atoi(s[2])
+			second = second || n != 0 || exit != 0 && s[1]+s[2] != ""
+		}
 	}
-	if len(out) > 1 && exit != 0 || orExitsRe.MatchString(rest) {
+	if len(out) > 1 && exit != 0 || second || orExitsRe.MatchString(rest) {
 		out[0].ambiguous = true
 	} else {
 		out[0].expectedExit = exit

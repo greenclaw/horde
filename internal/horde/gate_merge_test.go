@@ -556,6 +556,69 @@ func TestGateReviewShowsWhatAMergeDropped(t *testing.T) {
 	}
 }
 
+// A run that read only the usual range did not read the change when its prompt names a merge.
+func TestGateReviewMustReadANamedMerge(t *testing.T) {
+	gitIdentity(t)
+	r := newGateRig(t, testkit.GateClean)
+	r.origin("b.txt", "kept\ndropped\n")
+	r.handMerge("b\nkept\n")
+	r.claim(0)
+	r.answered()
+	base := testkit.Git(t, r.worktree, "rev-parse", "origin/main")
+	r.transcript("silent-failure", toolCall{"Bash", "git diff " + base + ".." + r.headSHA, true, "", ""})
+	code, out, last := r.gate()
+	if code != 2 || last != "gate: incomplete (review silent-failure)" || !strings.Contains(out, "git show --remerge-diff") || len(r.reviews()["reviewer"]) != 1 {
+		t.Fatalf("%d %s", code, out)
+	}
+	os.Remove(filepath.Join(r.fake, "transcript-silent-failure"))
+	if code, out, last := r.gate(); code != 0 || last != "gate: clean, ready for the lead's ship" {
+		t.Fatalf("both read: %d %s", code, out)
+	}
+}
+
+// One merge git cannot compare takes nothing from the others: the hand-made one is still named, and a first review is
+// told of the other too.
+func TestGateReviewNamesAMergeBesideAnUncomparedOne(t *testing.T) {
+	for _, first := range []bool{false, true} {
+		t.Run(fmt.Sprintf("first review %v", first), func(t *testing.T) {
+			gitIdentity(t)
+			r := newGateRig(t, testkit.GateClean)
+			r.origin("b.txt", "kept\ndropped\n")
+			if !first {
+				r.answered()
+				if code, out, _ := r.gate(); code != 0 {
+					t.Fatalf("first review: %d %s", code, out)
+				}
+				r.shiftSends(time.Minute)
+			}
+			r.handMerge("b\nkept\n")
+			merge, branch := r.headSHA, testkit.Git(t, r.worktree, "branch", "--show-current")
+			for _, side := range []string{"e", "f"} {
+				testkit.Git(t, r.worktree, "checkout", "-q", "-b", side, merge)
+				r.commitInWorktree(side+".txt", side+"\n", "feat: "+side)
+			}
+			testkit.Git(t, r.worktree, "checkout", "-q", branch)
+			r.commitInWorktree("d.txt", "d\n", "feat: d")
+			testkit.Git(t, r.worktree, "merge", "-q", "--no-edit", "e", "f")
+			r.headSHA = r.treeHead()
+			if first {
+				r.claim(0)
+				r.answered()
+			} else {
+				r.claim(2 * time.Minute)
+			}
+			if code, out, last := r.gate(); code != 0 || last != "gate: clean, ready for the lead's ship" {
+				t.Fatalf("%d %s", code, out)
+			}
+			whole := testkit.Git(t, r.worktree, "rev-parse", "origin/main") + ".." + r.headSHA
+			if p := r.prompts("reviewer"); !strings.Contains(p, "`git show --remerge-diff "+merge+"`") || !strings.Contains(p, "`git diff "+whole+"`") ||
+				!strings.Contains(p, "Git could not compare every merge of this change with its own merge of the parents (the merge "+r.headSHA[:7]+" has 3 parents)") {
+				t.Errorf("want %s, the merge %.7s and the uncompared %.7s:\n%s", whole, merge, r.headSHA, p)
+			}
+		})
+	}
+}
+
 // A merge git made itself adds nothing to the prompt; one that git show cannot compare (three parents) gives the whole range.
 func TestGateReviewOfOtherMerges(t *testing.T) {
 	for name, octopus := range map[string]bool{"clean": false, "three parents": true} {
