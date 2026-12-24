@@ -1,7 +1,8 @@
 package digest
 
 // Fix rounds by executor model and change size: one cumulative table over every task of the side that has a
-// report.json (not limited to the digest window). It carries counts only, no paths.
+// report.json (not limited to the digest window). It carries counts only, no paths. The same pass keeps the texts of
+// the [brief] findings of the window (d.BriefFindings).
 
 import (
 	"bytes"
@@ -27,6 +28,7 @@ var (
 	reviewLabelRe    = regexp.MustCompile(`^- \[review\] `)                                                                    // the only label the gate writes in a review round
 	leadLabelRe      = regexp.MustCompile(`^- \[(?:smoke|docs|check)\] `)                                                      // the labels the gate writes in a lead-check round
 	roundLabelRe     = regexp.MustCompile(`^\s*(?:(?:[-*]|[0-9]+\.)\s+)?\[(brief|fix|execution|review|smoke|docs|check)\]`)
+	anyLabelRe       = regexp.MustCompile(`^\s*(?:(?:[-*]|[0-9]+\.)\s+)?\[[a-z-]+\]`) // also a label the table does not count, such as [owner]
 )
 
 // roundsRow is one model x size x methodology cell.
@@ -44,6 +46,13 @@ type roundsRow struct {
 	LeadCheck     int     `json:"lead_check"`     // a failed lead check before ship ([smoke], [docs], [check])
 	MedianMinutes *int    `json:"median_minutes"` // nil: no task of the cell has a time
 	NoTime        int     `json:"no_time"`
+}
+
+// briefFinding is the first line of a finding the lead laid to the brief.
+type briefFinding struct {
+	Repo string `json:"repo"`
+	Task string `json:"task"`
+	Text string `json:"text"`
 }
 
 type roundsAcc struct {
@@ -104,8 +113,8 @@ func firstMtime(dir string, names ...string) (time.Time, bool) {
 // readRounds fills d.Rounds from every task of repos that has a report.json.
 func (d *digest) readRounds(repos []string) {
 	cells := map[[3]string]*roundsAcc{}
-	for _, repo := range repos {
-		tasks := filepath.Join(repo, ".horde", "tasks")
+	for _, repoDir := range repos {
+		tasks := filepath.Join(repoDir, ".horde", "tasks")
 		dirs, err := os.ReadDir(tasks)
 		if err != nil {
 			if !errors.Is(err, os.ErrNotExist) {
@@ -143,8 +152,8 @@ func (d *digest) readRounds(repos []string) {
 
 func (d *digest) addRoundsTask(cells map[[3]string]*roundsAcc, dir string) {
 	reportData, ok := d.readTaskFile(filepath.Join(dir, "report.json"))
-	if !ok {
-		return
+	if !ok { // no row in the table; the [brief] findings of its rounds are read all the same
+		cells = map[[3]string]*roundsAcc{}
 	}
 	size := "unknown"
 	var report struct {
@@ -162,15 +171,20 @@ func (d *digest) addRoundsTask(cells map[[3]string]*roundsAcc, dir string) {
 			method = string(m[1])
 		}
 	}
+	sent := map[string]time.Time{} // when a file of the task was first sent, by its name
 	if s, ok := d.readTaskFile(filepath.Join(dir, "sends.jsonl")); ok {
 		for _, line := range bytes.Split(s, []byte("\n")) {
-			var row struct{ Kind, Result, Model string }
+			var row struct{ Kind, Result, Model, File, At string }
 			if len(bytes.TrimSpace(line)) == 0 {
 				continue
 			}
 			if err := json.Unmarshal(line, &row); err != nil {
 				d.note("skipped a row of %s: %v", filepath.Join(dir, "sends.jsonl"), err)
 				continue
+			}
+			name := filepath.Base(row.File)
+			if at, err := time.Parse(time.RFC3339, row.At); err == nil && sent[name].IsZero() {
+				sent[name] = at
 			}
 			if row.Kind == "model" && strings.HasPrefix(row.Result, "switched") {
 				if row.Model == "" { // rows written before the model key was always set were opus switches
@@ -190,14 +204,23 @@ func (d *digest) addRoundsTask(cells map[[3]string]*roundsAcc, dir string) {
 	rounds := 0
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		d.note("skipped fix rounds of %s: %v", dir, err)
+		d.cannotRead("cannot read the fix rounds of %s: %v", dir, err)
 	}
 	for _, e := range entries {
 		if !executor.FixRoundRe.MatchString(e.Name()) {
 			continue
 		}
 		rounds++
-		data, ok := d.readTaskFile(filepath.Join(dir, e.Name()))
+		at, ok := sent[e.Name()]
+		if !ok { // a round given to a subagent has no row
+			at, ok = mtime(filepath.Join(dir, e.Name()))
+		}
+		inWindow := ok && d.inWindow(at)
+		read := d.readTaskFile
+		if inWindow { // its findings must stay unseen when it cannot be read
+			read = d.readRegular
+		}
+		data, ok := read(filepath.Join(dir, e.Name()))
 		if !ok {
 			continue
 		}
@@ -210,11 +233,16 @@ func (d *digest) addRoundsTask(cells map[[3]string]*roundsAcc, dir string) {
 		case leadRoundRe.Match(data):
 			own = leadLabelRe
 		}
-		for _, line := range bytes.Split(data, []byte("\n")) {
+		lines := bytes.Split(data, []byte("\n"))
+		for i, line := range lines {
 			switch m := roundLabelRe.FindSubmatch(line); {
 			case m == nil, own != nil && !own.Match(line):
 			case string(m[1]) == "brief":
 				c.Brief++
+				if inWindow { // a finding with a work path anywhere is hidden whole, so shown comes before the cut
+					text := clip(d.hide, d.shown(findingText(line[len(m[0]):], lines[i+1:])), 200)
+					d.BriefFindings = append(d.BriefFindings, briefFinding{filepath.Base(filepath.Join(dir, "..", "..", "..")), filepath.Base(dir), text})
+				}
 			case string(m[1]) == "fix":
 				c.Fix++
 			case string(m[1]) == "review":
@@ -237,6 +265,19 @@ func (d *digest) addRoundsTask(cells map[[3]string]*roundsAcc, dir string) {
 	} else {
 		c.NoTime++
 	}
+}
+
+// findingText is the text behind a finding's label, else the next line that is not blank, unless that is a finding too.
+func findingText(rest []byte, next [][]byte) string {
+	for i, l := range append([][]byte{rest}, next...) {
+		if i > 0 && anyLabelRe.Match(l) {
+			break
+		}
+		if s := bytes.TrimSpace(l); len(s) > 0 {
+			return string(s)
+		}
+	}
+	return "(no text)"
 }
 
 func (d *digest) roundsText() string {

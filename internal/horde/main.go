@@ -36,7 +36,7 @@
 //	horde digest              ranked recurring problems of one side (work or personal), read-only
 //	horde install [--dir <bin-dir>] [--claude-dir <claude-dir>] [--print-only]  install the binary and the delegate skill, write hooks into the Claude Code user settings (--print-only: print them), name missing programs
 //	horde version             the commit (go install: the module version) this binary was built from
-//	horde hook post-tool|stop|session-start   Claude Code hook handlers (event JSON on stdin)
+//	horde hook pre-tool|post-tool|stop|session-start   Claude Code hook handlers (event JSON on stdin)
 package horde
 
 import (
@@ -87,7 +87,7 @@ var stdin io.Reader = os.Stdin
 
 func Main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
-const cliUsage = "usage: horde init [dir] | --all\n       horde install [--dir <bin-dir>] [--claude-dir <claude-dir>] [--print-only]\n       horde report new|put|check <task> ...\n       horde ship [--keep] <task> [<pr>] | --check <task> | [--keep] --tasks <task> <task>... [<pr> --review <file> --head <sha>] | --no-task <pr>\n       horde commit <task dir> -m <message> [--from <dir>]\n       horde critique <task dir> <pgate-agy result.json | wf_ run id> [--stats <file>]\n       horde tasks [--all] [--lead <title>] [dir]\n       horde close <task dir> <reason...>\n       horde done [--into <branch>] <task dir>\n       horde adopt [--profile <p>] <task dir> <session id or title>\n       horde dispatcher [--name <part>] [--on|--off|--settings-only|--profile <p>] [dir] [-- agent-deck launch flags]  (old name: horde beck)\n       horde sync [dir]\n       horde profile set <key> <value...>|--value-file <file> [--dir <dir>]\n       horde docker list | stop <container>... | remove <container, image name:tag, volume or network>...\n       horde launch <task dir> --harness claude|kimi|agy [--model m] [--effort e] [--profile <p>]\n       horde spawn <repo dir> --message-file <file> [--name <part>] [--profile <p>] | --session <title> --message-file <file under .horde/>  (--restart: restart a live one first)\n       horde allow <repo dir>... [--sessions-only <repo dir>...] | --revoke <repo dir>... | --list\n       (horde allow, horde tell --profile, and horde profile set of a key that needs the owner's yes: each " + timeoutHint + ")\n       horde tell <session title> -m <text> | [--profile <p>] --message-file <file under .horde/>\n       horde review <task dir> <kind> <file>\n       horde gate [--reviewer-model sonnet|opus] <task dir> | --risk-delivered <task dir> | --record <check> <task dir> pass|fail <file> --started <sha>\n       horde status <task dir>\n       horde send [--keep-model] [--anyway] <task dir> <file> | <task dir> -m <text> | --pause <task dir>\n       horde menu <task dir> [--pick <0-9> | --escape]\n       horde model <task dir> opus|sonnet|haiku|<agy model id> [reason...]\n       horde feedback <text...> | - | --file <file> | list [--all] | show <id>\n       horde remind <YYYY-MM-DD> <text...> | --on-release <repo dir> [--task <task dir>] [--commit <sha>] <text...> | list [--all]\n       horde ask [--repo <dir>] [--task <task dir>] [--issue owner/repo/N] [--] <text...> | --file <file>\n       horde answer <id> <text...> | --file <file>\n       horde reject <id> <option> - <reason>\n       horde withdraw <id> <reason...>\n       horde questions [--open] [--all] [--repo <dir>]\n       horde take <id> | --hold <id> | --done <id> | --release <id>\n       horde watch [--plist] --repo <main checkout> | --seed\n       horde handover [dir]\n       horde digest [--side work|personal] [--since T] [--until T] [--all] [--json] [--prompt]\n       horde digest --triage | --plist\n       horde version\n       horde hook post-tool|stop|session-start"
+const cliUsage = "usage: horde init [dir] | --all\n       horde install [--dir <bin-dir>] [--claude-dir <claude-dir>] [--print-only]\n       horde report new|put|check <task> ...\n       horde ship [--keep] <task> [<pr>] | --check <task> | [--keep] --tasks <task> <task>... [<pr> --review <file> --head <sha>] | --no-task <pr>\n       horde commit <task dir> -m <message> [--from <dir>]\n       horde critique <task dir> <pgate-agy result.json | wf_ run id> [--stats <file>]\n       horde tasks [--all] [--lead <title>] [dir]\n       horde close <task dir> <reason...>\n       horde done [--into <branch>] <task dir>\n       horde adopt [--profile <p>] <task dir> <session id or title>\n       horde dispatcher [--name <part>] [--on|--off|--settings-only|--profile <p>] [dir] [-- agent-deck launch flags]  (old name: horde beck)\n       horde sync [dir]\n       horde profile set <key> <value...>|--value-file <file> [--dir <dir>]\n       horde docker list | stop <container>... | remove <container, image name:tag, volume or network>...\n       horde launch <task dir> --harness claude|kimi|agy [--model m] [--effort e] [--profile <p>]\n       horde spawn <repo dir> --message-file <file> [--name <part>] [--profile <p>] | --session <title> --message-file <file under .horde/>  (--restart: restart a live one first)\n       horde allow <repo dir>... [--sessions-only <repo dir>...] | --revoke <repo dir>... | --list\n       (horde allow, horde tell --profile, and horde profile set of a key that needs the owner's yes: each " + timeoutHint + ")\n       horde tell <session title> -m <text> | [--profile <p>] --message-file <file under .horde/>\n       horde review <task dir> <kind> <file>\n       horde gate [--reviewer-model sonnet|opus] <task dir> | --risk-delivered <task dir> | --record <check> <task dir> pass|fail <file> --started <sha>\n       horde status <task dir>\n       horde send [--keep-model] [--anyway] <task dir> <file> | <task dir> -m <text> | --pause <task dir>\n       horde menu <task dir> [--pick <0-9> | --escape]\n       horde model <task dir> opus|sonnet|haiku|<agy model id> [reason...]\n       horde feedback <text...> | - | --file <file> | list [--all] | show <id>\n       horde remind <YYYY-MM-DD> <text...> | --on-release <repo dir> [--task <task dir>] [--commit <sha>] <text...> | list [--all]\n       horde ask [--repo <dir>] [--task <task dir>] [--issue owner/repo/N] [--] <text...> | --file <file>\n       horde answer <id> <text...> | --file <file>\n       horde reject <id> <option> - <reason>\n       horde withdraw <id> <reason...>\n       horde questions [--open] [--all] [--repo <dir>]\n       horde take <id> | --hold <id> | --done <id> | --release <id>\n       horde watch [--plist] --repo <main checkout> | --seed\n       horde handover [dir]\n       horde digest [--side work|personal] [--since T] [--until T] [--all] [--json] [--prompt]\n       horde digest --triage | --plist\n       horde version\n       horde hook pre-tool|post-tool|stop|session-start"
 
 // run is main without the process globals; it returns the exit code.
 func run(args []string, stdout, stderr io.Writer) int {
@@ -198,7 +198,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	if len(args) > 0 && args[0] == "hook" {
-		if len(args) != 2 || args[1] != "post-tool" && args[1] != "stop" && args[1] != "session-start" {
+		if len(args) != 2 || args[1] != "pre-tool" && args[1] != "post-tool" && args[1] != "stop" && args[1] != "session-start" {
 			fmt.Fprintln(stderr, usage)
 			return 64
 		}
@@ -223,7 +223,8 @@ func initRepo(dir string) ([]string, error) { return initRepoAsk(dir, nil) }
 // It creates or updates .horde/ in the main checkout (found through the git common dir, so it works from a worktree),
 // excludes .horde/ through .git/info/exclude, and never touches CLAUDE.md or .gitignore. A new profile.md gets lines
 // from deriveLines marked with `<!-- derived: <why> -->` until confirmed; while any marker remains it prints one line
-// naming Setup, Smoke skill or command, Ship command and Reviewer standard to confirm. On an existing profile.md it
+// naming Setup, Smoke skill or command, Ship command and Reviewer standard to confirm, and before them Tests and Lint
+// when a CI file gave their command: it is repository text that agents will run. On an existing profile.md it
 // removes retired keys (dropRetiredKeys), renames Beck: to Dispatcher: in place (renameBeckKey), and appends missing
 // keys (syncProfile), printing one line per changed key.
 func initRepoAsk(dir string, ask func(tmpl string, lines []derived) []derived) ([]string, error) {
@@ -285,7 +286,7 @@ func initRepoAsk(dir string, ask func(tmpl string, lines []derived) []derived) (
 		}
 		actions = append(actions, created)
 		if strings.Contains(content, "<!-- derived:") {
-			actions = append(actions, "confirm the derived lines Setup, Smoke skill or command, Ship command and Reviewer standard of "+profile+" with the owner (horde profile set)")
+			actions = append(actions, "confirm the derived lines "+ciCheckKeys(lines)+"Setup, Smoke skill or command, Ship command and Reviewer standard of "+profile+" with the owner (horde profile set)")
 		}
 	case err != nil:
 		return nil, err
@@ -320,6 +321,17 @@ func initRepoAsk(dir string, ask func(tmpl string, lines []derived) []derived) (
 		actions = append(actions, "excluded .horde/ from git in "+filepath.Join(common, "info", "exclude"))
 	}
 	return actions, nil
+}
+
+// ciCheckKeys names the unconfirmed Tests and Lint lines whose command came from a CI file, each with ", " after it.
+func ciCheckKeys(lines []derived) string {
+	names := ""
+	for _, d := range lines {
+		if (d.key == "Tests" || d.key == "Lint") && !d.confirmed && d.value != "TODO" && strings.HasPrefix(d.why, ".github/workflows/") {
+			names += d.key + ", "
+		}
+	}
+	return names
 }
 
 // exclude keeps .horde/ out of git through the local exclude file, so no tracked file changes.

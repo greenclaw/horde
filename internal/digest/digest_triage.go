@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -28,7 +29,8 @@ const (
 	maxTriagePrompt = 80 << 10
 	maxTriageWindow = 7 * 24 * time.Hour
 	// triageSchema is the answer's shape; claude gets it inline as --json-schema and answers in structured_output.
-	triageSchema = `{"type":"object","additionalProperties":false,"required":["candidates"],"properties":{"candidates":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["label","evidence","fix_class","confidence"],"properties":{"label":{"type":"string"},"evidence":{"type":"string"},"fix_class":{"type":"string"},"confidence":{"type":"string"}}}}}}`
+	// fix_class stays free text: the answers carry their reason in it.
+	triageSchema = `{"type":"object","additionalProperties":false,"required":["candidates"],"properties":{"candidates":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["label","evidence","fix_class","confidence"],"properties":{"label":{"type":"string","enum":["obsolete-rule","false-positive","recurring-violation","friction","other"]},"evidence":{"type":"string"},"fix_class":{"type":"string"},"confidence":{"type":"string","enum":["high","medium","low"]}}}}}}`
 )
 
 var triageTimeout = 5 * time.Minute // a variable so that a test can shorten it
@@ -66,6 +68,29 @@ func parseCandidates(raw json.RawMessage) ([]candidate, error) {
 	return out, nil
 }
 
+// row is the text of the candidate's feedback row.
+func (c candidate) row(hide *regexp.Regexp) string {
+	return clip(hide, c.Label, 80) + ": " + clip(hide, c.Evidence, 1500) + " | fix: " + clip(hide, c.FixClass, 300) + " | " + clip(hide, c.Confidence, 20)
+}
+
+// addObsolete adds an obsolete-rule candidate for each obsolete rule of the premise check that the evidence of none
+// in cands names as "OBSOLETE <rule>", the form
+// triage.md asks for: a bare mention can say anything, and a double costs less than a lost rule. It comes back on every run until the rule is fixed.
+func addObsolete(cands []candidate, rules []premiseRule) []candidate {
+	for _, r := range rules {
+		name := regexp.MustCompile(`OBSOLETE[\s:\x60"']+(?:rule[\s:\x60"']+)?` + regexp.QuoteMeta(r.Rule) + `(?:[^\w-]|$)`)
+		if r.Holds || slices.ContainsFunc(cands, func(c candidate) bool {
+			return c.Label == "obsolete-rule" && name.MatchString(repo.OneLine(c.Evidence, 1500))
+		}) {
+			continue
+		}
+		cands = append(cands, candidate{"obsolete-rule",
+			fmt.Sprintf("premise check: OBSOLETE %s (claude %s, checked %s); added by code, no candidate of the model names it", r.Rule, r.ClaudeVersion, r.At),
+			"hook change: remove the rule, what it prevents no longer happens", "high"})
+	}
+	return cands
+}
+
 // capPrompt cuts whole "## " sections from the bottom until the prompt fits max bytes.
 func capPrompt(p string, max int) (string, string) {
 	if len(p) <= max {
@@ -96,7 +121,21 @@ func triageRepo(dir string) string {
 	return dir
 }
 
-func runClaude(dir, prompt string) (repo.ClaudeResult, error) {
+// stdoutReason is repo.StdoutReason with work paths hidden and secrets masked before its cut: the one JSON answer's
+// result, else the last non-empty line. What neither prints cannot hide the reason.
+func stdoutReason(stdout []byte, hide *regexp.Regexp) string {
+	var answer repo.ClaudeResult
+	dec := json.NewDecoder(bytes.NewReader(stdout))
+	if dec.Decode(&answer) != nil || dec.More() {
+		lines := strings.Split(strings.TrimSpace(string(stdout)), "\n")
+		return clip(hide, lines[len(lines)-1], 200)
+	}
+	answer.Result = clip(hide, answer.Result, 200)
+	out, _ := json.Marshal(answer) // strings, numbers and an already decoded RawMessage
+	return repo.StdoutReason(out)
+}
+
+func runClaude(dir, prompt string, hide *regexp.Regexp) (repo.ClaudeResult, error) {
 	var res repo.ClaudeResult
 	run := filepath.Join(dir, "digest-run")
 	if err := os.MkdirAll(run, 0o700); err != nil {
@@ -115,14 +154,14 @@ func runClaude(dir, prompt string) (repo.ClaudeResult, error) {
 			return res, fmt.Errorf("claude -p timed out after %s", triageTimeout)
 		}
 		// stdout first: claude -p always prints a policy warning on stderr, the real reason is in the JSON result
-		detail := repo.StdoutReason(stdout.Bytes())
+		detail := stdoutReason(stdout.Bytes(), hide)
 		var keep []string // the policy warning would fill the 200-char cut before the real error
 		for _, l := range strings.Split(stderr.String(), "\n") {
 			if !strings.HasPrefix(strings.TrimSpace(l), "Warning: claude.ai MCP servers blocked by enterprise policy") {
 				keep = append(keep, l)
 			}
 		}
-		if se := repo.OneLine(strings.TrimSpace(strings.Join(keep, "\n")), 200); se != "" {
+		if se := clip(hide, strings.TrimSpace(strings.Join(keep, "\n")), 200); se != "" {
 			if detail != "" {
 				detail += "\nstderr: " // own line: failed() hides work paths per line, so one part cannot hide the other
 			}
@@ -137,7 +176,7 @@ func runClaude(dir, prompt string) (repo.ClaudeResult, error) {
 		return res, fmt.Errorf("claude -p output is not JSON: %w", err)
 	}
 	if res.IsError {
-		return res, fmt.Errorf("claude -p reported an error: %s", repo.OneLine(res.Result, 200))
+		return res, fmt.Errorf("claude -p reported an error: %s", clip(hide, res.Result, 200))
 	}
 	return res, nil
 }
@@ -200,7 +239,7 @@ func runTriage(stdout, stderr io.Writer) int {
 	var dg, dgErr bytes.Buffer
 	args := []string{"--side", "personal", "--prompt", "--since", since.Format(time.RFC3339Nano), "--until", until.Format(time.RFC3339Nano)}
 	if code := RunDigest(args, &dg, &dgErr); code != 0 {
-		return failed(fmt.Sprintf("digest exit %d: %s", code, repo.OneLine(dgErr.String(), 200)))
+		return failed(fmt.Sprintf("digest exit %d: %s", code, clip(hide, dgErr.String(), 200)))
 	}
 	prompt := dg.String()
 	if strings.Contains(prompt, "no new signals for") && !strings.Contains(prompt, "## ") {
@@ -209,10 +248,14 @@ func runTriage(stdout, stderr io.Writer) int {
 		logf("no new signals since %s; no claude run", since.Format(time.RFC3339))
 		return 0
 	}
+	premise := digest{} // before the claude run: the state the digest has just shown
+	if premise.readPremise(home, ""); len(premise.unread) > 0 {
+		return failed(premise.unread[0])
+	}
 	prompt, cutNote := capPrompt(prompt, maxTriagePrompt)
 	prompt += cutNote
 
-	res, err := runClaude(dir, prompt)
+	res, err := runClaude(dir, prompt, hide)
 	if err != nil {
 		return failed(err.Error())
 	}
@@ -223,13 +266,13 @@ func runTriage(stdout, stderr io.Writer) int {
 		logf("prompt_bytes=%d tokens=%d (input %d, output %d, cache_create %d, cache_read %d)", len(prompt), tokens, u.In, u.Out, u.CacheCreate, u.CacheRead)
 		return failed(err.Error())
 	}
+	answered := len(cands)
+	// C3: never a work path in a shared row, a candidate that would carry one is dropped whole
+	hidden := func(c candidate) bool { return c.row(hide) != c.row(nil) }
+	cands = addObsolete(slices.DeleteFunc(cands, hidden), premise.Premise) // a hidden candidate names no rule
 	written := 0
-	for _, c := range cands {
-		text := repo.OneLine(c.Label, 80) + ": " + repo.OneLine(c.Evidence, 1500) + " | fix: " + repo.OneLine(c.FixClass, 300) + " | " + repo.OneLine(c.Confidence, 20)
-		if hide.MatchString(text) {
-			continue // C3: never a work path in a shared row
-		}
-		if err := feedback.RecordFeedback(feedback.FeedbackRow{Kind: "digest", Repo: repoDir, Text: text}); err != nil {
+	for _, c := range slices.DeleteFunc(cands, hidden) {
+		if err := feedback.RecordFeedback(feedback.FeedbackRow{Kind: "digest", Repo: repoDir, Text: c.row(nil)}); err != nil {
 			return failed("cannot record a row: " + err.Error())
 		}
 		written++
@@ -238,7 +281,7 @@ func runTriage(stdout, stderr io.Writer) int {
 		return failed(err.Error())
 	}
 	_ = os.Remove(flag)
-	logf("ok: since=%s%s prompt_bytes=%d tokens=%d (input %d, output %d, cache_create %d, cache_read %d) candidates=%d rows=%d", since.Format(time.RFC3339), windowNote, len(prompt), tokens, u.In, u.Out, u.CacheCreate, u.CacheRead, len(cands), written)
+	logf("ok: since=%s%s prompt_bytes=%d tokens=%d (input %d, output %d, cache_create %d, cache_read %d) candidates=%d rows=%d", since.Format(time.RFC3339), windowNote, len(prompt), tokens, u.In, u.Out, u.CacheCreate, u.CacheRead, answered, written)
 	fmt.Fprintf(stdout, "triage: %d row(s) recorded\n", written)
 	return 0
 }

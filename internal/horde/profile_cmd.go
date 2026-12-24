@@ -373,7 +373,7 @@ func profileAsk(c profileChange, stdout, stderr io.Writer) int {
 	}
 	if x.restart {
 		told := make(chan string, 1)
-		go func() { told <- profileRestarts(c.main, r.profile, r.me) }()
+		go func() { told <- profileRestarts("profile", c.main, r.profile, r.me) }()
 		select {
 		case s := <-told:
 			fmt.Fprint(stdout, s)
@@ -493,11 +493,12 @@ func sessionOwn(main string, me tellRow) bool {
 
 // profileRestarts names the live dispatchers of main, which run with the settings from before the change, and who restarts
 // them: horde spawn --restart refuses the caller's own repository and another agent-deck profile. me is empty for a terminal.
-func profileRestarts(main, profile string, me tellRow) string {
+// Each line starts with prefix. "For certain": whether a live session reads a changed --settings file by itself is not checked.
+func profileRestarts(prefix, main, profile string, me tellRow) string {
 	owner := "the owner runs horde dispatcher --on " + beckQuote(main)
 	d, sessions, err := beckSessions(main, "", "", false)
 	if err != nil {
-		return fmt.Sprintf("profile: the sessions could not be listed: a running dispatcher there needs a restart: %s\n", owner)
+		return fmt.Sprintf("%s: the sessions could not be listed: a running dispatcher there takes the new settings for certain after a restart: %s\n", prefix, owner)
 	}
 	own := spawnOwn(main) != "" || sessionOwn(main, me)
 	var out strings.Builder
@@ -518,10 +519,10 @@ func profileRestarts(main, profile string, me tellRow) string {
 		if own {
 			how = fmt.Sprintf("a coordinator of another repository runs %s, or %s", how, owner)
 		}
-		fmt.Fprintf(&out, "profile: dispatcher session %s (%s) takes the new settings only with a restart: %s\n", s.Title, s.ID, how)
+		fmt.Fprintf(&out, "%s: dispatcher session %s (%s) takes the new settings for certain after a restart: %s\n", prefix, s.Title, s.ID, how)
 	}
 	if elsewhere {
-		fmt.Fprintf(&out, "profile: a dispatcher there in another agent-deck profile takes the new settings only with a restart: %s\n", owner)
+		fmt.Fprintf(&out, "%s: a dispatcher there in another agent-deck profile takes the new settings for certain after a restart: %s\n", prefix, owner)
 	}
 	return out.String()
 }

@@ -53,6 +53,7 @@ func Setup() (root string) {
 		panic(err)
 	}
 	os.Setenv("HORDE_HOME", home)
+	os.Setenv("HORDE_AWAKE", "1") // no test may start the real caffeinate
 	isolateHome(filepath.Join(root, "userhome"))
 	TestRoot = filepath.Join(root, "shared") // what is built once per process, outside the data dir tests read
 	if exeDir = filepath.Join(TestRoot, "exe"); child {

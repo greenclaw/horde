@@ -81,6 +81,7 @@ type gateRun struct {
 }
 
 func RunGate(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	repo.KeepAwake()
 	if len(args) > 0 && args[0] == "--record" {
 		return runRecord(args[1:], stdout, stderr)
 	}
@@ -562,8 +563,7 @@ func (g *gateRun) riskPhase() int {
 		if err != nil {
 			return failed(err.Error())
 		}
-		fmt.Fprintln(g.stdout, "risk list: asking opus")
-		run, err := g.claude("opus", "medium", riskTimeout, prompt, g.rangeStart(), "")
+		run, err := g.claude("opus", "medium", riskTimeout, prompt, g.rangeStart(), "", "risk list: asking opus")
 		if err == nil {
 			if err = treeAt(g.tree, g.head); err != nil {
 				err = fmt.Errorf("%w during the risk list%s", err, run.trace())
@@ -782,8 +782,8 @@ func (g *gateRun) review(kind, model string, prev *reviewRow, delivered []sentRo
 		return "", "", err
 	}
 	from := data["From"].(string)
-	g.say(fmt.Sprintf("review %s: started (%s, %.7s..%.7s)", kind, model, from, g.head))
-	run, err := g.claude(model, "high", ReviewTimeout, prompt, from, strings.TrimSpace(reviewSchema))
+	started := fmt.Sprintf("review %s: started (%s, %.7s..%.7s)", kind, model, from, g.head)
+	run, err := g.claude(model, "high", ReviewTimeout, prompt, from, strings.TrimSpace(reviewSchema), started)
 	answer, err := withRefused(run.Answer, run.Refused, err)
 	if err != nil {
 		return "", "", err
