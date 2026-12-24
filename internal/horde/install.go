@@ -333,6 +333,7 @@ type hookMatcher struct {
 type hooksSnippet struct {
 	Hooks struct {
 		SessionStart       []hookMatcher `json:"SessionStart"`
+		PreToolUse         []hookMatcher `json:"PreToolUse"`
 		PostToolUse        []hookMatcher `json:"PostToolUse"`
 		PostToolUseFailure []hookMatcher `json:"PostToolUseFailure"`
 		Stop               []hookMatcher `json:"Stop"`
@@ -347,7 +348,7 @@ const remoteNotChecked = "not checked: settings an organisation pushes from the 
 // runInstall handles `horde install [--dir <bin-dir>] [--claude-dir <claude-dir>] [--print-only]` from any directory.
 // It copies the running binary into --dir (default ~/.local/bin), or without --dir leaves a `horde` already on PATH
 // (such as go install) in place and points the hooks there; installs the delegate skill (planSkill); and merges
-// horde's five hooks (hordeHooks: 10 s timeout, 60 s for stop) into <claude dir>/settings.json (--claude-dir, else
+// horde's six hooks (hordeHooks: 10 s timeout, 60 s for stop) into <claude dir>/settings.json (--claude-dir, else
 // repo.ClaudeConfigDir). A settings file that is not a JSON object or has invalid hooks fails with the snippet printed
 // and exit 1 before the binary is copied. When managed settings or a macOS configuration-profile plist sets
 // allowManagedHooksOnly true, it writes no settings and prints the snippet for the administrator (exit 0); an

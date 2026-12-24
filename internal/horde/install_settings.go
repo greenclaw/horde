@@ -120,6 +120,7 @@ func hordeHooks(bin string) hooksSnippet {
 	}
 	var s hooksSnippet
 	s.Hooks.SessionStart = []hookMatcher{{Hooks: cmd("session-start", 10)}}
+	s.Hooks.PreToolUse = []hookMatcher{{Matcher: "Agent", Hooks: cmd("pre-tool", 10)}}
 	s.Hooks.PostToolUse = []hookMatcher{{Matcher: "Bash", Hooks: cmd("post-tool", 10)}}
 	s.Hooks.PostToolUseFailure = []hookMatcher{{Matcher: "Bash", Hooks: cmd("post-tool", 10)}}
 	s.Hooks.Stop = []hookMatcher{{Hooks: cmd("stop", 60)}}
@@ -204,6 +205,7 @@ func mergeHooks(settings map[string]any, want hooksSnippet) (bool, error) {
 		groups []hookMatcher
 	}{
 		{"SessionStart", want.Hooks.SessionStart},
+		{"PreToolUse", want.Hooks.PreToolUse},
 		{"PostToolUse", want.Hooks.PostToolUse},
 		{"PostToolUseFailure", want.Hooks.PostToolUseFailure},
 		{"Stop", want.Hooks.Stop},

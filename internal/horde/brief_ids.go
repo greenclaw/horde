@@ -62,6 +62,24 @@ func briefIDs(text string) ([]string, error) {
 	return ids, nil
 }
 
+// baseGit runs git in main with repo.SafeGit; an error names git's own stderr, so a warning says why.
+func baseGit(main string) (func(args ...string) (string, error), error) {
+	env, err := repo.GitConfigEnv(os.Environ(), repo.SafeGit)
+	if err != nil {
+		return nil, err
+	}
+	return func(args ...string) (string, error) {
+		c := exec.Command("git", append([]string{"-C", main}, args...)...)
+		var errb bytes.Buffer
+		c.Env, c.Stderr = env, &errb
+		out, err := c.Output()
+		if msg := strings.TrimSpace(errb.String()); err != nil && msg != "" {
+			err = fmt.Errorf("%w: %s", err, repo.OneLine(msg, 200))
+		}
+		return string(out), err
+	}, nil
+}
+
 // reportMissingIDs prints one line naming every identifier of the brief's Decisions that git grep does not find in the
 // Base commit's tree (issue #113); it never refuses: a failure is one warning line on warn and the caller goes on.
 func reportMissingIDs(prefix, main, briefPath, base string, out, warn io.Writer) {
@@ -82,20 +100,10 @@ func reportMissingIDs(prefix, main, briefPath, base string, out, warn io.Writer)
 		fmt.Fprintf(warn, "%s: warning: Decisions names not checked: brief has no Base commit\n", prefix)
 		return
 	}
-	env, err := repo.GitConfigEnv(os.Environ(), repo.SafeGit)
+	git, err := baseGit(main)
 	if err != nil {
 		fmt.Fprintf(warn, "%s: warning: Decisions names not checked: %v\n", prefix, err)
 		return
-	}
-	git := func(args ...string) (string, error) { // the error names git's own stderr, so a warning says why
-		c := exec.Command("git", append([]string{"-C", main}, args...)...)
-		var errb bytes.Buffer
-		c.Env, c.Stderr = env, &errb
-		out, err := c.Output()
-		if msg := strings.TrimSpace(errb.String()); err != nil && msg != "" {
-			err = fmt.Errorf("%w: %s", err, repo.OneLine(msg, 200))
-		}
-		return string(out), err
 	}
 	short, err := git("rev-parse", "--short", "--verify", base+"^{commit}")
 	if err != nil {

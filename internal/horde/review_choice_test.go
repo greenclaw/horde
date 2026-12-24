@@ -38,11 +38,11 @@ var reviewChoiceRefused = map[string]struct {
 	},
 	"template alternatives": {
 		line: "Package review:     lead (fresh reviewer) | none",
-		want: []string{"still lists the template options"},
+		want: []string{"still offers alternatives for Package review"},
 	},
 	"none with pipe": {
 		line: "Package review:     none | lead (fresh reviewer)",
-		want: []string{"still lists the template options"},
+		want: []string{"still offers alternatives for Package review"},
 	},
 	"none or lead": {
 		line: "Package review:     none or lead (fresh reviewer)",

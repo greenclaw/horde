@@ -51,6 +51,7 @@ type BriefInfo struct {
 	Methodology    string
 	HasStageOwners bool
 	HasDoneWhen    bool
+	unpicked       []string // keys of Run config and Stage owners that still offer the template's alternatives (unpickedKey)
 }
 
 type doneItem struct {
@@ -84,6 +85,11 @@ func ParseBrief(path string) (BriefInfo, error) {
 			}
 			continue
 		}
+		if section == "Run config" || section == "Stage owners" {
+			if key := unpickedKey(section, line); key != "" {
+				b.unpicked = append(b.unpicked, key)
+			}
+		}
 		switch section {
 		case "Run config":
 			if value, ok := strings.CutPrefix(line, "Methodology:"); ok {
@@ -112,6 +118,59 @@ func ParseBrief(path string) (BriefInfo, error) {
 		b.doneWhen = append(b.doneWhen, bulletChecks(text)...)
 	}
 	return b, nil
+}
+
+var (
+	// quotedRe is a comment, a command or a note in parentheses: its | is no alternative
+	quotedRe = regexp.MustCompile("<!--.*?-->|`[^`]*`|\\([^()]*\\)")
+	// choiceRe holds, per key whose template value offers alternatives, how each of them starts (templates/brief.md)
+	choiceRe = map[string]*regexp.Regexp{
+		"Mode":         regexp.MustCompile(`^(?:session|subagent)\b`),
+		"Isolation":    regexp.MustCompile(`^(?:own|lead's)\b`),
+		"Commit":       regexp.MustCompile(`^(?:own|none)\b`),
+		"Budget":       regexp.MustCompile(`^(?:none\b|<)`),
+		"Stage owners": regexp.MustCompile(`^(?:lead|executor|none)\b`), // every line of the section
+	}
+)
+
+// unpickedKey is the key of a Run config or Stage owners line that still offers the template's alternatives, else "".
+// Every side of a " | " must start as one of them: a sentence that holds a | passes. Methodology is checked by Problem;
+// Model and Effort are not checked here: horde launch takes them from its flags, and an Agent call carries its own model.
+func unpickedKey(section, line string) string {
+	key, value, ok := strings.Cut(quotedRe.ReplaceAllString(line, ""), ":")
+	key = strings.Trim(key, " \t-*")
+	choice := choiceRe[key]
+	if section == "Stage owners" {
+		choice = choiceRe[section]
+	}
+	sides := strings.Split(value, " | ")
+	if !ok || choice == nil || len(sides) < 2 {
+		return ""
+	}
+	for _, side := range sides {
+		if !choice.MatchString(strings.TrimSpace(side)) {
+			return ""
+		}
+	}
+	return key
+}
+
+// Problem is the first thing that keeps an executor from starting on the brief, "" when it is in order. horde launch,
+// horde adopt and the pre-tool hook share it; what depends on the way of starting (Mode, Model) each checks itself.
+func (b BriefInfo) Problem() string {
+	switch {
+	case b.Methodology == "" || strings.Contains(b.Methodology, " | "):
+		return "brief Methodology must have one chosen value"
+	case !b.HasStageOwners:
+		return "brief has no ## Stage owners section"
+	case !b.HasDoneWhen:
+		return "brief has no ## Done when section"
+	case len(b.unpicked) > 0:
+		return "brief still offers alternatives for " + strings.Join(b.unpicked, ", ") + ": keep one value of each"
+	case b.Placeholder() != "":
+		return fmt.Sprintf("brief Done when: command check holds a placeholder (%s): write real values, or make the line a \"- Behaviour: ...\" line", b.Placeholder())
+	}
+	return ""
 }
 
 var (

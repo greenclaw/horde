@@ -69,8 +69,8 @@ func parseCandidates(raw json.RawMessage) ([]candidate, error) {
 }
 
 // row is the text of the candidate's feedback row.
-func (c candidate) row() string {
-	return repo.OneLine(c.Label, 80) + ": " + repo.OneLine(c.Evidence, 1500) + " | fix: " + repo.OneLine(c.FixClass, 300) + " | " + repo.OneLine(c.Confidence, 20)
+func (c candidate) row(hide *regexp.Regexp) string {
+	return clip(hide, c.Label, 80) + ": " + clip(hide, c.Evidence, 1500) + " | fix: " + clip(hide, c.FixClass, 300) + " | " + clip(hide, c.Confidence, 20)
 }
 
 // addObsolete adds an obsolete-rule candidate for each obsolete rule of the premise check that the evidence of none
@@ -121,7 +121,21 @@ func triageRepo(dir string) string {
 	return dir
 }
 
-func runClaude(dir, prompt string) (repo.ClaudeResult, error) {
+// stdoutReason is repo.StdoutReason with work paths hidden and secrets masked before its cut: the one JSON answer's
+// result, else the last non-empty line. What neither prints cannot hide the reason.
+func stdoutReason(stdout []byte, hide *regexp.Regexp) string {
+	var answer repo.ClaudeResult
+	dec := json.NewDecoder(bytes.NewReader(stdout))
+	if dec.Decode(&answer) != nil || dec.More() {
+		lines := strings.Split(strings.TrimSpace(string(stdout)), "\n")
+		return clip(hide, lines[len(lines)-1], 200)
+	}
+	answer.Result = clip(hide, answer.Result, 200)
+	out, _ := json.Marshal(answer) // strings, numbers and an already decoded RawMessage
+	return repo.StdoutReason(out)
+}
+
+func runClaude(dir, prompt string, hide *regexp.Regexp) (repo.ClaudeResult, error) {
 	var res repo.ClaudeResult
 	run := filepath.Join(dir, "digest-run")
 	if err := os.MkdirAll(run, 0o700); err != nil {
@@ -140,14 +154,14 @@ func runClaude(dir, prompt string) (repo.ClaudeResult, error) {
 			return res, fmt.Errorf("claude -p timed out after %s", triageTimeout)
 		}
 		// stdout first: claude -p always prints a policy warning on stderr, the real reason is in the JSON result
-		detail := repo.StdoutReason(stdout.Bytes())
+		detail := stdoutReason(stdout.Bytes(), hide)
 		var keep []string // the policy warning would fill the 200-char cut before the real error
 		for _, l := range strings.Split(stderr.String(), "\n") {
 			if !strings.HasPrefix(strings.TrimSpace(l), "Warning: claude.ai MCP servers blocked by enterprise policy") {
 				keep = append(keep, l)
 			}
 		}
-		if se := repo.OneLine(strings.TrimSpace(strings.Join(keep, "\n")), 200); se != "" {
+		if se := clip(hide, strings.TrimSpace(strings.Join(keep, "\n")), 200); se != "" {
 			if detail != "" {
 				detail += "\nstderr: " // own line: failed() hides work paths per line, so one part cannot hide the other
 			}
@@ -162,7 +176,7 @@ func runClaude(dir, prompt string) (repo.ClaudeResult, error) {
 		return res, fmt.Errorf("claude -p output is not JSON: %w", err)
 	}
 	if res.IsError {
-		return res, fmt.Errorf("claude -p reported an error: %s", repo.OneLine(res.Result, 200))
+		return res, fmt.Errorf("claude -p reported an error: %s", clip(hide, res.Result, 200))
 	}
 	return res, nil
 }
@@ -225,7 +239,7 @@ func runTriage(stdout, stderr io.Writer) int {
 	var dg, dgErr bytes.Buffer
 	args := []string{"--side", "personal", "--prompt", "--since", since.Format(time.RFC3339Nano), "--until", until.Format(time.RFC3339Nano)}
 	if code := RunDigest(args, &dg, &dgErr); code != 0 {
-		return failed(fmt.Sprintf("digest exit %d: %s", code, repo.OneLine(dgErr.String(), 200)))
+		return failed(fmt.Sprintf("digest exit %d: %s", code, clip(hide, dgErr.String(), 200)))
 	}
 	prompt := dg.String()
 	if strings.Contains(prompt, "no new signals for") && !strings.Contains(prompt, "## ") {
@@ -241,7 +255,7 @@ func runTriage(stdout, stderr io.Writer) int {
 	prompt, cutNote := capPrompt(prompt, maxTriagePrompt)
 	prompt += cutNote
 
-	res, err := runClaude(dir, prompt)
+	res, err := runClaude(dir, prompt, hide)
 	if err != nil {
 		return failed(err.Error())
 	}
@@ -253,11 +267,12 @@ func runTriage(stdout, stderr io.Writer) int {
 		return failed(err.Error())
 	}
 	answered := len(cands)
-	hidden := func(c candidate) bool { return hide.MatchString(c.row()) }  // C3: never a work path in a shared row
+	// C3: never a work path in a shared row, a candidate that would carry one is dropped whole
+	hidden := func(c candidate) bool { return c.row(hide) != c.row(nil) }
 	cands = addObsolete(slices.DeleteFunc(cands, hidden), premise.Premise) // a hidden candidate names no rule
 	written := 0
 	for _, c := range slices.DeleteFunc(cands, hidden) {
-		if err := feedback.RecordFeedback(feedback.FeedbackRow{Kind: "digest", Repo: repoDir, Text: c.row()}); err != nil {
+		if err := feedback.RecordFeedback(feedback.FeedbackRow{Kind: "digest", Repo: repoDir, Text: c.row(nil)}); err != nil {
 			return failed("cannot record a row: " + err.Error())
 		}
 		written++

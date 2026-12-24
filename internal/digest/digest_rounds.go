@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/greenclaw/horde/internal/executor"
-	"github.com/greenclaw/horde/internal/repo"
 )
 
 var (
@@ -240,9 +239,9 @@ func (d *digest) addRoundsTask(cells map[[3]string]*roundsAcc, dir string) {
 			case m == nil, own != nil && !own.Match(line):
 			case string(m[1]) == "brief":
 				c.Brief++
-				if inWindow { // hidden, then masked, then cut: each needs the whole line
-					text := maskSecrets(d.shown(findingText(line[len(m[0]):], lines[i+1:])))
-					d.BriefFindings = append(d.BriefFindings, briefFinding{filepath.Base(filepath.Join(dir, "..", "..", "..")), filepath.Base(dir), repo.OneLine(text, 200)})
+				if inWindow { // a finding with a work path anywhere is hidden whole, so shown comes before the cut
+					text := clip(d.hide, d.shown(findingText(line[len(m[0]):], lines[i+1:])), 200)
+					d.BriefFindings = append(d.BriefFindings, briefFinding{filepath.Base(filepath.Join(dir, "..", "..", "..")), filepath.Base(dir), text})
 				}
 			case string(m[1]) == "fix":
 				c.Fix++
