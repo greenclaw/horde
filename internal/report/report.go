@@ -23,7 +23,7 @@ const reportUsage = `usage: horde report new <task>
          (--fresh: the tree whose changes void a passed check; default the current directory)`
 
 var (
-	stringArrays = []string{"changed_files", "decisions_made", "deviations", "shared_file_requests", "residual_risk", "reading_list", "lessons"}
+	stringArrays = []string{"changed_files", "decisions_made", "deviations", "shared_file_requests", "residual_risk", "lessons"}
 	NonAlnumRe   = regexp.MustCompile(`[^a-z0-9]+`)
 	sanitizeRe   = regexp.MustCompile(`[^A-Za-z0-9_-]`)
 )
@@ -314,9 +314,8 @@ func ResolveTask(task string) (string, error) {
 }
 
 type stageItem struct {
-	Name     string `json:"name"`
-	Status   string `json:"status"`
-	Evidence string `json:"evidence"`
+	Name   string `json:"name"`
+	Status string `json:"status"`
 }
 
 type skeleton struct {
@@ -330,7 +329,6 @@ type skeleton struct {
 	Deviations         []string    `json:"deviations"`
 	SharedFileRequests []string    `json:"shared_file_requests"`
 	ResidualRisk       []string    `json:"residual_risk"`
-	ReadingList        []string    `json:"reading_list"`
 	Lessons            []string    `json:"lessons"`
 }
 
@@ -349,7 +347,7 @@ func reportNew(task string) (string, error) {
 	}
 	s := skeleton{TaskID: filepath.Base(dir), Stages: []stageItem{}, DoneWhen: b.doneWhen,
 		ChangedFiles: []string{}, DecisionsMade: []string{}, Deviations: []string{}, SharedFileRequests: []string{},
-		ResidualRisk: []string{}, ReadingList: []string{}, Lessons: []string{}}
+		ResidualRisk: []string{}, Lessons: []string{}}
 	if s.DoneWhen == nil {
 		s.DoneWhen = []doneItem{}
 	}
@@ -546,7 +544,7 @@ func ReportProblems(dir string, ledgers []string, noLedger bool, fresh string) [
 	}
 	for _, n := range brief.stages {
 		if _, ok := have[n]; !ok {
-			add("stages: missing %q (an executor-owned stage in the brief); add {\"name\": %q, \"status\": \"done\", \"evidence\": \"...\"}", n, n)
+			add("stages: missing %q (an executor-owned stage in the brief); add {\"name\": %q, \"status\": \"done\"}", n, n)
 		}
 	}
 	dw, _ := r["done_when"].([]any)
