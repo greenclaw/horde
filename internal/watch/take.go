@@ -75,7 +75,7 @@ func take(op, id, session, profile string) (string, error) {
 			return "", err
 		}
 		checkedKnown = true
-	case "--done":
+	case "--done", "--hold":
 		if _, err := os.Stat(claimPath(dir, id)); errors.Is(err, os.ErrNotExist) {
 			if err := checkKnownEvent(dir, id); err != nil {
 				return "", err
@@ -120,22 +120,26 @@ func take(op, id, session, profile string) (string, error) {
 	until := "lease until " + fresh.LeaseUntil.Format(time.RFC3339)
 	switch {
 	case !found:
-		if op == "--done" {
+		if op == "--done" || op == "--hold" {
 			if !checkedKnown {
 				if err := checkKnownEvent(dir, id); err != nil {
 					return "", err
 				}
 			}
+		}
+		if op == "--done" {
 			return "done " + id, createClaim(path, fresh)
 		}
 		return fmt.Sprintf("%s %s, %s", verb, id, until), createClaim(path, fresh)
 	case !readable:
-		if op == "--done" {
+		if op == "--done" || op == "--hold" {
 			if !checkedKnown {
 				if err := checkKnownEvent(dir, id); err != nil {
 					return "", err
 				}
 			}
+		}
+		if op == "--done" {
 			return fmt.Sprintf("done %s (claim file was unreadable)", id), writeClaim(path, fresh)
 		}
 		if op == "--hold" {

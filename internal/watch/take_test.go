@@ -99,6 +99,51 @@ func TestTakeHold(t *testing.T) {
 	r.take(0, "held "+cut+", lease until ", "--hold", cut)
 }
 
+func TestTakeHoldChecksKnownEvent(t *testing.T) {
+	r := newDeckRig(t)
+	// Unknown ids refuse with the exact text of plain take and write no claim file.
+	for _, unknown := range []string{"fb-0000000000", "banana", "ex-unknown000"} {
+		takeCode, takeOut := horde(t, "take", unknown)
+		holdCode, holdOut := horde(t, "take", "--hold", unknown)
+		if takeCode != 1 || holdCode != 1 || holdOut != takeOut {
+			t.Fatalf("%s: take=(%d, %q) hold=(%d, %q), want both exit 1 with same text", unknown, takeCode, takeOut, holdCode, holdOut)
+		}
+		if !strings.Contains(holdOut, "not a current event") {
+			t.Fatalf("%s: unexpected refusal %q", unknown, holdOut)
+		}
+		if entries, err := os.ReadDir(filepath.Join(r.home, "claims")); !errors.Is(err, os.ErrNotExist) && (err != nil || len(entries) != 0) {
+			t.Fatalf("%s: claims dir not empty: %v (err %v)", unknown, entries, err)
+		}
+	}
+
+	// Corrupt claim file for an unknown id is refused and left unchanged.
+	badClaim := filepath.Join(r.home, "claims", "fb-0000000000.json")
+	testkit.Write(t, badClaim, "{bad")
+	takeCode, takeOut := horde(t, "take", "fb-0000000000")
+	holdCode, holdOut := horde(t, "take", "--hold", "fb-0000000000")
+	if takeCode != 1 || holdCode != 1 || holdOut != takeOut {
+		t.Fatalf("corrupt unknown: take=(%d, %q) hold=(%d, %q)", takeCode, takeOut, holdCode, holdOut)
+	}
+	if raw := testkit.Read(t, badClaim); raw != "{bad" {
+		t.Fatalf("corrupt unknown claim changed: %q", raw)
+	}
+
+	// Known, unclaimed id works with a 7-day lease.
+	id := r.note("known")
+	r.take(0, "held "+id+", lease until ", "--hold", id)
+	if c := r.claim(id); c.Session != "me" || c.LeaseUntil.Sub(c.At) != 7*24*time.Hour {
+		t.Fatalf("known claim: %+v", c)
+	}
+
+	// Renews an own claim even when its event is no longer listed.
+	pruned := "ex-pruned0000"
+	r.claimed(pruned, "me", time.Minute, false)
+	r.take(0, "held "+pruned+", lease until ", "--hold", pruned)
+	if left := time.Until(r.claim(pruned).LeaseUntil); left < 6*24*time.Hour {
+		t.Fatalf("own pruned claim not renewed: %v", left)
+	}
+}
+
 func TestTakeRefusesLiveHolder(t *testing.T) {
 	r := newDeckRig(t)
 	r.sessions(fakeSession{"other", "default", r.main, "waiting"})
