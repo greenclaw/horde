@@ -237,6 +237,10 @@ func TestMaskSecrets(t *testing.T) {
 		`PASSWORD=" hunter2" x`:                           "PASSWORD=… x",
 		`curl -d '{"password": ") hunter2", "a": "b"}'`:   `curl -d '{"password": …, "a": "b"}'`,
 		`curl -d "{\"password\": \"hunter2\", \"a\": 1}"`: `curl -d "{\"password\": …, \"a\": 1}"`,
+		"bot12345678:" + strings.Repeat("A", 35) + " x":   "bot… x",
+		"see https://h.test/a?se=1&sig=hunter2%3D&x=1":    "see https://h.test/a?se=1&sig=…&x=1",
+		"https://h.test/a?X-Amz-Signature=hunter2":        "https://h.test/a?X-Amz-Signature=…",
+		"the password is hunter2, rotate it":              "the password is …, rotate it",
 	} {
 		if want == "" {
 			want = command
