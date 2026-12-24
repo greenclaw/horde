@@ -306,8 +306,10 @@ type agentRun struct {
 }
 
 // schema, when not empty, is the reviewer schema (reviewSchema): the run answers through --json-schema, and its
-// structured_output, rendered into the strict text format, is the answer; "" keeps a free-text answer (the risk list).
-func (g *gateRun) claude(model, effort string, timeout time.Duration, prompt, from, schema string) (agentRun, error) {
+// structured_output, rendered into the strict text format, is the answer; "" keeps a free-text answer (the risk list). started is the line printed before the run, with the transcript path of the
+// session id the run is given (newSession), when known. The answer's own session_id is the one recorded and read: a
+// claude that ignores --session-id only makes that line wrong.
+func (g *gateRun) claude(model, effort string, timeout time.Duration, prompt, from, schema, started string) (agentRun, error) {
 	allow, deny := g.allow, g.deny
 	args := []string{"-p", "--model", model, "--effort", effort, "--output-format", "json",
 		"--setting-sources", "", "--strict-mcp-config", "--permission-mode", "dontAsk", "--tools", "Read,Grep,Glob,Bash"}
@@ -316,6 +318,11 @@ func (g *gateRun) claude(model, effort string, timeout time.Duration, prompt, fr
 	if schema != "" {
 		args = append(args, "--json-schema", schema)
 	}
+	if id, path := newSession(g.tree); id != "" {
+		args = append(args, "--session-id", id)
+		started += ", transcript " + path
+	}
+	g.say(started)
 	ctx, cancel := context.WithTimeout(g.ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "claude", args...)

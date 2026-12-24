@@ -174,7 +174,9 @@ func (g *gateRun) preship(delivered []sentRow, bad int) (code int, stop bool) {
 }
 
 // awaiting is the lead call for a check without a pass on the head: what to run and, last, the exact record command with
-// the head to run it on as --started.
+// the head to run it on as --started. For a check other than smoke and docs the executor's own run counts when the
+// accepted claim proves it (t:#354); whether its command is the check's is the lead's to say, since the profile names
+// checks, not commands. That run was on the claimed head, which --record takes unless a regeneration merged the base in.
 func (g *gateRun) awaiting(check string, rec PreshipRecord) string {
 	why := "no result recorded"
 	switch {
@@ -191,11 +193,19 @@ func (g *gateRun) awaiting(check string, rec PreshipRecord) string {
 			}
 		}
 	}
-	short, err := repo.GitOut("-C", g.tree, "rev-parse", "--short=7", g.head) // longer where 7 characters are ambiguous
-	if err != nil {
-		short = g.head
+	short := func(sha string) string {
+		s, err := repo.GitOut("-C", g.tree, "rev-parse", "--short=7", sha) // longer where 7 characters are ambiguous
+		if err != nil {
+			return sha
+		}
+		return s
 	}
-	return fmt.Sprintf("lead check %s on %.7s: %s%s; run it (--started is true only for a run begun after this line on that head: repeat an earlier or a refused run), then horde gate --record %s %s pass|fail <notes file> --started %s", check, g.head, why, what, check, g.dir, short)
+	proven := ": repeat an earlier or a refused run"
+	if check != "smoke" && check != "docs" && g.regenTo != g.head {
+		proven = ", or for a run of the check's exact command that the accepted claim proves (a done_when row with result pass): record that one with --started " +
+			short(g.claimed) + " and name it in the notes; repeat any other earlier or a refused run"
+	}
+	return fmt.Sprintf("lead check %s on %.7s: %s%s; run it (--started is true only for a run begun after this line on that head%s), then horde gate --record %s %s pass|fail <notes file> --started %s", check, g.head, why, what, proven, check, g.dir, short(g.head))
 }
 
 // leadFinding is one finding of a failed check: [smoke] and [docs] by name, [check] <name>: for any other; the notes'
