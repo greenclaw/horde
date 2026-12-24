@@ -1,14 +1,19 @@
 package horde
 
 // The registry of repositories that use horde: `<data dir>/repos`, one main-checkout path per line.
-// `horde init` adds its repository; `horde init --all` refreshes every one.
+// `horde init` adds its repository; `horde init --all` refreshes every one, the files of its dispatcher included.
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
 
 	"github.com/greenclaw/horde/internal/deck"
 	"github.com/greenclaw/horde/internal/repo"
@@ -126,7 +131,9 @@ func runInit(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// initAll refreshes every registered repository; a path that is gone or has no .horde/ is skipped and stays listed.
+// initAll refreshes every registered repository and its dispatcher's files (beckRefresh); a path that is gone or has no
+// .horde/ is skipped and stays listed. What a dispatcher's files refuse never changes the exit code: one repository must not
+// fail every ship.
 func initAll(stdout, stderr io.Writer) int {
 	repos, err := repo.ReadRepos()
 	if err != nil {
@@ -135,6 +142,7 @@ func initAll(stdout, stderr io.Writer) int {
 	}
 	if len(repos) == 0 {
 		fmt.Fprintln(stdout, "no repositories registered; run horde init in each one once")
+		beckUnregistered(repos, stdout)
 		return 0
 	}
 	code := 0
@@ -160,6 +168,216 @@ func initAll(stdout, stderr io.Writer) int {
 			continue
 		}
 		printActions(actions, stdout)
+		beckRefresh(r, stdout, stderr)
 	}
+	beckUnregistered(repos, stdout)
 	return code
+}
+
+// beckRefresh rewrites the settings and role files of the dispatcher of r's repository when this binary's start (horde
+// spawn's: nothing classified, the profile not written) would write others, and names the running sessions to restart, never
+// restarting one. Silent without a settings file, with the dispatcher off and with files that are current; every other
+// reason not to write is one line, and the old files stay. The denies for Claude config directories come from the
+// environment, here that of whoever runs the update: a directory the old file names keeps its place, and stays the
+// dispatcher's (its settings closed and checked, the rest of it open) unless the old file closes it whole; one only the
+// updater uses gets the same denies and check for its settings, and is opened no further (beckClosedWhole).
+// Known gap: in a ship the files of horde's own dispatcher are made before its main checkout is pulled (scripts/ship), so
+// what the pull changes there reaches them at the next update.
+func beckRefresh(r string, stdout, stderr io.Writer) {
+	for range 3 {
+		if !beckRefreshOnce(r, stdout, stderr) {
+			return
+		}
+	}
+	fmt.Fprintln(stdout, "dispatcher settings not refreshed: changed meanwhile: run horde init --all again")
+}
+
+// beckRefreshOnce is one try of beckRefresh; changed, with nothing written or printed, when the profile or the settings
+// file changed since it read them: a horde profile set, a start or --on made the files from newer lists than this plan.
+func beckRefreshOnce(r string, stdout, stderr io.Writer) (changed bool) {
+	not := func(format string, a ...any) {
+		fmt.Fprintf(stdout, "dispatcher settings not refreshed: "+format+"\n", a...)
+	}
+	main, err := beckMain(r)
+	if err != nil {
+		not("%v", err)
+		return false
+	}
+	dir, err := beckDir()
+	if err != nil {
+		not("%v", err)
+		return false
+	}
+	path := filepath.Join(dir, beckID(main)+".json")
+	oldText, old, err := beckReadSettings(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	profile := filepath.Join(main, ".horde", "profile.md")
+	data, perr := os.ReadFile(profile) // one that cannot be read is beckPlanFirst's refusal
+	if perr == nil && !strings.EqualFold(profileField(string(data), beckKey(string(data))), "on") {
+		return false
+	}
+	on := "horde dispatcher --on " + beckQuote(main)
+	if err != nil {
+		not("%v: the owner's %s makes the file anew", err, on)
+		return false
+	}
+	dirs := beckDeniedConfigDirs(old, main)
+	own := slices.DeleteFunc(slices.Clone(dirs), func(d string) bool { return beckClosedWhole(old, d) })
+	for _, d := range beckConfigDirs() {
+		if !slices.Contains(dirs, d) {
+			dirs = append(dirs, d)
+		}
+	}
+	p, err := beckPlanFirst(main, beckMode{configDirs: dirs, ownDirs: own})
+	if unsorted := beckUnsorted(""); errors.As(err, &unsorted) {
+		not("%v: the owner's %s sorts them", err, on)
+		return false
+	} else if err != nil {
+		not("%v", err)
+		return false
+	}
+	oldRole, err := os.ReadFile(p.role)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		not("%v", err)
+		return false
+	}
+	sameRole := err == nil && bytes.Equal(oldRole, p.roleText)
+	if sameRole && bytes.Equal(oldText, p.settingsText) {
+		return false
+	}
+	var next map[string]any
+	if err := json.Unmarshal(p.settingsText, &next); err != nil {
+		not("%v", err)
+		return false
+	}
+	// ponytail: a re-read, not a lock, as in beckWriteClassified; the window left is the read-to-rename of one write
+	for path, was := range map[string][]byte{profile: data, path: oldText} {
+		if now, err := os.ReadFile(path); err != nil || !bytes.Equal(now, was) {
+			return true
+		}
+	}
+	if err := p.writeSettings(); err != nil { // the settings file may be written already: the next update would not name the restart
+		not("%v: the owner's %s makes both files anew", err, on)
+		return false
+	}
+	const done = "dispatcher settings refreshed"
+	restarts := ""
+	if !sameRole || !reflect.DeepEqual(beckOwnLimits(old, main, dir), beckOwnLimits(next, main, dir)) {
+		if profile, me, err := askingSession(stderr); err != nil { // who asks decides which sessions may be named
+			restarts = fmt.Sprintf("%s: the calling session cannot be told (%v): a running dispatcher there takes the new settings for certain after a restart: the owner runs %s\n", done, err, on)
+		} else {
+			restarts = profileRestarts(done, main, profile, me)
+		}
+	}
+	if restarts == "" {
+		restarts = done + "\n"
+	}
+	fmt.Fprint(stdout, restarts)
+	return false
+}
+
+// beckDir is <data dir>/beck, symlinks resolved, as beckPlanFirst names it.
+func beckDir() (string, error) {
+	data, err := repo.DataDir()
+	return repo.RealPath(filepath.Join(data, "beck")), err
+}
+
+// beckReadSettings reads a dispatcher's settings file; one that is no JSON object with something in it is an error.
+func beckReadSettings(path string) (text []byte, s map[string]any, err error) {
+	if text, err = os.ReadFile(path); err != nil {
+		return nil, nil, err
+	}
+	if err = json.Unmarshal(text, &s); err == nil && len(s) == 0 {
+		err = errors.New("it holds no settings")
+	}
+	if err != nil {
+		err = fmt.Errorf("%s is broken: %v", path, err)
+	}
+	return text, s, err
+}
+
+// beckDeniedConfigDirs are the directories whose settings*.json the settings s of main's dispatcher deny, but those of
+// main's own trees (and a Code dirs glob of that name), which beckSettings adds itself.
+func beckDeniedConfigDirs(s map[string]any, main string) []string {
+	var dirs []string
+	denied, _ := repo.Nested(s, "sandbox", "filesystem", "denyWrite").([]any)
+	trees := filepath.Join(main, ".worktrees", "*")
+	for _, v := range denied {
+		p, _ := v.(string)
+		if d, ok := strings.CutSuffix(p, "/settings*.json"); ok && !slices.Contains([]string{main, trees, filepath.Join(main, ".claude"), filepath.Join(trees, ".claude")}, d) {
+			dirs = append(dirs, d)
+		}
+	}
+	return dirs
+}
+
+// beckClosedWhole tells whether the settings s close dir, or a directory holding it, whole to the file tools (beckOthers):
+// then it is a config directory of an updater, not the dispatcher's own.
+func beckClosedWhole(s map[string]any, dir string) bool {
+	deny, _ := repo.Nested(s, "permissions", "deny").([]any)
+	return slices.ContainsFunc(deny, func(v any) bool {
+		rule, _ := v.(string)
+		p, ok := strings.CutPrefix(rule, "Edit(/")
+		closed, whole := strings.CutSuffix(p, "/**)")
+		return ok && whole && beckContains(closed, dir)
+	})
+}
+
+// beckOwnLimits is s without the file-tool denies for directories outside main (beckOthers): a new folder beside the main
+// checkout changes those in every dispatcher's file, and is no reason to restart one. It changes s.
+func beckOwnLimits(s map[string]any, main, beckDir string) map[string]any {
+	if permissions, ok := s["permissions"].(map[string]any); ok {
+		deny, _ := permissions["deny"].([]any)
+		permissions["deny"] = slices.DeleteFunc(deny, func(v any) bool {
+			rule, _ := v.(string)
+			p, ok := strings.CutPrefix(rule, "Edit(/")
+			return ok && !strings.HasPrefix(p, main+"/") && !strings.HasPrefix(p, beckDir+"/") && !strings.HasSuffix(p, "/settings*.json)")
+		})
+	}
+	return s
+}
+
+// beckUnregistered prints a line for each dispatcher settings file no update reaches: its repository is none of repos, or
+// is one under another path than the file names (moved, with a link left); and for each it cannot read, but a registered repository's (beckRefresh names that one).
+func beckUnregistered(repos []string, stdout io.Writer) {
+	dir, err := beckDir()
+	var files []os.DirEntry
+	if err == nil {
+		files, err = os.ReadDir(dir)
+	}
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			fmt.Fprintf(stdout, "dispatcher settings not refreshed: %v\n", err)
+		}
+		return
+	}
+	ids := map[string]string{} // the name of each repository's own file
+	for _, r := range repos {
+		main, err := beckMain(r)
+		if err != nil {
+			main = repo.RealPath(r)
+		}
+		ids[beckID(main)+".json"] = main
+	}
+	for _, f := range files {
+		if filepath.Ext(f.Name()) != ".json" {
+			continue
+		}
+		path := filepath.Join(dir, f.Name())
+		_, s, err := beckReadSettings(path)
+		main, own := repo.Str(s, "env", beckRepoEnv), ids[f.Name()]
+		switch {
+		case own != "" && (main == "" || repo.SamePath(own, main)): // beckRefresh's
+		case main != "" && slices.ContainsFunc(repos, func(r string) bool { return repo.SamePath(r, main) }):
+			fmt.Fprintf(stdout, "dispatcher settings not refreshed: %s is an older path of a registered repository (%s): a dispatcher started from it takes the current settings with horde dispatcher --on\n", main, path)
+		case main != "":
+			fmt.Fprintf(stdout, "dispatcher settings not refreshed: %s is not in the registry (%s): run horde init there if it still exists\n", main, path)
+		case err != nil:
+			fmt.Fprintf(stdout, "dispatcher settings not refreshed: %v\n", err)
+		default:
+			fmt.Fprintf(stdout, "dispatcher settings not refreshed: %s names no repository\n", path)
+		}
+	}
 }
