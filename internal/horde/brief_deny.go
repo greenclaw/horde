@@ -61,8 +61,8 @@ func parseDenyRule(rule, tree, home string) (r denyRule, ok bool) {
 	return r, !slices.Contains(r.parts, "**")
 }
 
-// covers reports whether the rule closes the whole of a Write path: abs is clean, isDir a path written with a slash at
-// the end. A component of the Write path that holds a glob or braces is covered only by the same text or by *.
+// covers reports whether the rule closes the whole of a Write path: abs is clean, isDir a path known to be a directory. A
+// component of the Write path that holds a glob or braces is covered only by the same text or by *.
 func (r denyRule) covers(abs string, isDir bool) bool {
 	if !within(abs, r.dir) {
 		return false
@@ -83,15 +83,16 @@ func (r denyRule) covers(abs string, isDir bool) bool {
 			return false
 		}
 	}
-	// docs/*/** closes docs/a/ but not the file docs/a.md; docs/** closes a Write path docs, which names the directory
-	return len(parts) > len(r.parts) || !r.below || isDir || !strings.ContainsAny(r.parts[len(r.parts)-1], "*?[")
+	return len(parts) > len(r.parts) || !r.below || isDir // docs/** closes the directory docs, not a file of that name
 }
 
 // reportDenied prints one line naming every Write path of the brief that a deny rule of the project closes as a whole,
 // with the rule (t:#343). It reads .claude/settings.json at Base, the copy the executor's worktree gets, and
 // .claude/settings.local.json of the main checkout, the one Claude Code uses in a worktree; user and managed settings are
 // not read. tree is the executor's worktree, where relative paths and rules are anchored. A rule parseDenyRule does not
-// know is skipped, and so is a relative rule with a ! rule after it in the same file, which may reopen the path. It never
+// know is skipped, and so is a relative rule with a ! rule after it in the same file, which may reopen the path (one in
+// the other file cannot: a carve-out reaches only rules of its own source). A Write path without a slash at the end is a
+// directory only when the main checkout or the disk has one there. It never
 // refuses: a missing file is silent, one it cannot read or parse is a warning line.
 func reportDenied(prefix, main, tree, base string, brief []byte, out io.Writer) {
 	write := writeScopePaths(brief)
@@ -107,7 +108,7 @@ func reportDenied(prefix, main, tree, base string, brief []byte, out io.Writer) 
 	check := func(file string, data []byte, err error) {
 		var s struct {
 			Permissions struct {
-				Deny []string `json:"deny"`
+				Deny []any `json:"deny"`
 			} `json:"permissions"`
 		}
 		if err == nil && data != nil {
@@ -117,7 +118,12 @@ func reportDenied(prefix, main, tree, base string, brief []byte, out io.Writer) 
 			fmt.Fprintf(out, "%s: warning: Write paths not compared with the deny rules of %s: %v\n", prefix, file, err)
 			return
 		}
-		deny := s.Permissions.Deny
+		var deny []string // an entry that is no string is one more unknown form
+		for _, d := range s.Permissions.Deny {
+			if text, ok := d.(string); ok {
+				deny = append(deny, text)
+			}
+		}
 		for i, text := range deny {
 			r, ok := parseDenyRule(text, tree, home)
 			relative := ok && !strings.HasPrefix(text[len("Edit("):], "/") && !strings.HasPrefix(text[len("Edit("):], "~/")
@@ -125,13 +131,16 @@ func reportDenied(prefix, main, tree, base string, brief []byte, out io.Writer) 
 				continue
 			}
 			for _, w := range write {
-				abs := filepath.Join(tree, w)
+				abs, onDisk := filepath.Join(tree, w), filepath.Join(main, w) // a queued launch has no worktree yet
 				if rel, ok := strings.CutPrefix(w, "~/"); ok {
 					abs = filepath.Join(home, rel)
+					onDisk = abs
 				} else if filepath.IsAbs(w) {
 					abs = filepath.Clean(w)
+					onDisk = abs
 				}
-				if !slices.Contains(said, w) && r.covers(abs, strings.HasSuffix(w, "/")) {
+				fi, err := os.Stat(onDisk)
+				if !slices.Contains(said, w) && r.covers(abs, strings.HasSuffix(w, "/") || err == nil && fi.IsDir()) {
 					said, closed = append(said, w), append(closed, fmt.Sprintf("%s (%s in %s)", w, text, file))
 				}
 			}

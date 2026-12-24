@@ -44,6 +44,7 @@ func TestAdoptNamesClosedWritePaths(t *testing.T) {
 	main := filepath.Dir(filepath.Dir(filepath.Dir(r.task)))
 	base := denySettings(t, main, `"Edit(/docs/**)"`)
 	testkit.Write(t, filepath.Join(r.task, "brief.md"), "# Task T1: x\nBase: main @ "+base+"\n"+strings.TrimPrefix(adoptBrief, "# Task T1: x\n")+scopeOf("docs/d.md, new/x.go"))
+	testkit.Git(t, main, "worktree", "add", "-q", "--detach", r.targetPath)
 	code, out := horde(t, "adopt", r.task, "worker")
 	if code != 0 || lastOf(out) != "adopt: ok" || strings.Count(out, "adopt"+denyLine) != 1 {
 		t.Errorf("exit %d:\n%s", code, out)
@@ -80,6 +81,8 @@ func TestDenyRuleCovers(t *testing.T) {
 		{"Edit(/docs/a?.md)", "docs/a*.md", false},
 		{"Edit(/docs/*/x.md)", "docs/**/x.md", false},
 		{"Edit(/docs/*/**)", "docs/d.md", false},
+		{"Edit(/cmd/tool/**)", "cmd/tool/", true},
+		{"Edit(/cmd/tool/**)", "cmd/tool", false}, // a file as far as the path says
 		{"Edit(/docs/*/*)", "docs/d.md", false},
 		{"Edit(/docs/**)", "docs-2/d.md", false},
 		{"Edit(/docs/**)", "internal/docs/d.md", false}, // anchored: not a deeper directory of the same name
@@ -122,6 +125,10 @@ func TestReportDeniedReadsBothFiles(t *testing.T) {
 			"launch: warning: Write paths a project deny rule closes: docs/d.md (Edit(/docs/**) in .claude/settings.json), lab/x (Read(/lab/**) in .claude/settings.local.json)\n"},
 		{"a later ! rule may reopen a relative one", `{"permissions":{"deny":["Edit(docs/*)","Edit(/lab/*)","Edit(!docs/d.md)"]}}`, "", "docs/d.md, lab/x",
 			"launch: warning: Write paths a project deny rule closes: lab/x (Edit(/lab/*) in .claude/settings.json)\n"},
+		{"an entry that is no string", `{"permissions":{"deny":[7,"Edit(/docs/**)",{"a":1}]}}`, "", "docs/d.md",
+			"launch: warning: Write paths a project deny rule closes: docs/d.md (Edit(/docs/**) in .claude/settings.json)\n"},
+		{"a directory written without a slash, a file and an absent path", `{"permissions":{"deny":["Edit(/x/dir/**)","Edit(/x/file/**)","Edit(/x/new/**)"]}}`, "", "x/dir, x/file, x/new",
+			"launch: warning: Write paths a project deny rule closes: x/dir (Edit(/x/dir/**) in .claude/settings.json)\n"},
 		{"broken shared, local still read", "{", `{"permissions":{"deny":["Edit(/docs/**)"]}}`, "docs/d.md",
 			notRead + ".claude/settings.json: unexpected end of JSON input\nlaunch: warning: Write paths a project deny rule closes: docs/d.md (Edit(/docs/**) in .claude/settings.local.json)\n"},
 		{"empty local", "", " ", "docs/d.md", notRead + ".claude/settings.local.json: unexpected end of JSON input\n"},
@@ -131,6 +138,10 @@ func TestReportDeniedReadsBothFiles(t *testing.T) {
 			if err := os.MkdirAll(filepath.Join(main, ".claude"), 0o755); err != nil {
 				t.Fatal(err)
 			}
+			if err := os.MkdirAll(filepath.Join(main, "x", "dir"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			testkit.Write(t, filepath.Join(main, "x", "file"), "x")
 			if c.shared != "" {
 				testkit.Write(t, filepath.Join(main, ".claude", "settings.json"), c.shared)
 				testkit.Git(t, main, "add", "-f", ".claude/settings.json")
@@ -171,5 +182,23 @@ func TestLaunchOfAgyNamesNoDenyRule(t *testing.T) {
 	_, out := horde(t, "launch", task, "--harness", "agy")
 	if strings.Contains(out, "deny rule") || !strings.Contains(out, "launch: ok (agy") {
 		t.Errorf("out:\n%s", out)
+	}
+}
+
+// A session outside this repository does not run under its rules, and where its relative paths land is not known.
+func TestAdoptOfASessionElsewhereNamesNoDenyRule(t *testing.T) {
+	other, otherTree := testkit.Repo(t)
+	for name, dir := range map[string]string{"no path": "", "another repository": other, "its worktree": otherTree, "no repository": t.TempDir()} {
+		t.Run(name, func(t *testing.T) {
+			r := newAdoptRig(t)
+			main := filepath.Dir(filepath.Dir(filepath.Dir(r.task)))
+			base := denySettings(t, main, `"Edit(/docs/**)"`)
+			testkit.Write(t, filepath.Join(r.task, "brief.md"), "# Task T1: x\nBase: main @ "+base+"\n"+strings.TrimPrefix(adoptBrief, "# Task T1: x\n")+scopeOf("docs/d.md"))
+			r.targetPath = dir
+			r.session("ad-1", "claude", "default")
+			if code, out := horde(t, "adopt", r.task, "worker"); code != 0 || strings.Contains(out, "deny rule") {
+				t.Errorf("exit %d:\n%s", code, out)
+			}
+		})
 	}
 }
