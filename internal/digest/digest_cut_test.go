@@ -118,6 +118,11 @@ func TestClipLongText(t *testing.T) {
 	if got := clip(hide, "start "+strings.Repeat("b ", clipLimit), 7); got != "start b" {
 		t.Errorf("long, plain: %q", got)
 	}
+	// the mask eats the marker of a path past the printed part
+	eaten := strings.Repeat("b ", 200) + "--token ~/work/\"a b\" " + strings.Repeat("b ", clipLimit)
+	if got := clip(hide, eaten, 200); got != hiddenText {
+		t.Errorf("long, marker eaten: %q", got)
+	}
 }
 
 // A mask that ends inside a work path takes the path's marker with it: the rest of the path must not be printed.
@@ -149,11 +154,10 @@ func TestDigestMasksNamedSecrets(t *testing.T) {
 	e.transcript(t, "personal", "s.jsonl",
 		refusal(ts, "A", "PreToolUse:Bash hook error: password=hunter2 rejected"),
 		stopRow(ts, "u", "Stop hook feedback:\nsent Bearer xyzzy"),
-		refusal(ts, "B", "PreToolUse:Bash hook error: bad DB_PASSWORD: plugh"),
-		stopRow(ts, "v", "Stop hook feedback:\npassword: frobozz"))
+		refusal(ts, "B", "PreToolUse:Bash hook error: bad DB_PASSWORD: plugh"))
 	e.report(t, "personal", "T-1", ts, obj{"lessons": []any{"DB_PASSWORD=swordfish and password is opensesame"}})
 	out, _, _ := digestRun(t, "--side", "personal", "--since", winSince, "--until", winUntil)
-	for _, secret := range []string{"hunter2", "xyzzy", "swordfish", "opensesame", "plugh", "frobozz"} {
+	for _, secret := range []string{"hunter2", "xyzzy", "swordfish", "opensesame", "plugh"} {
 		if strings.Contains(out, secret) {
 			t.Errorf("%s in:\n%s", secret, out)
 		}

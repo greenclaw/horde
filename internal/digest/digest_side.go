@@ -74,13 +74,16 @@ const (
 	clipTail  = 4 << 10
 )
 
+// workMark is the bare work path that stands for a text whose own marker a mask took away.
+const workMark = "~/work"
+
 // maskHiding masks secrets with mask and keeps every work path detectable: a value can end inside a path (at a quote
 // or a space) and take its marker with it, leaving the rest of the path readable, on this line or a later one. A text
 // that loses a marker to the mask becomes a bare work path, which every later check hides. A nil hide hides nothing.
 func maskHiding(mask func(string) string, hide *regexp.Regexp, s string) string {
 	masked := mask(s)
 	if hide != nil && len(hide.FindAllString(masked, -1)) < len(hide.FindAllString(s, -1)) {
-		return "~/work"
+		return workMark
 	}
 	return masked
 }
@@ -105,7 +108,7 @@ func clipWith(mask func(string) string, hide *regexp.Regexp, s string, n int) st
 		s = s[:clipLimit]
 	}
 	masked := maskHiding(mask, hide, s)
-	if long {
+	if long && masked != workMark { // the mark has no tail to drop
 		masked = strings.ToValidUTF8(masked[:max(0, len(masked)-clipTail)], "")
 	}
 	// asked before and after masking: a mask can take the path's marker away, or bring a later path into reach
