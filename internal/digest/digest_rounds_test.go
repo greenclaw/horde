@@ -193,7 +193,7 @@ func TestDigestBriefFindings(t *testing.T) {
 		"sends.jsonl":    send("fix-round-1.md", in) + send("fix-round-1.md", in.AddDate(0, 6, 0)) + send("fix-round-2.md", before) + "{\"file\":\"fix-round-3.md\",\"at\":\"\"}\n",
 		"fix-round-1.md": "- [brief] Write scope lacks a.go\n  its continuation\n- [fix] not shown\n- [brief] " + strings.Repeat("y", 190) + " " + secret + "\n",
 		"fix-round-2.md": "- [brief] sent before\n",
-		"fix-round-3.md": "1. [brief] by file time\n[brief] see ~/work/acme/x.go\n"},
+		"fix-round-3.md": "1. [brief] by file time\n[brief] see ~/work/acme/x.go\n[brief] acme " + strings.Repeat("z", 200) + " ~/work/acme/x.go\n[brief] acme TOKEN=~/work/acme/x\n"},
 		map[string]time.Time{"fix-round-1.md": in.AddDate(1, 0, 0), "fix-round-2.md": in, "fix-round-3.md": in})
 	roundsTask(t, filepath.Join(tasks, "B-2"), map[string]string{"report.json": "{}", "fix-round-1.md": "[brief] old file\n",
 		"fix-round-2.md": fmt.Sprintf(gate.FixRoundHeader, 2, "abcdef1234") + "\n- [review] F1 | x\n  [brief] quoted\n"},
@@ -205,9 +205,9 @@ func TestDigestBriefFindings(t *testing.T) {
 	if code != 0 || errs != "" {
 		t.Fatalf("exit %d: %s", code, errs)
 	}
-	want := "\n## [brief] findings of fix rounds (4)\n" + filepath.Base(e.repo("personal")) + "\n" +
+	want := "\n## [brief] findings of fix rounds (6)\n" + filepath.Base(e.repo("personal")) + "\n" +
 		"  - B-1: Write scope lacks a.go\n  - B-1: " + strings.Repeat("y", 190) + " …"
-	if !strings.Contains(out, want) || !strings.Contains(out, "\n  - B-1: by file time\n  - B-1: "+hiddenText+"\n") {
+	if !strings.Contains(out, want) || !strings.Contains(out, "\n  - B-1: by file time\n"+strings.Repeat("  - B-1: "+hiddenText+"\n", 3)) {
 		t.Errorf("want %q in:\n%s", want, out)
 	}
 	for _, absent := range []string{"ghp_", "acme", "sent before", "old file", "quoted", "other side", "not shown", "continuation"} {
@@ -226,7 +226,7 @@ func TestDigestBriefFindingsNotLost(t *testing.T) {
 	e := newDigestEnv(t)
 	in := time.Date(2026, 11, 15, 10, 0, 0, 0, time.UTC)
 	tasks := filepath.Join(e.repo("personal"), ".horde", "tasks")
-	roundsTask(t, filepath.Join(tasks, "L-1"), map[string]string{"fix-round-1.md": "- [brief]\n\n  on the next line\n- [brief]\n- [fix] other\n[brief] \n- [brief] [fix] in the text\n"},
+	roundsTask(t, filepath.Join(tasks, "L-1"), map[string]string{"fix-round-1.md": "- [brief]\n\n  on the next line\n- [brief]\n- [fix] other\n[brief] \n- [brief] [fix] in the text\n- [brief]\n- [owner] rename\n"},
 		map[string]time.Time{"fix-round-1.md": in})
 	roundsTask(t, filepath.Join(tasks, "L-2"), map[string]string{"report.json": "{}", "fix-round-1.md": "[brief] a\n", "fix-round-2.md": "[brief] b\n"},
 		map[string]time.Time{"fix-round-1.md": in, "fix-round-2.md": in.AddDate(0, -2, 0)})
@@ -238,7 +238,7 @@ func TestDigestBriefFindingsNotLost(t *testing.T) {
 	d := &digest{Since: in.Add(-time.Hour), Until: in.Add(time.Hour)}
 	d.readRounds([]string{e.repo("personal")})
 	name := filepath.Base(e.repo("personal"))
-	if want := []briefFinding{{name, "L-1", "on the next line"}, {name, "L-1", "(no text)"}, {name, "L-1", "(no text)"}, {name, "L-1", "[fix] in the text"}}; !slices.Equal(d.BriefFindings, want) {
+	if want := []briefFinding{{name, "L-1", "on the next line"}, {name, "L-1", "(no text)"}, {name, "L-1", "(no text)"}, {name, "L-1", "[fix] in the text"}, {name, "L-1", "(no text)"}}; !slices.Equal(d.BriefFindings, want) {
 		t.Errorf("findings %+v", d.BriefFindings)
 	}
 	if len(d.Rounds) != 1 || d.Rounds[0].Tasks != 1 {

@@ -29,6 +29,7 @@ var (
 	reviewLabelRe    = regexp.MustCompile(`^- \[review\] `)                                                                    // the only label the gate writes in a review round
 	leadLabelRe      = regexp.MustCompile(`^- \[(?:smoke|docs|check)\] `)                                                      // the labels the gate writes in a lead-check round
 	roundLabelRe     = regexp.MustCompile(`^\s*(?:(?:[-*]|[0-9]+\.)\s+)?\[(brief|fix|execution|review|smoke|docs|check)\]`)
+	anyLabelRe       = regexp.MustCompile(`^\s*(?:(?:[-*]|[0-9]+\.)\s+)?\[[a-z-]+\]`) // also a label the table does not count, such as [owner]
 )
 
 // roundsRow is one model x size x methodology cell.
@@ -239,8 +240,8 @@ func (d *digest) addRoundsTask(cells map[[3]string]*roundsAcc, dir string) {
 			case m == nil, own != nil && !own.Match(line):
 			case string(m[1]) == "brief":
 				c.Brief++
-				if inWindow { // masked before the cut: half a secret has no known shape
-					text := maskSecrets(findingText(line[len(m[0]):], lines[i+1:]))
+				if inWindow { // hidden, then masked, then cut: each needs the whole line
+					text := maskSecrets(d.shown(findingText(line[len(m[0]):], lines[i+1:])))
 					d.BriefFindings = append(d.BriefFindings, briefFinding{filepath.Base(filepath.Join(dir, "..", "..", "..")), filepath.Base(dir), repo.OneLine(text, 200)})
 				}
 			case string(m[1]) == "fix":
@@ -270,7 +271,7 @@ func (d *digest) addRoundsTask(cells map[[3]string]*roundsAcc, dir string) {
 // findingText is the text behind a finding's label, else the next line that is not blank, unless that is a finding too.
 func findingText(rest []byte, next [][]byte) string {
 	for i, l := range append([][]byte{rest}, next...) {
-		if i > 0 && roundLabelRe.Match(l) {
+		if i > 0 && anyLabelRe.Match(l) {
 			break
 		}
 		if s := bytes.TrimSpace(l); len(s) > 0 {
