@@ -92,7 +92,7 @@ func shipIntegration(args []string, pr int, review, reviewed string, keep bool, 
 		return fail(1, "the review was not recorded: %v", err)
 	}
 
-	rec, out := runShipCommand(main, command, pr, head, stdout, stderr)
+	rec, out := runShipCommand(main, command, tasks[0].base, pr, head, stdout, stderr)
 	rec.Waited = waited
 	code := rec.Exit
 	written := true

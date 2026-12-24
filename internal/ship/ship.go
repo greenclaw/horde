@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/greenclaw/horde/internal/buildinfo"
@@ -646,6 +647,18 @@ func RunShip(args []string, stdout, stderr io.Writer) int {
 	if command == mergeCommand {
 		return fail(1, "%s", mergeRefusal(main, taskDir))
 	}
+	base := sync.OnceValue(func() string { return briefBase(main, taskDir, stderr) })
+	if command == prMergeCommand { // ship_pr_merge.go
+		if noTask {
+			return fail(1, "Ship command pr-merge merges only an accepted head, and nobody accepted the head of pull request pr:#%d: merge it yourself", pr)
+		}
+		if why := uncommittedRefusal(command, sc); why != "" {
+			return notAccepted(stdout, why)
+		}
+		if !usableRef(base()) {
+			return notAccepted(stdout, "the brief's Base line names no branch")
+		}
+	}
 	head, waited, refuse, err := readPRHead(main, pr, stderr)
 	if err != nil {
 		return fail(3, "the head of pull request pr:#%d is unknown (%v); refusing to ship on a guess", pr, err)
@@ -674,7 +687,7 @@ func RunShip(args []string, stdout, stderr io.Writer) int {
 			}
 			var reason string
 			var lead bool
-			base := briefBase(main, taskDir, stderr)
+			base := base()
 			postAccept, reason, lead = checkPostAccept(main, base, sc.Head, head, pr, globs, regen)
 			if reason == "" && postAccept != nil && len(postAccept.Merges) > 0 {
 				// commits that base brought in ship only into base itself
@@ -703,7 +716,11 @@ func RunShip(args []string, stdout, stderr io.Writer) int {
 			}
 		}
 	}
-	rec, out := runShipCommand(main, command, pr, head, stdout, stderr, env...)
+	target := ""
+	if command == prMergeCommand {
+		target = base()
+	}
+	rec, out := runShipCommand(main, command, target, pr, head, stdout, stderr, env...)
 	rec.PostAccept, rec.Waited = postAccept, waited
 	code := rec.Exit
 	path := filepath.Join(taskDir, "ship.json")
@@ -738,27 +755,32 @@ func RunShip(args []string, stdout, stderr io.Writer) int {
 
 // runShipCommand runs the profile's ship command for pr in the main checkout and returns its record; out holds a DONE
 // line that the caller releases after its cleanup. env is added to its environment (a task's HORDE_TASK_DIR and HORDE_HEAD).
-func runShipCommand(main, command string, pr int, head string, stdout, stderr io.Writer, env ...string) (rec ShipRecord, out *holdDone) {
+// The reserved pr-merge runs in this process (mergePR); base is the branch it may merge into.
+func runShipCommand(main, command, base string, pr int, head string, stdout, stderr io.Writer, env ...string) (rec ShipRecord, out *holdDone) {
 	command = strings.ReplaceAll(command, "{pr}", strconv.Itoa(pr))
 	last := &lastLine{}
-	cmd := exec.Command(Shell, "-c", command)
-	cmd.Dir = main
-	cmd.Env = append(append(os.Environ(), "HORDE_PR="+strconv.Itoa(pr), "HORDE_PR_HEAD="+head), env...)
 	out = &holdDone{w: stdout}
-	cmd.Stdout = io.MultiWriter(out, last)
-	cmd.Stderr = stderr
+	both := io.MultiWriter(out, last)
 	started := time.Now()
-	runErr := cmd.Run()
-	out.end()
 	code := 0
-	if runErr != nil {
-		code = 1
-		if cmd.ProcessState != nil && cmd.ProcessState.ExitCode() > 0 {
-			code = cmd.ProcessState.ExitCode()
-		} else {
-			fmt.Fprintf(stderr, "horde: ship command: %v\n", runErr)
+	if command == prMergeCommand {
+		code = mergePR(main, base, pr, head, both)
+	} else {
+		cmd := exec.Command(Shell, "-c", command)
+		cmd.Dir = main
+		cmd.Env = append(append(os.Environ(), "HORDE_PR="+strconv.Itoa(pr), "HORDE_PR_HEAD="+head), env...)
+		cmd.Stdout = both
+		cmd.Stderr = stderr
+		if err := cmd.Run(); err != nil {
+			code = 1
+			if cmd.ProcessState != nil && cmd.ProcessState.ExitCode() > 0 {
+				code = cmd.ProcessState.ExitCode()
+			} else {
+				fmt.Fprintf(stderr, "horde: ship command: %v\n", err)
+			}
 		}
 	}
+	out.end()
 	rec = ShipRecord{PR: pr, Command: command, StartedAt: started.Format(time.RFC3339), FinishedAt: time.Now().Format(time.RFC3339),
 		Exit: code, LastLine: last.result(), PRHead: head}
 	rec.OK = code == 0 && rec.LastLine == "DONE"

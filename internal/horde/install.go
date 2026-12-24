@@ -196,7 +196,7 @@ type derived struct {
 // deriveLines derives every profile line init can fill from the files in repoRoot, each with its reason. Tests and
 // Lint prefer matching GitHub Actions jobs (deriveCIChecks), falling back to go.mod, pyproject.toml, package.json, or
 // TODO with the omitted marker when no fallback exists. Setup comes from the lock file, Ship command is none with an
-// origin remote and merge otherwise (executable ship scripts are only candidates in the marker), Repository size class
+// origin remote and merge otherwise (pr-merge and executable ship scripts are only candidates in the marker), Repository size class
 // splits at 2000 tracked files, Migrations takes the first tracked migrations/alembic dir, Dispatcher defaults to on,
 // and Code dirs / Open dirs split tracked top-level entries (docs-like open, the rest closed).
 func deriveLines(repoRoot string) []derived {
@@ -266,8 +266,8 @@ func deriveLines(repoRoot string) []derived {
 	add("Executor agent types", "none", "no default")
 	candidates, hasOrigin := shipCandidates(repoRoot)
 	ship, why := "merge", "no origin remote"
-	if hasOrigin {
-		ship, why = "none", "origin remote"
+	if hasOrigin { // pr-merge is only named: a derived value works before anyone has confirmed it
+		ship, why, candidates = "none", "origin remote", append([]string{"pr-merge"}, candidates...)
 	}
 	if len(candidates) > 0 {
 		why += "; candidates to confirm: " + strings.Join(candidates, ", ")

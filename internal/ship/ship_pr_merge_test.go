@@ -1,0 +1,363 @@
+package ship
+
+import (
+	"encoding/json"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/greenclaw/horde/internal/testkit"
+)
+
+// prMergeFakeGH answers the calls of Ship command pr-merge from files in $FAKE, with gh's hint block around every
+// answer on both streams, and hands the rest to the fake of the --tasks tests. <name>.err makes a call fail with that text.
+const prMergeFakeGH = `hint() { printf 'hint: if you need to wait for this pull request, use this instead of polling:\n    gh event listen --resource x\n'; }
+hint; hint >&2
+trap 'hint; hint >&2' EXIT
+say() {
+  echo "gh $all" >> "$FAKE/log"
+  if [ -e "$FAKE/$1.err" ]; then cat "$FAKE/$1.err" >&2; exit "$(cat "$FAKE/$1.exit" 2>/dev/null || echo 1)"; fi
+  cat "$FAKE/$1"; echo; exit "$(cat "$FAKE/$1.exit" 2>/dev/null || echo 0)"
+}
+all="$*"
+head() { cat "$FAKE/head" 2>/dev/null || git --git-dir="$ORIGIN" rev-parse refs/pull/7/head; }
+case "$1 $2" in
+"repo view") say repo ;;
+"pr checks") say checks ;;
+"run list") say runs ;;
+"api graphql") say queue ;;
+"api "*) say methods ;;
+"pr merge") echo "gh $all" >> "$FAKE/log"
+  [ "$6" = "$(head)" ] || { echo "Head branch was modified" >&2; exit 1; }
+  [ -e "$FAKE/merge.noop" ] || echo MERGED > "$FAKE/state"
+  if [ -e "$FAKE/merge.err" ]; then cat "$FAKE/merge.err" >&2; exit 1; fi
+  exit 0 ;;
+"pr view") case "$5" in
+  state*) [ ! -e "$FAKE/state.err" ] || say state
+    echo "{\"state\":\"$(cat "$FAKE/state")\",\"headRefOid\":\"$(head)\",\"mergeable\":\"$(cat "$FAKE/mergeable")\"}"; exit 0 ;;
+  baseRefName*) [ ! -e "$FAKE/target.err" ] || say target ;;
+  esac ;;
+esac
+`
+
+const (
+	greenChecks  = `[{"name":"test","state":"SUCCESS","bucket":"pass","workflow":"ci"},{"name":"docs","state":"SKIPPED","bucket":"skipping","workflow":"ci"}]`
+	greenRuns    = `[{"databaseId":1,"status":"completed","conclusion":"success","event":"pull_request","workflowDatabaseId":10,"workflowName":"ci"}]`
+	pendingCheck = `[{"name":"test","state":"IN_PROGRESS","bucket":"pending","workflow":"ci"}]`
+	pendingRuns  = `[{"databaseId":1,"status":"in_progress","conclusion":"","event":"pull_request","workflowDatabaseId":10,"workflowName":"ci"}]`
+)
+
+type files map[string]string
+
+// prMergeRig is an accepted task A in a repository with Ship command pr-merge. The clock is virtual: at runs a change
+// of what GitHub answers once the ship has slept that long.
+type prMergeRig struct {
+	*shipTasksRig
+	a       shipTasksItem
+	elapsed time.Duration
+	at      map[time.Duration]files
+}
+
+func newPRMergeRig(t *testing.T) *prMergeRig {
+	t.Helper()
+	r := &prMergeRig{shipTasksRig: newShipTasksRig(t, "pr-merge"), at: map[time.Duration]files{}}
+	r.a = r.task("A", "a1.txt", "a\n")
+	testkit.Executable(t, filepath.Join(r.bin, "gh"), "#!/bin/sh\n"+prMergeFakeGH+shipTasksFakeGH)
+	r.set(files{
+		"repo":    `{"nameWithOwner":"o/r","url":"https://github.com/o/r"}`,
+		"queue":   `{"data":{"repository":{"pullRequest":{"isMergeQueueEnabled":false}}}}`,
+		"methods": `{"id":1,"allow_merge_commit":true,"allow_squash_merge":true,"allow_rebase_merge":true}`,
+		"checks":  greenChecks, "runs": greenRuns, "state": "OPEN", "mergeable": "MERGEABLE",
+	})
+	start := time.Now()
+	oldNow, oldSleep := ShipNow, ShipSleep
+	t.Cleanup(func() { ShipNow, ShipSleep = oldNow, oldSleep })
+	ShipNow = func() time.Time { return start.Add(r.elapsed) }
+	ShipSleep = func(d time.Duration) {
+		if d <= 0 {
+			t.Fatalf("slept %s", d)
+		}
+		r.elapsed += d
+		for _, when := range slices.Sorted(maps.Keys(r.at)) {
+			if when <= r.elapsed {
+				r.set(r.at[when])
+				delete(r.at, when)
+			}
+		}
+	}
+	return r
+}
+
+// set writes what the fake gh answers; the value "-" removes the file.
+func (r *prMergeRig) set(f files) {
+	r.t.Helper()
+	for name, text := range f {
+		if text == "-" {
+			_ = os.Remove(filepath.Join(r.fake, name))
+			continue
+		}
+		testkit.Write(r.t, filepath.Join(r.fake, name), text)
+	}
+}
+
+func (r *prMergeRig) merges() (calls []string) {
+	data, _ := os.ReadFile(filepath.Join(r.fake, "log"))
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.HasPrefix(line, "gh pr merge ") {
+			calls = append(calls, line)
+		}
+	}
+	return calls
+}
+
+func (r *prMergeRig) record(dir string) (rec ShipRecord) {
+	r.t.Helper()
+	if err := json.Unmarshal([]byte(testkit.Read(r.t, filepath.Join(dir, "ship.json"))), &rec); err != nil {
+		r.t.Fatal(err)
+	}
+	return rec
+}
+
+func (r *prMergeRig) cleaned() bool {
+	_, err := os.Stat(r.a.tree)
+	return os.IsNotExist(err) && testkit.Git(r.t, r.main, "branch", "--list", "task/A") == ""
+}
+
+// shipped: DONE once and last, one merge at the accepted head by method, the record ok, the task cleaned up, the
+// branch on origin left as every ship command leaves it.
+func (r *prMergeRig) shipped(method string, code int, stdout, stderr string) {
+	r.t.Helper()
+	if code != 0 || !strings.HasSuffix(stdout, "done: ok\nDONE\n") || strings.Count(stdout, "DONE") != 1 {
+		r.t.Errorf("%d\n%s\n%s", code, stdout, stderr)
+	}
+	want := []string{"gh pr merge 7 --" + method + " --match-head-commit " + r.a.head}
+	if method == "" {
+		want = nil
+	}
+	if got := r.merges(); !slices.Equal(got, want) {
+		r.t.Errorf("merge calls %q, want %q", got, want)
+	}
+	if !r.cleaned() {
+		r.t.Errorf("not cleaned up:\n%s", stdout)
+	}
+	if rec := r.record(r.a.dir); !rec.OK || rec.PR != 7 || rec.PRHead != r.a.head || rec.Command != "pr-merge" {
+		r.t.Errorf("ship.json %+v", rec)
+	}
+	if r.originRef("refs/heads/task/A") != r.a.head {
+		r.t.Error("the branch on origin was touched")
+	}
+}
+
+func TestPRMergeMergesTheAcceptedHeadOnceAndCleansUp(t *testing.T) {
+	r := newPRMergeRig(t)
+	code, stdout, stderr := runShip(r.a.dir)
+	r.shipped("merge", code, stdout, stderr)
+	if r.elapsed < 30*time.Second {
+		t.Errorf("merged after %s: one reading of the checks is not enough", r.elapsed)
+	}
+}
+
+func TestPRMergeWaitsForPendingChecks(t *testing.T) {
+	r := newPRMergeRig(t)
+	r.set(files{"checks": pendingCheck, "checks.exit": "8", "runs": pendingRuns})
+	r.at[10*time.Minute] = files{"checks": greenChecks, "checks.exit": "-", "runs": greenRuns}
+	code, stdout, stderr := runShip(r.a.dir)
+	r.shipped("merge", code, stdout, stderr)
+	if n := strings.Count(stdout, "waiting for"); n < 9 || n > 13 {
+		t.Errorf("%d waiting lines in ten minutes:\n%s", n, stdout)
+	}
+}
+
+func TestPRMergeSurvivesUnreadableAnswers(t *testing.T) {
+	r := newPRMergeRig(t)
+	r.set(files{"checks.err": "HTTP 502", "runs": "not json"})
+	r.at[50*time.Second] = files{"checks.err": "-", "runs": greenRuns}
+	code, stdout, stderr := runShip(r.a.dir)
+	r.shipped("merge", code, stdout, stderr)
+}
+
+func TestPRMergeMethodFollowsTheRepository(t *testing.T) {
+	for method, answer := range map[string]string{
+		"squash": `{"allow_merge_commit":false,"allow_squash_merge":true,"allow_rebase_merge":true}`,
+		"rebase": `{"allow_merge_commit":false,"allow_squash_merge":false,"allow_rebase_merge":true}`,
+	} {
+		r := newPRMergeRig(t)
+		r.set(files{"methods": answer})
+		code, stdout, stderr := runShip(r.a.dir)
+		r.shipped(method, code, stdout, stderr)
+	}
+}
+
+func TestPRMergeStopsAndMergesNothing(t *testing.T) {
+	const second = `,{"name":"slow","state":"X","bucket":"BUCKET","workflow":"late"}]`
+	late := func(bucket string) string {
+		return strings.TrimSuffix(greenChecks, "]") + strings.Replace(second, "BUCKET", bucket, 1)
+	}
+	lateRun := func(status, conclusion string) string {
+		return strings.TrimSuffix(greenRuns, "]") + `,{"databaseId":2,"status":"` + status + `","conclusion":"` + conclusion + `","event":"push","workflowDatabaseId":11,"workflowName":"late"}]`
+	}
+	other := strings.Repeat("d", 40)
+	for name, c := range map[string]struct {
+		set  files
+		at   map[time.Duration]files
+		code int
+		want string
+	}{
+		"failed check":    {files{"checks": late("fail"), "checks.exit": "1"}, nil, 2, `"slow"`},
+		"cancelled check": {files{"checks": late("cancel"), "checks.exit": "1"}, nil, 2, `"slow"`},
+		"every check skipped": {files{"checks": `[{"name":"docs","state":"SKIPPED","bucket":"skipping","workflow":"ci"}]`}, nil, 3,
+			"none passed"},
+		"second check registers late and fails": {nil, map[time.Duration]files{
+			20 * time.Second: {"checks": late("pending"), "checks.exit": "8", "runs": lateRun("in_progress", "")},
+			5 * time.Minute:  {"checks": late("fail"), "checks.exit": "1", "runs": lateRun("completed", "failure")}}, 2, `"slow"`},
+		"late run without a check fails to start": {nil, map[time.Duration]files{
+			20 * time.Second: {"runs": lateRun("queued", "")}, 3 * time.Minute: {"runs": lateRun("completed", "startup_failure")}}, 2, `"late"`},
+		"run never completes":          {files{"runs": pendingRuns}, nil, 3, "after 1h0m0s"},
+		"no checks reported":           {files{"checks.err": "no checks reported on the 'task/A' branch", "runs": "[]"}, nil, 3, "a ship command of its own"},
+		"checks unreadable":            {files{"checks": "not json"}, nil, 3, "gh pr checks 7"},
+		"checks call fails":            {files{"checks.err": "HTTP 502"}, nil, 3, "HTTP 502"},
+		"no-checks text, another exit": {files{"checks.err": "no checks reported", "checks.exit": "4"}, nil, 3, "no usable answer"},
+		"green text of a failed call":  {files{"checks.exit": "1"}, nil, 3, "no usable answer"},
+		"unknown bucket":               {files{"checks": late("new")}, nil, 3, "no usable answer"},
+		"runs unreadable":              {files{"runs": "not json"}, nil, 3, "gh run list"},
+		"runs call fails":              {files{"runs.err": "HTTP 403"}, nil, 3, "HTTP 403"},
+		"head moved":                   {nil, map[time.Duration]files{20 * time.Second: {"head": other}}, 2, other},
+		"merged by hand at another head": {nil, map[time.Duration]files{20 * time.Second: {"head": other, "state": "MERGED"}}, 2,
+			"is merged at head " + other},
+		"closed":                      {files{"state": "CLOSED"}, nil, 2, "closed"},
+		"conflicts":                   {files{"mergeable": "CONFLICTING"}, nil, 3, "conflicts with its base"},
+		"state unreadable":            {files{"state.err": "HTTP 502"}, nil, 3, "HTTP 502"},
+		"wrong target":                {nil, map[time.Duration]files{20 * time.Second: {"pr7.base": "other"}}, 2, "targets other, not main"},
+		"target unreadable":           {nil, map[time.Duration]files{20 * time.Second: {"target.err": "HTTP 502"}}, 3, "HTTP 502"},
+		"merge queue":                 {files{"queue": `{"data":{"repository":{"pullRequest":{"isMergeQueueEnabled":true}}}}`}, nil, 2, "merge queue"},
+		"merge queue turned on later": {nil, map[time.Duration]files{20 * time.Second: {"queue": `{"data":{"repository":{"pullRequest":{"isMergeQueueEnabled":true}}}}`}}, 2, "merge queue"},
+		"merge queue unreadable":      {files{"queue": `{"data":{"repository":{"pullRequest":null}}}`}, nil, 3, "merge queue"},
+		"no method readable":          {files{"methods": `{"id":1}`}, nil, 3, "merge method"},
+		"no method allowed":           {files{"methods": `{"allow_merge_commit":false,"allow_squash_merge":false,"allow_rebase_merge":false}`}, nil, 2, "merge method"},
+		"repository unreadable":       {files{"repo": "{}"}, nil, 3, "gh repo view"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newPRMergeRig(t)
+			r.set(c.set)
+			if c.at != nil {
+				r.at = c.at
+			}
+			code, stdout, stderr := runShip(r.a.dir)
+			if code != c.code || !strings.Contains(stdout, c.want) || !strings.Contains(stdout, "nothing merged") || strings.Contains(stdout, "DONE") {
+				t.Errorf("%d, want %d and %q\n%s\n%s", code, c.code, c.want, stdout, stderr)
+			}
+			if got := r.merges(); len(got) > 0 {
+				t.Errorf("merged: %q", got)
+			}
+			if r.cleaned() || r.elapsed > time.Hour {
+				t.Errorf("cleaned up %v after %s", r.cleaned(), r.elapsed)
+			}
+			if rec := r.record(r.a.dir); rec.OK || rec.Exit != c.code {
+				t.Errorf("ship.json %+v", rec)
+			}
+			if name == "no checks reported" && r.elapsed < 5*time.Minute {
+				t.Errorf("gave up after %s", r.elapsed)
+			}
+		})
+	}
+}
+
+// The reply of the merge call is lost but GitHub merged: the state decides, and nothing is merged twice.
+func TestPRMergeLostReplyGoesOn(t *testing.T) {
+	r := newPRMergeRig(t)
+	r.set(files{"merge.err": "connection reset"})
+	code, stdout, stderr := runShip(r.a.dir)
+	r.shipped("merge", code, stdout, stderr)
+}
+
+func TestPRMergeStillOpenAfterTheCall(t *testing.T) {
+	for name, c := range map[string]struct {
+		set  files
+		want string
+	}{
+		"accepted by gh":    {files{"merge.noop": ""}, "queued"},
+		"refused by a rule": {files{"merge.noop": "", "merge.err": "the base branch policy prohibits the merge."}, "the base branch policy prohibits the merge."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newPRMergeRig(t)
+			r.set(c.set)
+			code, stdout, stderr := runShip(r.a.dir)
+			if code != 2 || !strings.Contains(stdout, c.want) || !strings.Contains(stdout, "may be queued") || strings.Contains(stdout, "nothing merged") || strings.Contains(stdout, "DONE") {
+				t.Errorf("%d\n%s\n%s", code, stdout, stderr)
+			}
+			if len(r.merges()) != 1 || r.cleaned() {
+				t.Errorf("merge calls %q, cleaned up %v", r.merges(), r.cleaned())
+			}
+		})
+	}
+}
+
+// The state cannot be read after the merge call; the next run finds the pull request merged and only cleans up.
+func TestPRMergeSecondRunOnAMergedPullRequest(t *testing.T) {
+	r := newPRMergeRig(t)
+	script := testkit.Read(t, filepath.Join(r.bin, "gh"))
+	testkit.Executable(t, filepath.Join(r.bin, "gh"), strings.Replace(script, "echo MERGED > \"$FAKE/state\"", "{ echo MERGED > \"$FAKE/state\"; echo gone > \"$FAKE/state.err\"; }", 1))
+	code, stdout, stderr := runShip(r.a.dir)
+	if code != 2 || !strings.Contains(stdout, "unknown") || strings.Contains(stdout, "nothing merged") || r.cleaned() {
+		t.Fatalf("%d\n%s\n%s", code, stdout, stderr)
+	}
+	r.set(files{"state.err": "-", "log": "", "checks": "not json"})
+	code, stdout, stderr = runShip(r.a.dir, "7")
+	r.shipped("", code, stdout, stderr)
+}
+
+// What the stop check did not record as committed was accepted by nobody: refused before the push and with a number.
+func TestPRMergeRefusesAnUncommittedStopCheck(t *testing.T) {
+	for _, change := range [][2]string{{`"dirty":false`, `"dirty":true`}, {`"head":"`, `"was":"`}} {
+		r := newPRMergeRig(t)
+		path := filepath.Join(r.a.dir, "stop-check.json")
+		testkit.Write(t, path, strings.Replace(testkit.Read(t, path), change[0], change[1], 1))
+		for _, args := range [][]string{{r.a.dir}, {"--check", r.a.dir}, {r.a.dir, "7"}} {
+			code, stdout, stderr := runShip(args...)
+			if code != 1 || !strings.Contains(stdout, "what Ship command pr-merge would merge is unknown; the executor must claim completion again") {
+				t.Errorf("%s %q: %d\n%s\n%s", change[1], args, code, stdout, stderr)
+			}
+		}
+		if len(r.merges()) > 0 || r.originRef("refs/heads/task/A") != "" {
+			t.Error("merged or pushed")
+		}
+	}
+}
+
+func TestPRMergeRefusesNoTask(t *testing.T) {
+	r := newPRMergeRig(t)
+	t.Chdir(r.main)
+	code, stdout, stderr := runShip("--no-task", "7")
+	if code != 1 || !strings.Contains(stderr, "nobody accepted") || len(r.merges()) > 0 {
+		t.Errorf("%d\n%s\n%s", code, stdout, stderr)
+	}
+	if _, err := os.Stat(filepath.Join(r.main, ".horde", "ships")); err == nil {
+		t.Error("a record was written")
+	}
+}
+
+func TestPRMergeShipsAnIntegrationPullRequest(t *testing.T) {
+	r := newPRMergeRig(t)
+	b := r.task("B", "b1.txt", "b\n")
+	if code, stdout, stderr := runShip("--tasks", r.a.dir, b.dir); code != 0 {
+		t.Fatalf("%d\n%s\n%s", code, stdout, stderr)
+	}
+	head := r.originRef("refs/pull/7/head")
+	args := []string{"--tasks", r.a.dir, b.dir, "7", "--review", testkit.ReviewFile(t, "ok\n"), "--head", head[:12]}
+	r.at[20*time.Second] = files{"pr7.base": "other"}
+	if code, stdout, _ := runShip(args...); code != 2 || !strings.Contains(stdout, "targets other, not main") || len(r.merges()) > 0 {
+		t.Fatalf("wrong target: %d\n%s", code, stdout)
+	}
+	r.set(files{"pr7.base": "main"})
+	code, stdout, stderr := runShip(args...)
+	if code != 0 || !strings.HasSuffix(stdout, "\nDONE\n") || !slices.Equal(r.merges(), []string{"gh pr merge 7 --merge --match-head-commit " + head}) || !r.cleaned() {
+		t.Errorf("%d %q\n%s\n%s", code, r.merges(), stdout, stderr)
+	}
+	if rec := r.record(b.dir); !rec.OK || rec.PRHead != head {
+		t.Errorf("ship.json of B %+v", rec)
+	}
+}

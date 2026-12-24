@@ -190,7 +190,7 @@ func TestShipMergePRFormRefuses(t *testing.T) {
 // A repository that shipped with merge and then got a remote: every refusal names the profile line and the way out,
 // once, after its own text.
 func TestShipMergeWithOriginNamesTheProfileLine(t *testing.T) {
-	const hint = "; the profile's `Ship command: merge` is for a repository without a remote: set it with `horde profile set \"Ship command\" none` (the project ships by its own procedure) or have the owner write a PR ship command\n"
+	const hint = "; the profile's `Ship command: merge` is for a repository without a remote: set it with `horde profile set \"Ship command\" none` (the project ships by its own procedure), or propose `pr-merge` there (horde merges the pull request itself; the owner is asked)\n"
 	for name, c := range map[string]struct {
 		args func(r *doneRig) []string
 		own  func(r *doneRig) string
