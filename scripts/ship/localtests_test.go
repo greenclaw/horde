@@ -5,8 +5,11 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/greenclaw/horde/internal/testkit"
 )
@@ -30,6 +33,9 @@ func TestFullTestsRunBeforeTheWaitAndTheMergeNamesTheHead(t *testing.T) {
 	if !strings.Contains(out, "ship: running the full tests here on "+prHead) || strings.Contains(out, "before the install") {
 		t.Errorf("%s", out)
 	}
+	if strings.Count(out, "wait for other heavy runs") != 1 {
+		t.Errorf("the ship does not say that the tests may wait:\n%s", out)
+	}
 }
 
 func TestRedLocalTestsMergeNothing(t *testing.T) {
@@ -39,6 +45,65 @@ func TestRedLocalTestsMergeNothing(t *testing.T) {
 	r.made("test-full")
 	if !strings.Contains(out, "--- FAIL: TestX") || r.count("gh pr merge") != 0 || r.count("gh pr checks") != 0 {
 		t.Errorf("%s\n%s", out, strings.Join(r.calls(), "\n"))
+	}
+}
+
+// what make says on stderr, such as heavy in its queue, is seen while the tests still wait
+func TestTheWaitForTheQueueIsSeen(t *testing.T) {
+	r := newRig(t)
+	t.Setenv("FAKE_MAKE_QUEUE", "1")
+	var out strings.Builder
+	code := ship([]string{"7"}, writerFunc(func(b []byte) (int, error) {
+		if strings.Contains(string(b), "heavy: waiting, busy with: other tests") {
+			os.WriteFile(filepath.Join(r.dir, "free"), nil, 0o644) // the queue moves on only now
+		}
+		return out.Write(b)
+	}))
+	if code != 0 {
+		t.Errorf("exit %d:\n%s", code, out.String())
+	}
+}
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(b []byte) (int, error) { return f(b) }
+
+// A make that did not start, or that passed but left a program behind on its output, is named as the cause of the red run.
+func TestAMakeThatFailsWithoutATestIsNamed(t *testing.T) {
+	r := newRig(t)
+	t.Setenv("FAKE_MAKE_LEAVES", "1")
+	out := r.do(2, "LOCAL TESTS FAILED")
+	if b, err := os.ReadFile(filepath.Join(r.dir, "child")); err != nil {
+		t.Error(err)
+	} else if pid, _ := strconv.Atoi(strings.TrimSpace(string(b))); pid > 0 {
+		syscall.Kill(pid, syscall.SIGKILL)
+	}
+	if !strings.Contains(out, "\nmake: exec: WaitDelay expired before I/O complete\n") {
+		t.Errorf("no cause:\n%s", out)
+	}
+	var live strings.Builder
+	if _, e, code := execLive(ctx, &live, "horde-no-such-program"); code != 127 || live.String() != e || !strings.Contains(e, "not found") {
+		t.Errorf("exit %d, returned %q, shown %q", code, e, live.String())
+	}
+}
+
+// Tests that never end, such as a queue that never moves, end the ship by name: before the merge nothing is merged.
+func TestLocalTestsTimeOut(t *testing.T) {
+	if testLimit != 2*time.Hour {
+		t.Errorf("limit %v", testLimit)
+	}
+	old := testLimit
+	t.Cleanup(func() { testLimit = old })
+	testLimit = 2 * time.Second
+	for state, code := range map[string]int{"OPEN": 3, "MERGED": 2} {
+		r := newRig(t)
+		t.Setenv("FAKE_STATE", state)
+		t.Setenv("FAKE_MAKE_HANG", "1")
+		out := r.do(code, "LOCAL TESTS TIMED OUT")
+		r.made("test-full")
+		if r.count("gh pr merge") != 0 || strings.Contains(out, "is merged but not installed") != (state == "MERGED") {
+			t.Errorf("%s:\n%s", state, out)
+		}
 	}
 }
 
@@ -182,7 +247,7 @@ func TestNoteAsksOnceAndLooksAtBothWorkflows(t *testing.T) {
 			if strings.Count(out, "ship: NOTE: ") != 2 || !strings.Contains(out, c[1]) || !strings.Contains(out, "ci-macos.yml failed on main") {
 				t.Errorf("%s", out)
 			}
-			for _, wf := range []string{"ci.yml", "ci-macos.yml"} {
+			for _, wf := range []string{"ci.yml", "ci-macos.yml", "ci-serial.yml"} {
 				if n := r.count(fmt.Sprintf(list, wf)); n != 1 {
 					t.Errorf("%d list calls for %s:\n%s", n, wf, strings.Join(r.calls(), "\n"))
 				}

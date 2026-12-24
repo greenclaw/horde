@@ -39,11 +39,18 @@ END {
 	exit 1
 }
 endef
+# The tests run in the machine's queue of heavy runs when the program heavy is there (heavy <label> -- <command>): this one
+# is alone then and takes up to 12 processes for a package that splits its tests (testkit.Main). Only the command that
+# heavy starts creates the log, so without it heavy itself failed; what heavy says goes to the terminal.
 test-full: export AWK_PROG = $(TEST_FULL_AWK)
+test-full: export RUN_TESTS = exec go test -timeout 30m -v ./... >"$$LOG" 2>&1
 test-full:
-	@log=$$(mktemp) || exit 1; trap 'rm -f "$$log"' EXIT; \
-	go test -timeout 30m -v ./... >"$$log" 2>&1; rc=$$?; \
-	LC_ALL=C awk -v rc=$$rc "$$AWK_PROG" "$$log"
+	@dir=$$(mktemp -d) || exit 1; trap 'rm -rf "$$dir"' EXIT; export LOG="$$dir/log"; \
+	cpus=$$(getconf _NPROCESSORS_ONLN); [ "$$cpus" -le 12 ] || cpus=12; \
+	export HORDE_TEST_PROCS="$${HORDE_TEST_PROCS:-$$cpus}"; \
+	if command -v heavy >/dev/null; then heavy tests -- sh -c "$$RUN_TESTS"; else sh -c "$$RUN_TESTS"; fi; rc=$$?; \
+	[ -e "$$LOG" ] || { echo "test-full: heavy did not start the tests (exit $$rc)"; exit 1; }; \
+	LC_ALL=C awk -v rc=$$rc "$$AWK_PROG" "$$LOG"
 define COPY
 @mkdir -p $(BINDIR)
 @tmp=$(BINDIR)/.horde-install.$$$$; \

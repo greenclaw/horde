@@ -102,7 +102,7 @@ func TestGateRegenOnAGoneBase(t *testing.T) {
 				t.Fatalf("a readable origin accepts no more than before: %d %s", code, out)
 			}
 			testkit.Git(t, r.mainDir, "remote", "set-url", "origin", filepath.Join(t.TempDir(), "gone.git"))
-			r.claim(time.Minute) // the dates out of the way: the gate's own check of the merge
+			r.claim(time.Minute) // later than the gate's own merge, however slow the machine is: the gate's own check of the merge
 			if code, out, _ := r.gate(); code != 1 || !strings.Contains(out, unresolved) ||
 				!strings.Contains(out, "; run horde gate again once origin can be read") || strings.Contains(out, "claim completion again") {
 				t.Fatalf("unreadable origin, refused by the gate: %d %s", code, out)

@@ -42,6 +42,9 @@ const (
 	maxFailures   = 5
 )
 
+// testLimit bounds one run of make test-full with its wait in the queue of heavy.
+var testLimit = 2 * time.Hour
+
 // mergeTimeout bounds the fast-forward of the main checkout; a variable so a test can shorten it.
 var mergeTimeout = 30 * time.Second
 
@@ -61,9 +64,15 @@ var (
 var ctx = context.Background()
 
 func execRun(c context.Context, name string, args ...string) (stdout, stderr string, code int) {
+	return execLive(c, io.Discard, name, args...)
+}
+
+// execLive is execRun with stderr also written to live while the program runs. Both end with the error of a program that
+// did not start, or that exited 0 while one it left behind held its output open (code 127).
+func execLive(c context.Context, live io.Writer, name string, args ...string) (stdout, stderr string, code int) {
 	var o, e bytes.Buffer
 	cmd := exec.CommandContext(c, name, args...) // nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command -- every caller passes a literal program name; no shell
-	cmd.Stdout, cmd.Stderr = &o, &e
+	cmd.Stdout, cmd.Stderr = &o, io.MultiWriter(&e, live)
 	cmd.WaitDelay = 2 * time.Second
 	if name == "make" { // a group of its own: killing make alone would leave its go test running for minutes
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -76,7 +85,7 @@ func execRun(c context.Context, name string, args ...string) (stdout, stderr str
 		code = ee.ExitCode()
 	case err != nil:
 		code = 127
-		e.WriteString(err.Error())
+		fmt.Fprintf(io.MultiWriter(&e, live), "%s: %v\n", name, err)
 	}
 	return o.String(), e.String(), code
 }
@@ -145,7 +154,7 @@ func shipRun(args []string, out io.Writer) (code int) {
 		}
 		return unreachable()
 	}
-	if state == "CLOSED" { // before the ten minutes of tests
+	if state == "CLOSED" { // before the minutes of tests
 		say("pr:#%s is closed and not merged", pr)
 		return fail("MERGE FAILED", 2)
 	}
@@ -277,9 +286,11 @@ func shipRun(args []string, out io.Writer) (code int) {
 	}
 	if why != "" {
 		say("testing %s here before the install (%s)", head, why)
-		if c := testFull(wt, out); c != 0 {
+		if c, timedOut := testFull(wt, out); c != 0 {
 			say("pr:#%s is merged but not installed; rerunning the same command is safe", pr)
-			if c == 2 {
+			if timedOut {
+				fmt.Fprintln(out, "LOCAL TESTS TIMED OUT")
+			} else if c == 2 {
 				fmt.Fprintln(out, "LOCAL TESTS FAILED")
 			}
 			return c
@@ -356,19 +367,26 @@ func treeOf(dir, rev string) string {
 	return strings.TrimSpace(o)
 }
 
-// testFull runs the full tests in the worktree wt: 0 passed, 2 failed (make's output printed), 3 interrupted.
-func testFull(wt string, out io.Writer) int {
+// testFull runs the full tests in the worktree wt: 0 passed, 2 failed or, after testLimit, timed out (make's output is
+// printed), 3 interrupted. What make says on stderr, such as heavy in its queue, is printed at once.
+func testFull(wt string, out io.Writer) (code int, timedOut bool) {
+	fmt.Fprintln(out, "ship: the tests may first wait for other heavy runs on this machine (make test-full uses the queue of heavy)")
 	start := now()
-	o, e, c := run("make", "-C", wt, "test-full")
+	limit, cancel := context.WithTimeout(ctx, testLimit)
+	defer cancel()
+	o, _, c := execLive(limit, out, "make", "-C", wt, "test-full")
 	switch {
 	case ctx.Err() != nil:
-		return 3
+		return 3, false
+	case c != 0 && limit.Err() != nil:
+		fmt.Fprintf(out, "%sship: make test-full was stopped after %s, its wait for the queue included\n", o, testLimit)
+		return 2, true
 	case c != 0:
-		fmt.Fprint(out, o, e)
-		return 2
+		fmt.Fprint(out, o)
+		return 2, false
 	}
 	fmt.Fprintf(out, "ship: the full tests passed here (%s)\n", now().Sub(start).Round(time.Second))
-	return 0
+	return 0, false
 }
 
 // testMerged runs the full tests on the files main will have: head merged into origin/main in a scratch worktree. It
@@ -404,8 +422,11 @@ func testMerged(root, head string, out io.Writer) (tree string, code int) {
 		fmt.Fprintln(out, "LOCAL MERGE FAILED")
 		return "", 2
 	}
-	fmt.Fprintf(out, "ship: running the full tests here on %s merged into main %s; this takes about ten minutes\n", head, base)
-	if c := testFull(wt, out); c != 0 {
+	fmt.Fprintf(out, "ship: running the full tests here on %s merged into main %s; this takes a few minutes\n", head, base)
+	if c, timedOut := testFull(wt, out); timedOut {
+		fmt.Fprintln(out, "LOCAL TESTS TIMED OUT") // nothing is known about the files and nothing is merged
+		return "", 3
+	} else if c != 0 {
 		if c == 2 {
 			fmt.Fprintln(out, "LOCAL TESTS FAILED")
 		}
@@ -686,10 +707,10 @@ func verdict(stdout, stderr string) (string, int) {
 // noteLimit is how many completed runs back noteMainFailures looks.
 const noteLimit = 10
 
-// noteMainFailures prints one NOTE line for each workflow whose newest telling run on main failed. The macOS run is never
-// waited for, so this is where its failure shows. A run no runner took, or a cancelled one, tells nothing and is passed over.
+// noteMainFailures prints one NOTE line for each workflow whose newest telling run on main failed. The macOS run and the
+// one that keeps all tests of a package in one process are never waited for, so this is where their failure shows. A run no runner took, or a cancelled one, tells nothing and is passed over.
 func noteMainFailures(slug string, out io.Writer) {
-	for _, wf := range []string{"ci.yml", "ci-macos.yml"} {
+	for _, wf := range []string{"ci.yml", "ci-macos.yml", "ci-serial.yml"} {
 		if note := mainFailure(slug, wf); note != "" {
 			fmt.Fprintf(out, "ship: NOTE: %s\n", note)
 		}

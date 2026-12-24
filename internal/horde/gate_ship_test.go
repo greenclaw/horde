@@ -19,7 +19,7 @@ const gateProfile = "## Checks\nTests: go test ./...\nLint: `go vet ./...`\nDocs
 
 // newShipGateRig is a gate rig whose reviews come back clean, with the profile's Ship lines and a fake horde that logs
 // its arguments and directory to horde.log, prints ship.out (and ship.err to stderr) and exits with ship.exit; with
-// ship.slow it hangs, and a child of it would touch ship.late after 2 s.
+// ship.slow it hangs beside a child of its own (gateRig.child).
 func newShipGateRig(t *testing.T, shipLines string) *gateRig {
 	t.Helper()
 	r := newGateRig(t, testkit.GateClean)
@@ -27,7 +27,7 @@ func newShipGateRig(t *testing.T, shipLines string) *gateRig {
 	fake := filepath.Join(r.bin, "horde")
 	testkit.Executable(t, fake, `#!/bin/sh
 echo "$* dir=$(pwd -P)" >> "$FAKE/horde.log"
-[ -f "$FAKE/ship.slow" ] && { (sleep 2; touch "$FAKE/ship.late") & exec sleep 30; }
+[ -f "$FAKE/ship.slow" ] && { sleep 30 & echo $! > "$FAKE/child-ship"; exec sleep 30; }
 cat "$FAKE/ship.out"
 [ -f "$FAKE/ship.err" ] && cat "$FAKE/ship.err" >&2
 exit "$(cat "$FAKE/ship.exit")"
@@ -115,22 +115,13 @@ func TestGateShipByGateInterrupted(t *testing.T) {
 	r := newShipGateRig(t, shipOn)
 	r.answered()
 	testkit.Write(t, filepath.Join(r.fake, "ship.slow"), "")
-	go func() {
-		for r.shipLog() == "" { // horde ship started, so the gate's signal handler is in place
-			time.Sleep(20 * time.Millisecond)
-		}
-		time.Sleep(200 * time.Millisecond)
-		syscall.Kill(os.Getpid(), syscall.SIGINT)
-	}()
+	ended := r.childEnds("ship", 8*time.Second, func() { syscall.Kill(os.Getpid(), syscall.SIGINT) }) // horde ship started, so the gate's signal handler is in place
 	start := time.Now()
 	code, out, last := r.gate()
-	if code != 3 || !strings.HasPrefix(last, "gate: lead decides (ship: interrupted;") || time.Since(start) > 10*time.Second {
+	if code != 3 || !strings.HasPrefix(last, "gate: lead decides (ship: interrupted;") || time.Since(start) > 28*time.Second { // horde ship hangs for 30
 		t.Fatalf("%d %s", code, out)
 	}
-	time.Sleep(2500 * time.Millisecond)
-	if _, err := os.Stat(filepath.Join(r.fake, "ship.late")); err == nil {
-		t.Error("a child of the interrupted ship kept running")
-	}
+	ended()
 }
 
 func TestGateShipByGateShipFails(t *testing.T) {

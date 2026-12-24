@@ -2,19 +2,13 @@ package main
 
 import (
 	"context"
-	"os"
 	"strings"
 	"testing"
 
 	"github.com/greenclaw/horde/internal/testkit"
 )
 
-func TestMain(m *testing.M) {
-	root := testkit.Setup()
-	code := m.Run()
-	os.RemoveAll(root)
-	os.Exit(code)
-}
+func TestMain(m *testing.M) { testkit.Main(m) }
 
 // The tree this program tests and installs is the one GitHub holds, not what git replace shows for its commit.
 func TestExecRunIgnoresReplaceObjects(t *testing.T) {
