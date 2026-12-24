@@ -120,3 +120,30 @@ func TestAcceptRefusesWhenChangedFilesCannotBeDated(t *testing.T) {
 		t.Errorf("%d %s", code, out)
 	}
 }
+
+// horde ship runs what stands after the key: no cut at a parenthesis, no lost quotes; a trailing comment and
+// one pair of quotes around the whole value go.
+func TestShipCommandIsTheWholeValue(t *testing.T) {
+	profile := filepath.Join(t.TempDir(), "profile.md")
+	for line, want := range map[string]string{
+		"Ship command: (cd x && make ship); echo DONE":                    "(cd x && make ship); echo DONE",
+		"Ship command: make (x): sh docs/y":                               "make (x): sh docs/y",
+		"Ship command: \"echo\" a && echo \"b\" <!-- c -->":               "\"echo\" a && echo \"b\"",
+		"Ship command: \"a b/ship\"":                                      "a b/ship",
+		"Ship command: 'make ship {pr}'":                                  "make ship {pr}",
+		"Ship command (the lead (x: y); `{pr}`): sh s.sh $(x): 'z'":       "sh s.sh $(x): 'z'",
+		"Ship command (label): none":                                      "",
+		"Ship command: \"none\"":                                          "",
+		"Ship command: `merge`":                                           "merge",
+		"Ship command: `make ship {pr}` <!-- c -->":                       "make ship {pr}",
+		"Ship command: `a` && `b`":                                        "`a` && `b`",
+		"Ship command (x (y)): TODO, or none":                             "",
+		"Ship command: ":                                                  "",
+		"Ship command (the lead): make ship <!-- the (old) one: none -->": "make ship",
+	} {
+		testkit.Write(t, profile, line+"\n")
+		if got := ship.ShipCommand(profile); got != want {
+			t.Errorf("%s: %q, want %q", line, got, want)
+		}
+	}
+}

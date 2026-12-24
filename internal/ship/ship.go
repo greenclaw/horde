@@ -179,28 +179,43 @@ func ShipCommand(profile string) string {
 // ShipCommandNone reports an explicit `none` (labelled or quoted forms included); TODO and an absent line are not.
 func ShipCommandNone(profile string) bool { return strings.EqualFold(shipValue(profile), "none") }
 
-// shipValue is the Ship command line's value with comment and quotes stripped, "" when absent.
+// shipValue is what stands after the key on the Ship command line, minus a trailing HTML comment and one pair of quotes
+// around the whole value (repo.Unquote), "" when absent; no parenthesis or quote inside it is cut.
 func shipValue(profile string) string {
 	data, _ := os.ReadFile(profile)
 	for _, line := range strings.Split(string(data), "\n") {
-		if !strings.HasPrefix(line, "Ship command") {
+		rest, ok := strings.CutPrefix(line, "Ship command")
+		if !ok {
 			continue
 		}
-		rest := line
-		if i := strings.Index(rest, ")"); i >= 0 {
-			rest = rest[i:]
-		}
-		_, v, ok := strings.Cut(rest, ":")
+		_, v, ok := strings.Cut(afterLabel(rest), ":")
 		if !ok {
 			return ""
 		}
 		v = strings.TrimSpace(repo.CommentRe.ReplaceAllString(strings.TrimSpace(v), ""))
-		if len(v) >= 2 && strings.ContainsRune("\"'`", rune(v[0])) && v[len(v)-1] == v[0] {
-			v = strings.TrimSpace(v[1 : len(v)-1])
-		}
-		return v
+		return repo.Unquote(v)
 	}
 	return ""
+}
+
+// afterLabel is rest without the note in parentheses, nested ones included, that a template puts between a key and its
+// colon; rest itself when it starts with none.
+func afterLabel(rest string) string {
+	rest = strings.TrimLeft(rest, " \t")
+	depth := 0
+	for i, c := range rest {
+		switch {
+		case c == '(':
+			depth++
+		case i == 0:
+			return rest
+		case c == ')':
+			if depth--; depth == 0 {
+				return rest[i+1:]
+			}
+		}
+	}
+	return rest
 }
 
 // PostAcceptPaths reads the Post-accept paths globs from the profile; nil means none are allowed.
@@ -562,6 +577,9 @@ func preShip(taskDir, profile string, stderr io.Writer) (sc report.StopCheck, su
 		func() []string {
 			var problems []string
 			sc, problems = report.AcceptCheck(taskDir, stderr, false)
+			if len(problems) == 0 && sc.Head == "" && !leadCommits(taskDir) {
+				problems = []string{"stop-check.json has no head, so what was accepted is unknown; the executor must commit its work and claim completion again"}
+			}
 			accepted = len(problems) == 0
 			return append(report.ReportProblems(taskDir, nil, true, ""), problems...)
 		},
@@ -572,7 +590,7 @@ func preShip(taskDir, profile string, stderr io.Writer) (sc report.StopCheck, su
 			}
 			return []string{"the executor reports status " + status + "\n" + summary}
 		},
-		func() []string { return one(gate.ReviewGate(taskDir, sc.Head, !accepted || sc.Head == "" || sc.Dirty)) },
+		func() []string { return one(gate.ReviewGate(taskDir, sc.Head, !accepted || headRuleOff(taskDir, sc))) },
 		func() []string { return one(gate.CritiqueRefusal(taskDir)) },
 		func() []string { return one(stackRefusal(taskDir)) }, // ship_stack.go
 	}
@@ -589,6 +607,23 @@ func preShip(taskDir, profile string, stderr io.Writer) (sc report.StopCheck, su
 	}
 	return sc, summary, reasons, len(all)
 }
+
+// leadCommits: the brief says exactly Mode: subagent, whose work the lead commits after the stop check. Any other executor
+// commits itself; a brief that cannot be read or names no mode is held to the head rule too.
+func leadCommits(taskDir string) bool {
+	brief, _ := os.ReadFile(filepath.Join(taskDir, "brief.md"))
+	m := report.ModeRe.FindSubmatch(brief)
+	return m != nil && string(m[1]) == "subagent"
+}
+
+// headRuleOff: the stop check saw no commit that holds all the work, and the lead makes one after it. Otherwise only the
+// accepted head ships: a stray untracked file (dirty) is no reason to let another head through (2026-12-24).
+func headRuleOff(taskDir string, sc report.StopCheck) bool {
+	return (sc.Head == "" || sc.Dirty) && leadCommits(taskDir)
+}
+
+// dirtyNote is said when a dirty stop check leaves the head rule on.
+const dirtyNote = "the executor's tree had uncommitted changes at the stop check; only the accepted head ships"
 
 // leadCheckRefusals are the lead checks without a pass on head, the commit of the task in taskDir that Ship command merge or
 // pr-merge would ship: they run no script that could read the records, as a project's own ship command can. notes are the
@@ -729,15 +764,17 @@ func shipPR(args []string, base string, stdout, stderr io.Writer) int {
 		}
 	}
 	var postAccept *postAcceptRecord
+	headOff := !noTask && headRuleOff(taskDir, sc)
 	if !noTask {
-		dirty := sc.Dirty
-		if sc.Head == "" {
-			dirty = true
+		switch {
+		case headOff && sc.Head == "":
 			fmt.Fprintln(stderr, "note: stop-check.json has no head (written by an older binary); treated as an uncommitted tree, the head rule is skipped")
-		} else if dirty {
+		case headOff:
 			fmt.Fprintln(stderr, "note: the executor's tree had uncommitted changes at the stop check (the lead commits afterwards); the head rule is skipped")
+		case sc.Dirty:
+			fmt.Fprintln(stderr, "note: "+dirtyNote)
 		}
-		if !dirty && head != sc.Head {
+		if !headOff && head != sc.Head {
 			globs, regen := PostAcceptPaths(profilePath), regenPath(profilePath)
 			if len(globs) == 0 && regen == "" {
 				fmt.Fprintf(stdout, "not accepted, nothing was run: the pull request head is %s but the accepted work is at %s; the executor must claim completion again on the new head\n", head, sc.Head)
@@ -778,7 +815,7 @@ func shipPR(args []string, base string, stdout, stderr io.Writer) int {
 	var env []string
 	if !noTask { // a project's script reads the lead checks' records as $HORDE_TASK_DIR/preship/<check>.json
 		env = []string{"HORDE_TASK_DIR=" + taskDir, "HORDE_HEAD=" + sc.Head}
-		if !sc.Dirty { // else the lead commits work after sc.Head that no carried check saw
+		if !headOff { // else the lead commits work after sc.Head that no carried check saw
 			if err := gate.CarryLeadChecks(taskDir, main, sc.Head, PostAcceptPaths(profilePath)); err != nil {
 				fmt.Fprintf(stderr, "horde: warning: a lead check's pass is not carried to the accepted head: %v\n", err) // the script finds no record and decides
 			}

@@ -3,6 +3,7 @@ package horde
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path"
 	"path/filepath"
@@ -167,6 +168,48 @@ func beckDenies(main, profile string, code, open []string) ([]string, error) {
 	return deny, nil
 }
 
+// beckBuildNames are the usual build, dependency and cache directories, which nobody opens to a dispatcher.
+var beckBuildNames = []string{"__pycache__", "node_modules", "bower_components", "vendor", "venv", "env", "virtualenv", "build", "dist", "out", "target", "bin", "obj", "tmp", "cache", "coverage", "htmlcov", "*.egg-info"}
+
+// beckIgnoredDirs are the top-level directories of the main checkout that git ignores and that hold no tracked file,
+// minus those the plan's Code dirs or Open dirs name (a sub-path of one too), names with a leading dot or one a profile
+// list cannot hold, and beckBuildNames.
+func beckIgnoredDirs(p beckPlan) ([]string, error) {
+	// --directory names a directory git ignores whole as "name/", and lists one with a tracked file by what is in it
+	entries, err := gitZ(p.main, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory")
+	if err != nil {
+		return nil, err
+	}
+	listed := append(append([]string{}, p.code...), p.open...)
+	var out []string
+	for _, e := range entries {
+		n, dir := strings.CutSuffix(e, "/")
+		if dir && !strings.Contains(n, "/") && !strings.HasPrefix(n, ".") && safeName(n) &&
+			!beckMatches(beckBuildNames, strings.ToLower(n)) && !beckMatches(beckTopLevel(listed), n) && !beckHolds(n, listed) {
+			out = append(out, n)
+		}
+	}
+	return out, nil
+}
+
+// beckIgnoredLine prints, for horde dispatcher --on, the one line that names beckIgnoredDirs (ten at most) and the
+// command that opens one; it asks nothing.
+func beckIgnoredLine(p beckPlan, stdout io.Writer) {
+	dirs, err := beckIgnoredDirs(p)
+	if err != nil {
+		fmt.Fprintf(stdout, "dispatcher: warning: the ignored directories closed to the dispatcher are not known: %v\n", err)
+	}
+	if len(dirs) == 0 {
+		return
+	}
+	names := strings.Join(dirs[:min(10, len(dirs))], ", ")
+	if len(dirs) > 10 {
+		names += fmt.Sprintf(" and %d more", len(dirs)-10)
+	}
+	fmt.Fprintf(stdout, "closed to the dispatcher, not tracked by git: %s; open one with horde profile set \"Open dirs\" \"%s\"\n",
+		names, listValue(append(slices.Clone(p.open), "<dir>")))
+}
+
 // beckUnclassified are the tracked top-level entries (from the index, git ls-files -s) that no top-level Code dirs or
 // Open dirs entry matches, in index order, each with whether the index holds it as a regular file or as a directory
 // (tracked paths under it).
@@ -310,17 +353,7 @@ func beckOthers(main string, ownDirs []string) ([]string, error) {
 	return out, nil
 }
 
-// beckContains tells whether p is dir or lies under it, compared by file identity where both exist.
-func beckContains(dir, p string) bool {
-	for p = repo.RealPath(p); ; p = filepath.Dir(p) {
-		if repo.SamePath(dir, p) {
-			return true
-		}
-		if p == filepath.Dir(p) {
-			return false
-		}
-	}
-}
+func beckContains(dir, p string) bool { return repo.Within(dir, p) }
 
 // beckHolds tells whether one of paths lies strictly under d.
 func beckHolds(d string, paths []string) bool {

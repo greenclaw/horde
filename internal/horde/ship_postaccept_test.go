@@ -268,7 +268,7 @@ func TestStopCheckHeadAcceptsOnlyFullObjectIDs(t *testing.T) {
 		strings.Repeat("a", 39): false, strings.Repeat("a", 41): false, strings.Repeat("a", 63): false,
 		strings.Repeat("a", 65): false, strings.Repeat("A", 40): false,
 	} {
-		stopCheckWith(t, taskDir, `"head": "`+head+`"`)
+		stopCheckWith(t, taskDir, `"checked_at": "2020-01-01T00:00:00Z", "head": "`+head+`"`)
 		code, out := horde(t, "report", "check", "--accept", "--no-ledger", taskDir)
 		if refused := strings.Contains(out, "head is not a commit id"); refused == ok || ok && code != 0 {
 			t.Errorf("head of %d x %q: %d %s", len(head), head[:1], code, out)

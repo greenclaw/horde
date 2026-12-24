@@ -83,6 +83,7 @@ func TestShipNeedsReviewOnAcceptedHead(t *testing.T) {
 	if code, out := horde(t, "ship", taskDir, "7"); code != 1 || !strings.Contains(out, "accepted head "+head) {
 		t.Fatalf("%d %s", code, out)
 	}
+	taskMode(t, taskDir, "subagent")
 	stopCheckWith(t, taskDir, `"head": "`+head+`", "dirty": true`) // head rule skipped: any record suffices
 	if code, out := horde(t, "ship", taskDir, "7"); code != 0 {
 		t.Fatalf("dirty: %d %s", code, out)
@@ -135,6 +136,7 @@ func TestShipRefusesTamperedReviewRecords(t *testing.T) {
 
 func TestReviewWithHeadlessStopCheck(t *testing.T) {
 	_, taskDir, _ := shipFixture(t, shipLabel+"echo DONE")
+	taskMode(t, taskDir, "subagent") // a session-mode task without a head is refused
 	testkit.SetPackageReview(t, taskDir, pkgDev)
 	stopCheckWith(t, taskDir, "")
 	if code, out := horde(t, "review", taskDir, "dev-review-gate", testkit.ReviewFile(t, "x")); code != 0 {

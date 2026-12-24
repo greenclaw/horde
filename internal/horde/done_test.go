@@ -41,6 +41,7 @@ type doneRig struct {
 	t                                    *testing.T
 	main, tree, task, fake, head, branch string
 	start                                string // main when the task was cut: the brief's Base commit
+	dirtyClaim                           bool   // shipLocal's stop check saw uncommitted files
 }
 
 func newDoneRig(t *testing.T) *doneRig {
@@ -86,7 +87,7 @@ esac
 		"agent-deck": `echo "agent-deck $*" >> "$FAKE/log"
 [ "$1" != -p ] || shift 2
 case "$1 $2" in
-` + testkit.DeckProfileCase + `"list --json") [ "$3" = -all ] && [ -z "$FAKE_LIST_FAIL" ] || { echo "$FAKE_LIST_FAIL" >&2; exit 1; }; ` + testkit.CatWithSelf(`"$FAKE/sessions.json"`) + ` ;;
+` + testkit.DeckProfileCase + `"list --json") [ "$3" = -all ] || [ ! -e "$FAKE/rows.json" ] || { cat "$FAKE/rows.json"; exit 0; }; [ "$3" = -all ] && [ -z "$FAKE_LIST_FAIL" ] || { echo "$FAKE_LIST_FAIL" >&2; exit 1; }; ` + testkit.CatWithSelf(`"$FAKE/sessions.json"`) + ` ;;
 "session stop") [ -z "$FAKE_DIRTY_ON_STOP" ] || echo late > "$FAKE_TREE/late.txt"
   [ -z "$FAKE_STOP_FAIL" ] || { echo "Error: session 'T1' is not running" >&2; exit 1; } ;;
 "remove "*) [ -z "$FAKE_REMOVE_FAIL" ] || { echo "remove refused" >&2; exit 1; }
@@ -135,6 +136,11 @@ func (r *doneRig) session(id, title, path, claude, profile string) string {
 
 func (r *doneRig) sessions(s ...string) {
 	testkit.Write(r.t, filepath.Join(r.fake, "sessions.json"), "["+strings.Join(s, ",")+"]")
+}
+
+// rows gives session ad-2 a status in its profile's own listing.
+func (r *doneRig) rows(status string) {
+	testkit.Write(r.t, filepath.Join(r.fake, "rows.json"), fmt.Sprintf(`[{"id":"lead-1"},{"id":"ad-2","status":%q,"status_source":"live"}]`, status))
 }
 
 func (r *doneRig) shipped(pr int) {
@@ -462,6 +468,10 @@ func TestDoneRefusals(t *testing.T) {
 		"another session shares the tree": {func(t *testing.T, r *doneRig) {
 			r.sessions(r.session("ad-1", "T1", r.tree, "claude-1", "default"), r.session("ad-2", "other", r.tree, "claude-2", "default"))
 		}, "ad-2"},
+		"another session below the tree": {func(t *testing.T, r *doneRig) {
+			r.rows("waiting")
+			r.sessions(r.session("ad-1", "T1", r.tree, "claude-1", "default"), r.session("ad-2", "other", filepath.Join(r.tree, "sub"), "claude-2", "default"))
+		}, "ad-2"},
 		"unknown session in the tree": {func(t *testing.T, r *doneRig) { r.sessions(r.session("ad-2", "other", r.tree, "claude-2", "default")) }, "ad-2"},
 		"empty session id requires the task title": {func(t *testing.T, r *doneRig) {
 			r.stopCheck("", r.tree)
@@ -513,6 +523,17 @@ func TestDoneRefusals(t *testing.T) {
 			}
 			r.untouched(name, out)
 		})
+	}
+}
+
+// A stopped session below the tree holds nothing there.
+func TestDoneIgnoresAStoppedSessionBelowTheTree(t *testing.T) {
+	r := newDoneRig(t)
+	r.shipped(7)
+	r.rows("stopped")
+	r.sessions(r.session("ad-1", "T1", r.tree, "claude-1", "default"), r.session("ad-2", "other", filepath.Join(r.tree, "sub"), "claude-2", "default"))
+	if code, out := horde(t, "done", r.task); code != 0 || r.hasTree() || strings.Contains(r.log(), "remove ad-2") {
+		t.Errorf("%d %s", code, out)
 	}
 }
 

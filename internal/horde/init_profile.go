@@ -548,6 +548,10 @@ func shellStepIssue(cmd string) string {
 			depth--
 			continue
 		}
+		// a single & (dash reads &> as one) runs the command before it in the background, in parentheses too: its failure is lost
+		if c == '&' && (i == 0 || !strings.ContainsRune("&><", rune(cmd[i-1]))) && !strings.HasPrefix(cmd[i:], "&&") {
+			return "compound shell"
+		}
 		if depth > 0 {
 			continue
 		}
@@ -563,11 +567,6 @@ func shellStepIssue(cmd string) string {
 				}
 				i++
 				continue
-			}
-			prevRedir := i > 0 && (cmd[i-1] == '>' || cmd[i-1] == '<')
-			nextRedir := i+1 < len(cmd) && cmd[i+1] == '>'
-			if !prevRedir && !nextRedir {
-				return "compound shell"
 			}
 			cur.WriteByte(c)
 			inWord = true

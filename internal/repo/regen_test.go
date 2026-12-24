@@ -56,3 +56,21 @@ func TestGitConfigEnv(t *testing.T) {
 		t.Error("a count that is not a number passed")
 	}
 }
+
+// Each side of the arrow is unquoted by itself, the command only of backticks: in them sh would run the command and then
+// its output as a second one, while other quotes mean to sh what the owner's window shows.
+func TestParseRegenerableUnquotesEachPart(t *testing.T) {
+	for v, want := range map[string]Regenerable{
+		"`a.txt` -> `make gen`":     {Path: "a.txt", Command: "make gen"},
+		"`a.txt -> make gen`":       {Path: "a.txt", Command: "make gen"},
+		"a.txt -> \"./my gen\"":     {Path: "a.txt", Command: "\"./my gen\""}, // one program path with a space
+		"a.txt -> 'make gen; b'":    {Path: "a.txt", Command: "'make gen; b'"},
+		"`a.txt` -> `make \"a b\"`": {Path: "a.txt", Command: "make \"a b\""},
+		"a.txt -> \"my gen\" 'x'":   {Path: "a.txt", Command: "\"my gen\" 'x'"},
+		"a.txt -> `a` && echo `b`":  {Path: "a.txt", Command: "`a` && echo `b`"},
+	} {
+		if got, err := ParseRegenerable([]byte("Regenerable: " + v + "\n")); err != nil || got != want {
+			t.Errorf("%s: %+v %v, want %+v", v, got, err, want)
+		}
+	}
+}
