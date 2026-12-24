@@ -55,6 +55,7 @@ type digest struct {
 	Groups        map[string]*group `json:"groups"`  // refusal, denial and Stop-hook groups
 	LedgerRepeats []ledgerRepeat    `json:"ledger_repeats"`
 	Feedback      []feedbackKind    `json:"feedback"`
+	BriefFindings []briefFinding    `json:"brief_findings"` // [brief] findings of the fix rounds in the window
 	Lessons       []lesson          `json:"lessons"`
 	Rounds        []roundsRow       `json:"rounds"` // cumulative, not limited to the window
 	Notes         []string          `json:"notes"`  // what was skipped; none of it holds back the mark
@@ -153,7 +154,7 @@ func collectDigest(d *digest, home, premiseState string) error {
 
 func (d *digest) empty() bool {
 	// rules that still hold are listed next to signals but are not one
-	return d.Totals.Premise+len(d.Groups)+len(d.LedgerRepeats)+len(d.Feedback)+len(d.Lessons) == 0
+	return d.Totals.Premise+len(d.Groups)+len(d.LedgerRepeats)+len(d.Feedback)+len(d.BriefFindings)+len(d.Lessons) == 0
 }
 
 func (d *digest) text() string {
@@ -231,6 +232,15 @@ func (d *digest) text() string {
 			for _, r := range k.Latest {
 				line("  - %s  %s", r.TS, r.Text)
 			}
+		}
+	}
+	if len(d.BriefFindings) > 0 { // above the lessons: capPrompt cuts from the bottom
+		line("\n## [brief] findings of fix rounds (%d)", len(d.BriefFindings))
+		for i, f := range d.BriefFindings {
+			if i == 0 || f.Repo != d.BriefFindings[i-1].Repo {
+				line("%s", f.Repo)
+			}
+			line("  - %s: %s", f.Task, f.Text)
 		}
 	}
 	if len(d.Lessons) > 0 {
@@ -311,7 +321,7 @@ func RunDigest(args []string, stdout, stderr io.Writer) int {
 		return runTriage(stdout, stderr)
 	}
 	d := &digest{Side: *side, Until: time.Now(), Premise: []premiseRule{}, Groups: map[string]*group{},
-		LedgerRepeats: []ledgerRepeat{}, Feedback: []feedbackKind{}, Lessons: []lesson{}, Rounds: []roundsRow{}, Notes: []string{}}
+		LedgerRepeats: []ledgerRepeat{}, Feedback: []feedbackKind{}, BriefFindings: []briefFinding{}, Lessons: []lesson{}, Rounds: []roundsRow{}, Notes: []string{}}
 	var err error
 	if *until != "" {
 		if d.Until, err = time.Parse(time.RFC3339, *until); err != nil {
