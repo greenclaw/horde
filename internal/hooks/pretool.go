@@ -120,12 +120,13 @@ func agentRefusal(input map[string]any, cwd, main string, types []string) (strin
 }
 
 // briefPaths are the paths behind each "Brief:" of a prompt. A relative one starts at the main checkout, else at cwd. A
-// match that holds a space counts only when the file is there: it may be a sentence that ends in another path.
+// match that is no file is dropped when it may be a sentence that ends in another path (a space in it, the main checkout's
+// own path aside) or only quotes the form ("<path>/brief.md", ".../brief.md").
 func briefPaths(prompt, cwd, main string) []string {
 	var paths []string
 	for _, m := range briefLineRe.FindAllStringSubmatch(prompt, -1) {
 		path := m[1]
-		if strings.ContainsAny(path, " \t") && !exists(path) {
+		if (strings.ContainsAny(strings.TrimPrefix(path, main+"/"), " \t<") || strings.Contains(path, "...")) && !exists(path) {
 			continue
 		}
 		if !filepath.IsAbs(path) {
@@ -168,7 +169,7 @@ func modelPinned(name, cwd string) bool {
 	} else {
 		for d := filepath.Clean(cwd); ; d = filepath.Dir(d) {
 			dirs = append(dirs, filepath.Join(d, ".claude", "agents"))
-			if repo.FileExists(filepath.Join(d, ".git")) || filepath.Dir(d) == d {
+			if exists(filepath.Join(d, ".git")) || filepath.Dir(d) == d {
 				break
 			}
 		}

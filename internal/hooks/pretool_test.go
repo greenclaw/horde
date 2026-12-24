@@ -56,6 +56,10 @@ func TestPreToolWhichCallsAreExecutors(t *testing.T) {
 		{"none", "Explore", "Check BRIEF against the code", ""},
 		{"none", "Explore", "Brief: read docs/a.md, then BRIEF", ""},
 		{"none", "Explore", "Brief: /docs/a.md, then BRIEF", ""},
+		{"none", "Explore", "Is the form `Brief: <path>/brief.md` documented?", ""},
+		{"none", "Explore", "Quote the line Brief: .../brief.md", ""},
+		{"none", "Explore", "Quote the line Brief: /main/.horde/tasks/<ID>/brief.md", ""},
+		{"implementer", "implementer", "Brief: <path>/brief.md", "no model"},
 		{"TODO, e.g. implementer", "implementer", "go", ""},
 		{"implementer", "implementer", "go", "no model"},
 		{"`other`, implementer (small fixes)", "implementer", "go", "no model"},
@@ -89,6 +93,7 @@ func TestPreToolBrief(t *testing.T) {
 		"every line counts":  {"Brief: BRIEF\nBrief: .horde/tasks/T3/brief.md", nil, "Methodology"},
 		"no brief":           {"go", nil, "no \"Brief: <path>\" line"},
 		"only cited":         {"go, see BRIEF", nil, "no \"Brief: <path>\" line"},
+		"only a placeholder": {"Brief: <path>/brief.md", nil, "no \"Brief: <path>\" line"},
 		"missing file":       {"Brief: .horde/tasks/T9/brief.md", nil, ".horde/tasks/T9/brief.md does not exist"},
 		"shell variable":     {"Brief: $MAIN/.horde/tasks/T1/brief.md", nil, "$MAIN/.horde/tasks/T1/brief.md does not exist"},
 		"home directory":     {"Brief: ~/.horde/tasks/T1/brief.md", nil, "does not exist"},
@@ -136,6 +141,14 @@ func TestPreToolPathWithASpace(t *testing.T) {
 	if got := preToolDeny(t, spaced, in); got != "" {
 		t.Error(got)
 	}
+	testkit.Write(t, filepath.Join(spaced, ".horde", "profile.md"), "Executor agent types: none\n")
+	missing := filepath.Join(spaced, ".horde", "tasks", "T9", "brief.md")
+	if got := preToolDeny(t, spaced, map[string]any{"model": "opus", "prompt": "Task T9: go. Brief: " + missing}); !strings.Contains(got, missing+" does not exist") {
+		t.Errorf("missing brief: %q", got)
+	}
+	if got := preToolDeny(t, spaced, map[string]any{"prompt": "Brief: " + spaced + "/docs/a.md, then " + missing}); got != "" {
+		t.Errorf("a sentence: %q", got)
+	}
 }
 
 func TestPreToolEndedTask(t *testing.T) {
@@ -174,6 +187,9 @@ func TestPreToolModelPinnedByTheDefinition(t *testing.T) {
 	put(def("inherits", "opus"), claude, "agents", "inherits.md") // the project's own definition wins
 	put(def("user", "haiku"), claude, "agents", "user.md")
 	put("---\nname: bare\n---\nmodel: opus\n", claude, "agents", "bare.md")
+	above := filepath.Dir(mainDir) // outside the repository: neither pins a model nor hides the user's definition
+	put(def("above", "opus"), above, ".claude", "agents", "above.md")
+	put(def("user", "inherit"), above, ".claude", "agents", "user.md")
 	put(def("impl", "opus"), claude, "plugins", "cache", "market", "plug", "1.0", "agents", "impl.md")
 	put(def("linked", "opus"), claude, "shared", "linked.md")
 	if err := os.MkdirAll(filepath.Join(mainDir, "sub", ".claude"), 0o755); err != nil {
@@ -187,7 +203,7 @@ func TestPreToolModelPinnedByTheDefinition(t *testing.T) {
 	}
 	put(def("two", "opus"), claude, "plugins", "cache", "market", "plug", "1.0", "agents", "two.md")
 	put("---\nname: two\n---\n", claude, "plugins", "cache", "market", "plug", "2.0", "agents", "two.md")
-	for agent, pass := range map[string]bool{"plug:two": false, "pinned": true, "file": false, "inherits": false, "user": true, "bare": false, "plug:impl": true, "impl": false, "unknown": false} {
+	for agent, pass := range map[string]bool{"plug:two": false, "pinned": true, "file": false, "inherits": false, "user": true, "bare": false, "above": false, "plug:impl": true, "impl": false, "unknown": false} {
 		got := preToolDeny(t, mainDir, map[string]any{"subagent_type": agent, "prompt": "Brief: " + brief})
 		if pass != (got == "") || !pass && !strings.Contains(got, "no model") {
 			t.Errorf("%s: %q", agent, got)
