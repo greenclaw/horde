@@ -34,10 +34,8 @@ func stackRefusal(taskDir string) string {
 		return unknown(err)
 	}
 	main := filepath.Dir(common)
-	if ShipCommand(filepath.Join(main, ".horde", "profile.md")) == mergeCommand {
-		if origin, err := hasOrigin(main); err == nil && origin {
-			return "" // every form refuses Ship command merge beside an origin remote (shipBuild too), and names the profile line
-		}
+	if mergeBesideOrigin(main) {
+		return ""
 	}
 	p, err := repo.FindParent(context.Background(), main, base, sha)
 	if err == nil && p.Holds { // the whole chain up can be read, and ends
@@ -71,6 +69,16 @@ func stackRefusal(taskDir string) string {
 		return fmt.Sprintf("ship %s first: %s is cut from its branch (when it is merged already: horde done %s)", id, who, p.Dir)
 	}
 	return fmt.Sprintf("task %s shipped %.12s, which does not hold the commit %.12s %s was cut from, and neither does %s: it was rewritten after that: %s", id, p.Head, sha, who, p.Base, rebase)
+}
+
+// mergeBesideOrigin: Ship command merge beside an origin remote, which every form refuses (shipBuild too), naming the
+// profile line; the checks of a stacked task leave the refusal to that.
+func mergeBesideOrigin(main string) bool {
+	if ShipCommand(filepath.Join(main, ".horde", "profile.md")) != mergeCommand {
+		return false
+	}
+	origin, err := hasOrigin(main)
+	return err == nil && origin
 }
 
 // orphanRefusal is stackRefusal for a Base commit that no task here holds. A Base branch gone from origin passes as
