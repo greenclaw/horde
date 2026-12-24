@@ -263,7 +263,7 @@
     ["Improve", "horde digest --triage | --plist", "a daily triage run on the digest, or the LaunchAgent that runs it"],
     ["Other", "horde dispatcher [--name <part>] [--on|--off|--settings-only] [dir] [-- agent-deck launch flags]", "launches an experimental coordinator that cannot write product code; --name starts one more, for a part of the repository"],
     ["Other", "horde version", "the commit the binary was built from"],
-    ["Other", "horde hook post-tool|stop|session-start", "called by Claude Code hooks, not by you"]
+    ["Other", "horde hook pre-tool|post-tool|stop|session-start", "called by Claude Code hooks, not by you"]
   ];
   var groups = $("cmd-groups"), input = $("cmd-filter"), count = $("cmd-count");
   function mark(parent, text, q) {
