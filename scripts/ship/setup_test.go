@@ -1,15 +1,9 @@
 package main
 
 import (
-	"os"
 	"testing"
 
 	"github.com/greenclaw/horde/internal/testkit"
 )
 
-func TestMain(m *testing.M) {
-	root := testkit.Setup()
-	code := m.Run()
-	os.RemoveAll(root)
-	os.Exit(code)
-}
+func TestMain(m *testing.M) { testkit.Main(m) }

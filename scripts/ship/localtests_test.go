@@ -30,6 +30,9 @@ func TestFullTestsRunBeforeTheWaitAndTheMergeNamesTheHead(t *testing.T) {
 	if !strings.Contains(out, "ship: running the full tests here on "+prHead) || strings.Contains(out, "before the install") {
 		t.Errorf("%s", out)
 	}
+	if strings.Count(out, "wait for other heavy runs") != 1 {
+		t.Errorf("the ship does not say that the tests may wait:\n%s", out)
+	}
 }
 
 func TestRedLocalTestsMergeNothing(t *testing.T) {
@@ -182,7 +185,7 @@ func TestNoteAsksOnceAndLooksAtBothWorkflows(t *testing.T) {
 			if strings.Count(out, "ship: NOTE: ") != 2 || !strings.Contains(out, c[1]) || !strings.Contains(out, "ci-macos.yml failed on main") {
 				t.Errorf("%s", out)
 			}
-			for _, wf := range []string{"ci.yml", "ci-macos.yml"} {
+			for _, wf := range []string{"ci.yml", "ci-macos.yml", "ci-serial.yml"} {
 				if n := r.count(fmt.Sprintf(list, wf)); n != 1 {
 					t.Errorf("%d list calls for %s:\n%s", n, wf, strings.Join(r.calls(), "\n"))
 				}

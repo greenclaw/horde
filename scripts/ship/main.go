@@ -341,8 +341,9 @@ func treeOf(dir, rev string) string {
 
 // testFull runs the full tests in the worktree wt: 0 passed, 2 failed (make's output printed), 3 interrupted.
 func testFull(wt string, out io.Writer) int {
+	fmt.Fprintln(out, "ship: the tests may first wait for other heavy runs on this machine (make test-full uses the queue of heavy)")
 	start := now()
-	o, e, c := run("make", "-C", wt, "test-full")
+	o, e, c := run("make", "-C", wt, "test-full") // no time limit: the wait must not end the ship, and go test has its own
 	switch {
 	case ctx.Err() != nil:
 		return 3
@@ -669,10 +670,10 @@ func verdict(stdout, stderr string) (string, int) {
 // noteLimit is how many completed runs back noteMainFailures looks.
 const noteLimit = 10
 
-// noteMainFailures prints one NOTE line for each workflow whose newest telling run on main failed. The macOS run is never
-// waited for, so this is where its failure shows. A run no runner took, or a cancelled one, tells nothing and is passed over.
+// noteMainFailures prints one NOTE line for each workflow whose newest telling run on main failed. The macOS run and the
+// one that keeps all tests of a package in one process are never waited for, so this is where their failure shows. A run no runner took, or a cancelled one, tells nothing and is passed over.
 func noteMainFailures(slug string, out io.Writer) {
-	for _, wf := range []string{"ci.yml", "ci-macos.yml"} {
+	for _, wf := range []string{"ci.yml", "ci-macos.yml", "ci-serial.yml"} {
 		if note := mainFailure(slug, wf); note != "" {
 			fmt.Fprintf(out, "ship: NOTE: %s\n", note)
 		}

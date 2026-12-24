@@ -282,6 +282,7 @@ func TestGateRunsOnePhasePerRun(t *testing.T) {
 	}
 
 	// a claim on the same head after the round: the executor answered without a commit, the lead reads it
+	r.claim(2 * time.Second)
 	if code, out, last = r.gate(); code != 3 || last != "gate: lead decides (the executor claimed again without a commit after fix-round-1.md; read its answers)" || len(r.runs()) != 3 {
 		t.Fatalf("further run: %d %s", code, out)
 	}

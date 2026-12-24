@@ -62,7 +62,7 @@ case "$1 $2" in
 "session set-parent")
   [ -z "$FAKE_PARENT_FAIL" ] || { echo "set-parent failed" >&2; exit 1; } ;;
 "session send")
-  [ -z "$FAKE_SEND_BLOCK" ] || exec sleep 1
+  [ -z "$FAKE_SEND_BLOCK" ] || exec sleep 30
   [ -z "$FAKE_SEND_FAIL" ] || { echo "composer occupied: holds unsent text" >&2; exit 1; } ;;
 *) exit 2 ;;
 esac
@@ -301,7 +301,7 @@ func TestAdoptSendTimeoutDoesNotRetry(t *testing.T) {
 		t.Fatalf("send timeout %v must exceed agent-deck's readiness wait", adoptSendTimeout)
 	}
 	old := adoptSendTimeout
-	adoptSendTimeout = 20 * time.Millisecond
+	adoptSendTimeout = 2 * time.Second // enough for a busy machine to start the fake, which then blocks
 	t.Cleanup(func() { adoptSendTimeout = old })
 	t.Setenv("FAKE_SEND_BLOCK", "1")
 	code, out := horde(t, "adopt", r.task, "worker")

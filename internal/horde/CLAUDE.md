@@ -52,6 +52,10 @@ CLI router, repository setup, dispatcher sandbox, owner consent windows, cross-p
 - `horde launch` and `horde adopt` print `reportMissingIDs` only after session creation/adoption; `reportGlobs` goes to stderr for `launch` and stdout for `adopt`.
 - `ownerNote` appends a dispatcher-only note when `HORDE_BECK_REPO` is set: `launch` uses it on `git worktree` cleanup commands, `spawn` on its `agent-deck session send` repeat commands.
 
+## Tests
+
+`TestMain` is `testkit.Main`: a plain full run deals the tests out to several processes side by side (`HORDE_TEST_PROCS`), so no test may count on another one having run before it or on a path or name outside its own temporary directories.
+
 ## Names tests override
 
 - `stdin` (`main.go`)

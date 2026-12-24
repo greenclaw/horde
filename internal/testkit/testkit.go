@@ -16,8 +16,11 @@ import (
 	"testing"
 )
 
-// TestRoot holds what Setup and the helpers build once per run.
+// TestRoot holds what Setup and the helpers build once per process.
 var TestRoot string
+
+// exeDir holds the scripts of Executable; the child processes of Main share one.
+var exeDir string
 
 // RealEnv is the whole environment as Setup found it, before it isolated HOME, CLAUDE_CONFIG_DIR, the XDG dirs,
 // git and HORDE_HOME. Only opt-in live tests (HORDE_LIVE_*), which drive the owner's real agent-deck, may use it.
@@ -26,12 +29,24 @@ var RealEnv []string
 // Setup is the start of every TestMain: a temporary HORDE_HOME (no test may write the real data dir), a temporary
 // HOME and CLAUDE_CONFIG_DIR (no test may read or write the real home or Claude config: on 2026-12-13 a test run
 // linked the real ~/.claude/skills/delegate into a temp dir), hermetic git and the repository template Repo copies.
-// The caller removes the returned root after m.Run.
+// The caller removes the returned root after m.Run. In a child process of Main the root is the directory its parent gave
+// it, and the temporary files of the tests go there too: the parent removes them when it had to kill the child.
 func Setup() (root string) {
+	root = os.Getenv(childEnv)
+	os.Unsetenv(childEnv)
 	RealEnv = os.Environ()
-	root, err := os.MkdirTemp("", "horde-test-")
-	if err != nil {
-		panic(err)
+	child := root != ""
+	if !child {
+		var err error
+		if root, err = os.MkdirTemp("", "horde-test-"); err != nil {
+			panic(err)
+		}
+	} else {
+		tmp := filepath.Join(root, "tmp")
+		if err := os.Mkdir(tmp, 0o700); err != nil {
+			panic(err)
+		}
+		os.Setenv("TMPDIR", tmp)
 	}
 	home := filepath.Join(root, "home") // no test may write the real data dir
 	if err := os.Mkdir(home, 0o700); err != nil {
@@ -39,7 +54,10 @@ func Setup() (root string) {
 	}
 	os.Setenv("HORDE_HOME", home)
 	isolateHome(filepath.Join(root, "userhome"))
-	TestRoot = filepath.Join(root, "shared") // what is built once per run, outside the data dir tests read
+	TestRoot = filepath.Join(root, "shared") // what is built once per process, outside the data dir tests read
+	if exeDir = filepath.Join(TestRoot, "exe"); child {
+		exeDir = filepath.Join(filepath.Dir(root), "exe")
+	}
 	hermeticGit(TestRoot)
 	repoTemplate = buildRepo()
 	return root
@@ -67,6 +85,7 @@ func isolateHome(dir string) {
 	// config); with them unset every such dir falls under the new HOME.
 	for _, k := range []string{"XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME",
 		"HORDE_BECK_REPO",         // tests run from a beck must not take its refusals and notes
+		"HORDE_HEADLESS",          // it would silence the session-start hook under test
 		"AGENTDECK_INSTANCE_ID"} { // a fake agent-deck does not list the session the tests run in
 		os.Unsetenv(k)
 	}
@@ -383,20 +402,21 @@ const GateClean = "No findings.\nVerdict: ship\nVerified: the change"
 
 // Executable puts a script at path. The first run of a newly written executable costs about 90 ms on macOS (the system
 // assesses each new file), a hard link to a file that already ran costs nothing extra, so every text is written once
-// per test run under TestRoot and linked from there. The shared copy is read-only: a test that rewrote a fake in place
+// per test run in exeDir and linked from there. The shared copy is read-only: a test that rewrote a fake in place
 // would change it for every later test, so such a rewrite fails instead; call Executable again to replace a fake.
 func Executable(t *testing.T, path, text string) {
 	t.Helper()
 	h := sha256.Sum256([]byte(text))
-	shared := filepath.Join(TestRoot, "exe", hex.EncodeToString(h[:]))
+	shared := filepath.Join(exeDir, hex.EncodeToString(h[:]))
 	if _, err := os.Stat(shared); err != nil {
 		if err := os.MkdirAll(filepath.Dir(shared), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(shared+".tmp", []byte(text), 0o555); err != nil {
+		tmp := fmt.Sprintf("%s.%d", shared, os.Getpid()) // another process may write the same text now
+		if err := os.WriteFile(tmp, []byte(text), 0o555); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Rename(shared+".tmp", shared); err != nil {
+		if err := os.Rename(tmp, shared); err != nil {
 			t.Fatal(err)
 		}
 	}

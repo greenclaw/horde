@@ -22,3 +22,5 @@ cd horde
 make install        # runs go test, builds bin/horde, copies it to ~/.local/bin/horde
 horde install       # inside the clone it links skills/delegate, so your edits apply at once
 ```
+
+A plain `go test ./...` deals the tests of the slow packages out to several processes. `HORDE_TEST_PROCS=<n>` sets how many (default 6, at most the number of CPUs); 1 runs them one after another in one process, as does any flag that selects tests, such as `-run`.
