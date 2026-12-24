@@ -91,7 +91,7 @@ Horde also needs the programs below. `horde install` names each one it does not 
 | [agent-deck](https://github.com/asheshgoplani/agent-deck), tmux | launching and messaging executor sessions |
 | sqlite3 | only for `horde status` on Antigravity executors |
 
-`horde install` writes the `delegate` skill to `<claude dir>/skills/delegate` and merges the six hooks below into `<claude dir>/settings.json` (`<claude dir>` is `--claude-dir`, else `$CLAUDE_CONFIG_DIR`, else `~/.claude`). A binary that is not on your `PATH` is copied to `~/.local/bin` (or `--dir`). Your other settings and hooks stay, a changed settings file is backed up next to it first, and a skill you edited is moved to `skill-backup/` in Horde's data directory before the new one takes its place. It writes no settings, and prints the hooks instead, with `--print-only`, when the settings file is not a JSON object, and when your managed settings set `allowManagedHooksOnly`.
+`horde install` writes the `delegate` skill to `<claude dir>/skills/delegate` and the two review workflows (`plan-review-gate` critiques a plan before the work, `dev-review-gate` reviews the finished change) to `<claude dir>/workflows/`, and merges the six hooks below into `<claude dir>/settings.json` (`<claude dir>` is `--claude-dir`, else `$CLAUDE_CONFIG_DIR`, else `~/.claude`). A binary that is not on your `PATH` is copied to `~/.local/bin` (or `--dir`). Your other settings and hooks stay, a changed settings file is backed up next to it first, and a skill or workflow you edited is moved to `skill-backup/` or `workflow-backup/` in Horde's data directory before the new one takes its place. It writes no settings, and prints the hooks instead, with `--print-only`, when the settings file is not a JSON object, and when your managed settings set `allowManagedHooksOnly`.
 
 <details>
 <summary>The six hooks it registers</summary>
@@ -136,7 +136,7 @@ From Launch on, the lead session runs these. `<task>` is a task directory such a
 
 | Stage | Command | What it does |
 |---|---|---|
-| Set up | `horde install` | installs the binary and the `delegate` skill, writes the hooks into the Claude Code user settings |
+| Set up | `horde install` | installs the binary, the `delegate` skill and the two review workflows, writes the hooks into the Claude Code user settings |
 | | `horde init [dir]`, `horde init --all` | installs or updates `.horde/` in a repository |
 | Launch | `horde launch <task> --harness claude\|kimi` | starts the executor session from the brief |
 | | `horde adopt <task> <session>` | makes a fresh Claude session you started the executor; refuses an incomplete brief or a task that already has an executor |

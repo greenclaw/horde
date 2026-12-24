@@ -347,12 +347,12 @@ const remoteNotChecked = "not checked: settings an organisation pushes from the 
 
 // runInstall handles `horde install [--dir <bin-dir>] [--claude-dir <claude-dir>] [--print-only]` from any directory.
 // It copies the running binary into --dir (default ~/.local/bin), or without --dir leaves a `horde` already on PATH
-// (such as go install) in place and points the hooks there; installs the delegate skill (installSkill); and merges
+// (such as go install) in place and points the hooks there; copies the delegate skill and the review workflows (installShipped); and merges
 // horde's six hooks (hordeHooks: 10 s timeout, 60 s for stop) into <claude dir>/settings.json (--claude-dir, else
 // repo.ClaudeConfigDir). A settings file that is not a JSON object or has invalid hooks fails with the snippet printed
 // and exit 1 before the binary is copied. When managed settings or a macOS configuration-profile plist sets
 // allowManagedHooksOnly true, it writes no settings and prints the snippet for the administrator (exit 0); an
-// unreadable managed file is named and hooks are written anyway. --print-only still installs the binary and skill,
+// unreadable managed file is named and hooks are written anyway. --print-only still installs the binary, skill and workflows,
 // writing no settings. Every exit 0 run ends with pathNote (when needed), checkPrograms lines, and the next command.
 func runInstall(args []string, stdout, stderr io.Writer) int {
 	home, err := os.UserHomeDir()
@@ -445,10 +445,17 @@ func runInstall(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
-	// The skill first: when an edited one cannot be backed up, the binary is not replaced either.
-	if err := installSkill(filepath.Join(claudeDir, "skills", "delegate"), stdout); err != nil {
+	// The skill and the workflows first: when an edited one cannot be backed up, the binary is not replaced either.
+	items, err := shippedItems()
+	if err != nil {
 		fmt.Fprintln(stderr, "horde:", err)
 		return 1
+	}
+	for _, it := range items {
+		if err := installShipped(it, claudeDir, stdout); err != nil {
+			fmt.Fprintln(stderr, "horde:", err)
+			return 1
+		}
 	}
 	if stays {
 		fmt.Fprintf(stdout, "binary stays at:  %s\n", binDst)
