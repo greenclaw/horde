@@ -123,8 +123,8 @@ func TestInstallCopiesTheSkill(t *testing.T) {
 		t.Errorf("stdout does not name %s:\n%s", dst, out)
 	}
 	wantCurrentSkill(t, dst)
-	if got := hookCommands(t, filepath.Join(claudeDir, "settings.json")); len(got) != 5 {
-		t.Errorf("hooks = %v, want five events", got)
+	if got := hookCommands(t, filepath.Join(claudeDir, "settings.json")); len(got) != 6 {
+		t.Errorf("hooks = %v, want six events", got)
 	}
 	// an older version's copy nobody edited is replaced whole, the file this version no longer has included
 	olderSkill(t, dst)
@@ -227,8 +227,8 @@ func TestInstallLeavesAForeignOrDeadLink(t *testing.T) {
 			if now, _ := os.Readlink(dst); now != link {
 				t.Errorf("link %q -> %q", link, now)
 			}
-			if got := hookCommands(t, filepath.Join(claudeDir, "settings.json")); len(got) != 5 {
-				t.Errorf("hooks = %v, want five events", got)
+			if got := hookCommands(t, filepath.Join(claudeDir, "settings.json")); len(got) != 6 {
+				t.Errorf("hooks = %v, want six events", got)
 			}
 		})
 	}

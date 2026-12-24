@@ -194,22 +194,39 @@ var (
 		`--[\w-]*(?:token|secret|password|api-?key)\s+|\b(?:bearer|basic|password\s+(?:is|was))\s+|[?&][\w-]*sig(?:nature)?=)` +
 		`(?:"[^"]*"|'[^']*'|\\"(?:[^"\\]|\\[^"])*\\"|[^\s"',;&|()<>{}$\\][^\s"',;&|()<>{}\\]*)`)
 	// key shapes that need no name (the last one: a Telegram bot token), and the password of a URL
-	tokenRe   = regexp.MustCompile(`\b(?:sk-[\w-]{20,}|gh[pousr]_\w{30,}|github_pat_\w{30,}|xox[abprs]-[\w-]{10,}|AKIA[0-9A-Z]{16}|eyJ[\w-]{8,}\.[\w-]+\.[\w-]+)|[0-9]{8,10}:[\w-]{35}`)
-	urlPassRe = regexp.MustCompile(`(://[^/\s:@'"]+:)[^/\s@'"]+@`)
+	tokenRe     = regexp.MustCompile(`\b(?:sk-[\w-]{20,}|gh[pousr]_\w{30,}|github_pat_\w{30,}|xox[abprs]-[\w-]{10,}|AKIA[0-9A-Z]{16}|eyJ[\w-]{8,}\.[\w-]+\.[\w-]+)|[0-9]{8,10}:[\w-]{35}`)
+	urlPassRe   = regexp.MustCompile(`(://[^/\s:@'"]+:)[^/\s@'"]+@`)
+	plainWordRe = regexp.MustCompile(`^[A-Za-z]+$`)
 )
 
-// maskSecrets hides what reads as a secret in a command or a [brief] finding: both go to stdout, a model and feedback rows.
+// maskSecrets hides what reads as a secret in a command or a text: all go to stdout, a model and feedback rows.
 // ponytail: known shapes only; a secret under another name or in prose stays.
 func maskSecrets(s string) string {
+	return maskNamed(s, func(string, string, string) bool { return false })
+}
+
+// maskLabel is maskSecrets for the reason in a group's name: a word of letters after "name: " that leads into a
+// backtick span, as in "token: bare `==`", is the reason's wording and stays.
+func maskLabel(s string) string {
+	return maskNamed(s, func(name, value, rest string) bool {
+		return strings.HasSuffix(strings.TrimRight(name, " \t"), ":") && plainWordRe.MatchString(value) &&
+			strings.HasPrefix(rest, " `")
+	})
+}
+
+func maskNamed(s string, keep func(name, value, rest string) bool) string {
 	var b strings.Builder
 	at := 0
 	for m := secretRe.FindStringSubmatchIndex(s); m != nil; m = secretRe.FindStringSubmatchIndex(s[at:]) {
 		value, end := at+m[3], at+m[1]
 		b.WriteString(s[at:value])
-		if endsQuoted(s, value) { // a search for the name: go on right behind the quote
+		switch {
+		case endsQuoted(s, value): // a search for the name: go on right behind the quote
 			end = value + 1
 			b.WriteString(s[value:end])
-		} else {
+		case keep(s[at+m[2]:value], s[value:end], s[end:]):
+			b.WriteString(s[value:end])
+		default:
 			b.WriteString("…")
 		}
 		at = end
@@ -240,8 +257,8 @@ func endsQuoted(s string, i int) bool {
 	return open == s[i] && strings.IndexByte(" \t\r\n;&|()<>,]}", next) >= 0 || open != 0 && open != s[i] && next == open
 }
 
-func newSample(o occurrence, id, command string) sampleCand {
-	command = maskSecrets(command)
+func newSample(o occurrence, id, command string, hide *regexp.Regexp) sampleCand {
+	command = maskHiding(maskSecrets, hide, command)
 	s := sampleCand{stratum: 2, at: o.at, id: id, command: command, trigger: o.trigger}
 	switch {
 	case slices.ContainsFunc(strings.Split(command, "\n"), heredocRe.MatchString):
@@ -271,7 +288,7 @@ func commandOf(input json.RawMessage) string {
 
 // pickSamples takes up to two heredoc commands, then single-line ones, then other multi-line ones, five in all,
 // the latest first inside each stratum. A sample is the head of the command, then its trigger lines.
-func pickSamples(c []sampleCand, shown func(string) string) []string {
+func pickSamples(c []sampleCand, d *digest) []string {
 	sort.Slice(c, func(i, j int) bool {
 		a, b := c[i], c[j]
 		if a.stratum != b.stratum {
@@ -291,7 +308,7 @@ func pickSamples(c []sampleCand, shown func(string) string) []string {
 			}
 			heredocs++
 		}
-		lines := append([]string{repo.OneLine(s.command, sampleLen)}, triggerLines(s.command, s.trigger, shown)...)
+		lines := append([]string{clip(d.hide, s.command, sampleLen)}, triggerLines(s.command, s.trigger, d.shown)...)
 		if out = append(out, strings.Join(lines, "\n")); len(out) == maxSamples {
 			break
 		}

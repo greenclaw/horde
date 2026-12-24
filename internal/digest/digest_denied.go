@@ -110,9 +110,17 @@ func dropSubstitutions(command string) string {
 	return b.String()
 }
 
+const wordLen = 80 // of a command's name or subcommand in a group key
+
 // firstWords names a shell command in a group key: the first word of its first simple command, and for git, gh, horde
 // and agent-deck the subcommand after their global flags.
 func firstWords(command string) string {
+	prefix, word := commandWords(command)
+	return prefix + repo.FirstRunes(word, wordLen)
+}
+
+// commandWords is firstWords before the cut: word is the part that gets cut.
+func commandWords(command string) (prefix, word string) {
 	command = dropSubstitutions(commentRe.ReplaceAllString(command, ""))
 	var words []string
 	for _, m := range shellTokenRe.FindAllStringSubmatch(strings.ReplaceAll(command, "\\\n", " "), -1) {
@@ -127,22 +135,22 @@ func firstWords(command string) string {
 		words = append(words, unquoter.Replace(word))
 	}
 	if len(words) == 0 {
-		return ""
+		return "", ""
 	}
 	name := filepath.Base(words[0])
 	flags, known := globalFlags[name]
 	if !known {
-		return repo.FirstRunes(repo.CollapseSpace(words[0]), 80) // a path stays whole, so that shown can hide it
+		return "", repo.CollapseSpace(words[0]) // a path stays whole, so that it can be hidden
 	}
 	for i := 1; i < len(words); i++ {
 		switch w := words[i]; {
 		case slices.Contains(flags, w):
 			i++ // its value
 		case !strings.HasPrefix(w, "-"):
-			return name + " " + repo.FirstRunes(repo.CollapseSpace(w), 80)
+			return name + " ", repo.CollapseSpace(w)
 		}
 	}
-	return name
+	return "", name
 }
 
 // deniedKey is the group of a denied call, "" when the call shows that its result is no denial: the sandbox stops
@@ -178,7 +186,12 @@ func (d *digest) keyDenied(events map[eventID]occurrence, from time.Time, buf []
 	}
 	missing := 0
 	key := func(id string, o occurrence, tool, command string) {
-		if o.key = deniedKey(o.key, tool, command); o.key != "" {
+		class := o.key
+		if o.key = deniedKey(class, tool, command); o.key != "" {
+			o.label = o.key
+			if prefix, word := commandWords(command); tool == "Bash" && word != "" {
+				o.label = keyLabel(d.hide, tool+": "+class+": "+prefix, word, wordLen)
+			}
 			events[eventID{eventDenied, id}] = o
 		}
 	}
