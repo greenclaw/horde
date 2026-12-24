@@ -56,14 +56,15 @@ func transcriptPath(dir, id string) (string, error) {
 
 // newSession is a fresh id (a version 4 uuid) for a claude run in dir and the transcript path that id gives, so that the
 // run can be watched while it goes (claude 2.1.358 writes the file from the first seconds on, 2026-12-24). Both are ""
-// when the path is not known before the run: an error, or a directory name over 200 characters, which claude hashes.
+// when the path is not known before the run: an error, a relative CLAUDE_CONFIG_DIR (claude, started in dir, resolves it
+// from there), or a directory name over 200 characters, which claude hashes.
 func newSession(dir string) (id, path string) {
 	var b [16]byte
 	_, _ = rand.Read(b[:]) // never fails: crypto/rand ends the program instead
 	b[6], b[8] = b[6]&0x0f|0x40, b[8]&0x3f|0x80
 	id = fmt.Sprintf("%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:])
 	path, err := transcriptPath(dir, id)
-	if err != nil || len(filepath.Base(filepath.Dir(path))) > 200 {
+	if err != nil || !filepath.IsAbs(path) || len(filepath.Base(filepath.Dir(path))) > 200 {
 		return "", ""
 	}
 	return id, path

@@ -68,4 +68,8 @@ func TestNewSessionUnknownPath(t *testing.T) {
 			t.Errorf("%s: %q %q", dir, id, path)
 		}
 	}
+	t.Setenv("CLAUDE_CONFIG_DIR", "relative") // the gate and claude resolve it from different directories
+	if id, path := newSession(t.TempDir()); id != "" || path != "" {
+		t.Errorf("relative config dir: %q %q", id, path)
+	}
 }
