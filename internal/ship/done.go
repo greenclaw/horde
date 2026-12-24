@@ -268,6 +268,9 @@ func findLeftover(task string, say func(string, ...any)) (leftover, error) {
 		return l, err
 	}
 	l.session, err = deck.ExecutorSession(l.tree, sc.Session, id, byBranch, treeDesc)
+	if err == nil {
+		err = deck.TreeInUse(l.tree, l.session.ID)
+	}
 	if err == nil && gone && l.branch == "" && !shippedOK(task) {
 		// never launched, or launched on a branch of another name; after a ship it is a second run
 		_, serr := os.Lstat(filepath.Join(task, "closed.json"))

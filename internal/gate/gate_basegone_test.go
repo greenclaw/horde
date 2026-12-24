@@ -72,9 +72,9 @@ func TestGateBaseGoneUsesTheDefaultBranch(t *testing.T) {
 			if files, err := g.changedFiles(); err != nil || files != c.files {
 				t.Errorf("changed files %q, %v; want %q", files, err, c.files)
 			}
-			ref, paths, err := g.baseCheck()
-			if err != nil || ref != "origin/main" || len(paths) != 0 {
-				t.Errorf("base check: %q %v %v", ref, paths, err)
+			ref, need, err := g.baseCheck()
+			if err != nil || ref != "origin/main" || !need.none() {
+				t.Errorf("base check: %q %v %v", ref, need, err)
 			}
 			if strings.Count(out.String(), c.note) != 1 || strings.Count(out.String(), "base: ") != 1 || strings.Contains(out.String(), "warning:") {
 				t.Errorf("want one note and no warning:\n%s", out)

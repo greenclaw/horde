@@ -42,11 +42,11 @@ func BaseMergeCarry(dir, from, to, baseRef string, globs []string) (found, same 
 	if parent == "" {
 		return false, false, nil
 	}
-	oldStart, err := GitOut("-C", dir, "merge-base", from, parent)
+	oldStart, err := mergeBase(dir, from, parent)
 	if err != nil {
 		return true, false, err
 	}
-	newStart, err := GitOut("-C", dir, "merge-base", to, baseRef)
+	newStart, err := mergeBase(dir, to, baseRef)
 	if err != nil {
 		return true, false, err
 	}
@@ -70,6 +70,26 @@ func BaseMergeCarry(dir, from, to, baseRef string, globs []string) (found, same 
 		}
 	}
 	return true, PostAcceptOutside(differ, globs) == "", nil
+}
+
+// mergeBase is the merge base of a and b; of two, the tree of their clean merge, which git itself merges against (one of
+// them alone would count the other's changes as the task's). More, or a conflict between them: the first, as git picks it.
+func mergeBase(dir, a, b string) (string, error) {
+	out, err := GitOut("-C", dir, "merge-base", "--all", a, b)
+	if err != nil {
+		return "", err
+	}
+	bases := strings.Fields(out)
+	if len(bases) == 2 {
+		tree, conflicts, err := MergeTree(dir, bases[0], bases[1])
+		if err != nil {
+			return "", err
+		}
+		if len(conflicts) == 0 {
+			return tree, nil
+		}
+	}
+	return bases[0], nil
 }
 
 // ancestor: a is b or an ancestor of b; an exit other than 0 or 1 is an error.

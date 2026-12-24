@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/greenclaw/horde/internal/gate"
 	"github.com/greenclaw/horde/internal/testkit"
 )
 
@@ -92,6 +93,9 @@ func TestGateRegenOnAGoneBase(t *testing.T) {
 			if code, out := r.record("smoke", "pass", "ok\n"); code != 1 || !strings.Contains(out, "(regen.json: it merged \"origin/main\", not origin/A, and the Base branch could not be resolved") ||
 				!strings.Contains(out, ": run horde gate --record again once origin can be read") {
 				t.Fatalf("record, unreadable origin: %d %s", code, out)
+			}
+			if whys, _ := gate.LeadCheckRefusals(r.taskDir, r.mainDir, claimed, head, true, nil); len(whys) != 1 || !strings.HasSuffix(whys[0], "; run horde ship again once origin can be read") {
+				t.Errorf("refusals, unreadable origin: %q", whys)
 			}
 			testkit.Git(t, r.mainDir, "remote", "set-url", "origin", url)
 			if code, out := r.record("smoke", "pass", "ok\n"); code != 0 || !strings.Contains(out, "gate: recorded smoke pass on "+claimed[:7]) {

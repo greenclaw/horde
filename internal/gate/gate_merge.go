@@ -1,8 +1,8 @@
 package gate
 
 // The base check: before a clean verdict, before it hands a dev-review-gate task to the lead, and before it asks the
-// lead for a missing dev-review-gate report, the gate merges the accepted head with the newest <base> in memory. A conflict
-// goes back to the executor as a merge-only round (one "- [merge]" line, no decision file needed at any number), never
+// lead for a missing dev-review-gate report, the gate merges the accepted head with the newest <base> in memory. A conflict,
+// or a head with more than one merge base with origin's <base> (git merges it, GitHub does not: baseNeed), goes back to the executor as a merge-only round (one "- [merge]" line, no decision file needed at any number), never
 // to horde ship; the ship script's own stop on a conflicting pull request stays the last line of defence.
 
 import (
@@ -37,18 +37,18 @@ func (g *gateRun) clean(delivered []sentRow, bad int) int {
 	if err != nil {
 		return g.lead("Regenerable: " + err.Error())
 	}
-	ref, paths, err := g.baseCheck()
+	ref, need, err := g.baseCheck()
 	switch {
 	case g.ctx.Err() != nil:
 		fmt.Fprintln(g.stdout, "interrupted")
 		return 130
 	case err != nil:
 		return g.lead("base check: " + err.Error())
-	case len(paths) == 0:
+	case need.none():
 		return g.afterBase(delivered, bad)
 	}
 	// Ship command merge has no origin remote, and horde ship's merge form takes no merge commit after acceptance.
-	if regen.Path != "" && slices.Equal(paths, []string{regen.Path}) && g.mode == "session" && strings.HasPrefix(ref, "origin/") &&
+	if regen.Path != "" && slices.Equal(need.paths, []string{regen.Path}) && g.mode == "session" && strings.HasPrefix(ref, "origin/") &&
 		profileKey(profile, "Ship command") != mergeCommand && treeAt(g.tree, g.head) == nil {
 		head, failed, code := g.regenerate(regen, ref)
 		switch {
@@ -60,31 +60,31 @@ func (g *gateRun) clean(delivered []sentRow, bad int) int {
 		}
 		g.mergeNote = fmt.Sprintf("The gate's regeneration of %s %s; the tree is back at %.7s.\n\n", regen.Path, failed, g.head)
 	}
-	return g.mergeConflict(ref, paths, delivered, bad)
+	return g.needsMerge(ref, need, delivered, bad)
 }
 
 // mergeCommand is the profile's Ship command for a repository without a remote (ship.mergeCommand).
 const mergeCommand = "merge"
 
 // devMissingBase runs the base check when the dev-review-gate report is missing (the lead has yet to run the
-// workflow), so a head that conflicts goes back as the merge round before the lead spends a run on it (issue t:#232).
+// workflow), so a head that needs the base merged in goes back as the merge round before the lead spends a run on it (issue t:#232).
 // sent: the merge round (or, in Mode: subagent, the lead line) is out and code is the exit; only when every other kind
 // parsed clean (mergeMayGo: a failed kind has no report and holds it back). Otherwise note, appended to the incomplete
-// line, names the conflict or a check that could not run.
+// line, names that need or a check that could not run.
 func (g *gateRun) devMissingBase(kinds, files []string, delivered []sentRow, bad int) (note string, code int, sent bool) {
-	ref, paths, err := g.baseCheck()
+	ref, need, err := g.baseCheck()
 	switch {
 	case g.ctx.Err() != nil:
 		fmt.Fprintln(g.stdout, "interrupted")
 		return "", 130, true
 	case err != nil:
 		return "; base check: " + err.Error(), 0, false
-	case len(paths) == 0:
+	case need.none():
 		return "", 0, false
 	case mergeMayGo(kinds, files):
-		return "", g.mergeConflict(ref, paths, delivered, bad), true
+		return "", g.needsMerge(ref, need, delivered, bad), true
 	}
-	return fmt.Sprintf("; base check: %s conflicts with the head in %s", ref, pathList(paths)), 0, false
+	return "; base check: " + need.why(ref), 0, false
 }
 
 // afterBase is what follows a clean base check: the lead checks, then the ship or the clean line.
@@ -102,39 +102,98 @@ func (g *gateRun) afterBase(delivered []sentRow, bad int) int {
 	return g.shipByGate()
 }
 
+// baseNeed is why the head needs the base merged in; the zero value: it does not.
+type baseNeed struct {
+	paths []string // the conflicted paths
+	bases int      // merges cleanly, but has this many merge bases (two or more) with origin's base
+}
+
+func (n baseNeed) none() bool { return len(n.paths) == 0 && n.bases == 0 }
+
+// why is the need as a clause for the lead.
+func (n baseNeed) why(ref string) string {
+	if n.bases > 0 {
+		return fmt.Sprintf("the head has %d merge bases with %s, which GitHub does not merge", n.bases, ref)
+	}
+	return fmt.Sprintf("%s conflicts with the head in %s", ref, pathList(n.paths))
+}
+
 // baseCheck merges the head with the base (baseBranch: origin's default branch for a Base branch merged and deleted)
-// in memory: the base ref and the conflicted paths (none: it merges), or why the check could not run, on one line.
-func (g *gateRun) baseCheck() (string, []string, error) {
+// in memory: the base ref and what the head needs, or why the check could not run, on one line.
+func (g *gateRun) baseCheck() (string, baseNeed, error) {
+	var need baseNeed
 	branch := g.baseBranch()
 	if !usableRef(branch) {
-		return "", nil, errors.New("the brief's Base line names no branch; write it as Base: <branch> @ <sha>")
+		return "", need, errors.New("the brief's Base line names no branch; write it as Base: <branch> @ <sha>")
 	}
 	common, err := repo.CommonDir(g.dir)
 	if err != nil {
-		return "", nil, errors.New(repo.OneLine(err.Error(), 200))
+		return "", need, errors.New(repo.OneLine(err.Error(), 200))
 	}
 	main := filepath.Dir(common)
 	ref, err := baseRef(g.ctx, main, branch)
-	var paths []string
 	if err == nil {
-		paths, err = baseConflict(g.ctx, main, ref, g.head)
+		need.paths, err = baseConflict(g.ctx, main, ref, g.head)
+	}
+	if err == nil && len(need.paths) == 0 && strings.HasPrefix(ref, "origin/") { // a local merge (Ship command: merge) takes any number
+		need.bases, err = extraBases(g.ctx, main, ref, g.head)
 	}
 	if err != nil {
-		return "", nil, errors.New(repo.OneLine(err.Error(), 200))
+		return "", baseNeed{}, errors.New(repo.OneLine(err.Error(), 200))
 	}
-	return ref, paths, nil
+	return ref, need, nil
 }
 
-// mergeConflict hands a head that conflicts with ref to the executor as a merge-only round, or in Mode: subagent to
-// the lead.
-func (g *gateRun) mergeConflict(ref string, paths []string, delivered []sentRow, bad int) int {
+// extraBases is the number of merge bases of ref and head when there is more than one, else 0. A task cut from a parent
+// branch that merged the base while the parent was open gets two once the parent has shipped.
+func extraBases(ctx context.Context, main, ref, head string) (int, error) {
+	out, _, err := gitIn(ctx, main, "merge-base", "--all", head, fullBaseRef(ref))
+	if err != nil {
+		return 0, fmt.Errorf("git merge-base --all %.7s %s failed (%v)", head, ref, err)
+	}
+	if n := len(strings.Fields(out)); n > 1 {
+		return n, nil
+	}
+	return 0, nil
+}
+
+// extraBasesText says what the executor does about a head with n merge bases with ref; the merge round and horde ship's
+// refusal share it.
+func extraBasesText(ref, head string, n int) string {
+	return fmt.Sprintf("the head %s has %d merge bases with %s: git merges it, but GitHub does not merge a branch with more than one. "+
+		"Merge %s once (a merge commit, no rebase)", head, n, ref, ref)
+}
+
+// ExtraBasesRefusal is why horde ship must not push head for a pull request into base, "" when it may: the check the
+// gate makes, for a ship without a gate run or after the base moved. base is fetched first; a failed git call is an error.
+func ExtraBasesRefusal(main, base, head string) (string, error) {
+	ctx := context.Background()
+	ref, err := baseRef(ctx, main, strings.TrimPrefix(base, "origin/"))
+	if err != nil || !strings.HasPrefix(ref, "origin/") {
+		return "", err
+	}
+	n, err := extraBases(ctx, main, ref, head)
+	if err != nil || n == 0 {
+		return "", err
+	}
+	return extraBasesText(ref, head, n), nil
+}
+
+// needsMerge hands a head that needs ref merged in to the executor as a merge-only round, or in Mode: subagent to the
+// lead.
+func (g *gateRun) needsMerge(ref string, need baseNeed, delivered []sentRow, bad int) int {
 	if g.mode == "subagent" {
-		return g.lead(fmt.Sprintf("Mode: subagent: %s conflicts with the head in %s; send the executor a merge round with SendMessage yourself", ref, pathList(paths)))
+		return g.lead("Mode: subagent: " + need.why(ref) + "; send the executor a merge round with SendMessage yourself")
+	}
+	if need.bases > 0 {
+		line := fmt.Sprintf("- [merge] %s, rerun every Done-when command, check git merge-base --all HEAD %s prints one line, claim again.\n",
+			extraBasesText(ref, g.head, need.bases), ref)
+		return g.fixRound(line, 1, delivered, bad, mergeRound, fmt.Sprintf("%d merge bases with %s", need.bases, ref))
 	}
 	line := g.mergeNote + fmt.Sprintf("- [merge] %s moved and conflicts with your head %s in: %s. Merge %s, keep both sides, diff each resolved "+
 		"file against both, rerun every Done-when command, check git merge-tree --write-tree %s HEAD is clean, claim again.\n",
-		ref, g.head, pathList(paths), ref, ref)
-	return g.fixRound(line, 1, delivered, bad, mergeRound, ref)
+		ref, g.head, pathList(need.paths), ref, ref)
+	return g.fixRound(line, 1, delivered, bad, mergeRound, "conflict with "+ref)
 }
 
 // baseRef fetches origin's base branch with an explicit refspec (a single-branch clone or a custom fetch refspec would

@@ -8,6 +8,7 @@ package gate
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -618,6 +619,9 @@ func (g *gateRun) reviewPhase(kinds []string, model string, delivered []sentRow,
 		fmt.Fprintln(g.stderr, "horde: gate:", err)
 		return 1
 	}
+	if why := g.answeredWithoutChange(rows, kinds, delivered); why != "" {
+		return g.lead(why)
+	}
 	lines := make([]string, len(kinds))
 	missing := make([]string, len(kinds))
 	files := make([]string, len(kinds)) // the report of each kind on the head
@@ -631,6 +635,19 @@ func (g *gateRun) reviewPhase(kinds []string, model string, delivered []sentRow,
 		if pi >= 0 {
 			prev = &rows[pi]
 		}
+		if same := onHead == nil && g.sameTreeReview(kind, prev); same && g.rerunDue(rows, prev) {
+			onHead, prev = prev, nil // the re-run reads what the report on prev's head read
+			if _, pi := latestReview(g.tree, rows, kind, onHead.Head); pi >= 0 {
+				prev = &rows[pi]
+			}
+		} else if same {
+			row, err := g.recordSameTree(*prev)
+			if err != nil {
+				lines[i], missing[i] = fmt.Sprintf("review %s: failed (%s)", kind, executor.FoldLines(err.Error())), "review "+kind
+				continue
+			}
+			onHead = &row
+		}
 		if onHead == nil {
 			if why := g.carries(kind, prev); why != "" {
 				onHead = prev
@@ -638,12 +655,10 @@ func (g *gateRun) reviewPhase(kinds []string, model string, delivered []sentRow,
 			}
 		}
 		var recorded string
-		again := false // the one record on the head asks for the re-run a failed or interrupted run did not finish
+		again := false
 		if onHead != nil {
 			recorded = filepath.Join(g.dir, "reviews", filepath.Base(onHead.File))
-			data, err := os.ReadFile(recorded)
-			again = kind != "dev-review-gate" && err == nil && parseReview(string(data)).prose != "" &&
-				len(slices.DeleteFunc(slices.Clone(rows), func(r reviewRow) bool { return r.Kind != kind || r.Head != onHead.Head })) == 1
+			again = g.rerunDue(rows, onHead)
 		}
 		switch {
 		case onHead != nil && !again:
@@ -699,6 +714,90 @@ func (g *gateRun) reviewPhase(kinds []string, model string, delivered []sentRow,
 	return g.decide(kinds, files, delivered, bad)
 }
 
+// rerunDue: row, the one record of its kind on its head, has prose before "No findings." and asks for the re-run a failed
+// or interrupted run did not finish.
+func (g *gateRun) rerunDue(rows []reviewRow, row *reviewRow) bool {
+	data, err := os.ReadFile(filepath.Join(g.dir, "reviews", filepath.Base(row.File)))
+	return row.Kind != "dev-review-gate" && err == nil && parseReview(string(data)).prose != "" &&
+		len(slices.DeleteFunc(slices.Clone(rows), func(r reviewRow) bool { return r.Kind != row.Kind || r.Head != row.Head })) == 1
+}
+
+// sameTreeReview: prev, the nearest earlier review of kind, is of a head with the head's own tree: a merge or a commit that
+// changes no file leaves a reviewer nothing to read (sameTree). Not for dev-review-gate, which the gate does not run, and not for the
+// gate's own regenerated merge, which has its own carry.
+func (g *gateRun) sameTreeReview(kind string, prev *reviewRow) bool {
+	return prev != nil && kind != "dev-review-gate" && !g.regenCarry(prev) && sameTree(g.tree, prev.Head, g.head, g.rangeStart())
+}
+
+// answeredWithoutChange is why the lead decides when a sameTreeReview is not clean, "" otherwise: the executor answered
+// its findings in the report only, and another round would send the same ones. A report off the format is the lead's too,
+// unless its re-run is still due.
+func (g *gateRun) answeredWithoutChange(rows []reviewRow, kinds []string, delivered []sentRow) string {
+	for _, kind := range kinds {
+		on, before := latestReview(g.tree, rows, kind, g.head)
+		if on >= 0 || before < 0 || !g.sameTreeReview(kind, &rows[before]) || g.rerunDue(rows, &rows[before]) {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(g.dir, "reviews", filepath.Base(rows[before].File)))
+		p := parseReview(string(data))
+		if err != nil {
+			p.bad = err.Error()
+		}
+		switch r, ok := lastRound(delivered); {
+		case p.bad != "":
+			return "unparsed review " + kind + ": " + repo.OneLine(p.bad, 120)
+		case len(p.findings) > 0 && ok:
+			return fmt.Sprintf("fix round %s was answered without a code change", executor.FixRoundFile.FindStringSubmatch(filepath.Base(r.File))[1])
+		case len(p.findings) > 0:
+			return "the findings of review " + kind + " were answered without a code change"
+		}
+	}
+	return ""
+}
+
+// recordSameTree records prev, a clean sameTreeReview, on the head. The row keeps the report's time, by which the next
+// review lists the rounds sent since (sentSince).
+func (g *gateRun) recordSameTree(prev reviewRow) (reviewRow, error) {
+	row := prev
+	row.Head, row.MadeOn = g.head, cmp.Or(prev.MadeOn, prev.Head)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	name, err := recordReview(g.dir, filepath.Join(g.dir, "reviews", filepath.Base(prev.File)), row, g.stdout)
+	if err != nil {
+		return row, err
+	}
+	row.File = name
+	fmt.Fprintf(g.stdout, "review %s: the review of %.7s counts for %.7s (the same files)\n", row.Kind, row.MadeOn, g.head)
+	return row, nil
+}
+
+// sameTree: every commit after a up to b, but for the base's own (those start reaches), holds a's files, and each merge
+// among them is what git makes of its parents. A change made and undone in between is not that: it goes public in the
+// history, where a reviewer can read it. Nor is a merge that keeps a's files by dropping what the base brought: it
+// reverts the base. False when git cannot say.
+func sameTree(dir, a, b, start string) bool {
+	tree, err := repo.GitOut("-C", dir, "rev-parse", "--verify", a+"^{tree}")
+	if err != nil {
+		return false
+	}
+	commits, err := repo.GitOut("-C", dir, "log", "--format=%T %P", a+".."+b, "^"+start)
+	if err != nil || commits == "" {
+		return false
+	}
+	for _, c := range strings.Split(commits, "\n") {
+		f := strings.Fields(c) // the tree, then the parents
+		if f[0] != tree || len(f) > 3 {
+			return false
+		}
+		if len(f) == 3 {
+			if merged, conflicts, err := repo.MergeTree(dir, f[1], f[2]); err != nil || len(conflicts) > 0 || merged != tree {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // carries says why prev, the nearest earlier review of kind, stands for the head ("" when it does not): the head is the
 // gate's regenerated merge of it, every later commit touches only Post-accept paths (repo.PostAcceptOnly), or the
 // base was merged in and the task-side patch is unchanged outside them (baseMergeCarry, gate_carry.go). A review with
@@ -738,8 +837,9 @@ func (g *gateRun) say(line string) {
 }
 
 // review runs one reviewer and records its report on the head. prev, an earlier record on an ancestor, makes it a
-// review of the change since then. prose, the text an earlier answer had before "No findings.", is quoted back with
-// the request to write it as an F line when it describes a defect (a re-run must not drop it).
+// review of the change since then, or of the whole range when the files are the same (sameTree refused it). prose, the
+// text an earlier answer had before "No findings.", is quoted back with the request to write it as an F line when it
+// describes a defect (a re-run must not drop it).
 // note, when not empty, says the record exists but review-<kind>.md could not be written; file is then the recorded copy.
 func (g *gateRun) review(kind, model string, prev *reviewRow, delivered []sentRow, prose string) (file, note string, err error) {
 	// An earlier round's file must not read as this round's answer; its recorded copy stays in reviews/.
@@ -747,7 +847,7 @@ func (g *gateRun) review(kind, model string, prev *reviewRow, delivered []sentRo
 	if err := os.Remove(file); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return "", "", err
 	}
-	data := map[string]any{"Kind": kind, "Brief": filepath.Join(g.dir, "brief.md"), "From": g.rangeStart(), "Head": g.head, "Prev": "", "Risk": "",
+	data := map[string]any{"Kind": kind, "Brief": filepath.Join(g.dir, "brief.md"), "From": g.rangeStart(), "Head": g.head, "Prev": "", "SameAs": "", "Risk": "",
 		"UserMD": userInstructions(), "Standard": g.standard, "Allowed": g.allowedText(), "Prose": prose}
 	briefData, err := os.ReadFile(filepath.Join(g.dir, "brief.md"))
 	if err != nil {
@@ -759,7 +859,16 @@ func (g *gateRun) review(kind, model string, prev *reviewRow, delivered []sentRo
 		if err != nil {
 			return "", "", err
 		}
-		data["From"], data["Prev"], data["Delivered"] = prev.Head, filepath.Join(g.dir, "reviews", filepath.Base(prev.File)), sent
+		data["Prev"], data["Delivered"] = filepath.Join(g.dir, "reviews", filepath.Base(prev.File)), sent
+		trees, err := repo.GitOut("-C", g.tree, "rev-parse", prev.Head+"^{tree}", g.head+"^{tree}")
+		if err != nil {
+			return "", "", err
+		}
+		if t := strings.Fields(trees); t[0] == t[1] { // the diff from prev is empty, and what a merge dropped shows only against the base
+			data["SameAs"] = prev.Head
+		} else {
+			data["From"] = prev.Head
+		}
 	}
 	if risk := filepath.Join(g.dir, riskName); report.FileSum(risk) != "" {
 		data["Risk"] = risk
@@ -804,7 +913,7 @@ func (g *gateRun) review(kind, model string, prev *reviewRow, delivered []sentRo
 	defer os.Remove(tmp) // no-op once renamed
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	name, err := recordReview(g.dir, kind, tmp, g.head, from, run.SessionID, run.Transcript, g.stdout)
+	name, err := recordReview(g.dir, tmp, reviewRow{Kind: kind, Head: g.head, From: from, SessionID: run.SessionID, Transcript: run.Transcript}, g.stdout)
 	if err != nil {
 		return "", "", err
 	}

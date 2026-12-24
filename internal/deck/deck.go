@@ -709,6 +709,32 @@ func ExecutorSession(tree, claude, id string, byBranch bool, treeDesc string) (D
 	return none, nil
 }
 
+// TreeInUse is the error that names a session other than own, not stopped, whose directory is tree or below it: it
+// loses that directory when horde done removes the tree. One in error counts, and so does one whose state cannot be read.
+func TreeInUse(tree, own string) error {
+	var all []DeckSession
+	if err := ListAll(&all); err != nil {
+		return err
+	}
+	d := &Deck{All: all, Profiles: map[string]DeckProfile{}, ErrorStands: func(string, bool) bool { return false }}
+	for _, s := range all {
+		if s.ID == own || !filepath.IsAbs(s.Path) || !repo.Within(tree, s.Path) {
+			continue
+		}
+		live, err := d.Live(s)
+		if err != nil {
+			return fmt.Errorf("agent-deck session %s (%s) is in %s, and whether it is stopped is unknown: %w", s.ID, s.Title, s.Path, err)
+		}
+		if live {
+			return fmt.Errorf("agent-deck session %s (%s) also uses %s: it is in %s", s.ID, s.Title, tree, s.Path)
+		}
+		if _, listed := d.Profiles[s.Profile].Rows[s.ID]; !listed { // Live takes such a session for a dead one
+			return fmt.Errorf("agent-deck session %s (%s) is in %s, and whether it is stopped is unknown: profile %s does not list it", s.ID, s.Title, s.Path, s.Profile)
+		}
+	}
+	return nil
+}
+
 // TmuxPaneInTree returns a session with a pane at or below tree, including panes agent-deck no longer lists.
 func TmuxPaneInTree(tree string) (string, error) {
 	// Without TMUX, tmux asks the server agent-deck uses ($TMUX_TMPDIR or the default socket), not the one done runs inside.

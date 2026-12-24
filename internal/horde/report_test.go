@@ -309,7 +309,7 @@ func TestAcceptNeedsAStopCheckOfThisReport(t *testing.T) {
 		t.Errorf("%d %s", code, out)
 	}
 	stop := filepath.Join(taskDir, "stop-check.json")
-	testkit.Write(t, stop, `{"ok": true, "report_sha256": "`+report.FileSum(filepath.Join(taskDir, "report.json"))+`"}`)
+	testkit.Write(t, stop, `{"ok": true, "checked_at": "2020-01-01T00:00:00Z", "report_sha256": "`+report.FileSum(filepath.Join(taskDir, "report.json"))+`"}`)
 	if code, out := acc(); code != 0 {
 		t.Errorf("%d %s", code, out)
 	}
@@ -566,4 +566,17 @@ func TestAcceptExemptsPostAcceptPathsFromTheClock(t *testing.T) {
 	}
 	put("docs/x.md", "changed\n", later)
 	refused("listed untracked code removed", "docs/x.md", " (Post-accept paths exemption off: new.go is gone)")
+}
+
+// Without a readable time of the check nothing says whether a file changed after it: refused, naming the field.
+func TestAcceptRefusesWithoutAReadableCheckedAt(t *testing.T) {
+	mainDir, taskDir := testkit.TaskFixture(t)
+	writeReport(t, taskDir, goodReport())
+	sum := report.FileSum(filepath.Join(taskDir, "report.json"))
+	for _, at := range []string{"", `"checked_at": "", `, `"checked_at": "yesterday", `} {
+		testkit.Write(t, filepath.Join(taskDir, "stop-check.json"), `{"ok": true, `+at+`"tree": "`+mainDir+`", "report_sha256": "`+sum+`"}`)
+		if code, out := horde(t, "report", "check", taskDir, "--accept"); code != 1 || !strings.Contains(out, "checked_at") || !strings.Contains(out, "claim completion again") {
+			t.Errorf("%q: %d %s", at, code, out)
+		}
+	}
 }

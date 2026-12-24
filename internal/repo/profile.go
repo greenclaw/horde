@@ -32,8 +32,10 @@ func ProfileValue(v string) string {
 	return v
 }
 
+// Unquote drops one pair of quotes around the whole value; a value that holds the same quote inside ("a" && b "c") is
+// not one quoted text and stays as it is.
 func Unquote(v string) string {
-	if len(v) >= 2 && strings.ContainsRune("\"'`", rune(v[0])) && v[len(v)-1] == v[0] {
+	if len(v) >= 2 && strings.ContainsRune("\"'`", rune(v[0])) && strings.IndexByte(v[1:], v[0]) == len(v)-2 {
 		return strings.TrimSpace(v[1 : len(v)-1])
 	}
 	return v

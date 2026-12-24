@@ -120,7 +120,7 @@ This creates `.horde/` in the main checkout (the contract every session reads, t
 delegate ticket 12
 ```
 
-The session asks you once about the choices `horde init` could not make, writes the brief, launches the executor, checks its claim of done and gates it through the reviews. Then it opens the pull request, or ships it when the profile has a `Ship command` (a repository with a GitHub origin starts with `Ship command: none`). You run none of the task commands yourself.
+The session asks you once about the choices `horde init` could not make, writes the brief, launches the executor, checks its claim of done and gates it through the reviews. Then it opens the pull request, or ships it when the profile has a `Ship command` (a repository with a GitHub origin starts with `Ship command: none`; set it to `pr-merge` and Horde waits for the checks and merges the accepted pull request itself). You run none of the task commands yourself.
 
 On a new agent-deck install:
 
