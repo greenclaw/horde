@@ -93,7 +93,15 @@ func TestReportNewWritesSkeleton(t *testing.T) {
 			t.Errorf("done_when[%d]: %v", i, m)
 		}
 	}
-	for _, k := range []string{"changed_files", "decisions_made", "deviations", "shared_file_requests", "residual_risk", "reading_list", "lessons"} {
+	if _, ok := r["reading_list"]; ok {
+		t.Error("reading_list must not be in the skeleton")
+	}
+	for _, s := range r["stages"].([]any) {
+		if _, ok := s.(map[string]any)["evidence"]; ok {
+			t.Errorf("stage evidence must not be in the skeleton: %v", s)
+		}
+	}
+	for _, k := range []string{"changed_files", "decisions_made", "deviations", "shared_file_requests", "residual_risk", "lessons"} {
 		if a, ok := r[k].([]any); !ok || len(a) != 0 {
 			t.Errorf("%s must be an empty array, got %#v", k, r[k])
 		}
@@ -164,6 +172,19 @@ func TestReportCheckAcceptsGoodReport(t *testing.T) {
 	}
 }
 
+func TestReportCheckAcceptsReportWithoutUnreadFields(t *testing.T) {
+	_, taskDir := testkit.TaskFixture(t)
+	r := goodReport() // the good report above has both: it covers the older form
+	delete(r, "reading_list")
+	for _, s := range r["stages"].([]any) {
+		delete(s.(map[string]any), "evidence")
+	}
+	writeReport(t, taskDir, r)
+	if code, out := checkNoLedger(t, taskDir); code != 0 || strings.TrimSpace(out) != "ok" {
+		t.Errorf("exit %d: %s", code, out)
+	}
+}
+
 func TestReportSchemaViolations(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -173,7 +194,7 @@ func TestReportSchemaViolations(t *testing.T) {
 		{"status words", func(r map[string]any) { r["status"] = "done" }, "status: expected one of success, partial_success, blocked, failed"},
 		{"empty summary", func(r map[string]any) { r["summary"] = "" }, "summary"},
 		{"stages object", func(r map[string]any) { r["stages"] = map[string]any{"a": "b"} },
-			`stages: expected an array of {name,status,evidence}, got an object; run "horde report new" for the skeleton`},
+			`stages: expected an array of {name,status}, got an object; run "horde report new" for the skeleton`},
 		{"done_when object", func(r map[string]any) { r["done_when"] = map[string]any{"a": "b"} },
 			`done_when: expected an array of {check,kind,result,evidence}, got an object`},
 		{"missing array", func(r map[string]any) { delete(r, "lessons") }, "lessons: required"},
