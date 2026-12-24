@@ -3,6 +3,7 @@ package horde
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -19,7 +20,7 @@ func (r *doneRig) shipLocal(command string, args ...string) (int, string) {
 	}
 	writeReport(r.t, r.task, goodReport())
 	testkit.Write(r.t, filepath.Join(r.task, "stop-check.json"), `{"ok":true,"report_sha256":"`+report.FileSum(filepath.Join(r.task, "report.json"))+
-		`","session":"claude-1","tree":"`+r.tree+`","head":"`+r.head+`","dirty":false}`)
+		`","session":"claude-1","tree":"`+r.tree+`","head":"`+r.head+`","dirty":`+strconv.FormatBool(r.dirtyClaim)+`}`)
 	testkit.Write(r.t, filepath.Join(r.main, ".horde", "profile.md"), shipLabel+command+"\n")
 	if len(args) == 0 {
 		args = []string{r.task}

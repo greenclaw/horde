@@ -27,3 +27,20 @@ func TestBriefTemplateScratchLineForbidsStash(t *testing.T) {
 		}
 	}
 }
+
+func TestBriefTemplateRuleInputsAndRedRun(t *testing.T) {
+	for _, want := range []string{"tried on (at least 3, one that must not match), else it says \"unverified - check first\"", "base test -run <Test> ./pkg` exits 1"} {
+		if !strings.Contains(briefMD, want) {
+			t.Errorf("brief template lacks %q", want)
+		}
+	}
+}
+
+func TestContractNamesWhoRefusesALaunch(t *testing.T) {
+	if v := versionOf(hordeMD); v != 30 {
+		t.Errorf("HORDE.md version %d, want 30", v)
+	}
+	if !strings.Contains(hordeMD, "`horde launch` refuses one without it") || !strings.Contains(hordeMD, "a hook refuses an Agent call that starts an executor") {
+		t.Error("HORDE.md does not say what refuses a launch")
+	}
+}

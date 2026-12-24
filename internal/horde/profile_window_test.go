@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/greenclaw/horde/internal/repo"
+	"github.com/greenclaw/horde/internal/ship"
 	"github.com/greenclaw/horde/internal/testkit"
 )
 
@@ -46,11 +47,11 @@ func TestProfileSetAsksTheOwner(t *testing.T) {
 		{"Docker", "none", "clean-up acm-feature-task-*", "stop and remove",
 			map[string]string{"clean-up *": "bad pattern", "acm-*": "neither none nor", "clean-up task-*": "other projects"}, nil},
 		{"Post-accept paths", "none", "docs/**, *.md", "after acceptance",
-			map[string]string{"docs/[": "docs/[", "docs[/**": "docs[", "None": "None", "TODO": "TODO", "`docs/**`, `x`": "quotes"}, nil},
+			map[string]string{"docs/[": "docs/[", "docs[/**": "docs[", "None": "None", "TODO": "TODO", "`docs/**`": "quotes"}, nil},
 		{"Regenerable", "none", "backend/gen.txt -> make gen", "horde gate runs",
 			map[string]string{"backend/gen.txt": "has no", "/a -> make": "absolute path", "None": "None"}, map[string]string{"backend/g -> sh docs/gen.sh": "could write"}},
 		{"Ship command", "none", "make ship {pr}", "horde ship runs",
-			map[string]string{"make ship\tx": "character", "make ship <!-- x": "<!--", "TODO": "TODO", "'a' b 'c'": "quotes"}, map[string]string{"docs/ship.sh {pr}": "could write"}},
+			map[string]string{"make ship\tx": "character", "make ship <!-- x": "<!--", "TODO": "TODO", "'a b c'": "quotes"}, map[string]string{"docs/ship.sh {pr}": "could write"}},
 		{"Ship command", "none", "pr-merge", "merges the accepted pull request on GitHub", nil, nil},
 		{"Code dirs", "backend, *.go", "backend, *.go, extra", "may not write",
 			map[string]string{"../x": "clean path", "backend/*.py": "one path", ",": "no entry"}, map[string]string{"backend": "main.go", "none": "nothing closed"}},
@@ -262,14 +263,15 @@ func TestProfileSetCallersAndRestarts(t *testing.T) {
 	}
 }
 
-// horde ship cuts such a value on a line without a label: the window would show another command than the one that runs
+// what the window shows is what horde ship runs, also when the value holds a parenthesis and a colon
 func TestProfileSetShipCommandAsItRuns(t *testing.T) {
+	const value = "make (x): sh docs/y"
 	f, _, main, p := windowRepo(t, "Dispatcher: off\n")
-	if code, out := profileSet(main, "Ship command", "make (x): sh docs/y"); code != 1 || !strings.Contains(out, "would read \"sh docs/y\"") || f.asked() != "" {
+	if code, out := profileSet(main, "Ship command", value); code != 0 || !strings.Contains(f.asked(), value) {
 		t.Errorf("exit %d: %s", code, out)
 	}
-	if got := testkit.Read(t, p); got != "# profile\nDispatcher: off\n" {
-		t.Errorf("profile: %s", got)
+	if got := ship.ShipCommand(p); got != value {
+		t.Errorf("horde ship reads %q", got)
 	}
 }
 

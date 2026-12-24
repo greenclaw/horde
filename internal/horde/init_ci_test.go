@@ -179,3 +179,17 @@ func TestInitConfirmLineNamesChecksFromCI(t *testing.T) {
 		})
 	}
 }
+
+// "&>" is bash: dash reads "make a &> log" as "make a &" and an empty redirection, so a failure of make is lost.
+func TestDeriveLeavesOutBackgroundSteps(t *testing.T) {
+	for cmd, want := range map[string]string{
+		"make a &> log": "compound shell", "make a &>> log": "compound shell", "make a&>log": "compound shell", "&> log make a": "compound shell",
+		"make a &": "compound shell", "make a & make b": "compound shell", "(make a &)": "compound shell", "(make a &> log)": "compound shell",
+		"make a > log 2>&1": "", "make a 2>&1 | tee log": "", "(cd x && make a) 2>&1": "", "make a && make b": "",
+		"echo 'a & b' \"c &> d\"": "", "echo a \\& b": "",
+	} {
+		if got := shellStepIssue(cmd); got != want {
+			t.Errorf("%s: %q, want %q", cmd, got, want)
+		}
+	}
+}

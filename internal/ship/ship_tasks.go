@@ -79,6 +79,10 @@ func gateTask(arg string, pr int, reserved string, command bool, bases baseCache
 	if t.branch, t.tip, err = taskTip(t, pr); err != nil {
 		return fail("%w", err)
 	}
+	off := headRuleOff(t.dir, sc)
+	if sc.Dirty && !off {
+		t.note = dirtyNote
+	}
 	const again = "; the executor must claim completion again on the new head"
 	if why := uncommittedRefusal(reserved, sc); reserved != "" && why != "" {
 		return fail("%s", why)
@@ -86,9 +90,9 @@ func gateTask(arg string, pr int, reserved string, command bool, bases baseCache
 	switch {
 	case reserved == mergeCommand && t.tip != sc.Head:
 		return fail("its tip is %s but the accepted work is at %s%s", t.tip, sc.Head, again)
-	case sc.Head == "":
+	case off && sc.Head == "":
 		t.note = "stop-check.json has no head (written by an older binary); the head rule is skipped"
-	case sc.Dirty:
+	case off:
 		t.note = "the executor's tree had uncommitted changes at the stop check; the head rule is skipped"
 	case t.tip != sc.Head:
 		refused := "its tip is " + t.tip + " but the accepted work is at " + sc.Head

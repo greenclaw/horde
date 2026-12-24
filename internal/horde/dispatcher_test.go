@@ -211,3 +211,51 @@ func TestDispatcherFirstOnNamesOldKey(t *testing.T) {
 		t.Errorf("output:\n%s", s)
 	}
 }
+
+// --on names the ignored top-level directories a dispatcher finds closed, with the command that opens one; it asks nothing.
+func TestDispatcherOnNamesIgnoredDirs(t *testing.T) {
+	newBeckFake(t)
+	main := beckRepo(t, beckOn+"Tests: x\n")
+	testkit.Write(t, filepath.Join(main, ".gitignore"), "/data/\nnotes/\n/backend/gen/\n/docs2\n.cache/\n__pycache__/\nnode_modules/\nbuild/\ndist/\n/file\n/.horde/\n/z*/\n/half/*\n!/half/kept\n")
+	profile := filepath.Join(main, ".horde", "profile.md")
+	testkit.Write(t, profile, strings.Replace(testkit.Read(t, profile), "Open dirs: docs, .horde", "Open dirs: docs, .horde, docs2, *.md, .gitignore", 1))
+	put := func(names ...string) {
+		for _, f := range names {
+			if err := os.MkdirAll(filepath.Dir(filepath.Join(main, f)), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			testkit.Write(t, filepath.Join(main, f), "x\n")
+		}
+	}
+	put("half/kept", "half/other")
+	testkit.Git(t, main, "add", ".gitignore", "half/kept")
+	testkit.Git(t, main, "commit", "-q", "-m", "ignore")
+	testkit.Write(t, profile, strings.Replace(testkit.Read(t, profile), "Code dirs: backend", "Code dirs: half, backend", 1))
+	on := func() string {
+		t.Helper()
+		var out, errb bytes.Buffer
+		if code := run([]string{"dispatcher", "--on", main}, &out, &errb); code != 0 {
+			t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
+		}
+		return out.String()
+	}
+	put("untracked/a") // closed as well, but not ignored: a new file of the project
+	if out := on(); strings.Contains(out, "closed to the dispatcher") {
+		t.Errorf("a line without any such directory:\n%s", out)
+	}
+	put("data/a", "notes/b/c", "backend/gen/x", "docs2/a", ".cache/a", "__pycache__/a", "node_modules/a", "build/a", "dist/a", "file")
+	want := "closed to the dispatcher, not tracked by git: data, notes; open one with horde profile set \"Open dirs\" \"docs, .horde, docs2, *.md, .gitignore, <dir>\"\n"
+	if out := on(); strings.Count(out, want) != 1 {
+		t.Errorf("want %q in:\n%s", want, out)
+	}
+	for _, n := range []string{"1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b"} {
+		put("z" + n + "/x")
+	}
+	if out := on(); !strings.Contains(out, "git: data, notes, z1, z2, z3, z4, z5, z6, z7, z8 and 3 more; open one") {
+		t.Errorf("not capped at ten:\n%s", out)
+	}
+	role := filepath.Join(os.Getenv("HORDE_HOME"), "beck", beckID(main)+".md")
+	if text := testkit.Read(t, role); !strings.Contains(text, "horde profile set \"Open dirs\" \"<current list>, <dir>\"") {
+		t.Errorf("the role text does not say how to open one:\n%s", text)
+	}
+}

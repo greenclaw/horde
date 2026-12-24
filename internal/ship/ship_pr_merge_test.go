@@ -390,14 +390,19 @@ func TestPRMergeSecondRunOfAStackedTaskAfterTheBaseIsGone(t *testing.T) {
 
 // What the stop check did not record as committed was accepted by nobody: refused before the push and with a number.
 func TestPRMergeRefusesAnUncommittedStopCheck(t *testing.T) {
-	for _, change := range [][2]string{{`"dirty":false`, `"dirty":true`}, {`"head":"`, `"was":"`}} {
+	const unknown = "what Ship command pr-merge would merge is unknown; the executor must claim completion again"
+	for _, change := range [][4]string{
+		{`"dirty":false`, `"dirty":true`, "session", unknown}, {`"dirty":false`, `"dirty":true`, "subagent", unknown},
+		{`"head":"`, `"was":"`, "session", "what was accepted is unknown"}, {`"head":"`, `"was":"`, "subagent", unknown}, // the head rule is off for a subagent
+	} {
 		r := newPRMergeRig(t)
-		path := filepath.Join(r.a.dir, "stop-check.json")
+		path, brief := filepath.Join(r.a.dir, "stop-check.json"), filepath.Join(r.a.dir, "brief.md")
 		testkit.Write(t, path, strings.Replace(testkit.Read(t, path), change[0], change[1], 1))
+		testkit.Write(t, brief, strings.Replace(testkit.Read(t, brief), "Mode: session", "Mode: "+change[2], 1))
 		for _, args := range [][]string{{r.a.dir}, {"--check", r.a.dir}, {r.a.dir, "7"}} {
 			code, stdout, stderr := runShip(args...)
-			if code != 1 || !strings.Contains(stdout, "what Ship command pr-merge would merge is unknown; the executor must claim completion again") {
-				t.Errorf("%s %q: %d\n%s\n%s", change[1], args, code, stdout, stderr)
+			if code != 1 || !strings.Contains(stdout, change[3]) {
+				t.Errorf("%s %s %q: %d\n%s\n%s", change[1], change[2], args, code, stdout, stderr)
 			}
 		}
 		if len(r.merges()) > 0 || r.originRef("refs/heads/task/A") != "" {

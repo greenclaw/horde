@@ -17,6 +17,14 @@ import (
 	"unicode"
 )
 
+// Every git this process starts, through a helper here or not, inherits both: git replace on a pull request's head, or
+// other parents for it in .git/info/grafts, would show horde another commit or history than the one GitHub holds and
+// merges (2026-12-24). The graft file must be a path that cannot exist: an empty one still prints git's graft hint.
+func init() {
+	_ = os.Setenv("GIT_NO_REPLACE_OBJECTS", "1")
+	_ = os.Setenv("GIT_GRAFT_FILE", "/dev/null/none")
+}
+
 // GitOut runs git and returns trimmed stdout; a failure carries git's own stderr, or the exec error when git did not start.
 func GitOut(args ...string) (string, error) {
 	out, err := exec.Command("git", args...).Output()

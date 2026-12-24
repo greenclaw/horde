@@ -233,8 +233,60 @@ func TestShipHeadMismatchRefusesWhenCommitted(t *testing.T) {
 	}
 }
 
+// taskMode puts a Mode line into the task's brief.
+func taskMode(t *testing.T, taskDir, mode string) {
+	t.Helper()
+	p := filepath.Join(taskDir, "brief.md")
+	testkit.Write(t, p, strings.Replace(testkit.Read(t, p), "## Stage owners", "## Run config\nMode: "+mode+"\n\n## Stage owners", 1))
+}
+
+// A session-mode executor commits itself: a dirty tree at the stop check (one stray untracked file) or no recorded
+// head never lets another head than the accepted one ship (2026-12-24).
+func TestShipSessionModeAlwaysHoldsTheHeadRule(t *testing.T) {
+	const old = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	for name, c := range map[string]struct{ fields, want string }{
+		"dirty":   {`"head": "` + old + `", "dirty": true`, "the accepted work is at " + old},
+		"no head": {"", "stop-check.json has no head"},
+	} {
+		for _, mode := range []string{"session", "", "subagent-x", "subagent | session"} { // only an exact subagent is not held
+			_, taskDir, _ := shipFixture(t, shipLabel+"echo DONE")
+			if mode != "" {
+				taskMode(t, taskDir, mode)
+			}
+			stopCheckWith(t, taskDir, c.fields)
+			setPRHead(t, strings.Repeat("b", 40), nil)
+			code, out := horde(t, "ship", taskDir, "7")
+			if code != 1 || !strings.Contains(out, c.want) || !strings.Contains(out, "claim completion again") {
+				t.Errorf("%s, mode %q: %d %s", name, mode, code, out)
+			}
+			if _, err := os.Stat(filepath.Join(taskDir, "ship.json")); err == nil {
+				t.Errorf("%s, mode %q: shipped", name, mode)
+			}
+		}
+	}
+	_, taskDir, head := shipFixture(t, shipLabel+"echo DONE") // the accepted head itself ships
+	taskMode(t, taskDir, "session")
+	stopCheckWith(t, taskDir, `"head": "`+head+`", "dirty": true`)
+	if code, out := horde(t, "ship", taskDir, "7"); code != 0 || !strings.Contains(out, "only the accepted head ships") {
+		t.Errorf("the accepted head: %d %s", code, out)
+	}
+	// so a review must be on that head
+	testkit.SetPackageReview(t, taskDir, "lead (fresh reviewer)")
+	review := filepath.Join(t.TempDir(), "review.md")
+	testkit.Write(t, review, "no findings\n")
+	stopCheckWith(t, taskDir, `"head": "`+old+`", "dirty": false`)
+	if code, out := horde(t, "review", taskDir, "reviewer", review); code != 0 {
+		t.Fatalf("%d %s", code, out)
+	}
+	stopCheckWith(t, taskDir, `"head": "`+head+`", "dirty": true`)
+	if code, out := horde(t, "ship", taskDir, "7"); code != 1 || !strings.Contains(out, "no review recorded on the accepted head") {
+		t.Errorf("a review of another head: %d %s", code, out)
+	}
+}
+
 func TestShipDirtyTreeSkipsHeadRuleWithNote(t *testing.T) {
 	_, taskDir, _ := shipFixture(t, shipLabel+"echo DONE")
+	taskMode(t, taskDir, "subagent") // the lead commits a subagent's work
 	stopCheckWith(t, taskDir, `"head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "dirty": true`)
 	setPRHead(t, strings.Repeat("b", 40), nil)
 	code, out := horde(t, "ship", taskDir, "7")
@@ -245,6 +297,7 @@ func TestShipDirtyTreeSkipsHeadRuleWithNote(t *testing.T) {
 
 func TestShipOldStopCheckIsTreatedAsDirtyWithNote(t *testing.T) {
 	_, taskDir, _ := shipFixture(t, shipLabel+"echo DONE")
+	taskMode(t, taskDir, "subagent")
 	stopCheckWith(t, taskDir, "")
 	setPRHead(t, strings.Repeat("b", 40), nil)
 	code, out := horde(t, "ship", taskDir, "7")
@@ -467,6 +520,7 @@ func TestShipWaitsForGitHubToShowThePushedHead(t *testing.T) {
 func TestShipWaitsOnTheDirtyPath(t *testing.T) {
 	seen := filepath.Join(t.TempDir(), "seen")
 	mainDir, taskDir, head := shipFixture(t, lagLine(seen))
+	taskMode(t, taskDir, "subagent")
 	stopCheckWith(t, taskDir, `"head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "dirty": true`)
 	shipLag(t, mainDir, head, 2, false, "pr-branch")
 	code, out := horde(t, "ship", taskDir, "7")

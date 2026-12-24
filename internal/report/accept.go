@@ -92,15 +92,18 @@ func acceptProblems(dir string, stderr io.Writer, clock bool, out *StopCheck) []
 	case sc.ReportSHA256 == "" || sc.ReportSHA256 != FileSum(filepath.Join(dir, "report.json")):
 		return []string{"stop-check.json: report.json changed after the stop check; the executor must claim completion again"}
 	}
-	if sc.Tree == "" || !clock {
-		return nil
-	}
-	if _, err := os.Stat(sc.Tree); err != nil {
-		fmt.Fprintf(stderr, "note: the tree %s that the stop check used no longer exists; changes after the stop check were not checked\n", sc.Tree)
+	if !clock {
 		return nil
 	}
 	at, err := time.Parse(time.RFC3339Nano, sc.CheckedAt)
 	if err != nil {
+		return []string{fmt.Sprintf("stop-check.json: checked_at %q is no time, so a change after the stop check cannot be told; the executor must claim completion again", sc.CheckedAt)}
+	}
+	if sc.Tree == "" {
+		return nil
+	}
+	if _, err := os.Stat(sc.Tree); err != nil {
+		fmt.Fprintf(stderr, "note: the tree %s that the stop check used no longer exists; changes after the stop check were not checked\n", sc.Tree)
 		return nil
 	}
 	var files []string

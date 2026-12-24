@@ -390,7 +390,7 @@ func beckPlanFirst(main string, m beckMode) (beckPlan, error) {
 		docker = "What your executors left in Docker you clean up yourself with horde docker list, horde docker stop <container>... and horde docker remove <container, image name:tag, volume or network>... (this project's names only, volumes and networks only of task trees, a removed volume is gone for good; one bare command per line; raw docker runs sandboxed and fails); do not ask the owner to type docker commands.\n"
 	}
 	p.roleText = fmt.Appendf(nil, "You are the dispatcher of %s (%s), launched by horde dispatcher.\n"+
-		"Product code is closed to you in every tree of this repository (%s, and every untracked entry Open dirs does not list; one created after this start is not covered): the session's sandbox and permission rules refuse any write there, so do not try.\n"+
+		"Product code is closed to you in every tree of this repository (%s, and every untracked entry Open dirs does not list; one created after this start is not covered): the session's sandbox and permission rules refuse any write there, so do not try. To have an untracked or ignored directory opened, run horde profile set \"Open dirs\" \"<current list>, <dir>\" (the current list stands in .horde/profile.md): it asks the owner in a window.\n"+
 		"Hand code changes to executors: write the brief with the delegate skill, then run horde launch <task dir> --harness claude|kimi|agy. No other way of launching an executor is open to you.\n"+
 		"Work for another repository goes to that repository's dispatcher: when none runs, start it (or wake a stopped one) with horde spawn <repo dir> --message-file <handover file>; the files of other repositories are closed to you. Where the owner has not allowed it yet, horde allow <repo dir>... [--sessions-only <repo dir>...] asks the owner once, in a window; a stopped session that is no dispatcher starts again with horde spawn <repo dir> --session <title> --message-file <file under .horde/>. A live one that must take new settings restarts with --restart added to either command (refused while it is busy).\n"+
 		"A profile key only the owner may set (Docker, Post-accept paths, Regenerable, Ship command, Code dirs, Open dirs) you propose with horde profile set <key> <value> [--dir <repo dir>]: it asks the owner in a window; do not ask them to edit the file. Every command that opens such a window (horde allow, horde profile set, horde tell --profile) waits up to 5 minutes for the click: run it with a Bash timeout of 420000 ms.\n"+
@@ -1052,6 +1052,9 @@ func beckSwitch(main string, on bool, id, part string, force bool, stdout io.Wri
 		if key, err = beckSetKey(main, value, stdout); err != nil {
 			return fail("%v", err)
 		}
+	}
+	if on {
+		beckIgnoredLine(p, stdout)
 	}
 	if firstOn {
 		if err := beckLog(main, event, "", ""); err != nil {
