@@ -191,14 +191,14 @@ var (
 	// a value given to a name that says it is secret (NAME=value, "name": "value", --flag value, "Bearer value"); a
 	// $ reference is not one
 	secretRe = regexp.MustCompile(`(?i)((?:token|secret|passw(?:or)?d|apikey|api-key|_key|credential)[\w-]*\\?["']?\s*[=:]\s*|` +
-		`--[\w-]*(?:token|secret|password|api-?key)\s+|\b(?:bearer|basic)\s+)` +
+		`--[\w-]*(?:token|secret|password|api-?key)\s+|\b(?:bearer|basic|password\s+(?:is|was))\s+|[?&][\w-]*sig(?:nature)?=)` +
 		`(?:"[^"]*"|'[^']*'|\\"(?:[^"\\]|\\[^"])*\\"|[^\s"',;&|()<>{}$\\][^\s"',;&|()<>{}\\]*)`)
-	// key shapes that need no name, and the password of a URL
-	tokenRe   = regexp.MustCompile(`\b(?:sk-[\w-]{20,}|gh[pousr]_\w{30,}|github_pat_\w{30,}|xox[abprs]-[\w-]{10,}|AKIA[0-9A-Z]{16}|eyJ[\w-]{8,}\.[\w-]+\.[\w-]+)`)
+	// key shapes that need no name (the last one: a Telegram bot token), and the password of a URL
+	tokenRe   = regexp.MustCompile(`\b(?:sk-[\w-]{20,}|gh[pousr]_\w{30,}|github_pat_\w{30,}|xox[abprs]-[\w-]{10,}|AKIA[0-9A-Z]{16}|eyJ[\w-]{8,}\.[\w-]+\.[\w-]+)|[0-9]{8,10}:[\w-]{35}`)
 	urlPassRe = regexp.MustCompile(`(://[^/\s:@'"]+:)[^/\s@'"]+@`)
 )
 
-// maskSecrets hides what reads as a secret in a command: a sample goes to stdout, a model and feedback rows.
+// maskSecrets hides what reads as a secret in a command or a [brief] finding: both go to stdout, a model and feedback rows.
 // ponytail: known shapes only; a secret under another name or in prose stays.
 func maskSecrets(s string) string {
 	var b strings.Builder
