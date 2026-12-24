@@ -33,6 +33,7 @@ func proseRig(t *testing.T, mode string, answers ...string) (g *gateRun, out *st
 n=$(( $(cat "$FAKE/n" 2>/dev/null || echo 0) + 1 ))
 echo "$n" > "$FAKE/n"
 cat > "$FAKE/prompt-$n"
+echo "$*" > "$FAKE/args-$n"
 d="$CLAUDE_CONFIG_DIR/projects/$(pwd -P | tr -c 'A-Za-z0-9\n' -)"
 mkdir -p "$d"
 printf '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"git diff %s"}}]}}\n{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","is_error":false,"content":"diff --git a/b.txt b/b.txt"}]}}\n' "$RANGE" > "$d/run-$n.jsonl"
