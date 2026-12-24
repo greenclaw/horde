@@ -22,7 +22,7 @@ type denyRule struct {
 
 // parseDenyRule reads an Edit(...) or Read(...) rule (a Read rule blocks Edit and Write too) as Claude Code anchors it:
 // // at the root, ~/ at home, anything else at the session's tree. ok is false for every other form: another tool, a bare
-// tool name, a ! rule, .. in the path, ** before the end, a last component of stars with a slash behind it.
+// tool name, a ! rule, a [!...] class, .. in the path, ** before the end, a last component of stars with a slash behind it.
 // ponytail: a pattern without a slash (.env, *.pem) closes that name at any depth, here only at the top of the tree: a
 // missed warning, never a wrong one
 func parseDenyRule(rule, tree, home string) (r denyRule, ok bool) {
@@ -33,7 +33,7 @@ func parseDenyRule(rule, tree, home string) (r denyRule, ok bool) {
 		}
 	}
 	pat, ok := strings.CutSuffix(rule, ")")
-	if !ok || strings.HasPrefix(pat, "!") {
+	if !ok || strings.HasPrefix(pat, "!") || strings.Contains(pat, "[!") { // path.Match negates a class only with ^
 		return r, false
 	}
 	r.dir = tree

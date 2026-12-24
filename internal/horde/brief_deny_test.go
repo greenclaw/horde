@@ -98,6 +98,9 @@ func TestDenyRuleCovers(t *testing.T) {
 		{"Edit(/docs/**", "docs/d.md", false},
 		{"Edit(/docs/[)", "docs/[", true}, // a broken pattern still equals itself
 		{"Edit(/docs/[)", "docs/d.md", false},
+		{"Edit(/docs/[!a]*)", "docs/abc.md", false}, // ! negates in gitignore, not in path.Match
+		{"Edit(/docs/[^a]*)", "docs/abc.md", false},
+		{"Edit(/docs/[^a]*)", "docs/d.md", true},
 		{"Edit", "docs/d.md", false},
 		{"Write(/docs/**)", "docs/d.md", false},
 		{"Bash(rm docs/**)", "docs/d.md", false},
