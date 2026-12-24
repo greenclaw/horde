@@ -246,15 +246,15 @@ func TestSplitNamesTestsWithoutAResult(t *testing.T) {
 // process keeps the cache, but its entry never answers for a split run.
 func TestSplitIsNeverAnsweredFromTheCache(t *testing.T) {
 	src := t.TempDir()
-	dirs, err := filepath.Glob("../../[^.]*/") // whatever the binary is built from or embeds
-	if err != nil || len(dirs) < 3 {
-		t.Fatal(dirs, err)
+	entries, err := os.ReadDir("../..")
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, d := range dirs {
-		if filepath.Base(d) == "bin" {
+	for _, e := range entries { // whatever the binary is built from or embeds
+		if !e.IsDir() || e.Name() == "bin" || strings.HasPrefix(e.Name(), ".") {
 			continue
 		}
-		if err := os.CopyFS(filepath.Join(src, filepath.Base(d)), os.DirFS(d)); err != nil {
+		if err := os.CopyFS(filepath.Join(src, e.Name()), os.DirFS(filepath.Join("..", "..", e.Name()))); err != nil {
 			t.Fatal(err)
 		}
 	}
