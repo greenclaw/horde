@@ -102,7 +102,7 @@ exit ${FAKE_MAKE_RC:-0}
 
 const fakeHorde = `#!/bin/sh
 echo "horde $*" >> "$FAKE_LOG"
-case "$1" in version) echo "$FAKE_VERSION";; install) printf 'binary stays at:  x\nskill backup:      /b\nskill installed:   /s\n{"hooks": 1}\n'
+case "$1" in version) echo "$FAKE_VERSION";; install) printf 'binary stays at:  x\nskill backup:      /b\nskill installed:   /s\nworkflow up to date: /w\n{"hooks": 1}\n'
   [ -n "$FAKE_HORDE_INSTALL_RC" ] && { echo "horde: no backup" >&2; exit "$FAKE_HORDE_INSTALL_RC"; }; exit 0;;
 init) [ "$2" = --all ] && exit ${FAKE_ALL_RC:-0}; exit ${FAKE_INIT_RC:-0};; esac
 `
@@ -571,8 +571,8 @@ func TestShipRefreshesTheSkill(t *testing.T) {
 	if want := []string{"version", "init", "init", "install"}; !slices.Equal(horde, want) {
 		t.Errorf("horde calls %v, want %v", horde, want)
 	}
-	if !strings.Contains(out, "skill backup:      /b\nskill installed:   /s\n") || strings.Contains(out, "hooks") || strings.Contains(out, "binary stays") {
-		t.Errorf("want the skill lines of horde install and no other:\n%s", out)
+	if !strings.Contains(out, "skill backup:      /b\nskill installed:   /s\nworkflow up to date: /w\n") || strings.Contains(out, "hooks") || strings.Contains(out, "binary stays") {
+		t.Errorf("want the skill and workflow lines of horde install and no other:\n%s", out)
 	}
 }
 
