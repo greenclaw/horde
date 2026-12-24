@@ -3,6 +3,7 @@ package digest
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -376,5 +377,76 @@ func TestTriageRunHasNoAgentDeckEnv(t *testing.T) {
 	}
 	if !slices.Contains(env, "HORDE_HEADLESS=1") {
 		t.Error("claude -p did not see HORDE_HEADLESS=1")
+	}
+}
+
+// Every OBSOLETE rule becomes a candidate: code adds the row for one that no recorded obsolete-rule candidate names.
+func TestTriageAddsObsoleteRules(t *testing.T) {
+	cand := func(label, evidence string) string {
+		return fmt.Sprintf(`{"label":%q,"evidence":%q,"fix_class":"hook change","confidence":"high"}`, label, evidence)
+	}
+	for name, c := range map[string]struct {
+		cands string
+		added int
+	}{
+		"no candidate":      {"", 1},
+		"named":             {cand("obsolete-rule", "Premise check: `glob` is OBSOLETE"), 0},
+		"inside a word":     {cand("obsolete-rule", "nobareglobqual, glob-x"), 1},
+		"another label":     {cand("friction", "the glob rule refuses"), 1},
+		"hidden, not in it": {cand("obsolete-rule", "glob, see ~/work/x"), 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newTriageRig(t, "ok", `{"candidates":[`+c.cands+`]}`)
+			appendFile(t, filepath.Join(r.home, ".local", "share", "claude-managed-settings", "premise-check.json"),
+				`{"claude_version":"2.1.0","at":"2026-12-24T09:00:00Z","results":[{"rule":"glob","holds":false,"output":"x"},{"rule":"named-fd","holds":true,"output":"y"}]}`)
+			for run := 1; run <= 2; run++ { // it comes back until the rule is fixed
+				if out, code := r.triage(); code != 0 {
+					t.Fatalf("exit %d: %s", code, out)
+				}
+				_, texts := r.rows("digest")
+				added := 0
+				for _, s := range texts {
+					if strings.HasPrefix(s, "obsolete-rule: ") && strings.Contains(s, "glob") && strings.Contains(s, "added by code") {
+						added++
+					}
+					if strings.Contains(s, "named-fd") {
+						t.Errorf("a rule that holds was added: %q", s)
+					}
+				}
+				if added != c.added*run {
+					t.Errorf("run %d: %d added rows, want %d: %q", run, added, c.added*run, texts)
+				}
+			}
+		})
+	}
+}
+
+func TestTriageSchemaEnums(t *testing.T) {
+	var s struct {
+		Properties struct {
+			Candidates struct {
+				Items struct {
+					Properties map[string]struct{ Enum []string }
+				}
+			}
+		}
+	}
+	if err := json.Unmarshal([]byte(triageSchema), &s); err != nil {
+		t.Fatal(err)
+	}
+	p := s.Properties.Candidates.Items.Properties
+	if got := p["label"].Enum; !slices.Equal(got, []string{"obsolete-rule", "false-positive", "recurring-violation", "friction", "other"}) {
+		t.Errorf("label %q", got)
+	}
+	if got := p["confidence"].Enum; !slices.Equal(got, []string{"high", "medium", "low"}) {
+		t.Errorf("confidence %q", got)
+	}
+	if got := p["fix_class"].Enum; got != nil {
+		t.Errorf("fix_class is free text, got %q", got)
+	}
+	for _, l := range p["label"].Enum {
+		if !strings.Contains(triageMD, l) {
+			t.Errorf("triage.md lacks the label %s", l)
+		}
 	}
 }

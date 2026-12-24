@@ -176,3 +176,55 @@ func TestDigestRoundsInOutput(t *testing.T) {
 		t.Errorf("text (exit %d): %s", code, out.String())
 	}
 }
+
+// The texts of the [brief] findings of the window: dated by the first row of sends.jsonl, else by the file time.
+func TestDigestBriefFindings(t *testing.T) {
+	e := newDigestEnv(t)
+	e.register(t, "personal", "work")
+	in, before := time.Date(2026, 11, 15, 10, 0, 0, 0, time.UTC), time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC)
+	tasks := filepath.Join(e.repo("personal"), ".horde", "tasks")
+	send := func(file string, at time.Time) string {
+		return fmt.Sprintf("{\"kind\":\"message\",\"file\":\"/x/%s\",\"at\":%q,\"result\":\"landed\"}\n", file, at.Format(time.RFC3339))
+	}
+	secret := "ghp_" + strings.Repeat("a", 36)
+	roundsTask(t, filepath.Join(tasks, "B-1"), map[string]string{"report.json": "{}",
+		// round 1: sent in the window, touched later; round 2: sent before it, touched inside; round 3: no row, file time
+		"sends.jsonl":    send("fix-round-1.md", in) + send("fix-round-1.md", in.AddDate(0, 6, 0)) + send("fix-round-2.md", before) + "{\"file\":\"fix-round-3.md\",\"at\":\"\"}\n",
+		"fix-round-1.md": "- [brief] Write scope lacks a.go\n  its continuation\n- [fix] not shown\n- [brief] " + strings.Repeat("y", 190) + " " + secret + "\n",
+		"fix-round-2.md": "- [brief] sent before\n",
+		"fix-round-3.md": "1. [brief] by file time\n[brief] see ~/work/acme/x.go\n"},
+		map[string]time.Time{"fix-round-1.md": in.AddDate(1, 0, 0), "fix-round-2.md": in, "fix-round-3.md": in})
+	roundsTask(t, filepath.Join(tasks, "B-2"), map[string]string{"report.json": "{}", "fix-round-1.md": "[brief] old file\n",
+		"fix-round-2.md": fmt.Sprintf(gate.FixRoundHeader, 2, "abcdef1234") + "\n- [review] F1 | x\n  [brief] quoted\n"},
+		map[string]time.Time{"fix-round-1.md": before, "fix-round-2.md": in})
+	roundsTask(t, filepath.Join(e.repo("work"), ".horde", "tasks", "W-1"), map[string]string{"report.json": "{}", "fix-round-1.md": "[brief] other side\n"},
+		map[string]time.Time{"fix-round-1.md": in})
+
+	out, errs, code := digestRun(t, "--side", "personal", "--since", winSince, "--until", winUntil)
+	if code != 0 || errs != "" {
+		t.Fatalf("exit %d: %s", code, errs)
+	}
+	want := "\n## [brief] findings of fix rounds (4)\n" + filepath.Base(e.repo("personal")) + "\n" +
+		"  - B-1: Write scope lacks a.go\n  - B-1: " + strings.Repeat("y", 190) + " …"
+	if !strings.Contains(out, want) || !strings.Contains(out, "\n  - B-1: by file time\n  - B-1: "+hiddenText+"\n") {
+		t.Errorf("want %q in:\n%s", want, out)
+	}
+	for _, absent := range []string{"ghp_", "acme", "sent before", "old file", "quoted", "other side", "not shown", "continuation"} {
+		if strings.Contains(out, absent) {
+			t.Errorf("%q printed:\n%s", absent, out)
+		}
+	}
+	if j, _, _ := digestRun(t, "--side", "personal", "--since", winSince, "--until", winUntil, "--json"); !strings.Contains(j, "Write scope lacks a.go") || strings.Contains(j, "acme") {
+		t.Errorf("json: %s", j)
+	}
+}
+
+// capPrompt cuts from the bottom: the findings stand above the lessons.
+func TestDigestBriefFindingsBeforeLessons(t *testing.T) {
+	d := &digest{BriefFindings: []briefFinding{{"r", "T-1", "a"}, {"r", "T-2", "b"}, {"s", "T-3", "c"}}, Lessons: []lesson{{"r", "T-1", "lessons", "l"}}}
+	out := d.text()
+	i, j := strings.Index(out, "\n## [brief] findings of fix rounds (3)\nr\n  - T-1: a\n  - T-2: b\ns\n  - T-3: c\n"), strings.Index(out, "\n## Report lessons")
+	if i < 0 || j < i {
+		t.Errorf("findings at %d, lessons at %d:\n%s", i, j, out)
+	}
+}

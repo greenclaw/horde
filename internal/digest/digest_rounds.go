@@ -1,7 +1,8 @@
 package digest
 
 // Fix rounds by executor model and change size: one cumulative table over every task of the side that has a
-// report.json (not limited to the digest window). It carries counts only, no paths.
+// report.json (not limited to the digest window). It carries counts only, no paths. The same pass keeps the texts of
+// the [brief] findings of the window (d.BriefFindings).
 
 import (
 	"bytes"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/greenclaw/horde/internal/executor"
+	"github.com/greenclaw/horde/internal/repo"
 )
 
 var (
@@ -44,6 +46,13 @@ type roundsRow struct {
 	LeadCheck     int     `json:"lead_check"`     // a failed lead check before ship ([smoke], [docs], [check])
 	MedianMinutes *int    `json:"median_minutes"` // nil: no task of the cell has a time
 	NoTime        int     `json:"no_time"`
+}
+
+// briefFinding is the first line of a finding the lead laid to the brief.
+type briefFinding struct {
+	Repo string `json:"repo"`
+	Task string `json:"task"`
+	Text string `json:"text"`
 }
 
 type roundsAcc struct {
@@ -104,8 +113,8 @@ func firstMtime(dir string, names ...string) (time.Time, bool) {
 // readRounds fills d.Rounds from every task of repos that has a report.json.
 func (d *digest) readRounds(repos []string) {
 	cells := map[[3]string]*roundsAcc{}
-	for _, repo := range repos {
-		tasks := filepath.Join(repo, ".horde", "tasks")
+	for _, repoDir := range repos {
+		tasks := filepath.Join(repoDir, ".horde", "tasks")
 		dirs, err := os.ReadDir(tasks)
 		if err != nil {
 			if !errors.Is(err, os.ErrNotExist) {
@@ -162,15 +171,20 @@ func (d *digest) addRoundsTask(cells map[[3]string]*roundsAcc, dir string) {
 			method = string(m[1])
 		}
 	}
+	sent := map[string]time.Time{} // when a file of the task was first sent, by its name
 	if s, ok := d.readTaskFile(filepath.Join(dir, "sends.jsonl")); ok {
 		for _, line := range bytes.Split(s, []byte("\n")) {
-			var row struct{ Kind, Result, Model string }
+			var row struct{ Kind, Result, Model, File, At string }
 			if len(bytes.TrimSpace(line)) == 0 {
 				continue
 			}
 			if err := json.Unmarshal(line, &row); err != nil {
 				d.note("skipped a row of %s: %v", filepath.Join(dir, "sends.jsonl"), err)
 				continue
+			}
+			name := filepath.Base(row.File)
+			if at, err := time.Parse(time.RFC3339, row.At); err == nil && sent[name].IsZero() {
+				sent[name] = at
 			}
 			if row.Kind == "model" && strings.HasPrefix(row.Result, "switched") {
 				if row.Model == "" { // rows written before the model key was always set were opus switches
@@ -201,6 +215,11 @@ func (d *digest) addRoundsTask(cells map[[3]string]*roundsAcc, dir string) {
 		if !ok {
 			continue
 		}
+		at, ok := sent[e.Name()]
+		if !ok { // a round given to a subagent has no row
+			at, ok = mtime(filepath.Join(dir, e.Name()))
+		}
+		inWindow := ok && d.inWindow(at)
 		// a round horde gate wrote quotes reviewers (also unindented, a lead-in before F1) or the lead: only the labels the
 		// gate writes for that kind of round count
 		own := (*regexp.Regexp)(nil)
@@ -215,6 +234,10 @@ func (d *digest) addRoundsTask(cells map[[3]string]*roundsAcc, dir string) {
 			case m == nil, own != nil && !own.Match(line):
 			case string(m[1]) == "brief":
 				c.Brief++
+				if inWindow { // masked before the cut: half a secret has no known shape
+					text := maskSecrets(string(bytes.TrimSpace(line[len(m[0]):])))
+					d.BriefFindings = append(d.BriefFindings, briefFinding{filepath.Base(filepath.Join(dir, "..", "..", "..")), filepath.Base(dir), repo.OneLine(text, 200)})
+				}
 			case string(m[1]) == "fix":
 				c.Fix++
 			case string(m[1]) == "review":
