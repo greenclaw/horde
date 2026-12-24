@@ -1,6 +1,7 @@
 package horde
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -44,96 +45,167 @@ func outsideClone(t *testing.T) (binDir, claudeDir string) {
 	return binDir, claudeDir
 }
 
-func TestInstallOutsideTheCloneCopiesTheSkill(t *testing.T) {
-	binDir, claudeDir := outsideClone(t)
-	dst := filepath.Join(claudeDir, "skills", "delegate")
-	install := func() string {
-		t.Helper()
-		code, out, errb := runInstallT(t, "--dir", binDir, "--claude-dir", claudeDir)
-		if code != 0 {
-			t.Fatalf("exit %d, stdout=%q stderr=%q", code, out, errb)
-		}
-		return out
+// installOK runs horde install into the two directories and returns its output.
+func installOK(t *testing.T, binDir, claudeDir string) string {
+	t.Helper()
+	code, out, errb := runInstallT(t, "--dir", binDir, "--claude-dir", claudeDir)
+	if code != 0 {
+		t.Fatalf("exit %d, stdout=%q stderr=%q", code, out, errb)
 	}
-	current := func() {
-		t.Helper()
-		for _, name := range skillFiles {
-			if got, want := testkit.Read(t, filepath.Join(dst, name)), testkit.Read(t, filepath.Join(repoRoot(t), "skills", "delegate", name)); got != want {
-				t.Errorf("%s is not this version's", name)
-			}
-			fi, err := os.Stat(filepath.Join(dst, name))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if exec := fi.Mode().Perm() == 0o755; exec != strings.HasSuffix(name, ".sh") {
-				t.Errorf("%s has mode %o", name, fi.Mode().Perm())
-			}
-		}
-	}
-	if out := install(); !strings.Contains(out, dst) {
-		t.Errorf("stdout does not name %s:\n%s", dst, out)
-	}
-	current()
-	if got := hookCommands(t, filepath.Join(claudeDir, "settings.json")); len(got) != 6 {
-		t.Errorf("hooks = %v, want six events", got)
-	}
-	install() // a second run on its own copy
-	current()
+	return out
+}
 
-	// an older version's copy nobody edited is replaced
+// wantCurrentSkill checks that dst is a real directory with exactly this version's skill and its record, and that the
+// install left nothing else in the skills directory.
+func wantCurrentSkill(t *testing.T, dst string) {
+	t.Helper()
+	if fi, err := os.Lstat(dst); err != nil || !fi.IsDir() {
+		t.Fatalf("%s is not a real directory: %v %v", dst, fi, err)
+	}
+	record, err := loadRecord(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range skillFiles {
+		got := testkit.Read(t, filepath.Join(dst, name))
+		if got != testkit.Read(t, filepath.Join(repoRoot(t), "skills", "delegate", name)) {
+			t.Errorf("%s is not this version's", name)
+		}
+		if record[name] != repo.Sum(got) {
+			t.Errorf("the record does not hold %s", name)
+		}
+		fi, err := os.Stat(filepath.Join(dst, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if exec := fi.Mode().Perm() == 0o755; exec != strings.HasSuffix(name, ".sh") {
+			t.Errorf("%s has mode %o", name, fi.Mode().Perm())
+		}
+	}
+	if entries, _ := os.ReadDir(dst); len(entries) != len(skillFiles)+1 || len(record) != len(skillFiles) {
+		t.Errorf("%s holds %v, record %v", dst, entries, record)
+	}
+	if entries, _ := os.ReadDir(filepath.Dir(dst)); len(entries) != 1 {
+		t.Errorf("left in the skills directory: %v", entries)
+	}
+}
+
+// skillBackups lists what horde install moved out of the way under the data directory.
+func skillBackups(t *testing.T) []string {
+	t.Helper()
+	found, err := filepath.Glob(filepath.Join(os.Getenv("HORDE_HOME"), "skill-backup", "delegate-*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return found
+}
+
+// olderSkill turns the installed copy into one an older horde wrote: another text, and a file this binary lacks.
+func olderSkill(t *testing.T, dst string) {
+	t.Helper()
 	testkit.Write(t, filepath.Join(dst, "SKILL.md"), "old version\n")
+	testkit.Write(t, filepath.Join(dst, "retired.md"), "retired\n")
 	rec, err := loadRecord(dst)
 	if err != nil {
 		t.Fatal(err)
 	}
-	rec["SKILL.md"] = repo.Sum("old version\n")
+	rec["SKILL.md"], rec["retired.md"] = repo.Sum("old version\n"), repo.Sum("retired\n")
 	if err := saveRecord(dst, rec); err != nil {
 		t.Fatal(err)
-	}
-	install()
-	current()
-
-	// an edited copy stays whole, and the output says how to take the new one
-	testkit.Write(t, filepath.Join(dst, "SKILL.md"), "my edit\n")
-	testkit.Write(t, filepath.Join(dst, "oneshot-after.sh"), "old script\n")
-	rec["oneshot-after.sh"] = repo.Sum("old script\n")
-	if err := saveRecord(dst, rec); err != nil {
-		t.Fatal(err)
-	}
-	out := install()
-	if testkit.Read(t, filepath.Join(dst, "SKILL.md")) != "my edit\n" || testkit.Read(t, filepath.Join(dst, "oneshot-after.sh")) != "old script\n" {
-		t.Error("an edited copy was changed")
-	}
-	if !strings.Contains(out, "left as it is") || !strings.Contains(out, "run horde install again") {
-		t.Errorf("stdout does not say the copy stayed and how to take the new one:\n%s", out)
 	}
 }
 
-func TestInstallOutsideTheCloneLeavesWhatHordeDidNotWrite(t *testing.T) {
-	for name, setup := range map[string]func(t *testing.T, dst string){
-		"a foreign skill": func(t *testing.T, dst string) {
-			if err := os.MkdirAll(dst, 0o755); err != nil {
-				t.Fatal(err)
-			}
-			testkit.Write(t, filepath.Join(dst, "SKILL.md"), "another skill\n")
+func TestInstallCopiesTheSkill(t *testing.T) {
+	t.Setenv("HORDE_HOME", t.TempDir())
+	binDir, claudeDir := outsideClone(t)
+	dst := filepath.Join(claudeDir, "skills", "delegate")
+	if out := installOK(t, binDir, claudeDir); !strings.Contains(out, dst) {
+		t.Errorf("stdout does not name %s:\n%s", dst, out)
+	}
+	wantCurrentSkill(t, dst)
+	if got := hookCommands(t, filepath.Join(claudeDir, "settings.json")); len(got) != 6 {
+		t.Errorf("hooks = %v, want six events", got)
+	}
+	// an older version's copy nobody edited is replaced whole, the file this version no longer has included
+	olderSkill(t, dst)
+	installOK(t, binDir, claudeDir)
+	wantCurrentSkill(t, dst)
+	// a lost execute bit is no edit, and the next install repairs it
+	if err := os.Chmod(filepath.Join(dst, "oneshot-after.sh"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	installOK(t, binDir, claudeDir)
+	wantCurrentSkill(t, dst)
+	if b := skillBackups(t); len(b) != 0 {
+		t.Errorf("horde's own files were backed up as an edit: %v", b)
+	}
+}
+
+// A link an older horde install made gives way to the copy, inside the clone and outside; the clone is not touched.
+func TestInstallReplacesALinkIntoAClone(t *testing.T) {
+	for _, inside := range []bool{true, false} {
+		for _, worktreeLink := range []bool{false, true} {
+			t.Run(fmt.Sprintf("inside=%v worktree=%v", inside, worktreeLink), func(t *testing.T) {
+				t.Setenv("HORDE_HOME", t.TempDir())
+				binDir, claudeDir := outsideClone(t)
+				mainDir, worktree, skillDir := hordeClone(t)
+				if worktreeLink {
+					skillDir = filepath.Join(worktree, "skills", "delegate")
+					if err := os.MkdirAll(skillDir, 0o755); err != nil {
+						t.Fatal(err)
+					}
+					testkit.Write(t, filepath.Join(worktree, "go.mod"), "module github.com/greenclaw/horde\n")
+					testkit.Write(t, filepath.Join(skillDir, "SKILL.md"), "# delegate\n")
+				}
+				if inside {
+					t.Chdir(mainDir)
+				}
+				dst := filepath.Join(claudeDir, "skills", "delegate")
+				if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(skillDir, dst); err != nil {
+					t.Fatal(err)
+				}
+				installOK(t, binDir, claudeDir)
+				wantCurrentSkill(t, dst)
+				if entries, _ := os.ReadDir(skillDir); len(entries) != 1 || testkit.Read(t, filepath.Join(skillDir, "SKILL.md")) != "# delegate\n" {
+					t.Errorf("the clone's skill changed: %v", entries)
+				}
+				before, err := os.Stat(dst)
+				if err != nil {
+					t.Fatal(err)
+				}
+				out := installOK(t, binDir, claudeDir) // a second run changes nothing
+				after, err := os.Stat(dst)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !os.SameFile(before, after) || !before.ModTime().Equal(after.ModTime()) || !strings.Contains(out, "skill up to date") {
+					t.Errorf("the second run wrote the skill again:\n%s", out)
+				}
+				wantCurrentSkill(t, dst)
+				if b := skillBackups(t); len(b) != 0 {
+					t.Errorf("backups: %v", b)
+				}
+			})
+		}
+	}
+}
+
+func TestInstallLeavesAForeignOrDeadLink(t *testing.T) {
+	for name, target := range map[string]func(t *testing.T) string{
+		"a foreign link": func(t *testing.T) string {
+			dir := t.TempDir()
+			testkit.Write(t, filepath.Join(dir, "SKILL.md"), "another skill\n")
+			return dir
 		},
-		"a foreign file beside": func(t *testing.T, dst string) {
-			if err := os.MkdirAll(dst, 0o755); err != nil {
-				t.Fatal(err)
-			}
-			testkit.Write(t, filepath.Join(dst, "notes.md"), "mine\n")
+		"another repository's skills/delegate": func(t *testing.T) string {
+			mainDir, _, skillDir := hordeClone(t)
+			testkit.Write(t, filepath.Join(mainDir, "go.mod"), "module example.com/other\n")
+			return skillDir
 		},
-		"a link into a clone": func(t *testing.T, dst string) {
-			_, _, skillDir := hordeClone(t)
-			if err := os.Symlink(skillDir, dst); err != nil {
-				t.Fatal(err)
-			}
-		},
-		"a dead link": func(t *testing.T, dst string) {
-			if err := os.Symlink(filepath.Join(t.TempDir(), "gone"), dst); err != nil {
-				t.Fatal(err)
-			}
-		},
+		"a dead link": func(t *testing.T) string { return filepath.Join(t.TempDir(), "gone") },
 	} {
 		t.Run(name, func(t *testing.T) {
 			binDir, claudeDir := outsideClone(t)
@@ -141,21 +213,19 @@ func TestInstallOutsideTheCloneLeavesWhatHordeDidNotWrite(t *testing.T) {
 			if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			setup(t, dst)
-			link, _ := os.Readlink(dst)
-			before, _ := os.ReadDir(dst)
-			skill, _ := os.ReadFile(filepath.Join(dst, "SKILL.md"))
-			code, out, errb := runInstallT(t, "--dir", binDir, "--claude-dir", claudeDir)
-			if code != 0 || !strings.Contains(out, "left as it is") {
-				t.Errorf("exit %d, stdout=%q stderr=%q", code, out, errb)
+			link := target(t)
+			if err := os.Symlink(link, dst); err != nil {
+				t.Fatal(err)
+			}
+			out := installOK(t, binDir, claudeDir)
+			if !strings.Contains(out, "skill not updated: ") || !strings.Contains(out, link) {
+				t.Errorf("stdout does not say the link stayed:\n%s", out)
 			}
 			if strings.Contains(out, "dead link") != (name == "a dead link") {
 				t.Errorf("a dead link must be named, only then:\n%s", out)
 			}
-			after, _ := os.ReadDir(dst)
-			now, _ := os.ReadFile(filepath.Join(dst, "SKILL.md"))
-			if l, _ := os.Readlink(dst); l != link || len(after) != len(before) || string(now) != string(skill) {
-				t.Errorf("%s changed: link %q -> %q, entries %v -> %v", dst, link, l, before, after)
+			if now, _ := os.Readlink(dst); now != link {
+				t.Errorf("link %q -> %q", link, now)
 			}
 			if got := hookCommands(t, filepath.Join(claudeDir, "settings.json")); len(got) != 6 {
 				t.Errorf("hooks = %v, want six events", got)
@@ -164,58 +234,249 @@ func TestInstallOutsideTheCloneLeavesWhatHordeDidNotWrite(t *testing.T) {
 	}
 }
 
-// Another project's skills/delegate is never linked into the user's Claude Code directory.
-func TestInstallInAnotherRepositoryDoesNotLinkItsSkill(t *testing.T) {
-	mainDir, _, _ := hordeClone(t)
-	binDir, claudeDir, _ := installFixture(t)
-	testkit.Write(t, filepath.Join(mainDir, "go.mod"), "module example.com/other\n")
-	t.Chdir(mainDir)
-	if code, out, errb := runInstallT(t, "--dir", binDir, "--claude-dir", claudeDir); code != 0 {
-		t.Fatalf("exit %d, stdout=%q stderr=%q", code, out, errb)
-	}
-	dst := filepath.Join(claudeDir, "skills", "delegate")
-	if link, err := os.Readlink(dst); err == nil {
-		t.Errorf("%s links to %s", dst, link)
-	}
-	if testkit.Read(t, filepath.Join(dst, "SKILL.md")) == "# delegate\n" {
-		t.Error("the other repository's skill was installed")
+// skillEdits are the ways a real directory at the skill's place is not horde's own copy.
+var skillEdits = map[string]func(t *testing.T, dst string){
+	"an edited file":        func(t *testing.T, dst string) { testkit.Write(t, filepath.Join(dst, "SKILL.md"), "my edit\n") },
+	"a foreign file beside": func(t *testing.T, dst string) { testkit.Write(t, filepath.Join(dst, "notes.md"), "my edit\n") },
+	"a directory beside": func(t *testing.T, dst string) {
+		if err := os.Mkdir(filepath.Join(dst, "refs"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		testkit.Write(t, filepath.Join(dst, "refs", "a.md"), "my edit\n")
+	},
+	"a link beside": func(t *testing.T, dst string) {
+		testkit.Write(t, filepath.Join(dst, "a.md"), "my edit\n")
+		if err := os.Symlink("a.md", filepath.Join(dst, "b.md")); err != nil {
+			t.Fatal(err)
+		}
+	},
+	"no record": func(t *testing.T, dst string) {
+		if err := os.Remove(filepath.Join(dst, recordName)); err != nil {
+			t.Fatal(err)
+		}
+		testkit.Write(t, filepath.Join(dst, "SKILL.md"), "my edit\n")
+	},
+	"an unreadable record": func(t *testing.T, dst string) { testkit.Write(t, filepath.Join(dst, recordName), "my edit\n") },
+}
+
+func TestInstallMovesAnEditedSkillToABackup(t *testing.T) {
+	for name, touch := range skillEdits {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("HORDE_HOME", t.TempDir())
+			binDir, claudeDir, _ := installFixture(t) // inside a clone
+			dst := filepath.Join(claudeDir, "skills", "delegate")
+			installOK(t, binDir, claudeDir)
+			touch(t, dst)
+			if err := os.Chmod(filepath.Join(dst, "oneshot-after.sh"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			out := installOK(t, binDir, claudeDir)
+			wantCurrentSkill(t, dst)
+			b := skillBackups(t)
+			if len(b) != 1 || !strings.Contains(out, b[0]) {
+				t.Fatalf("backups %v, stdout:\n%s", b, out)
+			}
+			var all strings.Builder
+			if err := filepath.WalkDir(b[0], func(p string, d os.DirEntry, err error) error {
+				if err == nil && !d.IsDir() {
+					all.WriteString(testkit.Read(t, p))
+				}
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(all.String(), "my edit\n") {
+				t.Errorf("the edit is not in %s", b[0])
+			}
+			for p, want := range map[string]os.FileMode{filepath.Dir(b[0]): 0o700, b[0]: 0o700, filepath.Join(b[0], "oneshot-after.sh"): 0o700, filepath.Join(b[0], "oneshot-before.sh"): 0o755} {
+				if fi, err := os.Stat(p); err != nil || fi.Mode().Perm() != want {
+					t.Errorf("%s: want mode %o, got %v %v", p, want, fi, err)
+				}
+			}
+		})
 	}
 }
 
-// go install and horde install first, a clone later: horde's own unedited copy gives way to the clone's link.
-func TestInstallInTheCloneReplacesItsOwnCopy(t *testing.T) {
-	for _, c := range []struct {
-		name  string
-		touch func(t *testing.T, dst string)
-		want  int
-	}{
-		{"unedited", func(*testing.T, string) {}, 0},
-		{"edited", func(t *testing.T, dst string) { testkit.Write(t, filepath.Join(dst, "SKILL.md"), "my edit\n") }, 1},
-		{"a foreign file beside", func(t *testing.T, dst string) { testkit.Write(t, filepath.Join(dst, "notes.md"), "mine\n") }, 1},
+// Finder's .DS_Store and a temporary file of a killed older install are no edit.
+func TestInstallIgnoresStrayFiles(t *testing.T) {
+	t.Setenv("HORDE_HOME", t.TempDir())
+	binDir, claudeDir := outsideClone(t)
+	dst := filepath.Join(claudeDir, "skills", "delegate")
+	installOK(t, binDir, claudeDir)
+	testkit.Write(t, filepath.Join(dst, ".DS_Store"), "x")
+	if out := installOK(t, binDir, claudeDir); !strings.Contains(out, "skill up to date") {
+		t.Errorf("a stray file makes the copy look old:\n%s", out)
+	}
+	testkit.Write(t, filepath.Join(dst, ".horde-tmp-1-2"), "x")
+	olderSkill(t, dst)
+	installOK(t, binDir, claudeDir)
+	wantCurrentSkill(t, dst)
+	if b := skillBackups(t); len(b) != 0 {
+		t.Errorf("backed up as an edit: %v", b)
+	}
+}
+
+// Killed between the renames, .delegate-old is the only copy: an install that then fails must put it back, not lose it.
+func TestInstallKeepsTheOnlyCopyWhenItFails(t *testing.T) {
+	t.Setenv("HORDE_HOME", t.TempDir())
+	binDir, claudeDir := outsideClone(t)
+	dst := filepath.Join(claudeDir, "skills", "delegate")
+	installOK(t, binDir, claudeDir)
+	olderSkill(t, dst)
+	if err := os.Rename(dst, filepath.Join(filepath.Dir(dst), ".delegate-old")); err != nil {
+		t.Fatal(err)
+	}
+	stuck := filepath.Join(filepath.Dir(dst), ".delegate-new", "stuck") // cannot be removed: the new copy has no place
+	if err := os.MkdirAll(stuck, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, filepath.Join(stuck, "f"), "x")
+	if err := os.Chmod(stuck, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(stuck, 0o755) })
+	if code, out, errb := runInstallT(t, "--dir", binDir, "--claude-dir", claudeDir); code != 1 {
+		t.Fatalf("exit %d, stdout=%q stderr=%q", code, out, errb)
+	}
+	if got, err := os.ReadFile(filepath.Join(dst, "SKILL.md")); string(got) != "old version\n" {
+		t.Errorf("the only copy is lost: %q %v", got, err)
+	}
+}
+
+func TestInstallBacksUpAFileInTheSkillsPlace(t *testing.T) {
+	t.Setenv("HORDE_HOME", t.TempDir())
+	binDir, claudeDir := outsideClone(t)
+	dst := filepath.Join(claudeDir, "skills", "delegate")
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, dst, "my file\n")
+	if err := os.Chmod(dst, 0o640); err != nil { // not the mode the backup is first written with
+		t.Fatal(err)
+	}
+	out := installOK(t, binDir, claudeDir)
+	wantCurrentSkill(t, dst)
+	b := skillBackups(t)
+	if len(b) != 1 || !strings.Contains(out, b[0]) {
+		t.Fatalf("backups %v, stdout:\n%s", b, out)
+	}
+	kept := filepath.Join(b[0], "delegate")
+	if fi, err := os.Stat(kept); err != nil || fi.Mode().Perm() != 0o640 || testkit.Read(t, kept) != "my file\n" {
+		t.Errorf("the file is not in the backup as it was: %v %v", fi, err)
+	}
+}
+
+// A read-only directory in the old skill does not keep the old copy from being removed.
+func TestInstallRemovesAnOldCopyWithAReadOnlyDirectory(t *testing.T) {
+	t.Setenv("HORDE_HOME", t.TempDir())
+	binDir, claudeDir := outsideClone(t)
+	dst := filepath.Join(claudeDir, "skills", "delegate")
+	installOK(t, binDir, claudeDir)
+	refs := filepath.Join(dst, "refs")
+	if err := os.Mkdir(refs, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, filepath.Join(refs, "a.md"), "my edit\n")
+	if err := os.Chmod(refs, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { // or the temporary directories cannot be removed
+		left, _ := filepath.Glob(filepath.Join(os.Getenv("HORDE_HOME"), "skill-backup", "*", "refs"))
+		for _, d := range append(left, refs, filepath.Join(filepath.Dir(dst), ".delegate-old", "refs")) {
+			os.Chmod(d, 0o755)
+		}
+	})
+	installOK(t, binDir, claudeDir)
+	wantCurrentSkill(t, dst)
+	b := skillBackups(t)
+	if len(b) != 1 || testkit.Read(t, filepath.Join(b[0], "refs", "a.md")) != "my edit\n" {
+		t.Fatalf("backups %v", b)
+	}
+	if fi, err := os.Stat(filepath.Join(b[0], "refs")); err != nil || fi.Mode().Perm() != 0o555 {
+		t.Errorf("the backup lost the mode: %v %v", fi, err)
+	}
+}
+
+// A backup that cannot be made whole is removed, and the edited skill stays.
+func TestInstallKeepsAnEditItCannotCopy(t *testing.T) {
+	t.Setenv("HORDE_HOME", t.TempDir())
+	binDir, claudeDir := outsideClone(t)
+	dst := filepath.Join(claudeDir, "skills", "delegate")
+	installOK(t, binDir, claudeDir)
+	secret := filepath.Join(dst, "unreadable")
+	testkit.Write(t, secret, "x")
+	if err := os.Chmod(secret, 0); err != nil {
+		t.Fatal(err)
+	}
+	if code, out, errb := runInstallT(t, "--dir", binDir, "--claude-dir", claudeDir); code != 1 || !strings.Contains(errb, "so it stays") {
+		t.Errorf("exit %d, stdout=%q stderr=%q", code, out, errb)
+	}
+	if _, err := os.Stat(secret); err != nil {
+		t.Error(err)
+	}
+	if b := skillBackups(t); len(b) != 0 {
+		t.Errorf("half a backup is left: %v", b)
+	}
+}
+
+func TestInstallReplacesNothingWithoutABackup(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HORDE_HOME", home)
+	binDir, claudeDir := outsideClone(t)
+	dst := filepath.Join(claudeDir, "skills", "delegate")
+	installOK(t, binDir, claudeDir)
+	testkit.Write(t, filepath.Join(dst, "SKILL.md"), "my edit\n")
+	testkit.Write(t, filepath.Join(home, "skill-backup"), "a file where the directory belongs\n")
+	if err := os.Remove(filepath.Join(binDir, "horde")); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errb := runInstallT(t, "--dir", binDir, "--claude-dir", claudeDir)
+	if code != 1 || !strings.Contains(errb, "skill-backup") {
+		t.Errorf("exit %d, stdout=%q stderr=%q", code, out, errb)
+	}
+	if testkit.Read(t, filepath.Join(dst, "SKILL.md")) != "my edit\n" {
+		t.Error("the edited skill was replaced")
+	}
+	if entries, _ := os.ReadDir(filepath.Dir(dst)); len(entries) != 1 {
+		t.Errorf("left in the skills directory: %v", entries)
+	}
+	if repo.FileExists(filepath.Join(binDir, "horde")) {
+		t.Error("the binary was installed although the skill could not be")
+	}
+}
+
+// An install killed at any point leaves nothing the next one, of a newer version, takes for an edit.
+func TestInstallAfterAnInterruptedOne(t *testing.T) {
+	for name, interrupt := range map[string]func(t *testing.T, dst string){
+		"while it built the copy": func(t *testing.T, dst string) {
+			half := filepath.Join(filepath.Dir(dst), ".delegate-new")
+			if err := os.Mkdir(half, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			testkit.Write(t, filepath.Join(half, "SKILL.md"), "half of a ver")
+		},
+		"between the two renames": func(t *testing.T, dst string) {
+			if err := os.Rename(dst, filepath.Join(filepath.Dir(dst), ".delegate-old")); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"before it removed the old copy": func(t *testing.T, dst string) {
+			if err := os.CopyFS(filepath.Join(filepath.Dir(dst), ".delegate-old"), os.DirFS(dst)); err != nil {
+				t.Fatal(err)
+			}
+		},
 	} {
-		t.Run(c.name, func(t *testing.T) {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("HORDE_HOME", t.TempDir())
 			binDir, claudeDir := outsideClone(t)
-			if code, out, errb := runInstallT(t, "--dir", binDir, "--claude-dir", claudeDir); code != 0 {
-				t.Fatalf("exit %d, stdout=%q stderr=%q", code, out, errb)
-			}
 			dst := filepath.Join(claudeDir, "skills", "delegate")
-			c.touch(t, dst)
-			before, _ := os.ReadDir(dst)
-			mainDir, _, skillDir := hordeClone(t)
-			t.Chdir(mainDir)
-			code, out, errb := runInstallT(t, "--dir", binDir, "--claude-dir", claudeDir)
-			if code != c.want {
-				t.Fatalf("exit %d, want %d, stdout=%q stderr=%q", code, c.want, out, errb)
-			}
-			link, _ := os.Readlink(dst)
-			if c.want == 0 {
-				if link != skillDir {
-					t.Errorf("link = %q, want %q", link, skillDir)
-				}
-				return
-			}
-			if after, _ := os.ReadDir(dst); link != "" || len(after) != len(before) {
-				t.Errorf("a refused install changed %s: link %q, %v -> %v", dst, link, before, after)
+			installOK(t, binDir, claudeDir)
+			olderSkill(t, dst)
+			interrupt(t, dst)
+			installOK(t, binDir, claudeDir)
+			wantCurrentSkill(t, dst)
+			if b := skillBackups(t); len(b) != 0 {
+				t.Errorf("horde's own files were backed up as an edit: %v", b)
 			}
 		})
 	}
