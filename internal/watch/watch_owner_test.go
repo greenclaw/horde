@@ -23,7 +23,7 @@ func ownerRig(t *testing.T, issues string) *deckRig {
 	path := filepath.Join(r.bin, "gh")
 	t.Setenv("GH_HINT", ghHint)
 	testkit.Executable(t, path, "#!/bin/sh\n"+ghHintSh+`echo "$*" >> "$FAKE/gh.log"
-[ ! -e "$FAKE/gh.hang" ] || exec sleep 5
+[ ! -e "$FAKE/gh.hang" ] || exec sleep 30
 [ ! -e "$FAKE/gh.fail" ] || { echo "gh auth login required" >&2; exit 4; }
 cat "$FAKE/gh.$(echo "$4" | tr / _)"
 `)
@@ -257,7 +257,7 @@ func TestWatchOwnerTwoCheckoutsOfOneOriginEachGetTheirEvent(t *testing.T) {
 func TestWatchOwnerPhaseHasAnOverallBudget(t *testing.T) {
 	oldT, oldB := ghTimeout, ownerBudget
 	t.Cleanup(func() { ghTimeout, ownerBudget = oldT, oldB })
-	ghTimeout, ownerBudget = 1500*time.Millisecond, 2500*time.Millisecond // a second to spare before the second call on a busy machine
+	ghTimeout, ownerBudget = 4*time.Second, 8*time.Second // four seconds for each call to start on a busy machine
 	r := ownerRig(t, twoIssues)
 	sessions := []fakeSession{{"lead", "personal", r.main, "waiting"}}
 	repos := []string{r.main}
@@ -272,7 +272,7 @@ func TestWatchOwnerPhaseHasAnOverallBudget(t *testing.T) {
 	testkit.Write(t, filepath.Join(r.fake, "gh.hang"), "")
 	start := time.Now()
 	out := r.tick()
-	if time.Since(start) > 15*time.Second || r.ghCalls() != 2 || !strings.Contains(out, "budget is spent") {
+	if time.Since(start) > 28*time.Second || r.ghCalls() != 2 || !strings.Contains(out, "budget is spent") {
 		t.Fatalf("%v, %d gh calls:\n%s", time.Since(start), r.ghCalls(), out)
 	}
 	// The first call ran and failed (marked); the second was cut by the budget (not marked); the rest never started.

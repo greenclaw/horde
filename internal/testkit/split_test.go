@@ -148,6 +148,25 @@ func TestSplitOutputOfAFailure(t *testing.T) {
 	if !strings.Contains(out, "=== RUN   Test01Passes\nstdout of a passing test\n    split_test.go:") {
 		t.Errorf("-v:\n%s", out)
 	}
+	// the result lines are those of one process: a subtest is indented below its test
+	one, _ := newSplitRun(t, "fail", "1", "-count=1", "-v").run()
+	if got, want := resultBlocks(out), resultBlocks(one); !slices.Equal(got, want) || !strings.Contains(one, "\n    --- FAIL: Test03Fails/bad (") {
+		t.Errorf("-v: results\n%q\nin one process\n%q", got, want)
+	}
+}
+
+// resultBlocks are the result lines of a -v run without their times, those of subtests joined to their test's, sorted.
+func resultBlocks(out string) (blocks []string) {
+	for l := range strings.Lines(out) {
+		result, _, _ := strings.Cut(l, " (")
+		if sub := strings.HasPrefix(l, "    --- "); sub && len(blocks) > 0 {
+			blocks[len(blocks)-1] += "\n" + result
+		} else if sub || strings.HasPrefix(l, "--- ") {
+			blocks = append(blocks, result)
+		}
+	}
+	slices.Sort(blocks)
+	return blocks
 }
 
 func TestSplitOutputAsJSON(t *testing.T) {
@@ -263,7 +282,7 @@ func TestSplitIsNeverAnsweredFromTheCache(t *testing.T) {
 	}
 }
 
-// A signal to the parent alone ends the children too, and nothing of them stays in the temporary directory.
+// A signal to the parent alone ends the children too, with the programs their tests started, and nothing of them stays in the temporary directory.
 func TestSplitEndsItsProcessesOnASignal(t *testing.T) {
 	bin := filepath.Join(t.TempDir(), "split.test")
 	if out, err := exec.Command("go", "test", "-c", "-o", bin, "./testdata/split").CombinedOutput(); err != nil {
@@ -276,8 +295,8 @@ func TestSplitEndsItsProcessesOnASignal(t *testing.T) {
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
 		}
-		pid := ""
-		for i := 0; pid == ""; i++ {
+		pid, program := "", ""
+		for i := 0; program == ""; i++ {
 			if i > 600 {
 				cmd.Process.Kill()
 				t.Fatalf("Test05Crashes did not start:\n%s", r.out.String())
@@ -287,6 +306,8 @@ func TestSplitEndsItsProcessesOnASignal(t *testing.T) {
 			for l := range strings.Lines(string(b)) {
 				if f := strings.Fields(l); len(f) == 3 && f[0] == "Test05Crashes" {
 					pid = f[1]
+				} else if len(f) == 3 && f[0] == "program" {
+					program = f[1]
 				}
 			}
 		}
@@ -299,8 +320,11 @@ func TestSplitEndsItsProcessesOnASignal(t *testing.T) {
 		if err == nil || time.Since(start) > 20*time.Second || !strings.Contains(r.out.String(), "no result: Test05Crashes") {
 			t.Errorf("%v: %v after %v\n%s", sig, err, time.Since(start), r.out.String())
 		}
-		if exec.Command("kill", "-0", pid).Run() == nil {
-			t.Errorf("%v: the child %s still runs", sig, pid)
+		time.Sleep(100 * time.Millisecond) // a killed orphan is reaped a moment later
+		for _, p := range []string{pid, program} {
+			if exec.Command("kill", "-0", p).Run() == nil {
+				t.Errorf("%v: %s still runs (child %s, its program %s)", sig, p, pid, program)
+			}
 		}
 		r.clean(t)
 	}

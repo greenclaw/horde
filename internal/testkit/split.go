@@ -225,12 +225,35 @@ func runList(ctx context.Context, dir string, args, names []string, deadline tim
 	cmd := exec.CommandContext(ctx, os.Args[0], args...) // nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command -- this very test binary
 	cmd.Env = append(os.Environ(), childEnv+"="+dir)
 	cmd.Stdout, cmd.Stderr = &out, &out
+	cmd.Cancel = func() error { killTree(cmd.Process.Pid); return nil }
 	cmd.WaitDelay = outputWait
 	err := cmd.Run()
 	if err != nil && ctx.Err() != nil {
 		err = fmt.Errorf("%w (%w)", err, context.Cause(ctx))
 	}
 	return out.String(), err
+}
+
+// killTree kills pid and the programs started below it: they would go on and hold its output open. They share the process
+// group of this process, so the group cannot be killed; one whose own parent has ended is not found.
+func killTree(pid int) {
+	syscall.Kill(pid, syscall.SIGSTOP) // it starts nothing more meanwhile
+	below := map[int][]int{}
+	out, _ := exec.Command("ps", "-A", "-o", "pid=,ppid=").Output()
+	for line := range strings.Lines(string(out)) {
+		var p, parent int
+		if n, _ := fmt.Sscan(line, &p, &parent); n == 2 {
+			below[parent] = append(below[parent], p)
+		}
+	}
+	var kill func(int)
+	kill = func(p int) {
+		syscall.Kill(p, syscall.SIGKILL)
+		for _, c := range below[p] {
+			kill(c)
+		}
+	}
+	kill(pid)
 }
 
 // framing begins every line of the testing package itself under -test.v=test2json, so that a test that prints
@@ -251,13 +274,15 @@ type results struct {
 }
 
 // readResults reads the output of a child. For -v (true or test2json) the text is that output without the child's own
-// PASS or FAIL line. Without -v it is what the testing package prints then: the failed tests, each result line followed
+// PASS or FAIL line; for a plain -v the results of subtests, which test2json reports at once, stand indented below that of
+// their test, as go test -v prints them. Without -v it is what the testing package prints then: the failed tests, each result line followed
 // by the test's log and its failed subtests, one level deeper. The output of a test that passed is left out, that of one
 // that did not finish is shown.
 func readResults(out, verbose string) results {
 	r := results{count: map[string]int{}}
 	var all, quiet strings.Builder
 	logs := map[string]*strings.Builder{} // of the tests that run
+	subs := map[string]string{}           // for a plain -v: the result lines of their ended subtests
 	var started []string
 	to := &quiet // the log the next text belongs to
 	for line := range strings.Lines(out) {
@@ -268,10 +293,19 @@ func readResults(out, verbose string) results {
 			continue
 		}
 		start, result := startRe.FindStringSubmatch(event), resultRe.FindStringSubmatch(event)
-		if event == "PASS\n" || event == "FAIL\n" {
+		if event == "PASS\n" || event == "FAIL\n" || verbose == "true" && start != nil && start[2] == "" {
 			line = text
-		} else if start != nil && start[2] == "" && verbose != "test2json" {
+		} else if result != nil && verbose == "true" {
 			line = text
+			name := result[2]
+			if up := parentOf(name, logs); up != "" {
+				if subs[up] += "    " + event + indent(subs[name]); text != "" {
+					line += "\n"
+				}
+			} else {
+				line += event + subs[name]
+			}
+			delete(subs, name)
 		}
 		all.WriteString(line)
 		if text != "" { // a test printed no newline
@@ -294,18 +328,12 @@ func readResults(out, verbose string) results {
 				block += l.String()
 			}
 			delete(logs, name)
-			parent := name
-			to = nil
-			for to == nil && strings.Contains(parent, "/") { // the name of a subtest may hold a slash itself
-				parent = parent[:strings.LastIndex(parent, "/")]
-				to = logs[parent]
-			}
-			if to == nil {
+			if to = logs[parentOf(name, logs)]; to == nil {
 				to = &quiet
 				r.count[name]++
 				r.failed = r.failed || result[1] == "FAIL"
 			} else {
-				block = strings.TrimSuffix(strings.ReplaceAll("    "+block, "\n", "\n    "), "    ")
+				block = indent(block)
 			}
 			if result[1] == "FAIL" {
 				to.WriteString(block)
@@ -314,6 +342,7 @@ func readResults(out, verbose string) results {
 	}
 	for _, name := range started {
 		if l := logs[name]; l != nil {
+			all.WriteString(indent(subs[name]))
 			fmt.Fprintf(&quiet, "=== RUN   %s\n%s", name, l)
 			if !strings.Contains(name, "/") {
 				r.unfinished = append(r.unfinished, name)
@@ -332,4 +361,21 @@ func readResults(out, verbose string) results {
 		r.text += "\n"
 	}
 	return r
+}
+
+// parentOf is the running test that name is a subtest of, "" for none. The name of a subtest may hold a slash itself.
+func parentOf(name string, running map[string]*strings.Builder) string {
+	for i := strings.LastIndex(name, "/"); i >= 0; i = strings.LastIndex(name, "/") {
+		if name = name[:i]; running[name] != nil {
+			return name
+		}
+	}
+	return ""
+}
+
+func indent(lines string) string {
+	if lines == "" {
+		return ""
+	}
+	return strings.TrimSuffix("    "+strings.ReplaceAll(lines, "\n", "\n    "), "    ")
 }

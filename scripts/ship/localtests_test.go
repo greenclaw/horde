@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/greenclaw/horde/internal/testkit"
 )
@@ -42,6 +43,46 @@ func TestRedLocalTestsMergeNothing(t *testing.T) {
 	r.made("test-full")
 	if !strings.Contains(out, "--- FAIL: TestX") || r.count("gh pr merge") != 0 || r.count("gh pr checks") != 0 {
 		t.Errorf("%s\n%s", out, strings.Join(r.calls(), "\n"))
+	}
+}
+
+// what make says on stderr, such as heavy in its queue, is seen while the tests still wait
+func TestTheWaitForTheQueueIsSeen(t *testing.T) {
+	r := newRig(t)
+	t.Setenv("FAKE_MAKE_QUEUE", "1")
+	var out strings.Builder
+	code := ship([]string{"7"}, writerFunc(func(b []byte) (int, error) {
+		if strings.Contains(string(b), "heavy: waiting, busy with: other tests") {
+			os.WriteFile(filepath.Join(r.dir, "free"), nil, 0o644) // the queue moves on only now
+		}
+		return out.Write(b)
+	}))
+	if code != 0 {
+		t.Errorf("exit %d:\n%s", code, out.String())
+	}
+}
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(b []byte) (int, error) { return f(b) }
+
+// Tests that never end, such as a queue that never moves, end the ship by name: before the merge nothing is merged.
+func TestLocalTestsTimeOut(t *testing.T) {
+	if testLimit != 2*time.Hour {
+		t.Errorf("limit %v", testLimit)
+	}
+	old := testLimit
+	t.Cleanup(func() { testLimit = old })
+	testLimit = 2 * time.Second
+	for state, code := range map[string]int{"OPEN": 3, "MERGED": 2} {
+		r := newRig(t)
+		t.Setenv("FAKE_STATE", state)
+		t.Setenv("FAKE_MAKE_HANG", "1")
+		out := r.do(code, "LOCAL TESTS TIMED OUT")
+		r.made("test-full")
+		if r.count("gh pr merge") != 0 || strings.Contains(out, "is merged but not installed") != (state == "MERGED") {
+			t.Errorf("%s:\n%s", state, out)
+		}
 	}
 }
 

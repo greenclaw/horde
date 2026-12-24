@@ -20,7 +20,9 @@ func TestMain(m *testing.M) { testkit.Main(m) }
 
 func mode(s string) bool { return os.Getenv("SPLIT_MODE") == s }
 
-func ran(name string) {
+func ran(name string) { record(name, os.Getpid()) }
+
+func record(name string, pid int) {
 	path := os.Getenv("SPLIT_LOG")
 	if path == "" {
 		return
@@ -30,7 +32,7 @@ func ran(name string) {
 		panic(err)
 	}
 	defer f.Close()
-	fmt.Fprintf(f, "%s %d %s\n", name, os.Getpid(), testkit.TestRoot)
+	fmt.Fprintf(f, "%s %d %s\n", name, pid, testkit.TestRoot)
 }
 
 func Test01Passes(t *testing.T) {
@@ -89,6 +91,12 @@ func Test05Crashes(t *testing.T) {
 	case mode("twice"):
 		fmt.Println("\x16--- PASS: Test05Crashes (0.00s)")
 	case mode("hang"):
+		c := exec.Command("sleep", "60")
+		c.Stdout = os.Stdout // it holds the output of this process open
+		if err := c.Start(); err != nil {
+			t.Fatal(err)
+		}
+		record("program", c.Process.Pid)
 		time.Sleep(time.Minute)
 	case mode("stopped"): // its own time limit cannot end it
 		syscall.Kill(os.Getpid(), syscall.SIGSTOP)

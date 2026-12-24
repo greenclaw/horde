@@ -93,6 +93,8 @@ esac
 
 const fakeMake = `#!/bin/sh
 echo "make $*" >> "$FAKE_LOG"
+[ -n "$FAKE_MAKE_QUEUE" ] && { echo "heavy: waiting, busy with: other tests" >&2; i=0
+  while [ ! -e "$FAKE_DIR/free" ] && [ $i -lt 200 ]; do sleep 0.1; i=$((i+1)); done; [ -e "$FAKE_DIR/free" ] || exit 9; }
 [ -n "$FAKE_MAKE_HANG" ] && { sleep 30 & echo $! > "$FAKE_DIR/child"; wait; }
 case "$*" in *test-full) # FAKE_TEST_RC: the exit codes of successive runs, the last one repeats
   n=$(cat "$FAKE_DIR/tn" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$FAKE_DIR/tn"
