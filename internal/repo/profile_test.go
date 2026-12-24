@@ -98,3 +98,26 @@ func TestGitCallsIgnoreReplaceObjects(t *testing.T) {
 		t.Errorf("DoneRun: %q %v", out, err)
 	}
 }
+
+// .git/info/grafts gives a commit other parents than the ones GitHub holds: horde's git calls read the real history.
+func TestGitCallsIgnoreGrafts(t *testing.T) {
+	dir := t.TempDir()
+	gitT(t, dir, "init", "-q")
+	var ids []string
+	for _, m := range []string{"one", "two", "three"} {
+		gitT(t, dir, "commit", "-q", "--allow-empty", "-m", m)
+		ids = append(ids, gitT(t, dir, "rev-parse", "HEAD"))
+	}
+	if err := os.MkdirAll(filepath.Join(dir, ".git", "info"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".git", "info", "grafts"), []byte(ids[2]+" "+ids[0]+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := GitOut("-C", dir, "log", "--format=%s"); err != nil || out != "three\ntwo\none" {
+		t.Errorf("GitOut: %q %v", out, err)
+	}
+	if out, err := DoneRun(dir, "git", "log", "--format=%s"); err != nil || out != "three\ntwo\none" {
+		t.Errorf("DoneRun: %q %v", out, err)
+	}
+}

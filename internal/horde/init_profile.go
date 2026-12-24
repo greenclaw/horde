@@ -549,7 +549,7 @@ func shellStepIssue(cmd string) string {
 			continue
 		}
 		// a single & (dash reads &> as one) runs the command before it in the background, in parentheses too: its failure is lost
-		if c == '&' && cmd[max(0, i-1)] != '&' && cmd[max(0, i-1)] != '>' && cmd[max(0, i-1)] != '<' && !strings.HasPrefix(cmd[i:], "&&") {
+		if c == '&' && (i == 0 || !strings.ContainsRune("&><", rune(cmd[i-1]))) && !strings.HasPrefix(cmd[i:], "&&") {
 			return "compound shell"
 		}
 		if depth > 0 {

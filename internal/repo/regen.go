@@ -29,7 +29,10 @@ func ParseRegenerable(profile []byte) (Regenerable, error) {
 		return Regenerable{}, nil
 	}
 	p, c, ok := strings.Cut(v, " -> ")
-	p, c = Unquote(strings.TrimSpace(p)), Unquote(strings.TrimSpace(c))
+	p, c = Unquote(strings.TrimSpace(p)), strings.TrimSpace(c)
+	if strings.HasPrefix(c, "`") { // markup; other quotes are sh's: "./my gen" is one program, and the owner's window shows them
+		c = Unquote(c)
+	}
 	switch {
 	case !ok:
 		return Regenerable{}, fmt.Errorf("%q has no \" -> \"; write Regenerable: <repo-relative path> -> <command>", v)

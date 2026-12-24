@@ -728,6 +728,9 @@ func TreeInUse(tree, own string) error {
 		if live {
 			return fmt.Errorf("agent-deck session %s (%s) also uses %s: it is in %s", s.ID, s.Title, tree, s.Path)
 		}
+		if _, listed := d.Profiles[s.Profile].Rows[s.ID]; !listed { // Live takes such a session for a dead one
+			return fmt.Errorf("agent-deck session %s (%s) is in %s, and whether it is stopped is unknown: profile %s does not list it", s.ID, s.Title, s.Path, s.Profile)
+		}
 	}
 	return nil
 }

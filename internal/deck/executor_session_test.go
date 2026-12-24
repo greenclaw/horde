@@ -41,6 +41,7 @@ func TestTreeInUseCountsSessionsBelowTheTree(t *testing.T) {
 		"below, stopped":             {tree, sub, false, "stopped"},
 		"below, in error":            {tree, sub, true, "error"},
 		"below, unreadable status":   {tree, sub, true, "?"},
+		"below, no row of its own":   {tree, sub, true, "none"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Chdir(sub) // an empty path must not be read as the working directory
@@ -48,6 +49,9 @@ func TestTreeInUseCountsSessionsBelowTheTree(t *testing.T) {
 			rows := fmt.Sprintf(`[{"id":"ad-2","status":%q,"status_source":"live"}]`, cmp.Or(c.status, "waiting"))
 			if c.status == "?" {
 				rows = "no json"
+			}
+			if c.status == "none" {
+				rows = "[]"
 			}
 			fakeListDeck(t, fmt.Sprintf(`[{"id":"ad-1","title":"T1","path":%q,"claude_session_id":"c-1","profile":"personal"},{"id":"ad-2","title":"other","path":%q,"profile":"personal"}]`, c.tree, c.other), rows)
 			err := TreeInUse(c.tree, "ad-1")

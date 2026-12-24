@@ -292,7 +292,7 @@ func (c *profileChange) check() (plan *beckPlan, err error) {
 	return &p, err
 }
 
-// checkShip reads the new Ship command as horde ship does, which cuts a value holding "):" (it reads a file).
+// checkShip reads the new Ship command as horde ship does (it reads a file) and refuses a value it would read differently.
 func (c *profileChange) checkShip() error {
 	dir, err := os.MkdirTemp("", "horde-profile-")
 	if err != nil {
