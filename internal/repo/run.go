@@ -56,6 +56,18 @@ func SamePath(a, b string) bool {
 	return RealPath(a) == RealPath(b)
 }
 
+// Within tells whether p is dir or lies under it, compared by file identity where both exist.
+func Within(dir, p string) bool {
+	for p = RealPath(p); ; p = filepath.Dir(p) {
+		if SamePath(dir, p) {
+			return true
+		}
+		if p == filepath.Dir(p) {
+			return false
+		}
+	}
+}
+
 func RealPath(p string) string {
 	if r, err := filepath.EvalSymlinks(p); err == nil {
 		return r

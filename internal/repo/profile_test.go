@@ -53,3 +53,48 @@ func TestPostAcceptOnlySubmodulePointer(t *testing.T) {
 		t.Fatal("PostAcceptOutside")
 	}
 }
+
+func TestUnquoteOnlyAroundTheWholeValue(t *testing.T) {
+	for in, want := range map[string]string{
+		`"make ship"`: "make ship", "'a \"b\" c'": `a "b" c`, "` x `": "x", `""`: "", `"`: `"`, "a": "a",
+		`"echo" a && echo "b"`: `"echo" a && echo "b"`, "'a', 'b'": "'a', 'b'", "`a` `b`": "`a` `b`",
+	} {
+		if got := Unquote(in); got != want {
+			t.Errorf("Unquote(%s) = %s, want %s", in, got, want)
+		}
+	}
+	if got := ParsePostAcceptPaths([]byte("Post-accept paths: `docs/**`, `*.md`\n")); strings.Join(got, " ") != "docs/** *.md" {
+		t.Errorf("globs %q", got)
+	}
+}
+
+// git replace shows another commit than the one GitHub holds under the same id: horde's git calls read the real one.
+func TestGitCallsIgnoreReplaceObjects(t *testing.T) {
+	dir := t.TempDir()
+	gitT(t, dir, "init", "-q")
+	commit := func(name string) string {
+		if err := os.MkdirAll(filepath.Join(dir, filepath.Dir(name)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(name), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		gitT(t, dir, "add", name)
+		gitT(t, dir, "commit", "-q", "-m", name)
+		return gitT(t, dir, "rev-parse", "HEAD")
+	}
+	from := commit("a.txt")
+	docs := commit("docs/a.md")
+	gitT(t, dir, "reset", "-q", "--hard", from)
+	head := commit("code.go")
+	gitT(t, dir, "replace", head, docs)
+	if PostAcceptOnly(dir, from, head, []string{"docs/**"}) {
+		t.Error("PostAcceptOnly read the replacement, not the commit")
+	}
+	if out, err := GitOut("-C", dir, "log", "-1", "--format=%s", head); err != nil || out != "code.go" {
+		t.Errorf("GitOut: %q %v", out, err)
+	}
+	if out, err := DoneRun(dir, "git", "log", "-1", "--format=%s", head); err != nil || out != "code.go" {
+		t.Errorf("DoneRun: %q %v", out, err)
+	}
+}

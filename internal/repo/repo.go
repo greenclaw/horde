@@ -17,6 +17,10 @@ import (
 	"unicode"
 )
 
+// Every git this process starts, through a helper here or not, inherits it: git replace on a pull request's head would
+// show horde another commit than the one GitHub holds and merges (2026-12-24).
+func init() { _ = os.Setenv("GIT_NO_REPLACE_OBJECTS", "1") }
+
 // GitOut runs git and returns trimmed stdout; a failure carries git's own stderr, or the exec error when git did not start.
 func GitOut(args ...string) (string, error) {
 	out, err := exec.Command("git", args...).Output()
