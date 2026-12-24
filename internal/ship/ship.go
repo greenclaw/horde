@@ -718,8 +718,10 @@ func shipPR(args []string, base string, stdout, stderr io.Writer) int {
 			return notAccepted(stdout, fmt.Sprintf("the base of this task is unknown: %v; run horde ship again", err))
 		} else if stacked {
 			base = parents
-			if why, _ := ShipPRTarget(main, pr, base); why != "" {
-				return notAccepted(stdout, why)
+			if command != prMergeCommand { // mergePR checks the target itself, and lets a merged pull request go on to the clean-up
+				if why, _ := ShipPRTarget(main, pr, base); why != "" {
+					return notAccepted(stdout, why)
+				}
 			}
 		}
 		if command == prMergeCommand && !usableRef(base) {

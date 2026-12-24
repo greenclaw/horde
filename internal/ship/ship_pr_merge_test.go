@@ -362,6 +362,32 @@ func baseGoneRig(t *testing.T) *prMergeRig {
 	return r
 }
 
+// A task stacked on one that shipped into rel went there too, and rel has been merged and deleted since: the second run
+// on the merged pull request still cleans up.
+func TestPRMergeSecondRunOfAStackedTaskAfterTheBaseIsGone(t *testing.T) {
+	r := newPRMergeRig(t)
+	testkit.Git(t, r.main, "push", "-q", "origin", "main:refs/heads/rel")
+	parent := filepath.Join(filepath.Dir(r.a.dir), "P")
+	if err := os.MkdirAll(parent, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, filepath.Join(parent, "brief.md"), "# Task P: x\nBase: rel @ "+r.start+"\n")
+	testkit.Write(t, filepath.Join(parent, "ship.json"), `{"pr":3,"ok":true,"pr_head":"`+r.start+`","head":"`+r.start+`"}`)
+	brief := filepath.Join(r.a.dir, "brief.md")
+	testkit.Write(t, brief, strings.Replace(testkit.Read(t, brief), "Base: main @", "Base: task/P @", 1))
+	if code, stdout, stderr := runShip("--keep", r.a.dir); code != 0 || r.cleaned() || testkit.Read(t, filepath.Join(r.fake, "pr7.base")) != "rel" {
+		t.Fatalf("%d\n%s\n%s", code, stdout, stderr)
+	}
+	testkit.Git(t, r.origin, "update-ref", "refs/heads/main", r.a.head)
+	testkit.Git(t, r.origin, "update-ref", "-d", "refs/heads/rel")
+	r.set(files{"log": "", "mergecommit": r.a.head})
+	code, stdout, stderr := runShip(r.a.dir, "7")
+	if !strings.Contains(stderr, "base: rel is gone from origin") {
+		t.Errorf("the base is not gone: %s", stderr)
+	}
+	r.shipped("", code, stdout, stderr)
+}
+
 // What the stop check did not record as committed was accepted by nobody: refused before the push and with a number.
 func TestPRMergeRefusesAnUncommittedStopCheck(t *testing.T) {
 	for _, change := range [][2]string{{`"dirty":false`, `"dirty":true`}, {`"head":"`, `"was":"`}} {
