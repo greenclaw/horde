@@ -336,6 +336,7 @@ func deriveCIChecks(repoRoot string) (tests, lint ciCheck) {
 		return names[i] < names[j]
 	})
 	bestTest, bestLint := 99, 99
+	var unreadFiles []string
 	better := func(tier int, res ciCheck, bestTier int, best ciCheck) bool {
 		if tier < 0 {
 			return false
@@ -350,7 +351,11 @@ func deriveCIChecks(repoRoot string) (tests, lint ciCheck) {
 		if err != nil {
 			continue
 		}
-		for _, job := range parseCIJobs(".github/workflows/"+name, string(data)) {
+		jobs, unread := parseCIJobs(".github/workflows/"+name, string(data))
+		if unread {
+			unreadFiles = append(unreadFiles, ".github/workflows/"+name+" omitted: jobs (unread YAML)")
+		}
+		for _, job := range jobs {
 			if !safeProfileText(job.id) {
 				continue
 			}
@@ -363,6 +368,19 @@ func deriveCIChecks(repoRoot string) (tests, lint ciCheck) {
 			}
 			if tier := ciJobTier(job, "lint"); better(tier, res, bestLint, lint) {
 				bestLint, lint = tier, res
+			}
+		}
+	}
+	if len(unreadFiles) > 0 { // either check may be among jobs whose ids are not known
+		note := strings.Join(unreadFiles, "; ")
+		for _, c := range []*ciCheck{&tests, &lint} {
+			switch {
+			case c.cmd != "":
+				c.why += "; " + note
+			case c.omitted != "":
+				c.omitted += "; " + note
+			default:
+				c.omitted = note
 			}
 		}
 	}
@@ -414,7 +432,7 @@ func isPosixShell(sh string) bool {
 var shellAssignWordRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
 
 // shellStepIssue reports why a single-line run command cannot safely be joined with && across steps:
-// "comment" for an unquoted '#' comment, "unclosed" for a quote, parenthesis, backtick or trailing backslash that
+// "comment" for an unquoted '#' comment, "unclosed" for a quote, parenthesis, ${, backtick or trailing backslash that
 // would reach into the next command, "ANSI-C quote" for $'...', "compound shell" for top-level ';', '||' or
 // background '&', or "shell state" for a top-level shell-state builtin (cd, pushd, popd, export, unset, source, ., set, shopt,
 // exit, exec, eval, trap, return) or bare variable assignment that would leak into or short-circuit following steps.
@@ -423,7 +441,7 @@ func shellStepIssue(cmd string) string {
 		return "comment"
 	}
 	var quote byte
-	depth, backticks := 0, 0
+	depth, backticks, substs, braces := 0, 0, 0, 0 // substs: parentheses open since a $( within double quotes
 	var words []string
 	var cur strings.Builder
 	inWord := false
@@ -467,6 +485,16 @@ func shellStepIssue(cmd string) string {
 		c := cmd[i]
 		if c == '`' && quote != '\'' {
 			backticks++
+		}
+		if c == '{' && quote != '\'' && i > 0 && cmd[i-1] == '$' {
+			braces++
+		} else if c == '}' && quote != '\'' && braces > 0 {
+			braces--
+		}
+		if quote == '"' && c == '(' && (substs > 0 || cmd[i-1] == '$') {
+			substs++
+		} else if quote == '"' && c == ')' && substs > 0 {
+			substs--
 		}
 		if quote != 0 {
 			if quote == '"' && c == '\\' && i+1 < len(cmd) {
@@ -561,7 +589,7 @@ func shellStepIssue(cmd string) string {
 			inWord = true
 		}
 	}
-	if quote != 0 || depth > 0 || backticks%2 != 0 {
+	if quote != 0 || depth > 0 || substs > 0 || braces > 0 || backticks%2 != 0 {
 		return "unclosed"
 	}
 	if checkSegment() {
@@ -573,7 +601,7 @@ func shellStepIssue(cmd string) string {
 var (
 	// substCommentRe finds a '#' comment inside parentheses, which hides the closing one also within double quotes.
 	substCommentRe = regexp.MustCompile(`\([^)]*[\s(]#`)
-	ciVariableRe   = regexp.MustCompile(`\$[{!#]*(GITHUB|RUNNER)_`)
+	ciVariableRe   = regexp.MustCompile(`\b(GITHUB|RUNNER)_[A-Z]`) // also without $: $((GITHUB_X+1)), printenv GITHUB_X
 	shellDashCRe   = regexp.MustCompile(`\s-\w*c\b`)
 )
 
@@ -693,9 +721,9 @@ func formatCIJob(job ciJob) ciCheck {
 // parseCIJobs extracts top-level jobs and their steps from a GitHub Actions workflow YAML file using stdlib only.
 // It is no YAML parser: it knows block mappings and plain, quoted and block scalars. Where another form (a flow
 // collection, an alias, an anchor, a tag, a merge key) could change a run: step, it marks the step or the job unread.
-func parseCIJobs(relPath, content string) []ciJob {
+// unread says that the file's jobs, or some of them, are in such a form themselves, so not even their ids are known.
+func parseCIJobs(relPath, content string) (jobs []ciJob, unread bool) {
 	lines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
-	var jobs []ciJob
 	section, jobSub := 0, 0 // section: 0 none, 1 wf defaults, 2 jobs; jobSub: 0 none, 1 defaults, 2 steps
 	wfWorkDir, wfShell := "", ""
 	wfUnread := false                                // defaults that apply to every job
@@ -734,7 +762,7 @@ func parseCIJobs(relPath, content string) []ciJob {
 				*i++
 				continue
 			}
-			if ni, ok := spaceIndent(next); !ok || ni <= keyIndent {
+			if ni, ok := spaceIndent(next); ok && ni <= keyIndent {
 				break
 			}
 			found = true
@@ -756,7 +784,7 @@ func parseCIJobs(relPath, content string) []ciJob {
 				continue
 			}
 			ni, ok := spaceIndent(next)
-			if !ok || ni < keyIndent || (ni == keyIndent && !strings.HasPrefix(nt, "- ") && nt != "-") {
+			if (!ok && ni <= keyIndent) || ni < keyIndent || (ni == keyIndent && !strings.HasPrefix(nt, "- ") && nt != "-") {
 				break
 			}
 			if windowsRunner(yamlTrimComment(nt)) {
@@ -835,6 +863,8 @@ func parseCIJobs(relPath, content string) []ciJob {
 			switch k, rest, _ := yamlKeyValue(trimmed); {
 			case k == "jobs" && yamlTrimComment(rest) == "":
 				section = 2
+			case (k == "jobs" && !yamlEmpty(rest)) || trimmed[0] == '{' || trimmed[0] == '*':
+				unread = true
 			case k == "defaults" && yamlEmpty(rest):
 				section = 1
 			case k == "defaults" || k == "<<":
@@ -863,7 +893,10 @@ func parseCIJobs(relPath, content string) []ciJob {
 			continue
 		}
 		if indent == jobIndent {
-			if k, rest, ok := yamlKeyValue(trimmed); ok && trimmed != "-" && !strings.HasPrefix(trimmed, "- ") {
+			if k, rest, ok := yamlKeyValue(trimmed); !ok || k == "<<" || yamlOpaque(trimmed) {
+				unread = true
+				fieldIndent, jobSub, jobDefRun, stepDash, stepKey = -1, 0, -1, -1, -1
+			} else if trimmed != "-" && !strings.HasPrefix(trimmed, "- ") {
 				jobs = append(jobs, ciJob{file: relPath, id: k, unread: !yamlEmpty(rest)})
 				fieldIndent, jobSub, jobDefRun, stepDash, stepKey = -1, 0, -1, -1, -1
 			}
@@ -965,7 +998,7 @@ func parseCIJobs(relPath, content string) []ciJob {
 			jobs[i].shell = wfShell
 		}
 	}
-	return jobs
+	return jobs, unread
 }
 
 func spaceIndent(line string) (int, bool) {

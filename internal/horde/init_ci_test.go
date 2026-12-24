@@ -53,6 +53,9 @@ func TestDeriveCILeavesOutWhatItCannotRead(t *testing.T) {
 		{"env, no variable read", job + "    env: {OUT: build}\n    steps:\n      - run: awk '{print $1}' f\n      - run: echo \\$5\n" + good, "awk '{print $1}' f && echo \\$5 && go test ./...", ""},
 		{"empty env", job + "    env: {}\n    steps:\n      - run: test -z \"$(gofmt -l .)\"\n", `test -z "$(gofmt -l .)"`, ""},
 		{"no env", steps + "      - run: test -z \"$(gofmt -l .)\"\n", `test -z "$(gofmt -l .)"`, ""},
+		{"runner variables without a dollar sign", steps + "      - run: echo $((GITHUB_RUN_NUMBER+1))\n      - run: printenv RUNNER_TEMP\n" + good, "go test ./...", "step 1 (CI variable), step 2 (CI variable)"},
+		{"job env with a tab", job + "    env:\n      \tOUT: build\n    steps:\n      - run: " + rm + "\n" + good, "go test ./...", "step 1 (env)"},
+		{"workflow env with a tab", "env:\n\tOUT: build\n" + steps + "      - run: " + rm + "\n" + good, "go test ./...", "step 1 (env)"},
 		{"runner variables", steps + "      - run: ls $GITHUB_WORKSPACE\n      - run: ls \"${RUNNER_TEMP}\"\n" + good, "go test ./...", "step 1 (CI variable), step 2 (CI variable)"},
 
 		// N2: steps in a form that is not a block mapping
@@ -66,6 +69,12 @@ func TestDeriveCILeavesOutWhatItCannotRead(t *testing.T) {
 		{"flow list of steps on the next line", steps + "      [{run: gosec ./...}]\n", "", "every step (unread YAML)"},
 		{"alias of steps", job + "    steps: *steps\n", "", "every step (unread YAML)"},
 		{"alias of a job", "jobs:\n  test: *job\n", "", "every step (unread YAML)"},
+		{"flow jobs", "jobs: {test: {steps: [{run: gosec ./...}]}}\n", "", "jobs (unread YAML)"},
+		{"flow jobs on the next line", "jobs:\n  {test: {steps: [{run: gosec ./...}]}}\n", "", "jobs (unread YAML)"},
+		{"alias of the jobs", "jobs: *all\n", "", "jobs (unread YAML)"},
+		{"merge key in the jobs", "jobs:\n  <<: *all\n  test:\n    steps:\n" + good, "go test ./...", "jobs (unread YAML)"},
+		{"JSON file", "{\n  \"jobs\": {\n    \"test\": {\"steps\": [{\"run\": \"gosec ./...\"}]}\n  }\n}\n", "", "jobs (unread YAML)"},
+		{"no jobs", "jobs: {}\n", "", ""},
 		{"merge key in the job", job + "    <<: *job\n    steps:\n" + good, "", "every step (unread YAML)"},
 		{"closing bracket at the key's indent", job + "    needs: [\n      a,\n    ]\n    steps:\n" + good, "go test ./...", ""},
 
@@ -108,6 +117,10 @@ func TestDeriveCILeavesOutWhatItCannotRead(t *testing.T) {
 		{"open backtick", steps + "      - run: echo `ls\n" + good, "go test ./...", "step 1 (unclosed)"},
 		{"trailing backslash", steps + "      - run: ls \\\n" + good, "go test ./...", "step 1 (unclosed)"},
 		{"comment closes the parenthesis", steps + "      - run: |\n          test -z $(ls # x)\n" + good, "go test ./...", "step 1 (comment)"},
+		{"open substitution in double quotes", steps + "      - run: echo \"$(ls\"\n" + good, "go test ./...", "step 1 (unclosed)"},
+		{"open expansion", steps + "      - run: echo ${X\n" + good, "go test ./...", "step 1 (unclosed)"},
+		{"open expansion in double quotes", steps + "      - run: echo \"${X\"\n" + good, "go test ./...", "step 1 (unclosed)"},
+		{"closed nested quotes", steps + "      - run: test -z \"$(git ls-files \"*.x\" ${X:-a})\"\n", `test -z "$(git ls-files "*.x" ${X:-a})"`, ""},
 		{"ANSI-C quote", steps + "      - run: echo $'it\\'s' && ls\n" + good, "go test ./...", "step 1 (ANSI-C quote)"},
 	}
 	for _, tc := range cases {
