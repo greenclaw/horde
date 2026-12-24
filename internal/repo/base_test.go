@@ -123,13 +123,35 @@ func TestFindParentAndChain(t *testing.T) {
 		t.Errorf("chain: %+v", got)
 	}
 	ship("P", "{")
-	if got := EffectiveBase(context.Background(), main, "task/B", b); got.Err == nil {
+	// the gate prints the note alone, so it must carry the error and the branch still used
+	if got := EffectiveBase(context.Background(), main, "task/B", b); got.Err == nil || got.Name != "task/B" || !strings.HasPrefix(got.Note, "warning: base: task/B: ") || !strings.HasSuffix(got.Note, "; using task/B") {
 		t.Errorf("unreadable grandparent: %+v", got)
+	}
+	if got := EffectiveBase(context.Background(), main, "main", "deadbeef"); got.Err == nil || !strings.Contains(got.Note, "not a commit here") {
+		t.Errorf("unknown Base commit: %+v", got)
 	}
 	// two briefs that name each other end
 	testkit.Write(t, filepath.Join(main, ".horde", "tasks", "B", "brief.md"), "# Task B: x\nBase: task/B @ "+b+"\n")
 	if got := EffectiveBase(context.Background(), main, "task/B", b); got.Err == nil || !strings.Contains(got.Err.Error(), "stacked tasks") {
 		t.Errorf("cycle: %+v", got)
+	}
+}
+
+// A shipped into rel, which left origin without reaching main: A's own Base commit is in main, the commit the child was
+// cut from is not, so the base stays unproven and the note says so.
+func TestEffectiveBaseOfAParentWithAGoneBase(t *testing.T) {
+	for _, mode := range []string{"none", "merge"} {
+		main, a := stackedOrigin(t, 2, mode, true)
+		dir := filepath.Join(main, ".horde", "tasks", "A")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		testkit.Write(t, filepath.Join(dir, "brief.md"), "# Task A: x\nBase: rel @ "+testkit.Git(t, main, "rev-parse", "main")+"\n")
+		testkit.Write(t, filepath.Join(dir, "ship.json"), `{"ok":true,"head":"`+a+`"}`)
+		b := EffectiveBase(context.Background(), main, "task/A", a)
+		if b.Name != "main" || !b.Gone || b.Unproven != (mode == "none") || b.Err != nil || !strings.HasPrefix(b.Note, "base: rel is gone from origin") || !strings.HasSuffix(b.Note, "; task/A: task A has shipped") {
+			t.Errorf("%s: %+v", mode, b)
+		}
 	}
 }
 

@@ -20,8 +20,12 @@ func stackRefusal(taskDir string) string {
 	}
 	base, sha := briefBaseLine(brief)
 	if base == "" {
+		if sha != "" { // the form with a pull request number reads no base otherwise
+			return "the brief's Base line names a commit but no readable branch, so whether this task is stacked is unknown; write it as Base: <branch> @ <sha>"
+		}
 		return "" // gateTask names a Base line without a branch
 	}
+	cut := sha
 	unknown := func(err error) string {
 		return fmt.Sprintf("whether this task is stacked on an unshipped one is unknown: %v", err)
 	}
@@ -53,7 +57,7 @@ func stackRefusal(taskDir string) string {
 	case !p.Stacked:
 		return ""
 	case p.Dir == "":
-		return orphanRefusal(main, base, sha, p.Gone)
+		return orphanRefusal(main, base, sha, cut, p.Gone)
 	}
 	id := filepath.Base(p.Dir)
 	rebase := fmt.Sprintf("rebase this task onto %s and correct the brief's Base line", p.Base)
@@ -68,12 +72,13 @@ func stackRefusal(taskDir string) string {
 
 // orphanRefusal is stackRefusal for a Base commit that no task here holds. A Base branch gone from origin passes as
 // before (lead 2026-12-14: its merge often cannot be proven, the gate leaves that ship to the lead), but a task branch
-// only when its commit is proven in origin's default branch.
-func orphanRefusal(main, base, sha string, gone bool) string {
+// only when cut, the commit the shipping task was cut from (sha is its last parent's), is proven in origin's default
+// branch.
+func orphanRefusal(main, base, sha, cut string, gone bool) string {
 	if gone {
 		return ""
 	}
-	if b := repo.EffectiveBase(context.Background(), main, base, sha); b.Err != nil {
+	if b := repo.EffectiveBase(context.Background(), main, base, cut); b.Err != nil {
 		return fmt.Sprintf("whether the Base commit %.12s is merged is unknown: %v", sha, b.Err)
 	} else if b.Gone && !b.Unproven {
 		return ""

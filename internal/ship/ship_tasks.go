@@ -331,7 +331,7 @@ func shipOpen(arg string, keep bool, stdout, stderr io.Writer) int {
 	if keep {
 		args = append([]string{"--keep"}, args...)
 	}
-	return RunShip(args, stdout, stderr)
+	return shipPR(args, t.base, stdout, stderr)
 }
 
 // shipTasks parses what follows --tasks: without --review and --head it builds, with them it ships.

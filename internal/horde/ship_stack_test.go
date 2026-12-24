@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/greenclaw/horde/internal/ship"
 	"github.com/greenclaw/horde/internal/testkit"
 )
 
@@ -109,6 +110,28 @@ func TestShipStackedRefusals(t *testing.T) {
 			r.refusedShip(b, c.want)
 		})
 	}
+	t.Run("Base line without a readable branch", func(t *testing.T) {
+		r := newQueueRig(t, queueShip)
+		a := r.task("A", "p.txt", "a\n")
+		b := r.taskOn("B", "b.txt", "b\n", "task/A (accepted)", a.head)
+		r.refusedShip(b, "the brief's Base line names a commit but no readable branch")
+	})
+	t.Run("a task without any head left", func(t *testing.T) {
+		r := newQueueRig(t, queueShip)
+		a := r.task("A", "p.txt", "a\n")
+		b := r.taskOn("B", "b.txt", "b\n", "wip", a.head) // wip was never pushed
+		testkit.Write(t, filepath.Join(a.dir, "ship.json"), "{")
+		testkit.Git(t, r.main, "worktree", "remove", "--force", a.tree)
+		testkit.Git(t, r.main, "branch", "-q", "-D", "task/A")
+		r.refusedShip(b, filepath.Join("tasks", "A", "ship.json"))
+	})
+	t.Run("parent went into a deleted task branch", func(t *testing.T) {
+		r := newQueueRig(t, queueShip)
+		a := r.taskOn("A", "p.txt", "a\n", "task/X", r.start) // its Base commit is in main, its work is not
+		b := r.taskOn("B", "b.txt", "b\n", "task/A", a.head)
+		r.shipped(a, a.head)
+		r.refusedShip(b, "the brief's Base branch task/X is a task's")
+	})
 	t.Run("no parent", func(t *testing.T) {
 		r := newQueueRig(t, queueShip)
 		loose := commitFiles(t, r.main, map[string]string{"x.txt": "x\n"}, "not pushed")
@@ -164,6 +187,32 @@ func TestShipStackedAfterTheParent(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// The parent shipped into rel, which then left origin: what counts is whether the child's own Base commit reached the
+// default branch, and when that is not proven every form says so.
+func TestShipStackedOnAGoneBaseOfTheParent(t *testing.T) {
+	for _, merged := range []bool{false, true} {
+		t.Run("merged "+strconv.FormatBool(merged), func(t *testing.T) {
+			r := newQueueRig(t, queueShip)
+			a := r.taskOn("A", "p.txt", "a\n", "rel", r.start)
+			b := r.taskOn("B", "b.txt", "b\n", "task/A", a.head)
+			r.shipped(a, a.head)
+			want := "base: rel is gone from origin; merge into main not proven (a squash?): using main; task/A: task A has shipped"
+			if merged {
+				testkit.Git(t, r.main, "push", "-q", "origin", a.head+":refs/heads/main")
+				want = "base: rel is gone from origin and merged into main: using main; task/A: task A has shipped"
+			}
+			testkit.Git(t, r.main, "push", "-q", "origin", "task/B")
+			testkit.Write(t, filepath.Join(r.fake, "pr7.branch"), "task/B")
+			testkit.Write(t, filepath.Join(r.fake, "pr7.base"), "main")
+			for _, args := range [][]string{{"ship", "--check", b.dir}, {"ship", "--keep", b.dir, "7"}, {"ship", b.dir}} {
+				if code, out := horde(t, args...); code != 0 || !strings.Contains(out, want) {
+					t.Errorf("%v: %d %s", args, code, out)
+				}
+			}
+		})
 	}
 }
 
@@ -260,10 +309,14 @@ func TestShipStackedOnACommitAfterTheParentsClaim(t *testing.T) {
 	a := r.task("A", "p.txt", "a\n")
 	tip := commitFiles(t, a.tree, map[string]string{"doc.md": "d\n"}, "docs after the claim")
 	b := r.taskOn("B", "b.txt", "b\n", "task/A", tip)
-	testkit.Git(t, r.main, "merge", "-q", "--no-ff", "-m", "merge A", "task/A")
+	commitFiles(t, r.main, map[string]string{"moved.txt": "m\n"}, "moved")
+	testkit.Git(t, r.main, "cherry-pick", "-x", a.head, tip) // proven by patch only: main never holds the tip itself
 	testkit.Git(t, r.main, "push", "-q", "origin", "main")
 	if code, out := horde(t, "done", a.dir); code != 0 {
 		t.Fatalf("done: %d %s", code, out)
+	}
+	if m := readShip(t, filepath.Join(a.dir, "ship.json")); m["tip"] != tip || m["head"] != a.head {
+		t.Errorf("the record holds %v, want the tip %s", m, tip)
 	}
 	if code, out := horde(t, "ship", b.dir); code != 0 || testkit.Read(t, filepath.Join(r.fake, "pr7.base")) != "main" {
 		t.Errorf("%d %s", code, out)
@@ -279,6 +332,10 @@ func TestDoneStackedOnAnUnreadableParent(t *testing.T) {
 	testkit.Git(t, a.tree, "merge", "-q", "--no-ff", "-m", "merge B", "task/B")
 	testkit.Git(t, r.main, "push", "-q", "origin", "task/A")
 	testkit.Write(t, filepath.Join(a.dir, "ship.json"), "{")
+	var said strings.Builder // horde watch reports only a "done: no record: " line, and starts its clock by it
+	if recorded, _ := ship.CleanupIfMerged(b.dir, &said); recorded || !strings.Contains(said.String(), "done: no record: the task this one was cut from cannot be read: ") {
+		t.Errorf("watch: %v %s", recorded, said.String())
+	}
 	code, out := horde(t, "done", b.dir)
 	if code != 1 || !strings.Contains(out, "done: left everything: ") || !strings.Contains(out, "ship.json") || exists(filepath.Join(b.dir, "ship.json")) || !exists(b.tree) {
 		t.Errorf("%d %s", code, out)

@@ -108,6 +108,9 @@ func CleanupIfMerged(task string, w io.Writer) (recorded, clean bool) {
 func cleanupRun(task, into string, onlyMerged bool, w io.Writer) (last string, recorded, clean bool) {
 	say := func(format string, a ...any) { fmt.Fprintf(w, "cleanup: "+format+"\n", a...) }
 	refuse := func(err error) (string, bool, bool) {
+		if onlyMerged && !recorded { // the line horde watch reports and starts its unproven clock by
+			fmt.Fprintf(w, "done: no record: %s\n", repo.CollapseSpace(err.Error()))
+		}
 		return "done: left everything: " + repo.CollapseSpace(err.Error()), recorded, false
 	}
 	brief, err := os.ReadFile(filepath.Join(task, "brief.md"))

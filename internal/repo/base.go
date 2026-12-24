@@ -32,9 +32,9 @@ var fullCommitRe = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
 // Base is EffectiveBase's answer.
 type Base struct {
 	Name     string // the branch to read on origin: the brief's as written, or origin's default branch
-	Note     string // the line to print once when Name is the default branch, else ""
+	Note     string // the line to print once when Name is not the brief's branch, or a stacked task's base is unknown; else ""
 	Gone     bool   // git ls-remote succeeded and origin has no such branch
-	Unproven bool   // Name is the default branch, but the Base commit is not proven in it: nothing ships unattended on it
+	Unproven bool   // Name is the default branch, but the brief's Base commit is not proven in it: nothing ships unattended on it
 	Err      error  // a git call that failed; Name is then the brief's branch
 }
 
@@ -49,30 +49,42 @@ type Base struct {
 //
 // A task cut from another task's branch (FindParent) that has shipped with the Base commit in it reads that task's own
 // effective base instead, also while origin still lists the other task's branch, and never the default branch when the
-// other task went elsewhere. A parent that cannot be read is Err.
+// other task went elsewhere. When that base is gone from origin too, the commit to prove is this brief's, which holds
+// the other task's work, not the one the other task was cut from. A parent that cannot be read is Err, with a warning
+// in Note, since the caller's own fetch of the branch says nothing about it.
 func EffectiveBase(ctx context.Context, main, branch, baseSHA string) Base {
-	return effectiveBase(ctx, main, branch, baseSHA, 0)
+	return effectiveBase(ctx, main, branch, baseSHA, baseSHA, 0)
 }
 
 // maxStack bounds a chain of stacked tasks, so that briefs naming each other end.
 const maxStack = 20
 
-func effectiveBase(ctx context.Context, main, branch, baseSHA string, depth int) Base {
+// effectiveBase is EffectiveBase for one level of the chain; prove is the Base commit of the task at its start.
+func effectiveBase(ctx context.Context, main, branch, baseSHA, prove string, depth int) Base {
 	b := Base{Name: branch}
 	if !usableBranch(branch) {
 		return b
 	}
 	git := gitIn(ctx, main)
+	unknown := func(err error) Base {
+		return Base{Name: branch, Err: err, Note: fmt.Sprintf("warning: base: %s: the base of this stacked task is unknown (%s); using %s", branch, OneLine(err.Error(), 300), branch)}
+	}
 	switch p, err := FindParent(ctx, main, branch, baseSHA); {
-	case err != nil:
+	case err != nil && p.Stacked:
+		return unknown(err)
+	case err != nil: // a git call failed before that was known
 		b.Err = err
 		return b
 	case p.Holds && depth == maxStack:
-		b.Err = fmt.Errorf("more than %d stacked tasks up from %s", maxStack, branch)
-		return b
+		return unknown(fmt.Errorf("more than %d stacked tasks up from %s", maxStack, branch))
 	case p.Holds:
-		up := effectiveBase(ctx, main, p.Base, p.BaseSHA, depth+1)
-		if up.Name != strings.TrimPrefix(branch, "origin/") {
+		up := effectiveBase(ctx, main, p.Base, p.BaseSHA, prove, depth+1)
+		switch {
+		case up.Err != nil:
+			return unknown(up.Err)
+		case up.Gone: // its note says whether the merge is proven
+			up.Note += fmt.Sprintf("; %s: task %s has shipped", branch, filepath.Base(p.Dir))
+		case up.Name != strings.TrimPrefix(branch, "origin/"):
 			up.Note = fmt.Sprintf("base: %s: this task was cut from task %s, which has shipped: using %s", branch, filepath.Base(p.Dir), up.Name)
 		}
 		return up
@@ -119,8 +131,8 @@ func effectiveBase(ctx context.Context, main, branch, baseSHA string, depth int)
 	b.Name, b.Unproven = def, true
 	var notIn NotIn
 	err = NotIn("no Base commit")
-	if commitRe.MatchString(baseSHA) { // anything else never goes to git
-		_, err = Contains(main, "refs/remotes/origin/"+def, baseSHA)
+	if commitRe.MatchString(prove) { // anything else never goes to git
+		_, err = Contains(main, "refs/remotes/origin/"+def, prove)
 	}
 	switch {
 	case errors.As(err, &notIn):
@@ -206,6 +218,8 @@ func FindParent(ctx context.Context, main, branch, sha string) (p Parent, err er
 	if m == nil {
 		in, gone, err := baseHolds(git, name, sha)
 		if err != nil || in {
+			var notIn NotIn
+			p.Stacked = errors.As(err, &notIn)
 			return p, err
 		}
 		p.Gone = gone
@@ -269,7 +283,9 @@ func baseHolds(git gitFunc, name, sha string) (in, gone bool, err error) {
 		} else if !slices.Contains(strings.Fields(refs), "refs/heads/"+name) {
 			return false, true, nil
 		}
-		in, err = isIn(git, sha, "refs/heads/"+name)
+		if err = isCommit(git, sha); err == nil {
+			in, err = isIn(git, sha, "refs/heads/"+name)
+		}
 		return in, false, err
 	}
 	ref := "refs/remotes/origin/" + name
@@ -283,11 +299,19 @@ func baseHolds(git gitFunc, name, sha string) (in, gone bool, err error) {
 	if _, err := git("fetch", "-q", "origin", "+refs/heads/"+name+":"+ref); err != nil {
 		return false, false, err
 	}
-	if _, err := git("rev-parse", "--verify", "--quiet", sha+"^{commit}"); err != nil {
-		return false, false, fmt.Errorf("the Base commit %s is not a commit here: %w", sha, err)
+	if err := isCommit(git, sha); err != nil {
+		return false, false, err
 	}
 	in, err = isIn(git, sha, ref)
 	return in, false, err
+}
+
+// isCommit is a NotIn when sha names no commit here.
+func isCommit(git gitFunc, sha string) error {
+	if _, err := git("rev-parse", "--verify", "--quiet", sha+"^{commit}"); err != nil {
+		return NotIn(fmt.Sprintf("the Base commit %s is not a commit here", sha))
+	}
+	return nil
 }
 
 // isIn: commit is ref or an ancestor of it; an error is a git call that gave no answer.
@@ -316,6 +340,7 @@ func holder(git gitFunc, tasks, sha string) (string, error) {
 			heads[m[1]] = append(heads[m[1]], tip)
 		}
 	}
+	unread := map[string]error{} // task ID: why its ship.json names no head
 	entries, err := os.ReadDir(tasks)
 	if errors.Is(err, os.ErrNotExist) {
 		return "", nil
@@ -325,8 +350,9 @@ func holder(git gitFunc, tasks, sha string) (string, error) {
 	}
 	args := []string{"rev-list", "--ignore-missing", "--ancestry-path", "^" + full}
 	for _, e := range entries {
-		// a ship.json that cannot be read refuses once its task is the parent; here it only names no head
-		if head, _, err := shippedHead(filepath.Join(tasks, e.Name())); err == nil && head != "" {
+		if head, _, err := shippedHead(filepath.Join(tasks, e.Name())); err != nil {
+			unread[e.Name()] = err
+		} else if head != "" {
 			heads[e.Name()] = append(heads[e.Name()], head)
 		}
 		args = append(args, heads[e.Name()]...)
@@ -341,8 +367,10 @@ func holder(git gitFunc, tasks, sha string) (string, error) {
 		holds[c] = true
 	}
 	best, rank := "", 0
+	var hidden error // the first unread ship.json that may be the parent's, for want of a better one
 	for _, e := range entries {
-		if !slices.ContainsFunc(heads[e.Name()], func(h string) bool { return holds[h] }) {
+		found := slices.ContainsFunc(heads[e.Name()], func(h string) bool { return holds[h] })
+		if !found && (unread[e.Name()] == nil || hidden != nil) {
 			continue
 		}
 		dir := filepath.Join(tasks, e.Name())
@@ -355,6 +383,10 @@ func holder(git gitFunc, tasks, sha string) (string, error) {
 		} else if in {
 			continue // cut after sha: the task itself, a sibling or a later one
 		}
+		if !found {
+			hidden = unread[e.Name()]
+			continue
+		}
 		r := 2
 		if head, _, err := shippedHead(dir); err == nil && holds[head] {
 			r = 3
@@ -364,6 +396,9 @@ func holder(git gitFunc, tasks, sha string) (string, error) {
 		if r > rank {
 			best, rank = dir, r
 		}
+	}
+	if best == "" {
+		return "", hidden
 	}
 	return best, nil
 }

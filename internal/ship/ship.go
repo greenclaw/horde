@@ -586,6 +586,11 @@ func reasonList(reasons []string) string {
 }
 
 func RunShip(args []string, stdout, stderr io.Writer) int {
+	return shipPR(args, "", stdout, stderr)
+}
+
+// shipPR is RunShip; base is the task's effective base when the caller has resolved it and printed its note, else "".
+func shipPR(args []string, base string, stdout, stderr io.Writer) int {
 	keep := len(args) > 0 && args[0] == "--keep"
 	if keep {
 		args = args[1:]
@@ -660,9 +665,12 @@ func RunShip(args []string, stdout, stderr io.Writer) int {
 		return notAccepted(stdout, cmp.Or(why, fmt.Sprint(err)))
 	}
 	if !noTask {
+		if base == "" {
+			base = briefBase(main, taskDir, stderr) // its note says when the merge of a gone Base branch is not proven
+		}
 		// a pull request opened into the parent's branch would merge there, where nothing ships from any more
 		brief, _ := os.ReadFile(filepath.Join(taskDir, "brief.md")) // preShip has read it
-		if base, stacked, err := shippedBase(taskDir, brief); err != nil {
+		if _, stacked, err := shippedBase(taskDir, brief); err != nil {
 			return notAccepted(stdout, fmt.Sprintf("the base of this task is unknown: %v; run horde ship again", err))
 		} else if stacked {
 			if why, _ := ShipPRTarget(main, pr, base); why != "" {
@@ -687,7 +695,6 @@ func RunShip(args []string, stdout, stderr io.Writer) int {
 			}
 			var reason string
 			var lead bool
-			base := briefBase(main, taskDir, stderr)
 			postAccept, reason, lead = checkPostAccept(main, base, sc.Head, head, pr, globs, regen)
 			if reason == "" && postAccept != nil && len(postAccept.Merges) > 0 {
 				// commits that base brought in ship only into base itself
