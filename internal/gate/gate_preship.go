@@ -136,12 +136,16 @@ func LeadCheckRefusals(dir, tree, claimed, head string, merged bool, globs []str
 	if err != nil {
 		return []string{"lead checks: " + repo.OneLine(err.Error(), 200)}
 	}
+	g := &gateRun{dir: dir, tree: tree, claimed: claimed, head: head}
+	if merged || claimed == "" { // awaiting then offers no run of the claimed head
+		g.regenTo = head
+	}
 	for _, c := range checks {
 		rec, err := readPreship(dir, c)
 		if err != nil {
 			whys = append(whys, "lead check "+c+": "+repo.OneLine(err.Error(), 200))
 		} else if on, _ := leadCheckOnHead(tree, c, rec, claimed, head, merged, globs); !on || rec.Result != "pass" {
-			whys = append(whys, awaiting(dir, tree, head, c, rec))
+			whys = append(whys, g.awaiting(c, rec))
 		}
 	}
 	return whys
@@ -170,7 +174,7 @@ func (g *gateRun) preship(delivered []sentRow, bad int) (code int, stop bool) {
 		case onHead && rec.Result == "fail":
 			failed = append(failed, rec)
 		case missing == "":
-			missing = awaiting(g.dir, g.tree, g.head, c, rec)
+			missing = g.awaiting(c, rec)
 		}
 	}
 	switch {
@@ -200,29 +204,41 @@ func (g *gateRun) preship(delivered []sentRow, bad int) (code int, stop bool) {
 	return g.fixRound(body.String(), len(failed), delivered, bad, leadRound, ""), true
 }
 
-// awaiting is the lead call for a check of the task in dir without a pass on the head: what to run and, last, the exact record command with
-// the head to run it on as --started.
-func awaiting(dir, tree, head, check string, rec PreshipRecord) string {
+// awaiting is the lead call for a check without a pass on the head: what to run and, last, the exact record command with
+// the head to run it on as --started. For a check other than smoke and docs the executor's own run counts when the
+// accepted claim proves it (t:#354); whether its command is the check's is the lead's to say, since the profile names
+// checks, not commands. That run was on the claimed head, which --record takes unless a regeneration merged the base in. It is not
+// offered after a fail the lead recorded, on whatever head: a commit touching only Post-accept paths keeps an older run
+// valid for the next claim, so the run may be older than the fail and its fix.
+func (g *gateRun) awaiting(check string, rec PreshipRecord) string {
 	why := "no result recorded"
 	switch {
-	case rec.Head != "" && rec.Head != head:
+	case rec.Head != "" && rec.Head != g.head:
 		why = fmt.Sprintf("its %s record is on %.7s, not the head", rec.Result, rec.Head)
 	case rec.Head != "":
 		why = fmt.Sprintf("its record says %q", rec.Result)
 	}
 	what := ""
 	if check == "smoke" {
-		if brief, err := os.ReadFile(filepath.Join(dir, "brief.md")); err == nil {
+		if brief, err := os.ReadFile(filepath.Join(g.dir, "brief.md")); err == nil {
 			if _, bullets := briefSmoke(brief); len(bullets) > 0 {
 				what = "; Smoke: " + strings.Join(bullets, "; ")
 			}
 		}
 	}
-	short, err := repo.GitOut("-C", tree, "rev-parse", "--short=7", head) // longer where 7 characters are ambiguous
-	if err != nil {
-		short = head
+	short := func(sha string) string {
+		s, err := repo.GitOut("-C", g.tree, "rev-parse", "--short=7", sha) // longer where 7 characters are ambiguous
+		if err != nil {
+			return sha
+		}
+		return s
 	}
-	return fmt.Sprintf("lead check %s on %.7s: %s%s; run it (--started is true only for a run begun after this line on that head: repeat an earlier or a refused run), then horde gate --record %s %s pass|fail <notes file> --started %s", check, head, why, what, check, dir, short)
+	proven := ": repeat an earlier or a refused run"
+	if check != "smoke" && check != "docs" && g.regenTo != g.head && rec.Result != "fail" {
+		proven = ", or for a run of the check's exact command that the accepted claim proves (a done_when row with result pass): record that one with --started " +
+			short(g.claimed) + " and name it in the notes; repeat any other earlier or a refused run"
+	}
+	return fmt.Sprintf("lead check %s on %.7s: %s%s; run it (--started is true only for a run begun after this line on that head%s), then horde gate --record %s %s pass|fail <notes file> --started %s", check, g.head, why, what, proven, check, g.dir, short(g.head))
 }
 
 // leadFinding is one finding of a failed check: [smoke] and [docs] by name, [check] <name>: for any other; the notes'
