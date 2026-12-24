@@ -17,9 +17,12 @@ import (
 )
 
 var (
-	// briefLineRe is the launch form's "Brief: <path>/brief.md", the path perhaps wrapped in quotes, emphasis or a link.
+	// briefLineRe is the launch form's "Brief: <path>/brief.md", the path perhaps wrapped in quotes, emphasis, angle brackets or a link.
 	// A brief path anywhere else is a citation. A path with a space is read only from the root on.
-	briefLineRe  = regexp.MustCompile("\\bBrief:(?:[ \\t]*\\[[^\\]\\n]*\\]\\()?[ \\t\"'`*_(\\[]*(/[^\\n]*?/brief\\.md|[^\\s\"'`*()\\[\\]]*/brief\\.md)\\b")
+	briefLineRe = regexp.MustCompile("\\bBrief:(?:[ \\t]*\\[[^\\]\\n]*\\]\\()?[ \\t\"'`*_(\\[]*(?:<?(/[^\\n]*?/brief\\.md)|([^\\s\"'`*()\\[\\]]*/brief\\.md))\\b")
+	// quotedFormRe is the form itself quoted in a text: its whole directory is one placeholder. A placeholder inside a
+	// longer path is a launch form filled in badly.
+	quotedFormRe = regexp.MustCompile(`^(<[^<>/]*>|\.\.\.)/brief\.md$`)
 	agentTypeRe  = regexp.MustCompile(`^[\w:-]+$`)
 	agentFrontRe = regexp.MustCompile(`(?s)\A---\r?\n(.*?)\n---`)
 	agentKeyRe   = regexp.MustCompile(`(?m)^(name|model):[ \t]*["']?([^\s"'#]+)`)
@@ -121,12 +124,12 @@ func agentRefusal(input map[string]any, cwd, main string, types []string) (strin
 
 // briefPaths are the paths behind each "Brief:" of a prompt. A relative one starts at the main checkout, else at cwd. A
 // match that is no file is dropped when it may be a sentence that ends in another path (a space in it, the main checkout's
-// own path aside) or only quotes the form ("<path>/brief.md", ".../brief.md").
+// own path aside) or is the quoted form alone ("<path>/brief.md", ".../brief.md").
 func briefPaths(prompt, cwd, main string) []string {
 	var paths []string
 	for _, m := range briefLineRe.FindAllStringSubmatch(prompt, -1) {
-		path := m[1]
-		if (strings.ContainsAny(strings.TrimPrefix(path, main+"/"), " \t<") || strings.Contains(path, "...")) && !exists(path) {
+		path := m[1] + m[2] // an absolute one or a relative one
+		if (strings.ContainsAny(strings.TrimPrefix(path, main+"/"), " \t") || quotedFormRe.MatchString(path)) && !exists(path) {
 			continue
 		}
 		if !filepath.IsAbs(path) {

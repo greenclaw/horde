@@ -58,7 +58,7 @@ func TestPreToolWhichCallsAreExecutors(t *testing.T) {
 		{"none", "Explore", "Brief: /docs/a.md, then BRIEF", ""},
 		{"none", "Explore", "Is the form `Brief: <path>/brief.md` documented?", ""},
 		{"none", "Explore", "Quote the line Brief: .../brief.md", ""},
-		{"none", "Explore", "Quote the line Brief: /main/.horde/tasks/<ID>/brief.md", ""},
+		{"none", "Explore", "Task T1: go. Brief: <BRIEF>", "no model"},
 		{"implementer", "implementer", "Brief: <path>/brief.md", "no model"},
 		{"TODO, e.g. implementer", "implementer", "go", ""},
 		{"implementer", "implementer", "go", "no model"},
@@ -94,6 +94,7 @@ func TestPreToolBrief(t *testing.T) {
 		"no brief":           {"go", nil, "no \"Brief: <path>\" line"},
 		"only cited":         {"go, see BRIEF", nil, "no \"Brief: <path>\" line"},
 		"only a placeholder": {"Brief: <path>/brief.md", nil, "no \"Brief: <path>\" line"},
+		"angle brackets":     {"Brief: <BRIEF>", nil, ""},
 		"missing file":       {"Brief: .horde/tasks/T9/brief.md", nil, ".horde/tasks/T9/brief.md does not exist"},
 		"shell variable":     {"Brief: $MAIN/.horde/tasks/T1/brief.md", nil, "$MAIN/.horde/tasks/T1/brief.md does not exist"},
 		"home directory":     {"Brief: ~/.horde/tasks/T1/brief.md", nil, "does not exist"},
@@ -123,8 +124,10 @@ func TestPreToolBrief(t *testing.T) {
 // A launch form with a wrong path would start the executor blind, whatever its type.
 func TestPreToolUnlistedTypeWithAMissingBrief(t *testing.T) {
 	mainDir, _ := preToolRepo(t, "none")
-	if got := preToolDeny(t, mainDir, map[string]any{"model": "opus", "prompt": "Task T9: go. Brief: /no/such/brief.md"}); !strings.Contains(got, "/no/such/brief.md does not exist") {
-		t.Error(got)
+	for _, path := range []string{"/no/such/brief.md", "<main>/.horde/tasks/T9/brief.md", "/no/.horde/tasks/<ID>/brief.md", ".../tasks/T9/brief.md"} {
+		if got := preToolDeny(t, mainDir, map[string]any{"model": "opus", "prompt": "Task T9: go. Brief: " + path}); !strings.Contains(got, path+" does not exist") {
+			t.Errorf("%s: %q", path, got)
+		}
 	}
 	if got := preToolDeny(t, mainDir, map[string]any{"model": "opus", "prompt": "write .horde/tasks/T9/brief.md"}); got != "" {
 		t.Error(got)
