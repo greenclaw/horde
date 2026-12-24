@@ -331,8 +331,8 @@ func TestGateLeadCheckCarryOverHordeCommit(t *testing.T) {
 	before := testkit.Read(t, filepath.Join(r.taskDir, "preship", "smoke.json"))
 	time.Sleep(1100 * time.Millisecond) // the commit lands in a later second than the record
 	r.hordeCommit("docs/a.md")
-	code, out, last := r.gate()
-	if code != 0 || last != "gate: shipped (pr:#7)" || !strings.Contains(out, "lead check smoke: carried over from "+r.headSHA[:7]+" (later commits touch only Post-accept paths)\n") {
+	code, out, _ := r.gate() // on a slow machine the commit is later than the claim, and a note about it follows on stderr
+	if code != 0 || !strings.Contains(out, "\ngate: shipped (pr:#7)\n") || !strings.Contains(out, "lead check smoke: carried over from "+r.headSHA[:7]+" (later commits touch only Post-accept paths)\n") {
 		t.Fatalf("%d %s", code, out)
 	}
 	if got := testkit.Read(t, filepath.Join(r.taskDir, "preship", "smoke.json")); got != before {
