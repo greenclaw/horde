@@ -122,13 +122,22 @@ func TestClipLongText(t *testing.T) {
 
 // A mask that ends inside a work path takes the path's marker with it: the rest of the path must not be printed.
 func TestDigestMaskKeepsWorkPathHidden(t *testing.T) {
-	e := newDigestEnv(t)
-	cmd := "curl credential=" + e.home + "/work/\"acme corp\"/x"
-	e.transcript(t, "personal", "s.jsonl", bashUse("2026-11-20T10:00:00Z", "A", cmd), refusal("2026-11-20T10:00:00Z", "A", cdText))
-	out, _, _ := digestRun(t, "--side", "personal", "--since", winSince, "--until", winUntil)
-	wantHidden(t, "sample", out)
-	if strings.Contains(out, "acme") {
-		t.Errorf("work name in:\n%s", out)
+	pad := strings.Repeat("q", 160)
+	for name, command := range map[string]string{
+		"one path":              `curl credential=W/"acme corp"/x`,
+		"mask across lines":     "cat <<E\ncredentials:\n  W/acme\\ corp\nE",
+		"value on its own line": "password:\nW/\"acme corp\"/x",
+		"second path, flag":     `curl --token W/"acme corp"/x -o ` + pad + ` W/y`,
+		"second path, value":    `curl credential=W/"acme corp"/x && echo ` + pad + ` W/b`,
+	} {
+		e := newDigestEnv(t)
+		command = strings.ReplaceAll(command, "W/", e.home+"/work/")
+		e.transcript(t, "personal", "s.jsonl", bashUse("2026-11-20T10:00:00Z", "A", command), refusal("2026-11-20T10:00:00Z", "A", cdText))
+		out, _, _ := digestRun(t, "--side", "personal", "--since", winSince, "--until", winUntil)
+		wantHidden(t, name, out)
+		if strings.Contains(out, "acme") || strings.Contains(out, "corp") {
+			t.Errorf("%s: work name in:\n%s", name, out)
+		}
 	}
 }
 
@@ -139,10 +148,12 @@ func TestDigestMasksNamedSecrets(t *testing.T) {
 	const ts = "2026-11-20T10:00:00Z"
 	e.transcript(t, "personal", "s.jsonl",
 		refusal(ts, "A", "PreToolUse:Bash hook error: password=hunter2 rejected"),
-		stopRow(ts, "u", "Stop hook feedback:\nsent Bearer xyzzy"))
+		stopRow(ts, "u", "Stop hook feedback:\nsent Bearer xyzzy"),
+		refusal(ts, "B", "PreToolUse:Bash hook error: bad DB_PASSWORD: plugh"),
+		stopRow(ts, "v", "Stop hook feedback:\npassword: frobozz"))
 	e.report(t, "personal", "T-1", ts, obj{"lessons": []any{"DB_PASSWORD=swordfish and password is opensesame"}})
 	out, _, _ := digestRun(t, "--side", "personal", "--since", winSince, "--until", winUntil)
-	for _, secret := range []string{"hunter2", "xyzzy", "swordfish", "opensesame"} {
+	for _, secret := range []string{"hunter2", "xyzzy", "swordfish", "opensesame", "plugh", "frobozz"} {
 		if strings.Contains(out, secret) {
 			t.Errorf("%s in:\n%s", secret, out)
 		}

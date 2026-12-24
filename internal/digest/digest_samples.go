@@ -201,17 +201,20 @@ var (
 
 // maskSecrets hides what reads as a secret in a command or a text: all go to stdout, a model and feedback rows.
 // ponytail: known shapes only; a secret under another name or in prose stays.
-func maskSecrets(s string) string { return maskNamed(s, func(string, string) bool { return false }) }
+func maskSecrets(s string) string {
+	return maskNamed(s, func(string, string, string) bool { return false })
+}
 
-// maskLabel is maskSecrets for the reason in a group's name: a word of letters after "name: ", as in "token: bare",
-// stays.
+// maskLabel is maskSecrets for the reason in a group's name: a word of letters after "name: " that leads into a
+// backtick span, as in "token: bare `==`", is the reason's wording and stays.
 func maskLabel(s string) string {
-	return maskNamed(s, func(name, value string) bool {
-		return strings.HasSuffix(strings.TrimRight(name, " \t"), ":") && plainWordRe.MatchString(value)
+	return maskNamed(s, func(name, value, rest string) bool {
+		return strings.HasSuffix(strings.TrimRight(name, " \t"), ":") && plainWordRe.MatchString(value) &&
+			strings.HasPrefix(rest, " `")
 	})
 }
 
-func maskNamed(s string, keep func(name, value string) bool) string {
+func maskNamed(s string, keep func(name, value, rest string) bool) string {
 	var b strings.Builder
 	at := 0
 	for m := secretRe.FindStringSubmatchIndex(s); m != nil; m = secretRe.FindStringSubmatchIndex(s[at:]) {
@@ -221,7 +224,7 @@ func maskNamed(s string, keep func(name, value string) bool) string {
 		case endsQuoted(s, value): // a search for the name: go on right behind the quote
 			end = value + 1
 			b.WriteString(s[value:end])
-		case keep(s[at+m[2]:value], s[value:end]):
+		case keep(s[at+m[2]:value], s[value:end], s[end:]):
 			b.WriteString(s[value:end])
 		default:
 			b.WriteString("…")

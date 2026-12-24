@@ -75,19 +75,14 @@ const (
 )
 
 // maskHiding masks secrets with mask and keeps every work path detectable: a value can end inside a path (at a quote
-// or a space) and take its marker with it, leaving the rest of the path readable. Such a line becomes a bare work
-// path, which every later check hides. A nil hide hides nothing.
+// or a space) and take its marker with it, leaving the rest of the path readable, on this line or a later one. A text
+// that loses a marker to the mask becomes a bare work path, which every later check hides. A nil hide hides nothing.
 func maskHiding(mask func(string) string, hide *regexp.Regexp, s string) string {
-	if hide != nil {
-		lines := strings.Split(s, "\n")
-		for i, line := range lines {
-			if hide.MatchString(line) && !hide.MatchString(mask(line)) {
-				lines[i] = "~/work"
-			}
-		}
-		s = strings.Join(lines, "\n")
+	masked := mask(s)
+	if hide != nil && len(hide.FindAllString(masked, -1)) < len(hide.FindAllString(s, -1)) {
+		return "~/work"
 	}
-	return mask(s)
+	return masked
 }
 
 // clip is the one way a text of the digest is shortened to n characters: work paths are looked for and secrets
