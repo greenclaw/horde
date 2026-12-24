@@ -107,7 +107,9 @@ func ParseBrief(path string) (BriefInfo, error) {
 			}
 		case "Done when":
 			if text, ok := strings.CutPrefix(strings.TrimSpace(line), "- "); ok {
-				bullets = append(bullets, text)
+				if text = withoutComments(text); text != "" {
+					bullets = append(bullets, text)
+				}
 			}
 		}
 	}
@@ -119,6 +121,19 @@ func ParseBrief(path string) (BriefInfo, error) {
 		b.doneWhen = append(b.doneWhen, bulletChecks(text)...)
 	}
 	return b, nil
+}
+
+// spanOrCommentRe is a backtick span, or an HTML comment up to its end or the end of the line.
+var spanOrCommentRe = regexp.MustCompile("`[^`]*`|<!--.*?(?:-->|$)")
+
+// withoutComments is a Done-when bullet without its HTML comments; a "<!--" inside a backtick span is part of the command.
+func withoutComments(text string) string {
+	return strings.TrimSpace(spanOrCommentRe.ReplaceAllStringFunc(text, func(m string) string {
+		if m[0] == '`' {
+			return m
+		}
+		return " "
+	}))
 }
 
 var (

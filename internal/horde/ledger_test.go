@@ -277,6 +277,10 @@ func TestExpectedExitNeedsOneCommandPerBullet(t *testing.T) {
 		{"a second check that passes", "`" + cmd + "` exits 1 and then `true` passes", []string{cmd}, true},
 		{"a code behind the default", "`" + cmd + "` exits 0 and `true` exits 1", []string{cmd}, true},
 		{"defaults only", "`" + cmd + "` exits 0 and `true` passes", []string{cmd}, false},
+		{"a comment with a command of its own", "`" + cmd + "` passes <!-- e.g. `true` exits 1 -->", []string{cmd}, false},
+		{"a comment open at the end of the line", "`" + cmd + "` passes <!-- e.g. `true` exits 1", []string{cmd}, false},
+		{"a second command behind a comment", "`" + cmd + "` passes <!-- c --> and `true` exits 1", []string{cmd}, true},
+		{"a comment marker inside a command", "`grep -c '<!--' x` passes and `true` exits 1", []string{"grep -c '<!--' x"}, true},
 		{"a span between two others", "`" + cmd + "` exits 1 (quotes `x`, not `y`: it passes)", []string{cmd}, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -290,6 +294,35 @@ func TestExpectedExitNeedsOneCommandPerBullet(t *testing.T) {
 			}
 			if strings.Contains(out, want) != c.refused || strings.Contains(b.Problem(), want) != c.refused {
 				t.Errorf("refused %v; report check:\n%s\nlaunch: %s", c.refused, out, b.Problem())
+			}
+		})
+	}
+}
+
+// The template's first bullet with the check filled in and its comment kept starts a task and passes report check, whatever
+// that comment quotes; a real second command that must fail is still refused.
+func TestTemplateBulletWithItsComment(t *testing.T) {
+	var bullet string
+	for _, l := range strings.Split(briefMD, "\n") {
+		if strings.HasPrefix(l, "- `<a check command") {
+			_, rest, _ := strings.Cut(strings.TrimPrefix(l, "- `"), "`")
+			bullet = "`go test ./...`" + rest
+		}
+	}
+	if !strings.Contains(bullet, "<!--") {
+		t.Fatalf("the template's first Done-when bullet with its comment was not found: %q", bullet)
+	}
+	for _, c := range []struct {
+		name, bullet string
+		code         int
+	}{{"kept comment", bullet, 0}, {"a second command", bullet + " and `true` exits 1", 1}} {
+		t.Run(c.name, func(t *testing.T) {
+			if code, out := checkNoLedger(t, expectedExitTask(t, c.bullet, []string{"go test ./..."})); code != c.code {
+				t.Errorf("report check: exit %d, want %d:\n%s", code, c.code, out)
+			}
+			_, _, task := launchRepo(t, "- Behaviour: it works", "- "+c.bullet)
+			if code, out := horde(t, "launch", task, "--harness", "claude"); code != c.code {
+				t.Errorf("launch: exit %d, want %d:\n%s", code, c.code, out)
 			}
 		})
 	}
