@@ -9,8 +9,10 @@ import (
 	"cmp"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"html"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -52,7 +54,8 @@ type occurrence struct {
 	at      time.Time
 	kind    int
 	file    string
-	key     string
+	key     string // what events are grouped by
+	label   string // the group's printed name, cut from the whole text
 	trigger string // refusals: what the sample must show
 	tool    string // denials: the tool the result names, for a call that is not found
 }
@@ -61,6 +64,8 @@ type occurrence struct {
 type rowEvent struct {
 	id                 eventID
 	key, trigger, tool string
+	prefix, full       string // the printed name is prefix and full cut to width
+	width              int
 }
 
 var (
@@ -72,10 +77,21 @@ var (
 	backtickRe = regexp.MustCompile("`([^`]*)`")
 )
 
-func refusalKey(tool, reason string) string {
+// refusalText is what a refusal's group is named by, before the cut to refusalLen.
+func refusalText(reason string) string {
 	reason = repo.CollapseSpace(backtickRe.ReplaceAllLiteralString(reason, "`…`"))
 	reason, _, _ = strings.Cut(reason, ". ")
-	return tool + ": " + repo.FirstRunes(reason, 160)
+	return reason
+}
+
+const (
+	refusalLen = 160
+	stopLen    = 80
+)
+
+// grouped is an event of a group whose name is prefix and full cut to width.
+func grouped(event, id, prefix, full string, width int) rowEvent {
+	return rowEvent{id: eventID{event, id}, key: prefix + repo.FirstRunes(full, width), prefix: prefix, full: full, width: width}
 }
 
 // partsText is a message or tool_result content as text: a string, or its text parts.
@@ -118,7 +134,9 @@ func rowEvents(row map[string]any, add func(rowEvent)) {
 			reason = plain
 		}
 		reason = strings.TrimRight(reason, `",.`)
-		add(rowEvent{eventID{eventRefusal, repo.Str(item, "tool_use_id")}, refusalKey(text[m[4]:m[5]], reason), triggerOf(reason), ""})
+		e := grouped(eventRefusal, repo.Str(item, "tool_use_id"), text[m[4]:m[5]]+": ", refusalText(reason), refusalLen)
+		e.trigger = triggerOf(reason)
+		add(e)
 	}
 	if row["type"] != "user" || row["isMeta"] != true {
 		return
@@ -136,7 +154,7 @@ func rowEvents(row map[string]any, add func(rowEvent)) {
 	}
 	second, _, _ := strings.Cut(rest, "\n")
 	second, _, _ = strings.Cut(second, ":")
-	add(rowEvent{id: eventID{eventStop, repo.Str(row, "uuid")}, key: "Stop: " + repo.FirstRunes(repo.CollapseSpace(second), 80)})
+	add(grouped(eventStop, repo.Str(row, "uuid"), "Stop: ", repo.CollapseSpace(second), stopLen))
 }
 
 type sessionLog struct{ path, folder string } // folder: the first path component, the encoded cwd
@@ -247,7 +265,11 @@ func (d *digest) readEvents(path string, kind int, buf []byte, events map[eventI
 		for _, e := range found {
 			old, seen := events[e.id]
 			if e.id.id != "" && (!seen || at.Before(old.at) || at.Equal(old.at) && kind < old.kind) {
-				events[e.id] = occurrence{at: at, kind: kind, file: path, key: e.key, trigger: e.trigger, tool: e.tool}
+				label := ""
+				if e.id.event != eventDenied { // a denial is named once its call is read
+					label = keyLabel(d.hide, e.prefix, e.full, e.width)
+				}
+				events[e.id] = occurrence{at: at, kind: kind, file: path, key: e.key, label: label, trigger: e.trigger, tool: e.tool}
 			}
 		}
 		return true
@@ -261,6 +283,8 @@ func (d *digest) countEvents(events map[eventID]occurrence, buf []byte) {
 	// a hook's reason can read like a denial's key, so a group is its event and its text
 	type groupID struct{ event, key string }
 	groups, previous := map[groupID]*group{}, map[groupID]int{}
+	// One name per group, from the window's events. They can differ behind the cut: a hidden name wins, else the least.
+	labels := map[groupID]string{}
 	groupOf := map[string]*group{} // tool_use id -> the group of a refused or denied call in the window
 	t := &d.Totals
 	totals := map[string]struct{ now, before *int }{
@@ -278,6 +302,10 @@ func (d *digest) countEvents(events map[eventID]occurrence, buf []byte) {
 				groups[groupID{id.event, o.key}] = g
 			}
 			g.Total++
+			k := groupID{id.event, o.key}
+			if l := labels[k]; l == "" || o.label == hiddenText || l != hiddenText && o.label < l {
+				labels[k] = o.label
+			}
 			switch o.kind {
 			case kindMain:
 				g.Main++
@@ -310,20 +338,26 @@ func (d *digest) countEvents(events map[eventID]occurrence, buf []byte) {
 				command = path
 			}
 			if command != "" {
-				cands[g] = append(cands[g], newSample(o, id, command))
+				cands[g] = append(cands[g], newSample(o, id, command, d.hide))
 			}
 		})
 	}
 	// the text alone names a group in the output; where two events have the same one, the later is told apart
+	ids := slices.SortedFunc(maps.Keys(groups), func(a, b groupID) int { return cmp.Compare(a.key, b.key) })
 	for _, event := range []string{eventRefusal, eventDenied, eventStop} {
-		for id, g := range groups {
+		for _, id := range ids {
 			if id.event != event {
 				continue
 			}
-			g.Previous, g.Samples = previous[id], pickSamples(cands[g], d.shown)
-			name := id.key
-			if d.Groups[name] != nil {
-				name += " (" + event + ")"
+			g := groups[id]
+			g.Previous, g.Samples = previous[id], pickSamples(cands[g], d)
+			base := labels[id]
+			if d.Groups[base] != nil && base != hiddenText {
+				base += " (" + event + ")"
+			}
+			name := base
+			for n := 2; d.Groups[name] != nil; n++ {
+				name = fmt.Sprintf("%s (%d)", base, n)
 			}
 			d.Groups[name] = g
 		}

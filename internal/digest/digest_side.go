@@ -67,6 +67,62 @@ func (d *digest) shown(s string) string {
 	return strings.Join(lines, "\n")
 }
 
+// A text above clipLimit bytes is first cut there, so that masking it stays cheap; the last clipTail bytes of that
+// cut are dropped with it: a secret or a path split at the border lies in them.
+const (
+	clipLimit = 64 << 10
+	clipTail  = 4 << 10
+)
+
+// workMark is the bare work path that stands for a text whose own marker a mask took away.
+const workMark = "~/work"
+
+// maskHiding masks secrets with mask and keeps every work path detectable: a value can end inside a path (at a quote
+// or a space) and take its marker with it, leaving the rest of the path readable, on this line or a later one. A text
+// that loses a marker to the mask becomes a bare work path, which every later check hides. A nil hide hides nothing.
+func maskHiding(mask func(string) string, hide *regexp.Regexp, s string) string {
+	masked := mask(s)
+	if hide != nil && len(hide.FindAllString(masked, -1)) < len(hide.FindAllString(s, -1)) {
+		return workMark
+	}
+	return masked
+}
+
+// clip is the one way a text of the digest is shortened to n characters: work paths are looked for and secrets
+// masked first, so that the cut cannot leave a part of either that no longer reads as one. The text is hidden whole
+// when a work path starts in the part that would be printed. A nil hide hides nothing.
+func clip(hide *regexp.Regexp, s string, n int) string { return clipWith(maskSecrets, hide, s, n) }
+
+// keyLabel is the printed name of a group: prefix and s cut to n. It keeps a plain word after "name: " (maskLabel),
+// which in a hook's reason is its wording. A hidden name loses the prefix too.
+func keyLabel(hide *regexp.Regexp, prefix, s string, n int) string {
+	if c := clipWith(maskLabel, hide, s, n); c != hiddenText {
+		return prefix + c
+	}
+	return hiddenText
+}
+
+func clipWith(mask func(string) string, hide *regexp.Regexp, s string, n int) string {
+	long := len(s) > clipLimit
+	if long {
+		s = s[:clipLimit]
+	}
+	masked := maskHiding(mask, hide, s)
+	if long && masked != workMark { // the mark has no tail to drop
+		masked = strings.ToValidUTF8(masked[:max(0, len(masked)-clipTail)], "")
+	}
+	// asked before and after masking: a mask can take the path's marker away, or bring a later path into reach
+	for _, text := range []string{s, masked} {
+		if hide == nil {
+			break
+		}
+		if m := hide.FindStringIndex(text); m != nil && m[0] < len(repo.FirstRunes(text, n)) {
+			return repo.FirstRunes(hiddenText, n)
+		}
+	}
+	return repo.OneLine(masked, n)
+}
+
 // showAll passes every exported string under v through shown, map keys included, so that no field can be forgotten.
 // Keys that become equal are numbered, so that no entry is lost.
 func (d *digest) showAll(v reflect.Value) {
