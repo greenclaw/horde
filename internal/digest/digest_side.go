@@ -74,15 +74,31 @@ const (
 	clipTail  = 4 << 10
 )
 
+// maskHiding masks secrets with mask and keeps every work path detectable: a value can end inside a path (at a quote
+// or a space) and take its marker with it, leaving the rest of the path readable. Such a line becomes a bare work
+// path, which every later check hides. A nil hide hides nothing.
+func maskHiding(mask func(string) string, hide *regexp.Regexp, s string) string {
+	if hide != nil {
+		lines := strings.Split(s, "\n")
+		for i, line := range lines {
+			if hide.MatchString(line) && !hide.MatchString(mask(line)) {
+				lines[i] = "~/work"
+			}
+		}
+		s = strings.Join(lines, "\n")
+	}
+	return mask(s)
+}
+
 // clip is the one way a text of the digest is shortened to n characters: work paths are looked for and secrets
 // masked first, so that the cut cannot leave a part of either that no longer reads as one. The text is hidden whole
 // when a work path starts in the part that would be printed. A nil hide hides nothing.
 func clip(hide *regexp.Regexp, s string, n int) string { return clipWith(maskSecrets, hide, s, n) }
 
-// keyLabel is the printed name of a group: prefix and s cut to n. It masks token shapes only, since a name such as
-// "token:" in a hook's reason is its wording. A hidden name loses the prefix too.
+// keyLabel is the printed name of a group: prefix and s cut to n. It keeps a plain word after "name: " (maskLabel),
+// which in a hook's reason is its wording. A hidden name loses the prefix too.
 func keyLabel(hide *regexp.Regexp, prefix, s string, n int) string {
-	if c := clipWith(maskShapes, hide, s, n); c != hiddenText {
+	if c := clipWith(maskLabel, hide, s, n); c != hiddenText {
 		return prefix + c
 	}
 	return hiddenText
@@ -93,7 +109,7 @@ func clipWith(mask func(string) string, hide *regexp.Regexp, s string, n int) st
 	if long {
 		s = s[:clipLimit]
 	}
-	masked := mask(s)
+	masked := maskHiding(mask, hide, s)
 	if long {
 		masked = strings.ToValidUTF8(masked[:max(0, len(masked)-clipTail)], "")
 	}

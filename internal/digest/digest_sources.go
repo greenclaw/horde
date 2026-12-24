@@ -324,7 +324,7 @@ func (d *digest) readLessons(repos []string) {
 				values, _ := report[field].([]any)
 				for _, v := range values {
 					if s, _ := v.(string); strings.TrimSpace(s) != "" {
-						d.Lessons = append(d.Lessons, lesson{filepath.Base(repoDir), task.Name(), field, maskShapes(repo.CollapseSpace(strings.TrimSpace(s)))})
+						d.Lessons = append(d.Lessons, lesson{filepath.Base(repoDir), task.Name(), field, maskHiding(maskSecrets, d.hide, repo.CollapseSpace(strings.TrimSpace(s)))})
 						d.Totals.Lessons++
 					}
 				}

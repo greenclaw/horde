@@ -120,6 +120,64 @@ func TestClipLongText(t *testing.T) {
 	}
 }
 
+// A mask that ends inside a work path takes the path's marker with it: the rest of the path must not be printed.
+func TestDigestMaskKeepsWorkPathHidden(t *testing.T) {
+	e := newDigestEnv(t)
+	cmd := "curl credential=" + e.home + "/work/\"acme corp\"/x"
+	e.transcript(t, "personal", "s.jsonl", bashUse("2026-11-20T10:00:00Z", "A", cmd), refusal("2026-11-20T10:00:00Z", "A", cdText))
+	out, _, _ := digestRun(t, "--side", "personal", "--since", winSince, "--until", winUntil)
+	wantHidden(t, "sample", out)
+	if strings.Contains(out, "acme") {
+		t.Errorf("work name in:\n%s", out)
+	}
+}
+
+// A named secret is masked in a group's name and in a lesson.
+func TestDigestMasksNamedSecrets(t *testing.T) {
+	e := newDigestEnv(t)
+	e.register(t, "personal")
+	const ts = "2026-11-20T10:00:00Z"
+	e.transcript(t, "personal", "s.jsonl",
+		refusal(ts, "A", "PreToolUse:Bash hook error: password=hunter2 rejected"),
+		stopRow(ts, "u", "Stop hook feedback:\nsent Bearer xyzzy"))
+	e.report(t, "personal", "T-1", ts, obj{"lessons": []any{"DB_PASSWORD=swordfish and password is opensesame"}})
+	out, _, _ := digestRun(t, "--side", "personal", "--since", winSince, "--until", winUntil)
+	for _, secret := range []string{"hunter2", "xyzzy", "swordfish", "opensesame"} {
+		if strings.Contains(out, secret) {
+			t.Errorf("%s in:\n%s", secret, out)
+		}
+	}
+}
+
+// Only what would be printed of claude's stdout can hide its failure reason.
+func TestTriageKeepsReasonBesideDistantWorkPath(t *testing.T) {
+	far := "boom " + strings.Repeat("q", 300) + " ~/work/acme"
+	for name, script := range map[string]string{
+		"past the cut":    "echo '{\"is_error\":true,\"result\":\"" + far + "\"}'\nexit 1\n",
+		"an earlier line": "echo '~/work/acme'\necho boom\nexit 1\n",
+	} {
+		r := newTriageRig(t, "ok", "")
+		testkit.Executable(t, filepath.Join(r.fake, "claude"), "#!/bin/sh\ncat >/dev/null\n"+script)
+		r.triage()
+		if _, texts := r.rows("digest-error"); len(texts) != 1 || !strings.Contains(texts[0], "boom") {
+			t.Errorf("%s: %q", name, texts)
+		}
+	}
+}
+
+// A group is named by the events of the window only.
+func TestDigestGroupNameFromWindow(t *testing.T) {
+	e := newDigestEnv(t)
+	reason := "PreToolUse:Bash hook error: "
+	e.transcript(t, "personal", "s.jsonl",
+		refusal("2026-11-05T10:00:00Z", "old", reason+across(160)),
+		refusal("2026-11-20T10:00:00Z", "new", reason+strings.Repeat("q", 155)+" ~/wobbly"))
+	out, _, _ := digestRun(t, "--side", "personal", "--since", winSince, "--until", winUntil)
+	if strings.Contains(out, hiddenText) || !strings.Contains(out, "previous 1") {
+		t.Errorf("name from an old event:\n%s", out)
+	}
+}
+
 // A secret is masked before the cut too, and in a lesson, which the prompt cap may cut.
 func TestDigestMasksBeforeCut(t *testing.T) {
 	e := newDigestEnv(t)

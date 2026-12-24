@@ -194,32 +194,42 @@ var (
 		`--[\w-]*(?:token|secret|password|api-?key)\s+|\b(?:bearer|basic|password\s+(?:is|was))\s+|[?&][\w-]*sig(?:nature)?=)` +
 		`(?:"[^"]*"|'[^']*'|\\"(?:[^"\\]|\\[^"])*\\"|[^\s"',;&|()<>{}$\\][^\s"',;&|()<>{}\\]*)`)
 	// key shapes that need no name (the last one: a Telegram bot token), and the password of a URL
-	tokenRe   = regexp.MustCompile(`\b(?:sk-[\w-]{20,}|gh[pousr]_\w{30,}|github_pat_\w{30,}|xox[abprs]-[\w-]{10,}|AKIA[0-9A-Z]{16}|eyJ[\w-]{8,}\.[\w-]+\.[\w-]+)|[0-9]{8,10}:[\w-]{35}`)
-	urlPassRe = regexp.MustCompile(`(://[^/\s:@'"]+:)[^/\s@'"]+@`)
+	tokenRe     = regexp.MustCompile(`\b(?:sk-[\w-]{20,}|gh[pousr]_\w{30,}|github_pat_\w{30,}|xox[abprs]-[\w-]{10,}|AKIA[0-9A-Z]{16}|eyJ[\w-]{8,}\.[\w-]+\.[\w-]+)|[0-9]{8,10}:[\w-]{35}`)
+	urlPassRe   = regexp.MustCompile(`(://[^/\s:@'"]+:)[^/\s@'"]+@`)
+	plainWordRe = regexp.MustCompile(`^[A-Za-z]+$`)
 )
 
 // maskSecrets hides what reads as a secret in a command or a text: all go to stdout, a model and feedback rows.
 // ponytail: known shapes only; a secret under another name or in prose stays.
-func maskSecrets(s string) string {
+func maskSecrets(s string) string { return maskNamed(s, func(string, string) bool { return false }) }
+
+// maskLabel is maskSecrets for the reason in a group's name: a word of letters after "name: ", as in "token: bare",
+// stays.
+func maskLabel(s string) string {
+	return maskNamed(s, func(name, value string) bool {
+		return strings.HasSuffix(strings.TrimRight(name, " \t"), ":") && plainWordRe.MatchString(value)
+	})
+}
+
+func maskNamed(s string, keep func(name, value string) bool) string {
 	var b strings.Builder
 	at := 0
 	for m := secretRe.FindStringSubmatchIndex(s); m != nil; m = secretRe.FindStringSubmatchIndex(s[at:]) {
 		value, end := at+m[3], at+m[1]
 		b.WriteString(s[at:value])
-		if endsQuoted(s, value) { // a search for the name: go on right behind the quote
+		switch {
+		case endsQuoted(s, value): // a search for the name: go on right behind the quote
 			end = value + 1
 			b.WriteString(s[value:end])
-		} else {
+		case keep(s[at+m[2]:value], s[value:end]):
+			b.WriteString(s[value:end])
+		default:
 			b.WriteString("…")
 		}
 		at = end
 	}
-	return maskShapes(b.String() + s[at:])
-}
-
-// maskShapes hides what reads as a secret without a name: key shapes and the password of a URL.
-func maskShapes(s string) string {
-	return urlPassRe.ReplaceAllString(tokenRe.ReplaceAllString(s, "…"), "${1}…@")
+	s = tokenRe.ReplaceAllString(b.String()+s[at:], "…")
+	return urlPassRe.ReplaceAllString(s, "${1}…@")
 }
 
 // endsQuoted says that the quote at s[i] opens no value but ends the text around it, as in grep 'token:' file, or is
@@ -244,8 +254,8 @@ func endsQuoted(s string, i int) bool {
 	return open == s[i] && strings.IndexByte(" \t\r\n;&|()<>,]}", next) >= 0 || open != 0 && open != s[i] && next == open
 }
 
-func newSample(o occurrence, id, command string) sampleCand {
-	command = maskSecrets(command)
+func newSample(o occurrence, id, command string, hide *regexp.Regexp) sampleCand {
+	command = maskHiding(maskSecrets, hide, command)
 	s := sampleCand{stratum: 2, at: o.at, id: id, command: command, trigger: o.trigger}
 	switch {
 	case slices.ContainsFunc(strings.Split(command, "\n"), heredocRe.MatchString):

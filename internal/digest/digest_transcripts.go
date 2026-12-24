@@ -283,6 +283,8 @@ func (d *digest) countEvents(events map[eventID]occurrence, buf []byte) {
 	// a hook's reason can read like a denial's key, so a group is its event and its text
 	type groupID struct{ event, key string }
 	groups, previous := map[groupID]*group{}, map[groupID]int{}
+	// One name per group, from the window's events. They can differ behind the cut: a hidden name wins, else the least.
+	labels := map[groupID]string{}
 	groupOf := map[string]*group{} // tool_use id -> the group of a refused or denied call in the window
 	t := &d.Totals
 	totals := map[string]struct{ now, before *int }{
@@ -300,6 +302,10 @@ func (d *digest) countEvents(events map[eventID]occurrence, buf []byte) {
 				groups[groupID{id.event, o.key}] = g
 			}
 			g.Total++
+			k := groupID{id.event, o.key}
+			if l := labels[k]; l == "" || o.label == hiddenText || l != hiddenText && o.label < l {
+				labels[k] = o.label
+			}
 			switch o.kind {
 			case kindMain:
 				g.Main++
@@ -322,13 +328,6 @@ func (d *digest) countEvents(events map[eventID]occurrence, buf []byte) {
 			*totals[id.event].before++
 		}
 	}
-	// one name per group; a hidden one wins: events of one group can differ behind the cut
-	labels := map[groupID]string{}
-	for id, o := range events {
-		if k := (groupID{id.event, o.key}); labels[k] == "" || o.label == hiddenText {
-			labels[k] = o.label
-		}
-	}
 	cands := map[*group][]sampleCand{}
 	for file, ids := range wanted {
 		d.readCalls(file, buf, ids, func(id string, o occurrence, _ string, input json.RawMessage) {
@@ -339,7 +338,7 @@ func (d *digest) countEvents(events map[eventID]occurrence, buf []byte) {
 				command = path
 			}
 			if command != "" {
-				cands[g] = append(cands[g], newSample(o, id, command))
+				cands[g] = append(cands[g], newSample(o, id, command, d.hide))
 			}
 		})
 	}

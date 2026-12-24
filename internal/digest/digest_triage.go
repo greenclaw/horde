@@ -121,6 +121,20 @@ func triageRepo(dir string) string {
 	return dir
 }
 
+// stdoutReason is repo.StdoutReason with work paths hidden and secrets masked before its cut: the one JSON answer's
+// result, else the last non-empty line. What neither prints cannot hide the reason.
+func stdoutReason(stdout []byte, hide *regexp.Regexp) string {
+	var answer repo.ClaudeResult
+	dec := json.NewDecoder(bytes.NewReader(stdout))
+	if dec.Decode(&answer) != nil || dec.More() {
+		lines := strings.Split(strings.TrimSpace(string(stdout)), "\n")
+		return clip(hide, lines[len(lines)-1], 200)
+	}
+	answer.Result = clip(hide, answer.Result, 200)
+	out, _ := json.Marshal(answer) // strings, numbers and an already decoded RawMessage
+	return repo.StdoutReason(out)
+}
+
 func runClaude(dir, prompt string, hide *regexp.Regexp) (repo.ClaudeResult, error) {
 	var res repo.ClaudeResult
 	run := filepath.Join(dir, "digest-run")
@@ -140,19 +154,7 @@ func runClaude(dir, prompt string, hide *regexp.Regexp) (repo.ClaudeResult, erro
 			return res, fmt.Errorf("claude -p timed out after %s", triageTimeout)
 		}
 		// stdout first: claude -p always prints a policy warning on stderr, the real reason is in the JSON result
-		// StdoutReason cuts, so what it reads is checked and masked before it
-		out := stdout.Bytes()
-		var answer repo.ClaudeResult
-		if json.Unmarshal(out, &answer) == nil {
-			answer.Result = maskSecrets(answer.Result)
-			out, _ = json.Marshal(answer)
-		} else {
-			out = []byte(maskSecrets(string(out)))
-		}
-		detail := repo.StdoutReason(out)
-		if hide.Match(stdout.Bytes()) {
-			detail = hiddenText
-		}
+		detail := stdoutReason(stdout.Bytes(), hide)
 		var keep []string // the policy warning would fill the 200-char cut before the real error
 		for _, l := range strings.Split(stderr.String(), "\n") {
 			if !strings.HasPrefix(strings.TrimSpace(l), "Warning: claude.ai MCP servers blocked by enterprise policy") {
