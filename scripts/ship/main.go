@@ -67,7 +67,8 @@ func execRun(c context.Context, name string, args ...string) (stdout, stderr str
 	return execLive(c, io.Discard, name, args...)
 }
 
-// execLive is execRun with stderr also written to live while the program runs.
+// execLive is execRun with stderr also written to live while the program runs. Both end with the error of a program that
+// did not start, or that exited 0 while one it left behind held its output open (code 127).
 func execLive(c context.Context, live io.Writer, name string, args ...string) (stdout, stderr string, code int) {
 	var o, e bytes.Buffer
 	cmd := exec.CommandContext(c, name, args...) // nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command -- every caller passes a literal program name; no shell
@@ -84,7 +85,7 @@ func execLive(c context.Context, live io.Writer, name string, args ...string) (s
 		code = ee.ExitCode()
 	case err != nil:
 		code = 127
-		e.WriteString(err.Error())
+		fmt.Fprintf(io.MultiWriter(&e, live), "%s: %v\n", name, err)
 	}
 	return o.String(), e.String(), code
 }

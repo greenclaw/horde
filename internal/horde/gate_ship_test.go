@@ -115,16 +115,13 @@ func TestGateShipByGateInterrupted(t *testing.T) {
 	r := newShipGateRig(t, shipOn)
 	r.answered()
 	testkit.Write(t, filepath.Join(r.fake, "ship.slow"), "")
-	go func() {
-		r.child("ship") // horde ship started, so the gate's signal handler is in place
-		syscall.Kill(os.Getpid(), syscall.SIGINT)
-	}()
+	ended := r.childEnds("ship", 8*time.Second, func() { syscall.Kill(os.Getpid(), syscall.SIGINT) }) // horde ship started, so the gate's signal handler is in place
 	start := time.Now()
 	code, out, last := r.gate()
 	if code != 3 || !strings.HasPrefix(last, "gate: lead decides (ship: interrupted;") || time.Since(start) > 28*time.Second { // horde ship hangs for 30
 		t.Fatalf("%d %s", code, out)
 	}
-	r.childEnded("ship")
+	ended()
 }
 
 func TestGateShipByGateShipFails(t *testing.T) {

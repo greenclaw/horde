@@ -21,7 +21,7 @@ func TestShipByGateTreeChanged(t *testing.T) {
 		want   string
 	}{
 		"dirty":     {func(wt string) { testkit.Write(t, filepath.Join(wt, "a.txt"), "changed\n") }, "has uncommitted changes to tracked files"},
-		"untracked": {func(wt string) { testkit.Write(t, filepath.Join(wt, "new.go"), "package x\n") }, "or untracked"}, // the line is cut after 200 bytes, most of them the path
+		"untracked": {func(wt string) { testkit.Write(t, filepath.Join(wt, "new.go"), "package x\n") }, "has uncommitted changes to tracked files"}, // "or untracked files" may be cut off: the line ends after 200 characters, most of them the path
 		"moved":     {func(wt string) { testkit.Git(t, wt, "commit", "-q", "--allow-empty", "-m", "moved") }, "moved from the accepted head"},
 	} {
 		t.Run(name, func(t *testing.T) {

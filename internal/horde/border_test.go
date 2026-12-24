@@ -787,7 +787,8 @@ func TestCrossSendsWhatWasChecked(t *testing.T) {
 // a yes that comes late leaves less time for the delivery check, never no result row
 func TestCrossLateYesLeavesAResultRow(t *testing.T) {
 	_, _, msg := crossFake(t, true)
-	crossLimit, dialogLimit, crossReserve = 28*time.Second, 12*time.Second, 2*time.Second
+	crossLimit, dialogLimit, crossReserve = 22*time.Second, 12*time.Second, 2*time.Second
+	tellWait = 30 * time.Second // without the deadline of the crossing tell would wait for longer than the hang
 	t.Setenv("FAKE_ASKSLEEP", "3")
 	t.Setenv("FAKE_HANG", "1")
 	start := time.Now()

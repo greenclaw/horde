@@ -225,21 +225,26 @@ func runList(ctx context.Context, dir string, args, names []string, deadline tim
 	cmd := exec.CommandContext(ctx, os.Args[0], args...) // nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command -- this very test binary
 	cmd.Env = append(os.Environ(), childEnv+"="+dir)
 	cmd.Stdout, cmd.Stderr = &out, &out
-	cmd.Cancel = func() error { killTree(cmd.Process.Pid); return nil }
+	var psErr error
+	cmd.Cancel = func() error { psErr = killTree(cmd.Process.Pid); return nil }
 	cmd.WaitDelay = outputWait
 	err := cmd.Run()
 	if err != nil && ctx.Err() != nil {
 		err = fmt.Errorf("%w (%w)", err, context.Cause(ctx))
 	}
+	if err != nil && psErr != nil {
+		err = fmt.Errorf("%w; the programs its tests started may still run: ps: %w", err, psErr)
+	}
 	return out.String(), err
 }
 
 // killTree kills pid and the programs started below it: they would go on and hold its output open. They share the process
-// group of this process, so the group cannot be killed; one whose own parent has ended is not found.
-func killTree(pid int) {
+// group of this process, so the group cannot be killed; one whose own parent has ended is not found. The error is that of ps:
+// then only pid is sure to be killed.
+func killTree(pid int) error {
 	syscall.Kill(pid, syscall.SIGSTOP) // it starts nothing more meanwhile
 	below := map[int][]int{}
-	out, _ := exec.Command("ps", "-A", "-o", "pid=,ppid=").Output()
+	out, err := exec.Command("ps", "-A", "-o", "pid=,ppid=").Output()
 	for line := range strings.Lines(string(out)) {
 		var p, parent int
 		if n, _ := fmt.Sscan(line, &p, &parent); n == 2 {
@@ -254,6 +259,7 @@ func killTree(pid int) {
 		}
 	}
 	kill(pid)
+	return err
 }
 
 // framing begins every line of the testing package itself under -test.v=test2json, so that a test that prints

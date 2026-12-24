@@ -5,7 +5,9 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -65,6 +67,25 @@ func TestTheWaitForTheQueueIsSeen(t *testing.T) {
 type writerFunc func([]byte) (int, error)
 
 func (f writerFunc) Write(b []byte) (int, error) { return f(b) }
+
+// A make that did not start, or that passed but left a program behind on its output, is named as the cause of the red run.
+func TestAMakeThatFailsWithoutATestIsNamed(t *testing.T) {
+	r := newRig(t)
+	t.Setenv("FAKE_MAKE_LEAVES", "1")
+	out := r.do(2, "LOCAL TESTS FAILED")
+	if b, err := os.ReadFile(filepath.Join(r.dir, "child")); err != nil {
+		t.Error(err)
+	} else if pid, _ := strconv.Atoi(strings.TrimSpace(string(b))); pid > 0 {
+		syscall.Kill(pid, syscall.SIGKILL)
+	}
+	if !strings.Contains(out, "\nmake: exec: WaitDelay expired before I/O complete\n") {
+		t.Errorf("no cause:\n%s", out)
+	}
+	var live strings.Builder
+	if _, e, code := execLive(ctx, &live, "horde-no-such-program"); code != 127 || live.String() != e || !strings.Contains(e, "not found") {
+		t.Errorf("exit %d, returned %q, shown %q", code, e, live.String())
+	}
+}
 
 // Tests that never end, such as a queue that never moves, end the ship by name: before the merge nothing is merged.
 func TestLocalTestsTimeOut(t *testing.T) {

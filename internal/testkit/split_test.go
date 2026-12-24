@@ -290,13 +290,19 @@ func TestSplitIsNeverAnsweredFromTheCache(t *testing.T) {
 }
 
 // A signal to the parent alone ends the children too, with the programs their tests started, and nothing of them stays in the temporary directory.
+// Where ps fails, the programs are not found and the run says so.
 func TestSplitEndsItsProcessesOnASignal(t *testing.T) {
 	bin := filepath.Join(t.TempDir(), "split.test")
 	if out, err := exec.Command("go", "test", "-c", "-o", bin, "./testdata/split").CombinedOutput(); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM} {
-		r := newSplitRun(t, "hang", "3")
+	noPS := t.TempDir()
+	Executable(t, filepath.Join(noPS, "ps"), "#!/bin/sh\nexit 1\n")
+	for i, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGTERM} {
+		r, psFails := newSplitRun(t, "hang", "3"), i == 2
+		if psFails {
+			r.cmd.Env = append(r.cmd.Env, "PATH="+noPS+":"+os.Getenv("PATH"))
+		}
 		cmd := exec.Command(bin)
 		cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = "testdata/split", r.cmd.Env, &r.out, &r.out
 		if err := cmd.Start(); err != nil {
@@ -323,7 +329,13 @@ func TestSplitEndsItsProcessesOnASignal(t *testing.T) {
 		}
 		start := time.Now()
 		cmd.Process.Signal(sig)
+		if psFails { // nobody else ends it, and it holds the output open
+			exec.Command("kill", "-9", program).Run()
+		}
 		err := cmd.Wait()
+		if says := strings.Contains(r.out.String(), "; the programs its tests started may still run: ps: exit status 1"); says != psFails {
+			t.Errorf("ps fails: %v, the run says so: %v\n%s", psFails, says, r.out.String())
+		}
 		if err == nil || time.Since(start) > 20*time.Second || !strings.Contains(r.out.String(), "no result: Test05Crashes") {
 			t.Errorf("%v: %v after %v\n%s", sig, err, time.Since(start), r.out.String())
 		}

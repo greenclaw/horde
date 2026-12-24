@@ -343,6 +343,10 @@ func TestGateFailedReviewerRecordsNothingAndIsRepeated(t *testing.T) {
 			r := newGateRig(t, gateReviewAnswer)
 			r.answered()
 			tc.arrange(r)
+			ended := func() {}
+			if name == "timeout" { // it stops the whole group, with a check the agent started
+				ended = r.childEnds("silent-failure", gate.ReviewTimeout+4*time.Second, func() {})
+			}
 			testkit.Write(t, filepath.Join(r.taskDir, "review-silent-failure.md"), "an earlier round's report\n")
 			code, out, last := r.gate("--reviewer-model", "opus")
 			if code != 2 || last != "gate: incomplete (review silent-failure)" || !strings.Contains(out, "review silent-failure: failed (") || !strings.Contains(out, tc.why) {
@@ -354,9 +358,7 @@ func TestGateFailedReviewerRecordsNothingAndIsRepeated(t *testing.T) {
 			if _, err := os.Stat(filepath.Join(r.taskDir, "review-silent-failure.md")); err == nil {
 				t.Error("a failed review left a report file that reads as current")
 			}
-			if name == "timeout" { // the timeout stops the whole group, with a check the agent started
-				r.childEnded("silent-failure")
-			}
+			ended()
 			if runs := r.runs(); len(runs) != 2 || !strings.Contains(runs[0], "--model opus --effort high") {
 				t.Errorf("%q", runs)
 			}
@@ -441,10 +443,7 @@ func TestGateInterruptKillsAgents(t *testing.T) {
 	r.setBrief("session", "lead (fresh reviewer)")
 	r.answered()
 	testkit.Write(t, filepath.Join(r.fake, "slow-reviewer"), "")
-	go func() {
-		r.child("reviewer") // the agent started, so the gate's signal handler is in place
-		syscall.Kill(os.Getpid(), syscall.SIGINT)
-	}()
+	ended := r.childEnds("reviewer", 4*time.Second, func() { syscall.Kill(os.Getpid(), syscall.SIGINT) }) // the agent started, so the gate's signal handler is in place
 	start := time.Now()
 	code, out, last := r.gate()
 	if code != 130 || last != "interrupted" || time.Since(start) > 28*time.Second { // the agent hangs for 30
@@ -453,7 +452,7 @@ func TestGateInterruptKillsAgents(t *testing.T) {
 	if got := r.reviews(); len(got) != 0 {
 		t.Errorf("an interrupted review was recorded: %v", got)
 	}
-	r.childEnded("reviewer")
+	ended()
 }
 
 // child waits for the pid of the program the slow fake name started, 0 when none came.
@@ -465,13 +464,27 @@ func (r *gateRig) child(name string) (pid int) {
 	return pid
 }
 
-// childEnded fails when that program outlives its parent; it would run for 30 s.
-func (r *gateRig) childEnded(name string) {
-	r.t.Helper()
-	pid := r.child(name)
-	for end := time.Now().Add(15 * time.Second); pid == 0 || syscall.Kill(pid, 0) == nil; time.Sleep(20 * time.Millisecond) {
-		if pid == 0 || time.Now().After(end) {
-			r.t.Fatalf("a child of the stopped %s kept running (pid %d)", name, pid)
+// childEnds calls stop once that program runs; the returned function fails the test when the program lived for longer
+// than limit after it. The limit is below the time the gate leaves the pipes open (5 s of an agent, 10 s of horde ship):
+// a stop that reaches only the agent itself, or nobody, ends the program no earlier than that.
+func (r *gateRig) childEnds(name string, limit time.Duration, stop func()) (check func()) {
+	lived := make(chan time.Duration, 1)
+	go func() {
+		pid := r.child(name)
+		stop()
+		start := time.Now()
+		for pid != 0 && syscall.Kill(pid, 0) == nil && time.Since(start) < 28*time.Second {
+			time.Sleep(20 * time.Millisecond)
+		}
+		if pid == 0 {
+			start = time.Time{} // it never ran: over every limit
+		}
+		lived <- time.Since(start)
+	}()
+	return func() {
+		r.t.Helper()
+		if d := <-lived; d > limit {
+			r.t.Errorf("a child of the stopped %s ran on for %v", name, d)
 		}
 	}
 }
