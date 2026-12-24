@@ -117,6 +117,10 @@ func acceptProblems(dir string, stderr io.Writer, clock bool, out *StopCheck) []
 	if !newest.After(at) {
 		return nil
 	}
+	if atRegeneration(dir, *sc) {
+		fmt.Fprintln(stderr, "note: the tree is at the merge horde gate made of the claimed head (regen.json), which horde gate checks; dates after the stop check are that merge's")
+		return nil
+	}
 	refuse := func(name string, newest time.Time, why string) []string {
 		return []string{fmt.Sprintf("stop-check.json: %s changed at %s, after the stop check at %s%s; the executor must claim completion again", name, newest.Format(time.RFC3339), at.Format(time.RFC3339), why)}
 	}
@@ -164,6 +168,23 @@ func acceptProblems(dir string, stderr io.Writer, clock bool, out *StopCheck) []
 		fmt.Fprintf(stderr, "note: changed after the stop check, exempt as Post-accept paths: %s\n", strings.Join(exempt, ", "))
 	}
 	return nil
+}
+
+// atRegeneration: the tree is clean at the merge that regen.json says horde gate made from the claimed head. Its files
+// are newer than the stop check without a change of the executor's; whether it is such a merge the gate itself proves
+// (regenHead, repo.RegenMerged), which also names an origin it cannot read, and a new claim would drop regen.json.
+func atRegeneration(dir string, sc StopCheck) bool {
+	var rec struct{ From, To string }
+	data, err := os.ReadFile(filepath.Join(dir, "regen.json"))
+	if err != nil || json.Unmarshal(data, &rec) != nil || sc.Head == "" || rec.From != sc.Head {
+		return false
+	}
+	at, err := repo.GitOut("-C", sc.Tree, "rev-parse", "HEAD")
+	if err != nil || at != rec.To {
+		return false
+	}
+	st, err := repo.GitOut("-C", sc.Tree, "status", "--porcelain", "--untracked-files=normal")
+	return err == nil && st == ""
 }
 
 type StopCheck struct {

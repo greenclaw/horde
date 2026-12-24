@@ -20,6 +20,8 @@ func TestBriefRuns(t *testing.T) {
 		head + "- `go test ./... | tee log`\n":                                                                   false, // a pipe: a behaviour check
 		head + "- `go test ./...; true`\n":                                                                       false,
 		head + "- `go test ./...` exits 1\n":                                                                     false,
+		head + "- `go test ./...` exits 1 (quotes `x`)\n":                                                        false,
+		head + "- `go test ./...` exits 0 (quotes `x`)\n":                                                        true,
 		head + "- `go test ./...` exits 0\n":                                                                     true,
 		head + "- `cd sub && go test ./...`\n":                                                                   false,
 		head + "- `go vet ./... && cd x && go test ./...`\n":                                                     false,

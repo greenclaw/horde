@@ -564,7 +564,7 @@ func (g *gateRun) riskPhase() int {
 		if err != nil {
 			return failed(err.Error())
 		}
-		run, err := g.claude("opus", "medium", riskTimeout, prompt, g.rangeStart(), "", "risk list: asking opus")
+		run, err := g.claude("opus", "medium", riskTimeout, prompt, g.rangeStart(), nil, "", "risk list: asking opus")
 		if err == nil {
 			if err = treeAt(g.tree, g.head); err != nil {
 				err = fmt.Errorf("%w during the risk list%s", err, run.trace())
@@ -780,22 +780,12 @@ func sameTree(dir, a, b, start string) bool {
 	if err != nil {
 		return false
 	}
-	commits, err := repo.GitOut("-C", dir, "log", "--format=%T %P", a+".."+b, "^"+start)
-	if err != nil || commits == "" {
+	trees, err := repo.GitOut("-C", dir, "log", "--format=%T", a+".."+b, "^"+start)
+	if err != nil || trees == "" || slices.ContainsFunc(strings.Fields(trees), func(t string) bool { return t != tree }) {
 		return false
 	}
-	for _, c := range strings.Split(commits, "\n") {
-		f := strings.Fields(c) // the tree, then the parents
-		if f[0] != tree || len(f) > 3 {
-			return false
-		}
-		if len(f) == 3 {
-			if merged, conflicts, err := repo.MergeTree(dir, f[1], f[2]); err != nil || len(conflicts) > 0 || merged != tree {
-				return false
-			}
-		}
-	}
-	return true
+	hand, err := repo.HandMerges(dir, a+".."+b, "^"+start)
+	return err == nil && len(hand) == 0
 }
 
 // carries says why prev, the nearest earlier review of kind, stands for the head ("" when it does not): the head is the
@@ -837,7 +827,10 @@ func (g *gateRun) say(line string) {
 }
 
 // review runs one reviewer and records its report on the head. prev, an earlier record on an ancestor, makes it a
-// review of the change since then, or of the whole range when the files are the same (sameTree refused it). prose, the
+// review of the change since then, or of the whole range when the files are the same (sameTree refused it) or a merge
+// since then cannot be held against git's own result. Each merge since then that is not git's own result
+// (repo.HandMerges) is named with the git show --remerge-diff that prints what its author decided, dropped lines of the
+// base included: the range shows only what the merge took. prose, the
 // text an earlier answer had before "No findings.", is quoted back with the request to write it as an F line when it
 // describes a defect (a re-run must not drop it).
 // note, when not empty, says the record exists but review-<kind>.md could not be written; file is then the recorded copy.
@@ -847,7 +840,7 @@ func (g *gateRun) review(kind, model string, prev *reviewRow, delivered []sentRo
 	if err := os.Remove(file); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return "", "", err
 	}
-	data := map[string]any{"Kind": kind, "Brief": filepath.Join(g.dir, "brief.md"), "From": g.rangeStart(), "Head": g.head, "Prev": "", "SameAs": "", "Risk": "",
+	data := map[string]any{"Kind": kind, "Brief": filepath.Join(g.dir, "brief.md"), "From": g.rangeStart(), "Head": g.head, "Prev": "", "SameAs": "", "Uncompared": false, "Risk": "",
 		"UserMD": userInstructions(), "Standard": g.standard, "Allowed": g.allowedText(), "Prose": prose}
 	briefData, err := os.ReadFile(filepath.Join(g.dir, "brief.md"))
 	if err != nil {
@@ -870,6 +863,16 @@ func (g *gateRun) review(kind, model string, prev *reviewRow, delivered []sentRo
 			data["From"] = prev.Head
 		}
 	}
+	since := g.rangeStart()
+	if prev != nil {
+		since = prev.Head
+	}
+	merges, err := repo.HandMerges(g.tree, since+".."+g.head, "^"+g.rangeStart())
+	if err != nil {
+		g.say(fmt.Sprintf("warning: review %s: what a merge since %.7s dropped cannot be shown (%s); the review reads the whole range", kind, since, repo.OneLine(err.Error(), 200)))
+		data["Uncompared"], data["From"] = true, g.rangeStart()
+	}
+	data["Merges"] = merges
 	if risk := filepath.Join(g.dir, riskName); report.FileSum(risk) != "" {
 		data["Risk"] = risk
 	}
@@ -892,7 +895,7 @@ func (g *gateRun) review(kind, model string, prev *reviewRow, delivered []sentRo
 	}
 	from := data["From"].(string)
 	started := fmt.Sprintf("review %s: started (%s, %.7s..%.7s)", kind, model, from, g.head)
-	run, err := g.claude(model, "high", ReviewTimeout, prompt, from, strings.TrimSpace(reviewSchema), started)
+	run, err := g.claude(model, "high", ReviewTimeout, prompt, from, merges, strings.TrimSpace(reviewSchema), started)
 	answer, err := withRefused(run.Answer, run.Refused, err)
 	if err != nil {
 		return "", "", err

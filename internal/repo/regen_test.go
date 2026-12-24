@@ -1,9 +1,13 @@
 package repo
 
 import (
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 func TestParseRegenerable(t *testing.T) {
@@ -54,5 +58,68 @@ func TestGitConfigEnv(t *testing.T) {
 	}
 	if _, err := GitConfigEnv([]string{"GIT_CONFIG_COUNT=x"}, kv); err == nil {
 		t.Error("a count that is not a number passed")
+	}
+}
+
+// HandMerges names the merges somebody decided, not git's own, and git show --remerge-diff has a patch for each.
+func TestHandMerges(t *testing.T) {
+	for name, c := range map[string]struct {
+		branches []string // merged into task, whose a.txt says "task"
+		put      string   // a.txt after the merge, "" when git's own result is committed
+		hand     bool
+		err      string
+	}{
+		"git's own":                     {[]string{"clean"}, "", false, ""},
+		"a clean merge changed by hand": {[]string{"clean"}, "by hand\n", true, ""},
+		"a conflict resolved":           {[]string{"edit"}, "both\n", true, ""},
+		"a deletion of the base undone": {[]string{"gone"}, "task\n", true, ""}, // the tree git leaves is the committed one
+		"three parents":                 {[]string{"clean", "third"}, "", false, "has 3 parents"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			git := func(args ...string) string {
+				return testkit.Git(t, dir, append([]string{"-c", "user.name=t", "-c", "user.email=t@example.invalid"}, args...)...)
+			}
+			put := func(file, content string) {
+				testkit.Write(t, filepath.Join(dir, file), content)
+				git("add", file)
+			}
+			git("init", "-q", "-b", "main")
+			put("a.txt", "a\n")
+			git("commit", "-q", "-m", "init")
+			for _, b := range []string{"clean", "third", "edit", "gone", "task"} {
+				git("checkout", "-q", "-b", b, "main")
+				switch b {
+				case "gone":
+					git("rm", "-q", "a.txt")
+				case "edit", "task":
+					put("a.txt", b+"\n")
+				default:
+					put(b+".txt", "x\n")
+				}
+				git("commit", "-q", "-m", b)
+			}
+			merge := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "merge", "-q", "--no-commit", "--no-ff"}, c.branches...)...)
+			if err := merge.Run(); (err != nil) != (c.branches[0] == "edit" || c.branches[0] == "gone") {
+				t.Fatalf("merge: %v", err)
+			}
+			if c.put != "" {
+				put("a.txt", c.put)
+			}
+			git("commit", "-q", "-m", "m")
+			hand, err := HandMerges(dir, "main..task")
+			if c.err != "" {
+				if err == nil || !strings.Contains(err.Error(), c.err) {
+					t.Fatalf("%v %v", hand, err)
+				}
+				return
+			}
+			if err != nil || (len(hand) == 1) != c.hand {
+				t.Fatalf("%v %v", hand, err)
+			}
+			if c.hand && !strings.Contains(git("show", "--remerge-diff", hand[0]), "diff --git a/a.txt b/a.txt") {
+				t.Errorf("no patch: %s", git("show", "--remerge-diff", hand[0]))
+			}
+		})
 	}
 }

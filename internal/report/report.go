@@ -60,6 +60,7 @@ type doneItem struct {
 	Result       string `json:"result"`
 	Evidence     string `json:"evidence"`
 	expectedExit int
+	ambiguous    bool // the bullet names several commands and one "exits N"
 }
 
 func ParseBrief(path string) (BriefInfo, error) {
@@ -167,8 +168,21 @@ func (b BriefInfo) Problem() string {
 		return "brief has no ## Done when section"
 	case len(b.unpicked) > 0:
 		return "brief still offers alternatives for " + strings.Join(b.unpicked, ", ") + ": keep one value of each"
+	case b.exitsProblem() != "":
+		return b.exitsProblem()
 	case b.Placeholder() != "":
 		return fmt.Sprintf("brief Done when: command check holds a placeholder (%s): write real values, or make the line a \"- Behaviour: ...\" line", b.Placeholder())
+	}
+	return ""
+}
+
+// exitsProblem names the first Done-when bullet with several commands and one "exits N", or "": which command the code is
+// for is unknown, and dropping the declaration would only show after the run.
+func (b BriefInfo) exitsProblem() string {
+	for _, d := range b.doneWhen {
+		if d.ambiguous {
+			return fmt.Sprintf("brief Done when: the bullet of %q names several commands and one exit code: write one command per bullet with `exits N`", d.Check)
+		}
 	}
 	return ""
 }
@@ -179,14 +193,16 @@ var (
 	behRe          = regexp.MustCompile(`(?i)^behaviou?r:`) // a Behaviour bullet is never a command
 	joinRe         = regexp.MustCompile(`^\s*(?:and|then|,|&&)\s*`)
 	expectedExitRe = regexp.MustCompile(`^\s*exits\s+([0-9]+)\b`)
+	orExitsRe      = regexp.MustCompile("^\\s*or\\s+`[^`]+`\\s*exits\\s+[0-9]")
 	smokeRe        = regexp.MustCompile(`(?i)^smoke:\s`)
 	NoneRe         = regexp.MustCompile(`^none(?:$|[\s\p{P}])`)
 )
 
 // bulletChecks turns one "Done when" bullet into checks: a bullet that starts (after an optional label such as
 // "Tests:") with backtick spans yields one command check per span, joined only by and/then/comma/&&, and a span with
-// && inside yields one per segment; prose after the spans is ignored. Exactly one span with no && segments, followed
-// by "exits N", declares expected exit N. "none" yields nothing, as does a "Smoke:" bullet that starts with the
+// && inside yields one per segment; prose after the spans, with any span in it, is ignored. A first span of one command
+// with "exits N" directly behind it declares expected exit N; "exits N" behind several commands (joined, or "or") marks
+// the bullet ambiguous (exitsProblem). "none" yields nothing, as does a "Smoke:" bullet that starts with the
 // word "none"; any other bullet is one behaviour check. report new and rule 8 both use it, through ParseBrief.
 func bulletChecks(text string) []doneItem {
 	rest := strings.TrimSpace(labelRe.ReplaceAllString(text, ""))
@@ -222,12 +238,12 @@ func bulletChecks(text string) []doneItem {
 		}
 		rest = rest[len(j):]
 	}
-	if len(out) == 1 && out[0].Kind == "command" && strings.Count(full, "`") == 2 {
-		m := spanRe.FindString(full)
-		if expected := expectedExitRe.FindStringSubmatch(full[len(m):]); expected != nil {
-			if n, err := strconv.Atoi(expected[1]); err == nil {
-				out[0].expectedExit = n
-			}
+	switch expected := expectedExitRe.FindStringSubmatch(rest); {
+	case len(out) > 1 && expected != nil, orExitsRe.MatchString(rest):
+		out[0].ambiguous = true
+	case expected != nil:
+		if n, err := strconv.Atoi(expected[1]); err == nil {
+			out[0].expectedExit = n
 		}
 	}
 	return out
@@ -575,6 +591,9 @@ func ReportProblems(dir string, ledgers []string, noLedger bool, fresh string) [
 			}
 		}
 	}
+	if why := brief.exitsProblem(); why != "" {
+		add("brief.md: %s", why)
+	}
 	expected := map[string]int{}
 	for _, c := range brief.doneWhen {
 		if c.Kind == "command" {
@@ -649,6 +668,7 @@ func ledgerProblems(taskDir string, dw []any, ledgers []string, noLedger bool, f
 	if waiveTree {
 		checkTree = ""
 	}
+	hinted := false
 	for _, it := range items {
 		pr := proofOf(entries, it.check, checkTree, it.expected, waiveTree, pushAlias(it.check, checkTree))
 		switch {
@@ -658,7 +678,11 @@ func ledgerProblems(taskDir string, dw []any, ledgers []string, noLedger bool, f
 					it.i, it.check, pr.passedAt.Format(time.RFC3339), newestName, newest.Format(time.RFC3339), why))
 			}
 		default:
-			p = append(p, proofProblem(pr, it.i, it.check, it.expected))
+			line := proofProblem(pr, it.i, it.check, it.expected)
+			if !hinted && strings.HasSuffix(line, onlyFailed) {
+				line, hinted = line+mustFailHint, true
+			}
+			p = append(p, line)
 		}
 	}
 	if len(p) > 0 && !waiveTree && waiveReason != "" {

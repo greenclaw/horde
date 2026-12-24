@@ -98,12 +98,13 @@ func resultText(raw json.RawMessage) string {
 }
 
 // readTheChange is nil when the transcript of session id shows a successful call that read the change from..head in
-// tree: git diff, show or log of a range ending at head (git show <head> too) whose output holds a patch, a git diff
+// tree: git diff, show or log of a range ending at head (git show <head> too, and git show --remerge-diff of one of
+// merges, the hand-made merges the prompt names) whose output holds a patch, a git diff
 // of any revision to head whose output holds the patch header of a file the change touches, or a Read of a file the
 // change touches. A large output is saved to a file and the agent sees a 2 KB preview, so such a call counts once a
 // Read of that file shows a patch (a touched file's patch header for the wider diff). A transcript that cannot be
 // found or read is an error: the kind fails closed.
-func readTheChange(tree, id, from, head string) error {
+func readTheChange(tree, id, from, head string, merges []string) error {
 	path, err := transcriptPath(tree, id)
 	if err != nil {
 		return err
@@ -159,7 +160,7 @@ func readTheChange(tree, id, from, head string) error {
 				c.Name == "Read" && readsSaved(saved, c.Input.FilePath, resultText(it.Content), headers):
 				return nil
 			case c.Name == "Bash":
-				exact, wide := readsRange(c.Input.Command, trees, fromSHA, head)
+				exact, wide := readsRange(c.Input.Command, trees, fromSHA, head, merges)
 				if !exact && !wide {
 					continue
 				}
@@ -288,11 +289,11 @@ func relTo(real, p string) string {
 }
 
 // readsRange: exact when cmd is one plain git diff, show or log (optionally git -C <tree>) of from..head; git show
-// <head>, git diff <from> <head> and git diff <from> (the tree is clean) count. wide when it is instead a plain git diff
+// <head>, git show --remerge-diff of one of merges, git diff <from> <head> and git diff <from> (the tree is clean) count. wide when it is instead a plain git diff
 // of any revision to head (<any> <head>, <any>..<head>, <any>...<head>, then paths with or without --) without
 // --no-index or --output; the left side is not resolved. Whether it printed
 // the change is the output's to say. HEAD is head: the tree is checked to be at head before and after the run.
-func readsRange(cmd string, trees []string, from, head string) (exact, wide bool) {
+func readsRange(cmd string, trees []string, from, head string, merges []string) (exact, wide bool) {
 	cmd = strings.ReplaceAll(cmd, " 2>&1", "") // stderr joined to the output cuts nothing
 	if strings.ContainsAny(cmd, "|;&<>`$\n") { // a pipe or a second command may cut the output
 		return false, false
@@ -309,6 +310,10 @@ func readsRange(cmd string, trees []string, from, head string) (exact, wide bool
 	}
 	isRev := func(s, sha string) bool { return len(s) >= 7 && strings.HasPrefix(sha, s) }
 	isHead := func(s string) bool { return s == "HEAD" || isRev(s, head) }
+	if f[1] == "show" && slices.Contains(f, "--remerge-diff") &&
+		slices.ContainsFunc(merges, func(m string) bool { return slices.ContainsFunc(f[2:], func(a string) bool { return isRev(a, m) }) }) {
+		return true, false
+	}
 	var revs, pos []string // git diff's revisions given without .., and every revision, range or path in order
 	other := false         // an option that reads no revisions or writes the patch elsewhere
 	for _, a := range f[2:] {

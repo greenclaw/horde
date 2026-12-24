@@ -3,8 +3,10 @@ package horde
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/greenclaw/horde/internal/gate"
 	"github.com/greenclaw/horde/internal/testkit"
@@ -71,6 +73,11 @@ func TestGateRegenOnAGoneBase(t *testing.T) {
 			r.claim(0)
 			landA(t, r.mainDir, clone, mode, map[string]string{"gen.txt": "base\n"})
 			r.answered()
+			// a claim of now, answering a risk list sent before it; the regeneration writes gen.txt after it
+			sends := filepath.Join(r.taskDir, "sends.jsonl")
+			testkit.Write(t, sends, regexp.MustCompile(`"at":"[^"]*"`).ReplaceAllString(testkit.Read(t, sends), `"at":"2026-01-02T03:04:05Z"`))
+			r.claim(0)
+			time.Sleep(1100 * time.Millisecond) // file dates come from the reflog, in whole seconds
 			claimed := r.headSHA
 			code, out, last := r.gate()
 			head := r.treeHead()
@@ -88,6 +95,13 @@ func TestGateRegenOnAGoneBase(t *testing.T) {
 				!strings.Contains(out, "; run horde gate again once origin can be read") || strings.Contains(out, "claim completion again") {
 				t.Fatalf("unreadable origin: %d %s", code, out)
 			}
+			// only the merge itself is excused: an edit on it is a change after the claim
+			gen := testkit.Read(t, filepath.Join(r.worktree, "gen.txt"))
+			testkit.Write(t, filepath.Join(r.worktree, "gen.txt"), gen+"edited\n")
+			if code, out, _ := r.gate(); code != 1 || !strings.Contains(out, "gen.txt changed at ") {
+				t.Fatalf("an edit on the merge: %d %s", code, out)
+			}
+			testkit.Write(t, filepath.Join(r.worktree, "gen.txt"), gen)
 			if code, out := r.record("smoke", "pass", "ok\n"); code != 1 || !strings.Contains(out, "(regen.json: it merged \"origin/main\", not origin/A, and the Base branch could not be resolved") ||
 				!strings.Contains(out, ": run horde gate --record again once origin can be read") {
 				t.Fatalf("record, unreadable origin: %d %s", code, out)
@@ -99,8 +113,8 @@ func TestGateRegenOnAGoneBase(t *testing.T) {
 			if code, out := r.record("smoke", "pass", "ok\n"); code != 0 || !strings.Contains(out, "gate: recorded smoke pass on "+claimed[:7]) {
 				t.Fatalf("record: %d %s", code, out)
 			}
-			code, out, last = r.gate()
-			if code != 0 || last != "gate: shipped (pr:#7)" || strings.Count(out, goneNote) != 1 {
+			code, out, _ = r.gate() // the last line is the acceptance's note on stderr
+			if code != 0 || !strings.Contains(out, "\ngate: shipped (pr:#7)\n") || strings.Count(out, goneNote) != 1 {
 				t.Fatalf("rerun: %d %s", code, out)
 			}
 		})

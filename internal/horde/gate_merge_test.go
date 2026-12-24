@@ -3,6 +3,7 @@ package horde
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -262,7 +263,7 @@ func TestGateReviewsAMergeThatDropsTheBase(t *testing.T) {
 				t.Fatalf("%s is not in the diff of %s: %q", c.file, whole, names)
 			}
 			for _, kind := range []string{"reviewer", "silent-failure"} {
-				if p := r.prompts(kind); !strings.Contains(p, "Read the whole change again: `git diff "+whole+"`") || !strings.Contains(p, "Your earlier report: ") {
+				if p := r.prompts(kind); !strings.Contains(p, "Read the whole change again: `git diff "+whole+"`") || !strings.Contains(p, "Your earlier report: ") || !remergeRe.MatchString(p) {
 					t.Errorf("%s was not given %s:\n%s", kind, whole, p)
 				}
 			}
@@ -491,5 +492,105 @@ func TestGateBaseCheckLeadCalls(t *testing.T) {
 	testkit.Write(t, brief, strings.Replace(testkit.Read(t, brief), "Base: main @", "Base: @", 1))
 	if code, out, last := r.gate(); code != 3 || last != "gate: lead decides (base check: the brief's Base line names no branch; write it as Base: <branch> @ <sha>)" {
 		t.Fatalf("no branch: %d %s", code, out)
+	}
+}
+
+// handMerge merges origin/main into the executor's tree, whose b.txt conflicts with it, and writes b.txt as content.
+func (r *gateRig) handMerge(content string) {
+	r.t.Helper()
+	testkit.Git(r.t, r.worktree, "fetch", "-q", "origin")
+	if exec.Command("git", "-C", r.worktree, "merge", "-q", "--no-edit", "origin/main").Run() == nil {
+		r.t.Fatal("the merge has no conflict")
+	}
+	testkit.Write(r.t, filepath.Join(r.worktree, "b.txt"), content)
+	testkit.Git(r.t, r.worktree, "commit", "-q", "-am", "merge main by hand")
+	r.headSHA = testkit.Git(r.t, r.worktree, "rev-parse", "HEAD")
+}
+
+var remergeRe = regexp.MustCompile("`git (show --remerge-diff [0-9a-f]{40})`")
+
+// A conflict resolved with one of the base's two lines: the diff since the reviewed head shows the line that was kept,
+// and the command the prompt names prints the dropped one. The first review of such a head gets the command too.
+func TestGateReviewShowsWhatAMergeDropped(t *testing.T) {
+	for _, first := range []bool{false, true} {
+		t.Run(fmt.Sprintf("first review %v", first), func(t *testing.T) {
+			gitIdentity(t)
+			r := newGateRig(t, testkit.GateClean)
+			r.origin("b.txt", "kept\ndropped\n")
+			if !first {
+				r.answered()
+				if code, out, _ := r.gate(); code != 0 {
+					t.Fatalf("first review: %d %s", code, out)
+				}
+				r.shiftSends(time.Minute)
+			}
+			reviewed := r.headSHA
+			r.handMerge("b\nkept\n")
+			if first {
+				r.claim(0)
+				r.answered()
+			} else {
+				os.Remove(filepath.Join(r.fake, "claude.log"))
+				r.claim(2 * time.Minute)
+				if d := testkit.Git(t, r.worktree, "diff", reviewed+".."+r.headSHA); strings.Contains(d, "dropped") {
+					t.Fatalf("the usual range shows the dropped line: %s", d)
+				}
+			}
+			if code, out, last := r.gate(); code != 0 || last != "gate: clean, ready for the lead's ship" || len(r.runs()) != 2 {
+				t.Fatalf("%d %s", code, out)
+			}
+			for _, kind := range []string{"reviewer", "silent-failure"} {
+				p := r.prompts(kind)
+				m := remergeRe.FindStringSubmatch(p)
+				if m == nil || !strings.Contains(p, "Does each conflict keep both sides?") {
+					t.Fatalf("%s: no command for the merge:\n%s", kind, p)
+				}
+				if got := testkit.Git(t, r.worktree, strings.Fields(m[1])...); !strings.Contains(got, "\n-dropped\n") {
+					t.Errorf("%s: %s prints no dropped line:\n%s", kind, m[1], got)
+				}
+				if !first && !strings.Contains(p, "`git diff "+reviewed+".."+r.headSHA+"`") {
+					t.Errorf("%s: the usual range is gone:\n%s", kind, p)
+				}
+			}
+		})
+	}
+}
+
+// A merge git made itself adds nothing to the prompt; one that git show cannot compare (three parents) gives the whole range.
+func TestGateReviewOfOtherMerges(t *testing.T) {
+	for name, octopus := range map[string]bool{"clean": false, "three parents": true} {
+		t.Run(name, func(t *testing.T) {
+			gitIdentity(t)
+			r := newGateRig(t, testkit.GateClean)
+			r.origin("c.txt", "c\n")
+			r.answered()
+			if code, out, _ := r.gate(); code != 0 {
+				t.Fatalf("first review: %d %s", code, out)
+			}
+			r.shiftSends(time.Minute)
+			from := r.headSHA
+			if octopus {
+				branch := testkit.Git(t, r.worktree, "branch", "--show-current")
+				testkit.Git(t, r.worktree, "checkout", "-q", "-b", "side")
+				r.commitInWorktree("e.txt", "e\n", "feat: e")
+				testkit.Git(t, r.worktree, "checkout", "-q", branch)
+				r.commitInWorktree("d.txt", "d\n", "feat: d")
+				testkit.Git(t, r.worktree, "fetch", "-q", "origin")
+				testkit.Git(t, r.worktree, "merge", "-q", "--no-edit", "origin/main", "side")
+				from = testkit.Git(t, r.worktree, "rev-parse", "origin/main")
+			} else {
+				r.mergeBase()
+				r.commitInWorktree("d.txt", "d\n", "feat: d")
+			}
+			r.headSHA = testkit.Git(t, r.worktree, "rev-parse", "HEAD")
+			r.claim(2 * time.Minute)
+			code, out, last := r.gate()
+			if code != 0 || last != "gate: clean, ready for the lead's ship" || strings.Contains(out, "has 3 parents") != octopus {
+				t.Fatalf("%d %s", code, out)
+			}
+			if p := r.prompts("reviewer"); !strings.Contains(p, "`git diff "+from+".."+r.headSHA+"`") || strings.Contains(p, "--remerge-diff") {
+				t.Errorf("want the range from %s and no merge named:\n%s", from, p)
+			}
+		})
 	}
 }

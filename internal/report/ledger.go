@@ -530,6 +530,11 @@ func proofOf(entries []Entry, check, tree string, expected int, waiveTree bool, 
 	return p
 }
 
+const (
+	onlyFailed   = "ran only and failed; fix the cause and run it again as its own command"
+	mustFailHint = "; a check that must fail is written in the brief as `<command>` exits 1" // behind the first onlyFailed of a report
+)
+
 // proofProblem is the problem line for check number i when the ledger holds no passing run of it.
 func proofProblem(pr proof, i int, check string, expected int) string {
 	var why string
@@ -550,7 +555,7 @@ func proofProblem(pr proof, i int, check string, expected int) string {
 	case pr.failed && expected != 0:
 		why = fmt.Sprintf("ran only without a recorded exit code, expected %d; run it again as its own command", expected)
 	case pr.failed:
-		why = "ran only and failed; fix the cause and run it again as its own command"
+		why = onlyFailed
 	case pr.unknown && expected != 0:
 		why = fmt.Sprintf("ran, but its exit code is unknown (expected %d); run it again as its own command", expected)
 	case pr.unknown:
