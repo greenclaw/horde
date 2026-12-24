@@ -26,6 +26,9 @@ const beckRenameNote = `horde: "horde beck" is now "horde dispatcher"; the old n
 // ponytail: no leading dash, so "--name --on" never reads a flag as the part
 var beckPartRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 
+// beckGroupRe is what beckGroup compares two group names without.
+var beckGroupRe = regexp.MustCompile(`[^\p{L}\p{M}\p{N}]+`)
+
 // beckTitle is the agent-deck title of main's beck: <repo>-dispatcher, or <repo>-<part>-dispatcher with a part name. The
 // user-facing name of the beck is dispatcher (owner, 2026-12-17); the code keeps beck. The name changes the title only:
 // every beck of a repository has the same settings, role text and sandbox.
@@ -216,8 +219,9 @@ type beckMode struct {
 	window bool
 	// horde profile set's window: the profile as it would be, planned instead of the file on disk; "" for the file
 	text string
-	// horde init --all only (beckRefresh): the dispatcher's Claude config directories, in this order; nil for beckConfigDirs
-	configDirs []string
+	// horde init --all only (beckRefresh): the Claude config directories whose settings are closed and checked, in this
+	// order, and those of them that are the dispatcher's own, otherwise open to it; nil for beckConfigDirs, all its own
+	configDirs, ownDirs []string
 }
 
 // beckCacheRoot is the directory the sandbox lets a dispatcher write (probed 2026-12-18); the same form on every platform.
@@ -347,9 +351,10 @@ func beckPlanFirst(main string, m beckMode) (beckPlan, error) {
 	if err := beckCommandCheck(main, profile, ship.ShipCommand(shipFile), data, deny); err != nil {
 		return p, err
 	}
-	configDirs, read := m.configDirs, m.configDirs
+	configDirs, ownDirs, read := m.configDirs, m.ownDirs, m.configDirs
 	if configDirs == nil {
 		configDirs = beckConfigDirs()
+		ownDirs = configDirs
 		read = configDirs[max(0, len(configDirs)-1):] // the one Claude Code reads
 	}
 	if err := beckProjectSettings(main, read); err != nil {
@@ -364,7 +369,7 @@ func beckPlanFirst(main string, m beckMode) (beckPlan, error) {
 	if strings.ContainsAny(p.settings, " \t") {
 		return p, fmt.Errorf("settings path %s has whitespace: agent-deck stores --settings as a split string", p.settings)
 	}
-	others, err := beckOthers(main, configDirs)
+	others, err := beckOthers(main, ownDirs)
 	if err != nil {
 		return p, err
 	}
@@ -910,11 +915,11 @@ func (r beckRow) live() (bool, error) {
 // group agent-deck gives by default says nothing about the repository: for a path the parent folder's name, for a tree in
 // the hidden .worktrees its own name (extractGroupPath in agent-deck's source, read 2026-12-24); an executor inherits its
 // lead's, so main's default counts for a tree too. my-sessions holds the sessions without a group (DefaultGroupPath).
-// Compared without case and punctuation: agent-deck keeps the folder's spelling in a default group, but writes "-" for a
+// Compared by letters and digits of any script, without case: agent-deck keeps the folder's spelling in a default group, but writes "-" for a
 // space, a slash or a dot in one it creates by name (sanitizeGroupName, CreateGroup).
 func beckGroup(main string, rows []beckRow) string {
 	group, own := "", filepath.Base(main)
-	plain := func(s string) string { return report.NonAlnumRe.ReplaceAllString(strings.ToLower(s), "-") }
+	plain := func(s string) string { return beckGroupRe.ReplaceAllString(strings.ToLower(s), "-") }
 	for _, r := range rows {
 		p := repo.RealPath(r.Path)
 		if p != main && !strings.HasPrefix(p, main+string(filepath.Separator)) {
@@ -923,8 +928,12 @@ func beckGroup(main string, rows []beckRow) string {
 		if at, _ := repo.MainCheckout(p); !repo.SamePath(at, main) {
 			continue
 		}
-		if r.Group == "" || group != "" && r.Group != group || slices.Contains([]string{"my-sessions", plain(filepath.Base(filepath.Dir(main))),
-			plain(filepath.Base(filepath.Dir(r.Path))), plain(filepath.Base(r.Path))}, plain(r.Group)) {
+		parent := filepath.Dir(r.Path)
+		defaults := []string{"my-sessions", plain(filepath.Base(filepath.Dir(main))), plain(filepath.Base(parent))}
+		if filepath.Base(parent) == ".worktrees" {
+			defaults = append(defaults, plain(filepath.Base(r.Path)))
+		}
+		if r.Group == "" || group != "" && r.Group != group || slices.Contains(defaults, plain(r.Group)) {
 			return own
 		}
 		group = r.Group

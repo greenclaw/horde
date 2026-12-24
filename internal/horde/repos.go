@@ -178,8 +178,9 @@ func initAll(stdout, stderr io.Writer) int {
 // spawn's: nothing classified, the profile not written) would write others, and names the running sessions to restart, never
 // restarting one. Silent without a settings file, with the dispatcher off and with files that are current; every other
 // reason not to write is one line, and the old files stay. The denies for Claude config directories come from the
-// environment, here that of whoever runs the update: a directory the old file names stays the dispatcher's, in its old
-// place (its settings closed and checked, the rest of it open).
+// environment, here that of whoever runs the update: a directory the old file names keeps its place, and stays the
+// dispatcher's (its settings closed and checked, the rest of it open) unless the old file closes it whole; one only the
+// updater uses gets the same denies and check for its settings, and is opened no further (beckClosedWhole).
 // Known gap: in a ship the files of horde's own dispatcher are made before its main checkout is pulled (scripts/ship), so
 // what the pull changes there reaches them at the next update.
 func beckRefresh(r string, stdout, stderr io.Writer) {
@@ -223,12 +224,13 @@ func beckRefreshOnce(r string, stdout, stderr io.Writer) (changed bool) {
 		return false
 	}
 	dirs := beckDeniedConfigDirs(old, main)
+	own := slices.DeleteFunc(slices.Clone(dirs), func(d string) bool { return beckClosedWhole(old, d) })
 	for _, d := range beckConfigDirs() {
 		if !slices.Contains(dirs, d) {
 			dirs = append(dirs, d)
 		}
 	}
-	p, err := beckPlanFirst(main, beckMode{configDirs: dirs})
+	p, err := beckPlanFirst(main, beckMode{configDirs: dirs, ownDirs: own})
 	if unsorted := beckUnsorted(""); errors.As(err, &unsorted) {
 		not("%v: the owner's %s sorts them", err, on)
 		return false
@@ -309,6 +311,18 @@ func beckDeniedConfigDirs(s map[string]any, main string) []string {
 		}
 	}
 	return dirs
+}
+
+// beckClosedWhole tells whether the settings s close dir, or a directory holding it, whole to the file tools (beckOthers):
+// then it is a config directory of an updater, not the dispatcher's own.
+func beckClosedWhole(s map[string]any, dir string) bool {
+	deny, _ := repo.Nested(s, "permissions", "deny").([]any)
+	return slices.ContainsFunc(deny, func(v any) bool {
+		rule, _ := v.(string)
+		p, ok := strings.CutPrefix(rule, "Edit(/")
+		closed, whole := strings.CutSuffix(p, "/**)")
+		return ok && whole && beckContains(closed, dir)
+	})
 }
 
 // beckOwnLimits is s without the file-tool denies for directories outside main (beckOthers): a new folder beside the main

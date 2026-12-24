@@ -223,12 +223,38 @@ func TestInitAllConfigDirBesideMain(t *testing.T) {
 	}
 }
 
+// a config directory only the updater uses stays as closed as the dispatcher's own start left it, at later updates too
+func TestInitAllUpdatersConfigDirStaysClosed(t *testing.T) {
+	for _, sub := range []string{"claude-config", "other/claude-config"} {
+		t.Run(sub, func(t *testing.T) {
+			_, main, settings := refreshRepo(t)
+			dir := filepath.Join(filepath.Dir(main), sub)
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			closed := filepath.Join(filepath.Dir(main), strings.Split(sub, "/")[0])
+			if _, err := beckPrepare(main, false, false); err != nil {
+				t.Fatal(err)
+			}
+			for _, env := range []string{dir, "", dir} {
+				t.Setenv("CLAUDE_CONFIG_DIR", env)
+				swapIn(t, settings, "horde tell *", "horde old *")
+				initAllOut(t)
+				got := testkit.Read(t, settings)
+				if !strings.Contains(got, "Edit(/"+closed+"/**)") || !strings.Contains(got, "Edit(/"+dir+"/settings*.json)") || strings.Contains(got, "horde old *") {
+					t.Errorf("updater with %q: %s", env, got)
+				}
+			}
+		})
+	}
+}
+
 // a horde profile set or --on that lands while the refresh plans must not be overwritten by the older plan: the refresh
 // starts over, and gives up when it happens each time
 func TestBeckRefreshYieldsToAConcurrentWriter(t *testing.T) {
 	for _, c := range []struct{ name, write string }{
 		{"profile once", `[ ! -f "$D/next" ] || mv "$D/next" "$PROFILE"`},
-		{"settings once", `[ -f "$D/did" ] || { : > "$D/did"; echo >> "$SETTINGS"; }`},
+		{"settings once", `[ -f "$D/did" ] || { : > "$D/did"; sed 's|"denyWrite": \[|&"/x/settings*.json",|' "$SETTINGS" > "$D/s"; cat "$D/s" > "$SETTINGS"; }`},
 		{"profile each time", `echo >> "$PROFILE"`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -253,7 +279,14 @@ func TestBeckRefreshYieldsToAConcurrentWriter(t *testing.T) {
 				}
 				return
 			}
-			p, err := beckPlanFirst(main, beckMode{})
+			var mode beckMode
+			if c.name == "settings once" { // the other writer's deny survives
+				mode.configDirs = append([]string{"/x"}, beckConfigDirs()...)
+				if !strings.Contains(got, `"/x/settings*.json"`) {
+					t.Error("the concurrent write to the settings file is lost")
+				}
+			}
+			p, err := beckPlanFirst(main, mode)
 			if err != nil || got != string(p.settingsText) || strings.Contains(got, main+"/docs") != (c.name == "profile once") || !strings.HasPrefix(out.String(), "dispatcher settings refreshed") {
 				t.Errorf("%v, output: %s", err, out.String())
 			}
@@ -319,7 +352,7 @@ func TestInitAllNamesSettingsOfUnregisteredRepositories(t *testing.T) {
 
 // the dispatcher starts in the group its repository's sessions share
 func TestBeckStartGroup(t *testing.T) {
-	type row struct{ path, group string } // "@" in path is the main checkout, "^" in a group its parent folder's name
+	type row struct{ path, group string } // "@" in path is the main checkout, "^" in a group its parent folder's name, "~" its own in capitals
 	for _, c := range []struct {
 		name string
 		rows []row
@@ -336,6 +369,9 @@ func TestBeckStartGroup(t *testing.T) {
 		{"the default an executor inherited", []row{{"@/.worktrees/x", "^"}}, nil, ""},
 		{"the default of a tree", []row{{"@/.worktrees/x", "x"}}, nil, ""},
 		{"the default, as agent-deck spells a group", []row{{"@/.worktrees/My Tree.x", "my-tree-x"}}, nil, ""},
+		{"the repository's name, spelled another way", []row{{"@", "~"}}, nil, "~"},
+		{"a group in another script", []row{{"@/.worktrees/задача", "команда"}}, nil, "команда"},
+		{"the default in another script", []row{{"@/.worktrees/Моя задача", "моя-задача"}}, nil, ""},
 		{"agent-deck's group for none", []row{{"@", "my-sessions"}}, nil, ""},
 		{"none", nil, nil, ""},
 		{"a group after --", []row{{"@", "team"}}, []string{"--", "-g", "mine"}, "mine"},
@@ -349,13 +385,13 @@ func TestBeckStartGroup(t *testing.T) {
 			rows := []map[string]any{}
 			for i, r := range c.rows {
 				rows = append(rows, map[string]any{"id": fmt.Sprint("s", i), "title": fmt.Sprint("t", i), "status": "stopped",
-					"path": strings.Replace(r.path, "@", main, 1), "group": strings.Replace(r.group, "^", filepath.Base(filepath.Dir(main)), 1)})
+					"path": strings.Replace(r.path, "@", main, 1), "group": strings.NewReplacer("^", filepath.Base(filepath.Dir(main)), "~", strings.ToUpper(filepath.Base(main))).Replace(r.group)})
 			}
 			writeJSONFile(t, filepath.Join(f.dir, "rows.json"), rows)
 			if c, out, e := runCmd(append([]string{"dispatcher", main}, c.pass...)...); c != 0 {
 				t.Fatalf("exit %d: %s%s", c, out, e)
 			}
-			want := c.want
+			want := strings.Replace(c.want, "~", strings.ToUpper(filepath.Base(main)), 1)
 			if want == "" {
 				want = filepath.Base(main)
 			}
