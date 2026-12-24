@@ -74,17 +74,18 @@ func (c candidate) row() string {
 }
 
 // addObsolete adds an obsolete-rule candidate for each obsolete rule of the premise check that the evidence of none
-// in cands names as a whole word. It comes back on every run until the rule is fixed.
+// in cands names as "OBSOLETE <rule>", the form
+// triage.md asks for: a bare mention can say anything, and a double costs less than a lost rule. It comes back on every run until the rule is fixed.
 func addObsolete(cands []candidate, rules []premiseRule) []candidate {
 	for _, r := range rules {
-		name := regexp.MustCompile(`(?i)(?:^|[^\w-])` + regexp.QuoteMeta(r.Rule) + `(?:[^\w-]|$)`)
+		name := regexp.MustCompile(`OBSOLETE[\s:\x60"']+(?:rule[\s:\x60"']+)?` + regexp.QuoteMeta(r.Rule) + `(?:[^\w-]|$)`)
 		if r.Holds || slices.ContainsFunc(cands, func(c candidate) bool {
 			return c.Label == "obsolete-rule" && name.MatchString(repo.OneLine(c.Evidence, 1500))
 		}) {
 			continue
 		}
 		cands = append(cands, candidate{"obsolete-rule",
-			fmt.Sprintf("premise check: rule %s is OBSOLETE (claude %s, checked %s); added by code, no candidate of the model names it", r.Rule, r.ClaudeVersion, r.At),
+			fmt.Sprintf("premise check: OBSOLETE %s (claude %s, checked %s); added by code, no candidate of the model names it", r.Rule, r.ClaudeVersion, r.At),
 			"hook change: remove the rule, what it prevents no longer happens", "high"})
 	}
 	return cands

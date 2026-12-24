@@ -389,11 +389,12 @@ func TestTriageAddsObsoleteRules(t *testing.T) {
 		cands string
 		added int
 	}{
-		"no candidate":      {"", 1},
-		"named":             {cand("obsolete-rule", "Premise check: `glob` is OBSOLETE"), 0},
-		"inside a word":     {cand("obsolete-rule", "nobareglobqual, glob-x"), 1},
-		"another label":     {cand("friction", "the glob rule refuses"), 1},
-		"hidden, not in it": {cand("obsolete-rule", "glob, see ~/work/x"), 1},
+		"no candidate":       {"", 1},
+		"named":              {cand("obsolete-rule", "OBSOLETE glob: 3 refusals"), 0},
+		"about another rule": {cand("obsolete-rule", "OBSOLETE cd-chain; glob still holds"), 1},
+		"inside a word":      {cand("obsolete-rule", "OBSOLETE nobareglobqual, OBSOLETE glob-x"), 1},
+		"another label":      {cand("friction", "OBSOLETE glob refuses"), 1},
+		"hidden, not in it":  {cand("obsolete-rule", "OBSOLETE glob, see ~/work/x"), 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newTriageRig(t, "ok", `{"candidates":[`+c.cands+`]}`)

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -154,8 +155,8 @@ func TestDigestRoundsDirError(t *testing.T) {
 	t.Cleanup(func() { os.Chmod(dir, 0o755) })
 	d := &digest{}
 	d.addRoundsTask(map[[3]string]*roundsAcc{}, dir)
-	if !strings.Contains(strings.Join(d.Notes, "\n"), "skipped fix rounds of") {
-		t.Errorf("notes: %v", d.Notes)
+	if !strings.Contains(strings.Join(d.unread, "\n"), "cannot read the fix rounds of") { // the mark must not move
+		t.Errorf("unread: %v", d.unread)
 	}
 }
 
@@ -216,6 +217,35 @@ func TestDigestBriefFindings(t *testing.T) {
 	}
 	if j, _, _ := digestRun(t, "--side", "personal", "--since", winSince, "--until", winUntil, "--json"); !strings.Contains(j, "Write scope lacks a.go") || strings.Contains(j, "acme") {
 		t.Errorf("json: %s", j)
+	}
+}
+
+// A round of the window that cannot be read holds back the mark, an older one is only noted. A task without a report
+// is not in the table, its findings are shown. A finding with nothing behind its label takes the next line.
+func TestDigestBriefFindingsNotLost(t *testing.T) {
+	e := newDigestEnv(t)
+	in := time.Date(2026, 11, 15, 10, 0, 0, 0, time.UTC)
+	tasks := filepath.Join(e.repo("personal"), ".horde", "tasks")
+	roundsTask(t, filepath.Join(tasks, "L-1"), map[string]string{"fix-round-1.md": "- [brief]\n\n  on the next line\n- [brief]\n- [fix] other\n[brief] \n- [brief] [fix] in the text\n"},
+		map[string]time.Time{"fix-round-1.md": in})
+	roundsTask(t, filepath.Join(tasks, "L-2"), map[string]string{"report.json": "{}", "fix-round-1.md": "[brief] a\n", "fix-round-2.md": "[brief] b\n"},
+		map[string]time.Time{"fix-round-1.md": in, "fix-round-2.md": in.AddDate(0, -2, 0)})
+	for _, n := range []string{"fix-round-1.md", "fix-round-2.md"} {
+		if err := os.Chmod(filepath.Join(tasks, "L-2", n), 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d := &digest{Since: in.Add(-time.Hour), Until: in.Add(time.Hour)}
+	d.readRounds([]string{e.repo("personal")})
+	name := filepath.Base(e.repo("personal"))
+	if want := []briefFinding{{name, "L-1", "on the next line"}, {name, "L-1", "(no text)"}, {name, "L-1", "(no text)"}, {name, "L-1", "[fix] in the text"}}; !slices.Equal(d.BriefFindings, want) {
+		t.Errorf("findings %+v", d.BriefFindings)
+	}
+	if len(d.Rounds) != 1 || d.Rounds[0].Tasks != 1 {
+		t.Errorf("rounds %+v", d.Rounds)
+	}
+	if len(d.unread) != 1 || !strings.Contains(d.unread[0], "L-2/fix-round-1.md") || !strings.Contains(strings.Join(d.Notes, "\n"), "L-2/fix-round-2.md") {
+		t.Errorf("unread %q, notes %q", d.unread, d.Notes)
 	}
 }
 

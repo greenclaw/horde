@@ -152,8 +152,8 @@ func (d *digest) readRounds(repos []string) {
 
 func (d *digest) addRoundsTask(cells map[[3]string]*roundsAcc, dir string) {
 	reportData, ok := d.readTaskFile(filepath.Join(dir, "report.json"))
-	if !ok {
-		return
+	if !ok { // no row in the table; the [brief] findings of its rounds are read all the same
+		cells = map[[3]string]*roundsAcc{}
 	}
 	size := "unknown"
 	var report struct {
@@ -204,22 +204,26 @@ func (d *digest) addRoundsTask(cells map[[3]string]*roundsAcc, dir string) {
 	rounds := 0
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		d.note("skipped fix rounds of %s: %v", dir, err)
+		d.cannotRead("cannot read the fix rounds of %s: %v", dir, err)
 	}
 	for _, e := range entries {
 		if !executor.FixRoundRe.MatchString(e.Name()) {
 			continue
 		}
 		rounds++
-		data, ok := d.readTaskFile(filepath.Join(dir, e.Name()))
-		if !ok {
-			continue
-		}
 		at, ok := sent[e.Name()]
 		if !ok { // a round given to a subagent has no row
 			at, ok = mtime(filepath.Join(dir, e.Name()))
 		}
 		inWindow := ok && d.inWindow(at)
+		read := d.readTaskFile
+		if inWindow { // its findings must stay unseen when it cannot be read
+			read = d.readRegular
+		}
+		data, ok := read(filepath.Join(dir, e.Name()))
+		if !ok {
+			continue
+		}
 		// a round horde gate wrote quotes reviewers (also unindented, a lead-in before F1) or the lead: only the labels the
 		// gate writes for that kind of round count
 		own := (*regexp.Regexp)(nil)
@@ -229,13 +233,14 @@ func (d *digest) addRoundsTask(cells map[[3]string]*roundsAcc, dir string) {
 		case leadRoundRe.Match(data):
 			own = leadLabelRe
 		}
-		for _, line := range bytes.Split(data, []byte("\n")) {
+		lines := bytes.Split(data, []byte("\n"))
+		for i, line := range lines {
 			switch m := roundLabelRe.FindSubmatch(line); {
 			case m == nil, own != nil && !own.Match(line):
 			case string(m[1]) == "brief":
 				c.Brief++
 				if inWindow { // masked before the cut: half a secret has no known shape
-					text := maskSecrets(string(bytes.TrimSpace(line[len(m[0]):])))
+					text := maskSecrets(findingText(line[len(m[0]):], lines[i+1:]))
 					d.BriefFindings = append(d.BriefFindings, briefFinding{filepath.Base(filepath.Join(dir, "..", "..", "..")), filepath.Base(dir), repo.OneLine(text, 200)})
 				}
 			case string(m[1]) == "fix":
@@ -260,6 +265,19 @@ func (d *digest) addRoundsTask(cells map[[3]string]*roundsAcc, dir string) {
 	} else {
 		c.NoTime++
 	}
+}
+
+// findingText is the text behind a finding's label, else the next line that is not blank, unless that is a finding too.
+func findingText(rest []byte, next [][]byte) string {
+	for i, l := range append([][]byte{rest}, next...) {
+		if i > 0 && roundLabelRe.Match(l) {
+			break
+		}
+		if s := bytes.TrimSpace(l); len(s) > 0 {
+			return string(s)
+		}
+	}
+	return "(no text)"
 }
 
 func (d *digest) roundsText() string {
