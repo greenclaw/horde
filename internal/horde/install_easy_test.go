@@ -351,7 +351,7 @@ func TestInstallBacksUpAFileInTheSkillsPlace(t *testing.T) {
 		t.Fatal(err)
 	}
 	testkit.Write(t, dst, "my file\n")
-	if err := os.Chmod(dst, 0o600); err != nil {
+	if err := os.Chmod(dst, 0o640); err != nil { // not the mode the backup is first written with
 		t.Fatal(err)
 	}
 	out := installOK(t, binDir, claudeDir)
@@ -361,7 +361,7 @@ func TestInstallBacksUpAFileInTheSkillsPlace(t *testing.T) {
 		t.Fatalf("backups %v, stdout:\n%s", b, out)
 	}
 	kept := filepath.Join(b[0], "delegate")
-	if fi, err := os.Stat(kept); err != nil || fi.Mode().Perm() != 0o600 || testkit.Read(t, kept) != "my file\n" {
+	if fi, err := os.Stat(kept); err != nil || fi.Mode().Perm() != 0o640 || testkit.Read(t, kept) != "my file\n" {
 		t.Errorf("the file is not in the backup as it was: %v %v", fi, err)
 	}
 }
