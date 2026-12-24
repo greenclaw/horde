@@ -55,7 +55,8 @@ func endedTask(dir string) string {
 // `-c antigravity` with `--dangerously-skip-permissions -no-wait` and no `-message-file`, and sends launch.txt via
 // executor.RunSend after the HEAD check. It builds the agent-deck command itself (always -w task/<ID>, -location
 // subdirectory, harness wrapper when present or kimi-k3-env for kimi, -no-transition-notify), writes launch.json
-// (writeLaunchRecord) once started/queued or on timeout, prints reportMissingIDs (stdout), reportGlobs and reportWriteOverlap (stderr),
+// (writeLaunchRecord) once started/queued or on timeout, prints reportMissingIDs (stdout), reportGlobs,
+// reportWriteOverlap and, except for agy, reportDenied (stderr),
 // checks the worktree HEAD matches Base (MISMATCH names the cleanup commands with `-p`), handles queued launches
 // (launch-queued.json for claude/kimi; resend line only for agy), and calls deck.TransitionNotifyOn for non-queued
 // claude/kimi launches.
@@ -323,6 +324,9 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 	reportMissingIDs("launch", main, briefPath, brief.Base, stdout, stderr) // only once a session exists: a refusal prints none
 	reportGlobs("launch", brief, stderr)
 	reportWriteOverlap("launch", main, dir, wtPath, text, stderr)
+	if !agy { // the rules are Claude Code's own
+		reportDenied("launch", main, wtPath, brief.Base, text, stderr)
+	}
 	decodeOut()
 	if out.Path != "" && !filepath.IsAbs(out.Path) {
 		out.Path = filepath.Join(main, out.Path)

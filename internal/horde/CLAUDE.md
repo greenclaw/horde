@@ -17,7 +17,7 @@ CLI router, repository setup, dispatcher sandbox, owner consent windows, cross-p
 - `tell.go`: `horde tell`, delivers `-m` or `--message-file` to a live non-executor Claude session; `runTell`, `tellPrepare`, `tellExecutor`.
 - `border.go`: cross-profile checks and the shared macOS owner dialog (`askOwner`, `borderDialog`); `borderRefusal`, `readBorder`, `leakRefusal`, `namedAt`.
 - `launch.go`, `launch_agy.go`: `horde launch`, starts `claude`, `kimi`, or `agy` executor sessions in their task worktree; `runLaunch`, `writeLaunchRecord`, `launchBranch`, `worktreeBranchPrefix`, `trustAgyWorkspace`.
-- `brief_ticket.go`, `brief_ids.go`, `brief_glob.go`, `brief_overlap.go`: shared brief checks and post-launch warnings for `launch` and `adopt`; `ticketRefusal`, `duplicateTicketRefusal`, `reportMissingIDs`, `reportGlobs`, `reportWriteOverlap`.
+- `brief_ticket.go`, `brief_ids.go`, `brief_glob.go`, `brief_overlap.go`, `brief_deny.go`: shared brief checks and post-launch warnings for `launch` and `adopt`; `ticketRefusal`, `duplicateTicketRefusal`, `reportMissingIDs`, `reportGlobs`, `reportWriteOverlap`, `reportDenied`.
 - `adopt.go`: `horde adopt`, attaches a fresh owner-started Claude session to a task; `runAdopt`, `adoptSend`, `adoptFresh`.
 
 ## Rules
@@ -49,7 +49,7 @@ CLI router, repository setup, dispatcher sandbox, owner consent windows, cross-p
 - `horde launch` is the only launch open to a dispatcher; it checks `report.BriefInfo.Placeholder`, `ticketRefusal`, `duplicateTicketRefusal`, `gate.ReviewLineRefusal`, `gate.CritiqueRefusal`, and `PushBranches` before creating a branch or session, writes `launch.json` before the HEAD check (a `MISMATCH` line names `-p`), calls `deck.TransitionNotifyOn` itself only for non-queued `claude`/`kimi` (queued launches get it from `internal/executor/send.go` or `internal/watch/watch_launch.go` once delivered; never `antigravity`), and writes `launch-queued.json` for queued `claude`/`kimi` launches only.
 - `horde launch --harness agy` checks `executor.AgyModelCheck`, trusts the worktree in `~/.gemini/antigravity-cli/settings.json` before branch creation, launches without `-message-file`, and sends `launch.txt` via `executor.RunSend` after the HEAD check.
 - `horde adopt` refuses cross-profile targets and `--profile` differing from the lead's profile; every target command and refusal output names the target's `-p` profile.
-- `horde launch` and `horde adopt` print `reportMissingIDs` only after session creation/adoption; `reportGlobs` goes to stderr for `launch` and stdout for `adopt`.
+- `horde launch` and `horde adopt` print `reportMissingIDs` only after session creation/adoption; `reportGlobs`, `reportWriteOverlap` and `reportDenied` (not for `agy`) go to stderr for `launch` and stdout for `adopt`.
 - `ownerNote` appends a dispatcher-only note when `HORDE_BECK_REPO` is set: `launch` uses it on `git worktree` cleanup commands, `spawn` on its `agent-deck session send` repeat commands.
 
 ## Names tests override
