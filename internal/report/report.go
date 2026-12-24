@@ -106,10 +106,8 @@ func ParseBrief(path string) (BriefInfo, error) {
 				smokeNotOurs = !own
 			}
 		case "Done when":
-			if text, ok := strings.CutPrefix(strings.TrimSpace(line), "- "); ok {
-				if text = withoutComments(text); text != "" {
-					bullets = append(bullets, text)
-				}
+			if text, ok := DoneBullet(line); ok {
+				bullets = append(bullets, text)
 			}
 		}
 	}
@@ -126,14 +124,18 @@ func ParseBrief(path string) (BriefInfo, error) {
 // spanOrCommentRe is a backtick span, or an HTML comment up to its end or the end of the line.
 var spanOrCommentRe = regexp.MustCompile("`[^`]*`|<!--.*?(?:-->|$)")
 
-// withoutComments is a Done-when bullet without its HTML comments; a "<!--" inside a backtick span is part of the command.
-func withoutComments(text string) string {
-	return strings.TrimSpace(spanOrCommentRe.ReplaceAllStringFunc(text, func(m string) string {
+// DoneBullet is the text of a "- " line of the brief's Done-when section without its HTML comments; ok is false for any
+// other line and for a bullet that is only a comment. A "<!--" inside a backtick span is part of the command. Every reader
+// of these bullets takes them from here (ParseBrief; briefSmoke and briefRuns in internal/gate).
+func DoneBullet(line string) (text string, ok bool) {
+	text, ok = strings.CutPrefix(strings.TrimSpace(line), "- ")
+	text = strings.TrimSpace(spanOrCommentRe.ReplaceAllStringFunc(text, func(m string) string {
 		if m[0] == '`' {
 			return m
 		}
 		return " "
 	}))
+	return text, ok && text != ""
 }
 
 var (

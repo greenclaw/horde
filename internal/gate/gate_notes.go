@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/greenclaw/horde/internal/repo"
+	"github.com/greenclaw/horde/internal/report"
 )
 
 // cleanNotes prints the clean verdict's note lines: which commit ranges each review kind covered, how to commit docs
@@ -162,7 +163,7 @@ func briefRuns(brief []byte, cmd string) bool {
 			section = strings.TrimSpace(h)
 			continue
 		}
-		text, bullet := strings.CutPrefix(strings.TrimSpace(line), "- ")
+		text, bullet := report.DoneBullet(line)
 		if section != "Done when" || !bullet || behaviourRe.MatchString(text) || !smokeOurs && noteSmokeRe.MatchString(text) {
 			continue
 		}

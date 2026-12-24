@@ -102,6 +102,30 @@ func TestSmokeResultLeadBeforeShip(t *testing.T) {
 	}
 }
 
+// A comment is no part of a Smoke bullet: neither its checks nor the text the lead is shown hold it.
+func TestSmokeBulletWithAComment(t *testing.T) {
+	dir := t.TempDir()
+	for bullet, want := range map[string]string{
+		"Smoke: `run.sh` <!-- e.g. `x` --> and `b.sh`": "`run.sh`   and `b.sh`",
+		"Smoke: open the page <!-- on the stand":       "open the page",
+		"<!-- c --> Smoke: `grep '<!--' x`":            "`grep '<!--' x`",
+		"Smoke: <!-- c --> none":                       "",
+	} {
+		brief := "## Stage owners\nLive smoke: executor\n\n## Done when\n- " + bullet + "\n"
+		if _, got := briefSmoke([]byte(brief)); strings.Join(got, "; ") != want {
+			t.Errorf("%q: %q, want %q", bullet, got, want)
+		}
+	}
+	// report new lists the checks without the comment, so the rows of a passed smoke are found
+	testkit.Write(t, filepath.Join(dir, "brief.md"), "## Stage owners\nLive smoke: executor\n\n## Done when\n- Smoke: `run.sh` <!-- c --> and `b.sh`\n- Smoke: open the page <!-- c -->\n")
+	for page, want := range map[string]string{"pass": "pass", "fail": "pending"} {
+		testkit.Write(t, filepath.Join(dir, "report.json"), `{"done_when":[{"check":"run.sh","result":"pass"},{"check":"b.sh","result":"pass"},{"check":"open the page","result":"`+page+`"}]}`)
+		if got := smokeResult(dir, nil); got != want {
+			t.Errorf("page %s: %s, want %s", page, got, want)
+		}
+	}
+}
+
 // The dev-review-gate call takes the smoke the gate would carry: a pass before docs-only commits, not before code.
 func TestSmokeResultCarried(t *testing.T) {
 	dir := preshipDir(t, "", "lead before ship")

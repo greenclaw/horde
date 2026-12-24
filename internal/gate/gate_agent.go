@@ -587,7 +587,7 @@ func briefSmoke(brief []byte) (owner string, bullets []string) {
 		case section == "Stage owners" && strings.Trim(report.NonAlnumRe.ReplaceAllString(strings.ToLower(name), "_"), "_") == "live_smoke":
 			owner = strings.TrimSpace(value)
 		case section == "Done when":
-			text, bullet := strings.CutPrefix(strings.TrimSpace(line), "- ")
+			text, bullet := report.DoneBullet(line)
 			name, value, _ = strings.Cut(text, ":")
 			if rest := strings.TrimSpace(value); bullet && strings.EqualFold(name, "smoke") && !report.NoneRe.MatchString(rest) {
 				bullets = append(bullets, rest)
