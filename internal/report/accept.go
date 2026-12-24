@@ -1,6 +1,7 @@
 package report
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -121,7 +122,7 @@ func acceptProblems(dir string, stderr io.Writer, clock bool, out *StopCheck) []
 		return nil
 	}
 	refuse := func(name string, newest time.Time, why string) []string {
-		return []string{fmt.Sprintf("stop-check.json: %s changed at %s, after the stop check at %s%s; the executor must claim completion again", name, newest.Format(time.RFC3339), at.Format(time.RFC3339), why)}
+		return []string{fmt.Sprintf("stop-check.json: %s changed at %s, after the stop check at %s%s; the executor must claim completion again%s", name, newest.Format(time.RFC3339), at.Format(time.RFC3339), why, unreadableBase(dir, *sc))}
 	}
 	// A change under the profile's Post-accept paths (a lead's docs fix) does not void the check, as horde ship
 	// accepts commits touching only them.
@@ -167,6 +168,36 @@ func acceptProblems(dir string, stderr io.Writer, clock bool, out *StopCheck) []
 		fmt.Fprintf(stderr, "note: changed after the stop check, exempt as Post-accept paths: %s\n", strings.Join(exempt, ", "))
 	}
 	return nil
+}
+
+// unreadableBase is what the refusal of a tree that changed after the stop check adds when the tree is at the merge
+// regen.json says horde gate made of the claimed head and origin cannot be read now ("" otherwise): a new claim is
+// needed either way, and the gate needs origin to take it. It only adds words, so regen.json opens nothing.
+func unreadableBase(dir string, sc StopCheck) string {
+	var rec struct{ From, To, Ref string }
+	data, err := os.ReadFile(filepath.Join(dir, "regen.json"))
+	if err != nil || json.Unmarshal(data, &rec) != nil || sc.Head == "" || rec.From != sc.Head {
+		return ""
+	}
+	if at, err := repo.GitOut("-C", sc.Tree, "rev-parse", "HEAD"); err != nil || at != rec.To {
+		return ""
+	}
+	brief, err := os.ReadFile(filepath.Join(dir, "brief.md"))
+	main, ok := repo.MainCheckout(dir)
+	if err != nil || !ok {
+		return ""
+	}
+	header, _, _ := strings.Cut(string(brief), "\n## ") // only the header names the branch, as in horde gate
+	branch, sha := BaseBranchRe.FindStringSubmatch(header), BaseRe.FindStringSubmatch(header)
+	if branch == nil || branch[1] == "" || sha == nil {
+		return ""
+	}
+	b := repo.EffectiveBase(context.Background(), main, branch[1], sha[1])
+	if b.Err == nil {
+		return ""
+	}
+	return fmt.Sprintf(", once origin can be read: the tree is at the merge of %s that horde gate made of the claimed head (regen.json), and the Base branch could not be resolved on origin (%s)",
+		repo.OneLine(rec.Ref, 100), repo.OneLine(b.Err.Error(), 200))
 }
 
 type StopCheck struct {

@@ -419,3 +419,22 @@ func TestLeadCheckRefusalOnARegeneratedMerge(t *testing.T) {
 		t.Errorf("%q", whys)
 	}
 }
+
+// The gate's own regeneration merge is named to the reviewer like any other that is not git's own result, with the command
+// that makes the file: no record in the task directory takes a merge out of the review.
+func TestGateReviewNamesTheRegeneration(t *testing.T) {
+	r, _ := newRegenRig(t, regenScript, map[string]string{"gen.txt": "base\n"}, "Lead checks before ship: smoke\n")
+	if code, out, _ := r.gate(); code != 3 || !strings.Contains(out, "gate: regenerated gen.txt") {
+		t.Fatalf("first run: %d %s", code, out)
+	}
+	merge := r.treeHead()
+	r.commitInWorktree("d.txt", "d\n", "fix: d")
+	r.claim(2 * time.Minute)
+	runs := len(r.runs())
+	if code, out, _ := r.gate(); code != 3 || len(r.runs()) != runs+2 {
+		t.Fatalf("%d %s", code, out)
+	}
+	if p := r.prompts("reviewer"); !strings.Contains(p, "`git show --remerge-diff "+merge+"`") || !strings.Contains(p, "Not asked of the lines of gen.txt that `"+regenScript+"` generates; a hand-written line of the base dropped there is still a finding.") {
+		t.Errorf("the merge or its generated file is not named:\n%s", p)
+	}
+}

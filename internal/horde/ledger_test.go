@@ -133,9 +133,12 @@ func TestExpectedNonZeroExit(t *testing.T) {
 		{"declared exit one passes", bullet, []string{line(1)}, 0, ""},
 		{"another declared code passes", "`" + cmd + "` exits 42", []string{line(42)}, 0, ""},
 		{"a label does not hide the declaration", "Audit: `" + cmd + "` exits 1", []string{line(1)}, 0, ""},
+		{"a note with spans behind the code is prose", bullet + " (the report quotes its `--- FAIL: TestX` line; a missing directory exits 1 too and does not count)", []string{line(1)}, 0, ""},
+		{"a second command behind the code is prose", bullet + " and `true`", []string{line(1)}, 0, ""},
 		{"both events of one call pass", bullet, []string{
 			ledgerExitLine(t, now, 1, cmd, "toolu_A"), ledgerExitLine(t, now, 1, cmd, "toolu_A")}, 0, ""},
-		{"without a declaration exit one fails", "`" + cmd + "`", []string{line(1)}, 1, "ran only and failed"},
+		{"without a declaration exit one fails", "`" + cmd + "`", []string{line(1)}, 1,
+			"ran only and failed; fix the cause and run it again as its own command; a check that must fail is written in the brief as `<command>` exits 1\n"},
 		{"exit zero is not expected one", bullet, []string{line(0)}, 1, "ran only and exited 0, expected 1"},
 		{"another non-zero exit is not expected one", bullet, []string{line(2)}, 1, "ran only and exited 2, expected 1"},
 		{"a missing exit code is not expected one", bullet, []string{ledgerLine(t, now, false, cmd)}, 1, "ran only without a recorded exit code, expected 1"},
@@ -250,30 +253,88 @@ func TestBriefRejectsConflictingExpectedExits(t *testing.T) {
 	}
 }
 
-func TestExpectedExitNeedsExactlyOneSimpleCommand(t *testing.T) {
+// Two commands and one exit code: report check and the launch refuse the bullet instead of dropping the declaration.
+func TestExpectedExitNeedsOneCommandPerBullet(t *testing.T) {
 	const cmd = "sh -c 'exit 1'"
+	const want = "one command per bullet with `exits N`"
 	for _, c := range []struct {
-		name   string
-		bullet string
-		checks []string
+		name, bullet string
+		checks       []string
+		refused      bool
 	}{
-		{"several spans", "`" + cmd + "` and `true` exits 1", []string{cmd, "true"}},
-		{"and segments", "`" + cmd + " && true` exits 1", []string{cmd, "true"}},
-		{"a later span", "`" + cmd + "` exits 1 and `true`", []string{cmd}},
-		{"an alternative span", "`" + cmd + "` or `true` exits 1", []string{cmd}},
+		{"several spans", "`" + cmd + "` and `true` exits 1", []string{cmd, "true"}, true},
+		{"and segments", "`" + cmd + " && true` exits 1", []string{cmd, "true"}, true},
+		{"an alternative span", "`" + cmd + "` or `true` exits 1", []string{cmd}, true},
+		{"a labelled bullet", "Audit: `" + cmd + "`, `true` exits 1", []string{cmd, "true"}, true},
+		{"the default code", "`" + cmd + "` and `true` exits 0", []string{cmd, "true"}, false},
+		{"the default code of an alternative", "`" + cmd + "` or `true` exits 0", []string{cmd}, false},
+		{"no code", "`" + cmd + "` and `true` pass", []string{cmd, "true"}, false},
+		{"a code behind a first check that passes", "`" + cmd + "` passes and `true` exits 1", []string{cmd}, true},
+		{"a code behind two checks that pass", "`" + cmd + "` and `true` passes, `false` exits 1", []string{cmd, "true"}, true},
+		{"a default code behind a first check that passes", "`" + cmd + "` passes and `true` exits 0", []string{cmd}, false},
+		{"a second outcome", "`" + cmd + "` exits 1 and `true` exits 0", []string{cmd}, true},
+		{"a second code", "`" + cmd + "` exits 1, `true` exits 1", []string{cmd}, true},
+		{"a second check that passes", "`" + cmd + "` exits 1 and then `true` passes", []string{cmd}, true},
+		{"a code behind the default", "`" + cmd + "` exits 0 and `true` exits 1", []string{cmd}, true},
+		{"defaults only", "`" + cmd + "` exits 0 and `true` passes", []string{cmd}, false},
+		{"a comment with a command of its own", "`" + cmd + "` passes <!-- e.g. `true` exits 1 -->", []string{cmd}, false},
+		{"a comment open at the end of the line", "`" + cmd + "` passes <!-- e.g. `true` exits 1", []string{cmd}, false},
+		{"a second command behind a comment", "`" + cmd + "` passes <!-- c --> and `true` exits 1", []string{cmd}, true},
+		{"a comment marker inside a command", "`grep -c '<!--' x` passes and `true` exits 1", []string{"grep -c '<!--' x"}, true},
+		{"a span between two others", "`" + cmd + "` exits 1 (quotes `x`, not `y`: it passes)", []string{cmd}, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			taskDir := expectedExitTask(t, c.bullet, c.checks)
-			lines := []string{ledgerExitLine(t, time.Now(), 1, cmd)}
-			if len(c.checks) > 1 {
-				lines = append(lines, ledgerLine(t, time.Now(), true, "true"))
+			path := filepath.Join(taskDir, "brief.md")
+			testkit.Write(t, path, strings.Replace(testkit.Read(t, path), "## Stage owners", "## Run config\nMethodology: dev\n\n## Stage owners", 1))
+			_, out := checkNoLedger(t, taskDir)
+			b, err := report.ParseBrief(path)
+			if err != nil {
+				t.Fatal(err)
 			}
-			code, out := horde(t, "report", "check", taskDir, "--ledger", ledgerFile(t, lines...))
-			want := `done_when[0] "` + cmd + `": ran only and failed`
-			if code != 1 || !strings.Contains(out, want) {
-				t.Errorf("the bullet keeps expected exit 0; want %q, got %d:\n%s", want, code, out)
+			if strings.Contains(out, want) != c.refused || strings.Contains(b.Problem(), want) != c.refused {
+				t.Errorf("refused %v; report check:\n%s\nlaunch: %s", c.refused, out, b.Problem())
 			}
 		})
+	}
+}
+
+// The template's first bullet with the check filled in and its comment kept starts a task and passes report check, whatever
+// that comment quotes; a real second command that must fail is still refused.
+func TestTemplateBulletWithItsComment(t *testing.T) {
+	var bullet string
+	for _, l := range strings.Split(briefMD, "\n") {
+		if strings.HasPrefix(l, "- `<a check command") {
+			_, rest, _ := strings.Cut(strings.TrimPrefix(l, "- `"), "`")
+			bullet = "`go test ./...`" + rest
+		}
+	}
+	if !strings.Contains(bullet, "<!--") {
+		t.Fatalf("the template's first Done-when bullet with its comment was not found: %q", bullet)
+	}
+	for _, c := range []struct {
+		name, bullet string
+		code         int
+	}{{"kept comment", bullet, 0}, {"a second command", bullet + " and `true` exits 1", 1}} {
+		t.Run(c.name, func(t *testing.T) {
+			if code, out := checkNoLedger(t, expectedExitTask(t, c.bullet, []string{"go test ./..."})); code != c.code {
+				t.Errorf("report check: exit %d, want %d:\n%s", code, c.code, out)
+			}
+			_, _, task := launchRepo(t, "- Behaviour: it works", "- "+c.bullet)
+			if code, out := horde(t, "launch", task, "--harness", "claude"); code != c.code {
+				t.Errorf("launch: exit %d, want %d:\n%s", code, c.code, out)
+			}
+		})
+	}
+}
+
+// The way to declare a check that must fail is named once per report.
+func TestMustFailHintOncePerReport(t *testing.T) {
+	taskDir := expectedExitTask(t, "`false` and `exit 3`", []string{"false", "exit 3"})
+	now := time.Now()
+	code, out := horde(t, "report", "check", taskDir, "--ledger", ledgerFile(t, ledgerExitLine(t, now, 1, "false"), ledgerExitLine(t, now, 3, "exit 3")))
+	if code != 1 || strings.Count(out, "ran only and failed") != 2 || strings.Count(out, "a check that must fail") != 1 {
+		t.Errorf("%d:\n%s", code, out)
 	}
 }
 

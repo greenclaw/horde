@@ -62,6 +62,7 @@ func TestReadsRange(t *testing.T) {
 		"git diff --output x HEAD~1 HEAD":          no,
 		"git diff origin/main HEAD x..y":           no,
 		"git log HEAD~1..HEAD":                     no,
+		"git show --remerge-diff bbbbbbb":          no, // what a merge's author decided, not the range
 		"git show HEAD~1":                          no,
 	} {
 		e, w := readsRange(cmd, trees, from, head)
@@ -235,7 +236,7 @@ func TestReadTheChangeWiderDiffToHead(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			id := "s-" + strings.NewReplacer(" ", "-", ",", "", "^", "", ".", "", "-", "").Replace(name)
 			writeReadTranscript(t, tree, id, tc.calls...)
-			err := readTheChange(tree, id, from, head)
+			err := readTheChange(tree, id, from, head, nil)
 			if tc.read && err != nil {
 				t.Errorf("not read: %v", err)
 			}
@@ -444,13 +445,51 @@ func TestReadTheChangeGraphAndColour(t *testing.T) {
 			}
 			id := "gc-" + strings.NewReplacer(" ", "-", "=", "", ",", "", "^", "", ".", "", "-", "").Replace(name)
 			writeReadTranscript(t, tree, id, tc.calls...)
-			err := readTheChange(tree, id, from, target)
+			err := readTheChange(tree, id, from, target, nil)
 			if tc.read && err != nil {
 				t.Errorf("not read: %v", err)
 			}
 			want := "the run did not read the change: no successful git diff, show or log of " + from[:7] + ".." + target[:7]
 			if !tc.read && (err == nil || !strings.HasPrefix(err.Error(), want)) {
 				t.Errorf("got %v, want %q...", err, want)
+			}
+		})
+	}
+}
+
+// A named merge is read by its git show --remerge-diff without a path, beside the change itself; neither stands for the
+// other, also when the merge is the head.
+func TestReadTheChangeNeedsEachNamedMerge(t *testing.T) {
+	tree, from, head := readRig(t)
+	patch := "diff --git a/z.txt b/z.txt\n--- a/z.txt\n+++ b/z.txt\n@@ -1 +1 @@\n-a\n+x\n"
+	usual := readCall{"Bash", "git diff " + from + ".." + head, patch, ""}
+	show := "git show --remerge-diff " + head
+	const noMerge, noChange = "the run did not read what a merge dropped", "the run did not read the change"
+	saved := "/c/tool-results/m.txt"
+	for name, tc := range map[string]struct {
+		calls []readCall
+		want  string
+	}{
+		"both":                    {[]readCall{usual, {"Bash", show, patch, ""}}, ""},
+		"both, the merge first":   {[]readCall{{"Bash", "git -C " + tree + " show --format= --remerge-diff " + head[:8], patch, ""}, usual}, ""},
+		"both, HEAD":              {[]readCall{usual, {"Bash", "git show --remerge-diff HEAD --", patch, ""}}, ""},
+		"both, saved":             {[]readCall{usual, {"Bash", show, "Preview", saved}, {"Read", saved, numberedRead(patch), ""}}, ""},
+		"saved, never read":       {[]readCall{usual, {"Bash", show, patch, saved}}, noMerge},
+		"only the change":         {[]readCall{usual}, noMerge},
+		"only the merge":          {[]readCall{{"Bash", show, patch, ""}}, noChange},
+		"the merge behind a path": {[]readCall{usual, {"Bash", show + " -- z.txt", patch, ""}}, noMerge},
+		"a path without --":       {[]readCall{usual, {"Bash", show + " z.txt", patch, ""}}, noMerge},
+		"no patch":                {[]readCall{usual, {"Bash", show + " --stat", " z.txt | 1 +\n", ""}}, noMerge},
+		"another merge":           {[]readCall{usual, {"Bash", "git show --remerge-diff " + from, patch, ""}}, noMerge},
+		"without --remerge-diff":  {[]readCall{usual, {"Bash", "git show " + head, patch, ""}}, noMerge},
+		"cut by a pipe":           {[]readCall{usual, {"Bash", show + " | head", patch, ""}}, noMerge},
+	} {
+		t.Run(name, func(t *testing.T) {
+			id := "m-" + strings.NewReplacer(" ", "-", ",", "", "-", "").Replace(name)
+			writeReadTranscript(t, tree, id, tc.calls...)
+			err := readTheChange(tree, id, from, head, []string{head})
+			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.HasPrefix(err.Error(), tc.want)) {
+				t.Errorf("got %v, want %q", err, tc.want)
 			}
 		})
 	}

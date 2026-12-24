@@ -295,7 +295,7 @@ func (g *gateRun) allowedText() string {
 // claude is one headless read-only run in the executor's tree. No user, project or local settings load, so no allow
 // rule of theirs widens the list (managed settings still apply); there is no tool that edits files or starts agents.
 // A Stop hook can make the run answer twice: the JSON result is the last answer. refused names the refused calls; the
-// run fails when its transcript shows no successful read of the change from..head.
+// run fails when its transcript shows no successful read of the change from..head and of each of merges (readTheChange).
 var errInterrupted = errors.New("interrupted")
 
 // agentRun is what one claude run gave: its answer, the refused calls and, for the owner's audit, its session id and
@@ -309,7 +309,7 @@ type agentRun struct {
 // structured_output, rendered into the strict text format, is the answer; "" keeps a free-text answer (the risk list). started is the line printed before the run, with the transcript path of the
 // session id the run is given (newSession), when known. The answer's own session_id is the one recorded and read: a
 // claude that ignores --session-id only makes that line wrong.
-func (g *gateRun) claude(model, effort string, timeout time.Duration, prompt, from, schema, started string) (agentRun, error) {
+func (g *gateRun) claude(model, effort string, timeout time.Duration, prompt, from string, merges []string, schema, started string) (agentRun, error) {
 	allow, deny := g.allow, g.deny
 	args := []string{"-p", "--model", model, "--effort", effort, "--output-format", "json",
 		"--setting-sources", "", "--strict-mcp-config", "--permission-mode", "dontAsk", "--tools", "Read,Grep,Glob,Bash"}
@@ -393,7 +393,7 @@ func (g *gateRun) claude(model, effort string, timeout time.Duration, prompt, fr
 		return failed(errors.New("claude -p returned an empty answer"))
 	}
 	// the answer may rest on guesswork when no call read the change
-	if err := readTheChange(g.tree, res.SessionID, from, g.head); err != nil {
+	if err := readTheChange(g.tree, res.SessionID, from, g.head, merges); err != nil {
 		if len(run.Refused) > 0 {
 			err = fmt.Errorf("%w; %d tool call(s) refused: %s", err, len(run.Refused), repo.OneLine(strings.Join(run.Refused, "; "), 300))
 		}
@@ -587,7 +587,7 @@ func briefSmoke(brief []byte) (owner string, bullets []string) {
 		case section == "Stage owners" && strings.Trim(report.NonAlnumRe.ReplaceAllString(strings.ToLower(name), "_"), "_") == "live_smoke":
 			owner = strings.TrimSpace(value)
 		case section == "Done when":
-			text, bullet := strings.CutPrefix(strings.TrimSpace(line), "- ")
+			text, bullet := report.DoneBullet(line)
 			name, value, _ = strings.Cut(text, ":")
 			if rest := strings.TrimSpace(value); bullet && strings.EqualFold(name, "smoke") && !report.NoneRe.MatchString(rest) {
 				bullets = append(bullets, rest)

@@ -60,6 +60,7 @@ type doneItem struct {
 	Result       string `json:"result"`
 	Evidence     string `json:"evidence"`
 	expectedExit int
+	ambiguous    bool // the bullet names several commands and one "exits N"
 }
 
 func ParseBrief(path string) (BriefInfo, error) {
@@ -105,7 +106,7 @@ func ParseBrief(path string) (BriefInfo, error) {
 				smokeNotOurs = !own
 			}
 		case "Done when":
-			if text, ok := strings.CutPrefix(strings.TrimSpace(line), "- "); ok {
+			if text, ok := DoneBullet(line); ok {
 				bullets = append(bullets, text)
 			}
 		}
@@ -118,6 +119,23 @@ func ParseBrief(path string) (BriefInfo, error) {
 		b.doneWhen = append(b.doneWhen, bulletChecks(text)...)
 	}
 	return b, nil
+}
+
+// spanOrCommentRe is a backtick span, or an HTML comment up to its end or the end of the line.
+var spanOrCommentRe = regexp.MustCompile("`[^`]*`|<!--.*?(?:-->|$)")
+
+// DoneBullet is the text of a "- " line of the brief's Done-when section without its HTML comments; ok is false for any
+// other line and for a bullet that is only a comment. A "<!--" inside a backtick span is part of the command. Every reader
+// of these bullets takes them from here (ParseBrief; briefSmoke and briefRuns in internal/gate).
+func DoneBullet(line string) (text string, ok bool) {
+	text, ok = strings.CutPrefix(strings.TrimSpace(line), "- ")
+	text = strings.TrimSpace(spanOrCommentRe.ReplaceAllStringFunc(text, func(m string) string {
+		if m[0] == '`' {
+			return m
+		}
+		return " "
+	}))
+	return text, ok && text != ""
 }
 
 var (
@@ -167,8 +185,21 @@ func (b BriefInfo) Problem() string {
 		return "brief has no ## Done when section"
 	case len(b.unpicked) > 0:
 		return "brief still offers alternatives for " + strings.Join(b.unpicked, ", ") + ": keep one value of each"
+	case b.exitsProblem() != "":
+		return b.exitsProblem()
 	case b.Placeholder() != "":
 		return fmt.Sprintf("brief Done when: command check holds a placeholder (%s): write real values, or make the line a \"- Behaviour: ...\" line", b.Placeholder())
+	}
+	return ""
+}
+
+// exitsProblem names the first Done-when bullet with several commands and one "exits N", or "": which command the code is
+// for is unknown, and dropping the declaration would only show after the run.
+func (b BriefInfo) exitsProblem() string {
+	for _, d := range b.doneWhen {
+		if d.ambiguous {
+			return fmt.Sprintf("brief Done when: the bullet of %q names several commands and an exit code other than 0: write one command per bullet with `exits N`", d.Check)
+		}
 	}
 	return ""
 }
@@ -179,15 +210,19 @@ var (
 	behRe          = regexp.MustCompile(`(?i)^behaviou?r:`) // a Behaviour bullet is never a command
 	joinRe         = regexp.MustCompile(`^\s*(?:and|then|,|&&)\s*`)
 	expectedExitRe = regexp.MustCompile(`^\s*exits\s+([0-9]+)\b`)
+	spanOutcomeRe  = regexp.MustCompile("`[^`]+`(?:\\s*(?:(passes)\\b|exits\\s+([0-9]+)\\b))?") // a span, and the outcome directly behind it
 	smokeRe        = regexp.MustCompile(`(?i)^smoke:\s`)
 	NoneRe         = regexp.MustCompile(`^none(?:$|[\s\p{P}])`)
 )
 
 // bulletChecks turns one "Done when" bullet into checks: a bullet that starts (after an optional label such as
 // "Tests:") with backtick spans yields one command check per span, joined only by and/then/comma/&&, and a span with
-// && inside yields one per segment; prose after the spans is ignored. Exactly one span with no && segments, followed
-// by "exits N", declares expected exit N. "none" yields nothing, as does a "Smoke:" bullet that starts with the
-// word "none"; any other bullet is one behaviour check. report new and rule 8 both use it, through ParseBrief.
+// && inside yields one per segment; prose after the spans, with any span in it, is ignored. A first span of one command
+// with "exits N" directly behind it declares expected exit N; N other than 0 marks the bullet ambiguous (exitsProblem) when
+// it stands behind several joined commands, or when a later span has "passes" or "exits N" directly behind it; so does N
+// other than 0 behind any later span, whatever the first one declares. "none" yields nothing, as does a "Smoke:" bullet
+// that starts with the word "none"; any other bullet is one behaviour check. report new and rule 8 both use it, through
+// ParseBrief.
 func bulletChecks(text string) []doneItem {
 	rest := strings.TrimSpace(labelRe.ReplaceAllString(text, ""))
 	if strings.TrimRight(rest, ". ") == "none" || smokeRe.MatchString(text) && NoneRe.MatchString(rest) {
@@ -222,13 +257,19 @@ func bulletChecks(text string) []doneItem {
 		}
 		rest = rest[len(j):]
 	}
-	if len(out) == 1 && out[0].Kind == "command" && strings.Count(full, "`") == 2 {
-		m := spanRe.FindString(full)
-		if expected := expectedExitRe.FindStringSubmatch(full[len(m):]); expected != nil {
-			if n, err := strconv.Atoi(expected[1]); err == nil {
-				out[0].expectedExit = n
-			}
-		}
+	exit := 0       // also what "exits 0" says: the default, no declaration
+	second := false // a later span with an outcome of its own is a second check, any other is prose
+	if m := expectedExitRe.FindStringSubmatch(rest); m != nil {
+		exit, _ = strconv.Atoi(m[1])
+	}
+	for _, s := range spanOutcomeRe.FindAllStringSubmatch(rest, -1) {
+		n, _ := strconv.Atoi(s[2])
+		second = second || n != 0 || exit != 0 && s[1]+s[2] != ""
+	}
+	if len(out) > 1 && exit != 0 || second {
+		out[0].ambiguous = true
+	} else {
+		out[0].expectedExit = exit
 	}
 	return out
 }
@@ -575,6 +616,9 @@ func ReportProblems(dir string, ledgers []string, noLedger bool, fresh string) [
 			}
 		}
 	}
+	if why := brief.exitsProblem(); why != "" {
+		add("brief.md: %s", why)
+	}
 	expected := map[string]int{}
 	for _, c := range brief.doneWhen {
 		if c.Kind == "command" {
@@ -649,6 +693,7 @@ func ledgerProblems(taskDir string, dw []any, ledgers []string, noLedger bool, f
 	if waiveTree {
 		checkTree = ""
 	}
+	hinted := false
 	for _, it := range items {
 		pr := proofOf(entries, it.check, checkTree, it.expected, waiveTree, pushAlias(it.check, checkTree))
 		switch {
@@ -658,7 +703,11 @@ func ledgerProblems(taskDir string, dw []any, ledgers []string, noLedger bool, f
 					it.i, it.check, pr.passedAt.Format(time.RFC3339), newestName, newest.Format(time.RFC3339), why))
 			}
 		default:
-			p = append(p, proofProblem(pr, it.i, it.check, it.expected))
+			line := proofProblem(pr, it.i, it.check, it.expected)
+			if !hinted && strings.HasSuffix(line, onlyFailed) {
+				line, hinted = line+mustFailHint, true
+			}
+			p = append(p, line)
 		}
 	}
 	if len(p) > 0 && !waiveTree && waiveReason != "" {
