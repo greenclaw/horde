@@ -557,7 +557,8 @@ func TestMakeInstallFails(t *testing.T) {
 	r.do(2, "INSTALL FAILED")
 }
 
-// The skill follows the binary: the installed horde installs it, once it is proven to be the merged commit.
+// The skill follows the binary: the installed horde installs it, once it is proven to be the merged commit. It comes last,
+// so a skills directory that cannot be written stops nothing else.
 func TestShipRefreshesTheSkill(t *testing.T) {
 	r := newRig(t)
 	out := r.do(0, "DONE")
@@ -567,7 +568,7 @@ func TestShipRefreshesTheSkill(t *testing.T) {
 			horde = append(horde, strings.Fields(l)[1])
 		}
 	}
-	if want := []string{"version", "install", "init", "init"}; !slices.Equal(horde, want) {
+	if want := []string{"version", "init", "init", "install"}; !slices.Equal(horde, want) {
 		t.Errorf("horde calls %v, want %v", horde, want)
 	}
 	if !strings.Contains(out, "skill backup:      /b\nskill installed:   /s\n") || strings.Contains(out, "hooks") || strings.Contains(out, "binary stays") {
@@ -579,7 +580,7 @@ func TestFailingSkillInstallIsNotDone(t *testing.T) {
 	r := newRig(t)
 	t.Setenv("FAKE_HORDE_INSTALL_RC", "1")
 	out := r.do(2, "INSTALL FAILED (horde install)")
-	if !strings.Contains(out, "horde: no backup") || !strings.Contains(out, "binary stays") || r.count("horde init") != 0 {
+	if !strings.Contains(out, "horde: no backup") || !strings.Contains(out, "binary stays") || r.count("horde init") != 2 {
 		t.Errorf("%s", out)
 	}
 }

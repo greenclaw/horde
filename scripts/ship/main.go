@@ -295,6 +295,17 @@ func shipRun(args []string, out io.Writer) (code int) {
 	if want == "" || (ver != want && !describesHead(root, head, ver, want)) {
 		return fail("INSTALLED BINARY IS NOT MAIN", 2)
 	}
+	say("updating .horde in the main checkout")
+	// init registers horde's own repository; init --all then refreshes every registered one
+	for _, a := range [][]string{{"init", root}, {"init", "--all"}} {
+		o, e, c := run(bin, a...)
+		fmt.Fprint(out, o, e)
+		if c != 0 {
+			return fail("INIT FAILED", 2)
+		}
+	}
+	pullMain(root, head, want, out)
+	// last: a skills directory that cannot be written stops nothing else
 	say("refreshing the delegate skill (horde install)")
 	o, e, c := run(bin, "install")
 	if c != 0 {
@@ -307,16 +318,6 @@ func shipRun(args []string, out io.Writer) (code int) {
 			fmt.Fprint(out, line)
 		}
 	}
-	say("updating .horde in the main checkout")
-	// init registers horde's own repository; init --all then refreshes every registered one
-	for _, a := range [][]string{{"init", root}, {"init", "--all"}} {
-		o, e, c := run(bin, a...)
-		fmt.Fprint(out, o, e)
-		if c != 0 {
-			return fail("INIT FAILED", 2)
-		}
-	}
-	pullMain(root, head, want, out)
 	fmt.Fprintln(out, "DONE")
 	return 0
 }

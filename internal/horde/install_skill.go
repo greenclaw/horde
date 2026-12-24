@@ -23,11 +23,11 @@ import (
 //   - an older copy nobody edited, or a link into a horde clone (older installs made one): replaced;
 //   - any other link, a dead one included: left alone with a "skill not updated" line, no error;
 //   - anything else, such as an edited copy: moved to <data dir>/skill-backup/delegate-<time>, outside the skills
-//     directory, where Claude Code would load it. When that fails nothing is replaced.
+//     directory, where Claude Code would load it (backupSkill). When that fails nothing is replaced.
 //
 // The copy is built beside dst, its record included, and renamed into place, so a killed install leaves dst whole or
-// absent and never half a copy that looks edited; the next one removes what was left beside it. Every line starts with
-// "skill ": bin/horde-ship prints those alone.
+// absent and never half a copy that looks edited. The next one first puts back an old copy it finds without a dst: the only
+// copy is never deleted. Every line starts with "skill ": bin/horde-ship prints those alone.
 func installSkill(dst string, stdout io.Writer) (err error) {
 	parent := filepath.Dir(dst)
 	if err := os.MkdirAll(parent, 0o755); err != nil {
@@ -48,6 +48,12 @@ func installSkill(dst string, stdout io.Writer) (err error) {
 		return err
 	}
 	fi, err := os.Lstat(dst)
+	if errors.Is(err, fs.ErrNotExist) { // an install killed between the renames below left the only copy at old
+		if err := os.Rename(old, dst); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		fi, err = os.Lstat(dst)
+	}
 	exists, edited := err == nil, false
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
@@ -71,7 +77,7 @@ func installSkill(dst string, stdout io.Writer) (err error) {
 		edited = !own
 	}
 
-	if err := errors.Join(os.RemoveAll(next), os.RemoveAll(old)); err != nil {
+	if err := os.RemoveAll(next); err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, os.RemoveAll(next)) }() // no-op once renamed
@@ -83,18 +89,20 @@ func installSkill(dst string, stdout io.Writer) (err error) {
 		if err != nil {
 			return err
 		}
-		old = filepath.Join(data, "skill-backup", "delegate-"+time.Now().UTC().Format("20060102T150405.000Z"))
-		if err := os.MkdirAll(filepath.Dir(old), 0o700); err != nil {
+		backup := filepath.Join(data, "skill-backup", "delegate-"+time.Now().UTC().Format("20060102T150405.000Z"))
+		if err := backupSkill(dst, backup); err != nil {
 			return fmt.Errorf("%s was edited and cannot be backed up, so it stays: %w", dst, err)
 		}
+		// before the next step: an install killed there has named the backup
+		fmt.Fprintf(stdout, "skill backup:     %s (%s was edited, or not written by horde install)\n", backup, dst)
 	}
 	if exists {
+		if err := os.RemoveAll(old); err != nil { // a leftover: dst and next are both whole now
+			return err
+		}
 		if err := os.Rename(dst, old); err != nil {
 			return fmt.Errorf("%s cannot be moved out of the way, so it stays: %w", dst, err)
 		}
-	}
-	if edited { // before the next step: an install killed there has named the backup
-		fmt.Fprintf(stdout, "skill backup:     %s (%s was edited, or not written by horde install)\n", old, dst)
 	}
 	if err := os.Rename(next, dst); err != nil {
 		if exists {
@@ -103,10 +111,68 @@ func installSkill(dst string, stdout io.Writer) (err error) {
 		return err
 	}
 	fmt.Fprintf(stdout, "skill installed:  %s\n", dst)
-	if exists && !edited {
-		return os.RemoveAll(old) // of a link, the link alone
+	return os.RemoveAll(old) // of a link, the link alone
+}
+
+// backupSkill copies the directory dst to the new directory backup and compares the two; the caller removes dst. A copy
+// and not a rename: the data directory may be on another volume. Only the user can read backup and its parent (an edited
+// skill may hold anything), what is in it keeps its modes. A failed copy leaves nothing there.
+func backupSkill(dst, backup string) error {
+	if err := os.MkdirAll(filepath.Dir(backup), 0o700); err != nil {
+		return err
+	}
+	if err := os.Mkdir(backup, 0o700); err != nil {
+		return err
+	}
+	err := os.CopyFS(backup, os.DirFS(dst))
+	if err == nil {
+		err = matchCopy(dst, backup)
+	}
+	if err != nil {
+		return errors.Join(err, os.RemoveAll(backup))
 	}
 	return nil
+}
+
+// matchCopy proves that everything under src is in its copy and gives files and directories their modes, which
+// os.CopyFS does not keep.
+func matchCopy(src, copied string) error {
+	return filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || path == src {
+			return err
+		}
+		rel, err := filepath.Rel(src, path)
+		if err != nil {
+			return err
+		}
+		to := filepath.Join(copied, rel)
+		fi, err := d.Info()
+		if err != nil {
+			return err
+		}
+		var a, b string
+		switch {
+		case fi.Mode()&fs.ModeSymlink != 0:
+			var errA, errB error
+			a, errA = os.Readlink(path)
+			b, errB = os.Readlink(to)
+			err = errors.Join(errA, errB)
+		case fi.Mode().IsRegular():
+			dataA, errA := os.ReadFile(path)
+			dataB, errB := os.ReadFile(to)
+			a, b, err = string(dataA), string(dataB), errors.Join(errA, errB)
+		}
+		if err != nil {
+			return err
+		}
+		if a != b {
+			return fmt.Errorf("the copy %s differs from %s", to, path)
+		}
+		if fi.Mode()&fs.ModeSymlink != 0 {
+			return nil
+		}
+		return os.Chmod(to, fi.Mode().Perm())
+	})
 }
 
 // embeddedSkill is the skill in this binary: file name -> content.
@@ -173,7 +239,7 @@ func foreignLink(dst string) (string, error) {
 
 // skillState reads the directory dst. own: it holds nothing but files horde install wrote and nobody edited, each with
 // the checksum its record holds or this version's; what cannot be read is not own. current: it is exactly files, with
-// their record and execute bits.
+// their record and execute bits. Finder's .DS_Store and the temporary file of a killed older install count for neither.
 func skillState(dst string, files map[string]string) (own, current bool) {
 	entries, err := os.ReadDir(dst)
 	if err != nil {
@@ -187,6 +253,9 @@ func skillState(dst string, files map[string]string) (own, current bool) {
 	for name, content := range files {
 		sums[name] = repo.Sum(content)
 	}
+	entries = slices.DeleteFunc(entries, func(e fs.DirEntry) bool {
+		return e.Type().IsRegular() && (e.Name() == ".DS_Store" || strings.HasPrefix(e.Name(), ".horde-tmp-"))
+	})
 	current = len(entries) == len(files)+1 && maps.Equal(record, sums)
 	for _, e := range entries {
 		name := e.Name()

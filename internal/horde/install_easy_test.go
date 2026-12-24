@@ -244,6 +244,12 @@ var skillEdits = map[string]func(t *testing.T, dst string){
 		}
 		testkit.Write(t, filepath.Join(dst, "refs", "a.md"), "my edit\n")
 	},
+	"a link beside": func(t *testing.T, dst string) {
+		testkit.Write(t, filepath.Join(dst, "a.md"), "my edit\n")
+		if err := os.Symlink("a.md", filepath.Join(dst, "b.md")); err != nil {
+			t.Fatal(err)
+		}
+	},
 	"no record": func(t *testing.T, dst string) {
 		if err := os.Remove(filepath.Join(dst, recordName)); err != nil {
 			t.Fatal(err)
@@ -261,6 +267,9 @@ func TestInstallMovesAnEditedSkillToABackup(t *testing.T) {
 			dst := filepath.Join(claudeDir, "skills", "delegate")
 			installOK(t, binDir, claudeDir)
 			touch(t, dst)
+			if err := os.Chmod(filepath.Join(dst, "oneshot-after.sh"), 0o700); err != nil {
+				t.Fatal(err)
+			}
 			out := installOK(t, binDir, claudeDir)
 			wantCurrentSkill(t, dst)
 			b := skillBackups(t)
@@ -279,7 +288,80 @@ func TestInstallMovesAnEditedSkillToABackup(t *testing.T) {
 			if !strings.Contains(all.String(), "my edit\n") {
 				t.Errorf("the edit is not in %s", b[0])
 			}
+			for p, want := range map[string]os.FileMode{filepath.Dir(b[0]): 0o700, b[0]: 0o700, filepath.Join(b[0], "oneshot-after.sh"): 0o700, filepath.Join(b[0], "oneshot-before.sh"): 0o755} {
+				if fi, err := os.Stat(p); err != nil || fi.Mode().Perm() != want {
+					t.Errorf("%s: want mode %o, got %v %v", p, want, fi, err)
+				}
+			}
 		})
+	}
+}
+
+// Finder's .DS_Store and a temporary file of a killed older install are no edit.
+func TestInstallIgnoresStrayFiles(t *testing.T) {
+	t.Setenv("HORDE_HOME", t.TempDir())
+	binDir, claudeDir := outsideClone(t)
+	dst := filepath.Join(claudeDir, "skills", "delegate")
+	installOK(t, binDir, claudeDir)
+	testkit.Write(t, filepath.Join(dst, ".DS_Store"), "x")
+	if out := installOK(t, binDir, claudeDir); !strings.Contains(out, "skill up to date") {
+		t.Errorf("a stray file makes the copy look old:\n%s", out)
+	}
+	testkit.Write(t, filepath.Join(dst, ".horde-tmp-1-2"), "x")
+	olderSkill(t, dst)
+	installOK(t, binDir, claudeDir)
+	wantCurrentSkill(t, dst)
+	if b := skillBackups(t); len(b) != 0 {
+		t.Errorf("backed up as an edit: %v", b)
+	}
+}
+
+// Killed between the renames, .delegate-old is the only copy: an install that then fails must put it back, not lose it.
+func TestInstallKeepsTheOnlyCopyWhenItFails(t *testing.T) {
+	t.Setenv("HORDE_HOME", t.TempDir())
+	binDir, claudeDir := outsideClone(t)
+	dst := filepath.Join(claudeDir, "skills", "delegate")
+	installOK(t, binDir, claudeDir)
+	olderSkill(t, dst)
+	if err := os.Rename(dst, filepath.Join(filepath.Dir(dst), ".delegate-old")); err != nil {
+		t.Fatal(err)
+	}
+	stuck := filepath.Join(filepath.Dir(dst), ".delegate-new", "stuck") // cannot be removed: the new copy has no place
+	if err := os.MkdirAll(stuck, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, filepath.Join(stuck, "f"), "x")
+	if err := os.Chmod(stuck, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(stuck, 0o755) })
+	if code, out, errb := runInstallT(t, "--dir", binDir, "--claude-dir", claudeDir); code != 1 {
+		t.Fatalf("exit %d, stdout=%q stderr=%q", code, out, errb)
+	}
+	if got, err := os.ReadFile(filepath.Join(dst, "SKILL.md")); string(got) != "old version\n" {
+		t.Errorf("the only copy is lost: %q %v", got, err)
+	}
+}
+
+// A backup that cannot be made whole is removed, and the edited skill stays.
+func TestInstallKeepsAnEditItCannotCopy(t *testing.T) {
+	t.Setenv("HORDE_HOME", t.TempDir())
+	binDir, claudeDir := outsideClone(t)
+	dst := filepath.Join(claudeDir, "skills", "delegate")
+	installOK(t, binDir, claudeDir)
+	secret := filepath.Join(dst, "unreadable")
+	testkit.Write(t, secret, "x")
+	if err := os.Chmod(secret, 0); err != nil {
+		t.Fatal(err)
+	}
+	if code, out, errb := runInstallT(t, "--dir", binDir, "--claude-dir", claudeDir); code != 1 || !strings.Contains(errb, "so it stays") {
+		t.Errorf("exit %d, stdout=%q stderr=%q", code, out, errb)
+	}
+	if _, err := os.Stat(secret); err != nil {
+		t.Error(err)
+	}
+	if b := skillBackups(t); len(b) != 0 {
+		t.Errorf("half a backup is left: %v", b)
 	}
 }
 
