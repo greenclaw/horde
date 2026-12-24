@@ -182,7 +182,7 @@ func TestAwaitingTakesTheClaimsRun(t *testing.T) {
 		"docs":                   {"docs", claimed, "", "", only},
 		"fail on the claim":      {"lint", next, "", claimed, only},
 		"fail on an earlier tip": {"lint", next, "", tip, only},
-		"fail before the claim":  {"lint", claimed, "", old, proven},
+		"fail before the claim":  {"lint", claimed, "", old, only},
 	} {
 		g := &gateRun{dir: t.TempDir(), tree: tree, head: c.head, claimed: claimed, regenTo: c.regenTo}
 		rec := PreshipRecord{}
