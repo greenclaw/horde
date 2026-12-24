@@ -99,7 +99,7 @@ Horde also needs the programs below. `horde install` names each one it does not 
 | Claude Code hook | Command | What it does |
 |---|---|---|
 | `SessionStart` | `horde hook session-start` | points a session in a Horde repository to `.horde/HORDE.md` |
-| `PreToolUse` (Agent) | `horde hook pre-tool` | in a Horde repository, refuses an Agent call that names a brief under `.horde/tasks/`, or whose type the profile lists in `Executor agent types`, without a model or with an incomplete brief or an ended task; every other call passes |
+| `PreToolUse` (Agent) | `horde hook pre-tool` | in a Horde repository, refuses an Agent call that starts an executor (its prompt has the launch form's `Brief: <path>/brief.md`, or the profile lists its type in `Executor agent types`) without a model, or with a missing or incomplete brief or an ended task; every other call passes, one that only cites a brief included |
 | `PostToolUse`, `PostToolUseFailure` (Bash) | `horde hook post-tool` | records each command and its exit in a per-session ledger |
 | `Stop`, `SubagentStop` | `horde hook stop` | refuses an executor's claim of completion without a valid report |
 

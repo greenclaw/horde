@@ -51,7 +51,7 @@ type BriefInfo struct {
 	Methodology    string
 	HasStageOwners bool
 	HasDoneWhen    bool
-	unpicked       []string // keys of Run config and Stage owners that still offer alternatives, Model and Effort excluded
+	unpicked       []string // keys of Run config and Stage owners that still offer the template's alternatives (unpickedKey)
 }
 
 type doneItem struct {
@@ -86,7 +86,9 @@ func ParseBrief(path string) (BriefInfo, error) {
 			continue
 		}
 		if section == "Run config" || section == "Stage owners" {
-			b.unpicked = append(b.unpicked, unpickedKeys(line)...)
+			if key := unpickedKey(section, line); key != "" {
+				b.unpicked = append(b.unpicked, key)
+			}
 		}
 		switch section {
 		case "Run config":
@@ -119,23 +121,38 @@ func ParseBrief(path string) (BriefInfo, error) {
 }
 
 var (
-	quotedRe  = regexp.MustCompile("<!--.*?-->|`[^`]*`") // a comment or a command: its | is no alternative
-	nextKeyRe = regexp.MustCompile(`[ \t]{2,}([A-Z][A-Za-z-]*:)`)
+	// quotedRe is a comment, a command or a note in parentheses: its | is no alternative
+	quotedRe = regexp.MustCompile("<!--.*?-->|`[^`]*`|\\([^()]*\\)")
+	// choiceRe holds, per key whose template value offers alternatives, how each of them starts (templates/brief.md)
+	choiceRe = map[string]*regexp.Regexp{
+		"Mode":         regexp.MustCompile(`^(?:session|subagent)\b`),
+		"Isolation":    regexp.MustCompile(`^(?:own|lead's)\b`),
+		"Commit":       regexp.MustCompile(`^(?:own|none)\b`),
+		"Budget":       regexp.MustCompile(`^(?:none\b|<)`),
+		"Stage owners": regexp.MustCompile(`^(?:lead|executor|none)\b`), // every line of the section
+	}
 )
 
-// unpickedKeys are the keys of one brief line whose value still offers alternatives (" | "). A line may hold several
-// "Key: value" pairs, two spaces apart. Model and Effort are left out: horde launch takes them from its flags, and an
-// Agent call carries its own model.
-func unpickedKeys(line string) []string {
-	var keys []string
-	for _, pair := range strings.Split(nextKeyRe.ReplaceAllString(quotedRe.ReplaceAllString(line, ""), "\n$1"), "\n") {
-		key, value, ok := strings.Cut(pair, ":")
-		key = strings.Trim(key, " \t-*")
-		if ok && strings.Contains(value, " | ") && key != "Model" && key != "Effort" {
-			keys = append(keys, key)
+// unpickedKey is the key of a Run config or Stage owners line that still offers the template's alternatives, else "".
+// Every side of a " | " must start as one of them: a sentence that holds a | passes. Methodology is checked by Problem;
+// Model and Effort are not checked here: horde launch takes them from its flags, and an Agent call carries its own model.
+func unpickedKey(section, line string) string {
+	key, value, ok := strings.Cut(quotedRe.ReplaceAllString(line, ""), ":")
+	key = strings.Trim(key, " \t-*")
+	choice := choiceRe[key]
+	if section == "Stage owners" {
+		choice = choiceRe[section]
+	}
+	sides := strings.Split(value, " | ")
+	if !ok || choice == nil || len(sides) < 2 {
+		return ""
+	}
+	for _, side := range sides {
+		if !choice.MatchString(strings.TrimSpace(side)) {
+			return ""
 		}
 	}
-	return keys
+	return key
 }
 
 // Problem is the first thing that keeps an executor from starting on the brief, "" when it is in order. horde launch,

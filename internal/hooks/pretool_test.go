@@ -51,8 +51,11 @@ func TestPreToolWhichCallsAreExecutors(t *testing.T) {
 		{"none", "", "find x", ""},
 		{"none yet", "none", "find x", ""},
 		{"none", "Explore", "Task T1: go. Brief: BRIEF", "no model"},
-		{"none", "Explore", "read .horde/tasks/<ID>/brief.md", ""},
-		{"none", "Explore", "read docs/brief.md", ""},
+		{"none", "Explore", "Task T1: go. **Brief:** `BRIEF`", "no model"},
+		{"none", "Explore", "Review the diff. Brief (the spec): BRIEF", ""},
+		{"none", "Explore", "Check BRIEF against the code", ""},
+		{"none", "Explore", "Brief: read docs/a.md, then BRIEF", ""},
+		{"none", "Explore", "Brief: /docs/a.md, then BRIEF", ""},
 		{"TODO, e.g. implementer", "implementer", "go", ""},
 		{"implementer", "implementer", "go", "no model"},
 		{"`other`, implementer (small fixes)", "implementer", "go", "no model"},
@@ -79,19 +82,32 @@ func TestPreToolBrief(t *testing.T) {
 		want    string
 	}{
 		"complete":           {"Task T1: go. Brief: BRIEF", nil, ""},
-		"Brief: no space":    {"Task T1: go. Brief:**BRIEF**.", nil, ""},
-		"link":               {"[brief](BRIEF)", nil, ""},
+		"no space, bold":     {"Task T1: go. Brief:**BRIEF**.", nil, ""},
+		"link":               {"Brief: [brief](BRIEF)", nil, ""},
 		"relative":           {"Brief: .horde/tasks/T1/brief.md", nil, ""},
-		"second is complete": {"see .horde/tasks/T9/brief.md and BRIEF", nil, ""},
-		"no brief":           {"go", nil, "names no brief"},
+		"other as context":   {"Task T1: go. Brief: BRIEF. Context: .horde/tasks/T3/brief.md", nil, ""},
+		"every line counts":  {"Brief: BRIEF\nBrief: .horde/tasks/T3/brief.md", nil, "Methodology"},
+		"no brief":           {"go", nil, "no \"Brief: <path>\" line"},
+		"only cited":         {"go, see BRIEF", nil, "no \"Brief: <path>\" line"},
 		"missing file":       {"Brief: .horde/tasks/T9/brief.md", nil, ".horde/tasks/T9/brief.md does not exist"},
-		"methodology":        {"BRIEF", []string{"Methodology: dev", "Methodology: dev | research"}, "Methodology"},
-		"stage owners":       {"BRIEF", []string{"## Stage owners", "## Owners"}, "Stage owners"},
-		"done when":          {"BRIEF", []string{"## Done when", "## Checks"}, "Done when"},
-		"alternative": {"BRIEF", []string{"Mode: subagent", "Mode: session | subagent", "executor   <!--", "lead | executor   <!--"},
+		"shell variable":     {"Brief: $MAIN/.horde/tasks/T1/brief.md", nil, "$MAIN/.horde/tasks/T1/brief.md does not exist"},
+		"home directory":     {"Brief: ~/.horde/tasks/T1/brief.md", nil, "does not exist"},
+		"setup with a pipe":  {"Brief: BRIEF", []string{"Setup: `a | b`", "Setup: a | tee log"}, ""},
+		"pipe in a note":     {"Brief: BRIEF", []string{"executor   <!--", "executor (every lead | none line)   <!--"}, ""},
+		"pipe in a sentence": {"Brief: BRIEF", []string{"executor   <!--", "executor, checks a | b lines   <!--"}, ""},
+		"methodology":        {"Brief: BRIEF", []string{"Methodology: dev", "Methodology: dev | research"}, "Methodology"},
+		"stage owners":       {"Brief: BRIEF", []string{"## Stage owners", "## Owners"}, "Stage owners"},
+		"done when":          {"Brief: BRIEF", []string{"## Done when", "## Checks"}, "Done when"},
+		"alternative": {"Brief: BRIEF", []string{"Mode: subagent", "Mode: session | subagent", "executor   <!--", "lead | executor   <!--"},
 			"alternatives for Mode, Implement"},
 	} {
 		mainDir, brief := preToolRepo(t, "implementer", c.replace...)
+		for id, text := range map[string]string{"T3": "# Task T3: a draft\n"} {
+			if err := os.MkdirAll(filepath.Join(mainDir, ".horde", "tasks", id), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			testkit.Write(t, filepath.Join(mainDir, ".horde", "tasks", id, "brief.md"), text)
+		}
 		in := map[string]any{"subagent_type": "implementer", "model": "sonnet", "prompt": strings.ReplaceAll(c.prompt, "BRIEF", brief)}
 		if got := preToolDeny(t, mainDir, in); (got == "") != (c.want == "") || !strings.Contains(got, c.want) {
 			t.Errorf("%s: %q", name, got)
@@ -99,9 +115,12 @@ func TestPreToolBrief(t *testing.T) {
 	}
 }
 
-// An unlisted type may be asked to write a brief that is not there yet.
-func TestPreToolUnlistedTypeWithAMissingBriefPasses(t *testing.T) {
+// A launch form with a wrong path would start the executor blind, whatever its type.
+func TestPreToolUnlistedTypeWithAMissingBrief(t *testing.T) {
 	mainDir, _ := preToolRepo(t, "none")
+	if got := preToolDeny(t, mainDir, map[string]any{"model": "opus", "prompt": "Task T9: go. Brief: /no/such/brief.md"}); !strings.Contains(got, "/no/such/brief.md does not exist") {
+		t.Error(got)
+	}
 	if got := preToolDeny(t, mainDir, map[string]any{"model": "opus", "prompt": "write .horde/tasks/T9/brief.md"}); got != "" {
 		t.Error(got)
 	}
@@ -127,9 +146,12 @@ func TestPreToolEndedTask(t *testing.T) {
 	} {
 		mainDir, brief := preToolRepo(t, "none")
 		testkit.Write(t, filepath.Join(filepath.Dir(brief), file), c.body)
-		got := preToolDeny(t, mainDir, map[string]any{"model": "opus", "prompt": brief})
+		got := preToolDeny(t, mainDir, map[string]any{"model": "opus", "prompt": "Brief: " + brief})
 		if (got == "") != (c.want == "") || !strings.Contains(got, c.want) {
 			t.Errorf("%s: %q", file, got)
+		}
+		if got := preToolDeny(t, mainDir, map[string]any{"prompt": "Review the diff against " + brief}); got != "" {
+			t.Errorf("%s: a citation is refused: %q", file, got)
 		}
 	}
 }
@@ -160,24 +182,26 @@ func TestPreToolModelPinnedByTheDefinition(t *testing.T) {
 	if err := os.Symlink(filepath.Join(claude, "shared"), filepath.Join(mainDir, "sub", ".claude", "agents")); err != nil {
 		t.Fatal(err)
 	}
-	if got := preToolDeny(t, filepath.Join(mainDir, "sub"), map[string]any{"subagent_type": "linked", "prompt": brief}); got != "" {
+	if got := preToolDeny(t, filepath.Join(mainDir, "sub"), map[string]any{"subagent_type": "linked", "prompt": "Brief: " + brief}); got != "" {
 		t.Errorf("linked agents directory: %q", got)
 	}
-	for agent, pass := range map[string]bool{"pinned": true, "file": false, "inherits": false, "user": true, "bare": false, "plug:impl": true, "impl": false, "unknown": false} {
-		got := preToolDeny(t, mainDir, map[string]any{"subagent_type": agent, "prompt": brief})
+	put(def("two", "opus"), claude, "plugins", "cache", "market", "plug", "1.0", "agents", "two.md")
+	put("---\nname: two\n---\n", claude, "plugins", "cache", "market", "plug", "2.0", "agents", "two.md")
+	for agent, pass := range map[string]bool{"plug:two": false, "pinned": true, "file": false, "inherits": false, "user": true, "bare": false, "plug:impl": true, "impl": false, "unknown": false} {
+		got := preToolDeny(t, mainDir, map[string]any{"subagent_type": agent, "prompt": "Brief: " + brief})
 		if pass != (got == "") || !pass && !strings.Contains(got, "no model") {
 			t.Errorf("%s: %q", agent, got)
 		}
 	}
 	t.Setenv("CLAUDE_CODE_SUBAGENT_MODEL_FORCE", "1") // Claude Code then takes no model from a call at all
-	if got := preToolDeny(t, mainDir, map[string]any{"subagent_type": "unknown", "prompt": brief}); got != "" {
+	if got := preToolDeny(t, mainDir, map[string]any{"subagent_type": "unknown", "prompt": "Brief: " + brief}); got != "" {
 		t.Error(got)
 	}
 }
 
 func TestPreToolLeavesOtherCallsAlone(t *testing.T) {
 	mainDir, brief := preToolRepo(t, "general-purpose")
-	if got := preToolDeny(t, t.TempDir(), map[string]any{"prompt": brief}); got != "" {
+	if got := preToolDeny(t, t.TempDir(), map[string]any{"prompt": "Brief: " + brief}); got != "" {
 		t.Errorf("outside a horde repository: %q", got)
 	}
 	for _, ev := range []map[string]any{

@@ -65,7 +65,7 @@ func TestPreToolGuardEndToEnd(t *testing.T) {
 	}
 	testkit.Write(t, profile, listed)
 	denied(call(map[string]any{"subagent_type": "implementer", "prompt": line}), "model")
-	denied(call(map[string]any{"subagent_type": "implementer", "prompt": "go", "model": "sonnet"}), "names no brief")
+	denied(call(map[string]any{"subagent_type": "implementer", "prompt": "go", "model": "sonnet"}), "line")
 	passed(call(map[string]any{"subagent_type": "implementer", "prompt": line, "model": "sonnet"}))
 	passed(call(map[string]any{"subagent_type": "Explore", "prompt": "find the parser"}))
 	if data, err := os.ReadFile(gitLog); err == nil {

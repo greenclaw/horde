@@ -17,8 +17,9 @@ import (
 )
 
 var (
-	// briefPathRe is a path to a task's brief.md in a prompt. A space or a character that prose puts around a path ends it.
-	briefPathRe  = regexp.MustCompile("(?:[^\\s\"'`<>()\\[\\]@*=:,;]*/)?\\.horde/tasks/([A-Za-z0-9][A-Za-z0-9._-]*)/brief\\.md\\b")
+	// briefLineRe is the launch form's "Brief: <path>/brief.md", the path perhaps wrapped in quotes, emphasis or a link.
+	// A brief path anywhere else is a citation. A path with a space is read only from the root on.
+	briefLineRe  = regexp.MustCompile("\\bBrief:(?:[ \\t]*\\[[^\\]\\n]*\\]\\()?[ \\t\"'`*_(\\[]*(/[^\\n]*?/brief\\.md|[^\\s\"'`*()\\[\\]]*/brief\\.md)\\b")
 	agentTypeRe  = regexp.MustCompile(`^[\w:-]+$`)
 	agentFrontRe = regexp.MustCompile(`(?s)\A---\r?\n(.*?)\n---`)
 	agentKeyRe   = regexp.MustCompile(`(?m)^(name|model):[ \t]*["']?([^\s"'#]+)`)
@@ -34,8 +35,9 @@ type preToolOutput struct {
 
 // preTool returns the deny decision for an Agent call that starts an executor without a model or a brief in order, or ""
 // to let the call pass. A call is an executor's when the profile lists its type in "Executor agent types" (no type is
-// general-purpose) or its prompt names a brief under .horde/tasks/. It starts no subprocess and calls no network; an error
-// is what it cannot judge, and RunHook lets that call pass.
+// general-purpose) or its prompt has the launch form's "Brief: <path>/brief.md"; a prompt that only cites a brief (a
+// review, a fact-check) is none. It starts no subprocess and calls no network; an error is what it cannot judge, and
+// RunHook lets that call pass.
 func preTool(ev map[string]any) (string, error) {
 	if repo.Str(ev, "hook_event_name") != "PreToolUse" || repo.Str(ev, "tool_name") != "Agent" {
 		return "", nil
@@ -81,74 +83,68 @@ func executorTypes(profile []byte) []string {
 }
 
 // agentRefusal says what an executor call lacks, "" when nothing or when the call is not an executor's. With several
-// briefs named, one in order is enough. A type the profile does not list may name a brief that is not there: it may be
-// asked to write it.
+// "Brief:" lines every brief must be in order.
 func agentRefusal(input map[string]any, cwd, main string, types []string) (string, error) {
 	agent := repo.Str(input, "subagent_type")
 	if agent == "" {
 		agent = "general-purpose"
 	}
-	prompt := repo.Str(input, "prompt")
-	named := briefPathRe.FindAllStringSubmatch(prompt, -1)
-	listed := slices.Contains(types, agent)
-	if !listed && len(named) == 0 {
+	briefs := briefPaths(repo.Str(input, "prompt"), cwd, main)
+	if len(briefs) == 0 && !slices.Contains(types, agent) {
 		return "", nil
 	}
 	if strings.TrimSpace(repo.Str(input, "model")) == "" && !modelForced() && !modelPinned(agent, cwd) {
 		return fmt.Sprintf("no model is given and agent type %q pins none, so it would run on this session's model. "+
 			"Pass the model parameter (sonnet, opus, haiku), chosen by task class as the delegate skill says.", agent), nil
 	}
-	first := ""
-	for _, m := range named {
-		path := findBrief(m[0], m[1], prompt, cwd, main)
-		if path == "" {
-			continue
+	if len(briefs) == 0 {
+		return fmt.Sprintf("the profile lists agent type %q as an executor and the prompt has no \"Brief: <path>\" line. Write %s with the delegate skill "+
+			"and put \"Task <ID>: implement. Brief: <its absolute path>\" in the prompt.", agent, filepath.Join(main, ".horde", "tasks", "<ID>", "brief.md")), nil
+	}
+	for _, path := range briefs {
+		if !exists(path) {
+			return fmt.Sprintf("brief %s does not exist: write the absolute path of the task's brief.md after \"Brief:\" (~ and variables are not expanded).", path), nil
 		}
-		why := EndedTask(filepath.Dir(path))
-		if why == "" {
-			brief, err := report.ParseBrief(path)
-			if err != nil {
-				return "", err
-			}
-			if why = brief.Problem(); why == "" {
-				return "", nil
-			}
-			why += ". Fix " + path + ", then repeat the call"
+		if why := EndedTask(filepath.Dir(path)); why != "" {
+			return why + ".", nil
 		}
-		if first == "" {
-			first = why + "."
+		brief, err := report.ParseBrief(path)
+		if err != nil {
+			return "", err
+		}
+		if why := brief.Problem(); why != "" {
+			return why + ". Fix " + path + ", then repeat the call.", nil
 		}
 	}
-	if first != "" || !listed {
-		return first, nil
-	}
-	how := fmt.Sprintf("Write %s with the delegate skill and name that path in the prompt.", filepath.Join(main, ".horde", "tasks", "<ID>", "brief.md"))
-	if len(named) > 0 {
-		return fmt.Sprintf("brief %s does not exist. %s", named[0][0], how), nil
-	}
-	return fmt.Sprintf("the profile lists agent type %q as an executor and the prompt names no brief. %s", agent, how), nil
+	return "", nil
 }
 
-// findBrief is the file a brief path in a prompt means, "" when there is none: ~ is the home directory, a relative path
-// starts at the main checkout, else at cwd, and main's own brief written out in full counts whatever its path holds
-// (a space cuts the match short).
-func findBrief(path, id, prompt, cwd, main string) string {
-	candidates := []string{path}
-	if rest, ok := strings.CutPrefix(path, "~/"); ok {
-		home, _ := os.UserHomeDir()
-		candidates = []string{filepath.Join(home, rest)}
-	} else if !filepath.IsAbs(path) {
-		candidates = []string{filepath.Join(main, path), filepath.Join(cwd, path)}
-	}
-	if own := filepath.Join(main, ".horde", "tasks", id, "brief.md"); strings.Contains(prompt, own) {
-		candidates = append(candidates, own)
-	}
-	for _, c := range candidates {
-		if _, err := os.Stat(c); !errors.Is(err, fs.ErrNotExist) {
-			return c
+// briefPaths are the paths behind each "Brief:" of a prompt. A relative one starts at the main checkout, else at cwd. A
+// match that holds a space counts only when the file is there: it may be a sentence that ends in another path.
+func briefPaths(prompt, cwd, main string) []string {
+	var paths []string
+	for _, m := range briefLineRe.FindAllStringSubmatch(prompt, -1) {
+		path := m[1]
+		if strings.ContainsAny(path, " \t") && !exists(path) {
+			continue
 		}
+		if !filepath.IsAbs(path) {
+			for _, dir := range []string{main, cwd} {
+				if exists(filepath.Join(dir, path)) {
+					path = filepath.Join(dir, path)
+					break
+				}
+			}
+		}
+		paths = append(paths, path)
 	}
-	return ""
+	return paths
+}
+
+// exists is false only for a file proven missing: one that cannot be looked at is an error for its reader.
+func exists(path string) bool {
+	_, err := os.Stat(path)
+	return !errors.Is(err, fs.ErrNotExist)
 }
 
 // modelForced: with CLAUDE_CODE_SUBAGENT_MODEL_FORCE on, Claude Code takes no model from an Agent call, so asking for one
@@ -159,13 +155,14 @@ func modelForced() bool {
 }
 
 // modelPinned reports whether the definition of agent type name sets a model of its own. The closest definition counts:
-// .claude/agents from cwd up to the repository root, then the user's; a plugin agent "<plugin>:<name>" is looked up in the
-// plugin cache. Definitions Claude Code gets another way (managed settings, --agents, --add-dir) are not seen: such a call
-// needs the model parameter.
+// .claude/agents from cwd up to the repository root, then the user's. A plugin agent "<plugin>:<name>" is looked up in the
+// plugin cache; which cached version is active is not read, so versions that disagree pin nothing. Definitions Claude Code
+// gets another way (managed settings, --agents, --add-dir) are not seen: such a call needs the model parameter.
 func modelPinned(name, cwd string) bool {
 	claude, _ := repo.ClaudeConfigDir()
 	var dirs []string
-	if plugin, _, ok := strings.Cut(name, ":"); ok {
+	plugin, _, isPlugin := strings.Cut(name, ":")
+	if isPlugin {
 		name = name[strings.LastIndex(name, ":")+1:]
 		dirs, _ = filepath.Glob(filepath.Join(claude, "plugins", "cache", "*", plugin, "*", "agents"))
 	} else {
@@ -177,15 +174,20 @@ func modelPinned(name, cwd string) bool {
 		}
 		dirs = append(dirs, filepath.Join(claude, "agents"))
 	}
+	var models []string
 	for _, dir := range dirs {
 		if real, err := filepath.EvalSymlinks(dir); err == nil { // WalkDir does not follow a linked root
 			dir = real
 		}
 		if model, ok := definedModel(dir, name); ok {
-			return model != "" && model != "inherit"
+			models = append(models, model)
+			if !isPlugin {
+				break
+			}
 		}
 	}
-	return false
+	models = slices.Compact(models)
+	return len(models) == 1 && models[0] != "" && models[0] != "inherit"
 }
 
 // definedModel is the model of the definition named name anywhere under dir; ok is false when there is none. The
