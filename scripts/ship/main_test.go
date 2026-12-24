@@ -31,7 +31,8 @@ case "$*" in
   n=$(cat "$FAKE_DIR/mn" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$FAKE_DIR/mn"
   set -- $FAKE_MERGEABLE; [ $n -gt $# ] && n=$#; eval m=\${$n}
   s=CLEAN; [ "$m" = CONFLICTING ] && s=DIRTY
-  case "$m" in FAIL) exit 1;; GARBAGE) echo "not json";; *) echo "{\"mergeable\":\"$m\",\"mergeStateStatus\":\"$s\"}";; esac;;
+  case "$m" in FAIL) exit 1;; GARBAGE) echo "not json";; *) set -- $FAKE_VIEW_HEAD; i=$(cat "$FAKE_DIR/mn"); [ $i -gt $# ] && i=$#; eval h=\${$i}
+    echo "{\"mergeable\":\"$m\",\"mergeStateStatus\":\"$s\",\"headRefOid\":\"$h\"}";; esac;;
 "repo view"*) [ -n "$FAKE_REPO_FAIL" ] && exit 1; echo "${FAKE_REPO:-o/r}";;
 *"--json state"*) [ -n "$FAKE_NET_FAIL" ] && exit 1
   if [ -n "$FAKE_STATE_SEQ" ]; then
@@ -141,6 +142,7 @@ func newRig(t *testing.T) *rig {
 	t.Setenv("FAKE_MERGE_OUT", "")
 	t.Setenv("FAKE_MERGE_ERR", "")
 	t.Setenv("FAKE_MERGEABLE", "MERGEABLE") // successive answers of the mergeable view, space-separated; the last repeats
+	t.Setenv("FAKE_VIEW_HEAD", prHead)      // the head each of those answers is about, likewise
 	t.Setenv("FAKE_SHA", "abc1234def0000000000000000000000000000ab")
 	t.Setenv("FAKE_REPO", "")
 	t.Setenv("FAKE_SHA_LATE", "") // the number of first mergeCommit answers that are empty
@@ -1054,13 +1056,13 @@ func TestOriginMainAheadOfTheMergeCommit(t *testing.T) {
 	}
 }
 
-// A PR that conflicts with its base stops at once: no checks wait, no merge, exit 3 like the other "nothing merged" ends.
+// A PR that conflicts with its base stops at once: no tests (pr:#362: 13 minutes of them, 2026-12-24), no checks wait, no merge, exit 3 like the other "nothing merged" ends.
 func TestConflictingPRStopsBeforeTheWait(t *testing.T) {
 	r := newRig(t)
 	t.Setenv("FAKE_MERGEABLE", "CONFLICTING")
 	r.checks(`[]`)
 	out := r.do(3, "PR CONFLICTS WITH BASE")
-	if r.count("gh pr merge") != 0 || r.count("gh pr checks") != 0 || len(r.sleeps) != 0 {
+	if r.count("gh pr merge") != 0 || r.count("gh pr checks") != 0 || r.count("make") != 0 || len(r.sleeps) != 1 { // the one re-read
 		t.Errorf("sleeps %v, calls:\n%s", r.sleeps, strings.Join(r.calls(), "\n"))
 	}
 	if !strings.Contains(out, "DIRTY") || !strings.Contains(out, "ship: pr:#7 is CONFLICTING") {
@@ -1068,10 +1070,42 @@ func TestConflictingPRStopsBeforeTheWait(t *testing.T) {
 	}
 }
 
+// GitHub still computing at first is waited for before the tests, and its CONFLICTING then starts none.
+func TestConflictAfterUnknownStopsBeforeTheTests(t *testing.T) {
+	r := newRig(t)
+	t.Setenv("FAKE_MERGEABLE", "UNKNOWN FAIL UNKNOWN CONFLICTING")
+	r.do(3, "PR CONFLICTS WITH BASE")
+	if r.count("make") != 0 || r.count("gh pr checks") != 0 || len(r.sleeps) != 4 {
+		t.Errorf("sleeps %v, calls:\n%s", r.sleeps, strings.Join(r.calls(), "\n"))
+	}
+}
+
+// Right after a push GitHub may still answer for the head before it: one CONFLICTING before the tests is read again.
+func TestOneStaleConflictBeforeTheTestsIsReadAgain(t *testing.T) {
+	r := newRig(t)
+	t.Setenv("FAKE_MERGEABLE", "CONFLICTING UNKNOWN MERGEABLE")
+	r.do(0, "DONE")
+	if r.count("gh pr merge") != 1 || len(r.sleeps) != 2 {
+		t.Errorf("sleeps %v, calls:\n%s", r.sleeps, strings.Join(r.calls(), "\n"))
+	}
+}
+
+// A CONFLICTING about another head than the one being shipped is no answer yet: waited for as UNKNOWN.
+func TestConflictOfAnotherHeadBeforeTheTestsIsNoAnswer(t *testing.T) {
+	r := newRig(t)
+	other := strings.Repeat("2", 40)
+	t.Setenv("FAKE_MERGEABLE", "CONFLICTING CONFLICTING CONFLICTING MERGEABLE")
+	t.Setenv("FAKE_VIEW_HEAD", other+" "+other+" "+other+" "+prHead)
+	r.do(0, "DONE")
+	if r.count("gh pr merge") != 1 || len(r.sleeps) != 3 {
+		t.Errorf("sleeps %v, calls:\n%s", r.sleeps, strings.Join(r.calls(), "\n"))
+	}
+}
+
 // The base moved while the checks ran: the conflict ends the wait at the poll that sees it.
 func TestConflictDuringTheWaitStopsIt(t *testing.T) {
 	r := newRig(t)
-	t.Setenv("FAKE_MERGEABLE", "MERGEABLE MERGEABLE CONFLICTING")
+	t.Setenv("FAKE_MERGEABLE", "MERGEABLE MERGEABLE MERGEABLE CONFLICTING") // the first is read before the tests
 	r.checks(`[{"name":"a","state":"PENDING","bucket":"pending"}]`)
 	r.do(3, "PR CONFLICTS WITH BASE")
 	if r.count("gh pr merge") != 0 || r.count("gh pr checks") != 2 || len(r.sleeps) != 2 {
@@ -1079,16 +1113,20 @@ func TestConflictDuringTheWaitStopsIt(t *testing.T) {
 	}
 }
 
-// UNKNOWN is GitHub still computing: not a conflict, re-read each poll; still UNKNOWN at green merges as before.
+// UNKNOWN is GitHub still computing: not a conflict, re-read each poll, at most maxFailures times before the tests; still
+// UNKNOWN at green merges as before.
 func TestUnknownMergeableIsNotAConflict(t *testing.T) {
 	p := `[{"name":"a","state":"PENDING","bucket":"pending"}]`
-	for name, m := range map[string]string{"then mergeable": "UNKNOWN UNKNOWN MERGEABLE", "unknown to the end": "UNKNOWN"} {
+	for name, c := range map[string]struct {
+		m     string
+		views int // before the tests, then one for each of the three polls of the checks
+	}{"then mergeable": {"UNKNOWN UNKNOWN MERGEABLE", 3 + 3}, "unknown to the end": {"UNKNOWN", maxFailures + 3}} {
 		t.Run(name, func(t *testing.T) {
 			r := newRig(t)
-			t.Setenv("FAKE_MERGEABLE", m)
+			t.Setenv("FAKE_MERGEABLE", c.m)
 			r.checks(p, p, `[{"name":"a","state":"SUCCESS","bucket":"pass"}]`)
 			r.do(0, "DONE")
-			if r.count("gh pr view 7 -R o/r --json mergeable,mergeStateStatus") != 3 || r.count("gh pr merge") != 1 {
+			if r.count("gh pr view 7 -R o/r --json mergeable,mergeStateStatus") != c.views || r.count("gh pr merge") != 1 {
 				t.Errorf("calls:\n%s", strings.Join(r.calls(), "\n"))
 			}
 		})
@@ -1097,7 +1135,7 @@ func TestUnknownMergeableIsNotAConflict(t *testing.T) {
 
 // An unreadable mergeable view is never a pass: five in a row is GH UNREACHABLE, a readable answer resets the count.
 func TestUnreadableMergeableView(t *testing.T) {
-	for name, m := range map[string]string{"failing": "FAIL", "not json": "GARBAGE", "empty": "''"} {
+	for name, m := range map[string]string{"failing": "FAIL", "not json": "GARBAGE", "empty": "''", "failing after the tests": "MERGEABLE FAIL"} {
 		t.Run(name, func(t *testing.T) {
 			r := newRig(t)
 			if m == "''" {
@@ -1106,18 +1144,22 @@ func TestUnreadableMergeableView(t *testing.T) {
 				t.Setenv("FAKE_MERGEABLE", m)
 			}
 			r.do(3, "GH UNREACHABLE")
-			if r.count("gh pr view 7 -R o/r --json mergeable") != 5 || r.count("gh pr merge") != 0 {
+			views, tests := 5, 0
+			if strings.HasPrefix(m, "MERGEABLE") {
+				views, tests = 6, 1
+			}
+			if r.count("gh pr view 7 -R o/r --json mergeable") != views || r.count("make") != tests || r.count("gh pr merge") != 0 {
 				t.Errorf("calls:\n%s", strings.Join(r.calls(), "\n"))
 			}
 		})
 	}
 	// a readable answer between two runs of four failures resets the count: ten polls, then green
 	r := newRig(t)
-	t.Setenv("FAKE_MERGEABLE", "FAIL FAIL FAIL FAIL MERGEABLE FAIL FAIL FAIL FAIL MERGEABLE")
+	t.Setenv("FAKE_MERGEABLE", "MERGEABLE FAIL FAIL FAIL FAIL MERGEABLE FAIL FAIL FAIL FAIL MERGEABLE")
 	p := `[{"name":"a","state":"PENDING","bucket":"pending"}]`
 	r.checks(p, p, p, p, p, p, p, p, p, `[{"name":"a","state":"SUCCESS","bucket":"pass"}]`)
 	r.do(0, "DONE")
-	if r.count("gh pr view 7 -R o/r --json mergeable") != 10 || r.count("gh pr merge") != 1 {
+	if r.count("gh pr view 7 -R o/r --json mergeable") != 11 || r.count("gh pr merge") != 1 {
 		t.Errorf("calls:\n%s", strings.Join(r.calls(), "\n"))
 	}
 }
@@ -1125,7 +1167,7 @@ func TestUnreadableMergeableView(t *testing.T) {
 // A view outage must not hide a real failure of the checks behind GH UNREACHABLE.
 func TestUnreadableViewStillShowsFailedChecks(t *testing.T) {
 	r := newRig(t)
-	t.Setenv("FAKE_MERGEABLE", "FAIL")
+	t.Setenv("FAKE_MERGEABLE", "MERGEABLE FAIL")
 	r.checks(`[{"name":"a","state":"FAILURE","bucket":"fail"}]`)
 	r.do(2, "CHECKS FAILED")
 	if r.count("gh pr merge") != 0 {

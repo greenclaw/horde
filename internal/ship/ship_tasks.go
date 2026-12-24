@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/greenclaw/horde/internal/deck"
+	"github.com/greenclaw/horde/internal/gate"
 	"github.com/greenclaw/horde/internal/repo"
 	"github.com/greenclaw/horde/internal/report"
 )
@@ -157,6 +158,9 @@ func shipCheck(arg string, stdout, stderr io.Writer) int {
 			return notAccepted(stdout, "task "+t.id+": "+why)
 		}
 	} else {
+		if why, err := gate.ExtraBasesRefusal(t.main, t.base, t.tip); why != "" || err != nil {
+			return notAccepted(stdout, "task "+t.id+": "+cmp.Or(why, fmt.Sprint(err)))
+		}
 		if why, err := checkText(t); why != "" || err != nil {
 			return notAccepted(stdout, "task "+t.id+": "+cmp.Or(why, fmt.Sprint(err)))
 		}
@@ -339,6 +343,9 @@ func shipOpen(arg string, keep bool, stdout, stderr io.Writer) int {
 	if reserved == mergeCommand { // ship_merge.go
 		printLines(stdout, "", t.checkNotes) // with pr-merge RunShip prints them
 		return openRecordsBeforeDone([]string{t.dir}, stdout, stderr, func(w io.Writer) int { return shipMerge(t, keep, w, stderr) })
+	}
+	if why, err := gate.ExtraBasesRefusal(t.main, t.base, t.tip); why != "" || err != nil {
+		return notAccepted(stdout, "task "+t.id+": "+cmp.Or(why, fmt.Sprint(err)))
 	}
 	pr, err := pushAndOpen(t.main, t.branch, t.base, t.title, prBody(t), nil)
 	var merged mergedPR
