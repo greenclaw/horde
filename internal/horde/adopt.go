@@ -83,7 +83,7 @@ func runAdopt(args []string, stdout, stderr io.Writer) int {
 	if !ok || !repo.SamePath(task, filepath.Join(main, ".horde", "tasks", id)) {
 		return refuse("task dir is not under .horde/tasks")
 	}
-	if msg := endedTask(task); msg != "" {
+	if msg := hooks.EndedTask(task); msg != "" {
 		return refuse("%s", msg)
 	}
 	briefPath := filepath.Join(task, "brief.md")
@@ -91,15 +91,8 @@ func runAdopt(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return refuse("%v", err)
 	}
-	switch {
-	case brief.Methodology == "" || strings.Contains(brief.Methodology, " | "):
-		return refuse("brief Methodology must have one chosen value")
-	case !brief.HasStageOwners:
-		return refuse("brief has no ## Stage owners section")
-	case !brief.HasDoneWhen:
-		return refuse("brief has no ## Done when section")
-	case brief.Placeholder() != "":
-		return refuse("brief Done when: command check holds a placeholder (%s): write real values, or make the line a \"- Behaviour: ...\" line", brief.Placeholder())
+	if why := brief.Problem(); why != "" {
+		return refuse("%s", why)
 	}
 	briefText, err := os.ReadFile(briefPath)
 	if err != nil {

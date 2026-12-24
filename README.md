@@ -91,20 +91,21 @@ Horde also needs the programs below. `horde install` names each one it does not 
 | [agent-deck](https://github.com/asheshgoplani/agent-deck), tmux | launching and messaging executor sessions |
 | sqlite3 | only for `horde status` on Antigravity executors |
 
-`horde install` writes the `delegate` skill to `<claude dir>/skills/delegate` and merges the five hooks below into `<claude dir>/settings.json` (`<claude dir>` is `--claude-dir`, else `$CLAUDE_CONFIG_DIR`, else `~/.claude`). A binary that is not on your `PATH` is copied to `~/.local/bin` (or `--dir`). Your other settings and hooks stay, a changed settings file is backed up next to it first, and a skill you edited is left alone. It writes no settings, and prints the hooks instead, with `--print-only`, when the settings file is not a JSON object, and when your managed settings set `allowManagedHooksOnly`.
+`horde install` writes the `delegate` skill to `<claude dir>/skills/delegate` and merges the six hooks below into `<claude dir>/settings.json` (`<claude dir>` is `--claude-dir`, else `$CLAUDE_CONFIG_DIR`, else `~/.claude`). A binary that is not on your `PATH` is copied to `~/.local/bin` (or `--dir`). Your other settings and hooks stay, a changed settings file is backed up next to it first, and a skill you edited is left alone. It writes no settings, and prints the hooks instead, with `--print-only`, when the settings file is not a JSON object, and when your managed settings set `allowManagedHooksOnly`.
 
 <details>
-<summary>The five hooks it registers</summary>
+<summary>The six hooks it registers</summary>
 
 | Claude Code hook | Command | What it does |
 |---|---|---|
 | `SessionStart` | `horde hook session-start` | points a session in a Horde repository to `.horde/HORDE.md` |
+| `PreToolUse` (Agent) | `horde hook pre-tool` | in a Horde repository, refuses an Agent call that starts an executor (its prompt has the launch form's `Brief: <path>/brief.md`, or the profile lists its type in `Executor agent types`) without a model, or with a missing or incomplete brief or an ended task; every other call passes, one that only cites a brief included |
 | `PostToolUse`, `PostToolUseFailure` (Bash) | `horde hook post-tool` | records each command and its exit in a per-session ledger |
 | `Stop`, `SubagentStop` | `horde hook stop` | refuses an executor's claim of completion without a valid report |
 
 </details>
 
-A hook never fails a session: its handler swallows its own errors and exits 0, and it prints only a stop decision or the session-start pointer. The stop check runs only for a session launched as an executor whose last message claims completion.
+A hook never fails a session: its handler swallows its own errors and exits 0, and it prints only a refused Agent call, a stop decision or the session-start pointer. An Agent call it cannot judge passes, with one line on stderr. The stop check runs only for a session launched as an executor whose last message claims completion.
 
 ## Quick start
 
@@ -162,7 +163,7 @@ From Launch on, the lead session runs these. `<task>` is a task directory such a
 | | `horde profile set <key> <value>` | sets one key of `.horde/profile.md`; a key that widens what an agent may do or run (`Docker`, `Post-accept paths`, `Regenerable`, `Ship command`, `Code dirs`, `Open dirs`) asks you first, in a window |
 | | `horde spawn <repo dir> --message-file <file>` | starts the dispatcher of another repository you allowed, or with `--session <title>` a stopped session there; `--restart` restarts a live idle one with fresh settings |
 | | `horde version` | the release or commit the binary was built from |
-| | `horde hook post-tool\|stop\|session-start` | called by Claude Code hooks, not by you |
+| | `horde hook pre-tool\|post-tool\|stop\|session-start` | called by Claude Code hooks, not by you |
 
 </details>
 
@@ -175,7 +176,7 @@ From Launch on, the lead session runs these. `<task>` is a task directory such a
 
 ## Status
 
-Horde is early. It is built around one developer's setup: macOS, Claude Code, agent-deck and GitHub. The `--plist` options print macOS LaunchAgents. The hook that blocks a launch without a model or a brief lives outside this repository and is not installed by `horde install`. Commands, file formats and templates change without notice.
+Horde is early. It is built around one developer's setup: macOS, Claude Code, agent-deck and GitHub. The `--plist` options print macOS LaunchAgents. No hook of Horde checks a raw `agent-deck launch`; `horde launch` checks the brief and the model itself. Commands, file formats and templates change without notice.
 
 ## Further reading
 
