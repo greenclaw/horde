@@ -5,7 +5,7 @@
 // checks GitHub reports for it (Linux and security), merges it, waits for the CI run of the origin/main commit it installs
 // (not when the pull request's own run already tested those very files), runs the full tests again only when that commit's
 // files are not the ones tested before the merge, installs it from a clean scratch worktree, proves that the installed
-// binary is that commit and lets it refresh the delegate skill (horde install). The macOS run on main (ci-macos.yml) is never waited for: a failure of it is a NOTE at the start
+// binary is that commit and lets it refresh the delegate skill and the review workflows (horde install). The macOS run on main (ci-macos.yml) is never waited for: a failure of it is a NOTE at the start
 // of the next ship. A ship tags nothing: bin/horde-ship --release [--notes-file <file>] [vX.Y.Z] tags origin/main and
 // creates one GitHub release for everything merged since the highest v* tag. The last line is DONE on success. Exit codes:
 // 0 done, 2 a real failure (after the merge, such as MAIN CHECKS FAILED: merged, not installed), 3 nothing merged (GitHub
@@ -306,8 +306,8 @@ func shipRun(args []string, out io.Writer) (code int) {
 		}
 	}
 	pullMain(root, head, want, out)
-	// last: a skills directory that cannot be written stops nothing else
-	say("refreshing the delegate skill (horde install)")
+	// last: a skills or workflows directory that cannot be written stops nothing else
+	say("refreshing the delegate skill and the workflows (horde install)")
 	o, e, c := run(bin, "install")
 	if c != 0 {
 		fmt.Fprint(out, o, e)
@@ -315,7 +315,7 @@ func shipRun(args []string, out io.Writer) (code int) {
 		return fail("INSTALL FAILED (horde install)", 2)
 	}
 	for _, line := range strings.SplitAfter(o, "\n") { // the rest repeats on every ship, such as the hooks for an administrator
-		if strings.HasPrefix(line, "skill ") {
+		if strings.HasPrefix(line, "skill ") || strings.HasPrefix(line, "workflow ") {
 			fmt.Fprint(out, line)
 		}
 	}

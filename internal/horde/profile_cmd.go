@@ -23,14 +23,14 @@ import (
 const profileUsage = "usage: horde profile set <key> <value...>|--value-file <file> [--dir <dir>]\n       a key that needs the owner's yes " + timeoutHint
 
 // profileGuarded are the keys no agent sets on its own word: the owner's yes in a window does (profileAsk), whoever calls.
-// opens is what the window says of the key. Ship command none or merge and Regenerable none run no command,
+// opens is what the window says of the key. Ship command none or merge and Regenerable none run no command (pr-merge merges on GitHub, so it asks),
 // Post-accept paths none and Docker none only narrow: these need no window in the caller's own repository.
 // Dispatcher and Beck are no such keys: horde dispatcher and horde allow set them.
 var profileGuarded = []struct{ key, opens string }{
 	{"Docker", "The names a dispatcher of this repository may stop and remove in Docker: containers and images, and the volumes and networks of task trees. Docker is shared by every project on this machine, and a removed volume cannot be brought back."},
 	{"Post-accept paths", "Changes to these paths made after acceptance ship without a review."},
 	{"Regenerable", "horde gate runs this command outside the dispatcher's sandbox and commits the file it rebuilds."},
-	{"Ship command", "horde ship runs this command outside the dispatcher's sandbox to ship accepted work."},
+	{"Ship command", "horde ship runs this command outside the dispatcher's sandbox to ship accepted work. The value pr-merge is no command: horde itself waits for the checks and merges the accepted pull request on GitHub."},
 	{"Code dirs", "The entries a dispatcher may not write. What is taken out of this list can become open to it."},
 	{"Open dirs", "The entries a dispatcher may write, without an executor or a review."},
 }

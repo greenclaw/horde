@@ -7,7 +7,7 @@ description: Use when about to hand implementation, a fix or research to another
 
 Contract: `.horde/HORDE.md`. Project values: `.horde/profile.md`. Brief form: `.horde/brief-template.md`. This skill turns them into steps.
 
-Four names below are the maintainer's own; horde does not ship them. Not installed here: for the `plan-review-gate` workflow write `Plan critique: none`; for `dev-review-gate` name a fresh reviewer; without the `ultra-dev` or `dev` skill the executor follows the brief's Stage owners itself.
+The `plan-review-gate` and `dev-review-gate` workflows come with `horde install`. The `ultra-dev` and `dev` skills are the maintainer's own; horde does not ship them: without them the executor follows the brief's Stage owners itself.
 
 ## 1. Locate horde
 `MAIN=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")`. All `.horde/` files live in `$MAIN`, even from a worktree.

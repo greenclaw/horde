@@ -6,7 +6,7 @@ CLI router, repository setup, dispatcher sandbox, owner consent windows, cross-p
 
 - `main.go`: CLI router, `init` core, embedded templates (`HORDE.md`, `profile.md`, `brief.md`); `Main`, `run`, `initRepo`, `initRepoAsk`.
 - `repos.go`, `init_profile.go`: `horde init [dir] | --all`, `<data dir>/repos` registry, profile derivation, terminal questions; `runInit`, `initAll`, `beckRefresh`, `register`, `deriveLines`, `topLevelOpen`, `askProfile`.
-- `install.go`, `install_skill.go`, `install_check.go`, `install_settings.go`: `horde install`, binary copy/keep, `delegate` skill install, program checks, user `settings.json` hook merge; `runInstall`, `installSkill`, `checkPrograms`, `planSettings`.
+- `install.go`, `install_skill.go`, `install_check.go`, `install_settings.go`: `horde install`, binary copy/keep, `delegate` skill and review workflow install (`shippedItems`: one list, one set of rules), program checks, user `settings.json` hook merge; `runInstall`, `installShipped`, `checkPrograms`, `planSettings`.
 - `commit.go`, `commit_from.go`: `horde commit`, post-accept edits or `--from <dir>` committed in the task's tree with safe git config; `runCommit`, `planFrom`.
 - `profile_cmd.go`: `horde profile set`, rewrites one profile key (guarded keys through the owner's window); `runProfile`, `profileAsk`.
 - `docker.go`: `horde docker list | stop | remove`, project-scoped Docker cleanup by profile patterns; `runDocker`, `dockerDo`, `dockerPatterns`.
@@ -24,7 +24,7 @@ CLI router, repository setup, dispatcher sandbox, owner consent windows, cross-p
 
 - `horde init` writes `.horde/` into the main checkout and excludes it in `.git/info/exclude`; it never touches `CLAUDE.md` or `.gitignore`.
 - `horde init` removes retired keys (`Default executor model`, `Use opus for`) and renames `Beck:` to `Dispatcher:` when no `Dispatcher:` line exists; internal names keep `beck` (`<data dir>/beck/`, `HORDE_BECK_REPO`, Go identifiers).
-- `horde install` validates `settings.json` and the `delegate` skill before copying the binary; it writes no settings under `--print-only` or when managed settings or macOS plists set `allowManagedHooksOnly` true.
+- `horde install` validates `settings.json` and installs the `delegate` skill and the workflows before copying the binary; it writes no settings under `--print-only` or when managed settings or macOS plists set `allowManagedHooksOnly` true.
 - `horde commit` refuses while `HORDE_BECK_REPO` is set before any git call; every git process disables hooks, fsmonitor, pager and signing (`commitGitConfig`, `repo.SafeGit`, `--no-verify`), and it never pushes.
 - `horde commit --from` validates all targets before writing, writes only through `os.Root` by temp file and rename, verifies `git add` staged exact paths, and updates `executor.RecordSeenHead` only when the parent was already seen.
 - Commands that run outside the dispatcher sandbox read file arguments through `repo.ReadCheckedFile` (`profile set --value-file`, `tell --message-file`, `spawn --session --message-file`).
