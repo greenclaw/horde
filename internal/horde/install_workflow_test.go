@@ -158,6 +158,63 @@ func TestInstallAndALinkInAWorkflowsPlace(t *testing.T) {
 	}
 }
 
+// A linked directory: one of a horde clone, or a dead one, stays as it is with a line; any other is the user's own place.
+func TestInstallThroughALinkedDirectory(t *testing.T) {
+	for _, c := range []struct{ name, module, says string }{
+		{"a horde clone", "github.com/greenclaw/horde", " lies in a horde clone"},
+		{"another repository", "example.com/dotfiles", ""},
+		{"a dead link", "", " is a dead link to "},
+	} {
+		for label, path := range map[string]string{"skill": "skills/delegate/SKILL.md", "workflow": "workflows/plan-review-gate.js"} {
+			t.Run(c.name+" "+label, func(t *testing.T) {
+				t.Setenv("HORDE_HOME", t.TempDir())
+				binDir, claudeDir := outsideClone(t)
+				root := t.TempDir()
+				sub, _, _ := strings.Cut(path, "/")
+				if c.module != "" {
+					testkit.Write(t, filepath.Join(root, "go.mod"), "module "+c.module+"\n")
+					if err := os.MkdirAll(filepath.Dir(filepath.Join(root, path)), 0o755); err != nil {
+						t.Fatal(err)
+					}
+					testkit.Write(t, filepath.Join(root, path), "tracked\n")
+				}
+				if err := os.MkdirAll(claudeDir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(filepath.Join(root, sub), filepath.Join(claudeDir, sub)); err != nil {
+					t.Fatal(err)
+				}
+				out := installOK(t, binDir, claudeDir)
+				stays := c.says != ""
+				if strings.Contains(out, label+" not updated: ") != stays || !strings.Contains(out, c.says) {
+					t.Errorf("stdout:\n%s", out)
+				}
+				if c.module != "" && (testkit.Read(t, filepath.Join(root, path)) == "tracked\n") != stays {
+					t.Errorf("the linked directory's %s: want unchanged %v", path, stays)
+				}
+				if !repo.FileExists(filepath.Join(binDir, "horde")) {
+					t.Error("the binary was not installed")
+				}
+			})
+		}
+	}
+}
+
+// A link to something that exists is never called dead.
+func TestInstallNamesALinkToADirectory(t *testing.T) {
+	binDir, claudeDir, dst := workflowInstall(t)
+	if err := os.Remove(dst); err != nil {
+		t.Fatal(err)
+	}
+	target := t.TempDir()
+	if err := os.Symlink(target, dst); err != nil {
+		t.Fatal(err)
+	}
+	if out := installOK(t, binDir, claudeDir); !strings.Contains(out, "workflow not updated: "+dst+" is a link to "+target) {
+		t.Errorf("stdout:\n%s", out)
+	}
+}
+
 // An install killed at any point leaves nothing the next one, of a newer version, takes for an edit.
 func TestInstallAfterAnInterruptedWorkflowCopy(t *testing.T) {
 	for name, interrupt := range map[string]func(t *testing.T, dst, next, old string){

@@ -23,7 +23,6 @@ import (
 type shipped struct {
 	label string // starts every line about it; bin/horde-ship prints the lines of these labels alone
 	path  string // its place under the config directory and under a horde clone alike, with slashes
-	main  string // the file under it that a live link must lead to; "" when it is a file itself
 	// state reads what is at dst. own: horde install wrote it and nobody edited it; current: it is this version's.
 	state func(dst string) (own, current bool)
 	write func(dst string) error // creates this version's copy at a free path
@@ -36,7 +35,7 @@ func shippedItems() ([]shipped, error) {
 		return nil, err
 	}
 	items := []shipped{{
-		label: "skill", path: "skills/delegate", main: "SKILL.md",
+		label: "skill", path: "skills/delegate",
 		state: func(dst string) (own, current bool) { return skillState(dst, files) },
 		write: func(dst string) error { return writeSkill(dst, files) },
 	}}
@@ -64,7 +63,8 @@ func shippedItems() ([]shipped, error) {
 // whatever lies in the checkout live for every project (t:#21). What is at its place (dst) now decides:
 //   - this version's copy: nothing is written;
 //   - an older copy nobody edited, or a link to the same path of a horde clone (older installs made one): replaced;
-//   - any other link, a dead one included: left alone with a "<label> not updated" line, no error;
+//   - any other link, a dead one included: left alone with a "<label> not updated" line, no error; so is everything in a
+//     linked directory (skills, workflows) that is dead or a horde clone's, whose tracked files a copy would replace;
 //   - anything else, such as an edited copy: moved to <data dir>/<label>-backup/<name>-<time>, outside the directory
 //     where Claude Code would load it (backupShipped). When that fails nothing is replaced.
 //
@@ -75,6 +75,10 @@ func installShipped(it shipped, claudeDir string, stdout io.Writer) (err error) 
 	dst := filepath.Join(claudeDir, filepath.FromSlash(it.path))
 	parent, name := filepath.Split(dst)
 	parent = filepath.Clean(parent)
+	if why := closedParent(parent, it); why != "" {
+		fmt.Fprintf(stdout, "%s not updated: %s %s; to take this version's, remove the link and run horde install again\n", it.label, parent, why)
+		return nil
+	}
 	if err := os.MkdirAll(parent, 0o755); err != nil {
 		return err
 	}
@@ -296,20 +300,41 @@ func foreignLink(dst string, it shipped) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if !repo.FileExists(filepath.Join(dst, it.main)) {
+	to, err := filepath.EvalSymlinks(dst)
+	if errors.Is(err, fs.ErrNotExist) {
 		return "a dead link to " + target, nil
 	}
-	to, err := filepath.EvalSymlinks(dst)
 	if err != nil {
 		return "", err
 	}
-	root := filepath.Dir(filepath.Dir(to))
-	mod, err := os.ReadFile(filepath.Join(root, "go.mod"))
-	if err == nil && to == filepath.Join(root, filepath.FromSlash(it.path)) &&
-		slices.Contains(strings.Split(string(mod), "\n"), "module github.com/greenclaw/horde") {
+	if inClone(to, it) {
 		return "", nil
 	}
 	return "a link to " + target, nil
+}
+
+// closedParent says why nothing may be written through parent, the directory of it's place: a dead link, or one into a
+// horde clone; "" for any other, a link to the user's own directory included.
+func closedParent(parent string, it shipped) string {
+	to, err := filepath.EvalSymlinks(parent)
+	if err != nil { // not there yet, or MkdirAll names the error
+		if target, err := os.Readlink(parent); err == nil {
+			return "is a dead link to " + target
+		}
+		return ""
+	}
+	if inClone(filepath.Join(to, filepath.Base(it.path)), it) {
+		return "lies in a horde clone (" + to + ")"
+	}
+	return ""
+}
+
+// inClone reports whether place, a path without links, is it.path of a horde clone or a worktree of one.
+func inClone(place string, it shipped) bool {
+	root := filepath.Dir(filepath.Dir(place))
+	mod, err := os.ReadFile(filepath.Join(root, "go.mod"))
+	return err == nil && place == filepath.Join(root, filepath.FromSlash(it.path)) &&
+		slices.Contains(strings.Split(string(mod), "\n"), "module github.com/greenclaw/horde")
 }
 
 // skillState reads the directory dst. own: it holds nothing but files horde install wrote and nobody edited, each with
