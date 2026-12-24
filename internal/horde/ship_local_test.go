@@ -1,6 +1,7 @@
 package horde
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -177,6 +178,33 @@ func TestShipMergeRefusesAnUncommittedStopCheck(t *testing.T) {
 	}
 }
 
+// Ship command merge runs no script that could read the lead checks' records: horde ship itself refuses without a pass.
+func TestShipMergeNeedsTheLeadChecks(t *testing.T) {
+	r := newDoneRig(t)
+	before := testkit.Git(t, r.main, "rev-parse", "HEAD")
+	const command = "merge\nLead checks before ship: smoke"
+	for _, c := range [][2]string{{"", "no result recorded"}, {"fail", "its record says \"fail\""}, {"pass", ""}} {
+		if c[0] != "" {
+			if err := os.MkdirAll(filepath.Join(r.task, "preship"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			testkit.Write(t, filepath.Join(r.task, "preship", "smoke.json"), `{"check":"smoke","result":"`+c[0]+`","head":"`+r.head+`"}`)
+		}
+		code, out := r.shipLocal(command)
+		if c[0] == "pass" {
+			if code != 0 {
+				t.Errorf("%d %s", code, out)
+			}
+			r.shippedByMerge(out)
+			continue
+		}
+		if code != 1 || !strings.Contains(out, c[1]) || !strings.Contains(out, "horde gate --record smoke "+r.task+" pass|fail") {
+			t.Errorf("%q: %d %s", c[0], code, out)
+		}
+		r.unchanged(c[0], before, out)
+	}
+}
+
 func TestShipMergePRFormRefuses(t *testing.T) {
 	r := newDoneRig(t)
 	before := testkit.Git(t, r.main, "rev-parse", "HEAD")
@@ -190,7 +218,7 @@ func TestShipMergePRFormRefuses(t *testing.T) {
 // A repository that shipped with merge and then got a remote: every refusal names the profile line and the way out,
 // once, after its own text.
 func TestShipMergeWithOriginNamesTheProfileLine(t *testing.T) {
-	const hint = "; the profile's `Ship command: merge` is for a repository without a remote: set it with `horde profile set \"Ship command\" none` (the project ships by its own procedure) or have the owner write a PR ship command\n"
+	const hint = "; the profile's `Ship command: merge` is for a repository without a remote: set it with `horde profile set \"Ship command\" none` (the project ships by its own procedure), or propose `pr-merge` there (horde merges the pull request itself; the owner is asked)\n"
 	for name, c := range map[string]struct {
 		args func(r *doneRig) []string
 		own  func(r *doneRig) string

@@ -406,3 +406,16 @@ func TestGateRegenRerunRefusesARepositoryDriver(t *testing.T) {
 		t.Fatalf("record: %d %s", code, out)
 	}
 }
+
+// On the gate's regenerated merge horde gate --record takes a result, so the refusal of horde ship names that command.
+func TestLeadCheckRefusalOnARegeneratedMerge(t *testing.T) {
+	r, _ := newRegenRig(t, regenScript, map[string]string{"gen.txt": "base\n"}, "Lead checks before ship: smoke\n")
+	claimed := r.headSHA
+	if code, out, _ := r.gate(); code != 3 {
+		t.Fatalf("%d %s", code, out)
+	}
+	whys, _ := gate.LeadCheckRefusals(r.taskDir, r.mainDir, claimed, r.treeHead(), true, nil)
+	if len(whys) != 1 || !strings.Contains(whys[0], "horde gate --record smoke ") || strings.Contains(whys[0], "claim completion again") {
+		t.Errorf("%q", whys)
+	}
+}

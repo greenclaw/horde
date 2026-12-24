@@ -325,7 +325,7 @@ func checkBaseMerge(main, base, acceptedHead, prHead string, pr int, merges, glo
 		if pr == 0 {
 			what = "the tip " + prHead
 		}
-		return nil, what + " is already in " + base + "; horde ship cannot tell what the merges brought in; the executor must claim completion again", true
+		return nil, what + " is already in " + base + inBaseAgain, true
 	} else if ee := (*exec.ExitError)(nil); !errors.As(err, &ee) || ee.ExitCode() != 1 {
 		return gitFailed(fmt.Errorf("git merge-base --is-ancestor %s origin/%s: %v", prHead, base, err))
 	}
@@ -366,6 +366,9 @@ func checkBaseMerge(main, base, acceptedHead, prHead string, pr int, merges, glo
 	}
 	return rec, "", false
 }
+
+// inBaseAgain ends checkBaseMerge's refusal of a head that base already holds.
+const inBaseAgain = "; horde ship cannot tell what the merges brought in; the executor must claim completion again"
 
 // baseMergeStep starts a refusal of the base-merge check whose next step is the lead's, not a new claim.
 const baseMergeStep = "base merge: "
@@ -587,6 +590,25 @@ func preShip(taskDir, profile string, stderr io.Writer) (sc report.StopCheck, su
 	return sc, summary, reasons, len(all)
 }
 
+// leadCheckRefusals are the lead checks without a pass on head, the commit of the task in taskDir that Ship command merge or
+// pr-merge would ship: they run no script that could read the records, as a project's own ship command can. notes are the
+// passes made on another commit.
+func leadCheckRefusals(taskDir, main string, sc report.StopCheck, head string, pa *postAcceptRecord) (whys, notes []string) {
+	claimed := sc.Head
+	if sc.Dirty { // the lead committed work after it that no check of it saw
+		claimed = ""
+	}
+	// a base merge on the claimed head and nothing else; with other files a record on the claimed head has to carry
+	merged := pa != nil && len(pa.Merges) > 0 && !slices.ContainsFunc(pa.Files, func(f string) bool { return f != pa.Regenerated })
+	return gate.LeadCheckRefusals(taskDir, main, claimed, head, merged, PostAcceptPaths(filepath.Join(main, ".horde", "profile.md")))
+}
+
+func printLines(w io.Writer, prefix string, lines []string) {
+	for _, l := range lines {
+		fmt.Fprintln(w, prefix+l)
+	}
+}
+
 // reasonList follows the "not accepted, nothing was run:" header: one reason on its line, several one per line below.
 func reasonList(reasons []string) string {
 	if len(reasons) == 1 {
@@ -664,6 +686,14 @@ func shipPR(args []string, base string, stdout, stderr io.Writer) int {
 	if command == mergeCommand {
 		return fail(1, "%s", mergeRefusal(main, taskDir))
 	}
+	if command == prMergeCommand { // ship_pr_merge.go
+		if noTask {
+			return fail(1, "Ship command pr-merge merges only an accepted head, and nobody accepted the head of pull request pr:#%d: merge it yourself", pr)
+		}
+		if why := uncommittedRefusal(command, sc); why != "" {
+			return notAccepted(stdout, why)
+		}
+	}
 	head, waited, refuse, err := readPRHead(main, pr, stderr)
 	if err != nil {
 		return fail(3, "the head of pull request pr:#%d is unknown (%v); refusing to ship on a guess", pr, err)
@@ -688,9 +718,14 @@ func shipPR(args []string, base string, stdout, stderr io.Writer) int {
 			return notAccepted(stdout, fmt.Sprintf("the base of this task is unknown: %v; run horde ship again", err))
 		} else if stacked {
 			base = parents
-			if why, _ := ShipPRTarget(main, pr, base); why != "" {
-				return notAccepted(stdout, why)
+			if command != prMergeCommand { // mergePR checks the target itself, and lets a merged pull request go on to the clean-up
+				if why, _ := ShipPRTarget(main, pr, base); why != "" {
+					return notAccepted(stdout, why)
+				}
 			}
+		}
+		if command == prMergeCommand && !usableRef(base) {
+			return notAccepted(stdout, "the brief's Base line names no branch")
 		}
 	}
 	var postAccept *postAcceptRecord
@@ -720,6 +755,9 @@ func shipPR(args []string, base string, stdout, stderr io.Writer) int {
 				}
 			}
 			if reason != "" {
+				if command == prMergeCommand {
+					reason = mergedInstead(main, taskDir, "", base, pr, head, reason)
+				}
 				if lead {
 					fmt.Fprintf(stdout, "not accepted, nothing was run: %s\n", reason)
 				} else {
@@ -728,6 +766,14 @@ func shipPR(args []string, base string, stdout, stderr io.Writer) int {
 				return 1
 			}
 		}
+	}
+	if command == prMergeCommand {
+		whys, notes := leadCheckRefusals(taskDir, main, sc, head, postAccept)
+		if len(whys) > 0 {
+			fmt.Fprintln(stdout, "not accepted, nothing was run:"+reasonList(whys))
+			return 1
+		}
+		printLines(stdout, "", notes)
 	}
 	var env []string
 	if !noTask { // a project's script reads the lead checks' records as $HORDE_TASK_DIR/preship/<check>.json
@@ -738,7 +784,7 @@ func shipPR(args []string, base string, stdout, stderr io.Writer) int {
 			}
 		}
 	}
-	rec, out := runShipCommand(main, command, pr, head, stdout, stderr, env...)
+	rec, out := runShipCommand(main, command, base, pr, head, stdout, stderr, env...)
 	rec.PostAccept, rec.Waited = postAccept, waited
 	code := rec.Exit
 	path := filepath.Join(taskDir, "ship.json")
@@ -773,27 +819,32 @@ func shipPR(args []string, base string, stdout, stderr io.Writer) int {
 
 // runShipCommand runs the profile's ship command for pr in the main checkout and returns its record; out holds a DONE
 // line that the caller releases after its cleanup. env is added to its environment (a task's HORDE_TASK_DIR and HORDE_HEAD).
-func runShipCommand(main, command string, pr int, head string, stdout, stderr io.Writer, env ...string) (rec ShipRecord, out *holdDone) {
+// The reserved pr-merge runs in this process (mergePR); base is the branch it may merge into.
+func runShipCommand(main, command, base string, pr int, head string, stdout, stderr io.Writer, env ...string) (rec ShipRecord, out *holdDone) {
 	command = strings.ReplaceAll(command, "{pr}", strconv.Itoa(pr))
 	last := &lastLine{}
-	cmd := exec.Command(Shell, "-c", command)
-	cmd.Dir = main
-	cmd.Env = append(append(os.Environ(), "HORDE_PR="+strconv.Itoa(pr), "HORDE_PR_HEAD="+head), env...)
 	out = &holdDone{w: stdout}
-	cmd.Stdout = io.MultiWriter(out, last)
-	cmd.Stderr = stderr
+	both := io.MultiWriter(out, last)
 	started := time.Now()
-	runErr := cmd.Run()
-	out.end()
 	code := 0
-	if runErr != nil {
-		code = 1
-		if cmd.ProcessState != nil && cmd.ProcessState.ExitCode() > 0 {
-			code = cmd.ProcessState.ExitCode()
-		} else {
-			fmt.Fprintf(stderr, "horde: ship command: %v\n", runErr)
+	if command == prMergeCommand {
+		code = mergePR(main, base, pr, head, both)
+	} else {
+		cmd := exec.Command(Shell, "-c", command)
+		cmd.Dir = main
+		cmd.Env = append(append(os.Environ(), "HORDE_PR="+strconv.Itoa(pr), "HORDE_PR_HEAD="+head), env...)
+		cmd.Stdout = both
+		cmd.Stderr = stderr
+		if err := cmd.Run(); err != nil {
+			code = 1
+			if cmd.ProcessState != nil && cmd.ProcessState.ExitCode() > 0 {
+				code = cmd.ProcessState.ExitCode()
+			} else {
+				fmt.Fprintf(stderr, "horde: ship command: %v\n", err)
+			}
 		}
 	}
+	out.end()
 	rec = ShipRecord{PR: pr, Command: command, StartedAt: started.Format(time.RFC3339), FinishedAt: time.Now().Format(time.RFC3339),
 		Exit: code, LastLine: last.result(), PRHead: head}
 	rec.OK = code == 0 && rec.LastLine == "DONE"

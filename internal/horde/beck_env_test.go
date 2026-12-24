@@ -45,3 +45,15 @@ func TestBeckRoleShipNone(t *testing.T) {
 		}
 	}
 }
+
+func TestBeckRoleShipPRMerge(t *testing.T) {
+	for value, want := range map[string]bool{"pr-merge": true, "merge": false, "none": false, "make pr-merge": false} {
+		p, err := beckPrepare(beckRepo(t, beckOn+"Ship command: "+value+"\n"), false, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(testkit.Read(t, p.role), "horde ship itself waits for the checks, up to an hour"); got != want {
+			t.Errorf("%s: sentence present = %v, want %v", value, got, want)
+		}
+	}
+}
