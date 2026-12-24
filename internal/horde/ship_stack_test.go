@@ -51,6 +51,48 @@ func (r *queueRig) refusedShip(q queueTask, want ...string) {
 	}
 }
 
+// A tip with two merge bases with origin's main is refused before the push (pr:#362, 2026-12-24); after one merge of
+// main it ships.
+func TestShipRefusesTwoMergeBases(t *testing.T) {
+	r := newQueueRig(t, queueShip)
+	q := r.task("A", "p.txt", "p\n")
+	clone := filepath.Join(t.TempDir(), "c")
+	testkit.Git(t, r.main, "clone", "-q", r.origin, clone)
+	commitFiles(t, clone, map[string]string{"moved.txt": "m\n"}, "moved")
+	testkit.Git(t, clone, "push", "-q", "origin", "main")
+	parent := q.head
+	mergeMain := func() {
+		testkit.Git(t, q.tree, "fetch", "-q", "origin")
+		testkit.Git(t, q.tree, "merge", "-q", "--no-edit", "origin/main")
+		q.head = testkit.Git(t, q.tree, "rev-parse", "HEAD")
+		stopCheckWith(t, q.dir, `"head": "`+q.head+`", "dirty": false, "tree": "`+q.tree+`"`)
+	}
+	mergeMain()
+	commitFiles(t, q.tree, map[string]string{"b.txt": "b\n"}, "more")
+	q.head = testkit.Git(t, q.tree, "rev-parse", "HEAD")
+	stopCheckWith(t, q.dir, `"head": "`+q.head+`", "dirty": false, "tree": "`+q.tree+`"`)
+	if code, out := horde(t, "ship", "--check", q.dir); code != 0 {
+		t.Fatalf("one merge base: %d %s", code, out)
+	}
+	testkit.Git(t, clone, "fetch", "-q", r.main, "task/A")
+	testkit.Git(t, clone, "merge", "-q", "--no-ff", "-m", "merge the parent", parent)
+	testkit.Git(t, clone, "push", "-q", "origin", "main")
+	for _, args := range [][]string{{"ship", "--check", q.dir}, {"ship", q.dir}} {
+		code, out := horde(t, args...)
+		if code != 1 || !strings.Contains(out, "not accepted, nothing was run: task A: the head "+q.head+" has 2 merge bases with origin/main") ||
+			!strings.Contains(out, "Merge origin/main once (a merge commit, no rebase)") {
+			t.Errorf("%v: %d %s", args, code, out)
+		}
+	}
+	if r.originRef("refs/heads/task/A") != "" || r.ran() != 0 {
+		t.Error("something was pushed or run")
+	}
+	mergeMain()
+	if code, out := horde(t, "ship", q.dir); r.ran() != 1 {
+		t.Errorf("after the merge: %d %s", code, out)
+	}
+}
+
 func TestShipStackedWaitsForItsParent(t *testing.T) {
 	for name, c := range map[string]struct {
 		base string

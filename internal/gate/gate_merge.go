@@ -157,6 +157,28 @@ func extraBases(ctx context.Context, main, ref, head string) (int, error) {
 	return 0, nil
 }
 
+// extraBasesText says what the executor does about a head with n merge bases with ref; the merge round and horde ship's
+// refusal share it.
+func extraBasesText(ref, head string, n int) string {
+	return fmt.Sprintf("the head %s has %d merge bases with %s: git merges it, but GitHub does not merge a branch with more than one. "+
+		"Merge %s once (a merge commit, no rebase)", head, n, ref, ref)
+}
+
+// ExtraBasesRefusal is why horde ship must not push head for a pull request into base, "" when it may: the check the
+// gate makes, for a ship without a gate run or after the base moved. base is fetched first; a failed git call is an error.
+func ExtraBasesRefusal(main, base, head string) (string, error) {
+	ctx := context.Background()
+	ref, err := baseRef(ctx, main, strings.TrimPrefix(base, "origin/"))
+	if err != nil || !strings.HasPrefix(ref, "origin/") {
+		return "", err
+	}
+	n, err := extraBases(ctx, main, ref, head)
+	if err != nil || n == 0 {
+		return "", err
+	}
+	return extraBasesText(ref, head, n), nil
+}
+
 // needsMerge hands a head that needs ref merged in to the executor as a merge-only round, or in Mode: subagent to the
 // lead.
 func (g *gateRun) needsMerge(ref string, need baseNeed, delivered []sentRow, bad int) int {
@@ -164,9 +186,8 @@ func (g *gateRun) needsMerge(ref string, need baseNeed, delivered []sentRow, bad
 		return g.lead("Mode: subagent: " + need.why(ref) + "; send the executor a merge round with SendMessage yourself")
 	}
 	if need.bases > 0 {
-		line := fmt.Sprintf("- [merge] your head %s has %d merge bases with %s: git merges it, but GitHub does not merge a branch with more than one. "+
-			"Merge %s once (a merge commit, no rebase), rerun every Done-when command, check git merge-base --all HEAD %s prints one line, claim again.\n",
-			g.head, need.bases, ref, ref, ref)
+		line := fmt.Sprintf("- [merge] %s, rerun every Done-when command, check git merge-base --all HEAD %s prints one line, claim again.\n",
+			extraBasesText(ref, g.head, need.bases), ref)
 		return g.fixRound(line, 1, delivered, bad, mergeRound, fmt.Sprintf("%d merge bases with %s", need.bases, ref))
 	}
 	line := g.mergeNote + fmt.Sprintf("- [merge] %s moved and conflicts with your head %s in: %s. Merge %s, keep both sides, diff each resolved "+

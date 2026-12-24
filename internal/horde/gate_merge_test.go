@@ -96,6 +96,31 @@ func TestGateShipsOverMovedBase(t *testing.T) {
 	}
 }
 
+// The merge round's merge brings another file of main too: the task's own patch is unchanged, so the reviews carry over it
+// although the reviewed head had two merge bases.
+func TestGateReviewsCarryOverTheMergeOfTwoBases(t *testing.T) {
+	r := newShipGateRig(t, shipOn)
+	r.stackedOnShipped(true)
+	r.answered()
+	if code, out, last := r.gate(); code != 0 || last != twoBasesSent {
+		t.Fatalf("%d %s", code, out)
+	}
+	r.shiftSends(time.Minute)
+	clone := filepath.Join(t.TempDir(), "d")
+	testkit.Git(t, r.mainDir, "clone", "-q", "-b", "main", testkit.Git(t, r.mainDir, "remote", "get-url", "origin"), clone)
+	testkit.Write(t, filepath.Join(clone, "d.txt"), "d\n")
+	testkit.Git(t, clone, "add", "d.txt")
+	testkit.Git(t, clone, "commit", "-q", "-m", "main moved again")
+	testkit.Git(t, clone, "push", "-q", "origin", "HEAD:main")
+	reviewed, runs := r.headSHA, len(r.runs())
+	r.mergeBase()
+	r.claim(2 * time.Minute)
+	code, out, last := r.gate()
+	if code != 0 || last != "gate: shipped (pr:#7)" || len(r.runs()) != runs || !strings.Contains(out, fmt.Sprintf(baseCarryLine, "reviewer", reviewed)) {
+		t.Fatalf("%d %s", code, out)
+	}
+}
+
 // stackedOnShipped makes the task what t:#98 describes: cut from a parent branch, with origin's main merged in while the
 // parent was still open. With shipped set the parent is then merged into origin's main, so the head and main have two
 // merge bases, and git still merges them cleanly.
@@ -129,7 +154,7 @@ func TestGateMergeRoundOnTwoMergeBases(t *testing.T) {
 		t.Fatalf("%d %s", code, out)
 	}
 	text := testkit.Read(t, filepath.Join(r.taskDir, "fix-round-1.md"))
-	if !strings.Contains(text, "\n- [merge] your head "+r.headSHA+" has 2 merge bases with origin/main") || !strings.Contains(text, "Merge origin/main once") ||
+	if !strings.Contains(text, "\n- [merge] the head "+r.headSHA+" has 2 merge bases with origin/main") || !strings.Contains(text, "Merge origin/main once") ||
 		!strings.Contains(text, "no rebase") || strings.Contains(text, "conflicts with your head") || strings.Count(text, "\n- [") != 1 {
 		t.Errorf("%q", text)
 	}
@@ -156,22 +181,21 @@ func (r *gateRig) sameTree(in time.Duration) (old string) {
 	return old
 }
 
-// A head with the files of the reviewed one takes its reviews, findings included, without a run; a changed file is
-// reviewed again, from that head.
-func TestGateReviewCountsForTheSameTree(t *testing.T) {
+// A head with the files of the reviewed one takes its clean reviews without a run, as rows that keep the range and time of
+// the report and name the head it was made on; a changed file is reviewed again.
+func TestGateCleanReviewCountsForTheSameTree(t *testing.T) {
 	gitIdentity(t)
-	r := newGateRig(t, gateReviewAnswer)
+	r := newGateRig(t, testkit.GateClean)
 	r.answered()
-	if code, out, last := r.gate(); code != 0 || last != "gate: fix round 1 sent (4 findings)" {
-		t.Fatalf("round 1: %d %s", code, out)
+	if code, out, last := r.gate(); code != 0 || last != "gate: clean, ready for the lead's ship" {
+		t.Fatalf("first review: %d %s", code, out)
 	}
-	r.shiftSends(time.Minute)
 	reviews := filepath.Join(r.taskDir, "reviews.jsonl")
 	testkit.Write(t, reviews, regexp.MustCompile(`"ts":"[^"]*"`).ReplaceAllString(testkit.Read(t, reviews), `"ts":"2026-01-02T03:04:05Z"`))
 	runs := len(r.runs())
 	reviewed := r.sameTree(2 * time.Minute)
 	code, out, last := r.gate()
-	if code != 0 || last != "gate: fix round 2 sent (4 findings)" || len(r.runs()) != runs {
+	if code != 0 || last != "gate: clean, ready for the lead's ship" || len(r.runs()) != runs {
 		t.Fatalf("same tree: %d %s", code, out)
 	}
 	for _, kind := range []string{"reviewer", "silent-failure"} {
@@ -180,25 +204,41 @@ func TestGateReviewCountsForTheSameTree(t *testing.T) {
 		}
 	}
 	rows := strings.Split(strings.TrimSpace(testkit.Read(t, reviews)), "\n")
-	for _, row := range rows[2:] {
-		if !strings.Contains(row, `"head":"`+r.headSHA+`","from":"`+r.baseSHA+`"`) || !strings.Contains(row, `"made_on":"`+reviewed+`"`) {
-			t.Errorf("row %s", row)
+	if len(rows) != 4 {
+		t.Fatalf("%d rows, want 4", len(rows))
+	}
+	for _, row := range rows[2:] { // the time: the next review is told of every round sent since the report was made
+		for _, want := range []string{`"ts":"2026-01-02T03:04:05Z"`, `"head":"` + r.headSHA + `","from":"` + r.baseSHA + `"`, `"made_on":"` + reviewed + `"`} {
+			if !strings.Contains(row, want) {
+				t.Errorf("no %s in %s", want, row)
+			}
 		}
 	}
-	if len(rows) != 4 {
-		t.Errorf("%d rows, want 4", len(rows))
-	}
-	// the copy keeps the time of the report: the next review is told of every round sent since that one was made
-	if n := strings.Count(strings.Join(rows, "\n"), `"ts":"2026-01-02T03:04:05Z"`); n != 4 {
-		t.Errorf("%d of 4 rows hold the time of the report:\n%s", n, strings.Join(rows, "\n"))
-	}
-	r.shiftSends(time.Minute)
 	r.commitInWorktree("c.txt", "c\n", "fix: c")
 	r.claim(3 * time.Minute)
-	r.answerAs("reviewer", testkit.GateClean)
-	r.answerAs("silent-failure", testkit.GateClean)
 	if code, out, last := r.gate(); code != 0 || last != "gate: clean, ready for the lead's ship" || len(r.runs()) != runs+2 {
 		t.Fatalf("a changed file: %d %s", code, out)
+	}
+}
+
+// Findings answered without a changed file are the lead's to read: no run, no second round with the same findings.
+func TestGateFindingsAnsweredWithoutAChange(t *testing.T) {
+	gitIdentity(t)
+	r := newGateRig(t, gateReviewAnswer)
+	r.answered()
+	if code, out, last := r.gate(); code != 0 || last != "gate: fix round 1 sent (4 findings)" {
+		t.Fatalf("round 1: %d %s", code, out)
+	}
+	r.shiftSends(time.Minute)
+	runs, sent := len(r.runs()), len(r.sends())
+	r.sameTree(2 * time.Minute)
+	for range 2 {
+		if code, out, last := r.gate(); code != 3 || last != "gate: lead decides (fix round 1 was answered without a code change)" || len(r.runs()) != runs || len(r.sends()) != sent {
+			t.Fatalf("%d %s", code, out)
+		}
+	}
+	if heads := r.reviews()["reviewer"]; len(heads) != 1 {
+		t.Errorf("findings recorded on the new head: %v", heads)
 	}
 }
 

@@ -187,7 +187,7 @@ func shipRun(args []string, out io.Writer) (code int) {
 			say("pr:#%s is at head %s, not HORDE_PR_HEAD %s", pr, prHead, wantHead)
 			return fail("MERGE FAILED", 2)
 		}
-		if c := waitForMergeable(pr, repo, out); c != 0 {
+		if c := waitForMergeable(pr, repo, prHead, out); c != 0 {
 			return c
 		}
 		// before the wait for GitHub: its Linux jobs run meanwhile
@@ -754,20 +754,21 @@ func ghAsk(args []string, v any) string {
 	return strings.TrimPrefix(unusable(args, o), "ship: ")
 }
 
-// mergeable reads the PR's mergeable and mergeStateStatus; ok is false when gh fails or the answer is unreadable.
-// raw is gh's stdout.
-func mergeable(pr, repo string) (m, status, raw string, ok bool) {
+// prView is what GitHub says about merging a pull request, and the head it says it for.
+type prView struct{ Mergeable, MergeStateStatus, HeadRefOid string }
+
+// mergeable reads the PR's prView; ok is false when gh fails or the answer is unreadable. raw is gh's stdout.
+func mergeable(pr, repo string) (v prView, raw string, ok bool) {
 	o, _, c := run("gh", viewArgs(pr, repo)...)
-	var a struct{ Mergeable, MergeStateStatus string }
-	if c != 0 || !ghJSON(o, &a) || a.Mergeable == "" {
-		return "", "", o, false
+	if c != 0 || !ghJSON(o, &v) || v.Mergeable == "" {
+		return prView{}, o, false
 	}
-	return a.Mergeable, a.MergeStateStatus, o, true
+	return v, o, true
 }
 
 // conflicting says that GitHub cannot merge the pull request; the exit code.
-func conflicting(pr, m, status string, out io.Writer) int {
-	fmt.Fprintf(out, "ship: pr:#%s is %s (merge state %s)\n", pr, m, status)
+func conflicting(pr string, v prView, out io.Writer) int {
+	fmt.Fprintf(out, "ship: pr:#%s is %s (merge state %s)\n", pr, v.Mergeable, v.MergeStateStatus)
 	fmt.Fprintln(out, "PR CONFLICTS WITH BASE")
 	return 3
 }
@@ -775,12 +776,12 @@ func conflicting(pr, m, status string, out io.Writer) int {
 // waitForMergeable asks GitHub, before the long tests, whether it can merge the pull request: git merges a branch with
 // two merge bases that GitHub calls CONFLICTING (pr:#362, 2026-12-24: known only after 13 minutes of tests). UNKNOWN
 // (still computing) is asked again a few times, then the ship goes on: waitForChecks reads the answer again after the
-// tests. A first CONFLICTING is read once more: right after a push it may still be about the head before. 0 goes on;
-// another code has its lines printed.
-func waitForMergeable(pr, repo string, out io.Writer) int {
+// tests. Right after a push an answer may still be about the head before: CONFLICTING counts only for head and when it is
+// read twice; for another head it is no answer yet, as UNKNOWN. 0 goes on; another code has its lines printed.
+func waitForMergeable(pr, repo, head string, out io.Writer) int {
 	computing, unreadable, conflicts := 0, 0, 0
 	for ctx.Err() == nil {
-		m, status, raw, ok := mergeable(pr, repo)
+		v, raw, ok := mergeable(pr, repo)
 		switch {
 		case !ok:
 			if unreadable++; unreadable >= maxFailures {
@@ -790,14 +791,14 @@ func waitForMergeable(pr, repo string, out io.Writer) int {
 			}
 			sleep(retryEvery)
 			continue
-		case m == "CONFLICTING":
+		case v.Mergeable == "CONFLICTING" && v.HeadRefOid == head:
 			if conflicts++; conflicts > 1 {
-				return conflicting(pr, m, status, out)
+				return conflicting(pr, v, out)
 			}
 			unreadable = 0
 			sleep(pollEvery)
 			continue
-		case m != "UNKNOWN":
+		case v.Mergeable != "UNKNOWN" && v.Mergeable != "CONFLICTING":
 			return 0
 		}
 		unreadable = 0
@@ -811,7 +812,7 @@ func waitForMergeable(pr, repo string, out io.Writer) int {
 }
 
 func viewArgs(pr, repo string) []string {
-	return []string{"pr", "view", pr, "-R", repo, "--json", "mergeable,mergeStateStatus"}
+	return []string{"pr", "view", pr, "-R", repo, "--json", "mergeable,mergeStateStatus,headRefOid"}
 }
 
 func checksArgs(pr, repo string) []string {
@@ -870,9 +871,9 @@ func waitForChecks(pr, repo string, out io.Writer) int {
 	for ctx.Err() == nil {
 		// UNKNOWN (still computing) is no conflict; an unreadable mergeable answer counts like unreadable checks,
 		// except that a real failure of the checks still shows
-		m, status, viewOut, viewOK := mergeable(pr, repo)
-		if viewOK && m == "CONFLICTING" {
-			return conflicting(pr, m, status, out)
+		view, viewOut, viewOK := mergeable(pr, repo)
+		if viewOK && view.Mergeable == "CONFLICTING" {
+			return conflicting(pr, view, out)
 		}
 		o, e, _ := run("gh", checksArgs(pr, repo)...)
 		checked, pending := verdict(o, e)

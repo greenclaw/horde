@@ -31,7 +31,8 @@ case "$*" in
   n=$(cat "$FAKE_DIR/mn" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$FAKE_DIR/mn"
   set -- $FAKE_MERGEABLE; [ $n -gt $# ] && n=$#; eval m=\${$n}
   s=CLEAN; [ "$m" = CONFLICTING ] && s=DIRTY
-  case "$m" in FAIL) exit 1;; GARBAGE) echo "not json";; *) echo "{\"mergeable\":\"$m\",\"mergeStateStatus\":\"$s\"}";; esac;;
+  case "$m" in FAIL) exit 1;; GARBAGE) echo "not json";; *) set -- $FAKE_VIEW_HEAD; i=$(cat "$FAKE_DIR/mn"); [ $i -gt $# ] && i=$#; eval h=\${$i}
+    echo "{\"mergeable\":\"$m\",\"mergeStateStatus\":\"$s\",\"headRefOid\":\"$h\"}";; esac;;
 "repo view"*) [ -n "$FAKE_REPO_FAIL" ] && exit 1; echo "${FAKE_REPO:-o/r}";;
 *"--json state"*) [ -n "$FAKE_NET_FAIL" ] && exit 1
   if [ -n "$FAKE_STATE_SEQ" ]; then
@@ -141,6 +142,7 @@ func newRig(t *testing.T) *rig {
 	t.Setenv("FAKE_MERGE_OUT", "")
 	t.Setenv("FAKE_MERGE_ERR", "")
 	t.Setenv("FAKE_MERGEABLE", "MERGEABLE") // successive answers of the mergeable view, space-separated; the last repeats
+	t.Setenv("FAKE_VIEW_HEAD", prHead)      // the head each of those answers is about, likewise
 	t.Setenv("FAKE_SHA", "abc1234def0000000000000000000000000000ab")
 	t.Setenv("FAKE_REPO", "")
 	t.Setenv("FAKE_SHA_LATE", "") // the number of first mergeCommit answers that are empty
@@ -1084,6 +1086,18 @@ func TestOneStaleConflictBeforeTheTestsIsReadAgain(t *testing.T) {
 	t.Setenv("FAKE_MERGEABLE", "CONFLICTING UNKNOWN MERGEABLE")
 	r.do(0, "DONE")
 	if r.count("gh pr merge") != 1 || len(r.sleeps) != 2 {
+		t.Errorf("sleeps %v, calls:\n%s", r.sleeps, strings.Join(r.calls(), "\n"))
+	}
+}
+
+// A CONFLICTING about another head than the one being shipped is no answer yet: waited for as UNKNOWN.
+func TestConflictOfAnotherHeadBeforeTheTestsIsNoAnswer(t *testing.T) {
+	r := newRig(t)
+	other := strings.Repeat("2", 40)
+	t.Setenv("FAKE_MERGEABLE", "CONFLICTING CONFLICTING CONFLICTING MERGEABLE")
+	t.Setenv("FAKE_VIEW_HEAD", other+" "+other+" "+other+" "+prHead)
+	r.do(0, "DONE")
+	if r.count("gh pr merge") != 1 || len(r.sleeps) != 3 {
 		t.Errorf("sleeps %v, calls:\n%s", r.sleeps, strings.Join(r.calls(), "\n"))
 	}
 }
