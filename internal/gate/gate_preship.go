@@ -3,8 +3,8 @@ package gate
 // Lead checks before ship: checks the lead runs on the accepted head before it ships (a live smoke on a database copy,
 // a docs fact-check). The profile's "Lead checks before ship:" lists them; a brief whose Live smoke owner is "lead before
 // ship" adds smoke. `horde gate --record <check> <task dir> pass|fail <file> --started <sha>` records the
-// lead's result in <task dir>/preship/<check>.json, and a clean gate ships only when each one passed on the head. horde ship gives the
-// profile's ship command HORDE_TASK_DIR, so a project's script can read the same records.
+// lead's result in <task dir>/preship/<check>.json, and a clean gate ships only when each one passed on the head. So does horde ship with
+// Ship command merge or pr-merge (LeadCheckRefusals); a project's script gets HORDE_TASK_DIR and can read the same records.
 
 import (
 	"cmp"
@@ -103,15 +103,48 @@ func readPreship(dir, check string) (PreshipRecord, error) {
 	return rec, nil
 }
 
-// after reports whether ts (RFC 3339) is not earlier than the head's committer time; false when either cannot be read.
-func (g *gateRun) after(ts string) bool {
+// recordedAfter reports whether ts (RFC 3339) is not earlier than head's committer time; false when either cannot be read.
+func recordedAfter(tree, head, ts string) bool {
 	at, err := time.Parse(time.RFC3339, ts)
 	if err != nil {
 		return false
 	}
-	c, err := repo.GitOut("-C", g.tree, "log", "-1", "--format=%cI", g.head)
+	c, err := repo.GitOut("-C", tree, "log", "-1", "--format=%cI", head)
 	ct, cerr := time.Parse(time.RFC3339, c)
 	return err == nil && cerr == nil && !at.Before(ct)
+}
+
+// leadCheckOnHead reports whether rec, the record of check, is about head, the commit to ship, where claimed is the
+// stop check's head. A record on the claimed head stands for a merge of the base made from it (merged) and, for a pass
+// recorded after head's commit, for a tip of the lead's Post-accept-only commits (horde gate --record keeps a pass there
+// on the claimed head, a fail on the tip is recorded on the tip). An older pass, on the claimed head or one before it,
+// never saw those paths and counts by passCarries, which leaves out the check docs (carried).
+func leadCheckOnHead(tree, check string, rec PreshipRecord, claimed, head string, merged bool, globs []string) (onHead, carried bool) {
+	if rec.Head == head || rec.Head != "" && rec.Head == claimed && (merged || rec.Result == "pass" && recordedAfter(tree, head, rec.TS)) {
+		return true, false
+	}
+	carried = passCarries(tree, check, rec, claimed, globs)
+	return carried, carried
+}
+
+// LeadCheckRefusals are the reasons why head may not ship yet, one for each lead check of the task without a pass on it by
+// the gate's rule (leadCheckOnHead). It is for the ship commands built into horde (merge, pr-merge), which run no
+// script that could read the records. tree is any checkout of the repository; claimed is "" for a stop check that names no
+// committed head.
+func LeadCheckRefusals(dir, tree, claimed, head string, merged bool, globs []string) (whys []string) {
+	checks, err := leadChecks(dir)
+	if err != nil {
+		return []string{"lead checks: " + repo.OneLine(err.Error(), 200)}
+	}
+	for _, c := range checks {
+		rec, err := readPreship(dir, c)
+		if err != nil {
+			whys = append(whys, "lead check "+c+": "+repo.OneLine(err.Error(), 200))
+		} else if on, _ := leadCheckOnHead(tree, c, rec, claimed, head, merged, globs); !on || rec.Result != "pass" {
+			whys = append(whys, awaiting(dir, tree, head, c, rec))
+		}
+	}
+	return whys
 }
 
 // preship runs after a clean base check: send a fix round with every check that failed on the head (the head will
@@ -126,14 +159,8 @@ func (g *gateRun) preship(delivered []sentRow, bad int) (code int, stop bool) {
 	missing := ""
 	for _, c := range checks {
 		rec, err := readPreship(g.dir, c)
-		// a record on the claimed head carries to the merge a regeneration made from it, and a pass recorded after the
-		// tip's commit to the tip of the lead's Post-accept-only commits (horde gate --record keeps a pass there on the
-		// claimed head, a fail on the tip is recorded on the tip); an older pass, on the claimed head or one before it,
-		// never saw those paths and counts by passCarries, which leaves out the check docs
-		onHead := rec.Head == g.head || rec.Head != "" && rec.Head == g.claimed &&
-			(g.regenTo == g.head || g.postTo == g.head && rec.Result == "pass" && g.after(rec.TS))
-		if err == nil && !onHead && passCarries(g.tree, c, rec, g.claimed, g.globs) {
-			onHead = true
+		onHead, carried := leadCheckOnHead(g.tree, c, rec, g.claimed, g.head, g.regenTo == g.head, g.globs)
+		if err == nil && carried {
 			fmt.Fprintf(g.stdout, "lead check %s: carried over from %.7s (%s)\n", c, rec.madeOn(), postAcceptWhy)
 		}
 		switch {
@@ -143,7 +170,7 @@ func (g *gateRun) preship(delivered []sentRow, bad int) (code int, stop bool) {
 		case onHead && rec.Result == "fail":
 			failed = append(failed, rec)
 		case missing == "":
-			missing = g.awaiting(c, rec)
+			missing = awaiting(g.dir, g.tree, g.head, c, rec)
 		}
 	}
 	switch {
@@ -173,29 +200,29 @@ func (g *gateRun) preship(delivered []sentRow, bad int) (code int, stop bool) {
 	return g.fixRound(body.String(), len(failed), delivered, bad, leadRound, ""), true
 }
 
-// awaiting is the lead call for a check without a pass on the head: what to run and, last, the exact record command with
+// awaiting is the lead call for a check of the task in dir without a pass on the head: what to run and, last, the exact record command with
 // the head to run it on as --started.
-func (g *gateRun) awaiting(check string, rec PreshipRecord) string {
+func awaiting(dir, tree, head, check string, rec PreshipRecord) string {
 	why := "no result recorded"
 	switch {
-	case rec.Head != "" && rec.Head != g.head:
+	case rec.Head != "" && rec.Head != head:
 		why = fmt.Sprintf("its %s record is on %.7s, not the head", rec.Result, rec.Head)
 	case rec.Head != "":
 		why = fmt.Sprintf("its record says %q", rec.Result)
 	}
 	what := ""
 	if check == "smoke" {
-		if brief, err := os.ReadFile(filepath.Join(g.dir, "brief.md")); err == nil {
+		if brief, err := os.ReadFile(filepath.Join(dir, "brief.md")); err == nil {
 			if _, bullets := briefSmoke(brief); len(bullets) > 0 {
 				what = "; Smoke: " + strings.Join(bullets, "; ")
 			}
 		}
 	}
-	short, err := repo.GitOut("-C", g.tree, "rev-parse", "--short=7", g.head) // longer where 7 characters are ambiguous
+	short, err := repo.GitOut("-C", tree, "rev-parse", "--short=7", head) // longer where 7 characters are ambiguous
 	if err != nil {
-		short = g.head
+		short = head
 	}
-	return fmt.Sprintf("lead check %s on %.7s: %s%s; run it (--started is true only for a run begun after this line on that head: repeat an earlier or a refused run), then horde gate --record %s %s pass|fail <notes file> --started %s", check, g.head, why, what, check, g.dir, short)
+	return fmt.Sprintf("lead check %s on %.7s: %s%s; run it (--started is true only for a run begun after this line on that head: repeat an earlier or a refused run), then horde gate --record %s %s pass|fail <notes file> --started %s", check, head, why, what, check, dir, short)
 }
 
 // leadFinding is one finding of a failed check: [smoke] and [docs] by name, [check] <name>: for any other; the notes'

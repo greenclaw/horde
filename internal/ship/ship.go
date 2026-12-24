@@ -322,7 +322,7 @@ func checkBaseMerge(main, base, acceptedHead, prHead string, pr int, merges, glo
 		if pr == 0 {
 			what = "the tip " + prHead
 		}
-		return nil, what + " is already in " + base + "; horde ship cannot tell what the merges brought in; the executor must claim completion again", true
+		return nil, what + " is already in " + base + inBaseAgain, true
 	} else if ee := (*exec.ExitError)(nil); !errors.As(err, &ee) || ee.ExitCode() != 1 {
 		return gitFailed(fmt.Errorf("git merge-base --is-ancestor %s origin/%s: %v", prHead, base, err))
 	}
@@ -363,6 +363,9 @@ func checkBaseMerge(main, base, acceptedHead, prHead string, pr int, merges, glo
 	}
 	return rec, "", false
 }
+
+// inBaseAgain ends checkBaseMerge's refusal of a head that base already holds.
+const inBaseAgain = "; horde ship cannot tell what the merges brought in; the executor must claim completion again"
 
 // baseMergeStep starts a refusal of the base-merge check whose next step is the lead's, not a new claim.
 const baseMergeStep = "base merge: "
@@ -576,6 +579,18 @@ func preShip(taskDir, profile string, stderr io.Writer) (sc report.StopCheck, su
 	return sc, summary, reasons, len(all)
 }
 
+// leadCheckRefusals are the lead checks without a pass on head, the commit of the task in taskDir that Ship command merge or
+// pr-merge would ship: they run no script that could read the records, as a project's own ship command can.
+func leadCheckRefusals(taskDir, main string, sc report.StopCheck, head string, pa *postAcceptRecord) []string {
+	claimed := sc.Head
+	if sc.Dirty { // the lead committed work after it that no check of it saw
+		claimed = ""
+	}
+	// a base merge on the claimed head and nothing else; with other files a record on the claimed head has to carry
+	merged := pa != nil && len(pa.Merges) > 0 && !slices.ContainsFunc(pa.Files, func(f string) bool { return f != pa.Regenerated })
+	return gate.LeadCheckRefusals(taskDir, main, claimed, head, merged, PostAcceptPaths(filepath.Join(main, ".horde", "profile.md")))
+}
+
 // reasonList follows the "not accepted, nothing was run:" header: one reason on its line, several one per line below.
 func reasonList(reasons []string) string {
 	if len(reasons) == 1 {
@@ -698,6 +713,9 @@ func RunShip(args []string, stdout, stderr io.Writer) int {
 				}
 			}
 			if reason != "" {
+				if command == prMergeCommand {
+					reason = mergedInstead(main, taskDir, "", base, pr, head, reason)
+				}
 				if lead {
 					fmt.Fprintf(stdout, "not accepted, nothing was run: %s\n", reason)
 				} else {
@@ -705,6 +723,12 @@ func RunShip(args []string, stdout, stderr io.Writer) int {
 				}
 				return 1
 			}
+		}
+	}
+	if command == prMergeCommand {
+		if whys := leadCheckRefusals(taskDir, main, sc, head, postAccept); len(whys) > 0 {
+			fmt.Fprintln(stdout, "not accepted, nothing was run:"+reasonList(whys))
+			return 1
 		}
 	}
 	var env []string

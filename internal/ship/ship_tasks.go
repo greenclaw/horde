@@ -33,6 +33,7 @@ type shipTask struct {
 	tree                                                   string // the executor's tree the stop check recorded
 	checks                                                 int    // how many of preShip's checks ran
 	postAccept                                             *postAcceptRecord
+	stop                                                   report.StopCheck
 }
 
 // integrationShip is ship.json of a task shipped through an integration pull request.
@@ -44,7 +45,7 @@ type integrationShip struct {
 
 // gateTask applies what `horde ship <task> <pr>` applies, with the branch tip in the place of the pull request head.
 // pr is the integration pull request being shipped, 0 when there is none yet. reserved is the Ship command value merge or
-// pr-merge, "" otherwise: both refuse a dirty or headless stop check, and merge also holds the tip to the accepted head
+// pr-merge, "" otherwise: both refuse a dirty or headless stop check and a lead check without a pass on the tip, and merge also holds the tip to the accepted head
 // (no post-accept commits), so never a fetch.
 // command adds the check that the profile names a ship command.
 // bases holds the effective bases this run already resolved (one note per Base line, however many tasks share it).
@@ -91,10 +92,18 @@ func gateTask(arg string, pr int, reserved string, command bool, bases baseCache
 		var reason string
 		var lead bool
 		// 0: t.tip is the task's branch tip, never the head of integration PR pr
-		if t.postAccept, reason, lead = checkPostAccept(t.main, t.base, sc.Head, t.tip, 0, globs, regen); lead {
+		if t.postAccept, reason, lead = checkPostAccept(t.main, t.base, sc.Head, t.tip, 0, globs, regen); reserved == prMergeCommand {
+			reason = mergedInstead(t.main, t.dir, t.branch, t.base, 0, t.tip, reason)
+		}
+		if lead {
 			return fail("%s", reason)
 		} else if reason != "" {
 			return fail("%s", refused+" ("+reason+")"+again)
+		}
+	}
+	if reserved != "" {
+		if whys := leadCheckRefusals(t.dir, t.main, sc, t.tip, t.postAccept); len(whys) > 0 {
+			return t, fmt.Errorf("task %s:%s", t.id, reasonList(whys))
 		}
 	}
 	return t, nil
@@ -119,7 +128,7 @@ func gateChecks(arg string, command bool, stderr io.Writer) (t shipTask, sc repo
 	if sc, t.summary, reasons, t.checks = preShip(t.dir, profile, stderr); len(reasons) > 0 {
 		return t, sc, fmt.Errorf("task %s:%s", t.id, reasonList(reasons))
 	}
-	t.tree = sc.Tree
+	t.tree, t.stop = sc.Tree, sc
 	return t, sc, nil
 }
 

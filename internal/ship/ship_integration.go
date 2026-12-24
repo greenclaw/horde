@@ -54,6 +54,13 @@ func shipIntegration(args []string, pr int, review, reviewed string, keep bool, 
 	if command == mergeCommand {
 		return fail(1, "%s", mergeRefusal(main, ""))
 	}
+	if command == prMergeCommand {
+		for _, t := range tasks {
+			if whys := leadCheckRefusals(t.dir, main, t.stop, t.tip, t.postAccept); len(whys) > 0 {
+				return notAccepted(stdout, "task "+t.id+":"+reasonList(whys))
+			}
+		}
+	}
 	head, waited, refuse, err := readPRHead(main, pr, stderr)
 	if err != nil {
 		return fail(3, "the head of pull request pr:#%d is unknown (%v); refusing to ship on a guess", pr, err)

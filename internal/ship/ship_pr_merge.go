@@ -111,7 +111,7 @@ func (m *prMerge) run() (code int, why string) {
 	return 0, ""
 }
 
-const nothingMerged = "; nothing merged"
+const nothingMerged = "; nothing merged by this run" // an earlier run or a person may have merged it
 
 func unreadable(err error) (int, string) {
 	return 3, "GitHub gave no usable answer: " + err.Error() + nothingMerged
@@ -190,7 +190,7 @@ func (m *prMerge) readState() (s prState, err error) {
 func (m *prMerge) judge(s prState) (merged bool, code int, why string) {
 	switch {
 	case s.State == "MERGED" && s.HeadRefOid != m.head:
-		return false, 2, fmt.Sprintf("pr:#%d is merged at head %s, not at the accepted %s", m.pr, s.HeadRefOid, m.head) + nothingMerged + " by this run"
+		return false, 2, fmt.Sprintf("pr:#%d is merged at head %s, not at the accepted %s", m.pr, s.HeadRefOid, m.head) + nothingMerged
 	case s.State == "MERGED":
 		return true, 0, ""
 	case s.State == "CLOSED":
@@ -216,10 +216,13 @@ func (m *prMerge) state() (merged bool, code int, why string) {
 // since (the effective base is then the default branch), so a merge commit that origin's base holds is as good.
 func (m *prMerge) mergedTarget() (code int, why string) {
 	code, why = m.target()
-	if code != 2 {
-		return code, why
-	}
 	why = strings.TrimSuffix(why, nothingMerged)
+	switch code {
+	case 0:
+		return 0, ""
+	case 3:
+		return 3, fmt.Sprintf("%s; pr:#%d is merged: run horde ship again to clean up", why, m.pr)
+	}
 	var v struct{ MergeCommit struct{ Oid string } }
 	err := m.ask(func() error {
 		err := m.gh(&v, "pr", "view", strconv.Itoa(m.pr), "--json", "mergeCommit")
@@ -403,101 +406,6 @@ func (m *prMerge) wait() (merged bool, code int, why string) {
 	}
 }
 
-// checksRead is one reading of the accepted head's workflow runs and of the pull request's checks.
-type checksRead struct {
-	failed, cancelled []string
-	pending           int
-	none              bool // no workflow run and no check
-	passed            bool
-	set               string // every run and check with its result, when all of them have finished; else ""
-}
-
-// readChecks reads the workflow runs, then the checks. A run can end without a check of its own (a workflow file that
-// does not start), so the newest run of each workflow and event has to have succeeded too; an older run only has to be over.
-func (m *prMerge) readChecks() (c checksRead, err error) {
-	args := []string{"run", "list", "--commit", m.head, "--limit", strconv.Itoa(prRunsLimit), "--json", "databaseId,status,conclusion,event,workflowDatabaseId,workflowName"}
-	var runs []struct {
-		DatabaseID, WorkflowDatabaseID          int64
-		Status, Conclusion, Event, WorkflowName string
-	}
-	if err := m.gh(&runs, args...); err != nil {
-		return c, err
-	}
-	if len(runs) >= prRunsLimit {
-		return c, fmt.Errorf("gh run list: %d runs of %s, there may be more", len(runs), m.head)
-	}
-	var set []string
-	newest := map[string]int64{}
-	key := func(workflow int64, event string) string { return fmt.Sprintf("%d %s", workflow, event) }
-	for _, r := range runs {
-		if r.DatabaseID == 0 || r.Status == "" || r.Status == "completed" && r.Conclusion == "" {
-			return c, fmt.Errorf("gh run list: a run without an id, a status or a conclusion (%+v)", r)
-		}
-		k := key(r.WorkflowDatabaseID, r.Event)
-		newest[k] = max(newest[k], r.DatabaseID)
-	}
-	for _, r := range runs {
-		name := fmt.Sprintf("workflow %q (%s)", r.WorkflowName, r.Conclusion)
-		set = append(set, fmt.Sprintf("run %d %s", r.DatabaseID, r.Conclusion))
-		switch {
-		case r.Status != "completed":
-			c.pending++
-		case r.DatabaseID != newest[key(r.WorkflowDatabaseID, r.Event)]:
-		case r.Conclusion == "cancelled":
-			c.cancelled = append(c.cancelled, name)
-		case !slices.Contains([]string{"success", "skipped", "neutral"}, r.Conclusion):
-			c.failed = append(c.failed, name)
-		}
-	}
-
-	args = []string{"pr", "checks", strconv.Itoa(m.pr), "--json", "name,state,bucket,workflow"}
-	out, callErr := repo.DoneRunFor(shipCallTimeout, nil, m.main, "gh", args...)
-	exit := 0
-	if ee := (*exec.ExitError)(nil); errors.As(callErr, &ee) {
-		exit = ee.ExitCode()
-	} else if callErr != nil {
-		return c, ghFailed(callErr, args)
-	}
-	var checks []struct{ Name, State, Bucket, Workflow string }
-	if err := ghJSON(out, &checks, args...); err != nil {
-		if exit == 1 && strings.Contains(ghStderr(callErr), "no checks reported") {
-			c.none = len(runs) == 0
-			return c, nil
-		}
-		if callErr != nil {
-			err = ghFailed(callErr, args)
-		}
-		return c, err
-	}
-	bad := false // a result that gh reports with exit 1 (failed) or 8 (pending)
-	for _, k := range checks {
-		name := fmt.Sprintf("%q", k.Name)
-		set = append(set, fmt.Sprintf("check %q %q %s", k.Workflow, k.Name, k.Bucket))
-		switch k.Bucket {
-		case "pass":
-			c.passed = true
-		case "skipping":
-		case "fail":
-			c.failed, bad = append(c.failed, name), true
-		case "cancel":
-			c.cancelled, bad = append(c.cancelled, name), true
-		case "pending":
-			c.pending, bad = c.pending+1, true
-		default:
-			return c, fmt.Errorf("gh pr checks %d: check %s has the unknown bucket %q", m.pr, name, k.Bucket)
-		}
-	}
-	if exit != 0 && (!bad || exit != 1 && exit != 8) {
-		return c, fmt.Errorf("%w (exit %d, but no failed or pending check in its answer)", ghFailed(callErr, args), exit)
-	}
-	c.none = len(runs)+len(checks) == 0
-	if c.pending == 0 && len(checks) > 0 {
-		slices.Sort(set)
-		c.set = strings.Join(set, "\n")
-	}
-	return c, nil
-}
-
 // mergeRefusedRe matches gh's own refusal and GitHub's answer to the merge itself: that merge did not happen. Any other
 // failure (a lost connection, a 5xx) leaves the outcome unknown.
 var mergeRefusedRe = regexp.MustCompile(`(?i)is not mergeable|\(mergePullRequest\)`)
@@ -525,7 +433,7 @@ func (m *prMerge) merge(method string) (code int, why string) {
 		}
 		if n >= prMaxFailures || refused && err == nil {
 			if err != nil {
-				return 2, fmt.Sprintf("%swhether pr:#%d is merged is unknown (%v); run horde ship again with its number: a merged one goes on with the clean-up", said, m.pr, err)
+				return 2, fmt.Sprintf("%swhether pr:#%d is merged is unknown (%v); run horde ship again with its number, which cleans up after a merged one or names what does", said, m.pr, err)
 			}
 			state := strings.ToLower(s.State)
 			if s.HeadRefOid != m.head {
@@ -549,4 +457,33 @@ func (m *prMerge) merge(method string) (code int, why string) {
 		m.say("%sbut pr:#%d is merged: going on", said, m.pr)
 	}
 	return 0, ""
+}
+
+// mergedInstead is reason, checkPostAccept's refusal, unless it is that base already holds head and GitHub says the
+// pull request is merged at head: then the way to finish is horde done, not a new claim. pr is 0 when branch names it.
+func mergedInstead(main, taskDir, branch, base string, pr int, head, reason string) string {
+	start, ok := strings.CutSuffix(reason, inBaseAgain)
+	if !ok {
+		return reason
+	}
+	m := &prMerge{main: main, pr: pr}
+	var s prState
+	err := m.ask(func() (err error) {
+		if m.pr == 0 {
+			var merged mergedPR
+			if _, err = openPR(main, branch, base); !errors.As(err, &merged) {
+				return err
+			}
+			m.pr = int(merged)
+		}
+		s, err = m.readState()
+		return err
+	})
+	switch {
+	case err != nil:
+		return fmt.Sprintf("%s (whether its pull request is merged is unknown: %v; if it is, finish with horde done %s)", reason, err, taskDir)
+	case s.State != "MERGED" || s.HeadRefOid != head:
+		return reason
+	}
+	return fmt.Sprintf("%s, and pr:#%d is merged at this head: finish with horde done %s", start, m.pr, taskDir)
 }

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/greenclaw/horde/internal/gate"
 	"github.com/greenclaw/horde/internal/testkit"
 )
 
@@ -410,5 +411,149 @@ func TestPRMergeShipsAnIntegrationPullRequest(t *testing.T) {
 	}
 	if rec := r.record(b.dir); !rec.OK || rec.PRHead != head {
 		t.Errorf("ship.json of B %+v", rec)
+	}
+}
+
+func (r *prMergeRig) profile(line string) {
+	r.t.Helper()
+	path := filepath.Join(r.main, ".horde", "profile.md")
+	testkit.Write(r.t, path, testkit.Read(r.t, path)+line+"\n")
+}
+
+// GitHub says merged, then the target cannot be read: never "nothing merged".
+func TestPRMergeMergedButTheTargetIsUnreadable(t *testing.T) {
+	merged := files{"state": "MERGED", "target.err": "HTTP 502"}
+	for name, at := range map[string]time.Duration{"before the run": 0, "by hand during the wait": 20 * time.Second} {
+		r := newPRMergeRig(t)
+		if at == 0 {
+			r.set(merged)
+		} else {
+			r.at[at] = merged
+		}
+		code, stdout, stderr := runShip(r.a.dir)
+		if code != 3 || !strings.Contains(stdout, "HTTP 502") || !strings.Contains(stdout, "; pr:#7 is merged: run horde ship again") || strings.Contains(stdout, "nothing merged") || r.cleaned() {
+			t.Errorf("%s: %d\n%s\n%s", name, code, stdout, stderr)
+		}
+	}
+}
+
+// The lead merged the base in after acceptance and the state after the merge was lost: base holds the head, so what the
+// lead's merges brought in cannot be told any more; a merged pull request ends with horde done, not with a new claim.
+func TestPRMergeSecondRunAfterABaseMergeNamesHordeDone(t *testing.T) {
+	r := newPRMergeRig(t)
+	r.profile("Post-accept paths: docs/**")
+	base := r.commit(r.main, "base.txt", "base\n", "advance main")
+	testkit.Git(t, r.main, "push", "-q", "origin", base+":refs/heads/main")
+	testkit.Git(t, r.a.tree, "merge", "-q", "--no-ff", "-m", "merge main", base)
+	r.at[20*time.Second] = files{"state.err": "HTTP 502"}
+	if code, stdout, stderr := runShip(r.a.dir); code != 3 || r.cleaned() {
+		t.Fatalf("%d\n%s\n%s", code, stdout, stderr)
+	}
+	testkit.Git(t, r.origin, "update-ref", "refs/heads/main", "refs/pull/7/head")
+	const again = "the executor must claim completion again"
+	for _, c := range []struct {
+		set       files
+		done, new bool
+	}{
+		{files{"state.err": "-", "state": "MERGED", "pr7.state": "MERGED"}, true, false},
+		{files{"head": strings.Repeat("d", 40)}, false, true},
+		{files{"head": "-", "state": "OPEN"}, false, true},
+		{files{"state.err": "HTTP 502"}, true, true},
+	} {
+		r.set(c.set)
+		for _, args := range [][]string{{r.a.dir, "7"}, {r.a.dir}} {
+			code, stdout, stderr := runShip(args...)
+			if code != 1 || strings.Contains(stdout, "horde done "+r.a.dir) != c.done || strings.Contains(stdout, again) != c.new {
+				t.Errorf("%v %q: %d\n%s\n%s", c.set, args, code, stdout, stderr)
+			}
+			if c.done && !strings.HasSuffix(strings.TrimRight(stdout, ")\n"), "horde done "+r.a.dir) {
+				t.Errorf("horde done is not the last word:\n%s", stdout)
+			}
+		}
+	}
+}
+
+func (r *prMergeRig) leadCheck(dir, check, result, head string, ts time.Time) {
+	r.t.Helper()
+	if err := os.MkdirAll(filepath.Join(dir, "preship"), 0o755); err != nil {
+		r.t.Fatal(err)
+	}
+	testkit.Write(r.t, filepath.Join(dir, "preship", check+".json"), testkit.JsonLine(r.t, gate.PreshipRecord{Check: check, Result: result, Head: head, TS: ts.UTC().Format(time.RFC3339)}))
+}
+
+// pr-merge runs no script that could read the lead checks' records: horde ship refuses without a pass, in every form
+// and before the push.
+func TestPRMergeNeedsTheLeadChecks(t *testing.T) {
+	for name, setup := range map[string]func(r *prMergeRig){
+		"profile": func(r *prMergeRig) { r.profile("Lead checks before ship: smoke") },
+		"brief": func(r *prMergeRig) {
+			path := filepath.Join(r.a.dir, "brief.md")
+			testkit.Write(r.t, path, strings.Replace(testkit.Read(r.t, path), "Live smoke:         none", "Live smoke:         lead before ship", 1))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newPRMergeRig(t)
+			setup(r)
+			refused := func(why string) {
+				t.Helper()
+				for _, args := range [][]string{{r.a.dir}, {"--check", r.a.dir}, {r.a.dir, "7"}} {
+					code, stdout, stderr := runShip(args...)
+					if code != 1 || !strings.Contains(stdout, why) || !strings.Contains(stdout, "horde gate --record smoke "+r.a.dir+" pass|fail") {
+						t.Errorf("%q: %d, want %q\n%s\n%s", args, code, why, stdout, stderr)
+					}
+				}
+				if len(r.merges()) > 0 || r.cleaned() {
+					t.Error("merged")
+				}
+			}
+			// the pull request of the form with a number
+			testkit.Git(t, r.main, "push", "-q", "origin", "task/A")
+			testkit.Git(t, r.origin, "update-ref", "refs/pull/7/head", r.a.head)
+			r.set(files{"pr7.branch": "task/A", "pr7.base": "main", "pr7.title": "t"})
+			refused("no result recorded")
+			r.leadCheck(r.a.dir, "smoke", "fail", r.a.head, time.Now())
+			refused("its record says \"fail\"")
+			r.leadCheck(r.a.dir, "smoke", "pass", r.start, time.Now())
+			refused("not the head")
+			r.leadCheck(r.a.dir, "smoke", "pass", r.a.head, time.Now())
+			code, stdout, stderr := runShip(r.a.dir)
+			r.shipped("merge", code, stdout, stderr)
+		})
+	}
+}
+
+// A pass carries over Post-accept commits as in the gate: smoke always, docs only when recorded after them.
+func TestPRMergeLeadChecksAfterPostAcceptCommits(t *testing.T) {
+	for _, c := range []struct {
+		check string
+		age   time.Duration
+		ok    bool
+	}{{"smoke", time.Hour, true}, {"docs", time.Hour, false}, {"docs", -time.Hour, true}} {
+		r := newPRMergeRig(t)
+		r.profile("Post-accept paths: docs/**\nLead checks before ship: " + c.check)
+		r.commit(r.a.tree, "docs/a.md", "a\n", "docs")
+		r.leadCheck(r.a.dir, c.check, "pass", r.a.head, time.Now().Add(-c.age))
+		code, stdout, stderr := runShip(r.a.dir)
+		if (code == 0) != c.ok || r.cleaned() != c.ok {
+			t.Errorf("%+v: %d\n%s\n%s", c, code, stdout, stderr)
+		}
+	}
+}
+
+func TestPRMergeIntegrationNeedsTheLeadChecksOfEveryTask(t *testing.T) {
+	r := newPRMergeRig(t)
+	r.profile("Lead checks before ship: smoke")
+	b := r.task("B", "b1.txt", "b\n")
+	if code, stdout, stderr := runShip("--tasks", r.a.dir, b.dir); code != 0 {
+		t.Fatalf("%d\n%s\n%s", code, stdout, stderr)
+	}
+	args := []string{"--tasks", r.a.dir, b.dir, "7", "--review", testkit.ReviewFile(t, "ok\n"), "--head", r.originRef("refs/pull/7/head")}
+	r.leadCheck(r.a.dir, "smoke", "pass", r.a.head, time.Now())
+	if code, stdout, _ := runShip(args...); code != 1 || !strings.Contains(stdout, "horde gate --record smoke "+b.dir) || strings.Contains(stdout, r.a.dir) || len(r.merges()) > 0 {
+		t.Fatalf("%d\n%s", code, stdout)
+	}
+	r.leadCheck(b.dir, "smoke", "pass", b.head, time.Now())
+	if code, stdout, stderr := runShip(args...); code != 0 || !r.cleaned() {
+		t.Errorf("%d\n%s\n%s", code, stdout, stderr)
 	}
 }
