@@ -91,6 +91,7 @@ func TestInstallWritesHooksOnce(t *testing.T) {
 	got := hookCommands(t, settings)
 	want := map[string][]string{
 		"SessionStart":       {"|" + bin + " hook session-start|10"},
+		"PreToolUse":         {"Agent|" + bin + " hook pre-tool|10"},
 		"PostToolUse":        {"Bash|" + bin + " hook post-tool|10"},
 		"PostToolUseFailure": {"Bash|" + bin + " hook post-tool|10"},
 		"Stop":               {"|" + bin + " hook stop|60"},
@@ -146,7 +147,7 @@ func TestInstallKeepsOtherSettings(t *testing.T) {
 	}
 	bin := filepath.Join(binDir, "horde")
 	got := hookCommands(t, settings)
-	if strings.Join(got["PreToolUse"], ",") != "Bash|/x/guard.py|5" {
+	if strings.Join(got["PreToolUse"], ",") != "Bash|/x/guard.py|5,Agent|"+bin+" hook pre-tool|10" {
 		t.Errorf("PreToolUse = %v", got["PreToolUse"])
 	}
 	if strings.Join(got["Stop"], ",") != "|/x/notify|0,|"+bin+" hook stop|60" {

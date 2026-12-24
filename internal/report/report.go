@@ -51,6 +51,7 @@ type BriefInfo struct {
 	Methodology    string
 	HasStageOwners bool
 	HasDoneWhen    bool
+	unpicked       []string // keys of Run config and Stage owners that still offer alternatives, Model and Effort excluded
 }
 
 type doneItem struct {
@@ -84,6 +85,9 @@ func ParseBrief(path string) (BriefInfo, error) {
 			}
 			continue
 		}
+		if section == "Run config" || section == "Stage owners" {
+			b.unpicked = append(b.unpicked, unpickedKeys(line)...)
+		}
 		switch section {
 		case "Run config":
 			if value, ok := strings.CutPrefix(line, "Methodology:"); ok {
@@ -112,6 +116,44 @@ func ParseBrief(path string) (BriefInfo, error) {
 		b.doneWhen = append(b.doneWhen, bulletChecks(text)...)
 	}
 	return b, nil
+}
+
+var (
+	quotedRe  = regexp.MustCompile("<!--.*?-->|`[^`]*`") // a comment or a command: its | is no alternative
+	nextKeyRe = regexp.MustCompile(`[ \t]{2,}([A-Z][A-Za-z-]*:)`)
+)
+
+// unpickedKeys are the keys of one brief line whose value still offers alternatives (" | "). A line may hold several
+// "Key: value" pairs, two spaces apart. Model and Effort are left out: horde launch takes them from its flags, and an
+// Agent call carries its own model.
+func unpickedKeys(line string) []string {
+	var keys []string
+	for _, pair := range strings.Split(nextKeyRe.ReplaceAllString(quotedRe.ReplaceAllString(line, ""), "\n$1"), "\n") {
+		key, value, ok := strings.Cut(pair, ":")
+		key = strings.Trim(key, " \t-*")
+		if ok && strings.Contains(value, " | ") && key != "Model" && key != "Effort" {
+			keys = append(keys, key)
+		}
+	}
+	return keys
+}
+
+// Problem is the first thing that keeps an executor from starting on the brief, "" when it is in order. horde launch,
+// horde adopt and the pre-tool hook share it; what depends on the way of starting (Mode, Model) each checks itself.
+func (b BriefInfo) Problem() string {
+	switch {
+	case b.Methodology == "" || strings.Contains(b.Methodology, " | "):
+		return "brief Methodology must have one chosen value"
+	case !b.HasStageOwners:
+		return "brief has no ## Stage owners section"
+	case !b.HasDoneWhen:
+		return "brief has no ## Done when section"
+	case len(b.unpicked) > 0:
+		return "brief still offers alternatives for " + strings.Join(b.unpicked, ", ") + ": keep one value of each"
+	case b.Placeholder() != "":
+		return fmt.Sprintf("brief Done when: command check holds a placeholder (%s): write real values, or make the line a \"- Behaviour: ...\" line", b.Placeholder())
+	}
+	return ""
 }
 
 var (

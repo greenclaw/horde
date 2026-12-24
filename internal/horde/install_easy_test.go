@@ -74,8 +74,8 @@ func TestInstallOutsideTheCloneCopiesTheSkill(t *testing.T) {
 		t.Errorf("stdout does not name %s:\n%s", dst, out)
 	}
 	current()
-	if got := hookCommands(t, filepath.Join(claudeDir, "settings.json")); len(got) != 5 {
-		t.Errorf("hooks = %v, want five events", got)
+	if got := hookCommands(t, filepath.Join(claudeDir, "settings.json")); len(got) != 6 {
+		t.Errorf("hooks = %v, want six events", got)
 	}
 	install() // a second run on its own copy
 	current()
@@ -157,8 +157,8 @@ func TestInstallOutsideTheCloneLeavesWhatHordeDidNotWrite(t *testing.T) {
 			if l, _ := os.Readlink(dst); l != link || len(after) != len(before) || string(now) != string(skill) {
 				t.Errorf("%s changed: link %q -> %q, entries %v -> %v", dst, link, l, before, after)
 			}
-			if got := hookCommands(t, filepath.Join(claudeDir, "settings.json")); len(got) != 5 {
-				t.Errorf("hooks = %v, want five events", got)
+			if got := hookCommands(t, filepath.Join(claudeDir, "settings.json")); len(got) != 6 {
+				t.Errorf("hooks = %v, want six events", got)
 			}
 		})
 	}

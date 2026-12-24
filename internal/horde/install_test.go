@@ -210,6 +210,9 @@ func TestInstallBinarySkillAndHooksJSON(t *testing.T) {
 	if got := parsed.Hooks.SessionStart[0].Hooks[0].Command; got != binDst+" hook session-start" {
 		t.Errorf("SessionStart command = %q", got)
 	}
+	if got := parsed.Hooks.PreToolUse; len(got) != 1 || got[0].Matcher != "Agent" || got[0].Hooks[0].Command != binDst+" hook pre-tool" {
+		t.Errorf("PreToolUse = %+v", got)
+	}
 	if got := parsed.Hooks.PostToolUse[0].Matcher; got != "Bash" {
 		t.Errorf("PostToolUse matcher = %q", got)
 	}

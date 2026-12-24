@@ -33,21 +33,8 @@ var (
 	briefModelAlt = regexp.MustCompile(`(?m)^Model:.* \| .*$`)
 )
 
-// endedTask is the refusal text for a task dir whose task already ended (closed, or shipped with ok true), else "".
-// A failed ship is not ended. Shared by launch and adopt.
-func endedTask(dir string) string {
-	state, detail, file, finished := ship.TaskState(dir)
-	if !finished {
-		return ""
-	}
-	if detail != "" {
-		state += " " + detail
-	}
-	return fmt.Sprintf("task %s already ended (%s, %s); write the new brief under a new task id", filepath.Base(dir), state, file)
-}
-
 // runLaunch starts an executor session for a task: the only way a dispatcher launches one. Before creating anything it
-// checks endedTask, the brief (Methodology, Stage owners, Done when, Placeholder, ticketRefusal, duplicateTicketRefusal,
+// checks hooks.EndedTask, the brief (report.BriefInfo.Problem, ticketRefusal, duplicateTicketRefusal,
 // gate.ReviewLineRefusal, gate.CritiqueRefusal, PushBranches against the resolved task branch), existing stop-check.json
 // or report.json, the harness/model/effort (agy checks executor.AgyModelCheck and refuses --effort),
 // worktreeBranchPrefix, existingSession, existingWorktree, and launchBranch. For agy it also requires branch
@@ -122,7 +109,7 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 	if !ok || !repo.SamePath(dir, filepath.Join(main, ".horde", "tasks", id)) {
 		return refuse("task dir is not under .horde/tasks")
 	}
-	if msg := endedTask(dir); msg != "" {
+	if msg := hooks.EndedTask(dir); msg != "" {
 		return refuse("%s", msg)
 	}
 	briefPath := filepath.Join(dir, "brief.md")
@@ -132,14 +119,8 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 	}
 	text, _ := os.ReadFile(briefPath)
 	switch m := report.ModeRe.FindSubmatch(text); {
-	case brief.Methodology == "" || strings.Contains(brief.Methodology, " | "):
-		return refuse("brief Methodology must have one chosen value")
-	case !brief.HasStageOwners:
-		return refuse("brief has no ## Stage owners section")
-	case !brief.HasDoneWhen:
-		return refuse("brief has no ## Done when section")
-	case brief.Placeholder() != "":
-		return refuse("brief Done when: command check holds a placeholder (%s): write real values, or make the line a \"- Behaviour: ...\" line", brief.Placeholder())
+	case brief.Problem() != "":
+		return refuse("%s", brief.Problem())
 	case m == nil || string(m[1]) != "session":
 		return refuse("brief Mode must be session: an executor launched here is a child session in its own worktree")
 	}
