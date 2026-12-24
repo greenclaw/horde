@@ -107,7 +107,7 @@ func split(procs int) int {
 	}
 	failed := false
 	fail := func(format string, a ...any) {
-		if !failed && frame != "" {
+		if frame != "" {
 			fmt.Printf("%s=== NAME  \n", frame) // what follows belongs to no test
 		}
 		failed = true
