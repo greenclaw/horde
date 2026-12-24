@@ -36,6 +36,7 @@ type Base struct {
 	Gone     bool   // git ls-remote succeeded and origin has no such branch
 	Unproven bool   // Name is the default branch, but the brief's Base commit is not proven in it: nothing ships unattended on it
 	Err      error  // a git call that failed; Name is then the brief's branch
+	NoBase   bool   // with Err: the task is stacked, or may be, so Name may be the wrong branch to ship into
 }
 
 // EffectiveBase is the branch horde reads on origin for a brief whose Base line is branch @ baseSHA: origin's default
@@ -67,13 +68,13 @@ func effectiveBase(ctx context.Context, main, branch, baseSHA, prove string, dep
 	}
 	git := gitIn(ctx, main)
 	unknown := func(err error) Base {
-		return Base{Name: branch, Err: err, Note: fmt.Sprintf("warning: base: %s: the base of this stacked task is unknown (%s); using %s", branch, OneLine(err.Error(), 300), branch)}
+		return Base{Name: branch, Err: err, NoBase: true, Note: fmt.Sprintf("warning: base: %s: the base of this stacked task is unknown (%s); using %s", branch, OneLine(err.Error(), 300), branch)}
 	}
 	switch p, err := FindParent(ctx, main, branch, baseSHA); {
 	case err != nil && p.Stacked:
 		return unknown(err)
 	case err != nil: // a git call failed before that was known
-		b.Err = err
+		b.Err, b.NoBase = err, true
 		return b
 	case p.Holds && depth == maxStack:
 		return unknown(fmt.Errorf("more than %d stacked tasks up from %s", maxStack, branch))
@@ -348,6 +349,10 @@ func holder(git gitFunc, tasks, sha string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	entries = slices.DeleteFunc(entries, func(e os.DirEntry) bool { // a stray file is no task
+		fi, err := os.Stat(filepath.Join(tasks, e.Name()))
+		return err == nil && !fi.IsDir()
+	})
 	args := []string{"rev-list", "--ignore-missing", "--ancestry-path", "^" + full}
 	for _, e := range entries {
 		if head, _, err := shippedHead(filepath.Join(tasks, e.Name())); err != nil {
@@ -375,17 +380,18 @@ func holder(git gitFunc, tasks, sha string) (string, error) {
 		}
 		dir := filepath.Join(tasks, e.Name())
 		_, own, err := briefBase(dir)
-		if err != nil {
-			return "", err
+		in := false
+		if err == nil {
+			in, err = isIn(git, full, own)
 		}
-		if in, err := isIn(git, full, own); err != nil {
-			return "", err
-		} else if in {
+		switch {
+		case err == nil && in:
 			continue // cut after sha: the task itself, a sibling or a later one
-		}
-		if !found {
+		case !found:
 			hidden = unread[e.Name()]
 			continue
+		case err != nil:
+			return "", err
 		}
 		r := 2
 		if head, _, err := shippedHead(dir); err == nil && holds[head] {

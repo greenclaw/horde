@@ -25,7 +25,7 @@ func stackRefusal(taskDir string) string {
 		}
 		return "" // gateTask names a Base line without a branch
 	}
-	cut := sha
+	cut, via := sha, "" // the shipping task's own Base commit, and the shipped parent whose Base line base and sha are now
 	unknown := func(err error) string {
 		return fmt.Sprintf("whether this task is stacked on an unshipped one is unknown: %v", err)
 	}
@@ -46,7 +46,7 @@ func stackRefusal(taskDir string) string {
 	for err == nil && p.Holds {
 		// the parent went into its own Base branch, which may be a task's that has not shipped. A parent whose Base line
 		// names no task branch took the commits it was cut from along
-		base, sha = p.Base, p.BaseSHA
+		base, sha, via = p.Base, p.BaseSHA, filepath.Base(p.Dir)
 		if p, err = repo.FindParent(context.Background(), main, base, sha); err == nil && !p.Holds && !repo.IsTaskBranch(base) {
 			return ""
 		}
@@ -57,35 +57,41 @@ func stackRefusal(taskDir string) string {
 	case !p.Stacked:
 		return ""
 	case p.Dir == "":
-		return orphanRefusal(main, base, sha, cut, p.Gone)
+		return orphanRefusal(main, base, sha, cut, via, p.Gone)
 	}
-	id := filepath.Base(p.Dir)
+	id, who := filepath.Base(p.Dir), "this task"
+	if via != "" {
+		who = "task " + via + ", which this one is stacked on,"
+	}
 	rebase := fmt.Sprintf("rebase this task onto %s and correct the brief's Base line", p.Base)
 	switch state, _, _, finished := TaskState(p.Dir); {
 	case state == "closed":
 		return fmt.Sprintf("task %s was closed and will not ship: %s", id, rebase)
 	case !finished:
-		return fmt.Sprintf("ship %s first: this task is cut from its branch (when it is merged already: horde done %s)", id, p.Dir)
+		return fmt.Sprintf("ship %s first: %s is cut from its branch (when it is merged already: horde done %s)", id, who, p.Dir)
 	}
-	return fmt.Sprintf("task %s shipped %.12s, which does not hold the commit %.12s this task was cut from, and neither does %s: it was rewritten after this task was cut: %s", id, p.Head, sha, p.Base, rebase)
+	return fmt.Sprintf("task %s shipped %.12s, which does not hold the commit %.12s %s was cut from, and neither does %s: it was rewritten after that: %s", id, p.Head, sha, who, p.Base, rebase)
 }
 
 // orphanRefusal is stackRefusal for a Base commit that no task here holds. A Base branch gone from origin passes as
 // before (lead 2026-12-14: its merge often cannot be proven, the gate leaves that ship to the lead), but a task branch
-// only when cut, the commit the shipping task was cut from (sha is its last parent's), is proven in origin's default
-// branch.
-func orphanRefusal(main, base, sha, cut string, gone bool) string {
+// only when cut, the commit the shipping task was cut from, is proven in origin's default branch. via is the shipped
+// parent whose Base line is base @ sha, "" when that line is the shipping task's own.
+func orphanRefusal(main, base, sha, cut, via string, gone bool) string {
 	if gone {
 		return ""
 	}
 	if b := repo.EffectiveBase(context.Background(), main, base, cut); b.Err != nil {
-		return fmt.Sprintf("whether the Base commit %.12s is merged is unknown: %v", sha, b.Err)
+		return fmt.Sprintf("whether the Base commit %.12s is merged is unknown: %v", cut, b.Err)
 	} else if b.Gone && !b.Unproven {
 		return ""
 	}
 	where := base
 	if origin, err := hasOrigin(main); err != nil || origin {
 		where = "origin/" + base
+	}
+	if via != "" {
+		return fmt.Sprintf("task %s, which this one is stacked on, shipped into %s, a branch of a task that is not here, and the commit %.12s this task was cut from is not proven in origin's default branch: rebase this task onto a merged base and correct its brief's Base line", via, base, cut)
 	}
 	if repo.IsTaskBranch(base) {
 		return fmt.Sprintf("the brief's Base branch %s is a task's, and no task here has that name or holds its Base commit %.12s: rebase this task onto a merged base and correct the brief's Base line", base, sha)

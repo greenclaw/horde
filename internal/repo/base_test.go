@@ -111,6 +111,19 @@ func TestFindParentAndChain(t *testing.T) {
 	if got := find("main", p); !got.Stacked || filepath.Base(got.Dir) != "P" || got.Holds {
 		t.Errorf("by commit: %+v", got)
 	}
+	// neither a stray file nor a directory whose files cannot be read hides the parent
+	testkit.Write(t, filepath.Join(main, ".horde", "tasks", ".DS_Store"), "x")
+	if err := os.MkdirAll(filepath.Join(main, ".horde", "tasks", "0-old"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := find("gone", start); got.Dir != "" || !got.Gone {
+		t.Errorf("a stray file: %+v", got)
+	}
+	ship("0-old", "{")
+	if got := find("main", p); filepath.Base(got.Dir) != "P" {
+		t.Errorf("beside unreadable entries: %+v", got)
+	}
+	_ = os.Remove(filepath.Join(main, ".horde", "tasks", "0-old", "ship.json"))
 	if got := find("main", b[:9]); filepath.Base(got.Dir) != "B" {
 		t.Errorf("by short commit: %+v", got)
 	}

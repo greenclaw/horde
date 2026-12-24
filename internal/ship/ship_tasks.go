@@ -60,7 +60,10 @@ func gateTask(arg string, pr int, exact, command bool, bases baseCache, stderr i
 		return fail("%w", err)
 	}
 	header, _, _ := strings.Cut(string(brief), "\n## ")
-	t.base = bases.base(t.main, header, stderr) // a Base branch merged and deleted: origin's default branch
+	// a Base branch merged and deleted: origin's default branch
+	if t.base, err = bases.base(t.main, header, stderr); err != nil {
+		return fail("%w", err)
+	}
 	if !usableRef(t.base) {
 		return fail("the brief's Base line names no branch")
 	}

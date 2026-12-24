@@ -226,7 +226,11 @@ func PostAcceptRefusal(main, taskDir, acceptedHead, head string, globs []string)
 	if head == acceptedHead {
 		return ""
 	}
-	_, reason, _ := checkPostAccept(main, briefBase(main, taskDir, os.Stderr), acceptedHead, head, 0, globs, "")
+	base, err := briefBase(main, taskDir, os.Stderr)
+	if err != nil {
+		return err.Error()
+	}
+	_, reason, _ := checkPostAccept(main, base, acceptedHead, head, 0, globs, "")
 	return reason
 }
 
@@ -393,7 +397,7 @@ func postAcceptFiles(main, from, to string, globs []string) (files []string, rea
 var ShipPRTarget = prTarget
 
 // briefBase is the branch of the brief's Base line as horde reads it on origin (effectiveBase), "" when it names none.
-func briefBase(main, taskDir string, w io.Writer) string {
+func briefBase(main, taskDir string, w io.Writer) (string, error) {
 	brief, _ := os.ReadFile(filepath.Join(taskDir, "brief.md"))
 	header, _, _ := strings.Cut(string(brief), "\n## ")
 	return effectiveBase(main, header, w)
@@ -403,22 +407,25 @@ func briefBase(main, taskDir string, w io.Writer) string {
 type baseCache map[string]string
 
 // base is effectiveBase, resolved and noted once per Base line in the run.
-func (c baseCache) base(main, header string, w io.Writer) string {
+func (c baseCache) base(main, header string, w io.Writer) (string, error) {
 	key := main + "\x00" + report.BaseBranchRe.FindString(header)
 	if b, ok := c[key]; ok {
-		return b
+		return b, nil
 	}
-	b := effectiveBase(main, header, w)
-	c[key] = b
-	return b
+	b, err := effectiveBase(main, header, w)
+	if err == nil {
+		c[key] = b
+	}
+	return b, err
 }
 
 // effectiveBase is the branch of a brief header's Base line, "" when it names none, as horde reads it on origin:
-// origin's default branch for a branch merged into it and deleted (repo.EffectiveBase), with its note printed on w.
-func effectiveBase(main, header string, w io.Writer) string {
+// origin's default branch for a branch merged into it and deleted (repo.EffectiveBase), with its note printed on w. An error
+// when a failed call leaves open where a stacked task goes: nothing ships on the brief's branch then.
+func effectiveBase(main, header string, w io.Writer) (string, error) {
 	m := report.BaseBranchRe.FindStringSubmatch(header)
 	if m == nil {
-		return ""
+		return "", nil
 	}
 	sha := ""
 	if s := report.BaseRe.FindStringSubmatch(header); s != nil {
@@ -426,6 +433,9 @@ func effectiveBase(main, header string, w io.Writer) string {
 	}
 	branch := strings.TrimPrefix(m[1], "origin/")
 	b := repo.EffectiveBase(context.Background(), main, branch, sha)
+	if b.NoBase {
+		return "", fmt.Errorf("the base of this task is unknown: %w; run horde ship again", b.Err)
+	}
 	switch {
 	case w == nil:
 	case b.Note != "":
@@ -433,7 +443,7 @@ func effectiveBase(main, header string, w io.Writer) string {
 	case b.Gone && b.Err != nil:
 		fmt.Fprintf(w, "warning: base: %s is gone from origin, but origin's default branch could not be read (%s); using %s\n", branch, repo.OneLine(b.Err.Error(), 200), branch)
 	}
-	return b.Name
+	return b.Name, nil
 }
 
 // lastLine remembers the last non-empty line written through it.
@@ -666,13 +676,17 @@ func shipPR(args []string, base string, stdout, stderr io.Writer) int {
 	}
 	if !noTask {
 		if base == "" {
-			base = briefBase(main, taskDir, stderr) // its note says when the merge of a gone Base branch is not proven
+			// its note says when the merge of a gone Base branch is not proven
+			if base, err = briefBase(main, taskDir, stderr); err != nil {
+				return notAccepted(stdout, err)
+			}
 		}
 		// a pull request opened into the parent's branch would merge there, where nothing ships from any more
 		brief, _ := os.ReadFile(filepath.Join(taskDir, "brief.md")) // preShip has read it
-		if _, stacked, err := shippedBase(taskDir, brief); err != nil {
+		if parents, stacked, err := shippedBase(taskDir, brief); err != nil {
 			return notAccepted(stdout, fmt.Sprintf("the base of this task is unknown: %v; run horde ship again", err))
 		} else if stacked {
+			base = parents
 			if why, _ := ShipPRTarget(main, pr, base); why != "" {
 				return notAccepted(stdout, why)
 			}

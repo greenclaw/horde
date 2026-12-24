@@ -2,6 +2,7 @@ package horde
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -82,7 +83,7 @@ func TestShipStackedRefusals(t *testing.T) {
 		"parent closed": {func(r *queueRig, a queueTask) {
 			testkit.Write(r.t, filepath.Join(a.dir, "closed.json"), `{"reason":"no"}`)
 		}, "task A was closed and will not ship: rebase this task onto main"},
-		"parent rewritten":     {func(r *queueRig, a queueTask) { r.shipped(a, r.start) }, "was rewritten after this task was cut: rebase this task onto main"},
+		"parent rewritten":     {func(r *queueRig, a queueTask) { r.shipped(a, r.start) }, "was rewritten after that: rebase this task onto main"},
 		"unreadable ship.json": {func(r *queueRig, a queueTask) { testkit.Write(r.t, filepath.Join(a.dir, "ship.json"), "{") }, "ship.json"},
 		"ship without a head":  {func(r *queueRig, a queueTask) { testkit.Write(r.t, filepath.Join(a.dir, "ship.json"), `{"ok":true}`) }, "names no shipped head"},
 		"unknown shipped head": {func(r *queueRig, a queueTask) { r.shipped(a, strings.Repeat("1", 40)) }, "is not in this repository"},
@@ -130,7 +131,16 @@ func TestShipStackedRefusals(t *testing.T) {
 		a := r.taskOn("A", "p.txt", "a\n", "task/X", r.start) // its Base commit is in main, its work is not
 		b := r.taskOn("B", "b.txt", "b\n", "task/A", a.head)
 		r.shipped(a, a.head)
-		r.refusedShip(b, "the brief's Base branch task/X is a task's")
+		r.refusedShip(b, "task A, which this one is stacked on, shipped into task/X", "the commit "+a.head[:12]+" this task was cut from is not proven")
+	})
+	t.Run("grandparent rewritten", func(t *testing.T) {
+		r := newQueueRig(t, queueShip)
+		g := r.task("G", "g.txt", "g\n")
+		a := r.taskOn("A", "p.txt", "a\n", "task/G", g.head)
+		b := r.taskOn("B", "b.txt", "b\n", "task/A", a.head)
+		r.shipped(g, r.start)
+		r.shipped(a, a.head)
+		r.refusedShip(b, "the commit "+g.head[:12]+" task A, which this one is stacked on, was cut from")
 	})
 	t.Run("no parent", func(t *testing.T) {
 		r := newQueueRig(t, queueShip)
@@ -211,6 +221,75 @@ func TestShipStackedOnAGoneBaseOfTheParent(t *testing.T) {
 				if code, out := horde(t, args...); code != 0 || !strings.Contains(out, want) {
 					t.Errorf("%v: %d %s", args, code, out)
 				}
+			}
+		})
+	}
+}
+
+// failLsRemote makes the n-th git ls-remote from now on fail once; the answer tells whether there was one.
+func (r *queueRig) failLsRemote(n int) (reached func() bool) {
+	r.t.Helper()
+	real, err := exec.LookPath("git")
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	bin, count := r.t.TempDir(), filepath.Join(r.fake, "ls-remote")
+	testkit.Executable(r.t, filepath.Join(bin, "git"), `#!/bin/sh
+case " $* " in *" ls-remote "*)
+  echo x >> "`+count+`"
+  [ "$(wc -l < "`+count+`")" -eq `+strconv.Itoa(n)+` ] && { echo "fatal: network down" >&2; exit 128; } ;;
+esac
+exec "`+real+`" "$@"
+`)
+	r.t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	return func() bool {
+		b, _ := os.ReadFile(count)
+		return strings.Count(string(b), "x") >= n
+	}
+}
+
+// Whichever one git ls-remote fails, a stacked task never ships into its parent's branch, nor into main when the parent
+// went elsewhere: it goes to the parent's base or is refused.
+func TestShipStackedWithOneFailedCall(t *testing.T) {
+	for name, c := range map[string]struct {
+		line, into string
+		byHand     bool // the pull request is open already, into the wrong branch
+	}{
+		"parent's branch":    {"task/A", "main", false},
+		"parent went to rel": {"main", "rel", false},
+		"opened by hand":     {"task/A", "main", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			refused := 0
+			for n, more := 1, true; more; n++ {
+				t.Run(strconv.Itoa(n), func(t *testing.T) {
+					r := newQueueRig(t, queueShip)
+					testkit.Git(t, r.main, "push", "-q", "origin", "main:rel")
+					a := r.taskOn("A", "p.txt", "a\n", c.into, r.start)
+					testkit.Git(t, r.main, "push", "-q", "origin", "task/A")
+					b := r.taskOn("B", "b.txt", "b\n", c.line, a.head)
+					r.shipped(a, a.head)
+					args := []string{"ship", b.dir}
+					if c.byHand {
+						testkit.Git(t, r.main, "push", "-q", "origin", "task/B")
+						testkit.Write(t, filepath.Join(r.fake, "pr7.branch"), "task/B")
+						testkit.Write(t, filepath.Join(r.fake, "pr7.base"), c.line)
+						args = append(args, "7")
+					}
+					reached := r.failLsRemote(n)
+					code, out := horde(t, args...)
+					more = reached()
+					base, _ := os.ReadFile(filepath.Join(r.fake, "pr7.base"))
+					if c.byHand && (code == 0 || r.ran() != 0) || !c.byHand && len(base) > 0 && string(base) != c.into {
+						t.Errorf("pull request into %q: %d %s", base, code, out)
+					}
+					if code != 0 {
+						refused++
+					}
+				})
+			}
+			if refused == 0 {
+				t.Error("no failed call refused: the fake git was not used")
 			}
 		})
 	}
