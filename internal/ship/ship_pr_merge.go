@@ -3,7 +3,11 @@ package ship
 // Ship command: pr-merge, for a repository whose pull requests ship without a script of its own: horde ship waits for
 // the checks of the accepted head, merges the pull request at exactly that head and reads the state again; the clean-up
 // is horde ship's own. It reads no branch protection, never uses --admin or --auto, deletes no branch and installs
-// nothing. Exit codes: 0 merged at the accepted head, 2 a real refusal or failure, 3 nothing merged and unknown or not
+// nothing. Green is two readings prSettle apart with every workflow run over; the target and the merge queue are read before
+// the wait and again before the last reading; one merge call by the first allowed method (merge, squash, rebase), and only
+// the state read afterwards counts. A merged pull request with another target goes on only when origin's base holds its
+// merge commit. Refused before any of it: --no-task, a dirty or headless stop check (--tasks: the reviewed --head is the
+// accepted one), a lead check without a pass (gate.LeadCheckRefusals). Exit codes: 0 merged at the accepted head, 2 a real refusal or failure, 3 nothing merged and unknown or not
 // yet (GitHub unreadable, a timeout, no checks, a conflict with the base).
 
 import (

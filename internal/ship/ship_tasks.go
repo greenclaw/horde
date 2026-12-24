@@ -63,7 +63,13 @@ func gateTask(arg string, pr int, reserved string, command bool, bases baseCache
 		return fail("%w", err)
 	}
 	header, _, _ := strings.Cut(string(brief), "\n## ")
-	t.base = bases.base(t.main, header, stderr) // a Base branch merged and deleted: origin's default branch
+	// a Base branch merged and deleted: origin's default branch
+	if t.base, err = bases.base(t.main, header, stderr); err != nil {
+		if !mergeBesideOrigin(t.main) {
+			return fail("%w", err)
+		}
+		t.base, _ = briefBaseLine(brief)
+	}
 	if !usableRef(t.base) {
 		return fail("the brief's Base line names no branch")
 	}
@@ -200,7 +206,7 @@ func gateTasks(args []string, pr int, stderr io.Writer) ([]shipTask, error) {
 			case !repo.SamePath(first.main, t.main):
 				return nil, fmt.Errorf("task %s is in another repository than task %s", t.id, first.id)
 			case first.base != t.base:
-				return nil, fmt.Errorf("task %s: its base is %s but the base of task %s is %s", t.id, t.base, first.id, first.base)
+				return nil, fmt.Errorf("task %s: its base is %s but the base of task %s is %s; for a task cut from another one, ship the parent first, then the child", t.id, t.base, first.id, first.base)
 			}
 		}
 		if t.note != "" {
@@ -344,7 +350,7 @@ func shipOpen(arg string, keep bool, stdout, stderr io.Writer) int {
 	if keep {
 		args = append([]string{"--keep"}, args...)
 	}
-	return RunShip(args, stdout, stderr)
+	return shipPR(args, t.base, stdout, stderr)
 }
 
 // shipTasks parses what follows --tasks: without --review and --head it builds, with them it ships.
@@ -420,6 +426,9 @@ func shipBuild(args []string, stdout, stderr io.Writer) int {
 		return notAccepted(stdout, err)
 	}
 	main, base := tasks[0].main, tasks[0].base
+	if ShipCommand(filepath.Join(main, ".horde", "profile.md")) == mergeCommand {
+		return notAccepted(stdout, mergeRefusal(main, ""))
+	}
 	l := leftover{main: main}
 	fail := func(err error) int {
 		fmt.Fprintf(stderr, "horde: %v\n", err)

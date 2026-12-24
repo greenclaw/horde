@@ -245,6 +245,7 @@ func TestShipBaseMergeRefusesFailedFetch(t *testing.T) {
 	mainDir, taskDir, _ := mergeFixture(t)
 	onBranch(t, mainDir, "trunk", map[string]string{"lib/base.go": "package lib\n"})
 	prH := mergeIn(t, mainDir, "trunk", nil)
+	testkit.Git(t, mainDir, "fetch", "-q", "origin", "+refs/heads/trunk:refs/remotes/origin/trunk") // holds the Base commit: not a stacked task
 	testkit.Git(t, mainDir, "remote", "set-url", "origin", filepath.Join(t.TempDir(), "gone"))
 	setPRHead(t, prH, nil)
 

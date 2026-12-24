@@ -14,7 +14,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/greenclaw/horde/internal/buildinfo"
@@ -227,7 +226,11 @@ func PostAcceptRefusal(main, taskDir, acceptedHead, head string, globs []string)
 	if head == acceptedHead {
 		return ""
 	}
-	_, reason, _ := checkPostAccept(main, briefBase(main, taskDir, os.Stderr), acceptedHead, head, 0, globs, "")
+	base, err := briefBase(main, taskDir, os.Stderr)
+	if err != nil {
+		return err.Error()
+	}
+	_, reason, _ := checkPostAccept(main, base, acceptedHead, head, 0, globs, "")
 	return reason
 }
 
@@ -397,7 +400,7 @@ func postAcceptFiles(main, from, to string, globs []string) (files []string, rea
 var ShipPRTarget = prTarget
 
 // briefBase is the branch of the brief's Base line as horde reads it on origin (effectiveBase), "" when it names none.
-func briefBase(main, taskDir string, w io.Writer) string {
+func briefBase(main, taskDir string, w io.Writer) (string, error) {
 	brief, _ := os.ReadFile(filepath.Join(taskDir, "brief.md"))
 	header, _, _ := strings.Cut(string(brief), "\n## ")
 	return effectiveBase(main, header, w)
@@ -407,22 +410,25 @@ func briefBase(main, taskDir string, w io.Writer) string {
 type baseCache map[string]string
 
 // base is effectiveBase, resolved and noted once per Base line in the run.
-func (c baseCache) base(main, header string, w io.Writer) string {
+func (c baseCache) base(main, header string, w io.Writer) (string, error) {
 	key := main + "\x00" + report.BaseBranchRe.FindString(header)
 	if b, ok := c[key]; ok {
-		return b
+		return b, nil
 	}
-	b := effectiveBase(main, header, w)
-	c[key] = b
-	return b
+	b, err := effectiveBase(main, header, w)
+	if err == nil {
+		c[key] = b
+	}
+	return b, err
 }
 
 // effectiveBase is the branch of a brief header's Base line, "" when it names none, as horde reads it on origin:
-// origin's default branch for a branch merged into it and deleted (repo.EffectiveBase), with its note printed on w.
-func effectiveBase(main, header string, w io.Writer) string {
+// origin's default branch for a branch merged into it and deleted (repo.EffectiveBase), with its note printed on w. An error
+// when a failed call leaves open where a stacked task goes: nothing ships on the brief's branch then.
+func effectiveBase(main, header string, w io.Writer) (string, error) {
 	m := report.BaseBranchRe.FindStringSubmatch(header)
 	if m == nil {
-		return ""
+		return "", nil
 	}
 	sha := ""
 	if s := report.BaseRe.FindStringSubmatch(header); s != nil {
@@ -430,6 +436,9 @@ func effectiveBase(main, header string, w io.Writer) string {
 	}
 	branch := strings.TrimPrefix(m[1], "origin/")
 	b := repo.EffectiveBase(context.Background(), main, branch, sha)
+	if b.NoBase {
+		return "", fmt.Errorf("the base of this task is unknown: %w; run horde ship again", b.Err)
+	}
 	switch {
 	case w == nil:
 	case b.Note != "":
@@ -437,7 +446,7 @@ func effectiveBase(main, header string, w io.Writer) string {
 	case b.Gone && b.Err != nil:
 		fmt.Fprintf(w, "warning: base: %s is gone from origin, but origin's default branch could not be read (%s); using %s\n", branch, repo.OneLine(b.Err.Error(), 200), branch)
 	}
-	return b.Name
+	return b.Name, nil
 }
 
 // lastLine remembers the last non-empty line written through it.
@@ -532,6 +541,7 @@ type ShipRecord struct {
 	OK         bool              `json:"ok"`
 	PRHead     string            `json:"pr_head"`
 	Head       string            `json:"head"`
+	Tip        string            `json:"tip,omitempty"` // horde done without a pull request: the merged branch tip, when it is not Head
 	PostAccept *postAcceptRecord `json:"post_accept,omitempty"`
 	Waited     *waitedRecord     `json:"waited,omitempty"`
 	Proof      string            `json:"proof,omitempty"` // no pull request: how horde done proved the merge, or the base Ship command merge merged into
@@ -564,6 +574,7 @@ func preShip(taskDir, profile string, stderr io.Writer) (sc report.StopCheck, su
 		},
 		func() []string { return one(gate.ReviewGate(taskDir, sc.Head, !accepted || sc.Head == "" || sc.Dirty)) },
 		func() []string { return one(gate.CritiqueRefusal(taskDir)) },
+		func() []string { return one(stackRefusal(taskDir)) }, // ship_stack.go
 	}
 	if profile != "" {
 		all = append(all, func() []string {
@@ -608,6 +619,11 @@ func reasonList(reasons []string) string {
 
 func RunShip(args []string, stdout, stderr io.Writer) int {
 	repo.KeepAwake()
+	return shipPR(args, "", stdout, stderr)
+}
+
+// shipPR is RunShip; base is the task's effective base when the caller has resolved it and printed its note, else "".
+func shipPR(args []string, base string, stdout, stderr io.Writer) int {
 	keep := len(args) > 0 && args[0] == "--keep"
 	if keep {
 		args = args[1:]
@@ -670,16 +686,12 @@ func RunShip(args []string, stdout, stderr io.Writer) int {
 	if command == mergeCommand {
 		return fail(1, "%s", mergeRefusal(main, taskDir))
 	}
-	base := sync.OnceValue(func() string { return briefBase(main, taskDir, stderr) })
 	if command == prMergeCommand { // ship_pr_merge.go
 		if noTask {
 			return fail(1, "Ship command pr-merge merges only an accepted head, and nobody accepted the head of pull request pr:#%d: merge it yourself", pr)
 		}
 		if why := uncommittedRefusal(command, sc); why != "" {
 			return notAccepted(stdout, why)
-		}
-		if !usableRef(base()) {
-			return notAccepted(stdout, "the brief's Base line names no branch")
 		}
 	}
 	head, waited, refuse, err := readPRHead(main, pr, stderr)
@@ -692,6 +704,27 @@ func RunShip(args []string, stdout, stderr io.Writer) int {
 	}
 	if why, err := prTextRefusal(main, pr); why != "" || err != nil {
 		return notAccepted(stdout, cmp.Or(why, fmt.Sprint(err)))
+	}
+	if !noTask {
+		if base == "" {
+			// its note says when the merge of a gone Base branch is not proven
+			if base, err = briefBase(main, taskDir, stderr); err != nil {
+				return notAccepted(stdout, err)
+			}
+		}
+		// a pull request opened into the parent's branch would merge there, where nothing ships from any more
+		brief, _ := os.ReadFile(filepath.Join(taskDir, "brief.md")) // preShip has read it
+		if parents, stacked, err := shippedBase(taskDir, brief); err != nil {
+			return notAccepted(stdout, fmt.Sprintf("the base of this task is unknown: %v; run horde ship again", err))
+		} else if stacked {
+			base = parents
+			if why, _ := ShipPRTarget(main, pr, base); why != "" {
+				return notAccepted(stdout, why)
+			}
+		}
+		if command == prMergeCommand && !usableRef(base) {
+			return notAccepted(stdout, "the brief's Base line names no branch")
+		}
 	}
 	var postAccept *postAcceptRecord
 	if !noTask {
@@ -710,7 +743,6 @@ func RunShip(args []string, stdout, stderr io.Writer) int {
 			}
 			var reason string
 			var lead bool
-			base := base()
 			postAccept, reason, lead = checkPostAccept(main, base, sc.Head, head, pr, globs, regen)
 			if reason == "" && postAccept != nil && len(postAccept.Merges) > 0 {
 				// commits that base brought in ship only into base itself
@@ -750,11 +782,7 @@ func RunShip(args []string, stdout, stderr io.Writer) int {
 			}
 		}
 	}
-	target := ""
-	if command == prMergeCommand {
-		target = base()
-	}
-	rec, out := runShipCommand(main, command, target, pr, head, stdout, stderr, env...)
+	rec, out := runShipCommand(main, command, base, pr, head, stdout, stderr, env...)
 	rec.PostAccept, rec.Waited = postAccept, waited
 	code := rec.Exit
 	path := filepath.Join(taskDir, "ship.json")
