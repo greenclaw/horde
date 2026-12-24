@@ -81,6 +81,7 @@ type gateRun struct {
 }
 
 func RunGate(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	repo.KeepAwake()
 	if len(args) > 0 && args[0] == "--record" {
 		return runRecord(args[1:], stdout, stderr)
 	}
