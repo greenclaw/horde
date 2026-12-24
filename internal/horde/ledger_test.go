@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/greenclaw/horde/internal/report"
 	"github.com/greenclaw/horde/internal/testkit"
 )
 
@@ -150,6 +151,20 @@ func TestExpectedNonZeroExit(t *testing.T) {
 				t.Errorf("want exit %d and %q, got %d:\n%s", c.code, c.want, code, out)
 			}
 		})
+	}
+}
+
+// The red run of a bug fix is a check of its own: run from the task's tree, it tests the worktree at Base.
+func TestExpectedExitRedRunOnBaseWorktree(t *testing.T) {
+	const cmd = "go -C /repo/.horde/tasks/T-1/base test -run TestBug ./pkg"
+	taskDir := expectedExitTask(t, "`"+cmd+"` exits 1", []string{cmd})
+	tree, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := testkit.JsonLine(t, map[string]any{"ts": time.Now().Format(time.RFC3339Nano), "agent": "", "ok": false, "exit": 1, "cmd": cmd, "tree": report.TreeRoot(tree)})
+	if code, out := horde(t, "report", "check", taskDir, "--ledger", ledgerFile(t, row)); code != 0 {
+		t.Errorf("exit %d:\n%s", code, out)
 	}
 }
 

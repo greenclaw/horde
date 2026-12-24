@@ -6,8 +6,8 @@ import (
 )
 
 func TestBriefTemplateScratchLineForbidsStash(t *testing.T) {
-	if !strings.HasPrefix(briefMD, "<!-- horde-version: 22 -->\n") {
-		t.Errorf("brief template first line must be version 22, got %q", strings.SplitN(briefMD, "\n", 2)[0])
+	if !strings.HasPrefix(briefMD, "<!-- horde-version: 23 -->\n") {
+		t.Errorf("brief template first line must be version 23, got %q", strings.SplitN(briefMD, "\n", 2)[0])
 	}
 	if !strings.Contains(briefMD, "\nTicket: "+ticketPlaceholders[2]+"     Lead session:") {
 		t.Error("the template's Ticket placeholder is not the one the ticket check knows")
@@ -24,6 +24,14 @@ func TestBriefTemplateScratchLineForbidsStash(t *testing.T) {
 	for _, want := range []string{"never `git stash`", "git worktree add --detach <main checkout>/.horde/tasks/<ID>/base", "copy the new test files", "git worktree remove --force", "git worktree prune", "<!-- enforcement: none by code;"} {
 		if !strings.Contains(line, want) {
 			t.Errorf("Scratch line lacks %q: %s", want, line)
+		}
+	}
+}
+
+func TestBriefTemplateRuleInputsAndRedRun(t *testing.T) {
+	for _, want := range []string{"tried on (at least 3, one that must not match), else it says \"unverified - check first\"", "base test -run <Test> ./pkg` exits 1"} {
+		if !strings.Contains(briefMD, want) {
+			t.Errorf("brief template lacks %q", want)
 		}
 	}
 }
