@@ -198,7 +198,7 @@ var (
 	urlPassRe = regexp.MustCompile(`(://[^/\s:@'"]+:)[^/\s@'"]+@`)
 )
 
-// maskSecrets hides what reads as a secret in a command or a [brief] finding: both go to stdout, a model and feedback rows.
+// maskSecrets hides what reads as a secret in a command or a text: all go to stdout, a model and feedback rows.
 // ponytail: known shapes only; a secret under another name or in prose stays.
 func maskSecrets(s string) string {
 	var b strings.Builder
@@ -214,8 +214,12 @@ func maskSecrets(s string) string {
 		}
 		at = end
 	}
-	s = tokenRe.ReplaceAllString(b.String()+s[at:], "…")
-	return urlPassRe.ReplaceAllString(s, "${1}…@")
+	return maskShapes(b.String() + s[at:])
+}
+
+// maskShapes hides what reads as a secret without a name: key shapes and the password of a URL.
+func maskShapes(s string) string {
+	return urlPassRe.ReplaceAllString(tokenRe.ReplaceAllString(s, "…"), "${1}…@")
 }
 
 // endsQuoted says that the quote at s[i] opens no value but ends the text around it, as in grep 'token:' file, or is
@@ -271,7 +275,7 @@ func commandOf(input json.RawMessage) string {
 
 // pickSamples takes up to two heredoc commands, then single-line ones, then other multi-line ones, five in all,
 // the latest first inside each stratum. A sample is the head of the command, then its trigger lines.
-func pickSamples(c []sampleCand, shown func(string) string) []string {
+func pickSamples(c []sampleCand, d *digest) []string {
 	sort.Slice(c, func(i, j int) bool {
 		a, b := c[i], c[j]
 		if a.stratum != b.stratum {
@@ -291,7 +295,7 @@ func pickSamples(c []sampleCand, shown func(string) string) []string {
 			}
 			heredocs++
 		}
-		lines := append([]string{repo.OneLine(s.command, sampleLen)}, triggerLines(s.command, s.trigger, shown)...)
+		lines := append([]string{clip(d.hide, s.command, sampleLen)}, triggerLines(s.command, s.trigger, d.shown)...)
 		if out = append(out, strings.Join(lines, "\n")); len(out) == maxSamples {
 			break
 		}
