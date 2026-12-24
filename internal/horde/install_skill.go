@@ -15,21 +15,66 @@ import (
 
 	"github.com/greenclaw/horde/internal/repo"
 	"github.com/greenclaw/horde/skills"
+	"github.com/greenclaw/horde/workflows"
 )
 
-// installSkill puts this binary's delegate skill at dst as a copy, never a link, in a horde clone too: a link makes
-// whatever lies in the checkout live for every project (t:#21). What is at dst now decides:
+// shipped is one thing horde install copies from this binary into the Claude Code config directory: the delegate skill
+// (a directory with a record of its checksums) or a workflow (a file with its checksum in the last line).
+type shipped struct {
+	label string // starts every line about it; bin/horde-ship prints the lines of these labels alone
+	path  string // its place under the config directory and under a horde clone alike, with slashes
+	main  string // the file under it that a live link must lead to; "" when it is a file itself
+	// state reads what is at dst. own: horde install wrote it and nobody edited it; current: it is this version's.
+	state func(dst string) (own, current bool)
+	write func(dst string) error // creates this version's copy at a free path
+}
+
+// shippedItems lists what horde install copies: the delegate skill and every embedded workflow.
+func shippedItems() ([]shipped, error) {
+	files, err := embeddedSkill()
+	if err != nil {
+		return nil, err
+	}
+	items := []shipped{{
+		label: "skill", path: "skills/delegate", main: "SKILL.md",
+		state: func(dst string) (own, current bool) { return skillState(dst, files) },
+		write: func(dst string) error { return writeSkill(dst, files) },
+	}}
+	entries, err := workflows.Files.ReadDir(".")
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range entries {
+		data, err := workflows.Files.ReadFile(e.Name())
+		if err != nil {
+			return nil, err
+		}
+		body := string(data)
+		items = append(items, shipped{
+			label: "workflow", path: "workflows/" + e.Name(),
+			state: func(dst string) (own, current bool) { return workflowState(dst, body) },
+			// not WriteAtomicMode: a killed one leaves its temporary file among the user's workflows
+			write: func(dst string) error { return os.WriteFile(dst, []byte(stampWorkflow(body)), 0o644) },
+		})
+	}
+	return items, nil
+}
+
+// installShipped puts this binary's copy of it under claudeDir, never a link, in a horde clone too: a link makes
+// whatever lies in the checkout live for every project (t:#21). What is at its place (dst) now decides:
 //   - this version's copy: nothing is written;
-//   - an older copy nobody edited, or a link into a horde clone (older installs made one): replaced;
-//   - any other link, a dead one included: left alone with a "skill not updated" line, no error;
-//   - anything else, such as an edited copy: moved to <data dir>/skill-backup/delegate-<time>, outside the skills
-//     directory, where Claude Code would load it (backupSkill). When that fails nothing is replaced.
+//   - an older copy nobody edited, or a link to the same path of a horde clone (older installs made one): replaced;
+//   - any other link, a dead one included: left alone with a "<label> not updated" line, no error;
+//   - anything else, such as an edited copy: moved to <data dir>/<label>-backup/<name>-<time>, outside the directory
+//     where Claude Code would load it (backupShipped). When that fails nothing is replaced.
 //
-// The copy is built beside dst, its record included, and renamed into place, so a killed install leaves dst whole or
+// The copy is built beside dst, its checksums included, and renamed into place, so a killed install leaves dst whole or
 // absent and never half a copy that looks edited. The next one first puts back an old copy it finds without a dst: the only
-// copy is never deleted. Every line starts with "skill ": bin/horde-ship prints those alone.
-func installSkill(dst string, stdout io.Writer) (err error) {
-	parent := filepath.Dir(dst)
+// copy is never deleted. Nothing else in dst's directory is read or changed.
+func installShipped(it shipped, claudeDir string, stdout io.Writer) (err error) {
+	dst := filepath.Join(claudeDir, filepath.FromSlash(it.path))
+	parent, name := filepath.Split(dst)
+	parent = filepath.Clean(parent)
 	if err := os.MkdirAll(parent, 0o755); err != nil {
 		return err
 	}
@@ -42,11 +87,7 @@ func installSkill(dst string, stdout io.Writer) (err error) {
 		return fmt.Errorf("lock %s: %w", parent, err)
 	}
 
-	next, old := filepath.Join(parent, ".delegate-new"), filepath.Join(parent, ".delegate-old")
-	files, err := embeddedSkill()
-	if err != nil {
-		return err
-	}
+	next, old := filepath.Join(parent, "."+name+"-new"), filepath.Join(parent, "."+name+"-old")
 	fi, err := os.Lstat(dst)
 	if errors.Is(err, fs.ErrNotExist) { // an install killed between the renames below left the only copy at old
 		if err := os.Rename(old, dst); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -60,18 +101,18 @@ func installSkill(dst string, stdout io.Writer) (err error) {
 	case err != nil:
 		return err
 	case fi.Mode()&fs.ModeSymlink != 0:
-		foreign, err := foreignLink(dst)
+		foreign, err := foreignLink(dst, it)
 		if err != nil {
 			return err
 		}
 		if foreign != "" {
-			fmt.Fprintf(stdout, "skill not updated: %s is %s; to take this version's, remove the link and run horde install again\n", dst, foreign)
+			fmt.Fprintf(stdout, "%s not updated: %s is %s; to take this version's, remove the link and run horde install again\n", it.label, dst, foreign)
 			return nil
 		}
 	default:
-		own, current := skillState(dst, files)
+		own, current := it.state(dst)
 		if current {
-			fmt.Fprintf(stdout, "skill up to date: %s\n", dst)
+			fmt.Fprintf(stdout, "%s up to date: %s\n", it.label, dst)
 			return errors.Join(os.RemoveAll(next), removeOld(old))
 		}
 		edited = !own
@@ -81,7 +122,7 @@ func installSkill(dst string, stdout io.Writer) (err error) {
 		return err
 	}
 	defer func() { err = errors.Join(err, os.RemoveAll(next)) }() // no-op once renamed
-	if err := writeSkill(next, files); err != nil {
+	if err := it.write(next); err != nil {
 		return err
 	}
 	if edited {
@@ -89,12 +130,12 @@ func installSkill(dst string, stdout io.Writer) (err error) {
 		if err != nil {
 			return err
 		}
-		backup := filepath.Join(data, "skill-backup", "delegate-"+time.Now().UTC().Format("20060102T150405.000Z"))
-		if err := backupSkill(dst, backup); err != nil {
+		backup := filepath.Join(data, it.label+"-backup", name+"-"+time.Now().UTC().Format("20060102T150405.000Z"))
+		if err := backupShipped(dst, backup); err != nil {
 			return fmt.Errorf("%s was edited and cannot be backed up, so it stays: %w", dst, err)
 		}
 		// before the next step: an install killed there has named the backup
-		fmt.Fprintf(stdout, "skill backup:     %s (%s was edited, or not written by horde install)\n", backup, dst)
+		fmt.Fprintf(stdout, "%s backup:     %s (%s was edited, or not written by horde install)\n", it.label, backup, dst)
 	}
 	if exists {
 		if err := removeOld(old); err != nil { // a leftover: dst and next are both whole now
@@ -110,14 +151,14 @@ func installSkill(dst string, stdout io.Writer) (err error) {
 		}
 		return err
 	}
-	fmt.Fprintf(stdout, "skill installed:  %s\n", dst)
+	fmt.Fprintf(stdout, "%s installed: %s\n", it.label, dst)
 	return removeOld(old)
 }
 
-// removeOld removes the old copy once a whole skill is in place.
+// removeOld removes the old copy once a whole new one is in place.
 func removeOld(old string) error {
 	if err := removeTree(old); err != nil {
-		return fmt.Errorf("a whole skill is in place, but the old copy %s cannot be removed, remove it by hand: %w", old, err)
+		return fmt.Errorf("a whole copy is in place, but the old copy %s cannot be removed, remove it by hand: %w", old, err)
 	}
 	return nil
 }
@@ -134,10 +175,10 @@ func removeTree(dir string) error {
 	return os.RemoveAll(dir)
 }
 
-// backupSkill copies dst, a directory or a file in its place, to the new directory backup and compares the two; the
+// backupShipped copies dst, a directory or a file in its place, to the new directory backup and compares the two; the
 // caller removes dst. A copy and not a rename: the data directory may be on another volume. Only the user can read backup
-// and its parent (an edited skill may hold anything), what is in it keeps its modes. A failed copy leaves nothing there.
-func backupSkill(dst, backup string) error {
+// and its parent (an edited copy may hold anything), what is in it keeps its modes. A failed copy leaves nothing there.
+func backupShipped(dst, backup string) error {
 	if err := os.MkdirAll(filepath.Dir(backup), 0o700); err != nil {
 		return err
 	}
@@ -248,23 +289,23 @@ func writeSkill(dir string, files map[string]string) error {
 	return saveRecord(dir, record)
 }
 
-// foreignLink says what the link dst is when it does not lead to the skill of a horde clone or a worktree of one; ""
-// when it does. The module line tells: another project's skills/delegate is not horde's.
-func foreignLink(dst string) (string, error) {
+// foreignLink says what the link dst is when it does not lead to it.path of a horde clone or a worktree of one; "" when
+// it does. The module line tells: another project's skills/delegate is not horde's.
+func foreignLink(dst string, it shipped) (string, error) {
 	target, err := os.Readlink(dst)
 	if err != nil {
 		return "", err
 	}
-	if !repo.FileExists(filepath.Join(dst, "SKILL.md")) {
+	if !repo.FileExists(filepath.Join(dst, it.main)) {
 		return "a dead link to " + target, nil
 	}
-	dir, err := filepath.EvalSymlinks(dst)
+	to, err := filepath.EvalSymlinks(dst)
 	if err != nil {
 		return "", err
 	}
-	root := filepath.Dir(filepath.Dir(dir))
+	root := filepath.Dir(filepath.Dir(to))
 	mod, err := os.ReadFile(filepath.Join(root, "go.mod"))
-	if err == nil && dir == filepath.Join(root, "skills", "delegate") &&
+	if err == nil && to == filepath.Join(root, filepath.FromSlash(it.path)) &&
 		slices.Contains(strings.Split(string(mod), "\n"), "module github.com/greenclaw/horde") {
 		return "", nil
 	}
@@ -311,4 +352,22 @@ func skillState(dst string, files map[string]string) (own, current bool) {
 		current = current && sum == sums[name] && (fi.Mode().Perm()&0o100 != 0) == skillExecutable(name)
 	}
 	return true, current
+}
+
+// workflowStamp ends an installed workflow: the checksum of the lines above it. It is the workflow's record, in the file
+// itself, so one rename puts both in place and the user's workflows directory gets no file that is not a workflow.
+const workflowStamp = "// horde install: sha256 %s of the lines above\n"
+
+func stampWorkflow(body string) string { return body + fmt.Sprintf(workflowStamp, repo.Sum(body)) }
+
+// workflowState is shipped.state of a workflow whose text in this version is body: own when the stamp fits the lines
+// above it, or when dst is body itself, copied by hand.
+func workflowState(dst, body string) (own, current bool) {
+	data, err := os.ReadFile(dst)
+	if err != nil {
+		return false, false // a directory, or unreadable
+	}
+	text := string(data)
+	above := text[:strings.LastIndexByte(strings.TrimSuffix(text, "\n"), '\n')+1]
+	return text == body || text == stampWorkflow(above), text == stampWorkflow(body)
 }
