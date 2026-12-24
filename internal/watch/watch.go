@@ -59,7 +59,7 @@ type watchState struct {
 	OwnerChecked     map[string]time.Time              `json:"owner_checked,omitempty"`      // canonical repo path -> its last GitHub check
 	Offers           map[string]map[string]*watchOffer `json:"offers"`                       // event id, then recipient session id
 	Sends            []queuedSend                      `json:"sends,omitempty"`              // queued, outcome not yet known
-	Resume           map[string]*resumeState           `json:"resume,omitempty"`             // canonical task dir -> its API-overload resumes (watch_resume.go)
+	Resume           map[string]*resumeState           `json:"resume,omitempty"`             // canonical task dir -> its temporary API-error resumes (watch_resume.go)
 	DoneTried        map[string]time.Time              `json:"done_tried,omitempty"`         // canonical task dir -> its last unproven horde done (watch_done.go)
 	DoneNotices      map[string]doneNotice             `json:"done_notices,omitempty"`       // canonical task dir -> its closed notice until delivered (watch_done.go)
 	DoneUnproven     map[string]*doneUnproven          `json:"done_unproven,omitempty"`      // canonical task dir -> since when its merge is unproven (watch_done.go)
@@ -1014,7 +1014,7 @@ type execEvent struct {
 	claimAtOK bool
 	sc        report.StopCheck // kind claimed: the stop check claimed
 	noForward bool             // asks for no action: the profile fallback skips it (watch_route.go)
-	srcAt     time.Time        // when its source record (stop check, stall, overload, launch marker, closed task) was made; zero: unknown
+	srcAt     time.Time        // when its source record (stop check, stall, API error, launch marker, closed task) was made; zero: unknown
 }
 
 func isClaudeSession(s watchSession) bool {

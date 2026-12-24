@@ -1,8 +1,9 @@
 package watch
 
-// Resume: an idle Claude executor whose last turn ended on a transient API overload (a synthetic transcript entry
-// with apiErrorType overloaded_error) while it had open work gets one queued line from horde watch; when that does not
-// help, the brief's lead gets a one-shot executor notice. A quota or rate limit (429) is never resumed.
+// Resume: an idle Claude executor whose last turn ended on a temporary API error (a synthetic transcript entry with
+// isApiErrorMessage and error "server_error" with apiErrorStatus missing or 5xx, or an older overloaded_error 5xx
+// entry without error) while it had open work gets one queued line from horde watch; when that does not help, the
+// brief's lead gets a one-shot executor notice. A quota or rate limit (429) is never resumed.
 
 import (
 	"bytes"
@@ -29,7 +30,7 @@ const (
 
 // resumeState is what watch.json keeps per canonical task dir.
 type resumeState struct {
-	ErrorAt    string      `json:"error_at,omitempty"`   // timestamp of the overload entry of the current candidate
+	ErrorAt    string      `json:"error_at,omitempty"`   // timestamp of the API error entry of the current candidate
 	FirstSeen  time.Time   `json:"first_seen,omitzero"`  // the tick that first saw it
 	Resumes    []time.Time `json:"resumes,omitempty"`    // resumes queued within resumeWindow
 	Last       string      `json:"last,omitempty"`       // rs- id of the last resume send, settled by checkSends
@@ -72,14 +73,14 @@ func resumeExecutor(taskID, taskDir, repoCanon string, sc report.StopCheck, hasS
 	}()
 	raise := func(reason string) (execEvent, bool, bool) {
 		if rs.Notice == "" {
-			warn("%s: executor stopped on an API overload, not resumed: %s", taskID, reason)
+			warn("%s: executor stopped on a temporary API error, not resumed: %s", taskID, reason)
 			rs.Notice = reason
 		}
 		ev := watchEvent{
 			id:       resumeNoticeID(taskDir, rs.ErrorAt),
 			repo:     filepath.Base(repoCanon),
 			repoPath: repoCanon,
-			text:     fmt.Sprintf("%s: executor stopped on an API overload and was not resumed (%s); look: horde status %s", taskID, rs.Notice, taskDir),
+			text:     fmt.Sprintf("%s: executor stopped on a temporary API error and was not resumed (%s); look: horde status %s", taskID, rs.Notice, taskDir),
 			oneShot:  true,
 		}
 		at, err := time.Parse(time.RFC3339Nano, rs.ErrorAt)
@@ -133,11 +134,11 @@ func resumeExecutor(taskID, taskDir, repoCanon string, sc report.StopCheck, hasS
 		if rs.ErrorAt == "" {
 			return
 		}
-		errorAt, overloaded, err := lastOverload(row.TranscriptPath)
+		errorAt, tempErr, err := lastTempAPIError(row.TranscriptPath)
 		switch {
 		case err != nil:
 			return raise(fmt.Sprintf("the executor session is %s and its transcript is unreadable: %s", row.Status, executor.FoldLines(err.Error())))
-		case !overloaded: // it recovered (a resume landed or someone typed) before it stopped
+		case !tempErr: // it recovered (a resume landed or someone typed) before it stopped
 			rs.clearCandidate()
 			return
 		case errorAt != rs.ErrorAt:
@@ -150,7 +151,7 @@ func resumeExecutor(taskID, taskDir, repoCanon string, sc report.StopCheck, hasS
 		return raise(fmt.Sprintf("the executor session is %s", row.Status))
 	}
 	// agent-deck's own transcript_path only: a Claude id guessed by glob may name an older conversation
-	errorAt, overloaded, err := lastOverload(row.TranscriptPath)
+	errorAt, tempErr, err := lastTempAPIError(row.TranscriptPath)
 	if err != nil {
 		if !rs.Unreadable {
 			warn("%s: executor transcript unreadable, not resumed: %s", taskID, executor.FoldLines(err.Error()))
@@ -159,7 +160,7 @@ func resumeExecutor(taskID, taskDir, repoCanon string, sc report.StopCheck, hasS
 		return execEvent{}, false, true
 	}
 	rs.Unreadable = false
-	if !overloaded {
+	if !tempErr {
 		rs.clearCandidate()
 		return
 	}
@@ -201,7 +202,7 @@ func resumeExecutor(taskID, taskDir, repoCanon string, sc report.StopCheck, hasS
 	state.track(id, execSess.ID).Offered = now
 	rs.Resumes = append(rs.Resumes, now)
 	rs.Last = id
-	say("%s: executor stopped on an API overload at %s, resume queued (%d of %d within %s)", taskID, errorAt, len(rs.Resumes), resumeMax, resumeWindow)
+	say("%s: executor stopped on a temporary API error at %s, resume queued (%d of %d within %s)", taskID, errorAt, len(rs.Resumes), resumeMax, resumeWindow)
 	return
 }
 
@@ -247,10 +248,11 @@ func openWork(taskDir string, sc report.StopCheck, hasSC bool, scPath string, wa
 	return lastMsg.After(claimAt), nil
 }
 
-// lastOverload reads the last main-chain user or assistant entry of a Claude transcript: its timestamp, and whether it
-// is the synthetic API error entry of a server overload (529 or another 5xx). A rate limit or quota error is not; a
-// user entry after the error (a resume that landed) is not either.
-func lastOverload(path string) (at string, overloaded bool, err error) {
+// lastTempAPIError reads the last main-chain user or assistant entry of a Claude transcript: its timestamp, and
+// whether it is a synthetic temporary API error entry (isApiErrorMessage with error "server_error" and apiErrorStatus
+// missing or 5xx, or an older overloaded_error 5xx entry without error). A rate limit or quota error is not; a user
+// entry after the error (a resume that landed) is not either.
+func lastTempAPIError(path string) (at string, tempErr bool, err error) {
 	if path == "" {
 		return "", false, errors.New("transcript path is unknown")
 	}
@@ -263,17 +265,19 @@ func lastOverload(path string) (at string, overloaded bool, err error) {
 			Type              string `json:"type"`
 			IsSidechain       bool   `json:"isSidechain"`
 			Timestamp         string `json:"timestamp"`
+			Error             string `json:"error"`
 			IsAPIErrorMessage bool   `json:"isApiErrorMessage"`
 			APIErrorType      string `json:"apiErrorType"`
-			APIErrorStatus    int    `json:"apiErrorStatus"`
+			APIErrorStatus    *int   `json:"apiErrorStatus"`
 		}
 		if json.Unmarshal(line, &e) != nil || e.Type != "assistant" && e.Type != "user" || e.IsSidechain {
 			return true
 		}
 		found = true
 		at = e.Timestamp
-		overloaded = e.Type == "assistant" && e.IsAPIErrorMessage && e.APIErrorType == "overloaded_error" && e.APIErrorStatus >= 500 && e.APIErrorStatus <= 599
+		is5xx := e.APIErrorStatus != nil && *e.APIErrorStatus >= 500 && *e.APIErrorStatus <= 599
+		tempErr = e.Type == "assistant" && e.IsAPIErrorMessage && (e.Error == "server_error" && (e.APIErrorStatus == nil || is5xx) || e.Error == "" && e.APIErrorType == "overloaded_error" && is5xx)
 		return true
 	})
-	return at, overloaded && found, err // no assistant entry yet: not a candidate
+	return at, tempErr && found, err // no assistant entry yet: not a candidate
 }

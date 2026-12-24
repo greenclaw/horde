@@ -21,6 +21,122 @@ const (
 	normalEntry   = `{"type":"assistant","isSidechain":false,"timestamp":"2026-12-07T07:30:00.000Z","message":{"model":"claude-opus","role":"assistant","content":[{"type":"text","text":"working"}]}}`
 )
 
+func TestWatchResumeTemporaryAPIErrorTable(t *testing.T) {
+	cases := []struct {
+		name   string
+		entry  string
+		resume bool
+	}{
+		{
+			name:   "sleep mid-response",
+			entry:  `{"type":"assistant","isSidechain":false,"timestamp":"2026-12-24T10:00:00.000Z","message":{"model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"API Error: Your computer went to sleep mid-response."}]},"error":"server_error","isApiErrorMessage":true}`,
+			resume: true,
+		},
+		{
+			name:   "529 overloaded",
+			entry:  overloadEntry,
+			resume: true,
+		},
+		{
+			name:   "connection lost mid-response",
+			entry:  `{"type":"assistant","isSidechain":false,"timestamp":"2026-12-24T10:01:00.000Z","message":{"model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"API Error: Connection lost mid-response. The response above may be incomplete."}]},"error":"server_error","isApiErrorMessage":true}`,
+			resume: true,
+		},
+		{
+			name:   "response stopped arriving",
+			entry:  `{"type":"assistant","isSidechain":false,"timestamp":"2026-12-24T10:02:00.000Z","message":{"model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"API Error: The response stopped arriving."}]},"error":"server_error","isApiErrorMessage":true}`,
+			resume: true,
+		},
+		{
+			name:   "cant reach api server",
+			entry:  `{"type":"assistant","isSidechain":false,"timestamp":"2026-12-24T10:03:00.000Z","message":{"model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"API Error: Can't reach the API server."}]},"error":"server_error","isApiErrorMessage":true}`,
+			resume: true,
+		},
+		{
+			name:   "request timed out",
+			entry:  `{"type":"assistant","isSidechain":false,"timestamp":"2026-12-24T10:04:00.000Z","message":{"model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"API Error: Request timed out."}]},"error":"server_error","isApiErrorMessage":true}`,
+			resume: true,
+		},
+		{
+			name:   "old overload without error",
+			entry:  `{"type":"assistant","isSidechain":false,"timestamp":"2026-12-24T10:05:00.000Z","message":{"model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"API Error: 529 Overloaded"}]},"isApiErrorMessage":true,"apiErrorStatus":529,"apiErrorType":"overloaded_error"}`,
+			resume: true,
+		},
+		{
+			name:   "server_error status 500",
+			entry:  `{"type":"assistant","isSidechain":false,"timestamp":"2026-12-24T10:06:00.000Z","message":{"model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"API Error: 500"}]},"error":"server_error","isApiErrorMessage":true,"apiErrorStatus":500}`,
+			resume: true,
+		},
+		{
+			name:   "server_error status 599",
+			entry:  `{"type":"assistant","isSidechain":false,"timestamp":"2026-12-24T10:07:00.000Z","message":{"model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"API Error: 599"}]},"error":"server_error","isApiErrorMessage":true,"apiErrorStatus":599}`,
+			resume: true,
+		},
+		{
+			name:   "rate limit 429",
+			entry:  quotaEntry,
+			resume: false,
+		},
+		{
+			name:   "server_error status 400",
+			entry:  `{"type":"assistant","isSidechain":false,"timestamp":"2026-12-24T10:08:00.000Z","message":{"model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"API Error: 400"}]},"error":"server_error","isApiErrorMessage":true,"apiErrorStatus":400}`,
+			resume: false,
+		},
+		{
+			name:   "server_error status 0",
+			entry:  `{"type":"assistant","isSidechain":false,"timestamp":"2026-12-24T10:09:00.000Z","message":{"model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"API Error: 0"}]},"error":"server_error","isApiErrorMessage":true,"apiErrorStatus":0}`,
+			resume: false,
+		},
+		{
+			name:   "old overload without status",
+			entry:  `{"type":"assistant","isSidechain":false,"timestamp":"2026-12-24T10:10:00.000Z","message":{"model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"API Error: 529 Overloaded"}]},"isApiErrorMessage":true,"apiErrorType":"overloaded_error"}`,
+			resume: false,
+		},
+		{
+			name:   "server_error without isApiErrorMessage",
+			entry:  `{"type":"assistant","isSidechain":false,"timestamp":"2026-12-24T10:11:00.000Z","message":{"model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"API Error: Connection lost mid-response."}]},"error":"server_error"}`,
+			resume: false,
+		},
+		{
+			name:   "rate_limit without status",
+			entry:  `{"type":"assistant","isSidechain":false,"timestamp":"2026-12-24T10:12:00.000Z","message":{"model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"API Error: Connection lost mid-response."}]},"error":"rate_limit","isApiErrorMessage":true}`,
+			resume: false,
+		},
+		{
+			name:   "unknown error without apiErrorType",
+			entry:  `{"type":"assistant","isSidechain":false,"timestamp":"2026-12-24T10:13:00.000Z","message":{"model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"API Error: Connection lost mid-response."}]},"error":"invalid_request","isApiErrorMessage":true}`,
+			resume: false,
+		},
+		{
+			name:   "server_error status 600",
+			entry:  `{"type":"assistant","isSidechain":false,"timestamp":"2026-12-24T10:14:00.000Z","message":{"model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"API Error: 600"}]},"error":"server_error","isApiErrorMessage":true,"apiErrorStatus":600}`,
+			resume: false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r, dir := resumeRig(t, "idle", tc.entry)
+			r.tick()
+			if resumes(r) != 0 {
+				t.Fatalf("resumed on the tick that first saw it")
+			}
+			r.tick()
+			want := 0
+			if tc.resume {
+				want = 1
+			}
+			if got := resumes(r); got != want {
+				t.Fatalf("resumes=%d, want %d", got, want)
+			}
+			rows := testkit.Read(t, filepath.Join(dir, "sends.jsonl"))
+			hasRow := strings.Contains(rows, `"kind":"resume"`)
+			if hasRow != tc.resume {
+				t.Fatalf("has resume row=%v, want %v:\n%s", hasRow, tc.resume, rows)
+			}
+		})
+	}
+}
+
 // resumeRig: a lead and its Claude executor CC1 that claimed 10 minutes ago and then got a fix-round message (result
 // msgResult); agent-deck names the executor's transcript, which ends with last ("" names a missing file).
 func resumeRig(t *testing.T, status, last string) (*deckRig, string) {
@@ -85,7 +201,7 @@ func resumedOnTheNextTick(t *testing.T, msgResult string) {
 		t.Fatalf("resumed on the tick that first saw it")
 	}
 	out := r.tick()
-	if resumes(r) != 1 || !strings.Contains(out, "CC1: executor stopped on an API overload") {
+	if resumes(r) != 1 || !strings.Contains(out, "CC1: executor stopped on a temporary API error") {
 		t.Fatalf("want one resume, got %d:\n%s", resumes(r), out)
 	}
 	if rows := testkit.Read(t, filepath.Join(dir, "sends.jsonl")); !strings.Contains(rows, `"kind":"resume","file":"","head":"","status_at":"","result":"queued","send_id":"s-exec-cc-`) {
@@ -94,7 +210,7 @@ func resumedOnTheNextTick(t *testing.T, msgResult string) {
 	if repo.FileExists(filepath.Join(dir, "status.json")) {
 		t.Fatal("the watch wrote status.json")
 	}
-	if strings.Contains(r.sent("lead-1"), "API overload") {
+	if strings.Contains(r.sent("lead-1"), "temporary API error") {
 		t.Fatalf("the lead was told although the resume was queued:\n%s", r.sent("lead-1"))
 	}
 }
@@ -146,7 +262,7 @@ func TestWatchResumeLeavesOthersAlone(t *testing.T) {
 			r := setup(t)
 			r.tick()
 			r.tick()
-			if resumes(r) != 0 || strings.Contains(r.sent("lead-1"), "API overload") {
+			if resumes(r) != 0 || strings.Contains(r.sent("lead-1"), "temporary API error") {
 				t.Fatalf("touched: exec %q lead %q", r.sent("exec-cc"), r.sent("lead-1"))
 			}
 		})
@@ -158,7 +274,7 @@ func TestWatchResumeNoticeAfterThreeResumes(t *testing.T) {
 	for range 7 { // first seen, then resume, wait a tick, resume, wait, resume, wait
 		r.tick()
 	}
-	if resumes(r) != 3 || strings.Contains(r.sent("lead-1"), "API overload") {
+	if resumes(r) != 3 || strings.Contains(r.sent("lead-1"), "temporary API error") {
 		t.Fatalf("after 7 ticks: resumes=%d lead:\n%s", resumes(r), r.sent("lead-1"))
 	}
 	s := r.state() // the repo looks first-seen on the notice tick: the notice is still offered, not seeded
@@ -319,7 +435,7 @@ func TestWatchResumeRecoveredThenStoppedIsNoNotice(t *testing.T) {
 	r.transcript(wt, "stopped", tr)
 	r.tick()
 	r.tick()
-	if strings.Contains(r.sent("lead-1"), "API overload") {
+	if strings.Contains(r.sent("lead-1"), "temporary API error") {
 		t.Fatalf("false notice:\n%s", r.sent("lead-1"))
 	}
 }
