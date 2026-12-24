@@ -136,6 +136,7 @@ func TestShipRefusesTamperedReviewRecords(t *testing.T) {
 
 func TestReviewWithHeadlessStopCheck(t *testing.T) {
 	_, taskDir, _ := shipFixture(t, shipLabel+"echo DONE")
+	taskMode(t, taskDir, "subagent") // a session-mode task without a head is refused
 	testkit.SetPackageReview(t, taskDir, pkgDev)
 	stopCheckWith(t, taskDir, "")
 	if code, out := horde(t, "review", taskDir, "dev-review-gate", testkit.ReviewFile(t, "x")); code != 0 {
