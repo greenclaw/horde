@@ -51,6 +51,7 @@ func TestProfileSetAsksTheOwner(t *testing.T) {
 			map[string]string{"backend/gen.txt": "has no", "/a -> make": "absolute path", "None": "None"}, map[string]string{"backend/g -> sh docs/gen.sh": "could write"}},
 		{"Ship command", "none", "make ship {pr}", "horde ship runs",
 			map[string]string{"make ship\tx": "character", "make ship <!-- x": "<!--", "TODO": "TODO", "'a' b 'c'": "quotes"}, map[string]string{"docs/ship.sh {pr}": "could write"}},
+		{"Ship command", "none", "pr-merge", "merges the accepted pull request on GitHub", nil, nil},
 		{"Code dirs", "backend, *.go", "backend, *.go, extra", "may not write",
 			map[string]string{"../x": "clean path", "backend/*.py": "one path", ",": "no entry"}, map[string]string{"backend": "main.go", "none": "nothing closed"}},
 		{"Open dirs", "docs, .horde", "docs, .horde, notes", "may write",

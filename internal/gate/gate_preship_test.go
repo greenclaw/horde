@@ -159,6 +159,37 @@ func TestPassCarriesFromTheHeadItRanOn(t *testing.T) {
 	}
 }
 
+// horde ship's own commands judge a record by the gate's rule: on the head, on the claimed head of a base merge, or carried.
+func TestLeadCheckRefusals(t *testing.T) {
+	dir := preshipDir(t, "Lead checks before ship: docs\n", "executor")
+	tree := filepath.Dir(filepath.Dir(filepath.Dir(dir)))
+	claimed, head := testkit.Git(t, tree, "rev-parse", "HEAD"), strings.Repeat("b", 40)
+	if err := os.MkdirAll(filepath.Join(dir, "preship"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		result, on, claimed string
+		merged, ok          bool
+	}{
+		{"pass", head, claimed, false, true},
+		{"fail", head, claimed, false, false},
+		{"pass", claimed, claimed, true, true},
+		{"fail", claimed, claimed, true, false},
+		{"pass", claimed, claimed, false, false},
+		{"pass", claimed, "", true, false},
+		{"", "", "", true, false},
+	} {
+		testkit.Write(t, filepath.Join(dir, "preship", "docs.json"), testkit.JsonLine(t, PreshipRecord{Check: "docs", Result: c.result, Head: c.on}))
+		if got, _ := LeadCheckRefusals(dir, tree, c.claimed, head, c.merged, nil); (len(got) == 0) != c.ok {
+			t.Errorf("%+v: %q", c, got)
+		}
+	}
+	testkit.Write(t, filepath.Join(dir, "preship", "docs.json"), "not json")
+	if got, _ := LeadCheckRefusals(dir, tree, head, head, false, nil); len(got) != 1 || !strings.Contains(got[0], "preship/docs.json") {
+		t.Errorf("unreadable record: %q", got)
+	}
+}
+
 // The line for a lead check lets a run the accepted claim proves count (t:#354), on the claimed head: not for smoke and
 // docs, not on a regenerated merge, where horde gate --record refuses that head, and not after any fail the lead recorded,
 // on whatever head: that run may be older than the fail.

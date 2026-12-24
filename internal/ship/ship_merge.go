@@ -17,11 +17,11 @@ import (
 	"github.com/greenclaw/horde/internal/report"
 )
 
-// mergeCommand is the reserved Ship command value; every other value is a shell command.
+// mergeCommand is a reserved Ship command value, as prMergeCommand (ship_pr_merge.go) is; every other value is a shell command.
 const mergeCommand = "merge"
 
 // mergeRemoteHint ends both refusals of a repository with an origin remote: the profile line is what has to change.
-const mergeRemoteHint = "; the profile's `Ship command: merge` is for a repository without a remote: set it with `horde profile set \"Ship command\" none` (the project ships by its own procedure) or have the owner write a PR ship command"
+const mergeRemoteHint = "; the profile's `Ship command: merge` is for a repository without a remote: set it with `horde profile set \"Ship command\" none` (the project ships by its own procedure), or propose `pr-merge` there (horde merges the pull request itself; the owner is asked)"
 
 func hasOrigin(main string) (bool, error) {
 	remotes, err := repo.GitOut("-C", main, "remote")
@@ -43,18 +43,21 @@ func mergeRefusal(main, task string) string {
 	return why
 }
 
-// mergeMode: the profile of arg's repository says Ship command: merge. A task that cannot be resolved is gateTask's
-// to refuse.
-func mergeMode(arg string) bool {
+// reservedCommand is the reserved Ship command value (merge or pr-merge) in the profile of arg's repository, "" for any
+// other. A task that cannot be resolved is gateTask's to refuse.
+func reservedCommand(arg string) string {
 	dir, err := report.ResolveTask(arg)
 	if err != nil {
-		return false
+		return ""
 	}
 	common, err := repo.CommonDir(dir)
 	if err != nil {
-		return false
+		return ""
 	}
-	return ShipCommand(filepath.Join(filepath.Dir(common), ".horde", "profile.md")) == mergeCommand
+	if c := ShipCommand(filepath.Join(filepath.Dir(common), ".horde", "profile.md")); c == mergeCommand || c == prMergeCommand {
+		return c
+	}
+	return ""
 }
 
 // mergeReady is what Ship command merge needs before it merges t's tip: no origin remote, the brief's Base checked out
