@@ -47,7 +47,8 @@ var (
 // reviewRow is one line of reviews.jsonl. head is the reviewed commit: the stop check's head at record time for
 // `horde review`, the head of its run for `horde gate`. from is the start of the range the gate's reviewer read
 // (empty for `horde review` and in rows older than it). session_id and transcript name the gate's reviewer run
-// (empty for `horde review` and in rows older than them).
+// (empty for `horde review` and in rows older than them). made_on is the head the report was made on, in the row of a
+// later head with the same tree (recordSameTree); from, session_id and transcript are then those of that report.
 type reviewRow struct {
 	TS         string `json:"ts"`
 	Kind       string `json:"kind"`
@@ -57,6 +58,7 @@ type reviewRow struct {
 	SHA256     string `json:"sha256"`
 	SessionID  string `json:"session_id"`
 	Transcript string `json:"transcript"`
+	MadeOn     string `json:"made_on,omitempty"`
 }
 
 func RunReview(args []string, stdout, stderr io.Writer) int {
@@ -130,11 +132,13 @@ func reviewHead(dir string) (string, error) {
 
 // RecordReview copies src into <dir>/reviews/ and adds its row; it returns the copy's file name.
 func RecordReview(dir, kind, src, head string, stdout io.Writer) (string, error) {
-	return recordReview(dir, kind, src, head, "", "", "", stdout)
+	return recordReview(dir, src, reviewRow{Kind: kind, Head: head}, stdout)
 }
 
-// recordReview is RecordReview with the range start and the reviewer run's session id and transcript path.
-func recordReview(dir, kind, src, head, from, sessionID, transcript string, stdout io.Writer) (string, error) {
+// recordReview is RecordReview for a row that also holds what the gate knows of the run; it sets the row's time, file
+// and sum.
+func recordReview(dir, src string, r reviewRow, stdout io.Writer) (string, error) {
+	kind := r.Kind
 	if !slices.Contains(reviewKinds, kind) {
 		return "", fmt.Errorf("unknown kind %q; use one of %s", kind, strings.Join(reviewKinds, ", "))
 	}
@@ -154,8 +158,8 @@ func recordReview(dir, kind, src, head, from, sessionID, transcript string, stdo
 		return "", fmt.Errorf("cannot write the copy: %w", err)
 	}
 	sum := sha256.Sum256(content)
-	row, err := json.Marshal(reviewRow{TS: now.Format(time.RFC3339), Kind: kind, Head: head, From: from, File: name, SHA256: hex.EncodeToString(sum[:]),
-		SessionID: sessionID, Transcript: transcript})
+	r.TS, r.File, r.SHA256 = now.Format(time.RFC3339), name, hex.EncodeToString(sum[:])
+	row, err := json.Marshal(r)
 	if err == nil {
 		err = repo.AppendLine(filepath.Join(dir, "reviews.jsonl"), append(row, '\n'))
 	}
@@ -163,7 +167,7 @@ func recordReview(dir, kind, src, head, from, sessionID, transcript string, stdo
 		_ = os.Remove(filepath.Join(dir, "reviews", name))
 		return "", fmt.Errorf("reviews.jsonl not written: %w", err)
 	}
-	fmt.Fprintf(stdout, "review: recorded %s on head %q (%s)\n", kind, head, name)
+	fmt.Fprintf(stdout, "review: recorded %s on head %q (%s)\n", kind, r.Head, name)
 	return name, nil
 }
 

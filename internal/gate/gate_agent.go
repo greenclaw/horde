@@ -441,7 +441,7 @@ func (g *gateRun) decide(kinds, files []string, delivered []sentRow, bad int) in
 		return 0
 	}
 	if slices.Contains(kinds, "dev-review-gate") { // the base check first: a conflict goes back as the merge round
-		ref, paths, err := g.baseCheck()
+		ref, need, err := g.baseCheck()
 		why := ""
 		switch {
 		case g.ctx.Err() != nil:
@@ -449,11 +449,11 @@ func (g *gateRun) decide(kinds, files []string, delivered []sentRow, bad int) in
 			return 130
 		case err != nil:
 			why = "; base check: " + err.Error()
-		case len(paths) > 0 && mergeMayGo(kinds, files):
+		case !need.none() && mergeMayGo(kinds, files):
 			g.sentNote = fmt.Sprintf("; the dev-review-gate findings of %.7s, if any, are still yours to send", g.head)
-			return g.mergeConflict(ref, paths, delivered, bad)
-		case len(paths) > 0: // findings, or a report off the format, go out through the lead
-			why = fmt.Sprintf("; base check: %s conflicts with the head in %s", ref, pathList(paths))
+			return g.needsMerge(ref, need, delivered, bad)
+		case !need.none(): // findings, or a report off the format, go out through the lead
+			why = "; base check: " + need.why(ref)
 		}
 		return g.lead("the brief names dev-review-gate: its findings go back through you; " + g.devReviewCall() + why)
 	}
@@ -689,7 +689,7 @@ func (g *gateRun) lead(why string) int {
 // fixRound writes fix-round-<N>.md and sends it as `horde send` does. N is the next free number; the gate's own round
 // that did not reach the executor is sent again as the file is now, never rewritten (the lead may have edited it): the
 // send row, not the file, says a round was sent. A round the lead wrote and delivered counts as the gate's own.
-// kind says whose findings these are; for a mergeRound, merge is the base ref and findings its one [merge] line.
+// kind says whose findings these are; for a mergeRound, merge is its reason in the last line and findings its one [merge] line.
 func (g *gateRun) fixRound(findings string, k int, delivered []sentRow, bad int, kind roundKind, merge string) int {
 	failed := func(why string) int {
 		why = executor.FoldLines(why)
@@ -739,7 +739,7 @@ func (g *gateRun) fixRound(findings string, k int, delivered []sentRow, bad int,
 	header, sent := FixRoundHeader, fmt.Sprintf("fix round %d sent (%d findings)", n, k)
 	switch kind {
 	case mergeRound:
-		header, sent = MergeRoundHeader, fmt.Sprintf("merge round %d sent (conflict with %s)", n, merge)
+		header, sent = MergeRoundHeader, fmt.Sprintf("merge round %d sent (%s)", n, merge)
 	case leadRound:
 		header = LeadCheckRoundHeader
 	}
@@ -750,7 +750,7 @@ func (g *gateRun) fixRound(findings string, k int, delivered []sentRow, bad int,
 		}
 		// the unsent round is of the other kind: its findings are not this run's, and this run's would go nowhere
 		if roundKindOf(path, string(text)) != kind {
-			now := map[roundKind]string{reviewRound: "the reviews now have findings", mergeRound: "the base now conflicts with the head",
+			now := map[roundKind]string{reviewRound: "the reviews now have findings", mergeRound: "the head now needs the base merged in",
 				leadRound: "a lead check failed"}[kind]
 			return g.lead(fmt.Sprintf("fix-round-%d.md was never delivered and %s: remove it, then run horde gate again", n, now))
 		}

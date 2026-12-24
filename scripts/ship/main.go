@@ -187,6 +187,9 @@ func shipRun(args []string, out io.Writer) (code int) {
 			say("pr:#%s is at head %s, not HORDE_PR_HEAD %s", pr, prHead, wantHead)
 			return fail("MERGE FAILED", 2)
 		}
+		if c := waitForMergeable(pr, repo, out); c != 0 {
+			return c
+		}
 		// before the wait for GitHub: its Linux jobs run meanwhile
 		if tested, c = testMerged(root, prHead, out); c != 0 {
 			return c
@@ -762,6 +765,45 @@ func mergeable(pr, repo string) (m, status, raw string, ok bool) {
 	return a.Mergeable, a.MergeStateStatus, o, true
 }
 
+// conflicting says that GitHub cannot merge the pull request; the exit code.
+func conflicting(pr, m, status string, out io.Writer) int {
+	fmt.Fprintf(out, "ship: pr:#%s is %s (merge state %s)\n", pr, m, status)
+	fmt.Fprintln(out, "PR CONFLICTS WITH BASE")
+	return 3
+}
+
+// waitForMergeable asks GitHub, before the long tests, whether it can merge the pull request: git merges a branch with
+// two merge bases that GitHub calls CONFLICTING (pr:#362, 2026-12-24: known only after 13 minutes of tests). UNKNOWN
+// (still computing) is asked again a few times, then the ship goes on: waitForChecks reads the answer again after the
+// tests. 0 goes on; another code has its lines printed.
+func waitForMergeable(pr, repo string, out io.Writer) int {
+	computing, unreadable := 0, 0
+	for ctx.Err() == nil {
+		m, status, raw, ok := mergeable(pr, repo)
+		switch {
+		case !ok:
+			if unreadable++; unreadable >= maxFailures {
+				fmt.Fprintln(out, unusable(viewArgs(pr, repo), raw))
+				fmt.Fprintln(out, "GH UNREACHABLE")
+				return 3
+			}
+			sleep(retryEvery)
+			continue
+		case m == "CONFLICTING":
+			return conflicting(pr, m, status, out)
+		case m != "UNKNOWN":
+			return 0
+		}
+		unreadable = 0
+		if computing++; computing >= maxFailures {
+			fmt.Fprintf(out, "ship: GitHub does not say yet whether pr:#%s can be merged; asking again after the tests\n", pr)
+			return 0
+		}
+		sleep(pollEvery)
+	}
+	return 3 // interrupted
+}
+
 func viewArgs(pr, repo string) []string {
 	return []string{"pr", "view", pr, "-R", repo, "--json", "mergeable,mergeStateStatus"}
 }
@@ -824,9 +866,7 @@ func waitForChecks(pr, repo string, out io.Writer) int {
 		// except that a real failure of the checks still shows
 		m, status, viewOut, viewOK := mergeable(pr, repo)
 		if viewOK && m == "CONFLICTING" {
-			fmt.Fprintf(out, "ship: pr:#%s is %s (merge state %s)\n", pr, m, status)
-			fmt.Fprintln(out, "PR CONFLICTS WITH BASE")
-			return 3
+			return conflicting(pr, m, status, out)
 		}
 		o, e, _ := run("gh", checksArgs(pr, repo)...)
 		checked, pending := verdict(o, e)
