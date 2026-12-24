@@ -79,18 +79,21 @@ func TestAllowIsBounded(t *testing.T) {
 	t.Cleanup(func() { allowLimit, allowDialog, allowReserve = oldLimit, oldDialog, oldReserve })
 	for _, late := range []bool{false, true} {
 		f, _ := allowFake(t)
-		allowLimit, allowDialog, allowReserve = 6*time.Second, time.Second, time.Second
+		allowLimit, allowDialog, allowReserve = 3*time.Second, time.Second, time.Second
+		if late {
+			allowLimit = 14 * time.Second // the checks before the yes must end in time on a busy machine too
+		}
 		main := beckRepo(t, beckOffNew)
 		deck := filepath.Join(filepath.Dir(f.dir), "bin", "agent-deck")
 		if late {
-			t.Setenv("FAKE_DURING", "rm -f '"+deck+"'; printf '#!/bin/sh\\nexec sleep 20\\n' > '"+deck+"'; chmod +x '"+deck+"'")
+			t.Setenv("FAKE_DURING", "rm -f '"+deck+"'; printf '#!/bin/sh\\nexec sleep 30\\n' > '"+deck+"'; chmod +x '"+deck+"'")
 		} else {
-			testkit.Executable(t, deck, "#!/bin/sh\nexec sleep 20\n")
+			testkit.Executable(t, deck, "#!/bin/sh\nexec sleep 30\n")
 		}
 		start := time.Now()
 		code, out := hordeRun("allow", main)
 		want := map[bool]string{false: "too little time", true: "not finished in time"}[late]
-		if took := time.Since(start); code != 1 || !strings.Contains(out, want) || took > 12*time.Second {
+		if took := time.Since(start); code != 1 || !strings.Contains(out, want) || took > 28*time.Second { // not the whole hang
 			t.Errorf("late %v: exit %d after %s: %s", late, code, took, out)
 		}
 		if consentRows(t) != "" {

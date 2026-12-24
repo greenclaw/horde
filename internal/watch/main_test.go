@@ -2,19 +2,13 @@ package watch
 
 import (
 	"io"
-	"os"
 	"strings"
 	"testing"
 
 	"github.com/greenclaw/horde/internal/testkit"
 )
 
-func TestMain(m *testing.M) {
-	root := testkit.Setup()
-	code := m.Run()
-	os.RemoveAll(root)
-	os.Exit(code)
-}
+func TestMain(m *testing.M) { testkit.Main(m) }
 
 // run dispatches a subcommand to its entry as internal/horde's run does.
 func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {

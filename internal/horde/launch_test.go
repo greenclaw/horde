@@ -193,7 +193,7 @@ func TestLaunchTimeoutNamesWhatMayRemain(t *testing.T) {
 			_, main, task := launchRepo(t)
 			t.Setenv("FAKE_HANG", c.hang)
 			old := launchTimeout
-			launchTimeout = 300 * time.Millisecond
+			launchTimeout = 3 * time.Second // a busy machine must reach the hang, after which agent-deck says nothing more
 			defer func() { launchTimeout = old }()
 			var out, errb bytes.Buffer
 			code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb)

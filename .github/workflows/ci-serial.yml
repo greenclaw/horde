@@ -1,0 +1,23 @@
+name: ci-serial
+
+# A late check: the tests of each package one after another in one process, as they ran before testkit.Main split them. It
+# shows a test that fails only there, or passes only beside others. Nothing waits for this run; bin/horde-ship prints a
+# NOTE when the newest one failed.
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false  # stdlib only: there is no go.sum to key a cache on
+      - name: go test, one process per package
+        run: HORDE_TEST_PROCS=1 go test -timeout 30m ./...

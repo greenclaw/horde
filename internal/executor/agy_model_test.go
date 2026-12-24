@@ -166,11 +166,12 @@ func TestAgyBarQuotaOptional(t *testing.T) {
 // The bar read once after the send and then unreadable: the result dates the last read instead of "still shows".
 func TestAgyModelStaleLastRead(t *testing.T) {
 	r := agyModelRig(t, "x │ Gemini 4 Neon (High) │ 1%q")
+	agyProofLimit = 3 * time.Second // two reads must fit in it on a busy machine
 	bin := filepath.Join(filepath.Dir(r.fake), "bin")
 	// the first capture after the send sees the old bar, every later one fails
 	testkit.Executable(t, filepath.Join(bin, "tmux"), "#!/bin/sh\n[ \"$1\" = -u ] && shift\n[ \"$1\" = capture-pane ] || exit 2\n[ -f \"$FAKE/sent.txt\" ] || exec cat \"$FAKE/pane.txt\"\n[ -f \"$FAKE/read-once\" ] && { echo gone >&2; exit 1; }\n: > \"$FAKE/read-once\"\nexec cat \"$FAKE/pane.txt\"\n")
 	code, _, errOut := runModel(r, "gemini-pro-orchestrator-neon")
-	if code != 1 || !strings.Contains(errOut, "not proven: status bar showed Gemini 4 Neon (High) when last read, ") || !strings.Contains(errOut, "later reads failed until 100ms; last read: the pane cannot be read") || strings.Contains(errOut, "still shows") {
+	if code != 1 || !strings.Contains(errOut, "not proven: status bar showed Gemini 4 Neon (High) when last read, ") || !strings.Contains(errOut, "later reads failed until 3s; last read: the pane cannot be read") || strings.Contains(errOut, "still shows") {
 		t.Fatalf("code %d err %q", code, errOut)
 	}
 }
