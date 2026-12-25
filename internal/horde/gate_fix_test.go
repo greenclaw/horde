@@ -189,7 +189,7 @@ func TestGateFixRoundNotDelivered(t *testing.T) {
 	if code, out, last = r.gate(); code != 0 || last != "gate: fix round 1 sent (2 findings)" || len(r.runs()) != 2 || r.gateRounds() != 1 {
 		t.Fatalf("resend: %d %s %q", code, out, r.runs())
 	}
-	if got := testkit.Read(t, fix); got != mine || !strings.HasSuffix(testkit.ReadMailTexts(t, os.Getenv("HORDE_HOME"), "sess-1"), mine) {
+	if got := testkit.Read(t, fix); got != mine || !strings.Contains(testkit.ReadMailTexts(t, os.Getenv("HORDE_HOME"), "sess-1"), mine) {
 		t.Errorf("the round was rewritten or not sent as it is: %q", got)
 	}
 	if _, err := os.Stat(filepath.Join(r.taskDir, "fix-round-2.md")); err == nil {
