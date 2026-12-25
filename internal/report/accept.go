@@ -134,6 +134,12 @@ func movedSince(dir string, sc StopCheck, stderr io.Writer) []string {
 	}
 	globs := repo.ParsePostAcceptPaths(profile)
 	if head != sc.Head && !repo.PostAcceptOnly(sc.Tree, sc.Head, head, globs) {
+		// PostAcceptOnly answers false for a git failure too: read the same commits once more for the reason.
+		if len(globs) > 0 {
+			if _, err := repo.GitOut("-C", sc.Tree, "log", "--format=", "--name-only", "--no-renames", "--ignore-submodules=none", sc.Head+".."+head); err != nil {
+				return refuse("whether %.7s..%.7s touches only Post-accept paths cannot be told: %s", sc.Head, head, FirstLine(err.Error()))
+			}
+		}
 		return refuse("the HEAD of %s moved from the claimed %.7s to %.7s%s", sc.Tree, sc.Head, head, again)
 	}
 	files, err := Uncommitted(sc.Tree)

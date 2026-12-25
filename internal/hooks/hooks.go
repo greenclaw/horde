@@ -31,9 +31,10 @@ var (
 	mailReadRe    = regexp.MustCompile(`(?:^|[\s;&|(/])horde\s+mail\s+read\s+(hm-[0-9a-f]{12})\b`)
 	agyDurationRe = regexp.MustCompile(`^Duration:\s+([0-9]+(?:\.[0-9]+)?(?:ns|us|µs|ms|s|m|h)(?:[0-9]+(?:\.[0-9]+)?(?:ns|us|µs|ms|s|m|h))*)$`)
 	agyExitRe     = regexp.MustCompile(`^Command exited with code (-?\d+)\.$`)
-	// claimRe is the line that claims completion. Tried on 310 accepted claims (309 match, the last has the done sentinel)
-	// and on 31 refused turns that only waited (30 do not match), 2026-12-25.
-	claimRe = regexp.MustCompile(`(?i)\breport[*_]*\s*:[\s*_\x60\[(<]*(?:(?:/|~/|\.horde/)[^\n]*?)?report\.json`)
+	// claimRe is the line that claims completion; it never crosses a line end, and a path must end in /report.json. Tried on
+	// 313 accepted claims (312 match, the last has the done sentinel) and on 31 refused turns that only waited (30 do not
+	// match), 2026-12-25.
+	claimRe = regexp.MustCompile(`(?i)\breport[*_]*[ \t]*:[ \t*_\x60\[(<]*(?:(?:/|~/|\.horde/)[^\n]*?/)?report\.json`)
 )
 
 const (
@@ -570,10 +571,14 @@ func stopCompletionCheck(ev map[string]any, name string) string {
 // nothingCommitted refuses a session-mode claim whose head has no commit of its own while the tree is not clean: the work is
 // only in the tree (often untracked), and the gate and ship act on the recorded head. A clean tree passes: its work may lie
 // elsewhere (another checkout, a stash), and so does read-only work (Methodology research or review). A git status that
-// fails is no refusal here: the stop check records the tree as dirty, which the gate refuses.
+// fails is no refusal here: the stop check records the tree as dirty, which the gate refuses. A brief that cannot be read is
+// one: nothing else would say that the rule was not asked.
 func nothingCommitted(taskDir, cwd, head string) []string {
 	brief, err := os.ReadFile(filepath.Join(taskDir, "brief.md"))
-	if err != nil || head == "" {
+	if err != nil {
+		return []string{"brief.md: " + err.Error()}
+	}
+	if head == "" {
 		return nil
 	}
 	if m := report.ModeRe.FindSubmatch(brief); m == nil || string(m[1]) != "session" {

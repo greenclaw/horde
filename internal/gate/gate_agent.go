@@ -572,8 +572,7 @@ func (g *gateRun) devReviewCall() string {
 		"is Verdict: ship: %s)", args, saved, dir, smokeTiming(dir))
 }
 
-// briefSmoke is the brief's Live smoke owner ("executor" when there is no Live smoke line, as report.ParseBrief reads
-// it) and its Smoke bullets that are not none.
+// briefSmoke is the brief's Live smoke owner ("executor" when there is no Live smoke line) and its Smoke bullets that are not none.
 func briefSmoke(brief []byte) (owner string, bullets []string) {
 	section, owner := "", "executor"
 	for _, line := range strings.Split(string(brief), "\n") {

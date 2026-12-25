@@ -3,6 +3,7 @@ package horde
 import (
 	"bytes"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -73,7 +74,16 @@ func TestStatusReportLine(t *testing.T) {
 			testkit.Write(r.t, filepath.Join(r.worktree, "a.txt"), "later\n")
 		}, "status=success, check=pass"},
 		{"tree gone", func(r *statusRig) { r.stopCheck(report.StopCheck{OK: true, Tree: r.worktree + "-gone", Session: "S1"}) }, "status=success, check=pass"},
-		{"stop check does not parse", func(r *statusRig) { testkit.Write(r.t, filepath.Join(r.taskDir, "stop-check.json"), "{half") }, "status=success, check=pass"},
+		{"stop check does not parse", func(r *statusRig) { testkit.Write(r.t, filepath.Join(r.taskDir, "stop-check.json"), "{half") }, "status=success, check=unknown (stop-check.json: invalid character 'h' looking for beginning of object key string)"},
+		{"stop check cannot be read", func(r *statusRig) {
+			if err := os.Mkdir(filepath.Join(r.taskDir, "stop-check.json"), 0o755); err != nil {
+				r.t.Fatal(err)
+			}
+		}, "status=success, check=unknown (stop-check.json: is a directory)"},
+		{"invalid, stop check does not parse", func(r *statusRig) {
+			invalid(r)
+			testkit.Write(r.t, filepath.Join(r.taskDir, "stop-check.json"), "{half")
+		}, "status=success, check=fail (decisions_made: required (an array of strings, may be empty))"},
 		{"invalid", invalid, "status=success, check=fail (decisions_made: required (an array of strings, may be empty))"},
 		{"gave up", func(r *statusRig) {
 			invalid(r)

@@ -178,6 +178,43 @@ func TestAcceptDatesTheFilesOfADirtyClaim(t *testing.T) {
 	}
 }
 
+// Without a readable time of the claim nothing in a dirty tree can be dated: refused.
+func TestAcceptRefusesADirtyClaimWithoutAReadableTime(t *testing.T) {
+	r := newAcceptRig(t)
+	r.put("a.txt", "dirty\n", r.old)
+	r.claim()
+	r.check(nil)
+	p := filepath.Join(r.taskDir, "stop-check.json")
+	good, at := testkit.Read(t, p), `"checked_at":"`+r.claimed.Format(time.RFC3339Nano)+`",`
+	for _, bad := range []string{"", `"checked_at":"",`, `"checked_at":"yesterday",`} {
+		sc := strings.Replace(good, at, bad, 1)
+		if sc == good {
+			t.Fatalf("no %s in %s", at, good)
+		}
+		testkit.Write(t, p, sc)
+		r.check([]string{"checked_at", "is no time", "the executor must claim completion again"})
+	}
+}
+
+// A commit git cannot read on the way from the claimed head: the refusal names the git call and asks for no new claim.
+func TestAcceptNamesAGitFailureBetweenTheHeads(t *testing.T) {
+	r := newAcceptRig(t)
+	r.put("docs/x.md", "one\n", time.Now())
+	r.commit("docs one")
+	lost := testkit.Git(t, r.tree, "rev-parse", "HEAD")
+	r.put("docs/x.md", "two\n", time.Now())
+	r.commit("docs two")
+	r.check(nil)
+	object := testkit.Git(t, r.tree, "rev-parse", "--path-format=absolute", "--git-path", "objects/"+lost[:2]+"/"+lost[2:])
+	if err := os.Remove(object); err != nil {
+		t.Fatal(err)
+	}
+	r.check([]string{"cannot be told", "git -C " + r.tree + " log", lost})
+	if _, out, _ := r.accept(); strings.Contains(out, "claim completion again") {
+		t.Errorf("a new claim would not help: %s", out)
+	}
+}
+
 // What git cannot answer refuses and names the call; a tree that is gone is a note.
 func TestAcceptWithoutAnAnswerFromGit(t *testing.T) {
 	r := newAcceptRig(t)

@@ -116,9 +116,11 @@ func collectTaskStatus(dir string, brief report.BriefInfo) statusView {
 	var treeErr error
 	scData, scErr := os.ReadFile(filepath.Join(dir, "stop-check.json"))
 	byBranch := errors.Is(scErr, os.ErrNotExist)
+	var gaveUpErr error // why it is unknown whether the stop hook gave up
 	if scErr == nil {
 		if err := json.Unmarshal(scData, &sc); err != nil {
 			sc = report.StopCheck{} // its tree, session and give-up are all unknown
+			gaveUpErr = err
 		}
 		if !filepath.IsAbs(sc.Tree) {
 			treeErr = errors.New("stop-check.json names no executor tree")
@@ -126,7 +128,7 @@ func collectTaskStatus(dir string, brief report.BriefInfo) statusView {
 			tree = sc.Tree
 		}
 	} else if !byBranch {
-		treeErr = scErr
+		treeErr, gaveUpErr = scErr, scErr
 	}
 
 	common, mainErr := repo.CommonDirBy(func(args ...string) (string, error) { return repo.DoneRun(".", "git", args...) }, dir)
@@ -225,7 +227,7 @@ func collectTaskStatus(dir string, brief report.BriefInfo) statusView {
 	v.tree, v.sessErr = tree, sessErr
 	v.commits = branchCommits(mainDir, mainErr, brief.Base, v.branch)
 	v.dirty = treeDirty(tree, treeErr)
-	v.report = taskReportStatus(dir, sc)
+	v.report = taskReportStatus(dir, sc, gaveUpErr)
 	v.fixRounds = listFixRounds(dir)
 	v.reviews = listReviewTraces(dir)
 	return v
@@ -1176,8 +1178,9 @@ func treeDirty(tree string, treeErr error) string {
 	return fmt.Sprintf("dirty (%d)\n%s", len(lines), out)
 }
 
-// taskReportStatus is the report's status and whether its form is valid, or that the stop hook gave up on it.
-func taskReportStatus(dir string, sc report.StopCheck) string {
+// taskReportStatus is the report's status and whether its form is valid, or that the stop hook gave up on it. With gaveUpErr
+// (a stop check that cannot be read) the give-up is unknown, so a valid form is no pass.
+func taskReportStatus(dir string, sc report.StopCheck, gaveUpErr error) string {
 	data, err := os.ReadFile(filepath.Join(dir, "report.json"))
 	if errors.Is(err, os.ErrNotExist) {
 		return "missing"
@@ -1201,6 +1204,13 @@ func taskReportStatus(dir string, sc report.StopCheck) string {
 	}
 	if problems := report.ReportProblems(dir); len(problems) > 0 {
 		return fmt.Sprintf("status=%s, check=fail (%s)", status, report.FirstLine(problems[0]))
+	}
+	if gaveUpErr != nil {
+		var pe *os.PathError
+		if errors.As(gaveUpErr, &pe) {
+			gaveUpErr = pe.Err
+		}
+		return fmt.Sprintf("status=%s, check=unknown (stop-check.json: %v)", status, gaveUpErr)
 	}
 	return fmt.Sprintf("status=%s, check=pass", status)
 }

@@ -20,7 +20,10 @@ func TestCompletionClaimNeedsTheReportLine(t *testing.T) {
 		"Report: .horde/tasks/T1/report.json":                          true,
 		"Report: [report.json](/r/.horde/tasks/T1/report.json)":        true,
 		"Report: </r/a b/.horde/tasks/T1/report.json>":                 true,
-		"Report:\n/r/.horde/tasks/T1/report.json\nTests pass.":         true,
+		"Report: /Users/x/My Project/.horde/tasks/T/report.json":       true,
+		"Report:\n/r/.horde/tasks/T1/report.json\nTests pass.":         false, // one line only
+		"Report:\nreport.json is not filled yet":                       false,
+		"Report: /x/log pending, then report.json":                     false,
 		"Report: report.json":                                          true,
 		"finished\n===AGENTDECK_DONE=== status=ok summary=x":           true,
 		"===AGENTDECK_DONE=== status=fail summary=x":                   false,
@@ -100,6 +103,23 @@ func TestStopRefusesNothingCommitted(t *testing.T) {
 				t.Fatalf("stop-check.json written: %+v", sc)
 			}
 		})
+	}
+}
+
+// A brief that cannot be read tells neither Mode nor Base: the claim is refused with the reason, not passed unchecked.
+func TestStopRefusesAnUnreadableBrief(t *testing.T) {
+	testkit.FbHome(t)
+	mainDir, taskDir := testkit.TaskFixture(t)
+	wt := filepath.Join(filepath.Dir(mainDir), "wt")
+	untracked(t, mainDir, wt)
+	brief := filepath.Join(taskDir, "brief.md")
+	if err := os.Chmod(brief, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(brief, 0o644) })
+	out := claimAt(t, mainDir, wt, taskDir)
+	if _, written := readStopCheck(t, taskDir); written || !strings.Contains(out, "Stop refused: brief.md: ") || !strings.Contains(out, "permission denied") {
+		t.Fatalf("want a refusal that names the brief: %q, stop check written %v", out, written)
 	}
 }
 
