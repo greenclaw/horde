@@ -544,7 +544,7 @@ func TestSpawnSessionStartsAStoppedOne(t *testing.T) {
 				if len(ch) != 2 || !slices.Equal(ch[0], []string{"session", "start", "s-9", "--json"}) || ch[1][1] != "send" || !slices.Contains(ch[1], "--idempotency-key") {
 					t.Errorf("calls = %q", ch)
 				}
-				if got := testkit.Read(t, filepath.Join(f.dir, "sent")); got != "[horde tell from chief]\ngo on with the docs" {
+				if got := testkit.Read(t, filepath.Join(f.dir, "sent")); got != "[horde tell from chief]\n\ngo on with the docs" {
 					t.Errorf("sent %q", got)
 				}
 				if rows := wakeLogRows(t); len(rows) != 1 || rows[0]["repo"] != main || rows[0]["session"] != "s-9" {
@@ -565,7 +565,7 @@ func TestSpawnSessionUnprovenNamesTheRepeat(t *testing.T) {
 	if code != 1 || !ok || !strings.Contains(out, "--idempotency-key horde-wake-s-9-") {
 		t.Fatalf("exit %d: %s", code, out)
 	}
-	if got := testkit.Read(t, file); got != "[horde tell from chief]\ngo on with the docs" {
+	if got := testkit.Read(t, file); got != "[horde tell from chief]\n\ngo on with the docs" {
 		t.Errorf("the repeat sends %q", got)
 	}
 }

@@ -34,7 +34,7 @@ func fakeSendDeck(t *testing.T) string {
 	return dir
 }
 
-func TestSendQueuedEscapesPastedContentTag(t *testing.T) {
+func TestEscapePastedContentTag(t *testing.T) {
 	cases := []struct {
 		name string
 		in   string
@@ -97,16 +97,10 @@ func TestSendQueuedEscapesPastedContentTag(t *testing.T) {
 		},
 	}
 
-	dir := fakeSendDeck(t)
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			id, err := SendQueued(DeckSession{ID: "sess-1", Profile: "personal", Tool: "claude"}, tc.in)
-			if err != nil || id != "send-1" {
-				t.Fatalf("SendQueued: id=%q err=%v", id, err)
-			}
-			got := testkit.Read(t, filepath.Join(dir, "stdin.txt"))
-			if got != tc.want {
-				t.Errorf("stdin:\ngot:  %q\nwant: %q", got, tc.want)
+			if got := EscapePastedContentTag(tc.in); got != tc.want {
+				t.Errorf("got:  %q\nwant: %q", got, tc.want)
 			}
 		})
 	}

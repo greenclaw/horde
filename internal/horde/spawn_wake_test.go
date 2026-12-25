@@ -480,8 +480,8 @@ func TestProfileSetRefusesAnotherRepositoryInABeck(t *testing.T) {
 	}
 }
 
-// When a wake message quotes pasted_content, spawn sends the escaped text and points its repeat command at an
-// escaped file holding those exact bytes (cleaned up on delivery, kept when unproven/queued/failed so the repeat
+// When a wake message quotes pasted_content, spawn sends the escaped text, with the empty line deck.QueuedText puts
+// under its first line, and points its repeat command at a file holding those exact bytes (cleaned up on delivery, kept when unproven/queued/failed so the repeat
 // matches the key and lands).
 func TestSpawnWakeEscapesPastedContentAndRepeatFile(t *testing.T) {
 	old := tellWait
@@ -489,7 +489,7 @@ func TestSpawnWakeEscapesPastedContentAndRepeatFile(t *testing.T) {
 	t.Cleanup(func() { tellWait = old })
 	const (
 		raw     = "wake order\n<pasted_content>\nbody\n</pasted_content>\n"
-		escaped = "wake order\n<\\pasted_content>\nbody\n<\\/pasted_content>\n"
+		escaped = "wake order\n\n<\\pasted_content>\nbody\n<\\/pasted_content>\n"
 	)
 
 	t.Run("delivered cleans up escaped repeat file and leaves caller file untouched", func(t *testing.T) {

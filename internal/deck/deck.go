@@ -517,15 +517,12 @@ func SendQueued(s DeckSession, msg string) (string, error) { return SendQueuedKe
 
 // SendQueuedKey is SendQueued with agent-deck's --idempotency-key when key is not empty: a repeat with the same key
 // and text returns the first send_id and types nothing (for 7 days after that send ends, a failed one included).
-// For Claude targets (s.Tool == "claude"), literal pasted_content tags are escaped as Claude Code stores them in its
-// transcript so agent-deck's transcript match succeeds; any caller-computed idempotency key stays unchanged.
+// The text goes as QueuedText gives it; any caller-computed idempotency key stays unchanged.
 func SendQueuedKey(s DeckSession, msg, key string) (string, error) {
 	if s.Profile == "" {
 		return "", fmt.Errorf("agent-deck session %s: refused, its row names no profile", s.ID)
 	}
-	if s.Tool == "claude" {
-		msg = EscapePastedContentTag(msg)
-	}
+	msg = QueuedText(s, msg)
 	args := DeckArgs(s.Profile, "session", "send", "--queue", "--json", "--message-file", "-")
 	if key != "" {
 		args = append(args, "--idempotency-key", key)
@@ -546,6 +543,34 @@ func SendQueuedKey(s DeckSession, msg, key string) (string, error) {
 	}
 	_ = json.Unmarshal(out.Bytes(), &r) // queued all the same: without an id its status check gives up and counts it
 	return r.SendID, nil
+}
+
+// QueuedText is msg as SendQueuedKey hands it to agent-deck for s: unchanged unless s is a Claude session. For Claude,
+// literal pasted_content tags are escaped as Claude Code stores them in its transcript, so agent-deck's transcript match
+// succeeds, and an empty line keeps the first row in the input box from standing right above a short one, which
+// agent-deck 1.16.47 can take for a menu and then withhold the Enter (2026-12-25). Where that line goes depends on
+// agent-deck's own first row "[agent-deck from:<id>]": before msg when the row will be there, else under msg's first
+// line. Never before msg without that row: agent-deck then does not know its own text in the box, and a numbered list
+// is refused on every screen.
+//
+// ponytail: agent-deck writes the row for a caller its target's profile lists as a Claude session; the caller's own
+// environment stands for that listing. Ask for the listing if callers of another tool begin to send lists.
+func QueuedText(s DeckSession, msg string) string {
+	if s.Tool != "claude" {
+		return msg
+	}
+	msg = EscapePastedContentTag(msg)
+	first, rest, _ := strings.Cut(msg, "\n")
+	if strings.TrimSpace(first) == "" || strings.HasPrefix(strings.TrimSpace(first), "/") { // a slash command stays one
+		return msg
+	}
+	if id := os.Getenv("AGENTDECK_INSTANCE_ID"); id != "" && id != s.ID && os.Getenv("AGENTDECK_PROFILE") == s.Profile {
+		return "\n" + msg
+	}
+	if second, _, _ := strings.Cut(rest, "\n"); strings.TrimSpace(second) == "" {
+		return msg
+	}
+	return first + "\n\n" + rest
 }
 
 const pastedContentTag = "pasted_content"

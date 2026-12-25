@@ -266,20 +266,22 @@ func spawnExisting(p beckPlan, found []beckRow, file string, crossing, restart b
 
 // spawnWake starts s, a session of main that is not live, or restarts a live one (--if-idle, never --force), and sends
 // it text with a fresh idempotency key. file holds exactly text, "" when no file does; with says what the session runs
-// with. When text contains a pasted_content tag or file is empty, the repeat command names an escaped copy under
+// with. When agent-deck gets another text than file holds (deck.QueuedText), the repeat command names a copy of it under
 // <data dir>/beck/<key>.txt (removed on delivery or a failed/skipped restart). It prints the repeat command before
 // waiting and exits 0 only on delivered; queued starts (nothing sent), skips, and unsettled sends exit 1.
 func spawnWake(main string, s beckRow, live bool, text, file, with string, stdout, stderr io.Writer, fail func(string, ...any) int) int {
 	// a key of this wake's own: agent-deck replays a key for 7 days, and the same text may be a new order tomorrow
 	key := fmt.Sprintf("horde-wake-%s-%d", s.ID, time.Now().UnixNano())
 	repeatFile := file
-	if escaped := deck.EscapePastedContentTag(text); escaped != text || file == "" {
+	sess := s.session()
+	sess.Tool = s.Tool
+	if queued := deck.QueuedText(sess, text); queued != text || file == "" {
 		data, err := repo.DataDir()
 		if err == nil {
 			dir := filepath.Join(data, "beck")
 			if err = os.MkdirAll(dir, 0o700); err == nil {
 				repeatFile = filepath.Join(dir, key+".txt")
-				err = os.WriteFile(repeatFile, []byte(escaped), 0o600)
+				err = os.WriteFile(repeatFile, []byte(queued), 0o600)
 			}
 		}
 		if err != nil {
@@ -324,8 +326,6 @@ func spawnWake(main string, s beckRow, live bool, text, file, with string, stdou
 	// before the wait: a caller killed in it still has the key
 	fmt.Fprintf(stdout, "spawn: sending the message, its result follows; only if no result line comes, repeat it with this command (horde tell would send it twice)%s: %s\n", ownerNote(), repeat())
 	// one bound for the send and its status checks, as in runTell: each call may run up to repo.DoneTimeout
-	sess := s.session()
-	sess.Tool = s.Tool
 	done := make(chan [2]string, 1)
 	go func() {
 		id, err := deck.SendQueuedKey(sess, text, key)
