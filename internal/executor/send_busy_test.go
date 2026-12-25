@@ -197,33 +197,46 @@ func TestSendBusyWorkingClaudeSocket(t *testing.T) {
 
 func TestSendBusyReadWithinWaitSaysLanded(t *testing.T) {
 	r := newMenuRig(t, "", "")
-	_, _ = r.setupClaudeSocket(t)
+	_, rung := r.setupClaudeSocket(t)
 	r.setProfileRow(map[string]string{"id": "sess-1", "tool": "claude", "status": "running", "status_source": "live", "tmux_session": "tm-1", "model": "opus"})
-	setBusyTimings(t, 10*time.Millisecond, 400*time.Millisecond, 50*time.Millisecond, 2*time.Second)
+	setBusyTimings(t, 10*time.Millisecond, 600*time.Millisecond, 50*time.Millisecond, 2*time.Second)
 
+	mailDir := filepath.Join(os.Getenv("HORDE_HOME"), "mail", "sess-1")
+	stop, done := make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() { close(stop); <-done })
 	go func() {
-		time.Sleep(100 * time.Millisecond)
-		mailDir := filepath.Join(os.Getenv("HORDE_HOME"), "mail", "sess-1")
-		entries, err := os.ReadDir(mailDir)
-		if err != nil {
+		defer close(done)
+		select {
+		case <-rung:
+		case <-stop:
 			return
 		}
-		for _, e := range entries {
-			if strings.HasSuffix(e.Name(), ".json") {
-				id := strings.TrimSuffix(e.Name(), ".json")
-				p := filepath.Join(mailDir, e.Name())
-				data, err := os.ReadFile(p)
-				if err != nil {
+		for {
+			entries, err := os.ReadDir(mailDir)
+			if err == nil {
+				for _, e := range entries {
+					if !strings.HasSuffix(e.Name(), ".json") {
+						continue
+					}
+					p := filepath.Join(mailDir, e.Name())
+					data, err := os.ReadFile(p)
+					if err != nil {
+						continue
+					}
+					var l mail.Letter
+					if json.Unmarshal(data, &l) != nil {
+						continue
+					}
+					l.Taken = time.Now().UTC().Format(time.RFC3339)
+					b, _ := json.MarshalIndent(l, "", "  ")
+					_ = os.WriteFile(p, append(b, '\n'), 0o600)
 					return
 				}
-				var l mail.Letter
-				if json.Unmarshal(data, &l) != nil {
-					return
-				}
-				l.ID = id
-				l.Taken = time.Now().UTC().Format(time.RFC3339)
-				b, _ := json.MarshalIndent(l, "", "  ")
-				_ = os.WriteFile(p, append(b, '\n'), 0o600)
+			}
+			select {
+			case <-stop:
+				return
+			case <-time.After(10 * time.Millisecond):
 			}
 		}
 	}()
