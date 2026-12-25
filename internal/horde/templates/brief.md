@@ -1,4 +1,4 @@
-<!-- horde-version: 24 -->
+<!-- horde-version: 25 -->
 # Task <ID>: <one-line objective>
 Ticket: <board link or t:#N, or none; with a Board in the profile: none - <why>>     Lead session: <agent-deck title>     Base: <branch> @ <short sha>
 
@@ -41,7 +41,7 @@ Read-only: ...
 Migrations: allowed in <app> only | forbidden
 Stands: none (no access to any dev or production stand or its data; ask the lead for any measurement there)
 Shared files: forbidden - list needed changes in the report
-Scratch: only under `.horde/tasks/<ID>/`; delete nothing you did not create; never `git stash` (one stash serves every tree of the repository); to run tests on Base, `git worktree add --detach <main checkout>/.horde/tasks/<ID>/base <Base sha>` (the main checkout's task dir, not your own tree's), copy the new test files in, run them there, then `git worktree remove --force` it (after a crash, `git worktree prune`) <!-- enforcement: none by code; a hook would live in the managed hooks (2026-12-10: two stalls on a stash drop) -->
+Scratch: only under `.horde/tasks/<ID>/`; delete nothing you did not create; never `git stash` (one stash serves every tree of the repository); to run tests on Base, `git worktree add --detach <main checkout>/.horde/tasks/<ID>/base <Base sha>` (the main checkout's task dir, not your own tree's), copy the new test files in, run them there, then `git worktree remove --force` it (after a crash, `git worktree prune`); a Docker container you started by hand goes with `docker rm -f -v <its exact name>`, which takes its unnamed volumes too <!-- enforcement: none by code; a hook would live in the managed hooks (2026-12-10: two stalls on a stash drop) -->
 Out of scope: pre-existing failures elsewhere
 
 ## Done when

@@ -46,8 +46,12 @@ type dockerContainer struct {
 		Status  string
 		Running bool // true while paused or restarting too
 	}
-	Config          struct{ Image string }
-	HostConfig      struct{ AutoRemove bool } // docker run --rm
+	Config     struct{ Image string }
+	HostConfig struct {
+		AutoRemove bool                            // docker run --rm
+		Binds      []string                        // <volume or path>:<target>
+		Mounts     []struct{ Type, Source string } // those of --mount
+	}
 	Mounts          []struct{ Type, Name string }
 	NetworkSettings struct {
 		Networks map[string]struct{ NetworkID string } // by network name; the id is empty before the first start
@@ -62,6 +66,29 @@ func (c dockerContainer) hasAnonymousVolume() bool {
 	return slices.ContainsFunc(c.Mounts, func(m struct{ Type, Name string }) bool {
 		return m.Type == "volume" && dockerAnonRe.MatchString(m.Name)
 	})
+}
+
+// mountsByName tells whether the container was given the volume by its name: docker keeps such a volume, an unnamed one
+// too, when the container goes (probed 2026-12-25).
+func (c dockerContainer) mountsByName(volume string) bool {
+	return slices.ContainsFunc(c.HostConfig.Binds, func(b string) bool { return strings.HasPrefix(b, volume+":") }) ||
+		slices.ContainsFunc(c.HostConfig.Mounts, func(m struct{ Type, Source string }) bool { return m.Type == "volume" && m.Source == volume })
+}
+
+// dockerUnnamedGone counts the unnamed volumes docker deletes with the container id, for good: those no other container holds.
+func dockerUnnamedGone(id string, containers []dockerContainer) (n int) {
+	for _, c := range containers {
+		if c.ID != id {
+			continue
+		}
+		for _, m := range c.Mounts {
+			if m.Type == "volume" && dockerAnonRe.MatchString(m.Name) && !c.mountsByName(m.Name) &&
+				!slices.ContainsFunc(containers, func(o dockerContainer) bool { return o.ID != id && o.hasVolume(m.Name) }) {
+				n++
+			}
+		}
+	}
+	return n
 }
 
 func (c dockerContainer) onNetwork(n dockerNamed) bool {
@@ -101,8 +128,9 @@ type dockerTarget struct {
 
 // runDocker handles `horde docker list | stop <container>... | remove <container, image name:tag, volume or network>...`
 // (open to a dispatcher via `horde docker *` in beckExcluded; raw docker stays sandboxed). It operates on the cwd's
-// repository (with HORDE_BECK_REPO set, only that one), checks all names before the first change, never passes force,
-// volume or prune flags, and records every stop and remove (refused ones too) in <data dir>/beck/log.jsonl via dockerLog.
+// repository (with HORDE_BECK_REPO set, only that one), checks all names before the first change, never passes force
+// or prune flags (-v only with a container: its unnamed volumes go too), and records every stop and remove (refused ones
+// too) in <data dir>/beck/log.jsonl via dockerLog.
 func runDocker(args []string, stdout, stderr io.Writer) int {
 	if !(len(args) == 1 && args[0] == "list" || len(args) > 1 && (args[0] == "stop" || args[0] == "remove")) {
 		fmt.Fprintln(stderr, dockerUsage)
@@ -198,6 +226,16 @@ func dockerDo(main, verb string, names []string, stdout io.Writer) (notes []stri
 		switch {
 		case t.kind == "volume": // nothing brings its data back
 			note = "volume removed for good"
+		case verb == "remove" && t.kind == "container":
+			switch n := dockerUnnamedGone(t.id, st.containers); n {
+			case 0:
+			case 1:
+				note = "1 unnamed volume removed for good"
+			default:
+				note = fmt.Sprintf("%d unnamed volumes removed for good", n)
+			}
+			// it holds no volume any more when the next one goes
+			st.containers = slices.DeleteFunc(st.containers, func(c dockerContainer) bool { return c.ID == t.id })
 		case verb == "stop" && t.autoRemove:
 			note = "started with --rm, so docker removes the container too"
 		}
@@ -388,9 +426,11 @@ func dockerEndpoints(t dockerTarget) error {
 	return nil
 }
 
-// dockerAct acts on the id that was checked, so a name taken over in between redirects nothing, and never with force,
-// volumes or prune flags (`rmi --no-prune`): docker's own refusal stands. It re-checks stopped-container use on networks
-// and image names before removal; an image with other names goes by name, and a volume must match its checked CreatedAt.
+// dockerAct acts on the id that was checked, so a name taken over in between redirects nothing, and never with force
+// or prune flags (`rmi --no-prune`): docker's own refusal stands. Only a container goes with -v: docker then deletes its
+// unnamed volumes that no other container holds and keeps the named ones (probed 2026-12-25). It re-checks stopped-container use on
+// networks and image names before removal; an image with other names goes by name, and a volume must match its checked
+// CreatedAt.
 // Docker's error text (dockerSaid) is withheld on non-container removals because it can name another project's container.
 func dockerAct(patterns []string, verb string, t dockerTarget) error {
 	var err error
@@ -398,7 +438,7 @@ func dockerAct(patterns []string, verb string, t dockerTarget) error {
 	case verb == "stop":
 		_, err = dockerRun(dockerStopLimit, "container", "stop", t.id)
 	case t.kind == "container":
-		_, err = dockerRun(dockerLimit, "container", "rm", t.id)
+		_, err = dockerRun(dockerLimit, "container", "rm", "-v", t.id) // its unnamed volumes too (owner, 2026-12-25)
 	case t.kind == "volume":
 		created, lerr := dockerVolumeCreated(t.name)
 		if lerr != nil {
