@@ -197,16 +197,45 @@ func runSend(args []string, stdout, stderr io.Writer, allowBusy bool) int {
 	}
 	var at time.Time
 	if err == nil {
-		var proven bool
+		var proven, refused bool
 		isLaunchLine := false
 		if line, rerr := os.ReadFile(filepath.Join(dir, "launch.txt")); rerr == nil && strings.TrimSpace(string(line)) != "" && strings.TrimSpace(string(line)) == strings.TrimSpace(msg) {
 			isLaunchLine = true
 		}
 		if isLaunchLine {
-			// The task's first line is NOT sent through the mailbox: the stop hook and transcriptHasLine look for it directly.
-			if meta.Tool == "antigravity" {
+			// The task's first line is NOT sent through the mailbox: the stop hook and TranscriptHasLine look for it directly.
+			switch meta.Tool {
+			case "antigravity":
 				row.Result, proven = sendAgyLaunch(sess, msg)
-			} else {
+			case "claude", "kimi":
+				claudeID := sess.Claude
+				if claudeID == "" {
+					claudeID = meta.Claude
+				}
+				tr, known, trErr := LaunchTranscript(meta.TranscriptPath, claudeID)
+				var has bool
+				switch {
+				case trErr != nil:
+					refused = true
+					row.Result = "refused: transcript cannot be read: " + FoldLines(trErr.Error())
+					fmt.Fprintf(stderr, "horde: send %s\n", row.Result)
+				case !known:
+					refused = true
+					row.Result = "refused: transcript cannot be found: agent-deck names neither its transcript nor its Claude session id"
+					fmt.Fprintf(stderr, "horde: send %s\n", row.Result)
+				default:
+					has, trErr = TranscriptHasLine(tr, strings.TrimSpace(msg))
+					if trErr != nil {
+						refused = true
+						row.Result = "refused: transcript cannot be read: " + FoldLines(trErr.Error())
+						fmt.Fprintf(stderr, "horde: send %s\n", row.Result)
+					} else if has {
+						row.Result, proven = "delivered: the line stands in the transcript already", true
+					} else {
+						row.Result, row.SendID, at, proven = sendDirectQueuedAndProve(sess, msg)
+					}
+				}
+			default:
 				row.Result, row.SendID, at, proven = sendDirectQueuedAndProve(sess, msg)
 			}
 		} else {
@@ -236,7 +265,9 @@ func runSend(args []string, stdout, stderr io.Writer, allowBusy bool) int {
 		if row.SendID != "" {
 			to += ", send_id " + row.SendID
 		}
-		if proven {
+		if refused {
+			// already printed above
+		} else if proven {
 			code = 0
 			fmt.Fprintf(stdout, "send: %s (%s)\n", row.Result, to)
 			// the task line, by its text (a copy sent by another path counts): horde launch kept records off until now.

@@ -241,6 +241,7 @@ type StatusProfileRow struct {
 	Conversation   string `json:"conversation"`
 	ConversationID string `json:"conversation_id"`
 	TranscriptPath string `json:"transcript_path"`
+	Claude         string `json:"claude_session_id"`
 	Path           string `json:"path"`
 	CreatedAt      string `json:"created_at"`    // RFC 3339, when the session started
 	Substate       string `json:"substate"`      // "interactive-menu": a prompt or dialog is open (horde watch)

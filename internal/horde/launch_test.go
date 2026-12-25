@@ -52,10 +52,17 @@ func launchRepo(t *testing.T, replace ...string) (f *beckFake, main, task string
 		t.Fatal(err)
 	}
 	testkit.Executable(t, filepath.Join(f.home, ".local", "bin", "ctx-500k"), "#!/bin/sh\nexec \"$@\"\n")
+	oldLimit, oldEvery := launchProofLimit, launchProofEvery
+	launchProofLimit, launchProofEvery = 150*time.Millisecond, 15*time.Millisecond
+	t.Cleanup(func() { launchProofLimit, launchProofEvery = oldLimit, oldEvery })
 	// in front of the beck fake: a launch adds the worktree on the branch, as agent-deck does, and prints its JSON;
-	// FAKE_NOWT=1 creates no worktree; FAKE_LISTFAIL=1 fails agent-deck list; FAKE_QUEUED=1 adds status queued, FAKE_PENDING=1 message_pending true;
+	// FAKE_NOWT=1 creates no worktree; FAKE_LISTFAIL=1 fails agent-deck list;
+	// FAKE_QUEUED=1 refuses -startup-query (full group) or adds status queued for agy; FAKE_PENDING=1 adds message_pending true;
 	// FAKE_NOPATH=1 prints JSON with no worktree path; FAKE_ODD=1 prints a line before JSON with no id and a relative path; FAKE_MOVE=1 commits on the branch once the worktree is there;
 	// FAKE_NOTIFYFAIL=1 fails session set-transition-notify; FAKE_BRANCH is the branch agent-deck takes (feature/task/T1 without it);
+	// FAKE_TR_MODE controls the claude/kimi transcript: "" writes the startup query line, "empty" writes an empty file,
+	// "missing_id" omits transcript_path and claude_session_id, "unreadable" points transcript_path at a directory,
+	// "claude_id" omits transcript_path and writes the file under CLAUDE_CONFIG_DIR/projects/-x/cid-1.jsonl;
 	// a "session send" keeps its stdin in sent.txt and answers send.json with exit send.exit; a launch of -c antigravity lists the session as agent-deck does
 	bin := filepath.Join(f.dir, "front")
 	if err := os.MkdirAll(bin, 0o755); err != nil {
@@ -71,11 +78,47 @@ func launchRepo(t *testing.T, replace ...string) (f *beckFake, main, task string
 		"case \" $* \" in *\" set-transition-notify \"*) [ -z \"$FAKE_NOTIFYFAIL\" ] || { "+beck+" \"$@\"; echo 'notify broke' >&2; exit 1; } ;; esac\n"+
 		"case \" $* \" in *\" session send \"*) "+beck+" \"$@\" </dev/null >/dev/null; cat > \"$FAKE/sent.txt\"; cat \"$FAKE/send.json\"; exit \"$(cat \"$FAKE/send.exit\")\" ;; esac\n"+
 		"[ \"$c\" = launch ] && [ -z \"$FAKE_HANG\" ] || exec "+beck+" \"$@\"\n"+
+		"if [ -n \"$FAKE_QUEUED\" ]; then\n"+
+		"  case \" $* \" in *\" -startup-query \"*) echo 'startup query cannot be queued; retry when group capacity is available' >&2; exit 1 ;; esac\n"+
+		"fi\n"+
 		beck+" \"$@\" >/dev/null || exit 1\n"+
 		"for a; do m=$a; done; b=${FAKE_BRANCH:-feature/task/T1}; wt=$m/.worktrees/$(printf %s \"$b\" | tr / -)\n"+
 		"[ -n \"$FAKE_NOWT\" ] || git -C \"$m\" worktree add -q \"$wt\" \"$b\" || exit 1\n"+
-		"case \" $* \" in *\" -c antigravity \"*) cp \"$HOME/.gemini/antigravity-cli/settings.json\" \"$FAKE/settings-at-launch.json\"; printf '[{\"id\":\"new-1\",\"title\":\"T1\",\"path\":\"%s\",\"profile\":\"personal\"}]' \"$wt\" > \"$FAKE/sessions.json\"\n"+
-		"  echo '[{\"id\":\"new-1\",\"tool\":\"antigravity\",\"status\":\"waiting\",\"status_source\":\"live\",\"tmux_session\":\"tm-1\"}]' > \"$FAKE/rows.json\" ;; esac\n"+
+		"sq=''\n"+
+		"prev=''\n"+
+		"for a; do [ \"$prev\" = -startup-query ] && sq=$a; prev=$a; done\n"+
+		"case \" $* \" in\n"+
+		"  *\" -c antigravity \"*) cp \"$HOME/.gemini/antigravity-cli/settings.json\" \"$FAKE/settings-at-launch.json\"; printf '[{\"id\":\"new-1\",\"title\":\"T1\",\"path\":\"%s\",\"profile\":\"personal\"}]' \"$wt\" > \"$FAKE/sessions.json\"\n"+
+		"    echo '[{\"id\":\"new-1\",\"tool\":\"antigravity\",\"status\":\"waiting\",\"status_source\":\"live\",\"tmux_session\":\"tm-1\"}]' > \"$FAKE/rows.json\" ;;\n"+
+		"  *) FAKE_SQ=\"$sq\" FAKE_ROW_ID=\"${FAKE_ODD:+real-1}\" python3 -c '\n"+
+		"import json, os\n"+
+		"fake = os.environ[\"FAKE\"]\n"+
+		"sq = os.environ.get(\"FAKE_SQ\", \"\")\n"+
+		"mode = os.environ.get(\"FAKE_TR_MODE\", \"\")\n"+
+		"rid = os.environ.get(\"FAKE_ROW_ID\") or \"new-1\"\n"+
+		"row = {\"id\": rid, \"title\": \"T1\", \"tool\": \"claude\", \"status\": \"waiting\", \"status_source\": \"live\", \"tmux_session\": \"tm-1\"}\n"+
+		"msg = json.dumps({\"type\": \"user\", \"isSidechain\": False, \"message\": {\"role\": \"user\", \"content\": sq}}) + \"\\n\"\n"+
+		"if mode == \"missing_id\":\n"+
+		"    pass\n"+
+		"elif mode == \"unreadable\":\n"+
+		"    d = os.path.join(fake, \"tr-dir\")\n"+
+		"    os.makedirs(d, exist_ok=True)\n"+
+		"    row[\"transcript_path\"] = d\n"+
+		"elif mode == \"claude_id\":\n"+
+		"    cfg = os.environ.get(\"CLAUDE_CONFIG_DIR\") or os.path.join(os.environ[\"HOME\"], \".claude\")\n"+
+		"    p = os.path.join(cfg, \"projects\", \"-x\", \"cid-1.jsonl\")\n"+
+		"    os.makedirs(os.path.dirname(p), exist_ok=True)\n"+
+		"    open(p, \"w\").write(msg)\n"+
+		"    row[\"claude_session_id\"] = \"cid-1\"\n"+
+		"else:\n"+
+		"    p = os.path.join(fake, \"tr.jsonl\")\n"+
+		"    open(p, \"w\").write(\"\" if mode == \"empty\" else msg)\n"+
+		"    row[\"transcript_path\"] = p\n"+
+		"rows = json.load(open(os.path.join(fake, \"rows.json\")))\n"+
+		"rows.append(row)\n"+
+		"json.dump(rows, open(os.path.join(fake, \"rows.json\"), \"w\"))\n"+
+		"' || exit 1 ;;\n"+
+		"esac\n"+
 		"[ -z \"$FAKE_MOVE\" ] || git -C \"$wt\" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m moved || exit 1\n"+
 		"[ -z \"$FAKE_NOPATH\" ] || { echo '{\"id\":\"new-1\"}'; exit 0; }\n"+
 		"[ -z \"$FAKE_QUEUED$FAKE_PENDING\" ] || { printf '{\"id\":\"new-1\",\"status\":\"%s\",\"message_pending\":%s,\"worktree_branch\":\"%s\",\"worktree_path\":\"%s\"}\\n' \"${FAKE_QUEUED:+queued}${FAKE_PENDING:+started}\" \"${FAKE_PENDING:+true}${FAKE_QUEUED:+false}\" \"$b\" \"$wt\"; exit 0; }\n"+
@@ -104,25 +147,29 @@ func TestLaunchArgv(t *testing.T) {
 			if code := run(append([]string{"launch", task}, c.args...), &out, &errb); code != 0 {
 				t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
 			}
+			wantLine := "Task T1: implement. Brief: " + filepath.Join(task, "brief.md")
 			want := []string{"launch", "-c", "claude", "-t", "T1", "-w", "task/T1", "-location", "subdirectory",
-				"-message-file", filepath.Join(task, "launch.txt"), "-wrapper", filepath.Join(f.home, ".local", "bin", c.wrap) + " {command}",
+				"-startup-query", wantLine, "-wrapper", filepath.Join(f.home, ".local", "bin", c.wrap) + " {command}",
 				"-model", c.model, "-effort", c.eff, "-no-transition-notify", "-json", main}
 			calls := f.changes()
 			if len(calls) != 1 || !reflect.DeepEqual(calls[0], want) {
 				t.Errorf("calls = %q\nwant %q", calls, want)
 			}
-			if got := f.notifyAfter(t, "launch"); got != 1 {
-				t.Errorf("set-transition-notify on after the launch: %d calls, want 1: %q", got, f.calls())
-			}
-			if got, want := testkit.Read(t, filepath.Join(task, "launch.txt")), "Task T1: implement. Brief: "+filepath.Join(task, "brief.md")+"\n"; got != want {
-				t.Errorf("launch.txt = %q, want %q", got, want)
-			}
-			var rec map[string]string
-			readJSON(t, filepath.Join(task, "launch.json"), &rec)
 			wantHarness := "claude"
 			if c.wrap == "kimi-k3-env" {
 				wantHarness = "kimi"
 			}
+			if wantOK := "launch: ok (" + wantHarness + " on " + c.model + ", effort " + c.eff + ", task line delivered)"; !strings.Contains(out.String(), wantOK) {
+				t.Errorf("stdout lacks %q:\n%s", wantOK, out.String())
+			}
+			if got := f.notifyAfter(t, "launch"); got != 1 {
+				t.Errorf("set-transition-notify on after the launch: %d calls, want 1: %q", got, f.calls())
+			}
+			if got, want := testkit.Read(t, filepath.Join(task, "launch.txt")), wantLine+"\n"; got != want {
+				t.Errorf("launch.txt = %q, want %q", got, want)
+			}
+			var rec map[string]string
+			readJSON(t, filepath.Join(task, "launch.json"), &rec)
 			if rec["harness"] != wantHarness || rec["model"] != c.model || rec["session"] != "new-1" || rec["title"] != "T1" || rec["profile"] != "personal" {
 				t.Errorf("launch.json = %v", rec)
 			}
@@ -144,7 +191,7 @@ func TestLaunchWithoutTheMaintainersWrapper(t *testing.T) {
 		t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
 	}
 	want := []string{"launch", "-c", "claude", "-t", "T1", "-w", "task/T1", "-location", "subdirectory",
-		"-message-file", filepath.Join(task, "launch.txt"), "-model", "sonnet", "-effort", "medium", "-no-transition-notify", "-json", main}
+		"-startup-query", "Task T1: implement. Brief: " + filepath.Join(task, "brief.md"), "-model", "sonnet", "-effort", "medium", "-no-transition-notify", "-json", main}
 	if calls := f.changes(); len(calls) != 1 || !reflect.DeepEqual(calls[0], want) {
 		t.Errorf("calls = %q\nwant %q", calls, want)
 	}
@@ -725,45 +772,38 @@ func TestLaunchRefusesAnExistingWorktree(t *testing.T) {
 }
 
 func TestLaunchSaysQueuedOrPending(t *testing.T) {
-	for _, env := range []string{"FAKE_QUEUED", "FAKE_PENDING"} {
-		t.Run(env, func(t *testing.T) {
-			f, _, task := launchRepo(t)
-			t.Setenv(env, "1")
-			var out, errb bytes.Buffer
-			code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb)
-			want := "launch: queued; horde watch sends the task line when the session starts (or run horde send " + task + " launch.txt yourself)\n"
-			if code != 0 || !strings.HasSuffix(out.String(), want) || strings.Contains(out.String(), "launch: ok") {
-				t.Errorf("exit %d: %s%s", code, out.String(), errb.String())
-			}
-			var m map[string]string
-			if err := json.Unmarshal([]byte(testkit.Read(t, filepath.Join(task, "launch-queued.json"))), &m); err != nil ||
-				m["session"] != "new-1" || m["title"] != "T1" || m["profile"] == "" || m["ts"] == "" {
-				t.Errorf("launch-queued.json = %v (%v)", m, err)
-			}
-			if len(f.changes()) != 1 {
-				t.Errorf("calls = %q", f.changes())
-			}
-		})
+	// FAKE_QUEUED refuses -startup-query (tested in TestLaunchStartupQueryRefusesFullGroupAndDeletesBranch).
+	f, _, task := launchRepo(t)
+	t.Setenv("FAKE_PENDING", "1")
+	var out, errb bytes.Buffer
+	code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb)
+	want := "launch: queued; horde watch sends the task line when the session starts (or run horde send " + task + " launch.txt yourself)\n"
+	if code != 0 || !strings.HasSuffix(out.String(), want) || strings.Contains(out.String(), "launch: ok") {
+		t.Errorf("exit %d: %s%s", code, out.String(), errb.String())
+	}
+	var m map[string]string
+	if err := json.Unmarshal([]byte(testkit.Read(t, filepath.Join(task, "launch-queued.json"))), &m); err != nil ||
+		m["session"] != "new-1" || m["title"] != "T1" || m["profile"] == "" || m["ts"] == "" {
+		t.Errorf("launch-queued.json = %v (%v)", m, err)
+	}
+	if len(f.changes()) != 1 {
+		t.Errorf("calls = %q", f.changes())
 	}
 }
 
 func TestLaunchQueuedWithoutItsWorktree(t *testing.T) {
-	for _, env := range []string{"FAKE_QUEUED", "FAKE_PENDING"} {
-		t.Run(env, func(t *testing.T) {
-			_, _, task := launchRepo(t)
-			t.Setenv(env, "1")
-			t.Setenv("FAKE_NOWT", "1") // the JSON names a worktree agent-deck has not created yet
-			var out, errb bytes.Buffer
-			if code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb); code != 0 || !strings.Contains(out.String(), "launch: queued;") {
-				t.Errorf("exit %d: %s%s", code, out.String(), errb.String())
-			}
-		})
+	_, _, task := launchRepo(t)
+	t.Setenv("FAKE_PENDING", "1")
+	t.Setenv("FAKE_NOWT", "1") // the JSON names a worktree agent-deck has not created yet
+	var out, errb bytes.Buffer
+	if code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb); code != 0 || !strings.Contains(out.String(), "launch: queued;") {
+		t.Errorf("exit %d: %s%s", code, out.String(), errb.String())
 	}
 }
 
 func TestLaunchQueuedMismatchSaysQueued(t *testing.T) {
 	_, _, task := launchRepo(t)
-	t.Setenv("FAKE_QUEUED", "1")
+	t.Setenv("FAKE_PENDING", "1")
 	t.Setenv("FAKE_MOVE", "1")
 	var out, errb bytes.Buffer
 	code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb)
@@ -925,5 +965,66 @@ func TestLaunchTransitionNotifyFailureWarns(t *testing.T) {
 	cmd := "; run agent-deck -p personal session set-transition-notify new-1 on\n"
 	if !strings.Contains(errb.String(), want) || !strings.Contains(errb.String(), cmd) || f.notifyCalls() != 1 {
 		t.Errorf("stderr %q, calls %q", errb.String(), f.calls())
+	}
+}
+
+func TestLaunchStartupQueryRefusesFullGroupAndDeletesBranch(t *testing.T) {
+	f, main, task := launchRepo(t)
+	t.Setenv("FAKE_QUEUED", "1")
+	var out, errb bytes.Buffer
+	code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb)
+	if code != 1 || !strings.Contains(errb.String(), "the group is full: launch again when a session has ended") {
+		t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
+	}
+	if b := testkit.Git(t, main, "branch", "--list", "feature/task/T1"); b != "" {
+		t.Errorf("branch left behind: %q", b)
+	}
+	if n := f.notifyCalls(); n != 0 {
+		t.Errorf("set-transition-notify called %d times", n)
+	}
+	if _, err := os.Stat(filepath.Join(task, "launch-queued.json")); err == nil {
+		t.Error("launch-queued.json written for full group refusal")
+	}
+}
+
+func TestLaunchStartupQueryNotProvenInTranscript(t *testing.T) {
+	cases := map[string]string{
+		"empty":      "not seen in",
+		"missing_id": "neither its transcript nor its Claude session id",
+		"unreadable": "cannot read transcript",
+	}
+	for mode, want := range cases {
+		t.Run(mode, func(t *testing.T) {
+			f, main, task := launchRepo(t)
+			t.Setenv("FAKE_TR_MODE", mode)
+			var out, errb bytes.Buffer
+			code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb)
+			if code != 1 || !strings.Contains(errb.String(), "session new-1 started, its task line is not proven delivered") || !strings.Contains(errb.String(), want) {
+				t.Fatalf("exit %d, want %q:\n%s%s", code, want, out.String(), errb.String())
+			}
+			if strings.Contains(out.String(), "launch: ok") {
+				t.Errorf("printed ok: %s", out.String())
+			}
+			if n := f.notifyCalls(); n != 0 {
+				t.Errorf("set-transition-notify called %d times", n)
+			}
+			if b := testkit.Git(t, main, "branch", "--list", "feature/task/T1"); b == "" {
+				t.Error("branch should not be removed on unproven launch")
+			}
+		})
+	}
+}
+
+func TestLaunchStartupQueryProvenByClaudeID(t *testing.T) {
+	f, _, task := launchRepo(t)
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	t.Setenv("FAKE_TR_MODE", "claude_id")
+	var out, errb bytes.Buffer
+	code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb)
+	if code != 0 || !strings.Contains(out.String(), "launch: ok (claude on sonnet, effort medium, task line delivered)") {
+		t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
+	}
+	if n := f.notifyCalls(); n != 1 {
+		t.Errorf("set-transition-notify called %d times, want 1", n)
 	}
 }

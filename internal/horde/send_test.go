@@ -521,6 +521,9 @@ func TestSendRejectedAtOnce(t *testing.T) {
 	})
 	t.Run("no send_id on launch.txt", func(t *testing.T) {
 		r := newSendRig(t, "claude")
+		tr := filepath.Join(r.fake, "transcript.jsonl")
+		testkit.Write(t, tr, "")
+		r.setTranscriptPath(tr)
 		r.looked(0)
 		testkit.Write(t, filepath.Join(r.taskDir, "launch.txt"), testkit.Read(t, r.msg))
 		r.answer(0, `{}`)
@@ -1299,6 +1302,24 @@ func (r *sendRig) notifies() []string {
 // horde launch starts every executor with -no-transition-notify: a proven delivery of the task line (launch.txt)
 // switches its transition records on (except for antigravity, whose working state agent-deck misreads as waiting);
 // any other file or an unproven delivery leaves them as they are.
+func (r *sendRig) setTranscriptPath(path string) {
+	r.t.Helper()
+	var rows []map[string]string
+	if err := json.Unmarshal([]byte(testkit.Read(r.t, filepath.Join(r.fake, "profile.json"))), &rows); err != nil {
+		r.t.Fatal(err)
+	}
+	rows[0]["transcript_path"] = path
+	b, _ := json.Marshal(rows)
+	testkit.Write(r.t, filepath.Join(r.fake, "profile.json"), string(b))
+}
+
+func (r *sendRig) emptyTranscript() {
+	r.t.Helper()
+	tr := filepath.Join(r.fake, "transcript.jsonl")
+	testkit.Write(r.t, tr, "")
+	r.setTranscriptPath(tr)
+}
+
 func TestSendLaunchLineSwitchesTransitionRecordsOn(t *testing.T) {
 	on := []string{"-p personal session set-transition-notify sess-1 on"}
 	for _, c := range []struct {
@@ -1312,6 +1333,8 @@ func TestSendLaunchLineSwitchesTransitionRecordsOn(t *testing.T) {
 			r := newSendRig(t, c.tool)
 			if c.tool == "antigravity" {
 				r.agyPane("")
+			} else {
+				r.emptyTranscript()
 			}
 			launch := filepath.Join(r.taskDir, "launch.txt")
 			testkit.Write(t, launch, "Task SD-1: implement. Brief: "+filepath.Join(r.taskDir, "brief.md")+"\n")
@@ -1326,6 +1349,7 @@ func TestSendLaunchLineSwitchesTransitionRecordsOn(t *testing.T) {
 	}
 	t.Run("a copy elsewhere", func(t *testing.T) { // the task line is the text, not the path
 		r := newSendRig(t, "claude")
+		r.emptyTranscript()
 		testkit.Write(t, filepath.Join(r.taskDir, "launch.txt"), "Task SD-1: implement.\n")
 		cp := filepath.Join(t.TempDir(), "line.txt")
 		testkit.Write(t, cp, "Task SD-1: implement.")
@@ -1336,6 +1360,7 @@ func TestSendLaunchLineSwitchesTransitionRecordsOn(t *testing.T) {
 	})
 	t.Run("unproven", func(t *testing.T) {
 		r := newSendRig(t, "claude")
+		r.emptyTranscript()
 		testkit.Write(t, filepath.Join(r.taskDir, "launch.txt"), "Task SD-1: implement.\n")
 		r.looked(0)
 		r.delivery(`{"state":"failed","reason":"target not running"}`)
@@ -1345,6 +1370,7 @@ func TestSendLaunchLineSwitchesTransitionRecordsOn(t *testing.T) {
 	})
 	t.Run("switch-on fails", func(t *testing.T) {
 		r := newSendRig(t, "claude")
+		r.emptyTranscript()
 		testkit.Write(t, filepath.Join(r.taskDir, "launch.txt"), "Task SD-1: implement.\n")
 		testkit.Write(t, filepath.Join(r.fake, "notify.fail"), "")
 		r.looked(0)
@@ -1353,6 +1379,86 @@ func TestSendLaunchLineSwitchesTransitionRecordsOn(t *testing.T) {
 		cmd := "; run agent-deck -p personal session set-transition-notify sess-1 on\n"
 		if code != 0 || !strings.Contains(out, "send: landed") || !strings.Contains(errOut, want) || !strings.Contains(errOut, cmd) {
 			t.Fatalf("exit %d: %q %q", code, out, errOut)
+		}
+	})
+}
+
+func TestSendLaunchChecksTranscriptFirst(t *testing.T) {
+	on := []string{"-p personal session set-transition-notify sess-1 on"}
+	setTranscript := func(r *sendRig, path, claudeID string) {
+		row := map[string]string{"id": "sess-1", "tool": "claude", "status": "waiting", "status_source": "live", "tmux_session": "tm-1", "model": "sonnet"}
+		if path != "" {
+			row["transcript_path"] = path
+		}
+		allRow := map[string]string{"id": "sess-1", "title": "SD-1", "path": r.worktree, "profile": "personal"}
+		if claudeID != "" {
+			allRow["claude_session_id"] = claudeID
+			row["claude_session_id"] = claudeID
+		}
+		bp, _ := json.Marshal([]map[string]string{row})
+		ba, _ := json.Marshal([]map[string]string{allRow})
+		testkit.Write(t, filepath.Join(r.fake, "profile.json"), string(bp))
+		testkit.Write(t, filepath.Join(r.fake, "all.json"), string(ba))
+	}
+	t.Run("line already in transcript sends nothing and turns notify on", func(t *testing.T) {
+		r := newSendRig(t, "claude")
+		tr := filepath.Join(t.TempDir(), "t.jsonl")
+		line := "Task SD-1: implement. Brief: " + filepath.Join(r.taskDir, "brief.md")
+		testkit.Write(t, filepath.Join(r.taskDir, "launch.txt"), line+"\n")
+		testkit.Write(t, tr, `{"type":"user","isSidechain":false,"message":{"role":"user","content":"`+line+`"}}`+"\n")
+		setTranscript(r, tr, "")
+		r.looked(0)
+		code, out, errOut := r.send(r.taskDir, "launch.txt")
+		if code != 0 || !strings.Contains(out, "send: delivered: the line stands in the transcript already") {
+			t.Fatalf("exit %d: %q %q", code, out, errOut)
+		}
+		if len(r.sends()) != 0 {
+			t.Errorf("sent although line already in transcript: %q", r.sends())
+		}
+		if !slices.Equal(r.notifies(), on) {
+			t.Errorf("notifies %q, want %q", r.notifies(), on)
+		}
+		if row := r.onlyRow(); !row.Proven() || row.Result != "delivered: the line stands in the transcript already" {
+			t.Errorf("row %+v", row)
+		}
+	})
+	t.Run("unknown transcript refuses without sending", func(t *testing.T) {
+		r := newSendRig(t, "claude")
+		testkit.Write(t, filepath.Join(r.taskDir, "launch.txt"), "Task SD-1: implement.\n")
+		setTranscript(r, "", "")
+		r.looked(0)
+		code, out, errOut := r.send(r.taskDir, "launch.txt")
+		if code != 1 || len(r.sends()) != 0 || !strings.Contains(errOut, "transcript") {
+			t.Fatalf("exit %d, sends %q: %q %q", code, r.sends(), out, errOut)
+		}
+		if len(r.notifies()) != 0 {
+			t.Errorf("notifies %q, want none", r.notifies())
+		}
+	})
+	t.Run("unreadable transcript refuses without sending", func(t *testing.T) {
+		r := newSendRig(t, "claude")
+		trDir := t.TempDir()
+		testkit.Write(t, filepath.Join(r.taskDir, "launch.txt"), "Task SD-1: implement.\n")
+		setTranscript(r, trDir, "")
+		r.looked(0)
+		code, out, errOut := r.send(r.taskDir, "launch.txt")
+		if code != 1 || len(r.sends()) != 0 || !strings.Contains(errOut, "transcript") {
+			t.Fatalf("exit %d, sends %q: %q %q", code, r.sends(), out, errOut)
+		}
+	})
+	t.Run("line missing sends as today", func(t *testing.T) {
+		r := newSendRig(t, "claude")
+		tr := filepath.Join(t.TempDir(), "t.jsonl")
+		testkit.Write(t, filepath.Join(r.taskDir, "launch.txt"), "Task SD-1: implement.\n")
+		testkit.Write(t, tr, `{"type":"user","isSidechain":false,"message":{"role":"user","content":"other"}}`+"\n")
+		setTranscript(r, tr, "")
+		r.looked(0)
+		code, out, errOut := r.send(r.taskDir, "launch.txt")
+		if code != 0 || len(r.sends()) == 0 || !strings.Contains(out, "send: landed") {
+			t.Fatalf("exit %d, sends %q: %q %q", code, r.sends(), out, errOut)
+		}
+		if !slices.Equal(r.notifies(), on) {
+			t.Errorf("notifies %q, want %q", r.notifies(), on)
 		}
 	})
 }
