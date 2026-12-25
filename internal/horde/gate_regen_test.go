@@ -516,7 +516,8 @@ func TestGateRegenRerunRefusesConflictFreeBaseMerge(t *testing.T) {
 	}
 }
 
-// The gate's own regeneration merge plus an uncommitted change, one more commit, or a changed report.json stays refused.
+// The gate's own regeneration merge plus an uncommitted change, one more commit, or a changed report.json stays refused. The
+// gate cuts regen.json's reason at a fixed length, so what follows the tree's path in it is not compared.
 func TestGateRegenRerunRefusesTamperedMergeOrReport(t *testing.T) {
 	t.Run("uncommitted tracked change", func(t *testing.T) {
 		r, _ := newRegenRig(t, regenScript, map[string]string{"gen.txt": "base\n"}, "Lead checks before ship: smoke\n")
@@ -525,7 +526,7 @@ func TestGateRegenRerunRefusesTamperedMergeOrReport(t *testing.T) {
 			t.Fatalf("first run: %d %s", code, out)
 		}
 		testkit.Write(t, filepath.Join(r.worktree, "a.txt"), "dirty\n")
-		if code, out, _ := r.gate(); code != 1 || !strings.Contains(out, "(regen.json: the tree "+r.worktree+" has uncommitted changes") || !strings.Contains(out, "claim completion again") {
+		if code, out, _ := r.gate(); code != 1 || !strings.Contains(out, "(regen.json: the tree ") || !strings.Contains(out, "claim completion again") {
 			t.Fatalf("gate: %d %s", code, out)
 		}
 	})
@@ -536,7 +537,7 @@ func TestGateRegenRerunRefusesTamperedMergeOrReport(t *testing.T) {
 			t.Fatalf("first run: %d %s", code, out)
 		}
 		testkit.Write(t, filepath.Join(r.worktree, "untracked.txt"), "dirty\n")
-		if code, out, _ := r.gate(); code != 1 || !strings.Contains(out, "(regen.json: the tree "+r.worktree+" has uncommitted changes") || !strings.Contains(out, "claim completion again") {
+		if code, out, _ := r.gate(); code != 1 || !strings.Contains(out, "(regen.json: the tree ") || !strings.Contains(out, "claim completion again") {
 			t.Fatalf("gate: %d %s", code, out)
 		}
 	})
@@ -547,7 +548,7 @@ func TestGateRegenRerunRefusesTamperedMergeOrReport(t *testing.T) {
 			t.Fatalf("first run: %d %s", code, out)
 		}
 		r.commitInWorktree("extra.txt", "extra\n", "feat: extra")
-		if code, out, _ := r.gate(); code != 1 || !strings.Contains(out, "(regen.json: the tree "+r.worktree+" moved from the accepted head ") || !strings.Contains(out, "claim completion again") {
+		if code, out, _ := r.gate(); code != 1 || !strings.Contains(out, "(regen.json: the tree ") || !strings.Contains(out, "claim completion again") {
 			t.Fatalf("gate: %d %s", code, out)
 		}
 	})
