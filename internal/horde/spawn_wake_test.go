@@ -156,6 +156,23 @@ func TestSpawnWakeUnproven(t *testing.T) {
 	}
 }
 
+// A timeout during wake ringing leaves the letter uncertain (not failed).
+func TestSpawnWakeTimeoutIsUncertain(t *testing.T) {
+	f, main, msg, _, _ := wakeSpawn(t, "-dispatcher", "stopped")
+	bin := filepath.Join(filepath.Dir(f.dir), "bin", "agent-deck")
+	script := testkit.Read(t, bin)
+	old := `"session send "*) `
+	if !strings.Contains(script, old) {
+		t.Fatalf("fake agent-deck missing %q", old)
+	}
+	testkit.Executable(t, bin, strings.Replace(script, old, old+`cat >/dev/null; echo "context deadline exceeded" >&2; exit 1; `, 1))
+	var out, errb bytes.Buffer
+	code := run([]string{"spawn", main, "--message-file", msg}, &out, &errb)
+	if code != 1 || !strings.Contains(out.String(), "uncertain (") || strings.Contains(out.String(), "failed: ") {
+		t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
+	}
+}
+
 // The queued-start repeat command is `horde mail ring <id>`.
 func TestSpawnWakeRepeatNamesItsSender(t *testing.T) {
 	f, main, msg, _, _ := wakeSpawn(t, "-dispatcher", "stopped")

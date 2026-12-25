@@ -216,6 +216,9 @@ func resumeExecutor(taskID, taskDir, repoCanon string, sc report.StopCheck, hasS
 		warn("%s: sends.jsonl not written: %v", taskID, rerr)
 	}
 	if err != nil {
+		if sendID != "" {
+			return raise(fmt.Sprintf("the resume letter %s waits in the mailbox (last ring failed: %s)", sendID, executor.FoldLines(err.Error())))
+		}
 		return raise("the resume message could not be queued: " + executor.FoldLines(err.Error()))
 	}
 	state.Sends = append(state.Sends, queuedSend{Session: execSess.ID, Profile: execSess.Profile, SendID: sendID, At: now, Events: []string{id}})

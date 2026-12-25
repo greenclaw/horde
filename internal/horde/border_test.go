@@ -410,6 +410,12 @@ func TestTellUnsettledKeepsUntakenFailedID(t *testing.T) {
 	if gotID != id || !maybe {
 		t.Fatalf("tellUnsettled = (%q, %v), want (%q, true) while letter is untaken", gotID, maybe, id)
 	}
+	// Keeping the id after failed also holds once the letter has been taken, so reruns return delivered without asking again.
+	testkit.Write(t, mp, `{"id":"`+id+`","target_id":"peer-1","profile":"personal","tool":"claude","text":"x","taken":"2026-12-25T15:00:00Z"}`)
+	gotID, maybe = tellUnsettled(p)
+	if gotID != id || !maybe {
+		t.Fatalf("tellUnsettled on taken letter after failed = (%q, %v), want (%q, true)", gotID, maybe, id)
+	}
 }
 
 // when agent-deck session send fails, the letter stays in the mailbox with failed state and tell reports failed

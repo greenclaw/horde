@@ -513,8 +513,8 @@ func tellUnsettled(p tellPlan) (id string, maybeSent bool) {
 			if cand == "" {
 				cand = r["send_id"]
 			}
-			// Keep an hm- send_id whose letter is still untaken so reruns ring it without asking the owner again.
-			if mail.IsMailID(cand) && mail.IsUntaken(cand) {
+			// Keep an hm- send_id across a failed row (taken or untaken): reruns either return delivered or ring it without asking again.
+			if mail.IsMailID(cand) {
 				if id != cand {
 					id, idAt = cand, at
 				}

@@ -3,6 +3,7 @@ package watch
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -158,7 +159,7 @@ func TestWatchRetryChangedEventSetReusesOriginalLetter(t *testing.T) {
 	var sawOnlyB bool
 	for _, e := range entries {
 		raw := testkit.Read(t, filepath.Join(r.home, "mail", "lead-1", e.Name()))
-		if containsAll(raw, evB) && !containsAll(raw, evA) {
+		if strings.Contains(raw, evB) && !strings.Contains(raw, evA) {
 			sawOnlyB = true
 		}
 	}
@@ -167,25 +168,12 @@ func TestWatchRetryChangedEventSetReusesOriginalLetter(t *testing.T) {
 	}
 }
 
-func containsAll(s, sub string) bool {
-	return len(sub) > 0 && (len(s) >= len(sub) && indexString(s, sub) >= 0)
-}
-
-func indexString(s, sub string) int {
-	for i := 0; i+len(sub) <= len(s); i++ {
-		if s[i:i+len(sub)] == sub {
-			return i
-		}
-	}
-	return -1
-}
-
 func TestWatchDefiniteFailureReadBeforeNextTickMarksLanded(t *testing.T) {
 	r := newDeckRig(t)
 	r.sessions(fakeSession{id: "lead-1", profile: "personal", path: r.main, status: "waiting"})
 	ev := r.note("retry-me")
 	// Store an untaken letter and simulate a definite failure whose Sends entry was already dropped,
-	// leaving only offer.MailID + Retry=true on the next tick.
+	// leaving only offer.MailID + Retry=true (and zero Offered) on the next tick.
 	l, err := mail.Store(deck.DeckSession{ID: "lead-1", Profile: "personal", Tool: "claude"}, "retry-me", "", mail.SendOptions{Sender: "horde watch"})
 	if err != nil {
 		t.Fatal(err)
@@ -205,8 +193,13 @@ func TestWatchDefiniteFailureReadBeforeNextTickMarksLanded(t *testing.T) {
 	if got := r.sends(); got != 0 {
 		t.Fatalf("expected 0 sends after read letter, got %d", got)
 	}
-	if o := r.to(ev, "lead-1"); !o.Proven || o.Retry || o.MailID != "" {
-		t.Fatalf("expected offer marked landed with cleared MailID, got %+v", o)
+	if o := r.to(ev, "lead-1"); !o.Proven || o.Retry || o.MailID != "" || o.Offered.IsZero() {
+		t.Fatalf("expected offer marked landed with cleared MailID and non-zero Offered, got %+v", o)
+	}
+	// A second tick 5 minutes later must NOT re-send the already-landed event.
+	r.tick()
+	if got := r.sends(); got != 0 {
+		t.Fatalf("tick 2 re-sent landed event: %d sends", got)
 	}
 }
 
@@ -216,25 +209,17 @@ func TestWatchResumeUncertainIsNotRecordedAsFailed(t *testing.T) {
 	bin := filepath.Join(r.bin, "agent-deck.real")
 	script := testkit.Read(t, bin)
 	old := `"session send") `
-	if !containsAll(script, old) {
+	if !strings.Contains(script, old) {
 		t.Fatalf("fake agent-deck.real missing %q:\n%s", old, script)
 	}
-	testkit.Executable(t, bin, replaceFirst(script, old, old+`cat >/dev/null; echo "context deadline exceeded" >&2; exit 1; `))
+	testkit.Executable(t, bin, strings.Replace(script, old, old+`cat >/dev/null; echo "context deadline exceeded" >&2; exit 1; `, 1))
 	r.tick() // first seen
 	out := r.tick()
-	if containsAll(out, "was not resumed") || !containsAll(out, "waits in the mailbox (uncertain ring") {
+	if strings.Contains(out, "was not resumed") || !strings.Contains(out, "waits in the mailbox (uncertain ring") {
 		t.Fatalf("expected uncertain resume warning (not failed notice):\n%s", out)
 	}
 	raw := testkit.Read(t, filepath.Join(dir, "sends.jsonl"))
-	if !containsAll(raw, `"result":"uncertain:`) {
+	if !strings.Contains(raw, `"result":"uncertain:`) {
 		t.Fatalf("sends.jsonl = %s, want uncertain result", raw)
 	}
-}
-
-func replaceFirst(s, old, new string) string {
-	idx := indexString(s, old)
-	if idx < 0 {
-		return s
-	}
-	return s[:idx] + new + s[idx+len(old):]
 }

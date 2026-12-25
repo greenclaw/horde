@@ -487,28 +487,44 @@ func TestWatchClaimedAndDoneEventsAreNotReoffered(t *testing.T) {
 	r.sessions(fakeSession{"lead", "personal", r.main, "waiting"})
 	taken, finished, free := r.note("taken"), r.note("finished"), r.note("free")
 	r.tick()
+	before := map[string]bool{}
+	for _, f := range r.mailFiles("lead") {
+		before[f] = true
+	}
 	r.claimed(taken, "lead", time.Hour, false)
 	r.claimed(finished, "gone", -time.Hour, true) // done stays done, whatever became of its holder
 	r.age(3 * time.Hour)
-	if err := os.RemoveAll(filepath.Join(r.home, "mail", "lead")); err != nil {
-		t.Fatal(err)
-	}
 	if err := os.Remove(filepath.Join(r.fake, "sent.lead")); err != nil {
 		t.Fatal(err)
 	}
-	// Reset stored MailIDs to match the deleted fake inbox so tick 2 composes a fresh notice with only unclaimed events.
-	s := r.state()
-	for _, leads := range s.Offers {
-		for _, o := range leads {
-			o.MailID = ""
+	r.tick()
+	var msg string
+	for _, f := range r.mailFiles("lead") {
+		if !before[f] {
+			var l mail.Letter
+			if err := json.Unmarshal([]byte(testkit.Read(t, f)), &l); err != nil {
+				t.Fatal(err)
+			}
+			msg += l.Text
 		}
 	}
-	saveTestState(t, r, s)
-	r.tick()
-	msg := r.sent("lead")
 	if !strings.Contains(msg, "owner: 1 new") || !strings.Contains(msg, free) || strings.Contains(msg, taken) || strings.Contains(msg, finished) {
 		t.Fatalf("%s", msg)
 	}
+}
+
+func (r *deckRig) mailFiles(id string) []string {
+	entries, err := os.ReadDir(filepath.Join(r.home, "mail", id))
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".json") {
+			out = append(out, filepath.Join(r.home, "mail", id, e.Name()))
+		}
+	}
+	return out
 }
 
 func TestWatchLostClaimIsReofferedAfter2h(t *testing.T) {

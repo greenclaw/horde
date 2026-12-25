@@ -805,4 +805,14 @@ func TestFindLetterReturnsStatError(t *testing.T) {
 	if !strings.HasPrefix(res, "uncertain: mail unreadable:") {
 		t.Fatalf("ResolveRow on unreadable dir = %q, want uncertain: mail unreadable:...", res)
 	}
+	// A healthy letter in a directory sorting after the unreadable one must still be found.
+	goodDir := filepath.Join(os.Getenv("HORDE_HOME"), "mail", "zzz-good")
+	if err := os.MkdirAll(goodDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, filepath.Join(goodDir, "hm-deadbeef0004.json"), `{"id":"hm-deadbeef0004","target_id":"zzz-good","profile":"personal","tool":"claude","text":"ok"}`)
+	found, _, ferr := findLetter("hm-deadbeef0004")
+	if ferr != nil || found.ID != "hm-deadbeef0004" {
+		t.Fatalf("findLetter missed healthy letter after unreadable dir: %+v err=%v", found, ferr)
+	}
 }

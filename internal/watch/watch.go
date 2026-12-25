@@ -563,6 +563,9 @@ func (s *watchState) record(events []string, session string, outcome sendOutcome
 		}
 		o.Proven = o.Proven || outcome == landed
 		o.Retry = outcome != landed && outcome != arrived
+		if outcome == landed && o.Offered.IsZero() {
+			o.Offered = time.Now()
+		}
 		if outcome != blocked {
 			o.BlockedSince = time.Time{}
 		} else if o.BlockedSince.IsZero() {
@@ -848,13 +851,21 @@ func offerAll(main string, open []watchEvent, claims map[string]takeClaim, execs
 		for _, e := range due {
 			mid := ""
 			if o := state.Offers[e.id][s.ID]; o != nil && o.MailID != "" {
-				if st, serr := mail.Status(s.Profile, o.MailID); serr == nil && st.State == "landed" {
+				st, serr := mail.Status(s.Profile, o.MailID)
+				switch {
+				case serr == nil && st.State == "landed", errors.Is(serr, os.ErrNotExist):
+					// Read (or pruned >7d after being read): mark landed and never resend.
 					o.MailID = ""
 					rememberTask(e.id)
 					state.record([]string{e.id}, s.ID, landed, say, warn)
 					continue
+				case serr != nil:
+					// Unreadable letter file: send a fresh letter instead of looping uncertain until arrived.
+					warn("mail %s status unreadable, sending fresh notice for %s: %v", o.MailID, e.id, serr)
+					o.MailID = ""
+				default:
+					mid = o.MailID
 				}
-				mid = o.MailID
 			}
 			if mid == "" {
 				fresh = append(fresh, e)

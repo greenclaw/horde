@@ -167,6 +167,7 @@ func findLetter(id string) (Letter, string, error) {
 		}
 		return Letter{}, "", err
 	}
+	var firstErr error
 	for _, e := range entries {
 		if !e.IsDir() || !validSessionID(e.Name()) {
 			continue
@@ -174,15 +175,18 @@ func findLetter(id string) (Letter, string, error) {
 		p := filepath.Join(root, e.Name(), id+".json")
 		fi, statErr := os.Stat(p)
 		if statErr != nil {
-			if errors.Is(statErr, os.ErrNotExist) {
-				continue
+			if !errors.Is(statErr, os.ErrNotExist) && firstErr == nil {
+				firstErr = statErr
 			}
-			return Letter{}, p, statErr
+			continue
 		}
 		if fi.Mode().IsRegular() {
 			l, err := loadLetter(p)
 			return l, p, err
 		}
+	}
+	if firstErr != nil {
+		return Letter{}, "", firstErr
 	}
 	return Letter{}, "", os.ErrNotExist
 }
