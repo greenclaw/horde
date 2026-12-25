@@ -6,8 +6,8 @@ import (
 )
 
 func TestBriefTemplateScratchLineForbidsStash(t *testing.T) {
-	if !strings.HasPrefix(briefMD, "<!-- horde-version: 24 -->\n") {
-		t.Errorf("brief template first line must be version 24, got %q", strings.SplitN(briefMD, "\n", 2)[0])
+	if !strings.HasPrefix(briefMD, "<!-- horde-version: 25 -->\n") {
+		t.Errorf("brief template first line must be version 25, got %q", strings.SplitN(briefMD, "\n", 2)[0])
 	}
 	if !strings.Contains(briefMD, "\nTicket: "+ticketPlaceholders[2]+"     Lead session:") {
 		t.Error("the template's Ticket placeholder is not the one the ticket check knows")
@@ -21,7 +21,7 @@ func TestBriefTemplateScratchLineForbidsStash(t *testing.T) {
 	if line == "" {
 		t.Fatal("brief template has no Scratch: line")
 	}
-	for _, want := range []string{"never `git stash`", "git worktree add --detach <main checkout>/.horde/tasks/<ID>/base", "copy the new test files", "git worktree remove --force", "git worktree prune", "<!-- enforcement: none by code;"} {
+	for _, want := range []string{"never `git stash`", "git worktree add --detach <main checkout>/.horde/tasks/<ID>/base", "copy the new test files", "git worktree remove --force", "git worktree prune", "goes with `docker rm -f -v <its exact name>`, which takes its unnamed volumes too <!--", "<!-- enforcement: none by code;"} {
 		if !strings.Contains(line, want) {
 			t.Errorf("Scratch line lacks %q: %s", want, line)
 		}

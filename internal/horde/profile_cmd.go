@@ -27,7 +27,7 @@ const profileUsage = "usage: horde profile set <key> <value...>|--value-file <fi
 // Post-accept paths none and Docker none only narrow: these need no window in the caller's own repository.
 // Dispatcher and Beck are no such keys: horde dispatcher and horde allow set them.
 var profileGuarded = []struct{ key, opens string }{
-	{"Docker", "The names a dispatcher of this repository may stop and remove in Docker: containers and images, and the volumes and networks of task trees. Docker is shared by every project on this machine, and a removed volume cannot be brought back."},
+	{"Docker", "The names a dispatcher of this repository may stop and remove in Docker: containers and images, and the volumes and networks of task trees. Under any pattern a removed container takes its unnamed volumes with it, for good. Docker is shared by every project on this machine, and a removed volume cannot be brought back."},
 	{"Post-accept paths", "Changes to these paths made after acceptance ship without a review."},
 	{"Regenerable", "horde gate runs this command outside the dispatcher's sandbox and commits the file it rebuilds."},
 	{"Ship command", "horde ship runs this command outside the dispatcher's sandbox to ship accepted work. The value pr-merge is no command: horde itself waits for the checks and merges the accepted pull request on GitHub."},
