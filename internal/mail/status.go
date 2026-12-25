@@ -88,7 +88,8 @@ func Status(profile, id string) (deck.SendState, error) {
 }
 
 // RungByHorde reports whether id is a readable untaken mailbox letter whose last ring was submitted by horde itself
-// (over the Claude messaging socket, or typed directly through tmux), not queued through agent-deck.
+// (over the Claude messaging socket to the target's current live process, or typed directly through tmux), not queued
+// through agent-deck.
 func RungByHorde(id string) bool {
 	if !IsMailID(id) {
 		return false
@@ -101,7 +102,14 @@ func RungByHorde(id string) bool {
 	if last.State != "submitted" {
 		return false
 	}
-	return last.By == "socket" || (last.By == "typed" && l.Direct && last.SendID == "")
+	if last.By == "socket" {
+		if last.Socket == "" {
+			return false
+		}
+		rec, ok := FindClaudeRecord(l.Profile, l.TargetID)
+		return ok && rec.MessagingSocketPath == last.Socket
+	}
+	return last.By == "typed" && l.Direct && last.SendID == ""
 }
 
 // ResolveRow refreshes a sends.jsonl row's result and timestamp from the mailbox when sendID is a mailbox id.

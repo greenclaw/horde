@@ -224,12 +224,10 @@ func TestSendBusyReadWithinWaitSaysLanded(t *testing.T) {
 						continue
 					}
 					var l mail.Letter
-					if json.Unmarshal(data, &l) != nil {
+					if json.Unmarshal(data, &l) != nil || len(l.Rung) == 0 {
 						continue
 					}
-					l.Taken = time.Now().UTC().Format(time.RFC3339)
-					b, _ := json.MarshalIndent(l, "", "  ")
-					_ = os.WriteFile(p, append(b, '\n'), 0o600)
+					mail.MarkTakenFromHook("sess-1", l.ID, "")
 					return
 				}
 			}
@@ -293,6 +291,36 @@ func TestSendBusyKeepsLongWaitCases(t *testing.T) {
 					select {
 					case <-rung:
 						writeProfileRowAsync(p, map[string]string{"id": "sess-1", "tool": "claude", "status": "stopped", "status_source": "live", "tmux_session": "tm-1", "model": "opus"})
+					case <-stop:
+					}
+				}()
+			},
+			args: func(r *menuRig) []string { return []string{r.taskDir, r.msg} },
+		},
+		"socket process restarted after send": {
+			setup: func(t *testing.T, r *menuRig) {
+				sockPath, rung := r.setupClaudeSocket(t)
+				r.setProfileRow(map[string]string{"id": "sess-1", "tool": "claude", "status": "running", "status_source": "live", "tmux_session": "tm-1", "model": "opus"})
+				recPath := filepath.Join(filepath.Dir(r.fake), "claude", "sessions", "4242.json")
+				wt := r.worktreePath()
+				stop, done := make(chan struct{}), make(chan struct{})
+				t.Cleanup(func() { close(stop); <-done })
+				go func() {
+					defer close(done)
+					select {
+					case <-rung:
+						rec := map[string]any{
+							"pid":                 4242,
+							"sessionId":           "cs-busy-2",
+							"messagingSocketPath": sockPath + ".new",
+							"tmux":                "tm-1",
+							"procStart":           "Fri Dec 25 10:00:00 2026",
+							"entrypoint":          "cli",
+							"cwd":                 wt,
+						}
+						if b, err := json.Marshal(rec); err == nil {
+							_ = os.WriteFile(recPath, b, 0o600)
+						}
 					case <-stop:
 					}
 				}()

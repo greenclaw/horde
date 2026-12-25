@@ -840,7 +840,17 @@ func TestFindLetterReturnsStatError(t *testing.T) {
 }
 
 func TestRungByHorde(t *testing.T) {
-	setupEnv(t)
+	e := setupEnv(t)
+	e.writeRows(t, `[{"id":"t-1","tool":"claude","status":"running","status_source":"live","tmux_session":"tm-1"}]`)
+	e.writeSessionRecord(t, "4242.json", SessionRecord{
+		PID:                 4242,
+		SessionID:           "cs-1",
+		MessagingSocketPath: "/tmp/s.sock",
+		Tmux:                "tm-1",
+		ProcStart:           "Fri Dec 25 10:00:00 2026",
+		Entrypoint:          "cli",
+		Cwd:                 t.TempDir(),
+	})
 	write := func(l Letter) {
 		t.Helper()
 		if err := saveLetter(l); err != nil {
@@ -869,6 +879,30 @@ func TestRungByHorde(t *testing.T) {
 				Rung: []Rung{{At: now, By: "socket", Socket: "/tmp/s.sock", State: "submitted"}},
 			},
 			want: true,
+		},
+		"socket submitted, restarted to another socket": {
+			id: "hm-000000000011",
+			letter: &Letter{
+				ID: "hm-000000000011", TargetID: "t-1", Profile: "personal", Tool: "claude", Text: "hi", Created: now,
+				Rung: []Rung{{At: now, By: "socket", Socket: "/tmp/old.sock", State: "submitted"}},
+			},
+			want: false,
+		},
+		"socket submitted, no live claude record": {
+			id: "hm-000000000012",
+			letter: &Letter{
+				ID: "hm-000000000012", TargetID: "t-gone", Profile: "personal", Tool: "claude", Text: "hi", Created: now,
+				Rung: []Rung{{At: now, By: "socket", Socket: "/tmp/s.sock", State: "submitted"}},
+			},
+			want: false,
+		},
+		"socket submitted, empty socket": {
+			id: "hm-000000000013",
+			letter: &Letter{
+				ID: "hm-000000000013", TargetID: "t-1", Profile: "personal", Tool: "claude", Text: "hi", Created: now,
+				Rung: []Rung{{At: now, By: "socket", Socket: "", State: "submitted"}},
+			},
+			want: false,
 		},
 		"direct tmux submitted": {
 			id: "hm-000000000003",
