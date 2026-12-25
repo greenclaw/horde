@@ -98,8 +98,8 @@ func TestGateRegenOnAGoneBase(t *testing.T) {
 				t.Fatalf("unreadable origin, refused by the acceptance: %d %s", code, out)
 			}
 			testkit.Git(t, r.mainDir, "remote", "set-url", "origin", url)
-			if code, out, _ := r.gate(); code != 1 || !strings.Contains(out, "after the stop check at ") || !strings.Contains(out, "claim completion again") || strings.Contains(out, "once origin can be read") {
-				t.Fatalf("a readable origin accepts no more than before: %d %s", code, out)
+			if code, out, last := r.gate(); code != 3 || !strings.HasPrefix(last, "gate: lead decides (lead check smoke on "+head[:7]+": no result recorded;") || strings.Count(out, goneNote) != 1 {
+				t.Fatalf("a readable origin goes on after its regeneration merge: %d %s", code, out)
 			}
 			testkit.Git(t, r.mainDir, "remote", "set-url", "origin", filepath.Join(t.TempDir(), "gone.git"))
 			r.claim(time.Minute) // later than the gate's own merge, however slow the machine is: the gate's own check of the merge
