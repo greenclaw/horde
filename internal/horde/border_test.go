@@ -367,7 +367,28 @@ func TestCrossRerunAfterUncertainAsksNobody(t *testing.T) {
 	}
 }
 
-// when agent-deck session send fails, the mailbox withdraws the letter and tell reports failed (nothing rang)
+// a crossing rerun while the mailbox letter is still untaken re-rings it without asking the owner again
+func TestCrossRerunUntakenRingsWithoutAskingAgain(t *testing.T) {
+	fake, _, msg := crossFake(t, true)
+	crossLimit, dialogLimit, crossReserve = 80*time.Second, 10*time.Second, 10*time.Second
+	testkit.Write(t, filepath.Join(fake, "state"), "queued")
+	if code, out := cross("peer", "personal", msg); code != 1 || !strings.Contains(out, "tell: uncertain (submitted); the letter waits in the mailbox") {
+		t.Fatalf("first: exit %d: %s", code, out)
+	}
+	if err := os.Remove(filepath.Join(fake, "asked")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_ANSWER", "no")
+	testkit.Write(t, filepath.Join(fake, "state"), "queued")
+	if code, out := cross("peer", "personal", msg); code != 1 || !strings.Contains(out, "tell: uncertain") || exists(filepath.Join(fake, "asked")) {
+		t.Fatalf("rerun: exit %d, asked %v: %s", code, exists(filepath.Join(fake, "asked")), out)
+	}
+	if n := strings.Count(testkit.Read(t, filepath.Join(fake, "sent")), "---\n"); n != 2 {
+		t.Errorf("expected rerun to ring the untaken letter again (2 sends), got %d", n)
+	}
+}
+
+// when agent-deck session send fails, the letter stays in the mailbox with failed state and tell reports failed
 func TestCrossRerunWithoutASendIDSaysWhatANoDoesNotUndo(t *testing.T) {
 	fake, _, msg := crossFake(t, true)
 	bin := filepath.Join(filepath.Dir(fake), "bin", "agent-deck")

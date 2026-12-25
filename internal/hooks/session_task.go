@@ -102,7 +102,7 @@ func roundLine(dir string) string {
 		}
 		// sends.jsonl rows have whole seconds: a claim in the send's own second may precede it and does not count
 		// (watch's staleClaim reads them the same way).
-		unseen := row.Kind == "message" && !row.Proven() && (row.Head == "" || row.Head == sc.Head)
+		unseen := row.Kind == "message" && ((mail.IsMailID(row.SendID) && mail.IsUntaken(row.SendID)) || (!row.Proven() && (row.Head == "" || row.Head == sc.Head)))
 		if at.Truncate(time.Second).After(sent.Truncate(time.Second)) && !unseen {
 			if sc.Head == "" {
 				return "Fix round: " + path + ", answered by a later claim."

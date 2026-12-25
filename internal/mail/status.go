@@ -82,15 +82,19 @@ func Status(profile, id string) (deck.SendState, error) {
 	return deck.SendState{State: "submitted", Settled: false}, nil
 }
 
-// ResolveRow refreshes a sends.jsonl row's result and timestamp from the mailbox when sendID is a mailbox id and the
-// letter exists. Non-mailbox ids, missing letters, and unreadable letters return the inputs unchanged.
+// ResolveRow refreshes a sends.jsonl row's result and timestamp from the mailbox when sendID is a mailbox id.
+// Non-mailbox ids return the inputs unchanged. Because only taken letters are ever pruned, a missing letter counts as
+// landed at the row's own time; any other read error returns uncertain naming the error.
 func ResolveRow(sendID, result string, at time.Time) (string, time.Time) {
 	if !IsMailID(sendID) {
 		return result, at
 	}
 	l, _, err := findLetter(sendID)
+	if errors.Is(err, os.ErrNotExist) {
+		return "landed", at
+	}
 	if err != nil {
-		return result, at
+		return strings.TrimSuffix("uncertain: mail unreadable: "+err.Error(), ": "), at
 	}
 	if l.Taken != "" {
 		if t, perr := time.Parse(time.RFC3339Nano, l.Taken); perr == nil {

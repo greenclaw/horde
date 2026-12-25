@@ -214,7 +214,7 @@ func openWork(taskDir string, sc report.StopCheck, hasSC bool, scPath string, wa
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return false, err
 	}
-	var lastMsg, lastPause time.Time
+	var lastMsg, lastPause, lastUntaken time.Time
 	for _, line := range strings.Split(string(data), "\n") {
 		var r executor.SendRow
 		if json.Unmarshal([]byte(line), &r) != nil {
@@ -224,8 +224,16 @@ func openWork(taskDir string, sc report.StopCheck, hasSC bool, scPath string, wa
 		if err != nil {
 			continue
 		}
+		untaken := r.Kind == "message" && mail.IsMailID(r.SendID) && mail.IsUntaken(r.SendID)
 		r.Result, at = mail.ResolveRow(r.SendID, r.Result, at)
 		switch {
+		case untaken:
+			if at.After(lastUntaken) {
+				lastUntaken = at
+			}
+			if at.After(lastMsg) {
+				lastMsg = at
+			}
 		case strings.HasPrefix(r.Result, "refused") || strings.HasPrefix(r.Result, "failed"):
 		case r.Kind == "message":
 			if at.After(lastMsg) {
@@ -239,6 +247,9 @@ func openWork(taskDir string, sc report.StopCheck, hasSC bool, scPath string, wa
 	}
 	if !lastPause.IsZero() && !lastPause.Before(lastMsg) {
 		return false, nil // the lead paused it
+	}
+	if !lastUntaken.IsZero() {
+		return true, nil // an untaken mailbox message cannot be answered by a claim
 	}
 	if !hasSC {
 		return !lastMsg.IsZero() || repo.FileExists(filepath.Join(taskDir, "launch.txt")), nil

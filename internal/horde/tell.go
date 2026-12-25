@@ -56,8 +56,9 @@ func (p tellPlan) signed() string {
 // trailing \n or \r\n trimmed) or a message file (--message-file, repo.ReadCheckedFile under the main checkout) to one live
 // Claude session of the caller's own agent-deck profile or, with --profile, of another one: then every check of
 // borderRefusal comes first and each attempt is a row in tell.jsonl. The message key hashes caller id, target id and text
-// sha256 (same text replays for 7 days, including failures). It waits up to tellWait for landed, printing `tell: delivered
-// to <title>` or exit 1 with uncertain/failed (rerun checks without resending). A dispatcher runs it outside its sandbox
+// sha256. Untaken letters wait in the mailbox and rerunning the same command rings them again without sending twice;
+// taken letters with the same key return delivered without ringing again. It waits up to tellWait for landed, printing
+// `tell: delivered to <title>` or exit 1 with uncertain/failed. A dispatcher runs it outside its sandbox
 // (beckExcluded), where agent-deck can write its state. Never a task executor: executors get messages through horde send,
 // which keeps sends.jsonl and its checks.
 func runTell(args []string, stdout, stderr io.Writer) int {
@@ -162,7 +163,26 @@ func runTell(args []string, stdout, stderr io.Writer) int {
 	sent := make(chan string, 1) // the send_id, once agent-deck gave one
 	go func() {
 		sendID := p.sendID
-		if sendID == "" {
+		if sendID != "" && mail.IsMailID(sendID) {
+			// Crossing rerun for an existing mailbox letter: if still untaken, ring it again without asking the owner again.
+			if st, serr := mail.Status(p.to, sendID); serr == nil && st.State == "landed" {
+				sent <- sendID
+				done <- "delivered"
+				return
+			}
+			if _, rerr := mail.Ring(sendID); rerr != nil {
+				sent <- sendID
+				if st, serr := mail.Status(p.to, sendID); serr == nil && st.State == "landed" {
+					done <- "delivered"
+					return
+				} else if serr == nil && st.State == "failed" {
+					done <- "failed: " + repo.OneLine(rerr.Error(), 200)
+					return
+				}
+				done <- "uncertain (" + repo.OneLine(rerr.Error(), 200) + ")"
+				return
+			}
+		} else if sendID == "" {
 			var err error
 			opts := mail.SendOptions{Sender: p.caller.Title, SenderID: p.caller.ID, SenderProfile: p.from}
 			sendID, err = mail.SendWithOptions(deck.DeckSession{ID: p.target.ID, Title: p.target.Title, Tool: p.target.Tool, Profile: p.to}, p.text, key, opts)
@@ -228,6 +248,8 @@ func runTell(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "tell: %s; the letter waits in the mailbox, rerun the same command to ring it again, it will not send twice\n", result)
 	case strings.HasPrefix(result, "failed"):
 		fmt.Fprintf(stdout, "tell: %s; the same text to this session replays this failure for 7 days (the send's key): change the text to retry\n", result)
+	case strings.HasPrefix(result, "uncertain (mail send:"):
+		fmt.Fprintf(stdout, "tell: %s; no letter was stored in the mailbox, rerun the same command to try again\n", result)
 	case p.crossing && p.sendID == "":
 		fmt.Fprintf(stdout, "tell: %s; the message may have been stored: rerun the same command to check, it will not send twice, but it runs every check again and, where a Yes is needed, asks the owner again; a No then does not recall this send\n", result)
 	default:

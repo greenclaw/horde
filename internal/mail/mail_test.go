@@ -731,3 +731,43 @@ func TestManagedSettingsDirErrorFailsClosed(t *testing.T) {
 		t.Fatal("non-ErrNotExist error reading managed-settings.d must fail closed")
 	}
 }
+
+func TestUntakenSameTextDifferentSendersStaySeparate(t *testing.T) {
+	e := setupEnv(t)
+	e.writeRows(t, `[{"id":"tgt-1","title":"lead","tool":"kimi","status":"idle","status_source":"live"}]`)
+	target := deck.DeckSession{ID: "tgt-1", Profile: "personal", Tool: "kimi"}
+	idA, err := SendWithOptions(target, "done", "", SendOptions{Sender: "session-a", SenderID: "a-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	idB, err := SendWithOptions(target, "done", "", SendOptions{Sender: "session-b", SenderID: "b-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if idA == idB {
+		t.Fatalf("different senders with same text reused one letter %q", idA)
+	}
+	// Repeating from sender A still reuses A's untaken letter.
+	idA2, err := SendWithOptions(target, "done", "", SendOptions{Sender: "session-a", SenderID: "a-1"})
+	if err != nil || idA2 != idA {
+		t.Fatalf("same sender retry = (%q, %v), want (%q, nil)", idA2, err, idA)
+	}
+}
+
+func TestResolveRowMissingIsLandedAndCorruptIsUncertain(t *testing.T) {
+	setupEnv(t)
+	at := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	res, gotAt := ResolveRow("hm-deadbeef0001", "uncertain: still submitted", at)
+	if res != "landed" || !gotAt.Equal(at) {
+		t.Fatalf("missing letter ResolveRow = (%q, %v), want (landed, %v)", res, gotAt, at)
+	}
+	corruptPath, _ := letterPath("tgt-1", "hm-deadbeef0002")
+	if err := os.MkdirAll(filepath.Dir(corruptPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, corruptPath, "{not json")
+	res, _ = ResolveRow("hm-deadbeef0002", "submitted", at)
+	if !strings.HasPrefix(res, "uncertain: mail unreadable:") {
+		t.Fatalf("corrupt letter ResolveRow = %q, want uncertain: mail unreadable:...", res)
+	}
+}

@@ -162,6 +162,10 @@ func runRing(id string, stdout, stderr io.Writer) int {
 	}
 	by, err := Ring(l.ID)
 	if err != nil {
+		if st, serr := Status(l.Profile, l.ID); serr == nil && st.State == "uncertain" {
+			fmt.Fprintf(stdout, "mail: %s uncertain (%s)\n", l.ID, err)
+			return 1
+		}
 		fmt.Fprintf(stdout, "mail: %s failed (%s)\n", l.ID, err)
 		return 1
 	}

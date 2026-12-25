@@ -250,8 +250,9 @@ func RunGate(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return refuse("stop-check.json has no readable checked_at; the executor must claim completion again")
 	}
 	answers := func(r sentRow) bool {
-		// An untaken mailbox letter has not been read yet: a claim made after ringing never answers it.
-		if mail.IsMailID(r.SendID) && !r.Proven() {
+		// A mailbox letter that exists on disk and is still untaken has not been read yet: a claim never answers it.
+		// Missing (e.g. pruned >7d after read) or unreadable letters fall back to the timestamp rule.
+		if mail.IsMailID(r.SendID) && mail.IsUntaken(r.SendID) {
 			return false
 		}
 		return claimed.Truncate(time.Second).After(r.at) // a send row has whole seconds

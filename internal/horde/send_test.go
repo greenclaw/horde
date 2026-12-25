@@ -34,7 +34,7 @@ if [ "$1" = "-p" ]; then shift 2; fi
 case "$1 $2" in
 `+testkit.DeckProfileCase+`"list --json") if [ "$3" = "-all" ]; then `+testkit.CatWithSelf(`"$FAKE/all.json"`)+`; else cat "$FAKE/profile.json"; fi ;;
 "session output") echo ready ;;
-"session send") `+testkit.FakeMailMark(`grep -q '"landed"' "$FAKE/delivery.json" 2>/dev/null`)+`printf '%s' "$_hm_in" >> "$FAKE/sent.txt"; cat "$FAKE/send.json"; exit "$(cat "$FAKE/send.exit")" ;;
+"session send") `+testkit.FakeMailMark(`[ "$(cat "$FAKE/send.exit")" = 0 ] && grep -q '"landed"' "$FAKE/delivery.json" 2>/dev/null && { ! grep -q '"delivery"' "$FAKE/send.json" 2>/dev/null || grep -q '"delivery":"delivered' "$FAKE/send.json" 2>/dev/null; } && [ -s "$FAKE/send.json" ] && grep -q '{' "$FAKE/send.json" 2>/dev/null`)+`printf '%s' "$_hm_in" >> "$FAKE/sent.txt"; cat "$FAKE/send.json"; exit "$(cat "$FAKE/send.exit")" ;;
 "session send-status") cat "$FAKE/delivery.json" ;;
 "session command") printf '%s\n' "$*" >> "$FAKE/model.log"; [ -f "$FAKE/command.err" ] && cat "$FAKE/command.err" >&2; [ -x "$FAKE/on-command" ] && "$FAKE/on-command"; cat "$FAKE/command.json"; exit "$(cat "$FAKE/command.exit")" ;;
 "session set") exit "$(cat "$FAKE/set.exit")" ;;

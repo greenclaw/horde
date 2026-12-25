@@ -226,6 +226,8 @@ func RunSend(args []string, stdout, stderr io.Writer) int {
 					fmt.Fprintf(stderr, "send: warning: %v\n", err)
 				}
 			}
+		} else if mail.IsMailID(row.SendID) {
+			fmt.Fprintf(stderr, "send: %s (%s); the letter waits in the mailbox, rerun the same command to ring it again, it will not send twice\n", row.Result, to)
 		} else {
 			fmt.Fprintf(stderr, "send: %s (%s); delivery not proven, look before sending again\n", row.Result, to)
 		}
@@ -518,6 +520,30 @@ func sendAndProveOpts(s deck.DeckSession, msg string, opts mail.SendOptions) (re
 	sendID, err := mail.SendWithOptions(s, msg, "", opts)
 	if err != nil {
 		e := FoldLines(err.Error())
+		if sendID != "" {
+			if st, serr := mail.Status(s.Profile, sendID); serr == nil {
+				switch st.State {
+				case "landed":
+					if landed, perr := time.Parse(time.RFC3339, st.LandedAt); perr == nil && !landed.Before(asked) {
+						at = landed
+					}
+					return st.State, sendID, at, true
+				case "uncertain":
+					why := FoldLines(st.Reason)
+					if why == "" {
+						why = e
+					}
+					return strings.TrimSuffix("uncertain: "+why, ": "), sendID, at, false
+				case "failed":
+					why := FoldLines(st.Reason)
+					if why == "" {
+						why = e
+					}
+					return strings.TrimSuffix("failed: "+why, ": "), sendID, at, false
+				}
+			}
+			return "uncertain: " + e, sendID, at, false
+		}
 		if strings.HasPrefix(e, "failed: ") {
 			return e, sendID, at, false
 		}

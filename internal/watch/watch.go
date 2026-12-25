@@ -112,6 +112,7 @@ type watchOffer struct {
 	Proven  bool      `json:"proven,omitempty"` // agent-deck answered landed for a send: what fires a release reminder
 
 	BlockedSince time.Time `json:"blocked_since,omitzero"` // first send of a streak a typed draft held back (composer_blocked)
+	MailID       string    `json:"mail_id,omitempty"`      // untaken mailbox letter to re-ring on retry instead of duplicating
 
 	LeftToDeck bool `json:"left_to_deck,omitempty"` // a Claude child's claim the lead had already seen through agent-deck: never due
 }
@@ -133,6 +134,7 @@ type queuedSend struct {
 	SendID  string    `json:"send_id"`
 	At      time.Time `json:"at"`
 	Events  []string  `json:"events"`
+	Counted bool      `json:"counted,omitempty"` // failure already counted in offerAll; kept so a late read still marks landed
 }
 
 type sendOutcome int
@@ -482,21 +484,54 @@ func (s *watchState) checkSends(say, warn func(string, ...any)) {
 			s.record(q.Events, q.Session, arrived, say, warn)
 		case st.State == "landed":
 			delivered++
+			for _, id := range q.Events {
+				if o := s.Offers[id][q.Session]; o != nil && o.MailID == q.SendID {
+					o.MailID = ""
+				}
+			}
 			s.record(q.Events, q.Session, landed, say, warn)
 		case st.State == "failed":
+			if q.Counted {
+				continue // already counted when offerAll returned failed; still untaken
+			}
 			warn("send %s to %s failed: %s", q.SendID, q.Session, st.Reason)
 			failed++
 			outcome := lost
 			if strings.Contains(st.Reason, "composer_blocked") {
 				outcome = blocked
 			}
+			if mail.IsMailID(q.SendID) {
+				for _, id := range q.Events {
+					if o := s.track(id, q.Session); o != nil {
+						o.MailID = q.SendID
+					}
+				}
+			}
 			s.record(q.Events, q.Session, outcome, say, warn)
 		case st.State == "uncertain" && age > deliveryWindow:
+			if q.Counted {
+				continue
+			}
 			warn("send %s to %s is still uncertain: %s", q.SendID, q.Session, st.Reason)
 			uncertain++
+			if mail.IsMailID(q.SendID) {
+				for _, id := range q.Events {
+					if o := s.track(id, q.Session); o != nil {
+						o.MailID = q.SendID
+					}
+				}
+			}
 			s.record(q.Events, q.Session, doubtful, say, warn)
 		case st.State != "uncertain" && (st.Settled || old): // typed or submitted for good, without proof
+			if q.Counted {
+				continue
+			}
 			unproven++
+			for _, id := range q.Events {
+				if o := s.Offers[id][q.Session]; o != nil && o.MailID == q.SendID {
+					o.MailID = ""
+				}
+			}
 			s.record(q.Events, q.Session, arrived, say, warn)
 		default:
 			open = append(open, q)
@@ -798,55 +833,121 @@ func offerAll(main string, open []watchEvent, claims map[string]takeClaim, execs
 		if len(due) == 0 {
 			continue
 		}
-		ids := make([]string, len(due))
-		whys := make([]string, len(due))
-		for i, e := range due {
-			ids[i] = e.id
-			whys[i] = whyOf[s.ID+"\x00"+e.id]
-			if o := state.Offers[e.id][s.ID]; o != nil && o.Retry && !o.BlockedSince.IsZero() {
-				whys[i] = "retry after composer_blocked"
-			} else if whys[i] == "" {
-				whys[i] = "repo lead"
+		// Partition due events: events with an existing untaken mailbox letter re-ring that letter by id
+		// (so a changed event set never duplicates the earlier live letter); fresh events share one new letter.
+		type sendGroup struct {
+			mailID string
+			events []watchEvent
+		}
+		var groups []sendGroup
+		byMail := map[string]int{}
+		var fresh []watchEvent
+		for _, e := range due {
+			mid := ""
+			if o := state.Offers[e.id][s.ID]; o != nil && o.MailID != "" && mail.IsUntaken(o.MailID) {
+				mid = o.MailID
+			}
+			if mid == "" {
+				fresh = append(fresh, e)
+				continue
+			}
+			if idx, ok := byMail[mid]; ok {
+				groups[idx].events = append(groups[idx].events, e)
+			} else {
+				byMail[mid] = len(groups)
+				groups = append(groups, sendGroup{mailID: mid, events: []watchEvent{e}})
 			}
 		}
-		sends++
-		now := time.Now()
-		sendID, err := mail.Send(s, watchMessage(due), "")
-		if err != nil {
-			if sendID != "" {
-				if st, serr := mail.Status(s.Profile, sendID); serr != nil || st.State != "failed" {
-					// The letter stays live and its last ring is not definitively failed: track it so watch never sends a duplicate.
+		if len(fresh) > 0 {
+			groups = append(groups, sendGroup{events: fresh})
+		}
+		for _, grp := range groups {
+			ids := make([]string, len(grp.events))
+			whys := make([]string, len(grp.events))
+			for i, e := range grp.events {
+				ids[i] = e.id
+				whys[i] = whyOf[s.ID+"\x00"+e.id]
+				if o := state.Offers[e.id][s.ID]; o != nil && o.Retry && !o.BlockedSince.IsZero() {
+					whys[i] = "retry after composer_blocked"
+				} else if whys[i] == "" {
+					whys[i] = "repo lead"
+				}
+			}
+			sends++
+			now := time.Now()
+			var sendID string
+			var err error
+			if grp.mailID != "" {
+				sendID = grp.mailID
+				var by string
+				by, err = mail.Ring(sendID)
+				if err == nil && by == "taken" {
+					for _, id := range ids {
+						o := state.track(id, s.ID)
+						o.MailID = ""
+						rememberTask(id)
+					}
+					state.record(ids, s.ID, landed, say, warn)
+					continue
+				}
+			} else {
+				sendID, err = mail.Send(s, watchMessage(grp.events), "")
+			}
+			if err != nil {
+				if sendID != "" {
+					st, serr := mail.Status(s.Profile, sendID)
+					if serr == nil && st.State == "landed" {
+						for _, id := range ids {
+							o := state.track(id, s.ID)
+							o.MailID = ""
+							rememberTask(id)
+						}
+						state.record(ids, s.ID, landed, say, warn)
+						continue
+					}
+					if serr == nil && st.State == "failed" {
+						warn("send to %s (%s, profile %s) failed: %v", s.ID, s.Title, s.Profile, err)
+						for _, id := range ids {
+							o := state.track(id, s.ID)
+							o.MailID = sendID
+							rememberTask(id)
+						}
+						state.record(ids, s.ID, lost, say, warn)
+						// Keep sendID so checkSends catches a late read (e.g. via Stop hook) before retrying.
+						state.Sends = append(state.Sends, queuedSend{Session: s.ID, Profile: s.Profile, SendID: sendID, At: now, Events: ids, Counted: true})
+						continue
+					}
 					warn("send to %s (%s, profile %s) uncertain (kept as %s): %v", s.ID, s.Title, s.Profile, sendID, err)
 					queued++
 					state.Sends = append(state.Sends, queuedSend{Session: s.ID, Profile: s.Profile, SendID: sendID, At: now, Events: ids})
 					for _, id := range ids {
 						o := state.track(id, s.ID)
-						o.Offered, o.Retry = now, false
+						o.Offered, o.Retry, o.MailID = now, false, sendID
 						rememberTask(id)
 						offered[id] = true
 					}
 					continue
 				}
+				warn("send to %s (%s, profile %s) failed: %v", s.ID, s.Title, s.Profile, err)
+				for _, id := range ids {
+					state.track(id, s.ID)
+					rememberTask(id)
+				}
+				state.record(ids, s.ID, lost, say, warn)
+				continue
 			}
-			warn("send to %s (%s, profile %s) failed: %v", s.ID, s.Title, s.Profile, err)
+			queued++
+			state.Sends = append(state.Sends, queuedSend{Session: s.ID, Profile: s.Profile, SendID: sendID, At: now, Events: ids})
 			for _, id := range ids {
-				state.track(id, s.ID)
+				o := state.track(id, s.ID)
+				o.Offered, o.Retry, o.MailID = now, false, sendID
 				rememberTask(id)
+				offered[id] = true
 			}
-			state.record(ids, s.ID, lost, say, warn)
-			continue
-		}
-		queued++
-		state.Sends = append(state.Sends, queuedSend{Session: s.ID, Profile: s.Profile, SendID: sendID, At: now, Events: ids})
-		for _, id := range ids {
-			o := state.track(id, s.ID)
-			o.Offered, o.Retry = now, false
-			rememberTask(id)
-			offered[id] = true
-		}
-		say("queued %d event(s) for %s (%s, profile %s): exit 0, send_id %s", len(due), s.ID, s.Title, s.Profile, sendID)
-		for i, id := range ids {
-			say("deliver %s -> %s (%s): %s", id, s.Title, s.Profile, whys[i])
+			say("queued %d event(s) for %s (%s, profile %s): exit 0, send_id %s", len(grp.events), s.ID, s.Title, s.Profile, sendID)
+			for i, id := range ids {
+				say("deliver %s -> %s (%s): %s", id, s.Title, s.Profile, whys[i])
+			}
 		}
 	}
 	if sends > 0 {

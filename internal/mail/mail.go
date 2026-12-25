@@ -307,8 +307,9 @@ func findByKey(targetID, key string) (Letter, bool, error) {
 	return Letter{}, false, nil
 }
 
-// findUntakenByText returns an untaken letter for targetID whose Text equals text, or false when none exists.
-func findUntakenByText(targetID, text string) (Letter, bool, error) {
+// findUntakenByText returns an untaken letter for targetID whose sender and Text match.
+// Matching compares senderID when either side has one, else the sender title, so two senders with the same text stay separate.
+func findUntakenByText(targetID, senderID, sender, text string) (Letter, bool, error) {
 	root, err := mailRoot()
 	if err != nil {
 		return Letter{}, false, err
@@ -321,6 +322,12 @@ func findUntakenByText(targetID, text string) (Letter, bool, error) {
 	if err != nil {
 		return Letter{}, false, err
 	}
+	sameSender := func(l Letter) bool {
+		if senderID != "" || l.SenderID != "" {
+			return l.SenderID == senderID
+		}
+		return l.Sender == sender
+	}
 	var best Letter
 	found := false
 	for _, f := range files {
@@ -328,7 +335,7 @@ func findUntakenByText(targetID, text string) (Letter, bool, error) {
 			continue
 		}
 		l, err := loadLetter(filepath.Join(sd, f.Name()))
-		if err != nil || l.Taken != "" || l.Text != text {
+		if err != nil || l.Taken != "" || l.Text != text || !sameSender(l) {
 			continue
 		}
 		if !found || l.Created < best.Created || (l.Created == best.Created && l.ID < best.ID) {
@@ -339,8 +346,21 @@ func findUntakenByText(targetID, text string) (Letter, bool, error) {
 	return best, found, nil
 }
 
+// IsUntaken reports whether letter id exists on disk, is readable, and has not been marked taken.
+// Missing (e.g. pruned >7 days after being read) or unreadable letters return false.
+func IsUntaken(id string) bool {
+	if !IsMailID(id) {
+		return false
+	}
+	l, _, err := findLetter(id)
+	if err != nil {
+		return false
+	}
+	return l.Taken == ""
+}
+
 // Store writes a new untaken letter without ringing it yet (used when a session is queued to start).
-// A matching key or an existing untaken letter with the same text returns that letter instead of creating a duplicate.
+// A matching key or an existing untaken letter from the same sender with the same text returns that letter instead of duplicating.
 func Store(target deck.DeckSession, text, key string, opts SendOptions) (Letter, error) {
 	PruneOld()
 	if !validSessionID(target.ID) {
@@ -356,7 +376,8 @@ func Store(target deck.DeckSession, text, key string, opts SendOptions) (Letter,
 			return existing, nil
 		}
 	}
-	if existing, found, err := findUntakenByText(target.ID, text); err != nil {
+	sender, senderID, senderProfile := resolveSender(target, opts)
+	if existing, found, err := findUntakenByText(target.ID, senderID, sender, text); err != nil {
 		return Letter{}, err
 	} else if found {
 		return existing, nil
@@ -365,7 +386,6 @@ func Store(target deck.DeckSession, text, key string, opts SendOptions) (Letter,
 	if err != nil {
 		return Letter{}, err
 	}
-	sender, senderID, senderProfile := resolveSender(target, opts)
 	l := Letter{
 		ID:            id,
 		Key:           key,
@@ -386,15 +406,17 @@ func Store(target deck.DeckSession, text, key string, opts SendOptions) (Letter,
 	return l, nil
 }
 
-// Send writes a letter and rings target. An empty key always creates a new letter; a non-empty key with the same text
-// for the same target returns the existing letter and rings again only if the target now has a new Claude socket.
+// Send writes a letter and rings target. An existing untaken letter with the same key or from the same sender with the
+// same text is returned and rung again instead of creating a second letter. Once taken, a send without a key makes a
+// new letter and one with the same key returns it without ringing.
 func Send(target deck.DeckSession, text, key string) (string, error) {
 	return SendWithOptions(target, text, key, SendOptions{})
 }
 
 // SendWithOptions is Send with caller metadata and typed-ring options.
-// An existing untaken letter with the same key or text is returned and rung again instead of creating a second letter.
-// Once a letter is taken, a send without a key makes a new letter and one with the same key returns it without ringing.
+// An existing untaken letter with the same key or from the same sender with the same text is returned and rung again
+// instead of creating a second letter. Once a letter is taken, a send without a key makes a new letter and one with the
+// same key returns it without ringing.
 func SendWithOptions(target deck.DeckSession, text, key string, opts SendOptions) (string, error) {
 	PruneOld()
 	if !validSessionID(target.ID) {
@@ -413,7 +435,9 @@ func SendWithOptions(target deck.DeckSession, text, key string, opts SendOptions
 			return existing.ID, ringLetter(&existing, target.Path)
 		}
 	}
-	if existing, found, err := findUntakenByText(target.ID, text); err != nil {
+	sender, senderID, senderProfile := resolveSender(target, opts)
+	opts.Sender, opts.SenderID, opts.SenderProfile = sender, senderID, senderProfile
+	if existing, found, err := findUntakenByText(target.ID, senderID, sender, text); err != nil {
 		return "", err
 	} else if found {
 		return existing.ID, ringLetter(&existing, target.Path)

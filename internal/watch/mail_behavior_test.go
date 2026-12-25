@@ -101,3 +101,50 @@ func TestOpenWorkResolvesMailboxTakenTime(t *testing.T) {
 		t.Fatalf("openWork = (%v, %v), want (true, nil) because mailbox letter was taken after claim", open, err)
 	}
 }
+
+func TestOpenWorkUntakenMailboxMessage(t *testing.T) {
+	t.Setenv("HORDE_HOME", testkit.FbHome(t))
+	taskDir := t.TempDir()
+	base := time.Now().UTC().Truncate(time.Second)
+	sentAt := base.Add(-10 * time.Minute)
+	claimAt := base.Add(-2 * time.Minute)
+
+	target := deck.DeckSession{ID: "exec-1", Profile: "personal", Tool: "claude"}
+	l, err := mail.Store(target, "unread fix round", "", mail.SendOptions{Sender: "gate"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := executor.AppendSendRow(taskDir, executor.SendRow{
+		At:     sentAt.Format(time.RFC3339),
+		Kind:   "message",
+		SendID: l.ID,
+		Result: "submitted",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sc := report.StopCheck{OK: true, CheckedAt: claimAt.Format(time.RFC3339Nano)}
+	open, err := openWork(taskDir, sc, true, filepath.Join(taskDir, "stop-check.json"), func(string, ...any) {}, "T1")
+	if err != nil || !open {
+		t.Fatalf("openWork = (%v, %v), want (true, nil) for untaken mailbox letter sent before claim", open, err)
+	}
+}
+
+func TestWatchRetryChangedEventSetReusesOriginalLetter(t *testing.T) {
+	r := newDeckRig(t)
+	r.sessions(fakeSession{id: "lead-1", profile: "personal", path: r.main, status: "waiting"})
+	evA := r.note("event A")
+	r.status("lead-1", `{"state":"failed","reason":"composer_blocked: draft"}`)
+	r.tick()
+	if got := testkit.ReadMailCount(t, r.home, "lead-1"); got != 1 {
+		t.Fatalf("tick 1 mail count = %d, want 1", got)
+	}
+	// Event B becomes due before tick 2 retries event A.
+	evB := r.note("event B")
+	_ = evA
+	_ = evB
+	r.tick()
+	// Event A must reuse letter 1 (via mail.Ring) and event B gets letter 2 (no duplicate A+B letter).
+	if got := testkit.ReadMailCount(t, r.home, "lead-1"); got != 2 {
+		t.Fatalf("tick 2 mail count = %d, want 2 (A reused letter 1, B got letter 2)", got)
+	}
+}
