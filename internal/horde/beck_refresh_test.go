@@ -120,11 +120,11 @@ func TestInitAllSaysWhyADispatcherIsNotRefreshed(t *testing.T) {
 	testkit.Git(t, main, "add", "newfile")
 	before := testkit.Read(t, profile)
 	out := initAllOut(t)
-	wantSet := `horde profile set "Code dirs" 'backend, *.go, newfile' --dir ` + beckQuote(main)
+	wantSet := `horde profile set "Code dirs" 'backend, *.go, newfile' --dir ` + beckQuote(main) + ";"
 	wantOn := "horde dispatcher --on " + beckQuote(main)
 	setIdx, onIdx := strings.Index(out, wantSet), strings.Index(out, wantOn)
 	if !strings.Contains(out, "dispatcher settings not refreshed: top-level entries in neither") || !strings.Contains(out, "newfile") ||
-		setIdx < 0 || onIdx < 0 || setIdx >= onIdx || !strings.Contains(out, "owner's window") || !strings.Contains(out, `"Open dirs"`) {
+		setIdx < 0 || onIdx < 0 || setIdx >= onIdx || !strings.Contains(out, "owner's window") || !strings.Contains(out, `'docs, .horde, newfile'`) {
 		t.Errorf("unsorted entry: %s", out)
 	}
 	if testkit.Read(t, settings) != old || testkit.Read(t, profile) != before {
@@ -140,40 +140,76 @@ func TestInitAllSaysWhyADispatcherIsNotRefreshed(t *testing.T) {
 	}
 }
 
+// shellParseHorde runs cmd through sh -c with a fake horde on PATH that records its argv NUL-separated.
+func shellParseHorde(t *testing.T, cmd string) []string {
+	t.Helper()
+	bin := t.TempDir()
+	out := filepath.Join(bin, "argv")
+	testkit.Executable(t, filepath.Join(bin, "horde"), "#!/bin/sh\nprintf '%s\\0' \"$@\" > '"+out+"'\n")
+	c := exec.Command("sh", "-c", cmd)
+	c.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
+	if res, err := c.CombinedOutput(); err != nil {
+		t.Fatalf("sh -c %q failed: %v: %s", cmd, err, res)
+	}
+	raw, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatalf("sh -c %q did not invoke horde: %v", cmd, err)
+	}
+	return strings.Split(strings.TrimSuffix(string(raw), "\x00"), "\x00")
+}
+
 func TestBeckRefreshUnsortedLineCases(t *testing.T) {
 	main := "/repo/app"
 	on := "horde dispatcher --on " + beckQuote(main)
 	for _, c := range []struct {
-		name, main, code string
-		names            []string
-		want             string
-		notWant          []string
+		name, main, code, open string
+		names                  []string
+		want                   []string
+		notWant                []string
 	}{
-		{"one dir", main, "backend", []string{"newdir"}, `horde profile set "Code dirs" 'backend, newdir' --dir /repo/app`, nil},
-		{"two dirs", main, "backend, src", []string{"alpha", "beta"}, `horde profile set "Code dirs" 'backend, src, alpha, beta' --dir /repo/app`, nil},
-		{"space in name", main, "backend", []string{"my dir"}, `horde profile set "Code dirs" 'backend, my dir' --dir /repo/app`, nil},
-		{"space in main path", "/repo/my app", "backend", []string{"newdir"}, `horde profile set "Code dirs" 'backend, newdir' --dir '/repo/my app'`, nil},
-		{"empty code dirs", main, "", []string{"newdir"}, `horde profile set "Code dirs" newdir --dir /repo/app`, []string{", newdir"}},
-		{"none code dirs", main, "none", []string{"newdir"}, `horde profile set "Code dirs" newdir --dir /repo/app`, []string{", newdir", "none,"}},
-		{"backtick in name", main, "backend", []string{"a`id`b"}, `horde profile set "Code dirs" --value-file <file> --dir /repo/app`, []string{"a`id`b"}},
-		{"single quote in name", main, "backend", []string{"a'b"}, `horde profile set "Code dirs" --value-file <file> --dir /repo/app`, []string{"a'b"}},
-		{"double quote in name", main, "backend", []string{`a"b`}, `horde profile set "Code dirs" --value-file <file> --dir /repo/app`, []string{`a"b`}},
-		{"cmd sub in name", main, "backend", []string{"$(id)"}, `horde profile set "Code dirs" --value-file <file> --dir /repo/app`, []string{"$(id)"}},
-		{"leading backtick in name", main, "backend", []string{"`newdir`"}, "the owner's " + on + " sorts them", []string{"horde profile set"}},
-		{"newline in name", main, "backend", []string{"a\nb"}, "the owner's " + on + " sorts them", []string{"horde profile set"}},
-		{"comma in name", main, "backend", []string{"a,b"}, "the owner's " + on + " sorts them", []string{"horde profile set"}},
-		{"glob in new name", main, "backend", []string{"a*"}, "the owner's " + on + " sorts them", []string{"horde profile set"}},
-		{"todo-only empty code dirs", main, "", []string{"TODOdir"}, `horde profile set "Code dirs" --value-file <file> --dir /repo/app`, []string{"`TODOdir`"}},
-		{"none as only new name", main, "", []string{"none"}, "the owner's " + on + " sorts them", []string{"horde profile set"}},
+		{"one dir", main, "backend", "docs, .horde", []string{"newdir"},
+			[]string{`horde profile set "Code dirs" 'backend, newdir' --dir /repo/app;`, `'docs, .horde, newdir'`}, nil},
+		{"two dirs", main, "backend, src", "docs, .horde, notes", []string{"alpha", "beta"},
+			[]string{`horde profile set "Code dirs" 'backend, src, alpha, beta' --dir /repo/app;`, `'docs, .horde, notes, alpha, beta'`}, nil},
+		{"space in name", main, "backend", "", []string{"my dir"},
+			[]string{`horde profile set "Code dirs" 'backend, my dir' --dir /repo/app;`, `'docs, .horde, my dir'`}, nil},
+		{"space in main path", "/repo/my app", "backend", "docs, .horde", []string{"newdir"},
+			[]string{`horde profile set "Code dirs" 'backend, newdir' --dir '/repo/my app';`}, nil},
+		{"empty code dirs", main, "", "", []string{"newdir"},
+			[]string{`horde profile set "Code dirs" newdir --dir /repo/app;`, `'docs, .horde, newdir'`}, []string{`', newdir`, `", newdir`}},
+		{"none code and open dirs", main, "none", "none", []string{"newdir"},
+			[]string{`horde profile set "Code dirs" newdir --dir /repo/app;`, "e.g. newdir,"}, []string{`', newdir`, `", newdir`, "none,"}},
+		{"backtick in name", main, "backend", "docs, .horde", []string{"a`id`b"},
+			[]string{`horde profile set "Code dirs" --value-file FILE --dir /repo/app;`, "put the current list plus the new names in FILE", "full list (current + new)"}, []string{"a`id`b", "<file>"}},
+		{"single quote in name", main, "backend", "docs, .horde", []string{"a'b"},
+			[]string{`horde profile set "Code dirs" --value-file FILE --dir /repo/app;`, "put the current list plus the new names in FILE"}, []string{"a'b", "<file>"}},
+		{"double quote in name", main, "backend", "docs, .horde", []string{`a"b`},
+			[]string{`horde profile set "Code dirs" --value-file FILE --dir /repo/app;`, "put the current list plus the new names in FILE"}, []string{`a"b`, "<file>"}},
+		{"cmd sub in name", main, "backend", "docs, .horde", []string{"$(id)"},
+			[]string{`horde profile set "Code dirs" --value-file FILE --dir /repo/app;`, "put the current list plus the new names in FILE"}, []string{"$(id)", "<file>"}},
+		{"leading backtick in name", main, "backend", "docs, .horde", []string{"`newdir`"},
+			[]string{"the owner's " + on + " sorts them"}, []string{"horde profile set"}},
+		{"newline in name", main, "backend", "docs, .horde", []string{"a\nb"},
+			[]string{"the owner's " + on + " sorts them"}, []string{"horde profile set"}},
+		{"comma in name", main, "backend", "docs, .horde", []string{"a,b"},
+			[]string{"the owner's " + on + " sorts them"}, []string{"horde profile set"}},
+		{"glob in new name", main, "backend", "docs, .horde", []string{"a*"},
+			[]string{"the owner's " + on + " sorts them"}, []string{"horde profile set"}},
+		{"todo-only empty code dirs", main, "", "docs, .horde", []string{"TODOdir"},
+			[]string{`horde profile set "Code dirs" --value-file FILE --dir /repo/app;`, "put the current list plus the new names in FILE"}, []string{"`TODOdir`", "<file>"}},
+		{"none as only new name", main, "", "docs, .horde", []string{"none"},
+			[]string{"the owner's " + on + " sorts them"}, []string{"horde profile set"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			caseOn := "horde dispatcher --on " + beckQuote(c.main)
-			got := beckUnsortedHint(c.main, c.code, c.names, caseOn)
+			got := beckUnsortedHint(c.main, c.code, c.open, c.names, caseOn)
 			if strings.ContainsAny(got, "\n\r") {
 				t.Errorf("multi-line hint: %q", got)
 			}
-			if !strings.Contains(got, c.want) {
-				t.Errorf("got %q, want substring %q", got, c.want)
+			for _, w := range c.want {
+				if !strings.Contains(got, w) {
+					t.Errorf("got %q, want substring %q", got, w)
+				}
 			}
 			for _, bad := range c.notWant {
 				if strings.Contains(got, bad) {
@@ -188,7 +224,38 @@ func TestBeckRefreshUnsortedLineCases(t *testing.T) {
 					t.Errorf("missing window or Open dirs note: %q", got)
 				}
 			}
+			if strings.Contains(got, "--value-file FILE") {
+				cmd, _, _ := strings.Cut(got, ";")
+				argv := shellParseHorde(t, cmd+";")
+				wantArgv := []string{"profile", "set", "Code dirs", "--value-file", "FILE", "--dir", c.main}
+				if !slices.Equal(argv, wantArgv) {
+					t.Errorf("shell-parsed %q = %q, want %q", cmd, argv, wantArgv)
+				}
+			}
 		})
+	}
+}
+
+func TestInitAllUnsortedLineEscapesNewlineInEntry(t *testing.T) {
+	_, main, settings := refreshRepo(t)
+	swapIn(t, settings, "horde tell *", "horde old *")
+	testkit.Write(t, filepath.Join(main, "a\nb"), "x\n")
+	testkit.Git(t, main, "add", "a\nb")
+	out := initAllOut(t)
+	var line string
+	var matches int
+	for _, l := range strings.Split(out, "\n") {
+		if strings.HasPrefix(l, "dispatcher settings not refreshed:") {
+			line = l
+			matches++
+		}
+	}
+	if matches != 1 || !strings.Contains(line, `a\nb`) || strings.Contains(line, "horde profile set") || !strings.Contains(line, "horde dispatcher --on "+beckQuote(main)) {
+		t.Errorf("newline entry output (%d lines): %q", matches, out)
+	}
+	// Ensure no extra line was emitted for the part after the newline.
+	if strings.Contains(out, "\nb: ") {
+		t.Errorf("output split across lines: %q", out)
 	}
 }
 
@@ -205,24 +272,37 @@ func TestInitAllUnsortedCommandRunsProfileSet(t *testing.T) {
 	}
 	testkit.Write(t, filepath.Join(main, "newdir", "a.go"), "package newdir\n")
 	testkit.Git(t, main, "add", "newdir")
-	// Add a second unsorted dir with a space and confirm the exact suggested value works via profile set --dir
 	if err := os.Mkdir(filepath.Join(main, "my dir"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	testkit.Write(t, filepath.Join(main, "my dir", "b.go"), "package mydir\n")
 	testkit.Git(t, main, "add", "my dir")
 	out := initAllOut(t)
-	wantVal := "backend, *.go, my dir, newdir"
-	wantCmd := `horde profile set "Code dirs" ` + beckQuote(wantVal) + " --dir " + beckQuote(main)
-	if !strings.Contains(out, wantCmd) {
-		t.Fatalf("output lacks %q:\n%s", wantCmd, out)
+	start := strings.Index(out, "horde profile set ")
+	if start < 0 {
+		t.Fatalf("output lacks horde profile set:\n%s", out)
 	}
-	// Run profile set with the exact value and --dir from an unrelated working directory (caller's own repo too).
+	cmd, _, ok := strings.Cut(out[start:], ";")
+	if !ok {
+		t.Fatalf("printed command lacks ';' delimiter:\n%s", out[start:])
+	}
+	// Shell-parse the exact printed command (both without and with its trailing ';').
+	wantVal := "backend, *.go, my dir, newdir"
+	wantArgv := []string{"profile", "set", "Code dirs", wantVal, "--dir", main}
+	for _, variant := range []string{cmd, cmd + ";"} {
+		argv := shellParseHorde(t, variant)
+		if !slices.Equal(argv, wantArgv) {
+			t.Fatalf("shell-parsed %q = %q, want %q", variant, argv, wantArgv)
+		}
+	}
+	// Run the exact shell-parsed arguments from an unrelated working directory with HORDE_BECK_REPO=main.
+	argv := shellParseHorde(t, cmd+";")
 	t.Chdir(t.TempDir())
 	t.Setenv(beckRepoEnv, main)
-	code, setOut := profileSet(main, "Code dirs", wantVal)
+	var outb, errb bytes.Buffer
+	code := run(argv, &outb, &errb)
 	if code != 0 || f.asked() == "" {
-		t.Fatalf("profile set failed: exit %d: %s (asked %q)", code, setOut, f.asked())
+		t.Fatalf("profile set failed: exit %d: %s%s (asked %q)", code, outb.String(), errb.String(), f.asked())
 	}
 	if got := profileField(testkit.Read(t, profile), "Code dirs"); got != wantVal {
 		t.Errorf("Code dirs = %q, want %q", got, wantVal)

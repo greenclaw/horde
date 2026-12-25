@@ -233,7 +233,8 @@ func beckRefreshOnce(r string, stdout, stderr io.Writer) (changed bool) {
 	p, err := beckPlanFirst(main, beckMode{configDirs: dirs, ownDirs: own})
 	var unsorted beckUnsorted
 	if errors.As(err, &unsorted) {
-		not("%v: %s", err, beckUnsortedHint(main, profileField(string(data), "Code dirs"), unsorted.names, on))
+		text := string(data)
+		not("%s", beckUnsortedLine(main, profileField(text, "Code dirs"), profileField(text, "Open dirs"), unsorted, on))
 		return false
 	} else if err != nil {
 		not("%v", err)
@@ -279,11 +280,18 @@ func beckRefreshOnce(r string, stdout, stderr io.Writer) (changed bool) {
 	return false
 }
 
+// beckUnsortedLine formats beckRefreshOnce's single-line message for unsorted tracked top-level entries: err with line
+// breaks escaped, then beckUnsortedHint.
+func beckUnsortedLine(main, currentCode, currentOpen string, err beckUnsorted, on string) string {
+	msg := strings.NewReplacer("\r", `\r`, "\n", `\n`).Replace(err.Error())
+	return msg + ": " + beckUnsortedHint(main, currentCode, currentOpen, err.names, on)
+}
+
 // beckUnsortedHint builds the tail of beckRefreshOnce's line for unsorted tracked top-level entries: first a
-// horde profile set "Code dirs" command (with --dir so it works from anywhere, or --value-file when the value holds a
-// backtick, quote or "$("), then the owner's horde dispatcher --on fallback. When profile set would refuse the value,
-// it names only the old way.
-func beckUnsortedHint(main, currentCode string, names []string, on string) string {
+// horde profile set "Code dirs" command ending in ";" (with --dir so it works from anywhere, or --value-file FILE when
+// the value holds a backtick, quote or "$("), then the "Open dirs" full-list note and the owner's horde dispatcher --on
+// fallback. When profile set would refuse the value, it names only the old way.
+func beckUnsortedHint(main, currentCode, currentOpen string, names []string, on string) string {
 	old := fmt.Sprintf("the owner's %s sorts them", on)
 	all := append(profileList(currentCode), names...)
 	if len(all) == 0 {
@@ -306,11 +314,30 @@ func beckUnsortedHint(main, currentCode string, names []string, on string) strin
 	if strings.ContainsAny(main, "\t\n\r"+joiners) || strings.ContainsFunc(main, hidden) {
 		return old
 	}
-	arg := beckQuote(val)
-	if strings.ContainsAny(val, "`'\"") || strings.Contains(val, "$(") {
-		arg = "--value-file <file>"
+	openNote := `"Open dirs" takes the full list (current + new) for no product code`
+	openBase := []string{"docs", ".horde"}
+	if currentOpen != "" {
+		openBase = profileList(currentOpen)
 	}
-	return fmt.Sprintf("horde profile set \"Code dirs\" %s --dir %s opens the owner's window (\"Open dirs\" for no product code); the owner's %s still sorts them", arg, beckQuote(main), on)
+	openAll := append(openBase, names...)
+	openOK := len(openAll) > 0
+	for _, e := range openAll {
+		if openOK && beckEntryCheck(e) != nil {
+			openOK = false
+		}
+	}
+	if openOK {
+		openVal := listValue(openAll)
+		openOK = !strings.ContainsAny(openVal, "\t\n\r"+joiners+"`'\"") && !strings.Contains(openVal, "$(") &&
+			!strings.ContainsFunc(openVal, hidden) && !strings.HasPrefix(openVal, "TODO") && !strings.EqualFold(openVal, "none")
+		if openOK {
+			openNote = fmt.Sprintf(`"Open dirs" takes the full list, e.g. %s, for no product code`, beckQuote(openVal))
+		}
+	}
+	if strings.ContainsAny(val, "`'\"") || strings.Contains(val, "$(") {
+		return fmt.Sprintf("horde profile set \"Code dirs\" --value-file FILE --dir %s; put the current list plus the new names in FILE (under .horde/), opens the owner's window (%s); the owner's %s still sorts them", beckQuote(main), openNote, on)
+	}
+	return fmt.Sprintf("horde profile set \"Code dirs\" %s --dir %s; opens the owner's window (%s); the owner's %s still sorts them", beckQuote(val), beckQuote(main), openNote, on)
 }
 
 // beckDir is <data dir>/beck, symlinks resolved, as beckPlanFirst names it.
