@@ -371,6 +371,8 @@ func tellSettle(profile, sendID string, wait time.Duration) string {
 			return "delivered"
 		case err == nil && st.State == "failed":
 			return "failed: " + st.Reason
+		case err == nil && st.State == "uncertain" && st.Reason == "agent-deck gave no send_id":
+			return "uncertain (" + st.Reason + ")"
 		}
 		if !time.Now().Before(deadline) {
 			if err != nil {

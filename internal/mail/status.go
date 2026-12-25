@@ -55,6 +55,9 @@ func Status(profile, id string) (deck.SendState, error) {
 	if len(l.Rung) == 0 {
 		return deck.SendState{State: "queued", Settled: false}, nil
 	}
+	if last := l.Rung[len(l.Rung)-1]; last.By == "typed" && !l.Direct && last.SendID == "" {
+		return deck.SendState{State: "uncertain", Reason: "agent-deck gave no send_id", Settled: false}, nil
+	}
 	return deck.SendState{State: "submitted", Settled: false}, nil
 }
 
