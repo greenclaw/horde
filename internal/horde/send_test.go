@@ -1097,7 +1097,7 @@ func TestSendNoSwitch(t *testing.T) {
 			b, _ := json.Marshal([]map[string]string{{"id": "sess-1", "tool": c.tool, "status": "waiting", "status_source": "live", "tmux_session": "tm-1", "model": c.model}})
 			testkit.Write(t, filepath.Join(r.fake, "profile.json"), string(b))
 			if c.tool == "antigravity" {
-				r.answer(0, `{"delivery":"delivered"}`)
+				r.agyPane("")
 			}
 			args := append(slices.Clone(c.args), r.taskDir, r.fixRound(c.n, c.body))
 			if code, out, errOut := r.send(args...); code != 0 {
