@@ -456,8 +456,11 @@ func TestSendBusyAntigravityDirect(t *testing.T) {
 		testkit.FakeAgyTmux(t, bin, r.fake, testkit.AgyPane("", "repo │ main │ Gemini Helium (High) │ 0%q"))
 		home := os.Getenv("HOME")
 		convDir := filepath.Join(home, ".gemini", "antigravity-cli", "conversations")
-		if err := os.MkdirAll(convDir, 0o700); err != nil {
-			t.Fatal(err)
+		logDir := filepath.Join(home, ".gemini", "antigravity-cli", "log")
+		for _, d := range []string{convDir, logDir} {
+			if err := os.MkdirAll(d, 0o700); err != nil {
+				t.Fatal(err)
+			}
 		}
 		dbPath := filepath.Join(convDir, "conv-agy-1.db")
 		testkit.Write(t, dbPath, "db")
@@ -559,11 +562,7 @@ func TestSendBusyAntigravityDirect(t *testing.T) {
 	t.Run("active limit keeps long wait and exits 1", func(t *testing.T) {
 		r := setupAgy(t, 10*time.Second)
 		touchAgyDB(t, r)
-		home := os.Getenv("HOME")
-		logDir := filepath.Join(home, ".gemini", "antigravity-cli", "log")
-		if err := os.MkdirAll(logDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		logDir := filepath.Join(os.Getenv("HOME"), ".gemini", "antigravity-cli", "log")
 		now := time.Now()
 		logName := "cli-" + now.Format("20060102_150405") + ".log"
 		ts := now.Format("0102 15:04:05.000000")
@@ -579,6 +578,71 @@ func TestSendBusyAntigravityDirect(t *testing.T) {
 		}
 		if elapsed < 500*time.Millisecond {
 			t.Fatalf("elapsed = %s, expected long wait >= 600ms", elapsed)
+		}
+	})
+
+	t.Run("missing log dir keeps long wait and exits 1", func(t *testing.T) {
+		r := setupAgy(t, 10*time.Second)
+		touchAgyDB(t, r)
+		if err := os.RemoveAll(filepath.Join(os.Getenv("HOME"), ".gemini", "antigravity-cli", "log")); err != nil {
+			t.Fatal(err)
+		}
+		setBusyTimings(t, 10*time.Millisecond, 150*time.Millisecond, 50*time.Millisecond, 600*time.Millisecond)
+		start := time.Now()
+		code, _, errOut := r.sendBusy(r.taskDir, r.msg)
+		elapsed := time.Since(start)
+		if code != 1 || !strings.Contains(errOut, "uncertain: still submitted after") {
+			t.Fatalf("exit %d, err=%q, want 1 and uncertain: still submitted after", code, errOut)
+		}
+		if elapsed < 500*time.Millisecond {
+			t.Fatalf("elapsed = %s, expected long wait >= 600ms", elapsed)
+		}
+	})
+
+	t.Run("unreadable log file keeps long wait and exits 1", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("running as root bypasses chmod 000")
+		}
+		r := setupAgy(t, 10*time.Second)
+		touchAgyDB(t, r)
+		logFile := filepath.Join(os.Getenv("HOME"), ".gemini", "antigravity-cli", "log", "cli-unreadable.log")
+		testkit.Write(t, logFile, "hello\n")
+		if err := os.Chmod(logFile, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(logFile, 0o600) })
+		setBusyTimings(t, 10*time.Millisecond, 150*time.Millisecond, 50*time.Millisecond, 600*time.Millisecond)
+		start := time.Now()
+		code, _, errOut := r.sendBusy(r.taskDir, r.msg)
+		elapsed := time.Since(start)
+		if code != 1 || !strings.Contains(errOut, "uncertain: still submitted after") {
+			t.Fatalf("exit %d, err=%q, want 1 and uncertain: still submitted after", code, errOut)
+		}
+		if elapsed < 500*time.Millisecond {
+			t.Fatalf("elapsed = %s, expected long wait >= 600ms", elapsed)
+		}
+	})
+
+	t.Run("more than cap logs still exits early 0", func(t *testing.T) {
+		r := setupAgy(t, 10*time.Second)
+		touchAgyDB(t, r)
+		logDir := filepath.Join(os.Getenv("HOME"), ".gemini", "antigravity-cli", "log")
+		oldCap := agyMaxLogFiles
+		agyMaxLogFiles = 2
+		t.Cleanup(func() { agyMaxLogFiles = oldCap })
+		ts := time.Now().Format("0102 15:04:05.000000")
+		for _, name := range []string{"cli-1.log", "cli-2.log", "cli-3.log"} {
+			testkit.Write(t, filepath.Join(logDir, name), "I"+ts+" 1 app.go:1] ok\n")
+		}
+		setBusyTimings(t, 10*time.Millisecond, 250*time.Millisecond, 50*time.Millisecond, 3*time.Second)
+		start := time.Now()
+		code, out, errOut := r.sendBusy(r.taskDir, r.msg)
+		elapsed := time.Since(start)
+		if code != 0 || !strings.Contains(out, busyResult) {
+			t.Fatalf("exit %d, out=%q err=%q, want 0 and %q", code, out, errOut, busyResult)
+		}
+		if elapsed >= 2500*time.Millisecond {
+			t.Fatalf("elapsed = %s, expected early exit before 3s limit", elapsed)
 		}
 	})
 

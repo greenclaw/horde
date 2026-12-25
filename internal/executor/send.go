@@ -539,7 +539,8 @@ func findSendExecutor(dir string) (sendExecutor, error) {
 
 // sessionIsWorking reads the executor's state anew using horde status's own state rules (including Antigravity).
 // For Antigravity it also waits past agyWorkingWindow (so working implies a write after the ring), refuses when
-// AntigravityLimitNote reports an active limit, and refuses when AntigravityActivityNote had to guess (non-empty note).
+// antigravityLimitCheck reports an active limit or unreadable logs (the skipped-older-logs cap warning alone is
+// harmless), and refuses when AntigravityActivityNote had to guess (non-empty note).
 func sessionIsWorking(taskID string, sess deck.DeckSession, ringAt time.Time) bool {
 	row, err := readStatusProfileRow(sess)
 	if err != nil {
@@ -556,7 +557,7 @@ func sessionIsWorking(taskID string, sess deck.DeckSession, ringAt time.Time) bo
 		if !time.Now().After(ringAt.Add(agyWorkingWindow)) {
 			return false
 		}
-		if limit, _ := AntigravityLimitNote(row); limit != "" {
+		if limit, _, unreadable := antigravityLimitCheck(row); limit != "" || unreadable {
 			return false
 		}
 		_, state := sessionState(taskID, row, nil)

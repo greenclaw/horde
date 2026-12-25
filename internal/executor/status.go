@@ -782,9 +782,16 @@ type agyLimitHit struct {
 // and workspace path; when a log cannot be attributed to this workspace, the note says
 // "an agy session on this machine hit ...".
 func AntigravityLimitNote(r StatusProfileRow) (note, warn string) {
+	note, warn, _ = antigravityLimitCheck(r)
+	return note, warn
+}
+
+// antigravityLimitCheck is AntigravityLimitNote with unreadable set when home is unknown, the log dir cannot be read,
+// or any log entry could not be read (the skipped-older-logs cap warning alone leaves unreadable false).
+func antigravityLimitCheck(r StatusProfileRow) (note, warn string, unreadable bool) {
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" {
-		return "", "antigravity log check skipped: home directory is unknown"
+		return "", "antigravity log check skipped: home directory is unknown", true
 	}
 	logDir := filepath.Join(home, ".gemini", "antigravity-cli", "log")
 	var since time.Time
@@ -800,17 +807,17 @@ func AntigravityLimitNote(r StatusProfileRow) (note, warn string) {
 	if since.IsZero() {
 		since = time.Now().Add(-agyFallbackWindow)
 	}
-	note, dirWarn := antigravityLimitFromDir(logDir, r.Path, since)
+	note, dirWarn, unreadable := antigravityLimitFromDir(logDir, r.Path, since)
 	if dirWarn != "" {
 		warnParts = append(warnParts, dirWarn)
 	}
-	return note, strings.Join(warnParts, "; ")
+	return note, strings.Join(warnParts, "; "), unreadable
 }
 
-func antigravityLimitFromDir(logDir, tree string, since time.Time) (note, warn string) {
+func antigravityLimitFromDir(logDir, tree string, since time.Time) (note, warn string, unreadable bool) {
 	entries, err := os.ReadDir(logDir)
 	if err != nil {
-		return "", fmt.Sprintf("antigravity log dir %s: %v", logDir, err)
+		return "", fmt.Sprintf("antigravity log dir %s: %v", logDir, err), true
 	}
 	type logCand struct {
 		name    string
@@ -913,6 +920,7 @@ func antigravityLimitFromDir(logDir, tree string, since time.Time) (note, warn s
 		warnParts = append(warnParts, fmt.Sprintf("antigravity log dir %s: skipped %d older log(s) beyond %d-file cap", logDir, skipped, agyMaxLogFiles))
 	}
 	if firstErr != nil {
+		unreadable = true
 		if errCount > 1 {
 			warnParts = append(warnParts, fmt.Sprintf("antigravity log dir %s: %d unreadable entries (first: %v)", logDir, errCount, firstErr))
 		} else {
@@ -921,12 +929,12 @@ func antigravityLimitFromDir(logDir, tree string, since time.Time) (note, warn s
 	}
 	warn = strings.Join(warnParts, "; ")
 	if wsHit != nil {
-		return formatAgyLimitHit(wsHit, false), warn
+		return formatAgyLimitHit(wsHit, false), warn, unreadable
 	}
 	if !matchedWorkspace && anyHit != nil {
-		return formatAgyLimitHit(anyHit, true), warn
+		return formatAgyLimitHit(anyHit, true), warn, unreadable
 	}
-	return "", warn
+	return "", warn, unreadable
 }
 
 func scanAgyLimitLog(path, name string, modTime, since time.Time, buf []byte) ([]string, *agyLimitHit, time.Time, time.Time, error) {
