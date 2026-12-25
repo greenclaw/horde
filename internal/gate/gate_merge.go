@@ -25,7 +25,7 @@ import (
 // MergeRoundHeader heads a merge-only round; it holds no list item, so the round stays merge-only.
 const MergeRoundHeader = "# Fix round %d: a merge with the base, written by horde gate\n\n" +
 	"The head %.7s does not merge with the base. Resolve it as the line below says, make\n" +
-	"one commit, answer it in report.json as a decisions_made entry, run horde report check and claim completion again.\n\n"
+	"one commit, answer it in report.json as a decisions_made entry, run horde report check and " + claimAgain + ".\n\n"
 
 // clean is the verdict of clean reviews, or of none when the brief requires none and Ship by gate is on or the task has
 // lead checks: the head must merge with the base first, then every lead check must have passed on it (gate_preship.go).

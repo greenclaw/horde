@@ -247,3 +247,22 @@ func TestAcceptLeavesTheTreeToItsCaller(t *testing.T) {
 		t.Errorf("no claim: %q", why)
 	}
 }
+
+// git only warns about a directory it may not read and exits 0: what is in it is unknown, so the tree is not called clean.
+// The refusal names the directory and asks for no new claim, which would not help.
+func TestAcceptNamesWhatGitCannotRead(t *testing.T) {
+	r := newAcceptRig(t)
+	dir := filepath.Join(r.tree, "closed")
+	if err := os.Mkdir(dir, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(dir, 0o755) })
+	var out, errb strings.Builder
+	if code := RunReport([]string{"check", "--accept", r.taskDir}, nil, &out, &errb); code != 1 || !strings.Contains(out.String(), "closed/") || strings.Contains(out.String(), "claim completion again") {
+		t.Errorf("%d %s%s", code, out.String(), errb.String())
+	}
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r.check(nil) // readable again: the same claim stands
+}

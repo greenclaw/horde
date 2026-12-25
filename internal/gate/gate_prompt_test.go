@@ -58,3 +58,12 @@ func TestPromptsGiveTheExecutorsStatus(t *testing.T) {
 		t.Fatalf("the review prompt lacks %q: %s%s", want, out.String(), errb.String())
 	}
 }
+
+// An executor that only writes "report.json updated" has claimed nothing: every text that asks for a claim names the line.
+func TestRiskListAndRoundsNameTheClaimLine(t *testing.T) {
+	for _, header := range []string{RiskHeader, FixRoundHeader, MergeRoundHeader, LeadCheckRoundHeader} {
+		if !strings.Contains(header, "claim completion again with the line `Report: <path to report.json>`") {
+			t.Errorf("the claim line is missing: %s", header)
+		}
+	}
+}

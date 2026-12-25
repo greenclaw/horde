@@ -158,8 +158,8 @@ func movedSince(dir string, sc StopCheck, stderr io.Writer) []string {
 			continue
 		}
 		fi, err := os.Lstat(filepath.Join(sc.Tree, f))
-		// ponytail: a file deleted since has no time, and a directory (a submodule, a nested repository) does not show an edit
-		// inside it; both pass. Record git's own list at the claim if that ever matters.
+		// ponytail: times only. A file deleted since or put back to HEAD, one added with an old time (cp -p, mv) and an edit inside
+		// a directory git names whole (a submodule, a nested repository) pass. Record git's own list at the claim if that matters.
 		if errors.Is(err, os.ErrNotExist) || err == nil && fi.IsDir() {
 			continue
 		}

@@ -50,7 +50,7 @@ func (r PreshipRecord) madeOn() string { return cmp.Or(r.MadeOn, r.Head) }
 const LeadCheckRoundHeader = "# Fix round %d: a failed lead check on %.7s, written by horde gate\n\n" +
 	"The lead ran the check(s) below on this head before ship and they failed; each finding is the lead's notes. Fix or\n" +
 	"answer each one in report.json as a decisions_made entry: fixed (with the commit) or not a defect (with the reason).\n" +
-	"Make one commit, rerun every Done-when command, run horde report check and claim completion again.\n"
+	"Make one commit, rerun every Done-when command, run horde report check and " + claimAgain + ".\n"
 
 // leadChecks are the task's lead checks in order: the profile's list, then smoke when the brief's Live smoke owner is
 // "lead before ship" and the list lacks it. A missing profile lists none; an unreadable one, or a name off the form, is
