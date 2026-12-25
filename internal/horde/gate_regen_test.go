@@ -440,8 +440,9 @@ func TestGateReviewNamesTheRegeneration(t *testing.T) {
 	}
 }
 
-// backdateSends moves every send row before any claim in the test, and sleeps past the second boundary so the
-// regeneration merge's file and reflog dates are strictly newer than stop-check.json's checked_at.
+// regenNewerThanClaim backdates every send row before any claim in the test, claims again with r.claim(0), sleeps past
+// the second boundary so the regeneration merge's file and reflog dates are strictly newer than stop-check.json's
+// checked_at, and returns the claimed head.
 func (r *gateRig) regenNewerThanClaim() string {
 	r.t.Helper()
 	sends := filepath.Join(r.taskDir, "sends.jsonl")
@@ -498,19 +499,13 @@ func TestGateRegenRerunRefusesHandMergeWithExtraFile(t *testing.T) {
 	}
 }
 
-// regen.json written by hand naming a conflict-free base merge (plus a Post-accept edit) is not a regeneration merge:
-// regenHead refuses it and does not skip the clock check.
+// regen.json written by hand naming a conflict-free base merge is not a regeneration merge: regenHead refuses it and
+// does not skip the clock check.
 func TestGateRegenRerunRefusesConflictFreeBaseMerge(t *testing.T) {
 	r, _ := newRegenRig(t, regenScript, map[string]string{"c.txt": "c\n"}, "Lead checks before ship: smoke\nPost-accept paths: docs/**\n")
 	claimed := r.regenNewerThanClaim()
 	testkit.Git(t, r.mainDir, "fetch", "-q", "origin")
 	testkit.Git(t, r.worktree, "merge", "-q", "--no-ff", "--no-edit", "refs/remotes/origin/main")
-	if err := os.MkdirAll(filepath.Join(r.worktree, "docs"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	testkit.Write(t, filepath.Join(r.worktree, "docs", "note.md"), "note\n")
-	testkit.Git(t, r.worktree, "add", "docs/note.md")
-	testkit.Git(t, r.worktree, "commit", "-q", "-m", "docs: note")
 	to := r.treeHead()
 	testkit.Write(t, filepath.Join(r.taskDir, "regen.json"), `{"from":"`+claimed+`","to":"`+to+`","path":"gen.txt","ref":"origin/main","ts":"x"}`)
 	if code, out, _ := r.gate(); code != 1 || !strings.Contains(out, "after the stop check at ") || !strings.Contains(out, "claim completion again") {
@@ -555,6 +550,50 @@ func TestGateRegenRerunRefusesTamperedMergeOrReport(t *testing.T) {
 		r.commitInWorktree("extra.txt", "extra\n", "feat: extra")
 		if code, out, _ := r.gate(); code != 1 || !strings.Contains(out, "after the stop check at ") || !strings.Contains(out, "claim completion again") {
 			t.Fatalf("gate: %d %s", code, out)
+		}
+	})
+	t.Run("one more commit on gen.txt with regen.json updated", func(t *testing.T) {
+		r, _ := newRegenRig(t, regenScript, map[string]string{"gen.txt": "base\n", "c.txt": "c\n"}, "Lead checks before ship: smoke\n")
+		claimed := r.regenNewerThanClaim()
+		if code, out, _ := r.gate(); code != 3 || !strings.Contains(out, "gate: regenerated gen.txt") {
+			t.Fatalf("first run: %d %s", code, out)
+		}
+		r.commitInWorktree("gen.txt", "hand edited\n", "fix: hand edit gen")
+		to := r.treeHead()
+		r.headSHA = claimed // keep the original claimed head for the later stop check below
+		testkit.Write(t, filepath.Join(r.taskDir, "regen.json"), `{"from":"`+claimed+`","to":"`+to+`","path":"gen.txt","ref":"origin/main","ts":"x"}`)
+		if code, out, _ := r.gate(); code != 1 || !strings.Contains(out, "after the stop check at ") || !strings.Contains(out, "claim completion again") {
+			t.Fatalf("gate (newer merge): %d %s", code, out)
+		}
+		r.stopCheck(time.Minute, false)
+		if code, out, _ := r.gate(); code != 1 || !strings.Contains(out, "not the merge commit") {
+			t.Fatalf("gate (later claim): %d %s", code, out)
+		}
+	})
+	t.Run("spoofed refs/remotes/origin/main", func(t *testing.T) {
+		r, _ := newRegenRig(t, regenScript, map[string]string{"c.txt": "c\n"}, "Lead checks before ship: smoke\n")
+		claimed := r.regenNewerThanClaim()
+		testkit.Git(t, r.mainDir, "branch", "side", r.baseSHA)
+		side := filepath.Join(t.TempDir(), "side")
+		testkit.Git(t, r.mainDir, "worktree", "add", "-q", side, "side")
+		testkit.Write(t, filepath.Join(side, "gen.txt"), "side\n")
+		testkit.Write(t, filepath.Join(side, "evil.go"), "package evil\n")
+		testkit.Git(t, side, "add", ".")
+		testkit.Git(t, side, "commit", "-q", "-m", "side")
+		sideSHA := testkit.Git(t, side, "rev-parse", "HEAD")
+		testkit.Git(t, r.worktree, "update-ref", "refs/remotes/origin/main", sideSHA)
+		exec.Command("git", "-C", r.worktree, "merge", "--no-ff", "--no-commit", "refs/remotes/origin/main").Run() // conflicts in gen.txt
+		testkit.Write(t, filepath.Join(r.worktree, "gen.txt"), "regenerated\n")
+		testkit.Git(t, r.worktree, "add", "gen.txt")
+		testkit.Git(t, r.worktree, "commit", "-q", "--no-edit")
+		to := r.treeHead()
+		testkit.Write(t, filepath.Join(r.taskDir, "regen.json"), `{"from":"`+claimed+`","to":"`+to+`","path":"gen.txt","ref":"origin/main","ts":"x"}`)
+		if code, out, _ := r.gate(); code != 1 || !strings.Contains(out, "after the stop check at ") || !strings.Contains(out, "claim completion again") {
+			t.Fatalf("gate (newer merge): %d %s", code, out)
+		}
+		r.stopCheck(time.Minute, false)
+		if code, out, _ := r.gate(); code != 1 || !strings.Contains(out, "which origin/main does not contain") {
+			t.Fatalf("gate (later claim): %d %s", code, out)
 		}
 	})
 	t.Run("report.json changed", func(t *testing.T) {

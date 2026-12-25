@@ -82,7 +82,7 @@ type gateRun struct {
 	baseCarry                   map[string]bool // baseMergeCarry's answer per review head, once per run
 }
 
-func RunGate(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+func RunGate(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 	repo.KeepAwake()
 	if len(args) > 0 && args[0] == "--record" {
 		return runRecord(args[1:], stdout, stderr)
