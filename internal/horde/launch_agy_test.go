@@ -17,7 +17,8 @@ import (
 )
 
 // agyRepo is launchRepo for an Antigravity brief, with a fake agy that lists models, an Antigravity settings.json
-// holding settings (empty: none) and a delivered reply to the task line's send.
+// holding settings (empty: none), an agent-deck that fails session send, and a pane whose Enter makes agy record the typed line
+// (enter.sh).
 func agyRepo(t *testing.T, settings string) (f *beckFake, main, task, settingsPath string) {
 	t.Helper()
 	f, main, task = launchRepo(t, "Model: sonnet          Effort: medium", "Model: gemini-4-neon-high")
@@ -32,8 +33,17 @@ func agyRepo(t *testing.T, settings string) (f *beckFake, main, task, settingsPa
 		}
 		testkit.Write(t, settingsPath, settings)
 	}
-	testkit.Write(t, filepath.Join(f.dir, "send.json"), agyReply)
-	testkit.Write(t, filepath.Join(f.dir, "send.exit"), "0")
+	cli := filepath.Join(f.home, ".gemini", "antigravity-cli")
+	if err := os.MkdirAll(filepath.Join(cli, "conversations"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	wt := filepath.Join(main, ".worktrees", "feature-task-T1")
+	testkit.AgySummariesDB(t, cli, nil)
+	testkit.FakeAgyTmux(t, filepath.Join(f.dir, "front"), f.dir, testkit.AgyPane("", "repo │ main │ Gemini 4 Neon (High) │ 0%q"))
+	testkit.Write(t, filepath.Join(f.dir, "enter.sh"), testkit.AgyRecord(cli, wt, "conv-launch"))
+	// Fail any agent-deck session send in agy tests to prove launch never calls it.
+	testkit.Write(t, filepath.Join(f.dir, "send.json"), `{"error":"session send must not be called"}`)
+	testkit.Write(t, filepath.Join(f.dir, "send.exit"), "1")
 	return f, main, task, settingsPath
 }
 
@@ -90,7 +100,7 @@ func TestLaunchAgy(t *testing.T) {
 		t.Errorf("trustedWorkspaces = %q, want the old entries then %s", trusted, wt)
 	}
 	line := "Task T1: implement. Brief: " + filepath.Join(task, "brief.md")
-	if got := testkit.Read(t, filepath.Join(f.dir, "sent.txt")); strings.TrimSpace(got) != line {
+	if got := testkit.Read(t, filepath.Join(f.dir, "typed.log")); got != line+"\n" {
 		t.Errorf("sent %q, want %q", got, line)
 	}
 	var row executor.SendRow
@@ -236,7 +246,10 @@ func TestLaunchAgyRefusals(t *testing.T) {
 // A task line whose delivery is not proven fails the launch and names the resend and the cleanup.
 func TestLaunchAgyUndelivered(t *testing.T) {
 	f, main, task, _ := agyRepo(t, "")
-	testkit.Write(t, filepath.Join(f.dir, "send.json"), strings.Replace(agyReply, `"delivery":"delivered"`, `"delivery":"unverified"`, 1))
+	testkit.Write(t, filepath.Join(f.dir, "enter.sh"), "")
+	limit := executor.AgyLaunchProofLimit
+	executor.AgyLaunchProofLimit = 50 * time.Millisecond
+	t.Cleanup(func() { executor.AgyLaunchProofLimit = limit })
 	var out, errb bytes.Buffer
 	if code := run([]string{"launch", task, "--harness", "agy"}, &out, &errb); code != 1 {
 		t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
@@ -263,7 +276,6 @@ func TestLaunchAgyStripsAgentDeckProfileEnv(t *testing.T) {
 		"-p personal list --json",
 		"-p personal session current --json",
 		"-p personal launch -c antigravity ",
-		"-p personal session send ",
 	)
 }
 

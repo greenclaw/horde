@@ -456,6 +456,34 @@ func TestTypedStatusFailedKeepsLetterReadable(t *testing.T) {
 	}
 }
 
+func TestStatusReloadsLandedWhenSendStatusFails(t *testing.T) {
+	e := setupEnv(t)
+	e.writeRows(t, `[{"id":"tgt-1","title":"target","tool":"kimi","status":"idle","status_source":"live"}]`)
+	target := deck.DeckSession{ID: "tgt-1", Profile: "personal", Tool: "kimi"}
+	id, err := Send(target, "read meanwhile", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, _ := letterPath("tgt-1", id)
+	takenAt := Now().UTC().Format(time.RFC3339)
+	takenFile := filepath.Join(e.fakeDir, "taken.json")
+	raw := testkit.Read(t, p)
+	testkit.Write(t, takenFile, `{"taken":"`+takenAt+`",`+raw[1:])
+	// Fake send-status marks the letter taken on disk (simulating a concurrent mail read) and then fails.
+	testkit.Executable(t, filepath.Join(filepath.Dir(e.fakeDir), "bin", "agent-deck"), "#!/bin/sh\n"+
+		"[ \"$1\" = -p ] && shift 2\n"+
+		"case \"$1 $2\" in\n"+
+		"\"profile list\") echo '{\"default_profile\":\"personal\",\"profiles\":[{\"name\":\"personal\"}]}' ;;\n"+
+		"\"session send-status\") cp \""+takenFile+"\" \""+p+"\"; echo 'boom' >&2; exit 1 ;;\n"+
+		"*) exit 2 ;;\n"+
+		"esac\n")
+
+	st, err := Status("personal", id)
+	if err != nil || st.State != "landed" || st.LandedAt != takenAt {
+		t.Fatalf("Status = %+v, err=%v; want landed at %s", st, err, takenAt)
+	}
+}
+
 func TestNestedSocketMismatchDoesNotMarkRead(t *testing.T) {
 	e := setupEnv(t)
 	e.writeUserSettings(t, `{"crossSessionInbound":"accept"}`)
@@ -481,6 +509,25 @@ func TestNestedSocketMismatchDoesNotMarkRead(t *testing.T) {
 	}
 	if st, _ := Status("personal", id); st.State == "landed" {
 		t.Fatalf("nested session should not have marked letter landed")
+	}
+}
+
+// In a dispatcher's sandbox agent-deck lists nothing, so no session record is found: the mark is the hook's, and the
+// reader is told nothing (2026-12-25: one took the line for a fault).
+func TestReadWithoutARecordIsSilent(t *testing.T) {
+	e := setupEnv(t)
+	l, err := Store(deck.DeckSession{ID: "tgt-1", Profile: "personal", Tool: "claude"}, "secret order", "", SendOptions{Sender: "lead"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGENTDECK_INSTANCE_ID", "tgt-1")
+	t.Setenv("CLAUDE_CODE_MESSAGING_SOCKET", filepath.Join(e.sockDir, "own.sock"))
+	var out, errb bytes.Buffer
+	if code := RunMail([]string{"read", l.ID}, &out, &errb); code != 0 || !strings.Contains(out.String(), "secret order") || errb.Len() != 0 {
+		t.Fatalf("read: %d %q %q", code, out.String(), errb.String())
+	}
+	if !IsUntaken(l.ID) {
+		t.Error("marked read without the hook")
 	}
 }
 
@@ -695,31 +742,6 @@ func TestUpdateLetterPreservesConcurrentFields(t *testing.T) {
 	after, _, err := findLetter(l.ID)
 	if err != nil || after.Offers != 2 || len(after.Rung) != 1 || after.Text != "secret" {
 		t.Fatalf("updateLetter clobbered concurrent field: %+v err=%v", after, err)
-	}
-}
-
-func TestUncertainDirectVerdictRecordedAndReadable(t *testing.T) {
-	e := setupEnv(t)
-	e.writeRows(t, `[{"id":"agy-1","title":"exec","tool":"antigravity","status":"idle","status_source":"live"}]`)
-	testkit.Executable(t, filepath.Join(filepath.Dir(e.fakeDir), "bin", "agent-deck"), "#!/bin/sh\n"+
-		"[ \"$1\" = -p ] && shift 2\n"+
-		"case \"$1 $2\" in\n"+
-		"\"profile list\") echo '{\"default_profile\":\"personal\",\"profiles\":[{\"name\":\"personal\"}]}' ;;\n"+
-		"\"list --json\") cat \"$FAKE/rows.json\" ;;\n"+
-		"\"session send\") echo '{\"delivery\":\"unverified\"}' ;;\n"+
-		"esac\n")
-	target := deck.DeckSession{ID: "agy-1", Profile: "personal", Tool: "antigravity"}
-	id, err := SendWithOptions(target, "agy order", "", SendOptions{Sender: "lead", Direct: true})
-	if err == nil {
-		t.Fatal("expected error for unverified verdict")
-	}
-	st, serr := Status("personal", id)
-	if serr != nil || st.State != "uncertain" {
-		t.Fatalf("Status = %+v err=%v, want uncertain", st, serr)
-	}
-	after, _, ferr := findLetter(id)
-	if ferr != nil || after.Text != "agy order" {
-		t.Fatalf("letter must stay readable after unverified verdict, got %+v err=%v", after, ferr)
 	}
 }
 

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/greenclaw/horde/internal/deck"
@@ -58,7 +59,7 @@ type Letter struct {
 	Taken         string `json:"taken,omitempty"`
 	Offers        int    `json:"offers,omitempty"`
 	LinePrefix    string `json:"line_prefix,omitempty"` // typed-ring prefix (e.g. Antigravity launch line)
-	Direct        bool   `json:"direct,omitempty"`      // typed ring uses deck.SendDirect (--no-wait)
+	Direct        bool   `json:"direct,omitempty"`      // typed ring uses deck.SendAgy (tmux)
 }
 
 // SendOptions supplies optional caller metadata and typed-ring behavior.
@@ -476,15 +477,6 @@ func ringErrState(err error) string {
 	return "failed"
 }
 
-// directVerdictState returns "failed" for refused/failed SendDirect verdicts, else "uncertain".
-func directVerdictState(res string) string {
-	low := strings.ToLower(strings.TrimSpace(res))
-	if strings.HasPrefix(low, "failed") || strings.HasPrefix(low, "refused") {
-		return "failed"
-	}
-	return "uncertain"
-}
-
 // updateLetter reloads (targetID, id) from disk, applies fn, and writes back atomically when fn returns true.
 // Every letter writer uses this helper so concurrent updates to Rung, Taken, and Offers never clobber one another.
 func updateLetter(targetID, id string, fn func(*Letter) bool) (Letter, error) {
@@ -512,9 +504,15 @@ func (l *Letter) hasSocket(socketPath string) bool {
 	})
 }
 
-// saveRung appends r to the on-disk letter's Rung slice without touching Taken or Offers.
+// saveRung appends r to the on-disk letter's Rung slice without touching Taken or Offers. A repeat of the last failure
+// replaces it: horde watch tries again every few minutes while a draft stands.
 func saveRung(l *Letter, r Rung) error {
 	updated, err := updateLetter(l.TargetID, l.ID, func(disk *Letter) bool {
+		if n := len(disk.Rung) - 1; n >= 0 && r.State == "failed" {
+			if last := disk.Rung[n]; last.State == r.State && last.By == r.By && last.Reason == r.Reason && last.SendID == r.SendID {
+				disk.Rung = disk.Rung[:n]
+			}
+		}
 		disk.Rung = append(disk.Rung, r)
 		return true
 	})
@@ -526,7 +524,8 @@ func saveRung(l *Letter, r Rung) error {
 }
 
 // ringLetter attempts to ring target: first via Claude messaging socket (when tool is claude and settings accept),
-// else via agent-deck typing the short line. Every attempt appends its Rung entry (submitted, failed, or uncertain).
+// else by typing the short line: horde itself through tmux for a Direct letter (Antigravity executors), agent-deck for
+// any other. Every attempt appends its Rung entry (submitted, failed, or uncertain).
 func ringLetter(l *Letter, targetPath string) error {
 	line := RingLine(*l)
 	if l.Tool == "claude" {
@@ -534,16 +533,16 @@ func ringLetter(l *Letter, targetPath string) error {
 			return saveRung(l, Rung{At: Now().UTC().Format(time.RFC3339), By: "socket", Socket: sock, State: "submitted"})
 		}
 	}
+	if l.Direct {
+		unlock, err := lockRings(l.TargetID, syscall.LOCK_SH)
+		if err != nil {
+			return err
+		}
+		defer unlock()
+		return ringAgy(l, deck.SendAgy)
+	}
 	typed := l.LinePrefix + line
 	sess := deck.DeckSession{ID: l.TargetID, Profile: l.Profile, Tool: l.Tool}
-	if l.Direct {
-		res, proven := deck.SendDirect(sess, typed)
-		if !proven {
-			_ = saveRung(l, Rung{At: Now().UTC().Format(time.RFC3339), By: "typed", State: directVerdictState(res), Reason: res})
-			return errors.New(res)
-		}
-		return saveRung(l, Rung{At: Now().UTC().Format(time.RFC3339), By: "typed", State: "submitted"})
-	}
 	// Pass an empty key to agent-deck: the mailbox itself owns idempotency, and a failed composer_blocked ring must be retried.
 	sendID, err := deck.SendQueuedKey(sess, typed, "")
 	if err != nil {
@@ -551,6 +550,38 @@ func ringLetter(l *Letter, targetPath string) error {
 		return err
 	}
 	return saveRung(l, Rung{At: Now().UTC().Format(time.RFC3339), By: "typed", SendID: sendID, State: "submitted"})
+}
+
+// lockRings locks a target's letter directory from before an Antigravity ring until its result is recorded: shared for
+// rings somebody asked for (deck.SendAgy lets them type one at a time), exclusive and without waiting for RingFailedAgy,
+// which must not act on a result that is about to change. The kernel drops the lock with its process.
+func lockRings(targetID string, how int) (unlock func(), err error) {
+	root, err := mailRoot()
+	if err != nil {
+		return nil, err
+	}
+	d, err := os.Open(filepath.Join(root, targetID))
+	if err != nil {
+		return nil, err
+	}
+	for err = syscall.EINTR; errors.Is(err, syscall.EINTR); {
+		err = syscall.Flock(int(d.Fd()), how)
+	}
+	if err != nil {
+		d.Close()
+		return nil, fmt.Errorf("lock %s: %w", d.Name(), err)
+	}
+	return func() { d.Close() }, nil
+}
+
+// ringAgy types l's ring line into its Antigravity session with send, deck.SendAgy or deck.SendAgyNow.
+func ringAgy(l *Letter, send func(deck.DeckSession, string) (state, reason string)) error {
+	state, reason := send(deck.DeckSession{ID: l.TargetID, Profile: l.Profile, Tool: l.Tool}, l.LinePrefix+RingLine(*l))
+	err := saveRung(l, Rung{At: Now().UTC().Format(time.RFC3339), By: "typed", State: state, Reason: reason})
+	if state != "submitted" {
+		return fmt.Errorf("%s: %s", state, reason)
+	}
+	return err
 }
 
 // ringNewSocket rings l on the target's current Claude messaging socket if it differs from every socket l was rung on.
@@ -623,6 +654,74 @@ func RingChangedSockets(liveTarget func(profile, targetID string) bool, say func
 			}
 		}
 	}
+}
+
+// RingFailedAgy rings the untaken Antigravity letters again whose last ring did not reach agy: it failed (a draft, no
+// input box, a tmux mode), is uncertain, or was cut off before it was recorded. An idle target ends no turn, so no stop
+// hook offers them. A submitted one is left alone. It waits for no input box, since horde watch comes again; after a
+// ring that did not go through, or while another ring of the session runs, its other letters wait too. liveTarget is asked once per session.
+func RingFailedAgy(liveTarget func(profile, targetID string) bool, say func(string, ...any)) {
+	root, err := mailRoot()
+	if err != nil {
+		return
+	}
+	paths, err := filepath.Glob(filepath.Join(root, "*", IDPrefix+"*.json"))
+	if err != nil {
+		return
+	}
+	waiting := map[string][]Letter{}
+	for _, p := range paths {
+		l, err := loadLetter(p)
+		if err != nil || !l.waitsForAgy() || l.TargetID != filepath.Base(filepath.Dir(p)) {
+			continue
+		}
+		waiting[l.TargetID] = append(waiting[l.TargetID], l)
+	}
+	for target, letters := range waiting {
+		if !liveTarget(letters[0].Profile, target) {
+			continue
+		}
+		slices.SortFunc(letters, func(a, b Letter) int { return strings.Compare(a.Created+a.ID, b.Created+b.ID) })
+		for _, l := range letters {
+			unlock, err := lockRings(target, syscall.LOCK_EX|syscall.LOCK_NB)
+			if err != nil {
+				break
+			}
+			rung, err := ringWaitingAgy(target, l.ID)
+			unlock()
+			if err != nil {
+				break
+			}
+			if rung {
+				say("mail %s: rung again for %s", l.ID, target)
+			}
+		}
+	}
+}
+
+// ringWaitingAgy rings one letter, under RingFailedAgy's lock, unless it was read or rung since it was listed.
+func ringWaitingAgy(target, id string) (rung bool, err error) {
+	p, err := letterPath(target, id)
+	if err != nil {
+		return false, err
+	}
+	l, err := loadLetter(p)
+	if err != nil || !l.waitsForAgy() {
+		return false, nil
+	}
+	return true, ringAgy(&l, deck.SendAgyNow)
+}
+
+// waitsForAgy: see RingFailedAgy. A letter without any ring counts after two minutes; before, its send may be waiting.
+func (l *Letter) waitsForAgy() bool {
+	if l.Taken != "" || !l.Direct {
+		return false
+	}
+	if n := len(l.Rung); n > 0 {
+		return l.Rung[n-1].State != "submitted"
+	}
+	created, err := time.Parse(time.RFC3339, l.Created)
+	return err == nil && Now().Sub(created) > 2*time.Minute
 }
 
 // HasUntaken reports whether any session directory has at least one untaken letter.

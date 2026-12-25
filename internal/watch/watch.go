@@ -308,15 +308,19 @@ func watchTick(main string, say, warn func(string, ...any)) error {
 			return derr
 		}
 		if hasMail {
-			mail.RingChangedSockets(func(profile, targetID string) bool {
-				for _, s := range wd.Deck.All {
-					if s.ID == targetID && s.Profile == profile && s.Tool == "claude" {
-						live, err := wd.Deck.Live(s)
-						return err == nil && live
+			liveOf := func(tool string) func(profile, targetID string) bool {
+				return func(profile, targetID string) bool {
+					for _, s := range wd.Deck.All {
+						if s.ID == targetID && s.Profile == profile && s.Tool == tool {
+							live, err := wd.Deck.Live(s)
+							return err == nil && live
+						}
 					}
+					return false
 				}
-				return false
-			}, say)
+			}
+			mail.RingChangedSockets(liveOf("claude"), say)
+			mail.RingFailedAgy(liveOf("antigravity"), say)
 		}
 		execs, erroredTasks, wtErrRepos := collectExecutorEvents(repoTasks, wd, &state, say, warn)
 		execs = append(execs, doneEvents(&state, warn)...)

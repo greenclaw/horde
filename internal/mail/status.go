@@ -48,6 +48,11 @@ func Status(profile, id string) (deck.SendState, error) {
 		}
 		dst, derr := deck.SendStatus(prof, last.SendID)
 		if derr != nil {
+			if p, perr := letterPath(l.TargetID, l.ID); perr == nil {
+				if fresh, lerr := loadLetter(p); lerr == nil && fresh.Taken != "" {
+					return deck.SendState{State: "landed", LandedAt: fresh.Taken, Settled: true}, nil
+				}
+			}
 			return deck.SendState{}, derr
 		}
 		if dst.State == "failed" {

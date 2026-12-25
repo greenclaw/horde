@@ -84,7 +84,8 @@ func (r *menuRig) send(args ...string) (int, string) {
 
 func (r *menuRig) sent() bool {
 	b, _ := os.ReadFile(filepath.Join(r.fake, "deck.log"))
-	return strings.Contains(string(b), "session send ")
+	_, typed := os.Stat(filepath.Join(r.fake, "typed.log")) // testkit.FakeAgyTmux
+	return strings.Contains(string(b), "session send ") || typed == nil
 }
 
 func (r *menuRig) lastRow() SendRow {
@@ -150,7 +151,7 @@ func TestSendOtherSubstateSends(t *testing.T) {
 	}
 }
 
-// The check reads agent-deck's row, not the harness: an Antigravity session (sent --no-wait) and a Kimi one (tool
+// The check reads agent-deck's row, not the harness: an Antigravity session (horde types to it through tmux) and a Kimi one (tool
 // claude under a wrapper) are refused alike.
 func TestSendMenuEveryTool(t *testing.T) {
 	for _, tool := range []string{"antigravity", "codex"} {

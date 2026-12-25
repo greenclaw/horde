@@ -190,11 +190,7 @@ func RunSend(args []string, stdout, stderr io.Writer) int {
 		if isLaunchLine {
 			// The task's first line is NOT sent through the mailbox: the stop hook and transcriptHasLine look for it directly.
 			if meta.Tool == "antigravity" {
-				toSend := msg
-				if !pause {
-					toSend = withLaunchLine(dir, msg)
-				}
-				row.Result, proven = deck.SendDirect(sess, toSend)
+				row.Result, proven = sendAgyLaunch(sess, msg)
 			} else {
 				row.Result, row.SendID, at, proven = sendDirectQueuedAndProve(sess, msg)
 			}
@@ -592,36 +588,16 @@ func pollStatus(profile, sendID string, asked time.Time, statusFn func(string, s
 	}
 }
 
-// launchLinePrefix returns the Antigravity launch line prefix (with agyContinueHeader) when launch.txt is non-blank.
+// launchLinePrefix is what stands before the ring line of a letter to an Antigravity executor: the task's launch.txt
+// and agyContinueHeader, in one line; empty when launch.txt is absent, unreadable or blank. Antigravity starts a new
+// conversation after a session restart, and the stop hook knows an executor only by its first user message.
 func launchLinePrefix(dir string) string {
-	data, err := os.ReadFile(filepath.Join(dir, "launch.txt"))
-	if err != nil {
-		return ""
-	}
-	line := strings.TrimSpace(string(data))
+	data, _ := os.ReadFile(filepath.Join(dir, "launch.txt"))
+	line := FoldLines(string(data))
 	if line == "" {
 		return ""
 	}
-	return line + "\n\n" + agyContinueHeader + "\n\n"
-}
-
-// withLaunchLine puts the task's trimmed launch.txt line in front of msg unless launch.txt is absent, unreadable,
-// blank, or msg already starts with it. Antigravity starts a new conversation after a session restart, and the stop
-// hook knows an executor only by its first user message.
-func withLaunchLine(dir, msg string) string {
-	data, err := os.ReadFile(filepath.Join(dir, "launch.txt"))
-	if err != nil {
-		return msg
-	}
-	line := strings.TrimSpace(string(data))
-	if line == "" || strings.HasPrefix(strings.TrimSpace(msg), line) {
-		return msg
-	}
-	return line + "\n\n" + agyContinueHeader + "\n\n" + msg
-}
-
-func sendDirect(s deck.DeckSession, msg string) (result string, proven bool) {
-	return deck.SendDirect(s, msg)
+	return line + " " + agyContinueHeader + " "
 }
 
 // FoldLines folds any text, such as another program's stderr, into one line.

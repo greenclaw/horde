@@ -14,7 +14,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/greenclaw/horde/internal/deck"
 	"github.com/greenclaw/horde/internal/executor"
+	"github.com/greenclaw/horde/internal/hooks"
 	"github.com/greenclaw/horde/internal/testkit"
 )
 
@@ -597,68 +599,88 @@ func TestSendPauseWithoutSession(t *testing.T) {
 	}
 }
 
-// agyReply is the reply of a live `session send <antigravity id> --no-wait --json`.
-const agyReply = `{"confirmation":"unknown","delivery":"delivered","message":"...","session_id":"...","session_title":"...","submitted":false,"success":true,"tagged":false,"transport":"tmux"}`
+// agyPane gives the rig's Antigravity session a pane with text in its input box, and an agent-deck that fails every
+// session send. At Enter the typed line is copied to sent.txt, its letter is read and agy records it.
+func (r *sendRig) agyPane(text string) {
+	r.t.Helper()
+	cli := filepath.Join(filepath.Dir(r.fake), "home", ".gemini", "antigravity-cli")
+	if err := os.MkdirAll(cli, 0o755); err != nil {
+		r.t.Fatal(err)
+	}
+	r.t.Setenv("HOME", filepath.Join(filepath.Dir(r.fake), "home"))
+	testkit.AgySummariesDB(r.t, cli, nil)
+	r.answer(1, `{"error":"session send must not be called for agy"}`)
+	testkit.FakeAgyTmux(r.t, r.bin, r.fake, testkit.AgyPane(text, "repo │ main │ Gemini Helium (High) │ 0%q"))
+	testkit.Write(r.t, filepath.Join(r.fake, "enter.sh"), `printf '%s' "$text" > "$d/sent.txt"
+printf '%s' "$text" | { `+testkit.FakeMailMark("true")+`}
+`+testkit.AgyRecord(cli, r.worktree, "conv-1"))
+}
 
-// An Antigravity send is direct: the delivery verdict of the reply is the proof, and only "delivered..." counts.
+// An Antigravity send goes through tmux directly (never agent-deck session send): mail read proves letters,
+// a draft in the box refuses without typing, and a line left standing after Enter is uncertain.
 func TestSendAntigravity(t *testing.T) {
-	cases := map[string]struct {
-		exit    int
-		reply   string
-		code    int
-		verdict string
-	}{
-		"delivered":           {0, agyReply, 0, "delivered"},
-		"delivered with text": {0, `{"success":true,"delivery":"delivered; submission not confirmed"}`, 0, "delivered; submission not confirmed"},
-		"submitted":           {0, `{"success":true,"delivery":"submitted"}`, 1, "submitted"},
-		"unverified":          {0, strings.Replace(agyReply, `"delivery":"delivered"`, `"delivery":"unverified"`, 1), 1, "uncertain: unverified"},
-		"typed not submitted": {1, `{"success":false,"delivery":"typed_not_submitted","error":"still in the composer"}`, 1, "typed_not_submitted: still in the composer"},
-		"error, no verdict":   {1, `{"success":false,"error":"session is not running"}`, 1, "session is not running"},
-		"no json":             {0, ``, 1, "no delivery verdict"},
-	}
-	for name, c := range cases {
-		t.Run(name, func(t *testing.T) {
-			r := newSendRig(t, "antigravity")
-			r.looked(0)
-			r.answer(c.exit, c.reply)
-			code, out, errOut := r.send(r.taskDir, r.msg)
-			said, silent := afterSummary(t, out), errOut
-			if c.code != 0 {
-				said, silent = errOut, afterSummary(t, out)
-			}
-			want := c.verdict
-			if c.code == 0 {
-				want = "landed"
-			}
-			if code != c.code || silent != "" || !strings.Contains(said, want) {
-				t.Fatalf("exit %d, want %d and %q: %q %q", code, c.code, want, out, errOut)
-			}
-			if c.code != 0 && !strings.Contains(said, "horde mail ring hm-") {
-				t.Errorf("expected horde mail ring hint on failed/uncertain mailbox send, got %q", said)
-			}
-			if want := []string{"-p personal session send --no-wait --json --message-file - sess-1"}; !slices.Equal(r.sends(), want) {
-				t.Errorf("calls %v, want %v", r.sends(), want)
-			}
-			if got := testkit.Read(t, filepath.Join(r.fake, "sent.txt")); !strings.HasPrefix(got, "horde mail hm-") {
-				t.Errorf("sent %q", got)
-			}
-			if got := testkit.ReadMailTexts(t, os.Getenv("HORDE_HOME"), "sess-1"); c.code == 0 && got != testkit.Read(t, r.msg) {
-				t.Errorf("mail text %q", got)
-			}
-			if row := r.onlyRow(); !strings.HasPrefix(row.SendID, "hm-") || !strings.Contains(row.Result, want) {
-				t.Errorf("row %+v", row)
-			}
-		})
-	}
+	t.Run("landed after mail read", func(t *testing.T) {
+		r := newSendRig(t, "antigravity")
+		r.looked(0)
+		r.agyPane("")
+		code, out, errOut := r.send(r.taskDir, r.msg)
+		if code != 0 || errOut != "" || !strings.Contains(afterSummary(t, out), "landed") {
+			t.Fatalf("exit %d: out=%q err=%q", code, out, errOut)
+		}
+		if len(r.sends()) != 0 {
+			t.Errorf("agent-deck session send must not be called: %v", r.sends())
+		}
+		if got := testkit.Read(t, filepath.Join(r.fake, "sent.txt")); !strings.HasPrefix(got, "horde mail hm-") {
+			t.Errorf("sent %q", got)
+		}
+		if got := testkit.ReadMailTexts(t, os.Getenv("HORDE_HOME"), "sess-1"); got != testkit.Read(t, r.msg) {
+			t.Errorf("mail text %q", got)
+		}
+		if row := r.onlyRow(); !strings.HasPrefix(row.SendID, "hm-") || !strings.Contains(row.Result, "landed") {
+			t.Errorf("row %+v", row)
+		}
+	})
+	t.Run("draft in box fails without typing", func(t *testing.T) {
+		r := newSendRig(t, "antigravity")
+		r.looked(0)
+		r.agyPane("my draft")
+		code, _, errOut := r.send(r.taskDir, r.msg)
+		if code != 1 || !strings.Contains(errOut, "the input box holds text") || !strings.Contains(errOut, "horde mail ring hm-") {
+			t.Fatalf("exit %d: err=%q", code, errOut)
+		}
+		if strings.Contains(testkit.Read(t, filepath.Join(r.fake, "tmux.log")), "send-keys") {
+			t.Errorf("must not send any key while draft is in box")
+		}
+		if row := r.onlyRow(); !strings.HasPrefix(row.SendID, "hm-") || !strings.Contains(row.Result, "failed: the input box holds text") {
+			t.Errorf("row %+v", row)
+		}
+	})
+	t.Run("still in box after Enter is uncertain", func(t *testing.T) {
+		r := newSendRig(t, "antigravity")
+		r.looked(0)
+		r.agyPane("")
+		testkit.Write(t, filepath.Join(r.fake, "enter.sh"), "")
+		testkit.Write(t, filepath.Join(r.fake, "keep"), "")
+		old := deck.AgyTiming
+		deck.AgyTiming.Render = 50 * time.Millisecond
+		defer func() { deck.AgyTiming = old }()
+		code, _, errOut := r.send(r.taskDir, r.msg)
+		if code != 1 || !strings.Contains(errOut, "uncertain:") || !strings.Contains(errOut, "horde mail ring hm-") {
+			t.Fatalf("exit %d: err=%q", code, errOut)
+		}
+		if row := r.onlyRow(); !strings.HasPrefix(row.SendID, "hm-") || !strings.Contains(row.Result, "uncertain:") {
+			t.Errorf("row %+v", row)
+		}
+	})
 }
 
 // Antigravity may start a new conversation after a session restart; non-pause messages carry the task's launch line in front
-// so the stop hook still knows the executor. Other tools, launch.txt itself, pauses, and missing launch.txt are unchanged.
+// on ONE line (no newline) so the stop hook still knows the executor. Other tools, launch.txt itself, pauses, and missing launch.txt are unchanged.
 func TestSendAntigravityPrefixesLaunchLine(t *testing.T) {
 	t.Run("fix round", func(t *testing.T) {
 		r := newSendRig(t, "antigravity")
 		r.looked(0)
-		r.answer(0, agyReply)
+		r.agyPane("")
 		launch := "Task SD-1: implement. Brief: " + filepath.Join(r.taskDir, "brief.md")
 		testkit.Write(t, filepath.Join(r.taskDir, "launch.txt"), launch+"\n")
 		code, out, errOut := r.send(r.taskDir, r.msg)
@@ -666,9 +688,13 @@ func TestSendAntigravityPrefixesLaunchLine(t *testing.T) {
 			t.Fatalf("exit %d: %s%s", code, out, errOut)
 		}
 		roundText := testkit.Read(t, r.msg)
-		wantPrefix := launch + "\n\nThe task goes on; a message from the lead:\n\nhorde mail hm-"
-		if got := testkit.Read(t, filepath.Join(r.fake, "sent.txt")); !strings.HasPrefix(got, wantPrefix) {
-			t.Errorf("sent %q, want prefix %q", got, wantPrefix)
+		wantPrefix := launch + " The task goes on; a message from the lead: horde mail hm-"
+		got := testkit.Read(t, filepath.Join(r.fake, "sent.txt"))
+		if !strings.HasPrefix(got, wantPrefix) || strings.Contains(got, "\n") {
+			t.Errorf("sent %q, want one-line prefix %q", got, wantPrefix)
+		}
+		if m := hooks.LaunchRe.FindStringSubmatch(got); m == nil || m[1] != "SD-1" {
+			t.Errorf("the stop hook does not know the executor by %q", got)
 		}
 		if got := testkit.ReadMailTexts(t, os.Getenv("HORDE_HOME"), "sess-1"); got != roundText {
 			t.Errorf("mail text %q, want %q", got, roundText)
@@ -680,21 +706,21 @@ func TestSendAntigravityPrefixesLaunchLine(t *testing.T) {
 	t.Run("launch line unchanged", func(t *testing.T) {
 		r := newSendRig(t, "antigravity")
 		r.looked(0)
-		r.answer(0, agyReply)
-		launchText := "Task SD-1: implement. Brief: " + filepath.Join(r.taskDir, "brief.md") + "\n"
-		testkit.Write(t, filepath.Join(r.taskDir, "launch.txt"), launchText)
+		r.agyPane("")
+		launchLine := "Task SD-1: implement. Brief: " + filepath.Join(r.taskDir, "brief.md")
+		testkit.Write(t, filepath.Join(r.taskDir, "launch.txt"), launchLine+"\n")
 		code, out, errOut := r.send(r.taskDir, "launch.txt")
 		if code != 0 {
 			t.Fatalf("exit %d: %s%s", code, out, errOut)
 		}
-		if got := testkit.Read(t, filepath.Join(r.fake, "sent.txt")); got != launchText {
-			t.Errorf("sent %q, want %q", got, launchText)
+		if got := testkit.Read(t, filepath.Join(r.fake, "sent.txt")); got != launchLine {
+			t.Errorf("sent %q, want %q", got, launchLine)
 		}
 	})
 	t.Run("without launch.txt", func(t *testing.T) {
 		r := newSendRig(t, "antigravity")
 		r.looked(0)
-		r.answer(0, agyReply)
+		r.agyPane("")
 		code, out, errOut := r.send(r.taskDir, r.msg)
 		if code != 0 {
 			t.Fatalf("exit %d: %s%s", code, out, errOut)
@@ -709,7 +735,7 @@ func TestSendAntigravityPrefixesLaunchLine(t *testing.T) {
 	t.Run("blank launch.txt", func(t *testing.T) {
 		r := newSendRig(t, "antigravity")
 		r.looked(0)
-		r.answer(0, agyReply)
+		r.agyPane("")
 		testkit.Write(t, filepath.Join(r.taskDir, "launch.txt"), "  \n\t\n")
 		code, out, errOut := r.send(r.taskDir, r.msg)
 		if code != 0 {
@@ -724,7 +750,7 @@ func TestSendAntigravityPrefixesLaunchLine(t *testing.T) {
 	})
 	t.Run("pause unchanged", func(t *testing.T) {
 		r := newSendRig(t, "antigravity")
-		r.answer(0, agyReply)
+		r.agyPane("")
 		launch := "Task SD-1: implement. Brief: " + filepath.Join(r.taskDir, "brief.md")
 		testkit.Write(t, filepath.Join(r.taskDir, "launch.txt"), launch+"\n")
 		code, out, errOut := r.send("--pause", r.taskDir)
@@ -1071,7 +1097,7 @@ func TestSendNoSwitch(t *testing.T) {
 			b, _ := json.Marshal([]map[string]string{{"id": "sess-1", "tool": c.tool, "status": "waiting", "status_source": "live", "tmux_session": "tm-1", "model": c.model}})
 			testkit.Write(t, filepath.Join(r.fake, "profile.json"), string(b))
 			if c.tool == "antigravity" {
-				r.answer(0, `{"delivery":"delivered"}`)
+				r.agyPane("")
 			}
 			args := append(slices.Clone(c.args), r.taskDir, r.fixRound(c.n, c.body))
 			if code, out, errOut := r.send(args...); code != 0 {
@@ -1285,7 +1311,7 @@ func TestSendLaunchLineSwitchesTransitionRecordsOn(t *testing.T) {
 		t.Run(c.tool, func(t *testing.T) {
 			r := newSendRig(t, c.tool)
 			if c.tool == "antigravity" {
-				r.answer(0, agyReply)
+				r.agyPane("")
 			}
 			launch := filepath.Join(r.taskDir, "launch.txt")
 			testkit.Write(t, launch, "Task SD-1: implement. Brief: "+filepath.Join(r.taskDir, "brief.md")+"\n")
