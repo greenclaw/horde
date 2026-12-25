@@ -39,12 +39,10 @@ const (
 
 // How long a queued send is asked about. agent-deck watches a typed message for two minutes before it settles it.
 // SendBusyAfter and SendBusyCheckEvery govern when horde send may stop waiting on a working executor's mailbox letter.
-// SendAgyBusyAfter exceeds antigravityState's 2-minute window so working implies a db/wal write after the ring.
 var (
 	SendPollEvery      = time.Second
 	SendPollLimit      = 5 * time.Minute
 	SendBusyAfter      = 30 * time.Second
-	SendAgyBusyAfter   = 2*time.Minute + time.Second
 	SendBusyCheckEvery = 10 * time.Second
 	SendNow            = time.Now
 )
@@ -540,8 +538,8 @@ func findSendExecutor(dir string) (sendExecutor, error) {
 }
 
 // sessionIsWorking reads the executor's state anew using horde status's own state rules (including Antigravity).
-// For Antigravity it also waits past SendAgyBusyAfter (>2m), refuses when AntigravityLimitNote reports an active
-// limit, and refuses when AntigravityActivityNote had to fall back to a guessed conversation (non-empty lookup note).
+// For Antigravity it also waits past agyWorkingWindow (so working implies a write after the ring), refuses when
+// AntigravityLimitNote reports an active limit, and refuses when AntigravityActivityNote had to guess (non-empty note).
 func sessionIsWorking(taskID string, sess deck.DeckSession, ringAt time.Time) bool {
 	row, err := readStatusProfileRow(sess)
 	if err != nil {
@@ -555,7 +553,7 @@ func sessionIsWorking(taskID string, sess deck.DeckSession, ringAt time.Time) bo
 		return false
 	}
 	if row.Tool == "antigravity" {
-		if !time.Now().After(ringAt.Add(SendAgyBusyAfter)) {
+		if !time.Now().After(ringAt.Add(agyWorkingWindow)) {
 			return false
 		}
 		if limit, _ := AntigravityLimitNote(row); limit != "" {

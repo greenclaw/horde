@@ -362,6 +362,10 @@ func AntigravityActivityNote(taskID string, r StatusProfileRow) (time.Time, agyL
 	return t, lk, err
 }
 
+// agyWorkingWindow is how long after a conversation db/wal write Antigravity counts as working in horde status
+// (and how long after a ring horde send waits before trusting that working means activity after the ring).
+var agyWorkingWindow = 2 * time.Minute
+
 func antigravityState(taskID string, r StatusProfileRow) (display, record string) {
 	mtime, lk, err := AntigravityActivityNote(taskID, r)
 	if err != nil {
@@ -372,7 +376,7 @@ func antigravityState(taskID string, r StatusProfileRow) (display, record string
 		age = 0
 	}
 	state := "idle"
-	if age <= 2*time.Minute {
+	if age <= agyWorkingWindow {
 		state = "working"
 	}
 	return fmt.Sprintf("%s (activity %s, %s ago%s)", state, mtime.Format(time.RFC3339), age.Round(time.Second), lk.note), state

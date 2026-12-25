@@ -17,10 +17,10 @@ import (
 
 func setBusyTimings(t *testing.T, poll, busyAfter, busyEvery, limit time.Duration) {
 	t.Helper()
-	op, oa, oagy, oe, ol := SendPollEvery, SendBusyAfter, SendAgyBusyAfter, SendBusyCheckEvery, SendPollLimit
-	SendPollEvery, SendBusyAfter, SendAgyBusyAfter, SendBusyCheckEvery, SendPollLimit = poll, busyAfter, busyAfter, busyEvery, limit
+	op, oa, oagy, oe, ol := SendPollEvery, SendBusyAfter, agyWorkingWindow, SendBusyCheckEvery, SendPollLimit
+	SendPollEvery, SendBusyAfter, agyWorkingWindow, SendBusyCheckEvery, SendPollLimit = poll, busyAfter, busyAfter, busyEvery, limit
 	t.Cleanup(func() {
-		SendPollEvery, SendBusyAfter, SendAgyBusyAfter, SendBusyCheckEvery, SendPollLimit = op, oa, oagy, oe, ol
+		SendPollEvery, SendBusyAfter, agyWorkingWindow, SendBusyCheckEvery, SendPollLimit = op, oa, oagy, oe, ol
 	})
 }
 
@@ -473,9 +473,31 @@ func TestSendBusyAntigravityDirect(t *testing.T) {
 		return r
 	}
 
+	touchAgyDB := func(t *testing.T, r *menuRig) {
+		t.Helper()
+		dbPath := filepath.Join(os.Getenv("HOME"), ".gemini", "antigravity-cli", "conversations", "conv-agy-1.db")
+		stop, done := make(chan struct{}), make(chan struct{})
+		t.Cleanup(func() { close(stop); <-done })
+		go func() {
+			defer close(done)
+			tk := time.NewTicker(40 * time.Millisecond)
+			defer tk.Stop()
+			for {
+				now := time.Now()
+				_ = os.Chtimes(dbPath, now, now)
+				select {
+				case <-stop:
+					return
+				case <-tk.C:
+				}
+			}
+		}()
+	}
+
 	t.Run("working exits early 0", func(t *testing.T) {
 		r := setupAgy(t, 10*time.Second)
-		setBusyTimings(t, 10*time.Millisecond, 200*time.Millisecond, 50*time.Millisecond, 3*time.Second)
+		touchAgyDB(t, r)
+		setBusyTimings(t, 10*time.Millisecond, 250*time.Millisecond, 50*time.Millisecond, 3*time.Second)
 		start := time.Now()
 		code, out, errOut := r.sendBusy(r.taskDir, r.msg)
 		elapsed := time.Since(start)
@@ -487,6 +509,20 @@ func TestSendBusyAntigravityDirect(t *testing.T) {
 		}
 		if row := r.lastRow(); row.Result != busyResult || row.Proven() {
 			t.Fatalf("row = %+v", row)
+		}
+	})
+
+	t.Run("activity shortly before ring and none after keeps long wait", func(t *testing.T) {
+		r := setupAgy(t, 10*time.Millisecond)
+		setBusyTimings(t, 10*time.Millisecond, 200*time.Millisecond, 50*time.Millisecond, 700*time.Millisecond)
+		start := time.Now()
+		code, _, errOut := r.sendBusy(r.taskDir, r.msg)
+		elapsed := time.Since(start)
+		if code != 1 || !strings.Contains(errOut, "uncertain: still submitted after") {
+			t.Fatalf("exit %d, err=%q, want 1 and uncertain: still submitted after", code, errOut)
+		}
+		if elapsed < 600*time.Millisecond {
+			t.Fatalf("elapsed = %s, expected long wait >= 700ms", elapsed)
 		}
 	})
 
@@ -506,9 +542,9 @@ func TestSendBusyAntigravityDirect(t *testing.T) {
 
 	t.Run("default agy wait blocks early exit inside 2m window", func(t *testing.T) {
 		r := setupAgy(t, 10*time.Second)
-		origAgy := SendAgyBusyAfter
+		origAgy := agyWorkingWindow
 		setBusyTimings(t, 10*time.Millisecond, 150*time.Millisecond, 50*time.Millisecond, 600*time.Millisecond)
-		SendAgyBusyAfter = origAgy // leave at default > 2m
+		agyWorkingWindow = origAgy // leave at default 2m
 		start := time.Now()
 		code, _, errOut := r.sendBusy(r.taskDir, r.msg)
 		elapsed := time.Since(start)
@@ -522,6 +558,7 @@ func TestSendBusyAntigravityDirect(t *testing.T) {
 
 	t.Run("active limit keeps long wait and exits 1", func(t *testing.T) {
 		r := setupAgy(t, 10*time.Second)
+		touchAgyDB(t, r)
 		home := os.Getenv("HOME")
 		logDir := filepath.Join(home, ".gemini", "antigravity-cli", "log")
 		if err := os.MkdirAll(logDir, 0o700); err != nil {
@@ -559,12 +596,13 @@ func TestSendBusyAntigravityDirect(t *testing.T) {
 
 	t.Run("empty row path falls back to sess.Path", func(t *testing.T) {
 		r := setupAgy(t, 10*time.Second)
+		touchAgyDB(t, r)
 		writeAgyIndex(t, r, "conv-agy-1", "Task MN-1")
 		// Drop both path and conversation_id from profile.json; all.json (sess.Path) still names the worktree.
 		r.setProfileRow(map[string]string{
 			"id": "sess-1", "tool": "antigravity", "status": "waiting", "status_source": "live", "tmux_session": "tm-1",
 		})
-		setBusyTimings(t, 10*time.Millisecond, 200*time.Millisecond, 50*time.Millisecond, 3*time.Second)
+		setBusyTimings(t, 10*time.Millisecond, 250*time.Millisecond, 50*time.Millisecond, 3*time.Second)
 		start := time.Now()
 		code, out, errOut := r.sendBusy(r.taskDir, r.msg)
 		elapsed := time.Since(start)
@@ -578,6 +616,7 @@ func TestSendBusyAntigravityDirect(t *testing.T) {
 
 	t.Run("untitled workspace guess keeps long wait and exits 1", func(t *testing.T) {
 		r := setupAgy(t, 10*time.Second)
+		touchAgyDB(t, r)
 		writeAgyIndex(t, r, "conv-agy-1", "unrelated reviewer session")
 		r.setProfileRow(map[string]string{
 			"id": "sess-1", "tool": "antigravity", "status": "waiting", "status_source": "live",
