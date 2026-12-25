@@ -98,8 +98,8 @@ func TestGateRegenOnAGoneBase(t *testing.T) {
 				t.Fatalf("unreadable origin, refused by the acceptance: %d %s", code, out)
 			}
 			testkit.Git(t, r.mainDir, "remote", "set-url", "origin", url)
-			if code, out, _ := r.gate(); code != 1 || !strings.Contains(out, "after the stop check at ") || !strings.Contains(out, "claim completion again") || strings.Contains(out, "once origin can be read") {
-				t.Fatalf("a readable origin accepts no more than before: %d %s", code, out)
+			if code, out, last := r.gate(); code != 3 || !strings.HasPrefix(last, "gate: lead decides (lead check smoke on "+head[:7]+": no result recorded;") || strings.Count(out, goneNote) != 1 {
+				t.Fatalf("a readable origin goes on after its regeneration merge: %d %s", code, out)
 			}
 			testkit.Git(t, r.mainDir, "remote", "set-url", "origin", filepath.Join(t.TempDir(), "gone.git"))
 			r.claim(time.Minute) // later than the gate's own merge, however slow the machine is: the gate's own check of the merge
@@ -123,6 +123,57 @@ func TestGateRegenOnAGoneBase(t *testing.T) {
 				t.Fatalf("rerun: %d %s", code, out)
 			}
 		})
+	}
+}
+
+// When the gate regenerates against origin/A while A is open, and A is then merged into main and deleted on origin,
+// the next gate run and gate --record do not treat the gone branch as an unreadable origin: regenHead checks the
+// remaining origin/A ref without fetching (horde ship fetches and checks the parent again) and proceeds.
+func TestGateRegenOnABaseDeletedAfterRegen(t *testing.T) {
+	gitIdentity(t)
+	r := newShipGateRig(t, shipOn+"Regenerable: gen.txt -> "+regenScript+"\nLead checks before ship: smoke\n")
+	bare := filepath.Join(t.TempDir(), "origin.git")
+	testkit.Git(t, r.mainDir, "clone", "-q", "--bare", r.mainDir, bare)
+	testkit.Git(t, r.mainDir, "remote", "add", "origin", bare)
+	clone, a := stackOn(t, r.mainDir, bare)
+	testkit.Git(t, r.worktree, "reset", "-q", "--hard", a)
+	r.commitInWorktree("b.txt", "b\n", "feat: b")
+	r.commitInWorktree("gen.txt", "regenerated\n", "feat: gen")
+	brief := filepath.Join(r.taskDir, "brief.md")
+	testkit.Write(t, brief, strings.Replace(testkit.Read(t, brief), "Base: main @ "+r.baseSHA, "Base: A @ "+a, 1))
+	r.baseSHA = a
+	r.claim(2 * time.Second)
+	// Move A ahead with a conflict in gen.txt and a new file a2.txt while A is still open on origin.
+	testkit.Git(t, clone, "checkout", "-q", "A")
+	commitFiles(t, clone, map[string]string{"gen.txt": "base\n", "a2.txt": "a2\n"}, "A moved")
+	testkit.Git(t, clone, "push", "-q", "origin", "A")
+	r.answered()
+	sends := filepath.Join(r.taskDir, "sends.jsonl")
+	testkit.Write(t, sends, regexp.MustCompile(`"at":"[^"]*"`).ReplaceAllString(testkit.Read(t, sends), `"at":"2026-01-02T03:04:05Z"`))
+	r.claim(0)
+	time.Sleep(1100 * time.Millisecond) // file dates come from the reflog, in whole seconds
+	claimed := r.headSHA
+	code, out, last := r.gate()
+	head := r.treeHead()
+	if code != 3 || !strings.Contains(out, "gate: regenerated gen.txt (merge of origin/A, "+head[:7]+")") ||
+		!strings.HasPrefix(last, "gate: lead decides (lead check smoke on "+head[:7]+": no result recorded;") {
+		t.Fatalf("first run: %d %s", code, out)
+	}
+	if rec, ok := r.regenJSON(); !ok || rec.Ref != "origin/A" || rec.From != claimed || rec.To != head {
+		t.Errorf("regen.json: %+v", rec)
+	}
+	// Now A is merged into origin/main and deleted on origin.
+	landA(t, r.mainDir, clone, "merge", nil)
+	code, out, last = r.gate()
+	if code != 3 || !strings.HasPrefix(last, "gate: lead decides (lead check smoke on "+head[:7]+": no result recorded;") || strings.Count(out, goneNote) != 1 {
+		t.Fatalf("rerun after A deleted: %d %s", code, out)
+	}
+	if code, out := r.record("smoke", "pass", "ok\n"); code != 0 || !strings.Contains(out, "gate: recorded smoke pass on "+claimed[:7]) {
+		t.Fatalf("record after A deleted: %d %s", code, out)
+	}
+	code, out, last = r.gate()
+	if code != 0 || last != "gate: shipped (pr:#7)" || strings.Count(out, goneNote) != 1 {
+		t.Fatalf("ship rerun after A deleted: %d %s", code, out)
 	}
 }
 

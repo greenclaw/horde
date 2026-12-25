@@ -62,6 +62,19 @@ func ReadStopCheck(dir string) (StopCheck, error) {
 	return sc, nil
 }
 
+// Accept runs the full --accept check (AcceptCheck plus ReportProblems) and prints its verdict to stdout, returning
+// the stop check it read and the exit code (0 when accepted, 1 otherwise). clock is false when the caller has already
+// proven the commit (for a regeneration merge proven by horde gate), so file times are not asked.
+func Accept(dir string, stdout, stderr io.Writer, clock bool) (StopCheck, int) {
+	sc, ap := AcceptCheck(dir, stderr, clock)
+	problems := append(ReportProblems(dir, nil, true, ""), ap...)
+	if len(problems) == 0 {
+		return sc, acceptVerdict(dir, stdout)
+	}
+	fmt.Fprintln(stdout, strings.Join(problems, "\n"))
+	return sc, 1
+}
+
 // AcceptCheck is what --accept adds: the stop hook must have checked this very report and not given up. It also
 // returns the stop check it read. clock is false at ship time: a rebase rewrites modification times, so there the
 // commit decides, not the clock.
