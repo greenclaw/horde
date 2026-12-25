@@ -44,7 +44,7 @@ func TestProfileSetAsksTheOwner(t *testing.T) {
 		bad                   map[string]string // value: the reason told
 		badOn                 map[string]string // refused only while the dispatcher is on
 	}{
-		{"Docker", "none", "clean-up acm-feature-task-*", "stop and remove",
+		{"Docker", "none", "clean-up acm-feature-task-*", "takes its unnamed volumes with it, for good",
 			map[string]string{"clean-up *": "bad pattern", "acm-*": "neither none nor", "clean-up task-*": "other projects"}, nil},
 		{"Post-accept paths", "none", "docs/**, *.md", "after acceptance",
 			map[string]string{"docs/[": "docs/[", "docs[/**": "docs[", "None": "None", "TODO": "TODO", "`docs/**`": "quotes"}, nil},

@@ -17,7 +17,7 @@ func TestMain(m *testing.M) {
 }
 
 // fakeSendDeck puts a fake agent-deck on PATH that writes session send args/stdin to args.log and stdin.txt,
-// and answers session send with a fixed send_id.
+// and answers session send with a fixed send_id and list --json with list.json (none: it fails).
 func fakeSendDeck(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -26,6 +26,7 @@ func fakeSendDeck(t *testing.T) string {
 		t.Fatal(err)
 	}
 	testkit.Executable(t, filepath.Join(bin, "agent-deck"), "#!/bin/sh\n"+
+		"case \"$*\" in *' list --json') cat \"$FAKE_DIR/list.json\"; exit ;; esac\n"+
 		"printf '%s\\n' \"$*\" > \"$FAKE_DIR/args.log\"\n"+
 		"cat > \"$FAKE_DIR/stdin.txt\"\n"+
 		"printf '{\"send_id\":\"send-1\"}\\n'\n")
@@ -34,7 +35,7 @@ func fakeSendDeck(t *testing.T) string {
 	return dir
 }
 
-func TestSendQueuedEscapesPastedContentTag(t *testing.T) {
+func TestEscapePastedContentTag(t *testing.T) {
 	cases := []struct {
 		name string
 		in   string
@@ -97,16 +98,10 @@ func TestSendQueuedEscapesPastedContentTag(t *testing.T) {
 		},
 	}
 
-	dir := fakeSendDeck(t)
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			id, err := SendQueued(DeckSession{ID: "sess-1", Profile: "personal", Tool: "claude"}, tc.in)
-			if err != nil || id != "send-1" {
-				t.Fatalf("SendQueued: id=%q err=%v", id, err)
-			}
-			got := testkit.Read(t, filepath.Join(dir, "stdin.txt"))
-			if got != tc.want {
-				t.Errorf("stdin:\ngot:  %q\nwant: %q", got, tc.want)
+			if got := EscapePastedContentTag(tc.in); got != tc.want {
+				t.Errorf("got:  %q\nwant: %q", got, tc.want)
 			}
 		})
 	}

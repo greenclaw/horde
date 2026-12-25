@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -517,14 +518,16 @@ func SendQueued(s DeckSession, msg string) (string, error) { return SendQueuedKe
 
 // SendQueuedKey is SendQueued with agent-deck's --idempotency-key when key is not empty: a repeat with the same key
 // and text returns the first send_id and types nothing (for 7 days after that send ends, a failed one included).
-// For Claude targets (s.Tool == "claude"), literal pasted_content tags are escaped as Claude Code stores them in its
-// transcript so agent-deck's transcript match succeeds; any caller-computed idempotency key stays unchanged.
+// The text goes as QueuedText gives it; any caller-computed idempotency key stays unchanged.
 func SendQueuedKey(s DeckSession, msg, key string) (string, error) {
+	return SendQueuedText(s, QueuedText(s, msg), key)
+}
+
+// SendQueuedText is SendQueuedKey for a text QueuedText already gave: it goes byte for byte, so what the caller kept of
+// it stays what the key stands for (a second QueuedText asks agent-deck again and may get another answer).
+func SendQueuedText(s DeckSession, msg, key string) (string, error) {
 	if s.Profile == "" {
 		return "", fmt.Errorf("agent-deck session %s: refused, its row names no profile", s.ID)
-	}
-	if s.Tool == "claude" {
-		msg = EscapePastedContentTag(msg)
 	}
 	args := DeckArgs(s.Profile, "session", "send", "--queue", "--json", "--message-file", "-")
 	if key != "" {
@@ -546,6 +549,62 @@ func SendQueuedKey(s DeckSession, msg, key string) (string, error) {
 	}
 	_ = json.Unmarshal(out.Bytes(), &r) // queued all the same: without an id its status check gives up and counts it
 	return r.SendID, nil
+}
+
+// QueuedText is msg as SendQueuedKey hands it to agent-deck for s: unchanged unless s is a Claude session. For Claude,
+// literal pasted_content tags are escaped as Claude Code stores them in its transcript, so agent-deck's transcript match
+// succeeds, and an empty line keeps the first row in the input box from standing right above a short one, which
+// agent-deck 1.16.47 can take for a menu and then withhold the Enter (2026-12-25). Where that line goes depends on
+// agent-deck's own first row "[agent-deck from:<id>]": before msg when the row will be there, else under msg's first
+// line. Never before msg without that row: agent-deck then does not know its own text in the box, and a numbered list
+// is refused on every screen. Not cured without that row: a first line that wraps in a narrow pane with a short tail.
+func QueuedText(s DeckSession, msg string) string {
+	if s.Tool != "claude" {
+		return msg
+	}
+	msg = EscapePastedContentTag(msg)
+	first, rest, _ := strings.Cut(msg, "\n")
+	if strings.TrimSpace(first) == "" || slashCommandRe.MatchString(first) { // a slash command stays one
+		return msg
+	}
+	if senderRow(s) {
+		return "\n" + msg
+	}
+	if second, _, _ := strings.Cut(rest, "\n"); strings.TrimSpace(second) == "" {
+		return msg
+	}
+	return first + "\n\n" + rest
+}
+
+// slashCommandRe is a first line Claude Code runs as a command; a path ("/tmp/x.md") is text.
+var slashCommandRe = regexp.MustCompile(`^\s*/[\w:-]+(\s|$)`)
+
+// senderRow says whether agent-deck will put its "[agent-deck from:<id>]" row on a send of this process to s, a Claude
+// session: the profile of s lists the caller as a claude or pi session, and s is another one. agent-deck also counts a
+// custom tool its config calls Claude-compatible; horde does not read that config, so such a caller gets no line for the
+// row. The environment's AGENTDECK_PROFILE says nothing: it is stale after a group moved. A listing that cannot tell
+// (it failed, or lacks s itself, as the empty one of a dispatcher's sandbox) counts as no row and is named on stderr,
+// without agent-deck's own words: they may name a path of another profile's side.
+func senderRow(s DeckSession) bool {
+	id := os.Getenv("AGENTDECK_INSTANCE_ID")
+	if id == "" || id == s.ID || s.Profile == "" { // no profile: the send refuses
+		return false
+	}
+	out, err := Run(".", DeckArgs(s.Profile, "list", "--json")...)
+	var rows []DeckSession
+	why := ""
+	switch {
+	case err != nil:
+		why = "the call failed"
+	case json.Unmarshal([]byte(out), &rows) != nil:
+		why = "its answer is not readable"
+	case !slices.ContainsFunc(rows, func(r DeckSession) bool { return r.ID == s.ID }):
+		why = "its answer does not hold the target"
+	default:
+		return slices.ContainsFunc(rows, func(r DeckSession) bool { return r.ID == id && (r.Tool == "claude" || r.Tool == "pi") })
+	}
+	fmt.Fprintf(os.Stderr, "horde: agent-deck -p %s list --json: %s, so the message to session %s is laid out as if agent-deck adds no sender row; if it stays in the input box, or agent-deck refuses its repeat as a different send, this is why\n", s.Profile, why, s.ID)
+	return false
 }
 
 const pastedContentTag = "pasted_content"

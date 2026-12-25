@@ -64,6 +64,62 @@ func (c dockerContainer) hasAnonymousVolume() bool {
 	})
 }
 
+// dockerUnnamedNote says what became of the unnamed volumes of the container id after its removal, which ended with
+// rmErr; "" when there is nothing to tell. It asks docker again instead of foretelling it: docker keeps one that another
+// container holds or that the container was given by its name, as compose does (probed 2026-12-25), and a removal that
+// failed can have deleted some.
+func dockerUnnamedNote(id string, containers []dockerContainer, rmErr error) string {
+	had := map[string]bool{}
+	for _, c := range containers {
+		for _, m := range c.Mounts {
+			if c.ID == id && m.Type == "volume" && dockerAnonRe.MatchString(m.Name) {
+				had[m.Name] = true
+			}
+		}
+	}
+	if len(had) == 0 {
+		return ""
+	}
+	volumes, err := dockerVolumeNames()
+	if err != nil {
+		return "its unnamed volumes may be gone for good: docker did not list the volumes after the removal"
+	}
+	var left []string
+	for _, v := range volumes {
+		if had[v.Name] {
+			left = append(left, v.Name)
+		}
+	}
+	var notes []string
+	add := func(n int, what string) {
+		if n == 1 {
+			notes = append(notes, "1 unnamed volume "+what)
+		} else if n > 1 {
+			notes = append(notes, fmt.Sprintf("%d unnamed volumes %s", n, what))
+		}
+	}
+	add(len(had)-len(left), "removed for good")
+	free := func(now []dockerContainer) int { // how many of left no other container holds
+		return len(slices.DeleteFunc(slices.Clone(left), func(v string) bool {
+			return slices.ContainsFunc(now, func(c dockerContainer) bool { return c.ID != id && c.hasVolume(v) })
+		}))
+	}
+	var said dockerSaid
+	switch {
+	case len(left) == 0 || errors.As(rmErr, &said): // docker refused: what is left stays with the container
+	case rmErr != nil: // a timeout: docker may still be at it, so it is not asked for the containers again
+		add(free(containers), "may still go for good: docker gave no answer")
+	default:
+		now, err := dockerContainers()
+		if err != nil {
+			add(len(left), "left behind, docker did not say whether a container holds it")
+			break
+		}
+		add(free(now), "left behind, held by no container")
+	}
+	return strings.Join(notes, ", ")
+}
+
 func (c dockerContainer) onNetwork(n dockerNamed) bool {
 	for name, at := range c.NetworkSettings.Networks {
 		if name == n.Name || at.NetworkID == n.ID {
@@ -101,8 +157,9 @@ type dockerTarget struct {
 
 // runDocker handles `horde docker list | stop <container>... | remove <container, image name:tag, volume or network>...`
 // (open to a dispatcher via `horde docker *` in beckExcluded; raw docker stays sandboxed). It operates on the cwd's
-// repository (with HORDE_BECK_REPO set, only that one), checks all names before the first change, never passes force,
-// volume or prune flags, and records every stop and remove (refused ones too) in <data dir>/beck/log.jsonl via dockerLog.
+// repository (with HORDE_BECK_REPO set, only that one), checks all names before the first change, never passes force
+// or prune flags (-v only with a container: its unnamed volumes go too), and records every stop and remove (refused ones
+// too) in <data dir>/beck/log.jsonl via dockerLog.
 func runDocker(args []string, stdout, stderr io.Writer) int {
 	if !(len(args) == 1 && args[0] == "list" || len(args) > 1 && (args[0] == "stop" || args[0] == "remove")) {
 		fmt.Fprintln(stderr, dockerUsage)
@@ -183,7 +240,16 @@ func dockerDo(main, verb string, names []string, stdout io.Writer) (notes []stri
 		targets = append(targets, t)
 	}
 	for i, t := range targets {
-		if err := dockerAct(patterns, verb, t); err != nil {
+		err := dockerAct(patterns, verb, t)
+		note := ""
+		if verb == "remove" && t.kind == "container" {
+			note = dockerUnnamedNote(t.id, st.containers, err)
+		}
+		if err != nil {
+			if note != "" {
+				notes = append(notes, t.name+": "+note)
+				fmt.Fprintln(stdout, "docker:", t.name+": "+note)
+			}
 			why := fmt.Sprintf("failed %s: %v", t.name, err)
 			if i > 0 {
 				why += "; done: " + strings.Join(names[:i], ", ")
@@ -193,8 +259,10 @@ func dockerDo(main, verb string, names []string, stdout io.Writer) (notes []stri
 			}
 			return notes, errors.New(why)
 		}
+		if verb == "remove" && t.kind == "container" { // it holds no volume any more when the next one goes
+			st.containers = slices.DeleteFunc(st.containers, func(c dockerContainer) bool { return c.ID == t.id })
+		}
 		done := map[string]string{"stop": "stopped ", "remove": "removed "}[verb] + t.name
-		note := ""
 		switch {
 		case t.kind == "volume": // nothing brings its data back
 			note = "volume removed for good"
@@ -388,9 +456,11 @@ func dockerEndpoints(t dockerTarget) error {
 	return nil
 }
 
-// dockerAct acts on the id that was checked, so a name taken over in between redirects nothing, and never with force,
-// volumes or prune flags (`rmi --no-prune`): docker's own refusal stands. It re-checks stopped-container use on networks
-// and image names before removal; an image with other names goes by name, and a volume must match its checked CreatedAt.
+// dockerAct acts on the id that was checked, so a name taken over in between redirects nothing, and never with force
+// or prune flags (`rmi --no-prune`): docker's own refusal stands. Only a container goes with -v: docker then deletes its
+// unnamed volumes that no other container holds and keeps the named ones (probed 2026-12-25). It re-checks
+// stopped-container use on networks and image names before removal; an image with other names goes by name, and a volume
+// must match its checked CreatedAt.
 // Docker's error text (dockerSaid) is withheld on non-container removals because it can name another project's container.
 func dockerAct(patterns []string, verb string, t dockerTarget) error {
 	var err error
@@ -398,7 +468,7 @@ func dockerAct(patterns []string, verb string, t dockerTarget) error {
 	case verb == "stop":
 		_, err = dockerRun(dockerStopLimit, "container", "stop", t.id)
 	case t.kind == "container":
-		_, err = dockerRun(dockerLimit, "container", "rm", t.id)
+		_, err = dockerRun(dockerLimit, "container", "rm", "-v", t.id) // its unnamed volumes too (owner, 2026-12-25)
 	case t.kind == "volume":
 		created, lerr := dockerVolumeCreated(t.name)
 		if lerr != nil {
@@ -545,11 +615,15 @@ func dockerRead(verb string) (st dockerState, err error) {
 	if st.images, err = dockerImageNames(); err != nil || verb == "stop" {
 		return st, err
 	}
-	if st.volumes, err = dockerRows(func(v dockerNamed) bool { return v.Name != "" }, "volume", "ls"); err != nil {
+	if st.volumes, err = dockerVolumeNames(); err != nil {
 		return st, err
 	}
 	st.networks, err = dockerRows(func(n dockerNamed) bool { return n.ID != "" && n.Name != "" }, "network", "ls", "--no-trunc")
 	return st, err
+}
+
+func dockerVolumeNames() ([]dockerNamed, error) {
+	return dockerRows(func(v dockerNamed) bool { return v.Name != "" }, "volume", "ls")
 }
 
 // dockerImageNames are the names of all images, one row each, untagged images included (-a: docker 29 hides them).

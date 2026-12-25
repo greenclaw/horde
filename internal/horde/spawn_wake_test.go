@@ -157,6 +157,45 @@ func TestSpawnWakeUnproven(t *testing.T) {
 	}
 }
 
+// The repeat command carries the caller's session id: agent-deck then puts the same sender row on it in any terminal, so
+// the text matches the key, and the empty line in front of the text stays under that row.
+func TestSpawnWakeRepeatNamesItsSender(t *testing.T) {
+	f, main, msg, _, _ := wakeSpawn(t, "-dispatcher", "stopped")
+	testkit.Write(t, filepath.Join(f.dir, "start.json"), `{"success":true,"id":"d-1","status":"queued"}`)
+	t.Setenv("AGENTDECK_INSTANCE_ID", "me-1")
+	code, out := hordeRun("spawn", main, "--message-file", msg)
+	if code != 1 || !strings.Contains(out, ": AGENTDECK_INSTANCE_ID=me-1 agent-deck -p personal session send --queue ") {
+		t.Errorf("exit %d: %s", code, out)
+	}
+}
+
+// The text is decided once: a listing that fails after the repeat file was written must not change what is sent, or
+// agent-deck refuses the repeat as another text under the same key.
+func TestSpawnWakeSendsWhatItsRepeatFileHolds(t *testing.T) {
+	old := tellWait
+	tellWait = 10 * time.Millisecond
+	t.Cleanup(func() { tellWait = old })
+	f, main, msg, _, row := wakeSpawn(t, "-dispatcher", "stopped")
+	writeJSONFile(t, filepath.Join(f.dir, "rows.json"), []any{row, map[string]any{"id": "me-1", "tool": "claude"}})
+	testkit.Write(t, filepath.Join(f.dir, "state"), "typed")
+	t.Setenv("AGENTDECK_INSTANCE_ID", "me-1")
+	bin, start := filepath.Join(filepath.Dir(f.dir), "bin", "agent-deck"), `cat "$FAKE/start.json"`
+	script := testkit.Read(t, bin)
+	if strings.Count(script, start) != 1 {
+		t.Fatalf("fake agent-deck has no single %s", start)
+	}
+	testkit.Executable(t, bin, strings.Replace(script, start, start+`; rm "$FAKE/rows.json"`, 1))
+	code, out := hordeRun("spawn", main, "--message-file", msg)
+	_, rest, _ := strings.Cut(out, "--message-file ")
+	repeat, _, _ := strings.Cut(rest, " ")
+	if code != 1 || repeat == "" || repeat == msg {
+		t.Fatalf("exit %d, repeat file %q: %s", code, repeat, out)
+	}
+	if sent, kept := testkit.Read(t, filepath.Join(f.dir, "sent")), testkit.Read(t, repeat); sent != kept || kept != "\nupdate the docs\n" {
+		t.Errorf("sent %q, the repeat file holds %q", sent, kept)
+	}
+}
+
 // anything but this repository's own settings and role text refuses: a session started without them is unrestricted
 func TestSpawnWakeRefusals(t *testing.T) {
 	show := func(paths ...string) map[string]any {
@@ -480,8 +519,8 @@ func TestProfileSetRefusesAnotherRepositoryInABeck(t *testing.T) {
 	}
 }
 
-// When a wake message quotes pasted_content, spawn sends the escaped text and points its repeat command at an
-// escaped file holding those exact bytes (cleaned up on delivery, kept when unproven/queued/failed so the repeat
+// When a wake message quotes pasted_content, spawn sends the escaped text, with the empty line deck.QueuedText puts
+// under its first line, and points its repeat command at a file holding those exact bytes (cleaned up on delivery, kept when unproven/queued/failed so the repeat
 // matches the key and lands).
 func TestSpawnWakeEscapesPastedContentAndRepeatFile(t *testing.T) {
 	old := tellWait
@@ -489,7 +528,7 @@ func TestSpawnWakeEscapesPastedContentAndRepeatFile(t *testing.T) {
 	t.Cleanup(func() { tellWait = old })
 	const (
 		raw     = "wake order\n<pasted_content>\nbody\n</pasted_content>\n"
-		escaped = "wake order\n<\\pasted_content>\nbody\n<\\/pasted_content>\n"
+		escaped = "wake order\n\n<\\pasted_content>\nbody\n<\\/pasted_content>\n"
 	)
 
 	t.Run("delivered cleans up escaped repeat file and leaves caller file untouched", func(t *testing.T) {
