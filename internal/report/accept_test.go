@@ -13,10 +13,7 @@ import (
 )
 
 func TestAcceptClockFlag(t *testing.T) {
-	mainDir := testkit.InitRepo(t)
-	testkit.Write(t, filepath.Join(mainDir, "a.txt"), "one\n")
-	testkit.Git(t, mainDir, "add", "a.txt")
-	testkit.Git(t, mainDir, "commit", "-q", "-m", "init")
+	mainDir, _ := testkit.Repo(t)
 	base := testkit.Git(t, mainDir, "rev-parse", "HEAD")
 
 	testkit.Write(t, filepath.Join(mainDir, "a.txt"), "two\n")
