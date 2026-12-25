@@ -17,7 +17,7 @@ const dkIdle, dkTwo = "sha256:idle", "sha256:two" // image ids
 
 // dockerFake is a repository whose profile has value under Docker (no key when ""), the working directory in it, and a
 // fake docker on PATH: it logs every call to calls, answers the reads from files and fails the call that starts with the
-// text before "|" in fail. images.2, when a test writes it, answers every image listing after the first.
+// text before "|" in fail. volumes.<id>, when a test writes it, are the volumes once that container is removed. images.2, when a test writes it, answers every image listing after the first.
 func dockerFake(t *testing.T, value string) (fake, main string) {
 	t.Helper()
 	text := "# p\n"
@@ -60,6 +60,7 @@ func dockerFake(t *testing.T, value string) (fake, main string) {
 	testkit.Executable(t, filepath.Join(bin, "docker"), `#!/bin/sh
 cd "$FAKE_DOCKER" || exit 9
 echo "$*" >> calls
+if [ "$1 $2" = 'container rm' ] && [ -f "volumes.$4" ]; then mv "volumes.$4" volumes; fi
 if [ -f fail ]; then
   what=$(cut -d'|' -f1 fail)
   case "$*" in "$what"*) cut -d'|' -f2 fail >&2; echo second line >&2; exit 1;; esac
@@ -655,49 +656,63 @@ func TestDockerStopOfAutoRemoved(t *testing.T) {
 	}
 }
 
-// A container's unnamed volumes go with it. docker keeps a named one, one that another container holds, and one that the
-// container mounts by its name, and takes one of --volumes-from with its last holder (probed 2026-12-25).
+// A container's unnamed volumes go with it; what docker kept (a named one, one that another container holds, one mounted
+// by its name; probed 2026-12-25) is not reported: the volumes left are read after the removal, a failed one too.
 func TestDockerRemoveTakesUnnamedVolumes(t *testing.T) {
 	a, b := strings.Repeat("0a", 32), strings.Repeat("1b", 32)
-	stopped := map[string]any{"Running": false}
+	const held = "- shop-task-1_held"
+	all := dockerNames("- "+a, "- "+b, held)
+	old, web := "container rm -v c0old", "container rm -v c0web"
 	for _, c := range []struct {
-		name  string
-		setup func(cs []map[string]any)
-		args  []string
-		calls []string
-		notes []string // of the answer and the log row, in order
+		name     string
+		old, web []any             // mounts
+		after    map[string]string // docker's volumes after the removal of the container with this id
+		fail     bool
+		args     []string
+		calls    []string
+		notes    []string // of the answer and the log row, in order
 	}{
-		{"unnamed and named", func(cs []map[string]any) { cs[1]["Mounts"] = dockerVolumes(a, "shop-task-1_held") },
-			[]string{"shop-old"}, []string{"container rm -v c0old"}, []string{"shop-old: 1 unnamed volume removed for good"}},
-		{"two unnamed", func(cs []map[string]any) { cs[1]["Mounts"] = dockerVolumes(a, b) },
-			[]string{"shop-old"}, []string{"container rm -v c0old"}, []string{"shop-old: 2 unnamed volumes removed for good"}},
-		{"named only", func([]map[string]any) {}, []string{"shop-old"}, []string{"container rm -v c0old"}, nil},
-		{"held by another", func(cs []map[string]any) { cs[1]["Mounts"], cs[2]["Mounts"] = dockerVolumes(a, b), dockerVolumes(a) },
-			[]string{"shop-old"}, []string{"container rm -v c0old"}, []string{"shop-old: 1 unnamed volume removed for good"}},
-		{"mounted by its name", func(cs []map[string]any) {
-			cs[1]["Mounts"] = dockerVolumes(a, b)
-			cs[1]["HostConfig"] = map[string]any{"Binds": []string{a + ":/data"}, "Mounts": []any{map[string]string{"Type": "volume", "Source": b}}}
-		}, []string{"shop-old"}, []string{"container rm -v c0old"}, nil},
-		{"shared by two that both go", func(cs []map[string]any) {
-			cs[0]["State"], cs[0]["Mounts"], cs[1]["Mounts"] = stopped, dockerVolumes(a), dockerVolumes(a)
-		}, []string{"shop-old", "shop-web-1"}, []string{"container rm -v c0old", "container rm -v c0web"}, []string{"shop-web-1: 1 unnamed volume removed for good"}},
+		{"unnamed and named", dockerVolumes(a, "shop-task-1_held"), nil, map[string]string{"c0old": dockerNames("- "+b, held)}, false,
+			[]string{"shop-old"}, []string{old}, []string{"shop-old: 1 unnamed volume removed for good"}},
+		{"two unnamed, none left", dockerVolumes(a, b), nil, map[string]string{"c0old": ""}, false,
+			[]string{"shop-old"}, []string{old}, []string{"shop-old: 2 unnamed volumes removed for good"}},
+		{"named only", dockerVolumes("shop-task-1_held"), nil, nil, false, []string{"shop-old"}, []string{old}, nil},
+		{"docker kept it", dockerVolumes(a), nil, nil, false, []string{"shop-old"}, []string{old}, nil},
+		{"shared by two that both go", dockerVolumes(a), dockerVolumes(a), map[string]string{"c0web": dockerNames("- "+b, held)}, false,
+			[]string{"shop-old", "shop-web-1"}, []string{old, web}, []string{"shop-web-1: 1 unnamed volume removed for good"}},
+		{"failed after the volume went", dockerVolumes(a), nil, map[string]string{"c0old": dockerNames("- "+b, held)}, true,
+			[]string{"shop-old"}, []string{old}, []string{"shop-old: 1 unnamed volume removed for good"}},
+		{"failed, volume still there", dockerVolumes(a), nil, nil, true, []string{"shop-old"}, []string{old}, nil},
+		{"volumes unreadable after", dockerVolumes(a), nil, map[string]string{"c0old": "{}\n"}, false,
+			[]string{"shop-old"}, []string{old}, []string{"shop-old: its unnamed volumes may be gone for good: docker did not list the volumes after the removal"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			fake, _ := dockerFake(t, "clean-up shop-*") // no task pattern needed
-			dockerEdit(t, fake, c.setup)
+			testkit.Write(t, filepath.Join(fake, "volumes"), all)
+			dockerEdit(t, fake, func(cs []map[string]any) {
+				cs[1]["Mounts"], cs[0]["Mounts"], cs[0]["State"] = c.old, c.web, map[string]any{"Running": false}
+			})
+			for id, text := range c.after {
+				testkit.Write(t, filepath.Join(fake, "volumes."+id), text)
+			}
+			result := "done"
+			if c.fail {
+				testkit.Write(t, filepath.Join(fake, "fail"), "container rm|Error: driver failed\n")
+				result = "failed shop-old: Error: driver failed"
+			}
 			code, out := docker(append([]string{"remove"}, c.args...)...)
-			if code != 0 || strings.Count(out, "unnamed") != len(c.notes) || strings.Contains(out, a) || strings.Contains(out, b) {
+			if (code != 0) != c.fail || strings.Count(out, "unnamed") != len(c.notes) || strings.Contains(out, a) || strings.Contains(out, b) {
 				t.Errorf("exit %d: %s", code, out)
 			}
 			for _, n := range c.notes {
-				if !strings.Contains(out, "docker: removed "+n+"\n") {
+				if !strings.Contains(out, n+"\n") {
 					t.Errorf("answer lacks %q: %s", n, out)
 				}
 			}
 			if _, changes := dockerCalls(t, fake); !slices.Equal(changes, c.calls) {
 				t.Errorf("calls %q, want %q", changes, c.calls)
 			}
-			if rows := dockerLogRows(t); len(rows) != 1 || rows[0].Result != strings.Join(append([]string{"done"}, c.notes...), "; ") {
+			if rows := dockerLogRows(t); len(rows) != 1 || rows[0].Result != strings.Join(append([]string{result}, c.notes...), "; ") {
 				t.Errorf("log %+v", rows)
 			}
 		})

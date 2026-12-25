@@ -46,12 +46,8 @@ type dockerContainer struct {
 		Status  string
 		Running bool // true while paused or restarting too
 	}
-	Config     struct{ Image string }
-	HostConfig struct {
-		AutoRemove bool                            // docker run --rm
-		Binds      []string                        // <volume or path>:<target>
-		Mounts     []struct{ Type, Source string } // those of --mount
-	}
+	Config          struct{ Image string }
+	HostConfig      struct{ AutoRemove bool } // docker run --rm
 	Mounts          []struct{ Type, Name string }
 	NetworkSettings struct {
 		Networks map[string]struct{ NetworkID string } // by network name; the id is empty before the first start
@@ -68,27 +64,35 @@ func (c dockerContainer) hasAnonymousVolume() bool {
 	})
 }
 
-// mountsByName tells whether the container was given the volume by its name: docker keeps such a volume, an unnamed one
-// too, when the container goes (probed 2026-12-25).
-func (c dockerContainer) mountsByName(volume string) bool {
-	return slices.ContainsFunc(c.HostConfig.Binds, func(b string) bool { return strings.HasPrefix(b, volume+":") }) ||
-		slices.ContainsFunc(c.HostConfig.Mounts, func(m struct{ Type, Source string }) bool { return m.Type == "volume" && m.Source == volume })
-}
-
-// dockerUnnamedGone counts the unnamed volumes docker deletes with the container id, for good: those no other container holds.
-func dockerUnnamedGone(id string, containers []dockerContainer) (n int) {
+// dockerUnnamedGone says how many unnamed volumes of the container id went for good, "" when none did. It asks docker again
+// after the removal instead of foretelling it: docker keeps one that another container holds or that the container was given
+// by its name (probed 2026-12-25), and a removal that failed can have deleted some.
+func dockerUnnamedGone(id string, containers []dockerContainer) string {
+	gone := map[string]bool{}
 	for _, c := range containers {
-		if c.ID != id {
-			continue
-		}
 		for _, m := range c.Mounts {
-			if m.Type == "volume" && dockerAnonRe.MatchString(m.Name) && !c.mountsByName(m.Name) &&
-				!slices.ContainsFunc(containers, func(o dockerContainer) bool { return o.ID != id && o.hasVolume(m.Name) }) {
-				n++
+			if c.ID == id && m.Type == "volume" && dockerAnonRe.MatchString(m.Name) {
+				gone[m.Name] = true
 			}
 		}
 	}
-	return n
+	if len(gone) == 0 {
+		return ""
+	}
+	left, err := dockerVolumeNames()
+	if err != nil {
+		return "its unnamed volumes may be gone for good: docker did not list the volumes after the removal"
+	}
+	for _, v := range left {
+		delete(gone, v.Name)
+	}
+	switch len(gone) {
+	case 0:
+		return ""
+	case 1:
+		return "1 unnamed volume removed for good"
+	}
+	return fmt.Sprintf("%d unnamed volumes removed for good", len(gone))
 }
 
 func (c dockerContainer) onNetwork(n dockerNamed) bool {
@@ -211,7 +215,16 @@ func dockerDo(main, verb string, names []string, stdout io.Writer) (notes []stri
 		targets = append(targets, t)
 	}
 	for i, t := range targets {
-		if err := dockerAct(patterns, verb, t); err != nil {
+		err := dockerAct(patterns, verb, t)
+		note := ""
+		if verb == "remove" && t.kind == "container" {
+			note = dockerUnnamedGone(t.id, st.containers)
+		}
+		if err != nil {
+			if note != "" {
+				notes = append(notes, t.name+": "+note)
+				fmt.Fprintln(stdout, "docker:", t.name+": "+note)
+			}
 			why := fmt.Sprintf("failed %s: %v", t.name, err)
 			if i > 0 {
 				why += "; done: " + strings.Join(names[:i], ", ")
@@ -222,20 +235,9 @@ func dockerDo(main, verb string, names []string, stdout io.Writer) (notes []stri
 			return notes, errors.New(why)
 		}
 		done := map[string]string{"stop": "stopped ", "remove": "removed "}[verb] + t.name
-		note := ""
 		switch {
 		case t.kind == "volume": // nothing brings its data back
 			note = "volume removed for good"
-		case verb == "remove" && t.kind == "container":
-			switch n := dockerUnnamedGone(t.id, st.containers); n {
-			case 0:
-			case 1:
-				note = "1 unnamed volume removed for good"
-			default:
-				note = fmt.Sprintf("%d unnamed volumes removed for good", n)
-			}
-			// it holds no volume any more when the next one goes
-			st.containers = slices.DeleteFunc(st.containers, func(c dockerContainer) bool { return c.ID == t.id })
 		case verb == "stop" && t.autoRemove:
 			note = "started with --rm, so docker removes the container too"
 		}
@@ -428,9 +430,9 @@ func dockerEndpoints(t dockerTarget) error {
 
 // dockerAct acts on the id that was checked, so a name taken over in between redirects nothing, and never with force
 // or prune flags (`rmi --no-prune`): docker's own refusal stands. Only a container goes with -v: docker then deletes its
-// unnamed volumes that no other container holds and keeps the named ones (probed 2026-12-25). It re-checks stopped-container use on
-// networks and image names before removal; an image with other names goes by name, and a volume must match its checked
-// CreatedAt.
+// unnamed volumes that no other container holds and keeps the named ones (probed 2026-12-25). It re-checks
+// stopped-container use on networks and image names before removal; an image with other names goes by name, and a volume
+// must match its checked CreatedAt.
 // Docker's error text (dockerSaid) is withheld on non-container removals because it can name another project's container.
 func dockerAct(patterns []string, verb string, t dockerTarget) error {
 	var err error
@@ -585,11 +587,15 @@ func dockerRead(verb string) (st dockerState, err error) {
 	if st.images, err = dockerImageNames(); err != nil || verb == "stop" {
 		return st, err
 	}
-	if st.volumes, err = dockerRows(func(v dockerNamed) bool { return v.Name != "" }, "volume", "ls"); err != nil {
+	if st.volumes, err = dockerVolumeNames(); err != nil {
 		return st, err
 	}
 	st.networks, err = dockerRows(func(n dockerNamed) bool { return n.ID != "" && n.Name != "" }, "network", "ls", "--no-trunc")
 	return st, err
+}
+
+func dockerVolumeNames() ([]dockerNamed, error) {
+	return dockerRows(func(v dockerNamed) bool { return v.Name != "" }, "volume", "ls")
 }
 
 // dockerImageNames are the names of all images, one row each, untagged images included (-a: docker 29 hides them).
