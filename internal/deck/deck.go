@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -552,25 +553,39 @@ func SendQueuedKey(s DeckSession, msg, key string) (string, error) {
 // agent-deck's own first row "[agent-deck from:<id>]": before msg when the row will be there, else under msg's first
 // line. Never before msg without that row: agent-deck then does not know its own text in the box, and a numbered list
 // is refused on every screen.
-//
-// ponytail: agent-deck writes the row for a caller its target's profile lists as a Claude session; the caller's own
-// environment stands for that listing. Ask for the listing if callers of another tool begin to send lists.
 func QueuedText(s DeckSession, msg string) string {
 	if s.Tool != "claude" {
 		return msg
 	}
 	msg = EscapePastedContentTag(msg)
 	first, rest, _ := strings.Cut(msg, "\n")
-	if strings.TrimSpace(first) == "" || strings.HasPrefix(strings.TrimSpace(first), "/") { // a slash command stays one
+	if strings.TrimSpace(first) == "" || slashCommandRe.MatchString(first) { // a slash command stays one
 		return msg
 	}
-	if id := os.Getenv("AGENTDECK_INSTANCE_ID"); id != "" && id != s.ID && os.Getenv("AGENTDECK_PROFILE") == s.Profile {
+	if senderRow(s) {
 		return "\n" + msg
 	}
 	if second, _, _ := strings.Cut(rest, "\n"); strings.TrimSpace(second) == "" {
 		return msg
 	}
 	return first + "\n\n" + rest
+}
+
+// slashCommandRe is a first line Claude Code runs as a command; a path ("/tmp/x.md") is text.
+var slashCommandRe = regexp.MustCompile(`^\s*/[\w:-]+(\s|$)`)
+
+// senderRow says whether agent-deck will put its "[agent-deck from:<id>]" row on a send of this process to s, by
+// agent-deck's own rule: the profile of s lists the caller as a Claude session, and s is another one. The environment's
+// AGENTDECK_PROFILE says nothing: it is stale after a group moved. An unreadable listing counts as no row.
+func senderRow(s DeckSession) bool {
+	id := os.Getenv("AGENTDECK_INSTANCE_ID")
+	if id == "" || id == s.ID {
+		return false
+	}
+	out, err := Run(".", DeckArgs(s.Profile, "list", "--json")...)
+	var rows []DeckSession
+	return err == nil && json.Unmarshal([]byte(out), &rows) == nil &&
+		slices.ContainsFunc(rows, func(r DeckSession) bool { return r.ID == id && r.Tool == "claude" })
 }
 
 const pastedContentTag = "pasted_content"

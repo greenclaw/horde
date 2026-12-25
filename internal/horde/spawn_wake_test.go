@@ -157,6 +157,18 @@ func TestSpawnWakeUnproven(t *testing.T) {
 	}
 }
 
+// The repeat command carries the caller's session id: agent-deck then puts the same sender row on it in any terminal, so
+// the text matches the key, and the empty line in front of the text stays under that row.
+func TestSpawnWakeRepeatNamesItsSender(t *testing.T) {
+	f, main, msg, _, _ := wakeSpawn(t, "-dispatcher", "stopped")
+	testkit.Write(t, filepath.Join(f.dir, "start.json"), `{"success":true,"id":"d-1","status":"queued"}`)
+	t.Setenv("AGENTDECK_INSTANCE_ID", "me-1")
+	code, out := hordeRun("spawn", main, "--message-file", msg)
+	if code != 1 || !strings.Contains(out, ": AGENTDECK_INSTANCE_ID=me-1 agent-deck -p personal session send --queue ") {
+		t.Errorf("exit %d: %s", code, out)
+	}
+}
+
 // anything but this repository's own settings and role text refuses: a session started without them is unrestricted
 func TestSpawnWakeRefusals(t *testing.T) {
 	show := func(paths ...string) map[string]any {

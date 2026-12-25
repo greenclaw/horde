@@ -1,6 +1,7 @@
 package deck
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -12,7 +13,8 @@ import (
 func TestSendQueuedKeepsAnEmptyLineUnderTheFirstRow(t *testing.T) {
 	const tell = "[horde tell from lead]"
 	dir := fakeSendDeck(t)
-	for _, c := range []struct{ name, id, profile, tool, in, want string }{
+	const mine, other = `[{"id":"me","tool":"claude"}]`, `[{"id":"x","tool":"claude"}]`
+	for _, c := range []struct{ name, id, list, tool, in, want string }{
 		{"no sender: under the first line", "", "", "claude", tell + "\nshort\nmore", tell + "\n\nshort\nmore"},
 		{"no sender: one line", "", "", "claude", "one line", "one line"},
 		{"no sender: one line and its newline", "", "", "claude", "one line\n", "one line\n"},
@@ -20,18 +22,27 @@ func TestSendQueuedKeepsAnEmptyLineUnderTheFirstRow(t *testing.T) {
 		{"no sender: a line of blanks", "", "", "claude", tell + "\n \nshort", tell + "\n \nshort"},
 		{"no sender: CRLF there already", "", "", "claude", tell + "\r\n\r\nshort", tell + "\r\n\r\nshort"},
 		{"no sender: starts with one", "", "", "claude", "\nfirst\nshort", "\nfirst\nshort"},
-		{"sender: under agent-deck's row", "me", "personal", "claude", tell + "\nshort", "\n" + tell + "\nshort"},
-		{"sender: one line", "me", "personal", "claude", "one line", "\none line"},
-		{"sender: there already", "me", "personal", "claude", "\none line", "\none line"},
-		{"sender of another profile gets no row", "me", "work", "claude", tell + "\nshort", tell + "\n\nshort"},
-		{"sender is the target: no row", "sess-1", "personal", "claude", tell + "\nshort", tell + "\n\nshort"},
-		{"slash command", "me", "personal", "claude", "/compact keep\nthis", "/compact keep\nthis"},
-		{"another tool", "me", "personal", "codex", tell + "\nshort", tell + "\nshort"},
+		{"sender: under agent-deck's row", "me", mine, "claude", tell + "\nshort", "\n" + tell + "\nshort"},
+		{"sender: one line", "me", mine, "claude", "one line", "\none line"},
+		{"sender: there already", "me", mine, "claude", "\none line", "\none line"},
+		{"sender of another profile gets no row", "me", other, "claude", tell + "\nshort", tell + "\n\nshort"},
+		{"sender is the target: no row", "sess-1", `[{"id":"sess-1","tool":"claude"}]`, "claude", tell + "\nshort", tell + "\n\nshort"},
+		{"sender of another tool gets no row", "me", `[{"id":"me","tool":"codex"}]`, "claude", tell + "\nshort", tell + "\n\nshort"},
+		{"sender and no listing", "me", "", "claude", tell + "\nshort", tell + "\n\nshort"},
+		{"a path is no slash command", "me", mine, "claude", "/tmp/x/file.md\nshort", "\n/tmp/x/file.md\nshort"},
+		{"no sender: a path is no slash command", "", "", "claude", "/tmp/x/file.md\nshort", "/tmp/x/file.md\n\nshort"},
+		{"slash command of a plugin", "me", mine, "claude", "/a-b:c_d", "/a-b:c_d"},
+		{"slash command", "me", mine, "claude", "/compact keep\nthis", "/compact keep\nthis"},
+		{"another tool", "me", mine, "codex", tell + "\nshort", tell + "\nshort"},
 		{"no tool", "", "", "", tell + "\nshort", tell + "\nshort"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Setenv("AGENTDECK_INSTANCE_ID", c.id)
-			t.Setenv("AGENTDECK_PROFILE", c.profile)
+			t.Setenv("AGENTDECK_PROFILE", "stale") // a moved group's session keeps the old one: never read
+			os.Remove(filepath.Join(dir, "list.json"))
+			if c.list != "" {
+				testkit.Write(t, filepath.Join(dir, "list.json"), c.list)
+			}
 			if _, err := SendQueued(DeckSession{ID: "sess-1", Profile: "personal", Tool: c.tool}, c.in); err != nil {
 				t.Fatal(err)
 			}

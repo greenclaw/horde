@@ -17,7 +17,7 @@ func TestMain(m *testing.M) {
 }
 
 // fakeSendDeck puts a fake agent-deck on PATH that writes session send args/stdin to args.log and stdin.txt,
-// and answers session send with a fixed send_id.
+// and answers session send with a fixed send_id and list --json with list.json (none: it fails).
 func fakeSendDeck(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -26,6 +26,7 @@ func fakeSendDeck(t *testing.T) string {
 		t.Fatal(err)
 	}
 	testkit.Executable(t, filepath.Join(bin, "agent-deck"), "#!/bin/sh\n"+
+		"case \"$*\" in *' list --json') cat \"$FAKE_DIR/list.json\"; exit ;; esac\n"+
 		"printf '%s\\n' \"$*\" > \"$FAKE_DIR/args.log\"\n"+
 		"cat > \"$FAKE_DIR/stdin.txt\"\n"+
 		"printf '{\"send_id\":\"send-1\"}\\n'\n")

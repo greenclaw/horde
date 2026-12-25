@@ -313,7 +313,11 @@ func spawnWake(main string, s beckRow, live bool, text, file, with string, stdou
 		fmt.Fprintln(stderr, "horde spawn: log:", err)
 	}
 	repeat := func() string {
-		return fmt.Sprintf("agent-deck -p %s session send --queue --json --idempotency-key %s --message-file %s %s", s.profile, key, beckQuote(repeatFile), s.ID)
+		sender := "" // agent-deck's sender row is part of the text its key check compares: the same one from any terminal
+		if id := os.Getenv("AGENTDECK_INSTANCE_ID"); id != "" {
+			sender = "AGENTDECK_INSTANCE_ID=" + beckQuote(id) + " "
+		}
+		return fmt.Sprintf("%sagent-deck -p %s session send --queue --json --idempotency-key %s --message-file %s %s", sender, s.profile, key, beckQuote(repeatFile), s.ID)
 	}
 	var st struct{ Status string }
 	_ = json.Unmarshal([]byte(out), &st) // the send below is the proof; only a queued start needs this answer
@@ -333,7 +337,7 @@ func spawnWake(main string, s beckRow, live bool, text, file, with string, stdou
 			done <- [2]string{"uncertain (agent-deck session send: " + repo.OneLine(err.Error(), 200) + ")"}
 			return
 		}
-		// from another session agent-deck refuses the repeat (its sender tag changes the text), so the state is named too
+		// agent-deck may refuse a repeat (its key check compares the text, sender row included), so the state is named too
 		done <- [2]string{tellSettle(s.profile, id, tellWait), fmt.Sprintf("; its state: agent-deck -p %s session send-status %s --json", s.profile, id)}
 	}()
 	var result [2]string
