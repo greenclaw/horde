@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -29,6 +30,7 @@ type SessionRecord struct {
 	Tmux                string `json:"tmux"`
 	ProcStart           string `json:"procStart"`
 	Entrypoint          string `json:"entrypoint"`
+	Cwd                 string `json:"cwd"`
 }
 
 // Overridable hooks for tests.
@@ -46,7 +48,13 @@ var (
 )
 
 func procStart(pid int) (string, error) {
-	out, err := exec.Command("ps", "-o", "lstart=", "-p", fmt.Sprintf("%d", pid)).Output()
+	cmd := exec.Command("ps", "-o", "lstart=", "-p", fmt.Sprintf("%d", pid))
+	// Claude Code stores procStart in UTC with English weekday/month names; force TZ=UTC and LC_ALL=C.
+	env := slices.DeleteFunc(os.Environ(), func(v string) bool {
+		return strings.HasPrefix(v, "TZ=") || strings.HasPrefix(v, "LC_ALL=") || strings.HasPrefix(v, "LANG=")
+	})
+	cmd.Env = append(env, "TZ=UTC", "LC_ALL=C")
+	out, err := cmd.Output()
 	if err != nil {
 		return "", err
 	}
@@ -58,17 +66,71 @@ func processAlive(pid int) bool {
 	return err == nil || errors.Is(err, syscall.EPERM)
 }
 
+// claudeConfigDirs returns the caller's CLAUDE_CONFIG_DIR (when set) and ~/.claude, deduplicated.
+func claudeConfigDirs() ([]string, error) {
+	var dirs []string
+	seen := map[string]bool{}
+	add := func(d string) {
+		if d == "" {
+			return
+		}
+		clean := filepath.Clean(d)
+		if r, err := filepath.EvalSymlinks(clean); err == nil {
+			clean = r
+		}
+		if !seen[clean] {
+			seen[clean] = true
+			dirs = append(dirs, filepath.Clean(d))
+		}
+	}
+	cfg, err := repo.ClaudeConfigDir()
+	if err != nil {
+		return nil, err
+	}
+	add(cfg)
+	if home, herr := os.UserHomeDir(); herr == nil {
+		add(filepath.Join(home, ".claude"))
+	}
+	return dirs, nil
+}
+
+func readInboundSetting(path string) (val string, present, ok bool) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", false, true
+	}
+	if err != nil {
+		return "", false, false
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(data, &obj); err != nil {
+		return "", false, false
+	}
+	raw, has := obj["crossSessionInbound"]
+	if !has || raw == nil {
+		return "", false, true
+	}
+	s, isStr := raw.(string)
+	if !isStr {
+		return "", false, false
+	}
+	return s, true, true
+}
+
 // crossSessionInboundAccepted returns true only when crossSessionInbound is "accept" in user or managed settings and
-// no settings source says "hold", "refuse", or another non-accept value. Any unreadable or invalid existing file fails closed.
-func crossSessionInboundAccepted() bool {
-	var files []string
-	if cfg, err := repo.ClaudeConfigDir(); err == nil {
-		files = append(files, filepath.Join(cfg, "settings.json"))
-	} else {
+// no user, managed, or target project/local settings source says "hold", "refuse", or another non-accept value.
+// Any unreadable or invalid existing settings file fails closed.
+func crossSessionInboundAccepted(targetDirs ...string) bool {
+	cfgDirs, err := claudeConfigDirs()
+	if err != nil {
 		return false
 	}
+	var trustFiles []string
+	for _, d := range cfgDirs {
+		trustFiles = append(trustFiles, filepath.Join(d, "settings.json"), filepath.Join(d, "settings.local.json"))
+	}
 	mdir := ManagedSettingsDir()
-	files = append(files, filepath.Join(mdir, "managed-settings.json"))
+	trustFiles = append(trustFiles, filepath.Join(mdir, "managed-settings.json"))
 	if entries, err := os.ReadDir(filepath.Join(mdir, "managed-settings.d")); err == nil {
 		var names []string
 		for _, e := range entries {
@@ -78,46 +140,55 @@ func crossSessionInboundAccepted() bool {
 		}
 		sort.Strings(names)
 		for _, n := range names {
-			files = append(files, filepath.Join(mdir, "managed-settings.d", n))
+			trustFiles = append(trustFiles, filepath.Join(mdir, "managed-settings.d", n))
 		}
 	}
 	accepted := false
-	for _, f := range files {
-		data, err := os.ReadFile(f)
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return false
-		}
-		var obj map[string]any
-		if err := json.Unmarshal(data, &obj); err != nil {
-			return false
-		}
-		raw, present := obj["crossSessionInbound"]
-		if !present || raw == nil {
-			continue
-		}
-		val, ok := raw.(string)
+	for _, f := range trustFiles {
+		val, present, ok := readInboundSetting(f)
 		if !ok {
 			return false
 		}
-		switch val {
-		case "accept":
+		if !present || val == "" {
+			continue
+		}
+		if val == "accept" {
 			accepted = true
-		case "hold", "refuse":
-			return false
-		default:
-			if val != "" {
-				return false
+			continue
+		}
+		return false
+	}
+	if !accepted {
+		return false
+	}
+	// Check target project and local settings; they can hold/refuse (never grant accept on their own).
+	seenDirs := map[string]bool{}
+	for _, d := range targetDirs {
+		if d == "" || seenDirs[d] {
+			continue
+		}
+		seenDirs[d] = true
+		dirs := []string{d}
+		if main, ok := repo.MainCheckout(d); ok && !repo.SamePath(main, d) {
+			dirs = append(dirs, main)
+		}
+		for _, dir := range dirs {
+			for _, name := range []string{"settings.json", "settings.local.json"} {
+				val, present, ok := readInboundSetting(filepath.Join(dir, ".claude", name))
+				if !ok {
+					return false
+				}
+				if present && val != "" && val != "accept" {
+					return false
+				}
 			}
 		}
 	}
-	return accepted
+	return true
 }
 
-// FindClaudeRecord reads Claude Code's session records anew and returns the unique live cli record whose tmux session
-// matches agent-deck's tmux_session for targetID in profile.
+// FindClaudeRecord reads Claude Code's session records anew across caller and home config dirs and returns the unique
+// live cli record whose tmux session matches agent-deck's tmux_session for targetID in profile.
 func FindClaudeRecord(profile, targetID string) (SessionRecord, bool) {
 	tmux, err := deck.TmuxSession(profile, targetID)
 	if err != nil || tmux == "" {
@@ -127,48 +198,56 @@ func FindClaudeRecord(profile, targetID string) (SessionRecord, bool) {
 }
 
 func findRecordForTmux(tmuxSession string) (SessionRecord, bool) {
-	cfg, err := repo.ClaudeConfigDir()
-	if err != nil {
-		return SessionRecord{}, false
-	}
-	sessDir := filepath.Join(cfg, "sessions")
-	entries, err := os.ReadDir(sessDir)
+	cfgDirs, err := claudeConfigDirs()
 	if err != nil {
 		return SessionRecord{}, false
 	}
 	var matches []SessionRecord
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
-			continue
-		}
-		data, err := os.ReadFile(filepath.Join(sessDir, e.Name()))
+	seen := map[string]bool{}
+	for _, cfg := range cfgDirs {
+		sessDir := filepath.Join(cfg, "sessions")
+		entries, err := os.ReadDir(sessDir)
 		if err != nil {
 			continue
 		}
-		var r SessionRecord
-		if json.Unmarshal(data, &r) != nil {
-			continue
-		}
-		if r.Entrypoint != "cli" {
-			continue
-		}
-		sess, _, _ := strings.Cut(r.Tmux, ":")
-		if sess != tmuxSession {
-			continue
-		}
-		if r.PID <= 0 || !ProcessAliveFn(r.PID) {
-			continue
-		}
-		if r.ProcStart != "" {
-			got, err := ProcStartFn(r.PID)
-			if err != nil || strings.TrimSpace(got) != strings.TrimSpace(r.ProcStart) {
+		for _, e := range entries {
+			if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
 				continue
 			}
+			data, err := os.ReadFile(filepath.Join(sessDir, e.Name()))
+			if err != nil {
+				continue
+			}
+			var r SessionRecord
+			if json.Unmarshal(data, &r) != nil {
+				continue
+			}
+			if r.Entrypoint != "cli" {
+				continue
+			}
+			sess, _, _ := strings.Cut(r.Tmux, ":")
+			if sess != tmuxSession {
+				continue
+			}
+			if r.PID <= 0 || !ProcessAliveFn(r.PID) {
+				continue
+			}
+			if r.ProcStart != "" {
+				got, err := ProcStartFn(r.PID)
+				if err != nil || strings.TrimSpace(got) != strings.TrimSpace(r.ProcStart) {
+					continue
+				}
+			}
+			if r.SessionID == "" || r.MessagingSocketPath == "" {
+				continue
+			}
+			key := fmt.Sprintf("%d:%s", r.PID, r.SessionID)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			matches = append(matches, r)
 		}
-		if r.SessionID == "" || r.MessagingSocketPath == "" {
-			continue
-		}
-		matches = append(matches, r)
 	}
 	if len(matches) != 1 {
 		return SessionRecord{}, false
@@ -176,12 +255,12 @@ func findRecordForTmux(tmuxSession string) (SessionRecord, bool) {
 	return matches[0], true
 }
 
-func tryRingSocket(profile, targetID, line string) (bool, string) {
-	if !crossSessionInboundAccepted() {
-		return false, ""
-	}
+func tryRingSocket(profile, targetID, targetPath, line string) (bool, string) {
 	rec, ok := FindClaudeRecord(profile, targetID)
 	if !ok {
+		return false, ""
+	}
+	if !crossSessionInboundAccepted(targetPath, rec.Cwd) {
 		return false, ""
 	}
 	if err := sendFrame(rec.MessagingSocketPath, rec.SessionID, line); err != nil {

@@ -30,7 +30,7 @@ func Status(profile, id string) (deck.SendState, error) {
 	if l.Withdrawn {
 		return deck.SendState{State: "failed", Reason: l.Reason, Settled: true}, nil
 	}
-	if sendID := l.latestSendID(); sendID != "" {
+	if sendID := l.latestSendID(); sendID != "" && len(l.Rung) > 0 && l.Rung[len(l.Rung)-1].By == "typed" && l.Rung[len(l.Rung)-1].SendID == sendID {
 		prof := l.Profile
 		if prof == "" {
 			prof = profile
@@ -40,8 +40,24 @@ func Status(profile, id string) (deck.SendState, error) {
 			return deck.SendState{}, derr
 		}
 		if dst.State == "failed" {
+			// Re-load from disk before withdrawing: the target may have read the letter or been rung on a socket meanwhile.
+			if p, perr := letterPath(l.TargetID, l.ID); perr == nil {
+				if disk, loadErr := loadLetter(p); loadErr == nil {
+					if disk.Taken != "" {
+						return deck.SendState{State: "landed", LandedAt: disk.Taken, Settled: true}, nil
+					}
+					if disk.Withdrawn {
+						return deck.SendState{State: "failed", Reason: disk.Reason, Settled: true}, nil
+					}
+					if len(disk.Rung) == 0 || disk.Rung[len(disk.Rung)-1].By != "typed" || disk.Rung[len(disk.Rung)-1].SendID != sendID {
+						return deck.SendState{State: "submitted", Settled: false}, nil
+					}
+					l = disk
+				}
+			}
 			l.Withdrawn = true
 			l.Reason = dst.Reason
+			l.Text = ""
 			_ = saveLetter(l)
 			return deck.SendState{State: "failed", Reason: dst.Reason, Settled: true}, nil
 		}

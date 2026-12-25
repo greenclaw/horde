@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -487,5 +488,135 @@ func TestLegacyIDPassesThroughToDeck(t *testing.T) {
 	st, err := Status("personal", "legacy-send-123")
 	if err != nil || st.State != "landed" || st.LandedAt != "2026-12-25T10:00:00Z" {
 		t.Fatalf("legacy Status = %+v, err=%v", st, err)
+	}
+}
+
+func TestProcStartUsesUTC(t *testing.T) {
+	t.Setenv("TZ", "Asia/Tokyo")
+	got, err := procStart(os.Getpid())
+	if err != nil {
+		t.Fatalf("procStart: %v", err)
+	}
+	cmd := exec.Command("ps", "-o", "lstart=", "-p", jsonInt(os.Getpid()))
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "TZ=UTC", "LC_ALL=C"}
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("ps: %v", err)
+	}
+	want := strings.TrimSpace(string(out))
+	if got != want {
+		t.Fatalf("procStart = %q, want UTC %q", got, want)
+	}
+}
+
+func jsonInt(n int) string {
+	b, _ := json.Marshal(n)
+	return string(b)
+}
+
+func TestRepeatRingFailureDoesNotWithdraw(t *testing.T) {
+	e := setupEnv(t)
+	e.writeRows(t, `[{"id":"tgt-1","title":"target","tool":"kimi","status":"idle","status_source":"live"}]`)
+	target := deck.DeckSession{ID: "tgt-1", Profile: "personal", Tool: "kimi"}
+	id, err := Send(target, "keep this body", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_SEND_FAIL", "1")
+	if _, err := Ring(id); err == nil {
+		t.Fatal("expected repeat Ring to return error")
+	}
+	l, _, err := findLetter(id)
+	if err != nil || l.Withdrawn || l.Text != "keep this body" {
+		t.Fatalf("repeat Ring failure withdrew or altered letter: %+v err=%v", l, err)
+	}
+}
+
+func TestWithdrawClearsPlaintext(t *testing.T) {
+	e := setupEnv(t)
+	e.writeRows(t, `[{"id":"tgt-1","title":"target","tool":"kimi","status":"idle","status_source":"live"}]`)
+	t.Setenv("FAKE_SEND_FAIL", "1")
+	id, err := Send(deck.DeckSession{ID: "tgt-1", Profile: "personal", Tool: "kimi"}, "top-secret-token", "")
+	if err == nil {
+		t.Fatal("expected definite send failure")
+	}
+	l, _, lerr := findLetter(id)
+	if lerr != nil || !l.Withdrawn || l.Text != "" {
+		t.Fatalf("expected withdrawn letter with cleared text, got %+v err=%v", l, lerr)
+	}
+}
+
+func TestStatusFailedReloadsBeforeWithdraw(t *testing.T) {
+	t.Run("preserves concurrent taken", func(t *testing.T) {
+		e := setupEnv(t)
+		e.writeRows(t, `[{"id":"tgt-1","title":"target","tool":"kimi","status":"idle","status_source":"live"}]`)
+		id, err := Send(deck.DeckSession{ID: "tgt-1", Profile: "personal", Tool: "kimi"}, "body", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, _ := letterPath("tgt-1", id)
+		// Simulate the target reading the letter right before agent-deck answers failed.
+		bin := filepath.Join(filepath.Dir(e.fakeDir), "bin", "agent-deck")
+		script := testkit.Read(t, bin)
+		testkit.Executable(t, bin, strings.Replace(script,
+			`if [ -f "$FAKE/status.json" ]; then cat "$FAKE/status.json"; else echo '{"state":"submitted"}'; fi`,
+			`sed '1s/^{/{"taken":"2026-12-25T15:00:00Z",/' "`+p+`" > "`+p+`.tmp" && mv "`+p+`.tmp" "`+p+`"; echo '{"state":"failed","reason":"stale"}'`, 1))
+		st, err := Status("personal", id)
+		if err != nil || st.State != "landed" || st.LandedAt != "2026-12-25T15:00:00Z" {
+			t.Fatalf("Status = %+v err=%v, want landed", st, err)
+		}
+		if l, _, _ := findLetter(id); l.Withdrawn || l.Taken == "" {
+			t.Fatalf("letter clobbered: %+v", l)
+		}
+	})
+
+	t.Run("skips withdraw after newer socket rung", func(t *testing.T) {
+		e := setupEnv(t)
+		e.writeRows(t, `[{"id":"tgt-1","title":"target","tool":"claude","status":"idle","status_source":"live"}]`)
+		id, err := Send(deck.DeckSession{ID: "tgt-1", Profile: "personal", Tool: "claude"}, "body", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		l, _, _ := findLetter(id)
+		if err := saveRung(&l, Rung{At: Now().UTC().Format(time.RFC3339), By: "socket", Socket: "/tmp/new.sock"}); err != nil {
+			t.Fatal(err)
+		}
+		testkit.Write(t, filepath.Join(e.fakeDir, "status.json"), `{"state":"failed","reason":"old typed"}`)
+		st, err := Status("personal", id)
+		if err != nil || st.State != "submitted" {
+			t.Fatalf("Status = %+v err=%v, want submitted", st, err)
+		}
+		if l, _, _ := findLetter(id); l.Withdrawn || l.Text != "body" {
+			t.Fatalf("letter wrongly withdrawn: %+v", l)
+		}
+	})
+}
+
+func TestProjectLocalHoldBlocksSocketAndHomeConfigFound(t *testing.T) {
+	e := setupEnv(t)
+	e.writeUserSettings(t, `{"crossSessionInbound":"accept"}`)
+	proj := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(proj, ".claude"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, filepath.Join(proj, ".claude", "settings.local.json"), `{"crossSessionInbound":"hold"}`)
+	if crossSessionInboundAccepted(proj) {
+		t.Fatal("target project settings.local.json hold must block socket ring")
+	}
+
+	// Caller uses a different CLAUDE_CONFIG_DIR while session record lives in HOME/.claude/sessions.
+	homeDir := t.TempDir()
+	homeClaude := filepath.Join(homeDir, ".claude")
+	if err := os.MkdirAll(filepath.Join(homeClaude, "sessions"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", homeDir)
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(t.TempDir(), "other-claude"))
+	rec := SessionRecord{PID: 200, SessionID: "sid-home", MessagingSocketPath: filepath.Join(e.sockDir, "h.sock"), Tmux: "agentdeck_home:@0.%0", Entrypoint: "cli"}
+	b, _ := json.Marshal(rec)
+	testkit.Write(t, filepath.Join(homeClaude, "sessions", "200.json"), string(b))
+	got, ok := findRecordForTmux("agentdeck_home")
+	if !ok || got.SessionID != "sid-home" {
+		t.Fatalf("expected record from HOME/.claude/sessions, got %+v ok=%v", got, ok)
 	}
 }

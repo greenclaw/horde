@@ -3,6 +3,7 @@
 package mail
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -375,13 +376,40 @@ func SendWithOptions(target deck.DeckSession, text, key string, opts SendOptions
 	if err != nil {
 		return "", err
 	}
-	if err := ringLetter(&l); err != nil {
-		l.Withdrawn = true
-		l.Reason = err.Error()
-		_ = saveLetter(l)
+	if err := ringLetter(&l, target.Path); err != nil {
+		if !isAmbiguousRingErr(err) {
+			withdrawLetter(&l, err.Error())
+		}
 		return l.ID, err
 	}
 	return l.ID, nil
+}
+
+// isAmbiguousRingErr reports whether a ring error may have occurred after agent-deck queued the message (e.g. timeout).
+func isAmbiguousRingErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) ||
+		strings.Contains(msg, "deadline exceeded") || strings.Contains(msg, "signal: killed")
+}
+
+// withdrawLetter marks l withdrawn and clears its plaintext body, unless disk shows it was already taken or rung.
+func withdrawLetter(l *Letter, reason string) {
+	p, err := letterPath(l.TargetID, l.ID)
+	if err == nil {
+		if disk, derr := loadLetter(p); derr == nil {
+			if disk.Taken != "" || len(disk.Rung) > 0 {
+				return
+			}
+			*l = disk
+		}
+	}
+	l.Withdrawn = true
+	l.Reason = reason
+	l.Text = ""
+	_ = saveLetter(*l)
 }
 
 // hasSocket reports whether l has already been rung on socketPath.
@@ -419,10 +447,10 @@ func saveRung(l *Letter, r Rung) error {
 
 // ringLetter attempts to ring target: first via Claude messaging socket (when tool is claude and settings accept),
 // else via agent-deck typing the short line.
-func ringLetter(l *Letter) error {
+func ringLetter(l *Letter, targetPath string) error {
 	line := RingLine(*l)
 	if l.Tool == "claude" {
-		if ok, sock := tryRingSocket(l.Profile, l.TargetID, line); ok {
+		if ok, sock := tryRingSocket(l.Profile, l.TargetID, targetPath, line); ok {
 			return saveRung(l, Rung{At: Now().UTC().Format(time.RFC3339), By: "socket", Socket: sock})
 		}
 	}
@@ -448,11 +476,8 @@ func ringNewSocket(l *Letter) bool {
 	if l.Tool != "claude" || l.Taken != "" || l.Withdrawn {
 		return false
 	}
-	if !crossSessionInboundAccepted() {
-		return false
-	}
 	rec, ok := FindClaudeRecord(l.Profile, l.TargetID)
-	if !ok || l.hasSocket(rec.MessagingSocketPath) {
+	if !ok || l.hasSocket(rec.MessagingSocketPath) || !crossSessionInboundAccepted(rec.Cwd) {
 		return false
 	}
 	if err := sendFrame(rec.MessagingSocketPath, rec.SessionID, RingLine(*l)); err != nil {
@@ -471,9 +496,6 @@ func RingChangedSockets(liveTarget func(profile, targetID string) bool, say func
 	}
 	dirs, err := os.ReadDir(root)
 	if err != nil {
-		return
-	}
-	if !crossSessionInboundAccepted() {
 		return
 	}
 	for _, d := range dirs {
@@ -503,7 +525,7 @@ func RingChangedSockets(liveTarget func(profile, targetID string) bool, say func
 			continue
 		}
 		rec, ok := FindClaudeRecord(untaken[0].Profile, d.Name())
-		if !ok {
+		if !ok || !crossSessionInboundAccepted(rec.Cwd) {
 			continue
 		}
 		for i := range untaken {
@@ -553,7 +575,7 @@ func HasUntaken() bool {
 }
 
 // Ring rings an existing untaken letter by id (socket first, else typed). Already-read letters do nothing.
-// If nothing rings, the letter is withdrawn and its error is returned.
+// An already-rung letter is never withdrawn on a failed repeat ring; an unrung letter is withdrawn only on a definite failure.
 func Ring(id string) (by string, err error) {
 	l, _, err := findLetter(id)
 	if err != nil {
@@ -565,10 +587,10 @@ func Ring(id string) (by string, err error) {
 	if l.Withdrawn {
 		return "", errors.New(l.Reason)
 	}
-	if err := ringLetter(&l); err != nil {
-		l.Withdrawn = true
-		l.Reason = err.Error()
-		_ = saveLetter(l)
+	if err := ringLetter(&l, ""); err != nil {
+		if len(l.Rung) == 0 && !isAmbiguousRingErr(err) {
+			withdrawLetter(&l, err.Error())
+		}
 		return "", err
 	}
 	if len(l.Rung) > 0 {
