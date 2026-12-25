@@ -79,6 +79,7 @@ func launchRepo(t *testing.T, replace ...string) (f *beckFake, main, task string
 		"case \" $* \" in *\" session send \"*) "+beck+" \"$@\" </dev/null >/dev/null; cat > \"$FAKE/sent.txt\"; cat \"$FAKE/send.json\"; exit \"$(cat \"$FAKE/send.exit\")\" ;; esac\n"+
 		"[ \"$c\" = launch ] && [ -z \"$FAKE_HANG\" ] || exec "+beck+" \"$@\"\n"+
 		"if [ -n \"$FAKE_QUEUED\" ]; then\n"+
+		"  if [ -n \"$FAKE_QUEUED_WT\" ]; then for a; do m=$a; done; b=${FAKE_BRANCH:-feature/task/T1}; git -C \"$m\" worktree add -q \"$m/.worktrees/$(printf %s \"$b\" | tr / -)\" \"$b\" || exit 1; fi\n"+
 		"  case \" $* \" in *\" -startup-query \"*) echo 'startup query cannot be queued; retry when group capacity is available' >&2; exit 1 ;; esac\n"+
 		"fi\n"+
 		beck+" \"$@\" >/dev/null || exit 1\n"+
@@ -985,6 +986,26 @@ func TestLaunchStartupQueryRefusesFullGroupAndDeletesBranch(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(task, "launch-queued.json")); err == nil {
 		t.Error("launch-queued.json written for full group refusal")
 	}
+	t.Run("names worktree when branch deletion fails", func(t *testing.T) {
+		f, main, task := launchRepo(t)
+		t.Setenv("FAKE_QUEUED", "1")
+		t.Setenv("FAKE_QUEUED_WT", "1")
+		var out, errb bytes.Buffer
+		code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb)
+		for _, want := range []string{
+			"the group is full: launch again when a session has ended",
+			"could not be removed",
+			"git -C " + main + " worktree list; remove any worktree on it",
+			"branch -D feature/task/T1",
+		} {
+			if !strings.Contains(errb.String(), want) {
+				t.Errorf("stderr lacks %q:\n%s", want, errb.String())
+			}
+		}
+		if code != 1 || f.notifyCalls() != 0 {
+			t.Errorf("exit %d, notifies %d", code, f.notifyCalls())
+		}
+	})
 }
 
 func TestLaunchStartupQueryNotProvenInTranscript(t *testing.T) {

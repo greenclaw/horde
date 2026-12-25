@@ -301,7 +301,7 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 		if !agy && strings.Contains(seen.String()+errSeen.String(), "startup query cannot be queued") {
 			if create {
 				if _, derr := repo.GitOut("-C", main, "branch", "-D", branch); derr != nil {
-					return refuse("the group is full: launch again when a session has ended (branch %s could not be removed: %v%s%s)", branch, derr, ownerNote(), cleanup)
+					return refuse("the group is full: launch again when a session has ended (branch %s could not be removed: %v; git -C %s worktree list; remove any worktree on it%s%s)", branch, derr, main, ownerNote(), cleanup)
 				}
 			}
 			return refuse("the group is full: launch again when a session has ended")

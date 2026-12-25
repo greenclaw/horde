@@ -1461,4 +1461,29 @@ func TestSendLaunchChecksTranscriptFirst(t *testing.T) {
 			t.Errorf("notifies %q, want %q", r.notifies(), on)
 		}
 	})
+	t.Run("empty tool still checks transcript", func(t *testing.T) {
+		r := newSendRig(t, "")
+		tr := filepath.Join(t.TempDir(), "t.jsonl")
+		line := "Task SD-1: implement. Brief: " + filepath.Join(r.taskDir, "brief.md")
+		testkit.Write(t, filepath.Join(r.taskDir, "launch.txt"), line+"\n")
+		testkit.Write(t, tr, `{"type":"user","isSidechain":false,"message":{"role":"user","content":"`+line+`"}}`+"\n")
+		row := map[string]string{"id": "sess-1", "tool": "", "status": "waiting", "status_source": "live", "tmux_session": "tm-1", "transcript_path": tr}
+		bp, _ := json.Marshal([]map[string]string{row})
+		testkit.Write(t, filepath.Join(r.fake, "profile.json"), string(bp))
+		r.looked(0)
+		code, out, errOut := r.send(r.taskDir, "launch.txt")
+		if code != 0 || len(r.sends()) != 0 || !strings.Contains(out, "send: delivered: the line stands in the transcript already") {
+			t.Fatalf("exit %d, sends %q: %q %q", code, r.sends(), out, errOut)
+		}
+	})
+	t.Run("custom tool with claude launch.json checks transcript", func(t *testing.T) {
+		r := newSendRig(t, "kimi-custom")
+		testkit.Write(t, filepath.Join(r.taskDir, "launch.txt"), "Task SD-1: implement.\n")
+		testkit.Write(t, filepath.Join(r.taskDir, "launch.json"), `{"harness":"kimi"}`)
+		r.looked(0)
+		code, out, errOut := r.send(r.taskDir, "launch.txt")
+		if code != 1 || len(r.sends()) != 0 || !strings.Contains(errOut, "transcript") {
+			t.Fatalf("exit %d, sends %q: %q %q", code, r.sends(), out, errOut)
+		}
+	})
 }

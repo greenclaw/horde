@@ -204,10 +204,10 @@ func runSend(args []string, stdout, stderr io.Writer, allowBusy bool) int {
 		}
 		if isLaunchLine {
 			// The task's first line is NOT sent through the mailbox: the stop hook and TranscriptHasLine look for it directly.
-			switch meta.Tool {
-			case "antigravity":
+			switch {
+			case meta.Tool == "antigravity":
 				row.Result, proven = sendAgyLaunch(sess, msg)
-			case "claude", "kimi":
+			case isClaudeOrKimiLaunch(dir, sess, meta):
 				claudeID := sess.Claude
 				if claudeID == "" {
 					claudeID = meta.Claude
@@ -642,6 +642,28 @@ func sendAndProveOpts(s deck.DeckSession, msg string, opts mail.SendOptions, bus
 		return "failed: " + e, sendID, at, false
 	}
 	return pollStatus(s.Profile, sendID, asked, mail.Status, busyCheck)
+}
+
+// isClaudeOrKimiLaunch reports whether launch.txt must pass the Claude transcript check before sending.
+// Empty tool names, Claude transcript fields, or a launch.json recording claude/kimi all count as Claude/Kimi so a
+// degraded or aliased agent-deck row cannot bypass the duplicate-delivery guard.
+func isClaudeOrKimiLaunch(dir string, sess deck.DeckSession, meta StatusProfileRow) bool {
+	switch meta.Tool {
+	case "antigravity":
+		return false
+	case "claude", "kimi", "":
+		return true
+	}
+	if meta.TranscriptPath != "" || meta.Claude != "" || sess.Claude != "" {
+		return true
+	}
+	var rec struct {
+		Harness string `json:"harness"`
+	}
+	if data, err := os.ReadFile(filepath.Join(dir, "launch.json")); err == nil && json.Unmarshal(data, &rec) == nil {
+		return rec.Harness == "claude" || rec.Harness == "kimi"
+	}
+	return false
 }
 
 // sendDirectQueuedAndProve queues msg (launch.txt, which does not go through the mailbox) through agent-deck directly.
