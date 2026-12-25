@@ -529,7 +529,9 @@ var errBaseUnresolved = errors.New("the Base branch could not be resolved on ori
 // regenHead is the head an earlier run's regeneration moved the claimed head sc.Head to (regen.json): "" when there is
 // none for this claim; else the head, once the executor's tree is exactly at it and repo.RegenMerged holds for the
 // profile's Regenerable path and Post-accept paths; err says why not. base is the effective base (effBase.resolve),
-// asked only when the record names another ref than origin's branch of the brief's Base line.
+// asked only when the record names another ref than origin's branch of the brief's Base line. Like the stop check, it
+// guards against a careless executor, not a cheating one that hand-resolves the conflict, writes regen.json or moves a
+// remote tracking ref itself (horde ship fetches and checks the merge's parent again).
 func regenHead(dir string, sc report.StopCheck, base func() repo.Base) (string, error) {
 	data, err := os.ReadFile(filepath.Join(dir, "regen.json"))
 	if errors.Is(err, os.ErrNotExist) {
@@ -588,6 +590,28 @@ func regenHead(dir string, sc report.StopCheck, base func() repo.Base) (string, 
 	}
 	if err := repo.RegenMerged(sc.Tree, rec.From, rec.To, "refs/remotes/"+rec.Ref, regen.Path, repo.ParsePostAcceptPaths(profile)); err != nil {
 		return "", err
+	}
+	// RegenMerged also accepts a conflict-free base merge or a commit after the merge; regenerate always records the
+	// merge commit itself as To and only runs when the merge conflicted in regen.Path.
+	merges, err := repo.GitOut("-C", sc.Tree, "rev-list", "--first-parent", "--merges", rec.From+".."+rec.To)
+	if err != nil {
+		return "", err
+	}
+	ms := strings.Fields(merges)
+	if len(ms) == 0 {
+		return "", fmt.Errorf("no merge between %.7s and %.7s", rec.From, rec.To)
+	}
+	if ms[0] != rec.To {
+		return "", fmt.Errorf("it names %.7s, not the merge commit %.7s", rec.To, ms[0])
+	}
+	b, err := repo.GitOut("-C", sc.Tree, "rev-parse", "--verify", "--quiet", ms[0]+"^2^{commit}")
+	if err != nil {
+		return "", err
+	}
+	if _, _, regenerated, err := repo.MergedBase(sc.Tree, rec.From, b, regen.Path, nil); err != nil {
+		return "", err
+	} else if !regenerated {
+		return "", fmt.Errorf("the merge %.7s did not conflict in %s", ms[0], regen.Path)
 	}
 	return rec.To, nil
 }

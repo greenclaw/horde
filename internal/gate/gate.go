@@ -83,7 +83,7 @@ type gateRun struct {
 	baseCarry                   map[string]bool // baseMergeCarry's answer per review head, once per run
 }
 
-func RunGate(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+func RunGate(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 	repo.KeepAwake()
 	if len(args) > 0 && args[0] == "--record" {
 		return runRecord(args[1:], stdout, stderr)
@@ -132,41 +132,58 @@ func RunGate(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return riskDeliveredByLead(dir, stdout, stderr)
 	}
 
-	if report.RunReport([]string{"check", "--accept", dir}, stdin, stdout, stderr) != 0 {
+	eff := newEffBase(dir, func(line string) { fmt.Fprintln(stdout, line) })
+	var claimTree claimTreeCheck
+	preSC, preErr := report.ReadStopCheck(dir)
+	preOK := preErr == nil && preSC.OK && !preSC.GaveUp && !preSC.Dirty && preSC.Head != "" && preSC.Tree != "" &&
+		preSC.ReportSHA256 != "" && preSC.ReportSHA256 == report.FileSum(filepath.Join(dir, "report.json"))
+	if preOK {
+		claimTree = checkClaimTree(dir, preSC, eff.resolve)
+	}
+	// When regenHead has proven the tree is at the gate's own regeneration merge, its files are newer than the claim by
+	// construction, so the commit decides (clock false), as at ship time. A missing, unreadable or unproven record
+	// leaves clock true and keeps today's refusal.
+	sc, code := report.Accept(dir, stdout, stderr, claimTree.regenTo == "")
+	if code != 0 {
 		return 1
 	}
-	sc, err := report.ReadStopCheck(dir)
 	switch {
-	case err != nil:
-		return refuse("%v", err)
 	case sc.Dirty:
 		fmt.Fprintln(stdout, "commit first: the stop check saw uncommitted changes")
 		return 1
 	case sc.Head == "" || sc.Tree == "":
 		return refuse("stop-check.json names no head or no tree; the executor must claim completion again")
+	case preOK && (sc.Head != preSC.Head || sc.Tree != preSC.Tree || sc.ReportSHA256 != preSC.ReportSHA256 || sc.CheckedAt != preSC.CheckedAt):
+		return refuse("stop-check.json changed during acceptance; run horde gate again")
+	case !preOK:
+		claimTree = checkClaimTree(dir, sc, eff.resolve)
 	}
-	eff := newEffBase(dir, func(line string) { fmt.Fprintln(stdout, line) })
-	var regenTo, postTo string
-	if err := treeAt(sc.Tree, sc.Head); err != nil {
-		// a lead's horde commit of Post-accept paths moved the clean tree on from the claimed head; the claim stands for
-		// that tip (repo.PostAcceptOnly, as horde ship's PostAcceptRefusal). An unreadable profile cannot tell such
-		// commits apart, and a new claim would not help: named here, while an unmoved tree keeps the refusal below.
-		profile, perr := os.ReadFile(filepath.Join(dir, "..", "..", "profile.md"))
-		if perr != nil && !errors.Is(perr, os.ErrNotExist) {
-			return refuse("%v; Post-accept commits cannot be told apart: %v", err, perr)
+	if claimTree.treeErr != nil {
+		if claimTree.profileErr != nil {
+			return refuse("%v; Post-accept commits cannot be told apart: %v", claimTree.treeErr, claimTree.profileErr)
 		}
-		if postTo = postAcceptTip(sc, repo.ParsePostAcceptPaths(profile)); postTo == "" {
-			// else a regeneration moved the tree to its merge; the claim stands for it (regen.json, repo.RegenMerged)
-			to, rerr := regenHead(dir, sc, eff.resolve)
+		if claimTree.postTo == "" {
 			switch {
-			case errors.Is(rerr, errBaseUnresolved):
-				return refuse("%v (regen.json: %s); run horde gate again once origin can be read", err, repo.OneLine(rerr.Error(), 200))
-			case rerr != nil:
-				return refuse("%v (regen.json: %s); the executor must claim completion again", err, repo.OneLine(rerr.Error(), 200))
-			case to == "":
-				return refuse("%v; the executor must claim completion again", err)
+			case errors.Is(claimTree.regenErr, errBaseUnresolved):
+				return refuse("%v (regen.json: %s); run horde gate again once origin can be read", claimTree.treeErr, repo.OneLine(claimTree.regenErr.Error(), 200))
+			case claimTree.regenErr != nil:
+				return refuse("%v (regen.json: %s); the executor must claim completion again", claimTree.treeErr, repo.OneLine(claimTree.regenErr.Error(), 200))
+			case claimTree.regenTo == "":
+				return refuse("%v; the executor must claim completion again", claimTree.treeErr)
 			}
-			regenTo = to
+		}
+	}
+	regenTo, postTo := claimTree.regenTo, claimTree.postTo
+	if preOK {
+		// Re-check that the tree is still clean at the proven head after report.Accept ran.
+		want := sc.Head
+		if regenTo != "" {
+			want = regenTo
+		} else if postTo != "" {
+			want = postTo
+		}
+		if err := treeAt(sc.Tree, want); err != nil {
+			return refuse("the tree changed during acceptance: %v; run horde gate again", err)
 		}
 	}
 	briefPath := filepath.Join(dir, "brief.md")
@@ -339,6 +356,35 @@ func treeAt(tree, head string) error {
 		return fmt.Errorf("the tree %s has uncommitted changes to tracked files or untracked files", tree)
 	}
 	return nil
+}
+
+// claimTreeCheck is checkClaimTree's result for the executor's tree against a stop check's head.
+type claimTreeCheck struct {
+	postTo, regenTo               string
+	treeErr, profileErr, regenErr error
+}
+
+// checkClaimTree checks whether sc.Tree is still clean at sc.Head, or moved to a Post-accept-only tip (postAcceptTip)
+// or the gate's own regeneration merge (regenHead, regen.json). An unreadable profile cannot tell Post-accept commits
+// apart and is returned as profileErr.
+func checkClaimTree(dir string, sc report.StopCheck, base func() repo.Base) claimTreeCheck {
+	var c claimTreeCheck
+	if c.treeErr = treeAt(sc.Tree, sc.Head); c.treeErr == nil {
+		return c
+	}
+	// a lead's horde commit of Post-accept paths moved the clean tree on from the claimed head; the claim stands for
+	// that tip (repo.PostAcceptOnly, as horde ship's PostAcceptRefusal). An unreadable profile cannot tell such
+	// commits apart, and a new claim would not help: named here, while an unmoved tree keeps the refusal below.
+	profile, perr := os.ReadFile(filepath.Join(dir, "..", "..", "profile.md"))
+	if perr != nil && !errors.Is(perr, os.ErrNotExist) {
+		c.profileErr = perr
+		return c
+	}
+	if c.postTo = postAcceptTip(sc, repo.ParsePostAcceptPaths(profile)); c.postTo == "" {
+		// else a regeneration moved the tree to its merge; the claim stands for it (regen.json, repo.RegenMerged)
+		c.regenTo, c.regenErr = regenHead(dir, sc, base)
+	}
+	return c
 }
 
 // postAcceptTip is the tree's HEAD when the tree is clean and every commit from the claimed head to it is a non-merge

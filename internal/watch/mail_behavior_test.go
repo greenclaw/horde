@@ -169,37 +169,97 @@ func TestWatchRetryChangedEventSetReusesOriginalLetter(t *testing.T) {
 }
 
 func TestWatchDefiniteFailureReadBeforeNextTickMarksLanded(t *testing.T) {
-	r := newDeckRig(t)
-	r.sessions(fakeSession{id: "lead-1", profile: "personal", path: r.main, status: "waiting"})
-	ev := r.note("retry-me")
-	// Store an untaken letter and simulate a definite failure whose Sends entry was already dropped,
-	// leaving only offer.MailID + Retry=true (and zero Offered) on the next tick.
-	l, err := mail.Store(deck.DeckSession{ID: "lead-1", Profile: "personal", Tool: "claude"}, "retry-me", "", mail.SendOptions{Sender: "horde watch"})
-	if err != nil {
-		t.Fatal(err)
+	for name, offered := range map[string]time.Time{
+		"zero offered":    {},
+		"old offered >2h": time.Now().Add(-3 * time.Hour),
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newDeckRig(t)
+			r.sessions(fakeSession{id: "lead-1", profile: "personal", path: r.main, status: "waiting"})
+			ev := r.note("retry-me")
+			l, err := mail.Store(deck.DeckSession{ID: "lead-1", Profile: "personal", Tool: "claude"}, "retry-me", "", mail.SendOptions{Sender: "horde watch"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := watchState{
+				SeededRepos: []string{r.main},
+				Offers: map[string]map[string]*watchOffer{
+					ev: {"lead-1": {Offered: offered, Failed: 1, Retry: true, MailID: l.ID}},
+				},
+			}
+			saveTestState(t, r, s)
+			p := filepath.Join(r.home, "mail", "lead-1", l.ID+".json")
+			raw := testkit.Read(t, p)
+			testkit.Write(t, p, `{"taken":"`+time.Now().UTC().Format(time.RFC3339)+`",`+raw[1:])
+			r.tick()
+			if got := r.sends(); got != 0 {
+				t.Fatalf("expected 0 sends after read letter, got %d", got)
+			}
+			o := r.to(ev, "lead-1")
+			if !o.Proven || o.Retry || o.MailID != "" || time.Since(o.Offered) > time.Minute {
+				t.Fatalf("expected offer marked landed with fresh Offered and cleared MailID, got %+v", o)
+			}
+			// A second tick 5 minutes later must NOT re-send the already-landed event.
+			r.tick()
+			if got := r.sends(); got != 0 {
+				t.Fatalf("tick 2 re-sent landed event: %d sends", got)
+			}
+		})
 	}
-	s := watchState{
-		SeededRepos: []string{r.main},
-		Offers: map[string]map[string]*watchOffer{
-			ev: {"lead-1": {Failed: 1, Retry: true, MailID: l.ID}},
-		},
-	}
-	saveTestState(t, r, s)
-	// Lead reads the letter via the stop hook before the next tick runs.
-	p := filepath.Join(r.home, "mail", "lead-1", l.ID+".json")
-	raw := testkit.Read(t, p)
-	testkit.Write(t, p, `{"taken":"`+time.Now().UTC().Format(time.RFC3339)+`",`+raw[1:])
-	r.tick()
-	if got := r.sends(); got != 0 {
-		t.Fatalf("expected 0 sends after read letter, got %d", got)
-	}
-	if o := r.to(ev, "lead-1"); !o.Proven || o.Retry || o.MailID != "" || o.Offered.IsZero() {
-		t.Fatalf("expected offer marked landed with cleared MailID and non-zero Offered, got %+v", o)
-	}
-	// A second tick 5 minutes later must NOT re-send the already-landed event.
-	r.tick()
-	if got := r.sends(); got != 0 {
-		t.Fatalf("tick 2 re-sent landed event: %d sends", got)
+}
+
+func TestWatchMissingAndCorruptMailID(t *testing.T) {
+	t.Run("missing letter treated as landed", func(t *testing.T) {
+		r := newDeckRig(t)
+		r.sessions(fakeSession{id: "lead-1", profile: "personal", path: r.main, status: "waiting"})
+		ev := r.note("pruned")
+		if err := os.MkdirAll(filepath.Join(r.home, "mail"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		saveTestState(t, r, watchState{
+			SeededRepos: []string{r.main},
+			Offers: map[string]map[string]*watchOffer{
+				ev: {"lead-1": {Failed: 1, Retry: true, MailID: "hm-deadbeef0001"}},
+			},
+		})
+		r.tick()
+		if got := r.sends(); got != 0 {
+			t.Fatalf("expected 0 sends for missing (pruned) letter, got %d", got)
+		}
+		if o := r.to(ev, "lead-1"); !o.Proven || o.MailID != "" || o.Retry {
+			t.Fatalf("expected landed with cleared MailID, got %+v", o)
+		}
+	})
+
+	t.Run("corrupt letter sends fresh notice", func(t *testing.T) {
+		r := newDeckRig(t)
+		r.sessions(fakeSession{id: "lead-1", profile: "personal", path: r.main, status: "waiting"})
+		ev := r.note("corrupt")
+		corrupt := filepath.Join(r.home, "mail", "lead-1", "hm-deadbeef0002.json")
+		if err := os.MkdirAll(filepath.Dir(corrupt), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		testkit.Write(t, corrupt, "{broken")
+		saveTestState(t, r, watchState{
+			SeededRepos: []string{r.main},
+			Offers: map[string]map[string]*watchOffer{
+				ev: {"lead-1": {Failed: 1, Retry: true, MailID: "hm-deadbeef0002"}},
+			},
+		})
+		out := r.tick()
+		if !strings.Contains(out, "status unreadable") || r.sends() != 1 {
+			t.Fatalf("expected warn + 1 fresh send for corrupt letter, sends=%d:\n%s", r.sends(), out)
+		}
+	})
+}
+
+func TestWatchResumeFailedRingSaysLetterWaits(t *testing.T) {
+	r, _ := resumeRig(t, "waiting", overloadEntry)
+	testkit.Write(t, filepath.Join(r.fake, "fail.exec-cc"), "")
+	r.tick() // first seen
+	out := r.tick()
+	if !strings.Contains(out, "last ring failed") || !strings.Contains(out, "waits in the mailbox") {
+		t.Fatalf("expected resume failure to say letter waits with last ring failed:\n%s", out)
 	}
 }
 

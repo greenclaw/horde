@@ -563,7 +563,7 @@ func (s *watchState) record(events []string, session string, outcome sendOutcome
 		}
 		o.Proven = o.Proven || outcome == landed
 		o.Retry = outcome != landed && outcome != arrived
-		if outcome == landed && o.Offered.IsZero() {
+		if outcome == landed {
 			o.Offered = time.Now()
 		}
 		if outcome != blocked {
@@ -859,10 +859,13 @@ func offerAll(main string, open []watchEvent, claims map[string]takeClaim, execs
 					rememberTask(e.id)
 					state.record([]string{e.id}, s.ID, landed, say, warn)
 					continue
-				case serr != nil:
+				case serr != nil && !mail.IsUntaken(o.MailID):
 					// Unreadable letter file: send a fresh letter instead of looping uncertain until arrived.
 					warn("mail %s status unreadable, sending fresh notice for %s: %v", o.MailID, e.id, serr)
 					o.MailID = ""
+				case serr != nil:
+					// Letter itself is readable and untaken (agent-deck send-status failed): keep ringing the same letter.
+					mid = o.MailID
 				default:
 					mid = o.MailID
 				}

@@ -87,7 +87,9 @@ func isolateHome(dir string) {
 	for _, k := range []string{"XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME",
 		"HORDE_BECK_REPO",         // tests run from a beck must not take its refusals and notes
 		"HORDE_HEADLESS",          // it would silence the session-start hook under test
-		"AGENTDECK_INSTANCE_ID"} { // a fake agent-deck does not list the session the tests run in
+		"AGENTDECK_INSTANCE_ID", // a fake agent-deck does not list the session the tests run in
+		"CLAUDE_CODE_MESSAGING_SOCKET",
+		"CLAUDE_CODE_MESSAGING_TOKEN"} { // inherited from a Claude session; would interfere with mailbox socket checks
 		os.Unsetenv(k)
 	}
 	claude := filepath.Join(dir, ".claude")

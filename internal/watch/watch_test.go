@@ -487,6 +487,7 @@ func TestWatchClaimedAndDoneEventsAreNotReoffered(t *testing.T) {
 	r.sessions(fakeSession{"lead", "personal", r.main, "waiting"})
 	taken, finished, free := r.note("taken"), r.note("finished"), r.note("free")
 	r.tick()
+	r.tick() // tick 1's letter is read and recorded landed before ageing 3h
 	before := map[string]bool{}
 	for _, f := range r.mailFiles("lead") {
 		before[f] = true
