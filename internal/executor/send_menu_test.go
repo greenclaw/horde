@@ -151,7 +151,7 @@ func TestSendOtherSubstateSends(t *testing.T) {
 	}
 }
 
-// The check reads agent-deck's row, not the harness: an Antigravity session (sent --no-wait) and a Kimi one (tool
+// The check reads agent-deck's row, not the harness: an Antigravity session (horde types to it through tmux) and a Kimi one (tool
 // claude under a wrapper) are refused alike.
 func TestSendMenuEveryTool(t *testing.T) {
 	for _, tool := range []string{"antigravity", "codex"} {

@@ -39,7 +39,7 @@ const AgyDraft = "the input box holds text"
 //     to type into: a menu, a question, a dialog, a session still starting, or a pane in a tmux mode (somebody
 //     scrolled back; the mode swallows keys and horde never leaves it).
 //   - "uncertain": msg was typed or may have been, and either got no Enter (the box did not hold exactly that line, a
-//     menu opened, the pane went into a mode), or after it still stood in the box or no box could be read.
+//     menu opened, the pane went into a mode), or after it still stood in the box, alone or with other text, or no box could be read.
 //   - "submitted", without a reason: agy took the line out of the box. A working agy queues it. This is no proof that
 //     agy acted on it; the caller has its own.
 //
@@ -149,7 +149,7 @@ func enterAgy(name, line string) (state, reason string) {
 	}
 	for deadline := time.Now().Add(AgyTiming.Render); ; time.Sleep(AgyTiming.Every) {
 		box := lookAgy(name, line)
-		if box.why == "" && !box.holds(line) {
+		if box.why == "" && !box.contains(line) {
 			return "submitted", ""
 		}
 		if !time.Now().Before(deadline) {
@@ -182,6 +182,12 @@ func (b agyBox) holds(line string) bool {
 		}
 	}
 	return rest == ""
+}
+
+// contains: line stands in the box, maybe with other text around it. Spaces do not count: agy wraps at them.
+func (b agyBox) contains(line string) bool {
+	bare := func(s string) string { return strings.Join(strings.Fields(s), "") }
+	return strings.Contains(bare(strings.Join(b.text, "")), bare(line))
 }
 
 // lookAgy reads the pane once. line is what the box is expected to hold: under a slash command agy shows its

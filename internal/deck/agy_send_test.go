@@ -172,6 +172,25 @@ func TestSendAgyStillInTheBox(t *testing.T) {
 	r.want("hello", "uncertain", "still stands", "hello\n", "Enter\n")
 }
 
+// Somebody typed on behind (or before) a line that did not take its Enter: it is still not sent.
+func TestSendAgyStillInTheBoxWithMoreText(t *testing.T) {
+	for name, box := range map[string]string{"after": "hello there DRAFT", "before": "DRAFT hello there", "wrapped": "hello\nthere DRAFT"} {
+		t.Run(name, func(t *testing.T) {
+			r := newAgyRig(t, testkit.AgyPane("", agyTestBar))
+			r.short()
+			r.write("after.txt", testkit.AgyPane(box, agyTestBar))
+			r.write("enter.sh", `cp "$d/after.txt" "$d/pane.txt"`)
+			r.want("hello there", "uncertain", "still stands", "hello there\n", "Enter\n")
+		})
+	}
+	t.Run("only a new draft", func(t *testing.T) {
+		r := newAgyRig(t, testkit.AgyPane("", agyTestBar))
+		r.write("after.txt", testkit.AgyPane("DRAFT", agyTestBar))
+		r.write("enter.sh", `cp "$d/after.txt" "$d/pane.txt"`)
+		r.want("hello there", "submitted", "", "hello there\n", "Enter\n")
+	})
+}
+
 // horde's own line that got no Enter is no draft: the same send only enters it, another one submits it first.
 func TestSendAgyOwnLineLeftInTheBox(t *testing.T) {
 	left := func(t *testing.T) *agyRig {

@@ -121,6 +121,33 @@ func TestRingFailedAgyEntersItsOwnLine(t *testing.T) {
 	}
 }
 
+// A watch tick during a ring by hand of the same failed letter leaves it alone.
+func TestRingFailedAgyDuringAnotherRing(t *testing.T) {
+	e, target := agyMailEnv(t, "my draft")
+	id, err := SendWithOptions(target, "one", "", SendOptions{Sender: "lead", Direct: true})
+	if err == nil {
+		t.Fatal("no error for a draft")
+	}
+	e.setBox(t, "")
+	testkit.Write(t, filepath.Join(e.fakeDir, "enter.sh"), `while [ ! -f "$d/go" ]; do sleep 0.02; done`)
+	done := make(chan error, 1)
+	go func() { _, err := Ring(id); done <- err }()
+	for deadline := time.Now().Add(20 * time.Second); e.typed(t)[0] == ""; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the ring by hand typed nothing")
+		}
+	}
+	time.AfterFunc(500*time.Millisecond, func() { _ = os.WriteFile(filepath.Join(e.fakeDir, "go"), nil, 0o644) })
+	RingFailedAgy(live, noSay)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	wantState(t, id, "submitted", "")
+	if got := e.typed(t); len(got) != 1 {
+		t.Errorf("typed %q, want once", got)
+	}
+}
+
 // A send that was cut off before its ring was recorded leaves a letter nobody rang.
 func TestRingFailedAgyNeverRung(t *testing.T) {
 	_, target := agyMailEnv(t, "")

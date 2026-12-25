@@ -96,6 +96,28 @@ func TestAgyLaunchProvenByItsRecord(t *testing.T) {
 	})
 }
 
+// Only a whole line counts as unreadable: agy may be writing the last one.
+func TestAgyUserMsgs(t *testing.T) {
+	cli := t.TempDir()
+	good := agySaid(t, 3, time.Now(), "hello")
+	for name, c := range map[string]struct {
+		text string
+		n    int
+		bad  bool
+	}{
+		"half written last line": {good + good[:len(good)-5], 1, false},
+		"only a half line":       {good[:len(good)-5], 0, false},
+		"one broken line":        {strings.Replace(good, "3", `"3"`, 1) + good, 1, true},
+		"no time":                {strings.Replace(good, "created_at", "at", 1), 0, true},
+		"other rows":             {`{"type":"TOOL","content":"\"USER_INPUT\""}` + "\n", 0, false},
+	} {
+		writeAgyTranscript(t, cli, "c", c.text)
+		if msgs, err := agyUserMsgs(cli, "c"); len(msgs) != c.n || (err != nil) != c.bad {
+			t.Errorf("%s: %d messages, %v", name, len(msgs), err)
+		}
+	}
+}
+
 func TestAgyLaunchNotProven(t *testing.T) {
 	nothing := func(cli, tree string) string { return "" }
 	for name, prepare := range map[string]func(r *menuRig, cli, tree, line string){
@@ -125,6 +147,39 @@ func TestAgyLaunchNotProven(t *testing.T) {
 			}
 		})
 	}
+	// what horde could not read is named, not told as something agy did not do
+	for name, c := range map[string]struct {
+		prepare func(r *menuRig, cli, tree string)
+		want    string
+	}{
+		"no index at all": {func(r *menuRig, cli, tree string) {
+			for _, s := range []string{"", "-wal"} {
+				_ = os.Remove(filepath.Join(cli, "conversation_summaries.db"+s))
+			}
+		}, "conversation_summaries.db"},
+		"changed transcript format": {func(r *menuRig, cli, tree string) {
+			testkit.AgySummariesDBAdd(t, cli, "conv-1", tree)
+			writeAgyTranscript(t, cli, "conv-1", `{"step_index":"0","type":"USER_INPUT","created_at":1,"content":"x"}`+"\n")
+		}, "conv-1: 1 of 1 user messages cannot be read (format changed?)"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			shortLaunchProof(t)
+			r, cli, tree, _ := agyLaunchRig(t, nothing)
+			c.prepare(r, cli, tree)
+			code, said := r.sendLaunch()
+			if code != 1 || !strings.Contains(said, "not proven: submitted, but agy's records cannot all be read") || !strings.Contains(said, c.want) ||
+				strings.Contains(said, "recorded no new") || r.lastRow().Proven() {
+				t.Fatalf("exit %d: %s", code, said)
+			}
+		})
+	}
+	t.Run("no temp directory: nothing typed", func(t *testing.T) {
+		r, _, _, _ := agyLaunchRig(t, nothing)
+		t.Setenv("TMPDIR", filepath.Join(r.fake, "gone"))
+		if code, said := r.sendLaunch(); code != 1 || !strings.Contains(said, "agy's conversations cannot be read") || r.sent() {
+			t.Fatalf("exit %d, typed %v: %s", code, r.sent(), said)
+		}
+	})
 	t.Run("unreadable records: nothing typed", func(t *testing.T) {
 		r, cli, _, _ := agyLaunchRig(t, nothing)
 		testkit.Write(t, filepath.Join(cli, "conversation_summaries.db"), "no database")

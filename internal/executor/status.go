@@ -626,11 +626,11 @@ func sendAgyLaunch(s deck.DeckSession, msg string) (result string, proven bool) 
 		if id != "" {
 			return "delivered: agy recorded it in conversation " + id, true
 		}
-		if why = ""; err != nil {
-			why = "; last read: " + FoldLines(err.Error())
-		}
 		if !time.Now().Before(deadline) {
-			return fmt.Sprintf("not proven: %s, but agy recorded no new user message with the launch line within %s%s", state, AgyLaunchProofLimit, why), false
+			if err != nil { // the line may stand where horde could not read
+				return fmt.Sprintf("not proven: %s, but agy's records cannot all be read, and no other shows the launch line after %s: %s", state, AgyLaunchProofLimit, FoldLines(err.Error())), false
+			}
+			return fmt.Sprintf("not proven: %s, but agy recorded no new user message with the launch line within %s", state, AgyLaunchProofLimit), false
 		}
 	}
 }
@@ -642,17 +642,21 @@ type agyUserMsg struct {
 	text string
 }
 
-// agyLastUserSteps: the last user message's step of every conversation of tree, -1 for one without any.
+// agyLastUserSteps: the last user message's step of every conversation of tree, -1 for one without any. No index yet
+// (agy's first run) means no conversation; agyConvHolding, which reads after the typing, calls it an error.
 func agyLastUserSteps(tree string) (map[string]int, error) {
 	cli, convs, err := agyTreeConvs(tree)
 	if err != nil {
+		if _, serr := os.Stat(filepath.Join(cli, "conversation_summaries.db")); cli != "" && errors.Is(serr, os.ErrNotExist) {
+			return map[string]int{}, nil
+		}
 		return nil, err
 	}
 	last := map[string]int{}
 	for _, c := range convs {
 		msgs, err := agyUserMsgs(cli, c.id)
 		last[c.id] = -1
-		if err != nil { // its old messages would look new later: it proves nothing
+		if err != nil && len(msgs) == 0 { // its old messages would look new later: it proves nothing
 			last[c.id] = math.MaxInt
 		}
 		for _, m := range msgs {
@@ -681,7 +685,7 @@ func agyConvHolding(tree, line string, seen map[string]int, since time.Time) (st
 	return "", err
 }
 
-// agyTreeConvs is agyWorkspaceConvs under the home directory's agy; no database yet means no conversation.
+// agyTreeConvs is agyWorkspaceConvs under the home directory's agy, whose directory is cli.
 func agyTreeConvs(tree string) (cli string, convs []agyConv, err error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -692,9 +696,6 @@ func agyTreeConvs(tree string) (cli string, convs []agyConv, err error) {
 	}
 	cli = filepath.Join(home, ".gemini", "antigravity-cli")
 	convs, err = agyWorkspaceConvs(filepath.Join(cli, "conversations"), tree)
-	if errors.Is(err, os.ErrNotExist) {
-		err = nil
-	}
 	return cli, convs, err
 }
 
@@ -702,6 +703,7 @@ var agyUserReqRe = regexp.MustCompile(`(?s)<USER_REQUEST>\s*(.*?)\s*</USER_REQUE
 
 // agyUserMsgs reads the user messages of a conversation's transcript, which agy keeps in full and in a shortened form
 // (the agy hook adapter reads them the same way). A conversation without a transcript has none.
+// A user row it cannot read is an error beside the messages it can; the last line may be half written and is none.
 func agyUserMsgs(cli, conv string) ([]agyUserMsg, error) {
 	logs := filepath.Join(cli, "brain", conv, ".system_generated", "logs")
 	data, err := os.ReadFile(filepath.Join(logs, "transcript_full.jsonl"))
@@ -715,20 +717,34 @@ func agyUserMsgs(cli, conv string) ([]agyUserMsg, error) {
 		return nil, err
 	}
 	var out []agyUserMsg
-	for _, l := range strings.Split(string(data), "\n") {
+	bad := 0
+	lines := strings.Split(string(data), "\n")
+	for i, l := range lines {
 		var row struct {
 			Step    int       `json:"step_index"`
 			Type    string    `json:"type"`
 			At      time.Time `json:"created_at"`
 			Content string    `json:"content"`
 		}
-		if !strings.Contains(l, `"USER_INPUT"`) || json.Unmarshal([]byte(l), &row) != nil || row.Type != "USER_INPUT" { // the last line may be half written
+		if !strings.Contains(l, `"USER_INPUT"`) {
+			continue
+		}
+		if err := json.Unmarshal([]byte(l), &row); err != nil || row.Type == "USER_INPUT" && row.At.IsZero() {
+			if i < len(lines)-1 {
+				bad++
+			}
+			continue
+		}
+		if row.Type != "USER_INPUT" {
 			continue
 		}
 		if m := agyUserReqRe.FindStringSubmatch(row.Content); m != nil {
 			row.Content = m[1]
 		}
 		out = append(out, agyUserMsg{row.Step, row.At, row.Content})
+	}
+	if bad > 0 {
+		return out, fmt.Errorf("conversation %s: %d of %d user messages cannot be read (format changed?)", conv, bad, bad+len(out))
 	}
 	return out, nil
 }
