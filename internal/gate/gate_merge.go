@@ -594,18 +594,18 @@ func regenHead(dir string, sc report.StopCheck, base func() repo.Base) (string, 
 	if err != nil {
 		return "", err
 	}
-	m := strings.Fields(merges)
-	if len(m) == 0 {
+	ms := strings.Fields(merges)
+	if len(ms) == 0 {
 		return "", fmt.Errorf("no merge between %.7s and %.7s", rec.From, rec.To)
 	}
-	b, err := repo.GitOut("-C", sc.Tree, "rev-parse", "--verify", "--quiet", m[0]+"^2^{commit}")
+	b, err := repo.GitOut("-C", sc.Tree, "rev-parse", "--verify", "--quiet", ms[0]+"^2^{commit}")
 	if err != nil {
 		return "", err
 	}
 	if _, _, regenerated, err := repo.MergedBase(sc.Tree, rec.From, b, regen.Path, nil); err != nil {
 		return "", err
 	} else if !regenerated {
-		return "", fmt.Errorf("the merge %.7s did not conflict in %s", m[0], regen.Path)
+		return "", fmt.Errorf("the merge %.7s did not conflict in %s", ms[0], regen.Path)
 	}
 	return rec.To, nil
 }
