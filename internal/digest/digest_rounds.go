@@ -1,6 +1,6 @@
 package digest
 
-// Fix rounds by executor model and change size: one cumulative table over every task of the side that has a
+// Fix rounds by executor model and methodology: one cumulative table over every task of the side that has a
 // report.json (not limited to the digest window). It carries counts only, no paths. The same pass keeps the texts of
 // the [brief] findings of the window (d.BriefFindings).
 
@@ -31,10 +31,9 @@ var (
 	anyLabelRe       = regexp.MustCompile(`^\s*(?:(?:[-*]|[0-9]+\.)\s+)?\[[a-z-]+\]`) // also a label the table does not count, such as [owner]
 )
 
-// roundsRow is one model x size x methodology cell.
+// roundsRow is one model x methodology cell.
 type roundsRow struct {
 	Model         string  `json:"model"`
-	Size          string  `json:"size"`
 	Methodology   string  `json:"methodology"`
 	Tasks         int     `json:"tasks"`
 	MeanRounds    float64 `json:"mean_rounds"`
@@ -59,18 +58,6 @@ type roundsAcc struct {
 	roundsRow
 	rounds int
 	spans  []int
-}
-
-func sizeBucket(files int) string {
-	switch {
-	case files < 0:
-		return "unknown"
-	case files <= 2:
-		return "0-2"
-	case files <= 6:
-		return "3-6"
-	}
-	return ">=7"
 }
 
 // readTaskFile reads a regular file of a task; a missing file is nothing, an unreadable one is a note.
@@ -112,7 +99,7 @@ func firstMtime(dir string, names ...string) (time.Time, bool) {
 
 // readRounds fills d.Rounds from every task of repos that has a report.json.
 func (d *digest) readRounds(repos []string) {
-	cells := map[[3]string]*roundsAcc{}
+	cells := map[[2]string]*roundsAcc{}
 	for _, repoDir := range repos {
 		tasks := filepath.Join(repoDir, ".horde", "tasks")
 		dirs, err := os.ReadDir(tasks)
@@ -143,24 +130,14 @@ func (d *digest) readRounds(repos []string) {
 		if a.Model != b.Model {
 			return a.Model < b.Model
 		}
-		if a.Size != b.Size {
-			return a.Size < b.Size
-		}
 		return a.Methodology < b.Methodology
 	})
 }
 
-func (d *digest) addRoundsTask(cells map[[3]string]*roundsAcc, dir string) {
-	reportData, ok := d.readTaskFile(filepath.Join(dir, "report.json"))
+func (d *digest) addRoundsTask(cells map[[2]string]*roundsAcc, dir string) {
+	_, ok := d.readTaskFile(filepath.Join(dir, "report.json"))
 	if !ok { // no row in the table; the [brief] findings of its rounds are read all the same
-		cells = map[[3]string]*roundsAcc{}
-	}
-	size := "unknown"
-	var report struct {
-		ChangedFiles *[]any `json:"changed_files"`
-	}
-	if json.Unmarshal(reportData, &report) == nil && report.ChangedFiles != nil {
-		size = sizeBucket(len(*report.ChangedFiles))
+		cells = map[[2]string]*roundsAcc{}
 	}
 	model, method := "unknown", "unknown"
 	if b, ok := d.readTaskFile(filepath.Join(dir, "brief.md")); ok {
@@ -194,10 +171,10 @@ func (d *digest) addRoundsTask(cells map[[3]string]*roundsAcc, dir string) {
 			}
 		}
 	}
-	key := [3]string{model, size, method}
+	key := [2]string{model, method}
 	c := cells[key]
 	if c == nil {
-		c = &roundsAcc{roundsRow: roundsRow{Model: model, Size: size, Methodology: method}}
+		c = &roundsAcc{roundsRow: roundsRow{Model: model, Methodology: method}}
 		cells[key] = c
 	}
 	c.Tasks++
@@ -285,14 +262,14 @@ func (d *digest) roundsText() string {
 		return ""
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "\n## Fix rounds by executor model, change size and methodology (cumulative over every task with a report, not limited to the window)\n")
-	fmt.Fprintf(&b, "model | size | methodology | tasks | mean rounds | >=3 rounds | [brief] | [fix] | [execution] | [review] | [lead check] | median min | no time\n")
+	fmt.Fprintf(&b, "\n## Fix rounds by executor model and methodology (cumulative over every task with a report, not limited to the window)\n")
+	fmt.Fprintf(&b, "model | methodology | tasks | mean rounds | >=3 rounds | [brief] | [fix] | [execution] | [review] | [lead check] | median min | no time\n")
 	for _, r := range d.Rounds {
 		med := "-"
 		if r.MedianMinutes != nil {
 			med = fmt.Sprint(*r.MedianMinutes)
 		}
-		fmt.Fprintf(&b, "%s | %s | %s | %d | %.2f | %d | %d | %d | %d | %d | %d | %s | %d\n", r.Model, r.Size, r.Methodology, r.Tasks, r.MeanRounds, r.Rounds3, r.Brief, r.Fix, r.Execution, r.Review, r.LeadCheck, med, r.NoTime)
+		fmt.Fprintf(&b, "%s | %s | %d | %.2f | %d | %d | %d | %d | %d | %d | %s | %d\n", r.Model, r.Methodology, r.Tasks, r.MeanRounds, r.Rounds3, r.Brief, r.Fix, r.Execution, r.Review, r.LeadCheck, med, r.NoTime)
 	}
 	return b.String()
 }

@@ -23,8 +23,6 @@ func (e digestEnv) both(t *testing.T) {
 			stopRow(ts, side+"s", "Stop hook feedback:\n["+mark+"]: x"))
 		e.feedback(t, ts, "note", e.repo(side), mark)
 		e.report(t, side, "T-"+mark, ts, obj{"lessons": []any{mark}})
-		e.ledger(t, side, "S-"+mark, ts, false, "1", mark)
-		e.ledger(t, side, "S-"+mark, ts, false, "2", mark)
 	}
 }
 
@@ -51,7 +49,7 @@ func TestDigestSideBoundary(t *testing.T) {
 				}
 			}
 			d := digestJSON(t, side)
-			want := map[string]int{"premise": 0, "refusals": 1, "refusals_previous": 0, "denied": 0, "denied_previous": 0, "stop": 1, "stop_previous": 0, "ledger_repeats": 1, "feedback": 1, "lessons": 1}
+			want := map[string]int{"premise": 0, "refusals": 1, "refusals_previous": 0, "denied": 0, "denied_previous": 0, "stop": 1, "stop_previous": 0, "feedback": 1, "lessons": 1}
 			if !reflect.DeepEqual(d.Totals, want) {
 				t.Errorf("totals %v, want %v", d.Totals, want)
 			}
@@ -289,9 +287,6 @@ func TestDigestPersonalOutputHidesWorkPaths(t *testing.T) {
 		stopRow(ts, "s", "Stop hook feedback:\n[~/work/acme/stop.py]: no"))
 	appendFile(t, filepath.Join(e.home, ".local", "share", "claude-managed-settings", "premise-check.json"),
 		testkit.JsonLine(t, obj{"claude_version": "1", "at": ts, "results": []any{obj{"rule": "glob", "holds": false, "output": "no such file " + work}}}))
-	for _, id := range []string{"1", "2"} {
-		e.ledger(t, "personal", "S1", ts, false, id, "make -C "+work)
-	}
 	e.feedback(t, ts, "note", e.repo("personal"), "first line\nsee "+work)
 	e.report(t, "personal", "T-1", ts, obj{"lessons": []any{"copied from " + work, "kept lesson"}})
 
@@ -318,9 +313,9 @@ func TestDigestPersonalOutputHidesWorkPaths(t *testing.T) {
 	if !reflect.DeepEqual(totals, []int{1, 1, 2}) {
 		t.Errorf("group totals %v", totals)
 	}
-	want := map[string]int{"premise": 1, "refusals": 3, "refusals_previous": 0, "denied": 0, "denied_previous": 0, "stop": 1, "stop_previous": 0, "ledger_repeats": 1, "feedback": 1, "lessons": 2}
-	if !reflect.DeepEqual(d.Totals, want) || d.Premise[0].Rule != "glob" || d.Feedback[0].Latest[0].Text != hiddenText || d.LedgerRepeats[0].Command != hiddenText {
-		t.Errorf("totals %v, premise %+v, feedback %+v, ledger %+v", d.Totals, d.Premise, d.Feedback, d.LedgerRepeats)
+	want := map[string]int{"premise": 1, "refusals": 3, "refusals_previous": 0, "denied": 0, "denied_previous": 0, "stop": 1, "stop_previous": 0, "feedback": 1, "lessons": 2}
+	if !reflect.DeepEqual(d.Totals, want) || d.Premise[0].Rule != "glob" || d.Feedback[0].Latest[0].Text != hiddenText {
+		t.Errorf("totals %v, premise %+v, feedback %+v", d.Totals, d.Premise, d.Feedback)
 	}
 	// notes and unreadable sources go to stderr through the same function
 	for _, premise := range []string{e.home + "/work/none.json", e.home + "/work"} {

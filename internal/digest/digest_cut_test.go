@@ -29,11 +29,6 @@ func TestDigestHidesBeforeCut(t *testing.T) {
 			appendFile(t, state, testkit.JsonLine(t, obj{"results": []any{obj{"rule": "r", "holds": false, "output": across(sampleLen)}}}))
 			return []string{"--premise-state", state}
 		},
-		"ledger command": func(t *testing.T, e digestEnv) []string {
-			e.ledger(t, "personal", "s", ts, false, "1", across(sampleLen))
-			e.ledger(t, "personal", "s", ts, false, "2", across(sampleLen))
-			return nil
-		},
 		"feedback text": func(t *testing.T, e digestEnv) []string {
 			e.feedback(t, ts, "note", "", across(200))
 			return nil

@@ -6,35 +6,18 @@ import (
 	"strings"
 )
 
-const skeletonHint = `run "horde report new" for the skeleton`
+var statusValues = []string{"success", "partial_success", "blocked", "failed"}
 
-var (
-	statusValues = []string{"success", "partial_success", "blocked", "failed"}
-	stageValues  = []string{"done", "skipped", "n/a"}
-	kindValues   = []string{"command", "behaviour"}
-	resultValues = []string{"pass", "fail", "skipped"}
-)
-
-// fillHint names the allowed values where an executor reads first.
+// fillHint names the allowed values, and what success claims, where an executor reads first. Code cannot check the claim.
 func fillHint() string {
-	return fmt.Sprintf("fill: status one of %s; stages[].status one of %s; done_when[].result one of %s",
-		strings.Join(statusValues, "|"), strings.Join(stageValues, "|"), strings.Join(resultValues, "|"))
+	return "fill: status one of " + strings.Join(statusValues, "|") + "; success means that every Done-when line holds on the last commit " +
+		"and every stage of the executor is done; otherwise the status is partial_success and deviations names what does not hold or was not run"
 }
 
-// schemaProblems is rule 1: report.json against the version 1 schema, one problem per violation.
+// schemaProblems is report.json against the schema, one problem per violation.
 func schemaProblems(r map[string]any) []string {
 	var p []string
 	add := func(format string, a ...any) { p = append(p, fmt.Sprintf(format, a...)) }
-	oneOf := func(path string, v any, allowed []string) {
-		s, _ := v.(string)
-		if !slices.Contains(allowed, s) {
-			got := fmt.Sprintf("%q", s)
-			if _, ok := v.(string); !ok {
-				got = typeName(v)
-			}
-			add("%s: expected one of %s, got %s", path, strings.Join(allowed, ", "), got)
-		}
-	}
 	str := func(path string, v any, present bool) (string, bool) {
 		s, ok := v.(string)
 		if !present {
@@ -52,61 +35,15 @@ func schemaProblems(r map[string]any) []string {
 	}
 	if _, ok := r["status"]; !ok {
 		add("status: required, one of %s", strings.Join(statusValues, ", "))
-	} else {
-		oneOf("status", r["status"], statusValues)
+	} else if s, isString := r["status"].(string); !slices.Contains(statusValues, s) {
+		got := fmt.Sprintf("%q", s)
+		if !isString {
+			got = typeName(r["status"])
+		}
+		add("status: expected one of %s, got %s", strings.Join(statusValues, ", "), got)
 	}
 	if s, ok := str("summary", r["summary"], r["summary"] != nil); ok && strings.TrimSpace(s) == "" {
 		add("summary: must not be empty")
-	}
-
-	stages, isArr := r["stages"].([]any)
-	if !isArr {
-		add("stages: expected an array of {name,status}, got %s; %s", typeName(r["stages"]), skeletonHint)
-	}
-	for i, it := range stages {
-		path := fmt.Sprintf("stages[%d]", i)
-		m, ok := it.(map[string]any)
-		if !ok {
-			add("%s: expected an object {name,status}, got %s", path, typeName(it))
-			continue
-		}
-		if s, ok := m["name"].(string); !ok || s == "" {
-			add("%s.name: expected a non-empty string", path)
-		}
-		oneOf(path+".status", m["status"], stageValues)
-		if e, has := m["evidence"]; has {
-			str(path+".evidence", e, true)
-		}
-		if st := m["status"]; st == "skipped" || st == "n/a" {
-			if s, _ := m["reason"].(string); strings.TrimSpace(s) == "" {
-				add("%s.reason: required (a non-empty string) when status is %v", path, st)
-			}
-		}
-	}
-
-	dw, isArr := r["done_when"].([]any)
-	if !isArr {
-		add("done_when: expected an array of {check,kind,result,evidence}, got %s; %s", typeName(r["done_when"]), skeletonHint)
-	}
-	for i, it := range dw {
-		path := fmt.Sprintf("done_when[%d]", i)
-		m, ok := it.(map[string]any)
-		if !ok {
-			add("%s: expected an object {check,kind,result,evidence}, got %s", path, typeName(it))
-			continue
-		}
-		if s, ok := m["check"].(string); !ok || s == "" {
-			add("%s.check: expected a non-empty string", path)
-		}
-		oneOf(path+".kind", m["kind"], kindValues)
-		oneOf(path+".result", m["result"], resultValues)
-		ev, has := m["evidence"]
-		if has {
-			str(path+".evidence", ev, true)
-		}
-		if s, _ := ev.(string); m["kind"] == "behaviour" && strings.TrimSpace(s) == "" {
-			add("%s.evidence: required (non-empty) for a behaviour check; say what you observed", path)
-		}
 	}
 
 	for _, k := range stringArrays {

@@ -7,59 +7,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/greenclaw/horde/internal/report"
 	"github.com/greenclaw/horde/internal/testkit"
 )
-
-// Code Mode's REPL $ calls fire Bash tool events whose tool_use_id starts with "repl_"; the shapes below are
-// copied from live events of session 5c6a3217 on 2026-12-01 (Claude Code 2.1.332), so a Done-when command run
-// through the REPL $ helper is recorded and proves exactly like a Bash call.
-func TestPostToolRecordsCodeModeREPL(t *testing.T) {
-	mainDir, taskDir := testkit.TaskFixture(t)
-	cmd := "grep -n -E 'tool_name|\"Bash\"|REPL' '/repo/hooks.go'"
-	success := map[string]any{
-		"tool_use_id": "repl_f5ca382d-8515-4f52-96c4-9144bbb3867f",
-		"tool_input":  map[string]any{"command": cmd},
-		"tool_response": map[string]any{"stdout": "185:\tif str(ev, \"tool_name\") != \"Bash\" || hook != \"PostToolUse\" && hook != \"PostToolUseFailure\" {",
-			"stderr": "", "interrupted": false, "isImage": false, "noOutputExpected": false},
-	}
-	// the success event sent twice: the two events of one call share the id, one row
-	hookRun(t, "post-tool", liveEvent(mainDir, "PostToolUse", success))
-	hookRun(t, "post-tool", liveEvent(mainDir, "PostToolUse", success))
-	rows := testkit.ReadLedger(t, ledgerPath(mainDir))
-	if len(rows) != 1 {
-		t.Fatalf("one call, one row: %v", rows)
-	}
-	row := rows[0]
-	if row["cmd"] != cmd || row["ok"] != true || row["id"] != "repl_f5ca382d-8515-4f52-96c4-9144bbb3867f" ||
-		row["tree"] != mainDir || row["exit"] != nil || row["bg"] != nil {
-		t.Errorf("the command is recorded exactly as the $ template produced it: %v", row)
-	}
-	// a $ check run proves a Done-when command like a Bash run
-	hookRun(t, "post-tool", liveEvent(mainDir, "PostToolUse", map[string]any{
-		"tool_use_id": "repl_8bd084aa-76bf-4edb-bae0-b4c06a80b5a4", "tool_input": map[string]any{"command": "go test ./..."},
-		"tool_response": success["tool_response"],
-	}))
-	if code, out := checkLedger(t, mainDir, taskDir); code != 0 {
-		t.Errorf("a REPL row does not prove a Done-when command: %d %s", code, out)
-	}
-	// a failing $ call is recorded with its exit code, like a failing Bash call
-	os.Remove(ledgerPath(mainDir))
-	hookRun(t, "post-tool", liveEvent(mainDir, "PostToolUseFailure", map[string]any{
-		"tool_use_id": "repl_ad69a0e3-25c5-4be5-8089-a582f53c4345",
-		"tool_input":  map[string]any{"command": "which gemini agy antigravity codex kimi pax"},
-		"error":       "Exit code 1\ngemini not found", "is_interrupt": false,
-	}))
-	rows = testkit.ReadLedger(t, ledgerPath(mainDir))
-	if len(rows) != 1 || rows[0]["ok"] != false || rows[0]["exit"] != float64(1) {
-		t.Errorf("failure row: %v", rows)
-	}
-	if code, _ := checkLedger(t, mainDir, taskDir); code == 0 {
-		t.Error("a failed $ run must not prove the check")
-	}
-}
 
 // stop hook -------------------------------------------------------------------
 
@@ -79,7 +30,7 @@ func TestStopBlocksClaimWithMissingReport(t *testing.T) {
 		t.Fatal(code)
 	}
 	d, reason := decision(t, out)
-	for _, want := range []string{filepath.Join(taskDir, "report.json"), "horde report new " + taskDir, "horde report check " + taskDir + " --session S1 --fresh " + mainDir} {
+	for _, want := range []string{filepath.Join(taskDir, "report.json"), "horde report new " + taskDir, "re-check with `horde report check " + taskDir + "` before you finish"} {
 		if d != "block" || !strings.Contains(reason, want) {
 			t.Errorf("reason lacks %q: %s", want, reason)
 		}
@@ -88,7 +39,7 @@ func TestStopBlocksClaimWithMissingReport(t *testing.T) {
 
 func TestStopPassesWhenOnlyAskingAQuestion(t *testing.T) {
 	mainDir, taskDir := testkit.TaskFixture(t)
-	for _, msg := range []string{"Which of the two options do you want?", "Waiting for the lead.", "Partial status: 3 of 5 done.", "===AGENTDECK_DONE=== status=error"} {
+	for _, msg := range []string{"Which of the two options do you want?", "Waiting for the lead.", "Partial status: 3 of 5 done.", "waiting for the tests, then I fill report.json", "===AGENTDECK_DONE=== status=error"} {
 		if code, out := hookRun(t, "stop", testkit.StopEvent(mainDir, testkit.ExecTranscript(t, mainDir), msg, nil)); code != 0 || out != "" {
 			t.Errorf("%q: %d %q", msg, code, out)
 		}
@@ -143,7 +94,7 @@ func TestSubagentStopUsesAgentKeyAndTranscript(t *testing.T) {
 	ev := testkit.StopEvent(mainDir, "/nonexistent", testkit.Claim, map[string]any{"hook_event_name": "SubagentStop", "agent_id": "A1", "agent_type": "general-purpose",
 		"agent_transcript_path": testkit.ExecTranscript(t, mainDir)})
 	_, out := hookRun(t, "stop", ev)
-	if d, reason := decision(t, out); d != "block" || !strings.Contains(reason, "--session S1") {
+	if d, reason := decision(t, out); d != "block" || !strings.Contains(reason, "horde report check ") {
 		t.Error(out)
 	}
 	if _, err := os.Stat(filepath.Join(mainDir, ".horde", "sessions", "A1")); err != nil {
@@ -151,17 +102,9 @@ func TestSubagentStopUsesAgentKeyAndTranscript(t *testing.T) {
 	}
 }
 
-func validWork(t *testing.T, mainDir, taskDir string, passAt time.Time) {
-	writeReport(t, taskDir, goodReport())
-	os.MkdirAll(filepath.Join(mainDir, ".horde", "ledger"), 0o755)
-	testkit.Write(t, filepath.Join(mainDir, ".horde", "ledger", "S1.jsonl"), ledgerLine(t, passAt, true, "go test ./..."))
-}
-
 func TestStopAcceptsValidReportAndRecordsIt(t *testing.T) {
 	mainDir, taskDir := testkit.TaskFixture(t)
-	old := time.Now().Add(-time.Hour)
-	os.Chtimes(filepath.Join(mainDir, "a.txt"), old, old)
-	validWork(t, mainDir, taskDir, time.Now())
+	writeReport(t, taskDir, goodReport())
 	code, out := hookRun(t, "stop", testkit.StopEvent(mainDir, testkit.ExecTranscript(t, mainDir), testkit.Claim, nil))
 	if code != 0 || out != "" {
 		t.Fatalf("%d %q", code, out)
@@ -175,16 +118,6 @@ func TestStopAcceptsValidReportAndRecordsIt(t *testing.T) {
 	}
 	if sc["ok"] != true || sc["key"] != "S1" || sc["session"] != "S1" || sc["checked_at"] == nil {
 		t.Errorf("%v", sc)
-	}
-}
-
-func TestStopBlocksWhenAFileChangedAfterTheCheckPassed(t *testing.T) {
-	mainDir, taskDir := testkit.TaskFixture(t)
-	testkit.Write(t, filepath.Join(mainDir, "a.txt"), "changed\n")
-	validWork(t, mainDir, taskDir, time.Now().Add(-time.Hour))
-	_, out := hookRun(t, "stop", testkit.StopEvent(mainDir, testkit.ExecTranscript(t, mainDir), testkit.Claim, nil))
-	if _, reason := decision(t, out); !strings.Contains(reason, "a.txt") {
-		t.Error(out)
 	}
 }
 
@@ -210,9 +143,7 @@ func TestLoopGuardGivesUpAfterThreeIdenticalBlocks(t *testing.T) {
 		t.Errorf("%d %s", code, out)
 	}
 	// a later valid claim replaces it.
-	old := time.Now().Add(-time.Hour)
-	os.Chtimes(filepath.Join(mainDir, "a.txt"), old, old)
-	validWork(t, mainDir, taskDir, time.Now())
+	writeReport(t, taskDir, goodReport())
 	if _, out := hookRun(t, "stop", testkit.StopEvent(mainDir, tr, testkit.Claim, nil)); out != "" {
 		t.Errorf("valid claim blocked: %s", out)
 	}
@@ -251,9 +182,7 @@ func TestPassingStopResetsTheGuard(t *testing.T) {
 	}
 	blocked()
 	blocked()
-	old := time.Now().Add(-time.Hour)
-	os.Chtimes(filepath.Join(mainDir, "a.txt"), old, old)
-	validWork(t, mainDir, taskDir, time.Now())
+	writeReport(t, taskDir, goodReport())
 	if blocked() {
 		t.Fatal("valid claim blocked")
 	}
@@ -285,7 +214,7 @@ func TestUnreadableTranscriptIsNotCachedAsNone(t *testing.T) {
 	}
 }
 
-// no hook code path creates a directory other than .horde/ledger and .horde/sessions.
+// no hook code path creates a directory other than .horde/sessions.
 func TestHooksCreateNoOtherDirectories(t *testing.T) {
 	mainDir, _ := testkit.TaskFixture(t)
 	snapshot := func() string {
@@ -307,7 +236,7 @@ func TestHooksCreateNoOtherDirectories(t *testing.T) {
 	hookRun(t, "stop", testkit.StopEvent(mainDir, testkit.ExecTranscript(t, mainDir), testkit.Claim, map[string]any{"session_id": "S2"}))
 	hookRun(t, "post-tool", bashEvent(mainDir, "PostToolUse", nil))
 	for _, line := range strings.Split(snapshot(), "\n") {
-		if !strings.Contains(before, line) && !strings.HasSuffix(line, filepath.Join(".horde", "ledger")) && !strings.HasSuffix(line, filepath.Join(".horde", "sessions")) {
+		if !strings.Contains(before, line) && !strings.HasSuffix(line, filepath.Join(".horde", "sessions")) {
 			t.Errorf("unexpected directory %s", line)
 		}
 	}
@@ -316,9 +245,7 @@ func TestHooksCreateNoOtherDirectories(t *testing.T) {
 // --accept also fails when the tree changed after the stop check.
 func TestAcceptFailsWhenAFileChangedAfterTheStopCheck(t *testing.T) {
 	mainDir, taskDir := testkit.TaskFixture(t)
-	old := time.Now().Add(-time.Hour)
-	os.Chtimes(filepath.Join(mainDir, "a.txt"), old, old)
-	validWork(t, mainDir, taskDir, time.Now())
+	writeReport(t, taskDir, goodReport())
 	if _, out := hookRun(t, "stop", testkit.StopEvent(mainDir, testkit.ExecTranscript(t, mainDir), testkit.Claim, nil)); out != "" {
 		t.Fatal(out)
 	}

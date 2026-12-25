@@ -44,10 +44,10 @@ func adoptProfile(s string) string {
 }
 
 // runAdopt makes a fresh, owner-started Claude session the executor of a task. It runs the same brief checks as
-// runLaunch (except Mode and PushBranches), refuses a target outside the lead's own agent-deck profile or a --profile other than
+// runLaunch (except Mode), refuses a target outside the lead's own agent-deck profile or a --profile other than
 // it (cross-profile parents do not work), checks the session is fresh (adoptFresh), calls target commands with the
 // target's `-p` profile, sets the parent (or the lead's parent), writes launch.txt if absent, sends the launch line via
-// adoptSend, and prints reportMissingIDs, reportGlobs, reportWriteOverlap and, for a session in this
+// adoptSend, and prints reportMissingIDs, reportWriteOverlap and, for a session in this
 // repository, reportDenied on stdout with prefix `adopt:`.
 func runAdopt(args []string, stdout, stderr io.Writer) int {
 	var profileFlag string
@@ -243,7 +243,6 @@ func runAdopt(args []string, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintln(stdout, "adopt: launch sent")
 	reportMissingIDs("adopt", main, briefPath, brief.Base, stdout, stdout)
-	reportGlobs("adopt", brief, stdout)
 	tree := linkedWorktree(target.Path)
 	reportWriteOverlap("adopt", main, task, tree, briefText, stdout)
 	if tree == "" { // a session in the main checkout

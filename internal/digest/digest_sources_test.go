@@ -43,64 +43,6 @@ func (e digestEnv) report(t *testing.T, side, task, checkedAt string, body any) 
 	return filepath.Join(dir, "report.json")
 }
 
-func (e digestEnv) ledger(t *testing.T, side, session, ts string, ok bool, id, cmd string) {
-	t.Helper()
-	at, err := time.Parse(time.RFC3339, ts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// written raw, not through report.AppendLedger, so a twin row of one call can exist as in old ledgers
-	appendFile(t, filepath.Join(e.repo(side), ".horde", "ledger", session+".jsonl"), testkit.JsonLine(t, report.Entry{TS: at, OK: ok, ID: id, Cmd: cmd}))
-}
-
-func TestDigestLedgerRepeats(t *testing.T) {
-	e := newDigestEnv(t)
-	e.register(t, "personal")
-	ts := "2026-11-15T10:00:00+03:00"
-	// session S1: a run of 2, a success, a lone failure, then a run of 3
-	for i, ok := range []bool{false, false, true, false, true, false, false, false} {
-		e.ledger(t, "personal", "S1", ts, ok, "a"+string(rune('0'+i)), "go test ./...")
-	}
-	e.ledger(t, "personal", "S2", ts, false, "b1", "go test ./...")
-	e.ledger(t, "personal", "S2", ts, false, "b2", "go test ./...")
-	// the same call twice is one row; different commands do not make a run
-	e.ledger(t, "personal", "S3", ts, false, "t1", "twin")
-	e.ledger(t, "personal", "S3", ts, false, "t1", "twin")
-	e.ledger(t, "personal", "S3", ts, false, "x1", "other")
-	e.ledger(t, "personal", "S3", ts, false, "y1", "twin")
-	// a twin's success row does not hide the failure
-	e.ledger(t, "personal", "S4", ts, false, "m1", "make")
-	e.ledger(t, "personal", "S4", ts, true, "m1", "make")
-	e.ledger(t, "personal", "S4", ts, false, "m2", "make")
-	// outside the window, and half inside it
-	e.ledger(t, "personal", "S5", "2026-11-01T10:00:00Z", false, "o1", "old")
-	e.ledger(t, "personal", "S5", "2026-11-01T10:00:00Z", false, "o2", "old")
-	e.ledger(t, "personal", "S5", ts, false, "o3", "old")
-	// an odd field does not drop the row; a broken line and a broken time are counted
-	s6 := filepath.Join(e.repo("personal"), ".horde", "ledger", "S6.jsonl")
-	odd := `{"ts":"2026-11-15T10:00:00Z","ok":false,"exit":"one","cmd":"odd","agent":5}` + "\n"
-	appendFile(t, s6, odd+odd+"{half\n"+`{"ts":"x","cmd":"odd"}`+"\n")
-
-	d := digestJSON(t, "personal")
-	if len(d.LedgerRepeats) != 3 || d.Totals["ledger_repeats"] != 5 {
-		t.Fatalf("totals %v repeats %+v", d.Totals, d.LedgerRepeats)
-	}
-	first, second := d.LedgerRepeats[0], d.LedgerRepeats[1]
-	if want := []string{"skipped in ledgers: 1 rows that are not a JSON object, 1 events without a parseable timestamp"}; !reflect.DeepEqual(d.Notes, want) {
-		t.Errorf("notes %q", d.Notes)
-	}
-	if first.Command != "go test ./..." || first.Runs != 3 || !reflect.DeepEqual(first.Sessions, []string{"S1", "S2"}) {
-		t.Errorf("first %+v", first)
-	}
-	if second.Command != "make" || d.LedgerRepeats[2].Command != "odd" || second.Runs != 1 || !reflect.DeepEqual(second.Sessions, []string{"S4"}) {
-		t.Errorf("second %+v", second)
-	}
-	out, _, _ := digestRun(t, "--side", "personal", "--since", winSince, "--until", winUntil)
-	if want := "## Ledger repeats (5)\ngo test ./...\n  runs 3, sessions S1, S2\n"; !strings.Contains(out, want) {
-		t.Errorf("missing %q in:\n%s", want, out)
-	}
-}
-
 func TestDigestFeedbackByKind(t *testing.T) {
 	e := newDigestEnv(t)
 	app := e.repo("personal")
@@ -320,14 +262,11 @@ func TestDigestUnreadableSourceKeepsTheMark(t *testing.T) {
 	ts := time.Now().Add(-time.Hour).Format(time.RFC3339)
 	e.transcript(t, "personal", "ok.jsonl", refusal(ts, "A", cdText))
 	e.transcript(t, "personal", "locked.jsonl", refusal(ts, "B", cdText))
-	e.ledger(t, "personal", "S1", ts, false, "1", "x")
-	for _, p := range []string{filepath.Join(e.projectDir("personal"), "locked.jsonl"), filepath.Join(e.repo("personal"), ".horde", "ledger", "S1.jsonl")} {
-		if err := os.Chmod(p, 0); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.Chmod(filepath.Join(e.projectDir("personal"), "locked.jsonl"), 0); err != nil {
+		t.Fatal(err)
 	}
 	out, errs, code := digestRun(t, "--side", "personal")
-	if code != 1 || !strings.Contains(out, "refusals 1,") || !strings.Contains(errs, "locked.jsonl") || !strings.Contains(errs, "S1.jsonl") {
+	if code != 1 || !strings.Contains(out, "refusals 1,") || !strings.Contains(errs, "locked.jsonl") {
 		t.Errorf("exit %d, stderr %q\n%s", code, errs, out)
 	}
 	if _, err := os.Stat(filepath.Join(e.data, "digest-personal.seen")); err == nil {

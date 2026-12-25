@@ -130,10 +130,8 @@ func (r *gateRig) claim(in time.Duration) {
 	r.t.Helper()
 	writeReport(r.t, r.taskDir, map[string]any{
 		"task_id": "SD-1", "status": "success", "summary": "done",
-		"stages":        []any{map[string]any{"name": "implement", "status": "done"}},
-		"done_when":     []any{map[string]any{"check": "it works", "kind": "behaviour", "result": "pass", "evidence": "saw it"}},
-		"changed_files": []any{}, "decisions_made": []any{"chose the narrow guard"}, "deviations": []any{}, "shared_file_requests": []any{},
-		"residual_risk": []any{}, "reading_list": []any{}, "lessons": []any{},
+		"decisions_made": []any{"chose the narrow guard"}, "deviations": []any{}, "shared_file_requests": []any{},
+		"residual_risk": []any{}, "lessons": []any{},
 	})
 	r.stopCheck(in, false)
 }

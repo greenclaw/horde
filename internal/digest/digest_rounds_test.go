@@ -38,44 +38,41 @@ func TestDigestRoundsTable(t *testing.T) {
 	brief := func(model, method string) string {
 		return "# T\nRun config\nMethodology: " + method + "  more\nModel: " + model + "   Effort: medium\n"
 	}
-	rep := func(n int) string {
-		return `{"changed_files":[` + strings.TrimSuffix(strings.Repeat(`"f",`, n), ",") + `]}`
-	}
-	// A-1, A-2: sonnet dev 0-2 files; A-1 has 3 rounds, 3 labels; times 30 and 60 min -> median 45
-	roundsTask(t, filepath.Join(tasks, "A-1"), map[string]string{"brief.md": brief("sonnet", "dev"), "launch.txt": "x", "report.json": rep(2), "ship.json": "{}",
+	// A-1, A-2: sonnet dev; A-1 has 3 rounds, 3 labels; times 30 and 60 min -> median 45
+	roundsTask(t, filepath.Join(tasks, "A-1"), map[string]string{"brief.md": brief("sonnet", "dev"), "launch.txt": "x", "report.json": "{}", "ship.json": "{}",
 		"fix-round-1.md": "[brief] a\n  [fix] b\n[execution] c\nplain\n", "fix-round-2.md": "[fix] d\n", "fix-round-3.md": "[fix] e\n"},
 		map[string]time.Time{"launch.txt": t0, "ship.json": t0.Add(30 * time.Minute)})
-	roundsTask(t, filepath.Join(tasks, "A-2"), map[string]string{"brief.md": brief("sonnet", "dev"), "launch.txt": "x", "report.json": rep(1)},
+	roundsTask(t, filepath.Join(tasks, "A-2"), map[string]string{"brief.md": brief("sonnet", "dev"), "launch.txt": "x", "report.json": "{}"},
 		map[string]time.Time{"launch.txt": t0, "report.json": t0.Add(60 * time.Minute)})
-	// escalated, 7 files, ultra-dev, negative span -> no time
-	roundsTask(t, filepath.Join(tasks, "A-3"), map[string]string{"brief.md": brief("sonnet", "ultra-dev"), "report.json": rep(7),
+	// escalated, ultra-dev, negative span -> no time
+	roundsTask(t, filepath.Join(tasks, "A-3"), map[string]string{"brief.md": brief("sonnet", "ultra-dev"), "report.json": "{}",
 		"sends.jsonl": "{\"kind\":\"model\",\"model\":\"opus\",\"result\":\"switched\"}\n"},
 		map[string]time.Time{"brief.md": t0.Add(time.Hour), "report.json": t0})
-	// unreadable report fields: unknown size, unknown methodology; no report: ignored; corrupt report: unknown size
+	// unknown methodology and a corrupt report: counted; no report: ignored
 	roundsTask(t, filepath.Join(tasks, "A-4"), map[string]string{"brief.md": "Model: opus\nMethodology: weird\n", "report.json": "not json"}, nil)
 	roundsTask(t, filepath.Join(tasks, "A-5"), map[string]string{"brief.md": brief("sonnet", "dev")}, nil)
-	roundsTask(t, filepath.Join(e.repo("work"), ".horde", "tasks", "W-1"), map[string]string{"brief.md": brief("sonnet", "dev"), "report.json": rep(4)}, nil)
+	roundsTask(t, filepath.Join(e.repo("work"), ".horde", "tasks", "W-1"), map[string]string{"brief.md": brief("sonnet", "dev"), "report.json": "{}"}, nil)
 
 	d := &digest{Side: "personal"}
 	d.readRounds([]string{e.repo("personal")})
 	got := map[string]roundsRow{}
 	for _, r := range d.Rounds {
-		got[r.Model+"|"+r.Size+"|"+r.Methodology] = r
+		got[r.Model+"|"+r.Methodology] = r
 	}
 	if len(got) != 3 {
 		t.Fatalf("rows: %+v", d.Rounds)
 	}
-	a := got["sonnet|0-2|dev"]
+	a := got["sonnet|dev"]
 	if a.Tasks != 2 || a.MeanRounds != 1.5 || a.Rounds3 != 1 || a.Brief != 1 || a.Fix != 3 || a.Execution != 1 || a.MedianMinutes == nil || *a.MedianMinutes != 45 || a.NoTime != 0 {
-		t.Errorf("sonnet 0-2 dev: %+v", a)
+		t.Errorf("sonnet dev: %+v", a)
 	}
-	if b := got["sonnet->opus|>=7|ultra-dev"]; b.Tasks != 1 || b.MedianMinutes != nil || b.NoTime != 1 {
+	if b := got["sonnet->opus|ultra-dev"]; b.Tasks != 1 || b.MedianMinutes != nil || b.NoTime != 1 {
 		t.Errorf("escalated: %+v", b)
 	}
-	if c := got["opus|unknown|unknown"]; c.Tasks != 1 {
+	if c := got["opus|unknown"]; c.Tasks != 1 {
 		t.Errorf("unknown: %+v", c)
 	}
-	if text := d.roundsText(); !strings.Contains(text, "sonnet | 0-2 | dev | 2 | 1.50 | 1 | 1 | 3 | 1 | 0 | 0 | 45 | 0") {
+	if text := d.roundsText(); !strings.Contains(text, "sonnet | dev | 2 | 1.50 | 1 | 1 | 3 | 1 | 0 | 0 | 45 | 0") {
 		t.Errorf("text:\n%s", text)
 	}
 }
@@ -100,7 +97,7 @@ func TestDigestRoundsRealFixRound(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := filepath.Join(e.repo("personal"), ".horde", "tasks", "R-1")
-	roundsTask(t, dir, map[string]string{"brief.md": "Methodology: dev\nModel: sonnet\n", "report.json": `{"changed_files":["a"]}`, "fix-round-1.md": string(real),
+	roundsTask(t, dir, map[string]string{"brief.md": "Methodology: dev\nModel: sonnet\n", "report.json": "{}", "fix-round-1.md": string(real),
 		"fix-round-2.md": "1. [fix] numbered\n* [brief] star\n    - [execution] indented\n[fixme] no\n- [review] F1 | minor | a.go | gate round\n  its continuation\n", "sends.jsonl": "{\"kind\":\"model\",\"result\":\"switched; set failed: x\"}\n",
 		// a round horde gate wrote: continuation lines quote reviewers, only its own [review] lines count
 		"fix-round-3.md": fmt.Sprintf(gate.FixRoundHeader, 3, "abcdef1234") + "\n## reviewer\n- [smoke] a reviewer's lead-in\n- [review] F1 | minor | a | x\n  [fix] quoted\n- [review] F2 | minor | b | y\n    - [execution] quoted\n",
@@ -154,7 +151,7 @@ func TestDigestRoundsDirError(t *testing.T) {
 	}
 	t.Cleanup(func() { os.Chmod(dir, 0o755) })
 	d := &digest{}
-	d.addRoundsTask(map[[3]string]*roundsAcc{}, dir)
+	d.addRoundsTask(map[[2]string]*roundsAcc{}, dir)
 	if !strings.Contains(strings.Join(d.unread, "\n"), "cannot read the fix rounds of") { // the mark must not move
 		t.Errorf("unread: %v", d.unread)
 	}
@@ -163,7 +160,7 @@ func TestDigestRoundsDirError(t *testing.T) {
 func TestDigestRoundsInOutput(t *testing.T) {
 	e := newDigestEnv(t)
 	e.register(t, "personal", "work")
-	roundsTask(t, filepath.Join(e.repo("personal"), ".horde", "tasks", "A-1"), map[string]string{"brief.md": "Model: sonnet\nMethodology: dev\n", "report.json": `{"changed_files":["a"]}`}, nil)
+	roundsTask(t, filepath.Join(e.repo("personal"), ".horde", "tasks", "A-1"), map[string]string{"brief.md": "Model: sonnet\nMethodology: dev\n", "report.json": "{}"}, nil)
 	roundsTask(t, filepath.Join(e.repo("work"), ".horde", "tasks", "W-1"), map[string]string{"brief.md": "Model: haiku\n", "report.json": "{}"}, nil)
 	var out, errb strings.Builder
 	if code := RunDigest([]string{"--side", "personal", "--all", "--json"}, &out, &errb); code != 0 {

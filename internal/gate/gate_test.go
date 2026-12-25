@@ -50,10 +50,8 @@ func writeMinorReport(t *testing.T, taskDir string, decisions []string) {
 	t.Helper()
 	testkit.Write(t, filepath.Join(taskDir, "report.json"), testkit.JsonLine(t, map[string]any{
 		"task_id": "GM-1", "status": "success", "summary": "done",
-		"stages":        []any{map[string]any{"name": "implement", "status": "done"}},
-		"done_when":     []any{map[string]any{"check": "it works", "kind": "behaviour", "result": "pass", "evidence": "saw it"}},
-		"changed_files": []any{}, "decisions_made": decisions, "deviations": []any{}, "shared_file_requests": []any{},
-		"residual_risk": []any{}, "reading_list": []any{}, "lessons": []any{},
+		"decisions_made": decisions, "deviations": []any{}, "shared_file_requests": []any{},
+		"residual_risk": []any{}, "lessons": []any{},
 	}))
 }
 

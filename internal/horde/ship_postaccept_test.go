@@ -250,7 +250,7 @@ func TestStopCheckHeadThatIsNotACommitIDIsRefused(t *testing.T) {
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 	evil := filepath.Join(t.TempDir(), "x")
 	stopCheckWith(t, taskDir, `"head": "--output=`+evil+`", "dirty": false`)
-	for _, args := range [][]string{{"report", "check", "--accept", "--no-ledger", taskDir}, {"ship", taskDir, "7"}} {
+	for _, args := range [][]string{{"report", "check", "--accept", taskDir}, {"ship", taskDir, "7"}} {
 		code, out := horde(t, args...)
 		if code != 1 || !strings.Contains(out, "stop-check.json head is not a commit id") {
 			t.Errorf("%v: %d %s", args, code, out)
@@ -268,8 +268,8 @@ func TestStopCheckHeadAcceptsOnlyFullObjectIDs(t *testing.T) {
 		strings.Repeat("a", 39): false, strings.Repeat("a", 41): false, strings.Repeat("a", 63): false,
 		strings.Repeat("a", 65): false, strings.Repeat("A", 40): false,
 	} {
-		stopCheckWith(t, taskDir, `"checked_at": "2020-01-01T00:00:00Z", "head": "`+head+`"`)
-		code, out := horde(t, "report", "check", "--accept", "--no-ledger", taskDir)
+		stopCheckWith(t, taskDir, `"tree": "`+filepath.Join(taskDir, "gone")+`", "head": "`+head+`"`)
+		code, out := horde(t, "report", "check", "--accept", taskDir)
 		if refused := strings.Contains(out, "head is not a commit id"); refused == ok || ok && code != 0 {
 			t.Errorf("head of %d x %q: %d %s", len(head), head[:1], code, out)
 		}

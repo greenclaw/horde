@@ -61,7 +61,7 @@ func TestGateRefusedCallStillRecorded(t *testing.T) {
 		t.Errorf("review-reviewer.md: %q", got)
 	}
 	for _, kind := range []string{"risk", "reviewer"} {
-		if p := r.prompts(kind); !strings.Contains(p, "so run no tests, lints or builds") || !strings.Contains(p, "does not void your") || strings.Contains(p, "refused call voids") {
+		if p := r.prompts(kind); !strings.Contains(p, "Run no tests, lints or builds all the same") || !strings.Contains(p, "does not void your") || strings.Contains(p, "refused call voids") {
 			t.Errorf("%s prompt: %s", kind, p)
 		}
 	}

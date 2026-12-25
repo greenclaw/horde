@@ -35,15 +35,14 @@ var (
 
 // runLaunch starts an executor session for a task: the only way a dispatcher launches one. Before creating anything it
 // checks hooks.EndedTask, the brief (report.BriefInfo.Problem, ticketRefusal, duplicateTicketRefusal,
-// gate.ReviewLineRefusal, gate.CritiqueRefusal, PushBranches against the resolved task branch), existing stop-check.json
+// gate.ReviewLineRefusal, gate.CritiqueRefusal), existing stop-check.json
 // or report.json, the harness/model/effort (agy checks executor.AgyModelCheck and refuses --effort),
 // worktreeBranchPrefix, existingSession, existingWorktree, and launchBranch. For agy it also requires branch
 // feature/task/<ID> or task/<ID> and no stale status.json head, trusts the worktree (trustAgyWorkspace), launches
 // `-c antigravity` with `--dangerously-skip-permissions -no-wait` and no `-message-file`, and sends launch.txt via
 // executor.RunSend after the HEAD check. It builds the agent-deck command itself (always -w task/<ID>, -location
 // subdirectory, harness wrapper when present or kimi-k3-env for kimi, -no-transition-notify), writes launch.json
-// (writeLaunchRecord) once started/queued or on timeout, prints reportMissingIDs (stdout), reportGlobs,
-// reportWriteOverlap and, except for agy, reportDenied (stderr),
+// (writeLaunchRecord) once started/queued or on timeout, prints reportMissingIDs (stdout), reportWriteOverlap and, except for agy, reportDenied (stderr),
 // checks the worktree HEAD matches Base (MISMATCH names the cleanup commands with `-p`), handles queued launches
 // (launch-queued.json for claude/kimi; resend line only for agy), and calls deck.TransitionNotifyOn for non-queued
 // claude/kimi launches.
@@ -190,11 +189,6 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 	if !strings.HasPrefix(branch, prefix) { // agent-deck adds no prefix the branch already has (probed 2026-12-21)
 		branch = prefix + branch
 	}
-	for _, word := range brief.PushBranches() { // the ledger proves the push only on the tree's own branch
-		if word != branch {
-			return refuse("the Done-when push check names %s, but the task branch is %s: write git push -u origin %s or git push -u origin <your task branch>", word, branch, branch)
-		}
-	}
 	if agy && branch != "feature/task/"+id && branch != "task/"+id { // the task line goes out through horde send's lookup
 		return refuse("agent-deck branch_prefix %q: horde send finds an executor tree only on feature/task/%s or task/%s (deck.WorktreeByTask), so agy's task line could not be sent", prefix, id, id)
 	}
@@ -303,7 +297,6 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 		return refuse("agent-deck launch: %v%s", err, cleanup)
 	}
 	reportMissingIDs("launch", main, briefPath, brief.Base, stdout, stderr) // only once a session exists: a refusal prints none
-	reportGlobs("launch", brief, stderr)
 	reportWriteOverlap("launch", main, dir, wtPath, text, stderr)
 	if !agy { // the rules are Claude Code's own
 		reportDenied("launch", main, wtPath, brief.Base, text, stderr)

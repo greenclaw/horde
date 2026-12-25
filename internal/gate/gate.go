@@ -140,10 +140,8 @@ func RunGate(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 	if preOK {
 		claimTree = checkClaimTree(dir, preSC, eff.resolve)
 	}
-	// When regenHead has proven the tree is at the gate's own regeneration merge, its files are newer than the claim by
-	// construction, so the commit decides (clock false), as at ship time. A missing, unreadable or unproven record
-	// leaves clock true and keeps today's refusal.
-	sc, code := report.Accept(dir, stdout, stderr, claimTree.regenTo == "")
+	// Whether the tree moved since the claim is checkClaimTree's question, stricter than `report check --accept`.
+	sc, code := report.Accept(dir, stdout)
 	if code != 0 {
 		return 1
 	}
@@ -621,7 +619,8 @@ func (g *gateRun) riskPhase() int {
 			}
 			return failed(err.Error())
 		}
-		prompt, err := render(riskTmpl, map[string]any{"Brief": filepath.Join(g.dir, "brief.md"), "From": g.rangeStart(), "Head": g.head, "Files": files, "Allowed": g.allowedText()})
+		status, _ := report.ReportStatus(g.dir)
+		prompt, err := render(riskTmpl, map[string]any{"Brief": filepath.Join(g.dir, "brief.md"), "From": g.rangeStart(), "Head": g.head, "Files": files, "Allowed": g.allowedText(), "Status": status})
 		if err != nil {
 			return failed(err.Error())
 		}
@@ -949,7 +948,7 @@ func (g *gateRun) review(kind, model string, prev *reviewRow, delivered []sentRo
 	if err != nil {
 		return "", "", err
 	}
-	data["Claims"] = string(claims)
+	data["Claims"], data["Status"] = string(claims), report["status"]
 	prompt, err := render(reviewTmpl, data)
 	if err != nil {
 		return "", "", err

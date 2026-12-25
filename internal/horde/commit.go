@@ -62,7 +62,7 @@ func runCommit(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return refuse("%s", report.FirstLine(err.Error()))
 	}
-	sc, problems := report.AcceptCheck(dir, stderr, false)
+	sc, problems := report.AcceptCheck(dir)
 	status, _ := report.ReportStatus(dir)
 	switch {
 	case len(problems) > 0:

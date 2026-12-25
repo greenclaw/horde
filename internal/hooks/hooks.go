@@ -12,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -25,33 +24,22 @@ import (
 	"github.com/greenclaw/horde/internal/report"
 )
 
-const (
-	maxCmdBytes = 4000
-	maxBlocks   = 3 // identical refusals in a row before the stop hook gives up
-)
+const maxBlocks = 3 // identical refusals in a row before the stop hook gives up
 
 var (
-	exitRe        = regexp.MustCompile(`Exit code (-?\d+)`)
 	LaunchRe      = regexp.MustCompile(`^\s*(?:(?:\[agent-deck from:[^\]]*\]|<teammate-message\b(?:"[^"]*"|'[^']*'|[^>"'])*>)\s*)*Task ([A-Za-z0-9][A-Za-z0-9._-]*):`)
 	mailReadRe    = regexp.MustCompile(`(?:^|[\s;&|(/])horde\s+mail\s+read\s+(hm-[0-9a-f]{12})\b`)
 	agyDurationRe = regexp.MustCompile(`^Duration:\s+([0-9]+(?:\.[0-9]+)?(?:ns|us|µs|ms|s|m|h)(?:[0-9]+(?:\.[0-9]+)?(?:ns|us|µs|ms|s|m|h))*)$`)
 	agyExitRe     = regexp.MustCompile(`^Command exited with code (-?\d+)\.$`)
+	// claimRe is the line that claims completion. Tried on 310 accepted claims (309 match, the last has the done sentinel)
+	// and on 31 refused turns that only waited (30 do not match), 2026-12-25.
+	claimRe = regexp.MustCompile(`(?i)\breport[*_]*\s*:[\s*_\x60\[(<]*(?:(?:/|~/|\.horde/)[^\n]*?)?report\.json`)
 )
 
 const (
 	agyTruncPrefix  = "The tool's output was truncated due to being too long."
 	agyTruncPreview = "Here is a preview with the middle of the output truncated:"
 )
-
-// exit1Meaning is the Bash tool's returnCodeInterpretation vocabulary for the grep family's exit 1, which
-// Claude Code reports as a success (live capture, Claude Code 2.1.334): the message is the only trace of
-// the real exit code. Robocopy's interpretation messages stay out: "No files copied (already in sync)" is exit 0.
-var exit1Meaning = map[string]bool{
-	"No matches found":                   true, // grep, rg, egrep, fgrep, git grep
-	"Some directories were inaccessible": true, // find
-	"Files differ":                       true, // diff, fc, git diff
-	"Condition is false":                 true, // test, [
-}
 
 // RunHook handles one hook event. It never fails and prints only a hook output/decision: whatever goes wrong ends in exit 0,
 // for pre-tool with one line on stderr, since the call it could not judge passes.
@@ -285,94 +273,31 @@ func dumpEvent(name string, ev map[string]any, data []byte) {
 	_ = os.WriteFile(filepath.Join(dir, file), data, 0o600)
 }
 
+// postTool marks a mailbox letter as taken when a command that read it succeeded: a sandboxed `horde mail read` cannot do it
+// itself. An interrupted or background call, one with an unknown exit, and an Antigravity one without exit 0 mark nothing.
 func postTool(ev map[string]any) {
-	hook := repo.Str(ev, "hook_event_name")
-	if repo.Str(ev, "tool_name") != "Bash" || hook != "PostToolUse" && hook != "PostToolUseFailure" {
+	if repo.Str(ev, "tool_name") != "Bash" || repo.Str(ev, "hook_event_name") != "PostToolUse" {
 		return
 	}
-	if hook == "PostToolUse" {
-		if resp, isObj := ev["tool_response"].(map[string]any); isObj && resp["interrupted"] != true && !backgroundMarked(resp) {
-			if unknown, _ := ev["exit_unknown"].(bool); !unknown {
-				if bg, _ := repo.Nested(ev, "tool_input", "run_in_background").(bool); !bg {
-					agyOK := true
-					outText := repo.Str(resp, "stdout")
-					if isAgyRunCommand(ev) {
-						outText = repo.Str(ev, "result")
-						code, hasExit, _, _ := parseAgyResult(outText)
-						agyOK = hasExit && code == 0
-					}
-					if agyOK {
-						if self := os.Getenv("AGENTDECK_INSTANCE_ID"); self != "" {
-							for _, m := range mailReadRe.FindAllStringSubmatch(repo.Str(ev, "tool_input", "command"), -1) {
-								if strings.Contains(outText, "[horde mail "+m[1]+" from ") {
-									mail.MarkTakenFromHook(self, m[1], repo.Str(ev, "session_id"))
-								}
-							}
-						}
-					}
-				}
-			}
-		}
-	}
-	main, ok := repo.MainCheckout(repo.Str(ev, "cwd"))
-	session := report.Sanitize(repo.Str(ev, "session_id"))
-	if !ok || session == "" {
+	resp, isObj := ev["tool_response"].(map[string]any)
+	unknown, _ := ev["exit_unknown"].(bool)
+	bg, _ := repo.Nested(ev, "tool_input", "run_in_background").(bool)
+	self := os.Getenv("AGENTDECK_INSTANCE_ID")
+	if !isObj || resp["interrupted"] == true || unknown || bg || backgroundMarked(resp) || self == "" {
 		return
 	}
-	e := report.Entry{TS: time.Now(), Agent: repo.Str(ev, "agent_id"), Cmd: truncate(repo.Str(ev, "tool_input", "command"), maxCmdBytes), ID: repo.Str(ev, "tool_use_id"), Tree: report.TreeRoot(repo.Str(ev, "cwd"))}
-	e.BG, _ = repo.Nested(ev, "tool_input", "run_in_background").(bool)
-	// A failing command sends PostToolUseFailure and also a PostToolUse whose tool_response is a string.
-	// Only an object response that was not interrupted is a success.
-	text := repo.Str(ev, "error")
-	if hook == "PostToolUse" {
-		text = ""
-		if resp, isObj := ev["tool_response"].(map[string]any); isObj {
-			e.OK = resp["interrupted"] != true
-			if exit1Meaning[repo.Str(resp, "returnCodeInterpretation")] {
-				n := 1
-				e.Exit = &n
-			}
-			if backgroundMarked(resp) { // moved to the background after its timeout: no exit code yet, never a pass
-				e.BG = true
-			}
-		} else {
-			text, _ = ev["tool_response"].(string)
-		}
-	}
-	first, _, _ := strings.Cut(text, "\n")
-	if m := exitRe.FindStringSubmatch(first); m != nil {
-		n, _ := strconv.Atoi(m[1])
-		e.Exit = &n
-	}
-	if unknown, _ := ev["exit_unknown"].(bool); unknown {
-		e.OK = false
-		e.Exit = nil
-		e.ExitUnknown = true
-	}
+	outText := repo.Str(resp, "stdout")
 	if isAgyRunCommand(ev) {
-		code, hasExit, dur, hasDur := parseAgyResult(repo.Str(ev, "result"))
-		if hasDur && dur > 0 {
-			e.TS = e.TS.Add(-dur) // a background agy run fires at completion; date it from its start
-		}
-		// Never promote an already-failed, interrupted, or exit_unknown event to ok.
-		if hook == "PostToolUse" && e.OK && !e.ExitUnknown {
-			if hasExit {
-				if code != 0 {
-					e.OK = false
-					e.Exit = &code
-				}
-			} else {
-				e.OK = false
-				e.Exit = nil
-				e.ExitUnknown = true
-			}
+		outText = repo.Str(ev, "result")
+		if !agyExitZero(outText) {
+			return
 		}
 	}
-	if d, ok := callDuration(ev); e.BG && ok { // no hook event fires at its end: report check reads it from the transcript (report/ledger_bg.go)
-		e.Transcript = repo.Str(ev, "transcript_path")
-		e.TS = e.TS.Add(-d) // a bg run dates from the call's start; without a known start it never proves a check
+	for _, m := range mailReadRe.FindAllStringSubmatch(repo.Str(ev, "tool_input", "command"), -1) {
+		if strings.Contains(outText, "[horde mail "+m[1]+" from ") {
+			mail.MarkTakenFromHook(self, m[1], repo.Str(ev, "session_id"))
+		}
 	}
-	_ = report.AppendLedger(filepath.Join(main, ".horde", "ledger", session+".jsonl"), e)
 }
 
 // isAgyRunCommand reports whether ev came from Antigravity's run_command PostToolUse hook.
@@ -380,13 +305,9 @@ func isAgyRunCommand(ev map[string]any) bool {
 	return repo.Str(ev, "hookEventName") == "PostToolUse" && repo.Str(ev, "toolCall", "name") == "run_command"
 }
 
-// parseAgyResult parses the header lines of Antigravity's run_command result string (before any command output):
-// optional truncation wrapper, optional "Duration: <go duration>" line (background runs), and
-// "Command exited with code <N>.".
-func parseAgyResult(result string) (code int, hasExit bool, dur time.Duration, hasDur bool) {
-	if result == "" {
-		return 0, false, 0, false
-	}
+// agyExitZero reads the header of Antigravity's run_command result (before any command output): an optional truncation
+// wrapper, an optional "Duration: <go duration>" line (background runs), then "Command exited with code <N>.".
+func agyExitZero(result string) bool {
 	lines := strings.Split(strings.ReplaceAll(result, "\r\n", "\n"), "\n")
 	i := 0
 	if strings.HasPrefix(lines[0], agyTruncPrefix) {
@@ -395,43 +316,27 @@ func parseAgyResult(result string) (code int, hasExit bool, dur time.Duration, h
 			i++
 		}
 		if i >= len(lines) || !strings.HasPrefix(lines[i], agyTruncPreview) {
-			return 0, false, 0, false
+			return false
 		}
 		i++
 	}
-	if i < len(lines) {
-		if dm := agyDurationRe.FindStringSubmatch(lines[i]); dm != nil {
-			if d, err := time.ParseDuration(dm[1]); err == nil && d >= 0 {
-				dur, hasDur = d, true
-			}
-			i++
-		}
+	if i < len(lines) && agyDurationRe.MatchString(lines[i]) {
+		i++
 	}
-	if i < len(lines) {
-		if em := agyExitRe.FindStringSubmatch(lines[i]); em != nil {
-			if n, err := strconv.Atoi(em[1]); err == nil {
-				return n, true, dur, hasDur
-			}
-		}
+	if i >= len(lines) {
+		return false
 	}
-	return 0, false, dur, hasDur
-}
-
-// callDuration is how long the call ran before this event: duration_ms, else the timeout after which it moved to the
-// background (tool_response.timedOutAfterMs); false when the event has neither.
-func callDuration(ev map[string]any) (time.Duration, bool) {
-	for _, v := range []any{ev["duration_ms"], repo.Nested(ev, "tool_response", "timedOutAfterMs")} {
-		if ms, ok := v.(float64); ok && ms >= 0 {
-			return time.Duration(ms * float64(time.Millisecond)), true
-		}
+	m := agyExitRe.FindStringSubmatch(lines[i])
+	if m == nil {
+		return false
 	}
-	return 0, false
+	code, err := strconv.Atoi(m[1])
+	return err == nil && code == 0
 }
 
 // backgroundMarked fails safe: any key naming "background", at any depth of tool_response, whose value is true, a
 // non-empty string or a non-zero number marks the call as backgrounded (Claude Code 2.1.340 sends a top-level
-// backgroundTaskId; testdata). OK stays as for run_in_background: a bg row proves a check only through a completion
-// with exit code 0 in its transcript (report/ledger_bg.go).
+// backgroundTaskId; testdata).
 func backgroundMarked(v any) bool {
 	switch v := v.(type) {
 	case map[string]any:
@@ -464,13 +369,6 @@ func truthy(x any) bool {
 		return x != 0
 	}
 	return false
-}
-
-func truncate(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return strings.ToValidUTF8(s[:n], "")
 }
 
 // executorTask says whether the transcript belongs to an executor launched with a brief, and returns its task directory.
@@ -552,10 +450,11 @@ func ownTask(brief, main, id string) (string, bool) {
 	return filepath.Dir(own), true
 }
 
-// completionClaim: a stop is a claim of completion only when the last message names the report or carries the
-// agent-deck done sentinel. Every other stop (a question, a wait, a partial status) is not checked.
+// completionClaim: a stop is a claim of completion only when the last message holds the line `Report: <path>/report.json`
+// (claimRe) or carries the agent-deck done sentinel. Every other stop (a question, a wait, a partial status, a mention of
+// report.json in passing) is not checked. It is the only reader that decides this from the words of a message.
 func completionClaim(last string) bool {
-	return strings.Contains(last, "report.json") ||
+	return claimRe.MatchString(last) ||
 		strings.Contains(last, "===AGENTDECK_DONE===") && strings.Contains(last, "status=ok")
 }
 
@@ -619,8 +518,7 @@ func stopCompletionCheck(ev map[string]any, name string) string {
 	if taskDir == "" {
 		return ""
 	}
-	ledger := filepath.Join(main, ".horde", "ledger", report.Sanitize(sessionID)+".jsonl")
-	problems := report.ReportProblems(taskDir, []string{ledger}, false, cwd)
+	problems := report.ReportProblems(taskDir)
 	sc := report.StopCheck{CheckedAt: time.Now().Format(time.RFC3339Nano), Key: key, Session: sessionID}
 	head, _ := repo.GitOut("-C", cwd, "rev-parse", "HEAD")
 	uncommitted := false // the report is valid; the work is not committed
@@ -659,9 +557,9 @@ func stopCompletionCheck(ev map[string]any, name string) string {
 	g.Count++
 	_ = os.MkdirAll(sessions, 0o700)
 	_ = repo.WriteJSONMode(guardPath, g, 0o600)
-	reason := fmt.Sprintf("Stop refused: %s is missing or invalid.\n- %s\n`horde report new %s` creates the skeleton; fill it, run each Done-when command as its own command without a pipe after your last change, then re-check with `horde report check %s --session %s --fresh %s` before you finish.",
-		filepath.Join(taskDir, "report.json"), strings.Join(problems, "\n- "), taskDir, taskDir, sessionID, cwd)
-	if uncommitted { // the report and the checks passed: the report advice above would send the executor in a circle
+	reason := fmt.Sprintf("Stop refused: %s is missing or invalid.\n- %s\n`horde report new %s` creates the skeleton; fill it, then re-check with `horde report check %s` before you finish.",
+		filepath.Join(taskDir, "report.json"), strings.Join(problems, "\n- "), taskDir, taskDir)
+	if uncommitted { // the report is valid: the report advice above would send the executor in a circle
 		reason = "Stop refused: " + problems[0]
 	}
 	feedback.RecordRefusal(main, sessionID, repo.Str(ev, "agent_id"), taskDir, problems, false)
@@ -669,14 +567,20 @@ func stopCompletionCheck(ev map[string]any, name string) string {
 	return string(out)
 }
 
-// nothingCommitted refuses a session-mode claim whose head is still the brief's Base while the report lists changed
-// files: the work is only in the tree (often untracked), and the gate and ship act on the recorded head.
+// nothingCommitted refuses a session-mode claim whose head has no commit of its own while the tree is not clean: the work is
+// only in the tree (often untracked), and the gate and ship act on the recorded head. A clean tree passes: its work may lie
+// elsewhere (another checkout, a stash), and so does read-only work (Methodology research or review). A git status that
+// fails is no refusal here: the stop check records the tree as dirty, which the gate refuses.
 func nothingCommitted(taskDir, cwd, head string) []string {
 	brief, err := os.ReadFile(filepath.Join(taskDir, "brief.md"))
 	if err != nil || head == "" {
 		return nil
 	}
 	if m := report.ModeRe.FindSubmatch(brief); m == nil || string(m[1]) != "session" {
+		return nil
+	}
+	info, err := report.ParseBrief(filepath.Join(taskDir, "brief.md"))
+	if method, _, _ := strings.Cut(info.Methodology, " "); err != nil || method == "research" || method == "review" {
 		return nil
 	}
 	m := report.BaseRe.FindSubmatch(brief)
@@ -700,52 +604,10 @@ func nothingCommitted(taskDir, cwd, head string) []string {
 	if own {
 		return nil
 	}
-	var r struct {
-		ChangedFiles []any `json:"changed_files"`
-	}
-	if data, err := os.ReadFile(filepath.Join(taskDir, "report.json")); err != nil || json.Unmarshal(data, &r) != nil {
+	if st, err := repo.GitOut("-C", cwd, "status", "--porcelain", "--untracked-files=normal"); err != nil || st == "" {
 		return nil
 	}
-	// .horde/ is never committed, so files there ask for no commit; taskDir is <main>/.horde/tasks/<ID>
-	horde := repo.Canon(filepath.Dir(filepath.Dir(taskDir)))
-	if !slices.ContainsFunc(r.ChangedFiles, func(e any) bool { return !underHorde(e, horde) }) {
-		return nil
-	}
-	return []string{fmt.Sprintf("nothing committed: head %.7s has no commit beyond Base %s but the report lists changed files; commit your work on the task branch and claim again (move scratch files to %s or delete them)", head, base, taskDir)}
-}
-
-// underHorde reports whether a changed_files entry names a file under .horde/: relative, or absolute under the main
-// checkout's (horde). An entry of another shape does not.
-func underHorde(entry any, horde string) bool {
-	s, ok := entry.(string)
-	if !ok {
-		return false
-	}
-	s = strings.TrimSpace(s)
-	if i := strings.LastIndex(s, " ("); i > 0 && strings.HasSuffix(s, ")") {
-		s = s[:i] // a note after the name: "x.py (log)"
-	}
-	p := filepath.Clean(s)
-	var rel string
-	if filepath.IsAbs(p) {
-		// the deepest part that exists is resolved: the file may be gone
-		for dir, tail := p, ""; dir != filepath.Dir(dir); dir, tail = filepath.Dir(dir), filepath.Join(filepath.Base(dir), tail) {
-			if r, err := filepath.EvalSymlinks(dir); err == nil {
-				p = filepath.Join(r, tail)
-				break
-			}
-		}
-		var err error
-		if rel, err = filepath.Rel(horde, p); err != nil || rel == "." || !filepath.IsLocal(rel) {
-			return false
-		}
-	} else {
-		var under bool
-		if rel, under = strings.CutPrefix(p, ".horde"+string(filepath.Separator)); !under {
-			return false
-		}
-	}
-	return !strings.ContainsAny(rel, " \t\n,;") // one string may name several files: that counts
+	return []string{fmt.Sprintf("nothing committed: head %.7s has no commit beyond Base %s; commit your work on the task branch and claim again (move scratch files to %s or delete them)", head, base, taskDir)}
 }
 
 // cachedTask answers "which task is this key an executor of" from the cache, or from the transcript the first time.

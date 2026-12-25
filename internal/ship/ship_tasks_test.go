@@ -156,22 +156,10 @@ func (r *shipTasksRig) task(id, file, content string) shipTasksItem {
   "task_id": "` + id + `",
   "status": "success",
   "summary": "summary of ` + id + `",
-  "stages": [
-    {"name": "spec_vs_code_check", "status": "done", "evidence": "read"},
-    {"name": "implement", "status": "done"},
-    {"name": "checks", "status": "done"}
-  ],
-  "done_when": [
-    {"check": "go test ./...", "kind": "command", "result": "pass", "evidence": ""},
-    {"check": "the thing works", "kind": "behaviour", "result": "pass", "evidence": "saw it"},
-    {"check": "none", "kind": "behaviour", "result": "pass", "evidence": "no smoke"}
-  ],
-  "changed_files": ["` + file + `"],
   "decisions_made": [],
   "deviations": [],
   "shared_file_requests": [],
   "residual_risk": [],
-  "reading_list": [],
   "lessons": []
 }`
 	repPath := filepath.Join(q.dir, "report.json")

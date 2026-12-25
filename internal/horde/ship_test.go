@@ -325,9 +325,7 @@ func TestShipIgnoresClockButNotReportChange(t *testing.T) {
 func TestStopCheckRecordsHeadAndDirty(t *testing.T) {
 	mainDir, taskDir := testkit.TaskFixture(t)
 	testkit.Write(t, filepath.Join(mainDir, ".git", "info", "exclude"), ".horde/\n") // as horde init does: untracked files count as dirty
-	old := time.Now().Add(-time.Hour)
-	os.Chtimes(filepath.Join(mainDir, "a.txt"), old, old)
-	validWork(t, mainDir, taskDir, time.Now())
+	writeReport(t, taskDir, goodReport())
 	hookRun(t, "stop", testkit.StopEvent(mainDir, testkit.ExecTranscript(t, mainDir), testkit.Claim, nil))
 	var sc map[string]any
 	json.Unmarshal([]byte(testkit.Read(t, filepath.Join(taskDir, "stop-check.json"))), &sc)
@@ -335,7 +333,6 @@ func TestStopCheckRecordsHeadAndDirty(t *testing.T) {
 		t.Errorf("%v", sc)
 	}
 	testkit.Write(t, filepath.Join(mainDir, "a.txt"), "xxxx\n")
-	os.Chtimes(filepath.Join(mainDir, "a.txt"), old, old)
 	if _, o := hookRun(t, "stop", testkit.StopEvent(mainDir, testkit.ExecTranscript(t, mainDir), testkit.Claim, nil)); o != "" {
 		t.Fatal(o)
 	}
@@ -756,5 +753,15 @@ func TestShipMergeNamesRecordsStillCallingTheTicketOpen(t *testing.T) {
 	code, out := r.shipLocal("merge")
 	if code != 0 || !strings.HasSuffix(out, openHeader+"  "+note+":1: t:#26 waiting\nDONE\n") || strings.Count(out, openHeader) != 1 {
 		t.Errorf("%d\n%s", code, out)
+	}
+}
+
+func TestShipCommandAtColumnZeroOnly(t *testing.T) {
+	mainDir, _ := testkit.TaskFixture(t)
+	profile := filepath.Join(mainDir, ".horde", "profile.md")
+	// What ship runs through sh -c is read at column 0 only.
+	testkit.Write(t, profile, "  Ship command: echo x\n- Ship command: echo y\nShip command: make ship\n")
+	if got := ship.ShipCommand(profile); got != "make ship" {
+		t.Errorf("ship command %q", got)
 	}
 }

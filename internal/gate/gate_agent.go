@@ -511,7 +511,7 @@ const reviewArgsName = "review-args.json"
 
 // devReviewCall is the exact call that reviews the executor's accepted head where it lives, so the lead never checks
 // the branch out, with every argument the workflow's gate needs (~/.claude/workflows/dev-review-gate.js): testsGreen
-// is true because the gate reviews only after the report check passed; scriptPath is the form for a session that
+// is the executor's word, its claim being accepted; scriptPath is the form for a session that
 // started before a workflow edit. It ends with the form of the review file horde review records.
 func (g *gateRun) devReviewCall() string {
 	dir, err := filepath.Abs(g.dir)
@@ -612,8 +612,8 @@ func smokeTiming(dir string) string {
 }
 
 // smokeResult is the smoke result the dev-review-gate call passes: "pass" when the executor owns the smoke (the
-// brief's Live smoke owner starts with "executor", or there is no Live smoke line) and every check of each Smoke bullet
-// has a passed done_when row in report.json, or when the owner is "lead before ship" and the lead recorded a pass on
+// brief's Live smoke owner starts with "executor", or there is no Live smoke line), the brief has a Smoke bullet that is
+// not none and the report's status is success, or when the owner is "lead before ship" and the lead recorded a pass on
 // the claimed head or one it carries from (horde gate --record smoke, passCarries); else "pending".
 func smokeResult(dir string, globs []string) string {
 	brief, err := os.ReadFile(filepath.Join(dir, "brief.md"))
@@ -632,54 +632,11 @@ func smokeResult(dir string, globs []string) string {
 	if !strings.HasPrefix(owner, "executor") || len(bullets) == 0 {
 		return "pending"
 	}
-	var r struct {
-		DoneWhen []struct{ Check, Result string } `json:"done_when"`
-	}
-	data, err := os.ReadFile(filepath.Join(dir, "report.json"))
-	if err != nil || json.Unmarshal(data, &r) != nil {
+	if status, _ := report.ReportStatus(dir); status != "success" {
 		return "pending"
-	}
-	results := map[string]map[bool]bool{} // check -> pass seen, other result seen
-	for _, row := range r.DoneWhen {
-		c := strings.TrimSpace(row.Check)
-		if results[c] == nil {
-			results[c] = map[bool]bool{}
-		}
-		results[c][row.Result == "pass"] = true
-	}
-	passed := func(c string) bool { return results[c][true] && !results[c][false] }
-	for _, b := range bullets {
-		// the bullet's checks as report new lists them (report.bulletChecks): when it starts with a backtick span, one
-		// per leading span joined by and, then, a comma or &&, each split on &&; else (or for a span with a pipe or ;,
-		// whose row holds the whole text) only the whole bullet text
-		var checks []string
-		for rest := b; ; {
-			m := smokeSpanRe.FindStringSubmatch(rest)
-			if m == nil {
-				break
-			}
-			for _, seg := range strings.Split(m[1], "&&") {
-				checks = append(checks, strings.TrimSpace(seg))
-			}
-			rest = rest[len(m[0]):]
-			j := smokeJoinRe.FindString(rest)
-			if j == "" || !strings.HasPrefix(rest[len(j):], "`") {
-				break
-			}
-			rest = rest[len(j):]
-		}
-		spansPass := len(checks) > 0 && !slices.ContainsFunc(checks, func(c string) bool { return !passed(c) })
-		if !spansPass && !passed(b) {
-			return "pending"
-		}
 	}
 	return "pass"
 }
-
-var (
-	smokeSpanRe = regexp.MustCompile("^`([^`]+)`")
-	smokeJoinRe = regexp.MustCompile(`^\s*(?:and|then|,|&&)\s*`)
-)
 
 func (g *gateRun) lead(why string) int {
 	fmt.Fprintf(g.stdout, "gate: lead decides (%s)\n", why)

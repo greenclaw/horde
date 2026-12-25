@@ -29,7 +29,7 @@ func TestGateCleanNotes(t *testing.T) {
 }
 
 // A profile whose Tests is none gets no Tests note, one without Post-accept paths no commit note (a brief that runs
-// the full Tests: internal/gate TestCleanNotes, since a command check here needs a ledger).
+// the full Tests: internal/gate TestCleanNotes).
 func TestGateCleanNotesNone(t *testing.T) {
 	r := newShipGateRig(t, "Ship command: make ship\n")
 	testkit.Write(t, filepath.Join(r.mainDir, ".horde", "profile.md"), strings.Replace(gateProfile, "Tests: go test ./...", "Tests: none", 1)+"## Ship\nShip command: make ship\n")
