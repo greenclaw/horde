@@ -275,7 +275,8 @@ func spawnWake(main string, s beckRow, live bool, text, file, with string, stdou
 	repeatFile := file
 	sess := s.session()
 	sess.Tool = s.Tool
-	if queued := deck.QueuedText(sess, text); queued != text || file == "" {
+	queued := deck.QueuedText(sess, text) // once: the file and the send must hold the same text
+	if queued != text || file == "" {
 		data, err := repo.DataDir()
 		if err == nil {
 			dir := filepath.Join(data, "beck")
@@ -332,7 +333,7 @@ func spawnWake(main string, s beckRow, live bool, text, file, with string, stdou
 	// one bound for the send and its status checks, as in runTell: each call may run up to repo.DoneTimeout
 	done := make(chan [2]string, 1)
 	go func() {
-		id, err := deck.SendQueuedKey(sess, text, key)
+		id, err := deck.SendQueuedText(sess, queued, key)
 		if err != nil {
 			done <- [2]string{"uncertain (agent-deck session send: " + repo.OneLine(err.Error(), 200) + ")"}
 			return

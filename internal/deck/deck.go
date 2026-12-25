@@ -520,10 +520,15 @@ func SendQueued(s DeckSession, msg string) (string, error) { return SendQueuedKe
 // and text returns the first send_id and types nothing (for 7 days after that send ends, a failed one included).
 // The text goes as QueuedText gives it; any caller-computed idempotency key stays unchanged.
 func SendQueuedKey(s DeckSession, msg, key string) (string, error) {
+	return SendQueuedText(s, QueuedText(s, msg), key)
+}
+
+// SendQueuedText is SendQueuedKey for a text QueuedText already gave: it goes byte for byte, so what the caller kept of
+// it stays what the key stands for (a second QueuedText asks agent-deck again and may get another answer).
+func SendQueuedText(s DeckSession, msg, key string) (string, error) {
 	if s.Profile == "" {
 		return "", fmt.Errorf("agent-deck session %s: refused, its row names no profile", s.ID)
 	}
-	msg = QueuedText(s, msg)
 	args := DeckArgs(s.Profile, "session", "send", "--queue", "--json", "--message-file", "-")
 	if key != "" {
 		args = append(args, "--idempotency-key", key)
@@ -552,7 +557,7 @@ func SendQueuedKey(s DeckSession, msg, key string) (string, error) {
 // agent-deck 1.16.47 can take for a menu and then withhold the Enter (2026-12-25). Where that line goes depends on
 // agent-deck's own first row "[agent-deck from:<id>]": before msg when the row will be there, else under msg's first
 // line. Never before msg without that row: agent-deck then does not know its own text in the box, and a numbered list
-// is refused on every screen.
+// is refused on every screen. Not cured without that row: a first line that wraps in a narrow pane with a short tail.
 func QueuedText(s DeckSession, msg string) string {
 	if s.Tool != "claude" {
 		return msg
@@ -574,18 +579,32 @@ func QueuedText(s DeckSession, msg string) string {
 // slashCommandRe is a first line Claude Code runs as a command; a path ("/tmp/x.md") is text.
 var slashCommandRe = regexp.MustCompile(`^\s*/[\w:-]+(\s|$)`)
 
-// senderRow says whether agent-deck will put its "[agent-deck from:<id>]" row on a send of this process to s, by
-// agent-deck's own rule: the profile of s lists the caller as a Claude session, and s is another one. The environment's
-// AGENTDECK_PROFILE says nothing: it is stale after a group moved. An unreadable listing counts as no row.
+// senderRow says whether agent-deck will put its "[agent-deck from:<id>]" row on a send of this process to s, a Claude
+// session: the profile of s lists the caller as a claude or pi session, and s is another one. agent-deck also counts a
+// custom tool its config calls Claude-compatible; horde does not read that config, so such a caller gets no line for the
+// row. The environment's AGENTDECK_PROFILE says nothing: it is stale after a group moved. A listing that cannot tell
+// (it failed, or lacks s itself, as the empty one of a dispatcher's sandbox) counts as no row and is named on stderr,
+// without agent-deck's own words: they may name a path of another profile's side.
 func senderRow(s DeckSession) bool {
 	id := os.Getenv("AGENTDECK_INSTANCE_ID")
-	if id == "" || id == s.ID {
+	if id == "" || id == s.ID || s.Profile == "" { // no profile: the send refuses
 		return false
 	}
 	out, err := Run(".", DeckArgs(s.Profile, "list", "--json")...)
 	var rows []DeckSession
-	return err == nil && json.Unmarshal([]byte(out), &rows) == nil &&
-		slices.ContainsFunc(rows, func(r DeckSession) bool { return r.ID == id && r.Tool == "claude" })
+	why := ""
+	switch {
+	case err != nil:
+		why = "the call failed"
+	case json.Unmarshal([]byte(out), &rows) != nil:
+		why = "its answer is not readable"
+	case !slices.ContainsFunc(rows, func(r DeckSession) bool { return r.ID == s.ID }):
+		why = "its answer does not hold the target"
+	default:
+		return slices.ContainsFunc(rows, func(r DeckSession) bool { return r.ID == id && (r.Tool == "claude" || r.Tool == "pi") })
+	}
+	fmt.Fprintf(os.Stderr, "horde: agent-deck -p %s list --json: %s, so the message to session %s is laid out as if agent-deck adds no sender row; if it stays in the input box, or agent-deck refuses its repeat as a different send, this is why\n", s.Profile, why, s.ID)
+	return false
 }
 
 const pastedContentTag = "pasted_content"
