@@ -99,21 +99,23 @@ func dockerUnnamedNote(id string, containers []dockerContainer, rmErr error) str
 		}
 	}
 	add(len(had)-len(left), "removed for good")
+	free := func(now []dockerContainer) int { // how many of left no other container holds
+		return len(slices.DeleteFunc(slices.Clone(left), func(v string) bool {
+			return slices.ContainsFunc(now, func(c dockerContainer) bool { return c.ID != id && c.hasVolume(v) })
+		}))
+	}
 	var said dockerSaid
 	switch {
 	case len(left) == 0 || errors.As(rmErr, &said): // docker refused: what is left stays with the container
-	case rmErr != nil: // a timeout: docker may still be at it
-		add(len(left), "may still go for good: docker gave no answer")
+	case rmErr != nil: // a timeout: docker may still be at it, so it is not asked for the containers again
+		add(free(containers), "may still go for good: docker gave no answer")
 	default:
 		now, err := dockerContainers()
 		if err != nil {
 			add(len(left), "left behind, docker did not say whether a container holds it")
 			break
 		}
-		left = slices.DeleteFunc(left, func(v string) bool {
-			return slices.ContainsFunc(now, func(c dockerContainer) bool { return c.ID != id && c.hasVolume(v) })
-		})
-		add(len(left), "left behind, held by no container")
+		add(free(now), "left behind, held by no container")
 	}
 	return strings.Join(notes, ", ")
 }
@@ -256,6 +258,9 @@ func dockerDo(main, verb string, names []string, stdout io.Writer) (notes []stri
 				why += "; not tried: " + strings.Join(names[i+1:], ", ")
 			}
 			return notes, errors.New(why)
+		}
+		if verb == "remove" && t.kind == "container" { // it holds no volume any more when the next one goes
+			st.containers = slices.DeleteFunc(st.containers, func(c dockerContainer) bool { return c.ID == t.id })
 		}
 		done := map[string]string{"stop": "stopped ", "remove": "removed "}[verb] + t.name
 		switch {

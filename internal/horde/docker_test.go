@@ -695,6 +695,9 @@ func TestDockerRemoveTakesUnnamedVolumes(t *testing.T) {
 		{"failed after the volume went", dockerVolumes(a), nil, map[string]string{"volumes.c0old": dockerNames("- "+b, held)}, "Error: driver failed",
 			[]string{"shop-old"}, []string{old}, []string{"shop-old: 1 unnamed volume removed for good"}},
 		{"failed, volume still there", dockerVolumes(a), nil, nil, "Error: driver failed", []string{"shop-old"}, []string{old}, nil},
+		{"no answer, held by another", dockerVolumes(a), dockerVolumes(a), nil, "killed", []string{"shop-old"}, []string{old}, nil},
+		{"no answer, its other holder went before", dockerVolumes(a), dockerVolumes(a), nil, "killed",
+			[]string{"shop-old", "shop-web-1"}, []string{old, web}, []string{"shop-web-1: 1 unnamed volume may still go for good: docker gave no answer"}},
 		{"volumes unreadable after", dockerVolumes(a), nil, map[string]string{"volumes.c0old": "{}\n"}, "",
 			[]string{"shop-old"}, []string{old}, []string{"shop-old: its unnamed volumes may be gone for good: docker did not list the volumes after the removal"}},
 	} {
@@ -709,8 +712,11 @@ func TestDockerRemoveTakesUnnamedVolumes(t *testing.T) {
 			}
 			result := "done"
 			if c.fail != "" {
-				testkit.Write(t, filepath.Join(fake, "fail"), "container rm|"+c.fail+"\n")
-				result = "failed shop-old: " + strings.Replace(c.fail, "killed", "signal: killed", 1)
+				testkit.Write(t, filepath.Join(fake, "fail"), c.calls[len(c.calls)-1]+"|"+c.fail+"\n") // the last removal
+				result = "failed " + c.args[len(c.args)-1] + ": " + strings.Replace(c.fail, "killed", "signal: killed", 1)
+				if len(c.args) > 1 {
+					result += "; done: " + c.args[0]
+				}
 			}
 			code, out := docker(append([]string{"remove"}, c.args...)...)
 			if (code != 0) != (c.fail != "") || strings.Count(out, "unnamed") != strings.Count(strings.Join(c.notes, ""), "unnamed") || strings.Contains(out, a) || strings.Contains(out, b) {
