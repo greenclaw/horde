@@ -1,0 +1,491 @@
+package mail
+
+import (
+	"bytes"
+	"encoding/json"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/greenclaw/horde/internal/deck"
+	"github.com/greenclaw/horde/internal/testkit"
+)
+
+func TestMain(m *testing.M) {
+	root := testkit.Setup()
+	code := m.Run()
+	os.RemoveAll(root)
+	os.Exit(code)
+}
+
+type testEnv struct {
+	dataDir    string
+	claudeDir  string
+	managedDir string
+	fakeDir    string
+	sockDir    string
+}
+
+func setupEnv(t *testing.T) testEnv {
+	t.Helper()
+	base := t.TempDir()
+	e := testEnv{
+		dataDir:    filepath.Join(base, "data"),
+		claudeDir:  filepath.Join(base, "claude"),
+		managedDir: filepath.Join(base, "managed"),
+		fakeDir:    filepath.Join(base, "fake"),
+		sockDir:    filepath.Join(base, "sock"),
+	}
+	// Use a short socket path directory in /tmp on macOS (104-byte sun_path limit).
+	sockDir, err := os.MkdirTemp("/tmp", "hm-sock-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(sockDir) })
+	e.sockDir = sockDir
+
+	for _, d := range []string{e.dataDir, filepath.Join(e.claudeDir, "sessions"), e.managedDir, e.fakeDir, filepath.Join(base, "bin")} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("HORDE_HOME", e.dataDir)
+	t.Setenv("CLAUDE_CONFIG_DIR", e.claudeDir)
+	t.Setenv("AGENTDECK_INSTANCE_ID", "")
+	t.Setenv("AGENTDECK_PROFILE", "")
+	t.Setenv("CLAUDE_CODE_MESSAGING_SOCKET", "")
+
+	origManaged := ManagedSettingsDir
+	origProcStart := ProcStartFn
+	origAlive := ProcessAliveFn
+	origLinger := SendFrameLinger
+	ManagedSettingsDir = func() string { return e.managedDir }
+	ProcStartFn = func(pid int) (string, error) { return "Fri Dec 25 10:00:00 2026", nil }
+	ProcessAliveFn = func(pid int) bool { return true }
+	SendFrameLinger = 20 * time.Millisecond
+	t.Cleanup(func() {
+		ManagedSettingsDir = origManaged
+		ProcStartFn = origProcStart
+		ProcessAliveFn = origAlive
+		SendFrameLinger = origLinger
+	})
+
+	testkit.Executable(t, filepath.Join(base, "bin", "agent-deck"), "#!/bin/sh\n"+
+		"[ \"$1\" = -p ] && { p=$2; shift 2; }\n"+
+		"case \"$1 $2\" in\n"+
+		"\"profile list\") echo '{\"default_profile\":\"personal\",\"profiles\":[{\"name\":\"personal\"}]}' ;;\n"+
+		"\"list --json\") if [ -f \"$FAKE/rows.json\" ]; then cat \"$FAKE/rows.json\"; else echo '[]'; fi ;;\n"+
+		"\"session send\")\n"+
+		"  printf '%s\\n' \"$*\" >> \"$FAKE/send-args\"\n"+
+		"  cat >> \"$FAKE/send-stdin\"\n"+
+		"  printf '\\n---\\n' >> \"$FAKE/send-stdin\"\n"+
+		"  if [ -n \"$FAKE_SEND_FAIL\" ]; then echo 'send failed' >&2; exit 1; fi\n"+
+		"  echo '{\"send_id\":\"ad-1\"}'\n"+
+		"  ;;\n"+
+		"\"session send-status\")\n"+
+		"  if [ -f \"$FAKE/status.json\" ]; then cat \"$FAKE/status.json\"; else echo '{\"state\":\"submitted\"}'; fi\n"+
+		"  ;;\n"+
+		"esac\n")
+	t.Setenv("FAKE", e.fakeDir)
+	t.Setenv("PATH", filepath.Join(base, "bin")+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return e
+}
+
+func (e testEnv) writeRows(t *testing.T, jsonStr string) {
+	t.Helper()
+	testkit.Write(t, filepath.Join(e.fakeDir, "rows.json"), jsonStr)
+}
+
+func (e testEnv) writeUserSettings(t *testing.T, jsonStr string) {
+	t.Helper()
+	testkit.Write(t, filepath.Join(e.claudeDir, "settings.json"), jsonStr)
+}
+
+func (e testEnv) writeManagedSettings(t *testing.T, name, jsonStr string) {
+	t.Helper()
+	testkit.Write(t, filepath.Join(e.managedDir, name), jsonStr)
+}
+
+func (e testEnv) writeSessionRecord(t *testing.T, name string, rec SessionRecord) {
+	t.Helper()
+	data, err := json.Marshal(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, filepath.Join(e.claudeDir, "sessions", name), string(data))
+}
+
+func listenSocket(t *testing.T, path string) (<-chan string, func()) {
+	t.Helper()
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch := make(chan string, 16)
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				var buf bytes.Buffer
+				tmp := make([]byte, 4096)
+				_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
+				for {
+					n, err := c.Read(tmp)
+					if n > 0 {
+						buf.Write(tmp[:n])
+						if bytes.Contains(tmp[:n], []byte("\n")) {
+							break
+						}
+					}
+					if err != nil {
+						break
+					}
+				}
+				if buf.Len() > 0 {
+					ch <- buf.String()
+				}
+			}(conn)
+		}
+	}()
+	return ch, func() { ln.Close() }
+}
+
+func TestSendSocketAndReadLifecycle(t *testing.T) {
+	e := setupEnv(t)
+	e.writeUserSettings(t, `{"crossSessionInbound":"accept"}`)
+	e.writeRows(t, `[{"id":"tgt-1","title":"target","tool":"claude","status":"idle","status_source":"live","tmux_session":"agentdeck_tgt"}]`)
+	sock := filepath.Join(e.sockDir, "100.sock")
+	frames, closeSock := listenSocket(t, sock)
+	defer closeSock()
+
+	e.writeSessionRecord(t, "100.json", SessionRecord{
+		PID:                 100,
+		SessionID:           "sid-current",
+		MessagingSocketPath: sock,
+		Tmux:                "agentdeck_tgt:@1.%1",
+		ProcStart:           "Fri Dec 25 10:00:00 2026",
+		Entrypoint:          "cli",
+	})
+	// A headless sdk-cli record in the same tmux pane must be ignored.
+	e.writeSessionRecord(t, "101.json", SessionRecord{
+		PID:                 101,
+		SessionID:           "sid-sdk",
+		MessagingSocketPath: filepath.Join(e.sockDir, "nope.sock"),
+		Tmux:                "agentdeck_tgt:@1.%1",
+		ProcStart:           "Fri Dec 25 10:00:00 2026",
+		Entrypoint:          "sdk-cli",
+	})
+
+	target := deck.DeckSession{ID: "tgt-1", Title: "target", Profile: "personal", Tool: "claude"}
+	text := "hello\nline 2 without trailing newline"
+	id, err := SendWithOptions(target, text, "k1", SendOptions{Sender: "lead-a", SenderID: "lead-1", SenderProfile: "personal"})
+	if err != nil {
+		t.Fatalf("SendWithOptions: %v", err)
+	}
+	if !IsMailID(id) || len(id) != 15 {
+		t.Fatalf("bad letter id: %q", id)
+	}
+
+	// Verify file permissions (0600 file, 0700 dir).
+	p, err := letterPath("tgt-1", id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := os.Stat(p); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("letter mode = %v, err = %v", fi.Mode().Perm(), err)
+	}
+	if fi, err := os.Stat(filepath.Dir(p)); err != nil || fi.Mode().Perm() != 0o700 {
+		t.Fatalf("dir mode = %v, err = %v", fi.Mode().Perm(), err)
+	}
+
+	// Verify socket got one frame with no auth line and never the message text.
+	select {
+	case raw := <-frames:
+		var f struct {
+			MsgV      int    `json:"msgV"`
+			Type      string `json:"type"`
+			SessionID string `json:"session_id"`
+			Priority  string `json:"priority"`
+			Message   struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"message"`
+		}
+		if err := json.Unmarshal([]byte(raw), &f); err != nil {
+			t.Fatalf("frame not JSON: %v (%q)", err, raw)
+		}
+		if f.MsgV != 1 || f.Type != "user" || f.SessionID != "sid-current" || f.Priority != "next" || f.Message.Role != "user" {
+			t.Fatalf("unexpected frame: %+v", f)
+		}
+		wantLine := `horde mail ` + id + ` from lead-a: run "horde mail read ` + id + `" and do what it says`
+		if f.Message.Content != wantLine {
+			t.Fatalf("content = %q, want %q", f.Message.Content, wantLine)
+		}
+		if strings.Contains(raw, "hello") {
+			t.Fatalf("frame leaked letter text: %q", raw)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for socket frame")
+	}
+
+	// No agent-deck session send was called.
+	if _, err := os.Stat(filepath.Join(e.fakeDir, "send-args")); !os.IsNotExist(err) {
+		t.Fatalf("agent-deck session send should not have been called")
+	}
+
+	// Status is submitted while untaken.
+	st, err := Status("personal", id)
+	if err != nil || st.State != "submitted" {
+		t.Fatalf("Status untaken = %+v, err=%v", st, err)
+	}
+
+	// Another session cannot read it.
+	t.Setenv("AGENTDECK_INSTANCE_ID", "other-session")
+	var out, errb bytes.Buffer
+	if code := RunMail([]string{"read", id}, &out, &errb); code == 0 {
+		t.Fatalf("expected refusal for wrong session, got stdout=%q", out.String())
+	}
+
+	// Target lists it.
+	t.Setenv("AGENTDECK_INSTANCE_ID", "tgt-1")
+	out.Reset()
+	errb.Reset()
+	if code := RunMail([]string{"list"}, &out, &errb); code != 0 || !strings.Contains(out.String(), id) {
+		t.Fatalf("list code=%d out=%q err=%q", code, out.String(), errb.String())
+	}
+
+	// First read marks taken and prints sender line + exact bytes.
+	out.Reset()
+	errb.Reset()
+	if code := RunMail([]string{"read", id}, &out, &errb); code != 0 {
+		t.Fatalf("read code=%d err=%q", code, errb.String())
+	}
+	header, body, ok := strings.Cut(out.String(), "\n")
+	if !ok || !strings.Contains(header, "lead-a") || !strings.Contains(header, "not the owner") {
+		t.Fatalf("bad header: %q", header)
+	}
+	if body != text {
+		t.Fatalf("body = %q, want exact %q", body, text)
+	}
+
+	// Status is now landed with LandedAt.
+	st, err = Status("personal", id)
+	if err != nil || st.State != "landed" || st.LandedAt == "" {
+		t.Fatalf("Status taken = %+v, err=%v", st, err)
+	}
+
+	// Second read prints "already read at ..." + exact bytes.
+	out.Reset()
+	if code := RunMail([]string{"read", id}, &out, &errb); code != 0 {
+		t.Fatalf("second read code=%d err=%q", code, errb.String())
+	}
+	if !strings.HasPrefix(out.String(), "already read at ") || !strings.HasSuffix(out.String(), "\n"+text) {
+		t.Fatalf("second read = %q", out.String())
+	}
+}
+
+func TestEmptyKeyMakesTwoLettersAndKeyReuses(t *testing.T) {
+	e := setupEnv(t)
+	e.writeRows(t, `[{"id":"tgt-1","title":"target","tool":"kimi","status":"idle","status_source":"live"}]`)
+	target := deck.DeckSession{ID: "tgt-1", Profile: "personal", Tool: "kimi"}
+
+	id1, err := Send(target, "same words", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id2, err := Send(target, "same words", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id1 == id2 {
+		t.Fatalf("empty key reused letter id %q", id1)
+	}
+
+	k1, err := Send(target, "keyed", "my-key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	k2, err := Send(target, "keyed", "my-key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if k1 != k2 {
+		t.Fatalf("same key gave different ids: %q vs %q", k1, k2)
+	}
+	if _, err := Send(target, "different", "my-key"); err == nil {
+		t.Fatalf("expected error for same key with different text")
+	}
+}
+
+func TestCrossSessionInboundSettingsGate(t *testing.T) {
+	e := setupEnv(t)
+	e.writeRows(t, `[{"id":"tgt-1","title":"target","tool":"claude","status":"idle","status_source":"live","tmux_session":"agentdeck_tgt"}]`)
+	sock := filepath.Join(e.sockDir, "s.sock")
+	_, closeSock := listenSocket(t, sock)
+	defer closeSock()
+	e.writeSessionRecord(t, "100.json", SessionRecord{PID: 100, SessionID: "sid-1", MessagingSocketPath: sock, Tmux: "agentdeck_tgt:@0.%0", Entrypoint: "cli"})
+
+	// Neither set -> false.
+	if crossSessionInboundAccepted() {
+		t.Fatal("expected false with no settings")
+	}
+	// User accept, no managed -> true.
+	e.writeUserSettings(t, `{"crossSessionInbound":"accept"}`)
+	if !crossSessionInboundAccepted() {
+		t.Fatal("expected true with user accept")
+	}
+	// User accept + managed hold -> false.
+	e.writeManagedSettings(t, "managed-settings.json", `{"crossSessionInbound":"hold"}`)
+	if crossSessionInboundAccepted() {
+		t.Fatal("expected false when managed holds")
+	}
+	// Invalid managed JSON -> false.
+	e.writeManagedSettings(t, "managed-settings.json", `{broken`)
+	if crossSessionInboundAccepted() {
+		t.Fatal("expected false on invalid JSON")
+	}
+}
+
+func TestRingChangedSocketsAndPruneOld(t *testing.T) {
+	e := setupEnv(t)
+	e.writeUserSettings(t, `{"crossSessionInbound":"accept"}`)
+	e.writeRows(t, `[{"id":"tgt-1","title":"target","tool":"claude","status":"idle","status_source":"live","tmux_session":"agentdeck_tgt"}]`)
+	sock1 := filepath.Join(e.sockDir, "1.sock")
+	sock2 := filepath.Join(e.sockDir, "2.sock")
+	f1, c1 := listenSocket(t, sock1)
+	defer c1()
+	f2, c2 := listenSocket(t, sock2)
+	defer c2()
+
+	e.writeSessionRecord(t, "100.json", SessionRecord{PID: 100, SessionID: "sid-1", MessagingSocketPath: sock1, Tmux: "agentdeck_tgt:@0.%0", Entrypoint: "cli"})
+	target := deck.DeckSession{ID: "tgt-1", Profile: "personal", Tool: "claude"}
+	id, err := Send(target, "wait for me", "rk1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-f1
+
+	// Same socket: RingChangedSockets sends nothing.
+	RingChangedSockets(func(profile, id string) bool { return true }, nil)
+	select {
+	case raw := <-f1:
+		t.Fatalf("unexpected re-ring on same socket: %q", raw)
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	// New socket: RingChangedSockets rings once on sock2.
+	e.writeSessionRecord(t, "100.json", SessionRecord{PID: 100, SessionID: "sid-2", MessagingSocketPath: sock2, Tmux: "agentdeck_tgt:@0.%0", Entrypoint: "cli"})
+	RingChangedSockets(func(profile, id string) bool { return true }, nil)
+	select {
+	case raw := <-f2:
+		if !strings.Contains(raw, "sid-2") || !strings.Contains(raw, id) {
+			t.Fatalf("unexpected re-ring frame: %q", raw)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected re-ring on new socket")
+	}
+
+	// PruneOld removes taken > 7 days, keeps untaken.
+	oldTaken := Letter{ID: "hm-000000000001", TargetID: "tgt-1", Profile: "personal", Tool: "claude", Text: "old", Created: Now().Add(-10 * 24 * time.Hour).UTC().Format(time.RFC3339), Taken: Now().Add(-8 * 24 * time.Hour).UTC().Format(time.RFC3339)}
+	if err := saveLetter(oldTaken); err != nil {
+		t.Fatal(err)
+	}
+	PruneOld()
+	if p, _ := letterPath("tgt-1", oldTaken.ID); fileExists(p) {
+		t.Fatalf("old taken letter was not pruned")
+	}
+	if p, _ := letterPath("tgt-1", id); !fileExists(p) {
+		t.Fatalf("untaken letter was pruned")
+	}
+}
+
+func fileExists(p string) bool {
+	_, err := os.Stat(p)
+	return err == nil
+}
+
+func TestTypedStatusFailedWithdrawsLetter(t *testing.T) {
+	e := setupEnv(t)
+	e.writeRows(t, `[{"id":"tgt-1","title":"target","tool":"kimi","status":"idle","status_source":"live"}]`)
+	target := deck.DeckSession{ID: "tgt-1", Profile: "personal", Tool: "kimi"}
+	id, err := Send(target, "hello", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, filepath.Join(e.fakeDir, "status.json"), `{"state":"failed","reason":"composer_blocked"}`)
+	st, err := Status("personal", id)
+	if err != nil || st.State != "failed" || st.Reason != "composer_blocked" {
+		t.Fatalf("Status = %+v, err=%v", st, err)
+	}
+	// Withdrawn letter can no longer be read or offered.
+	t.Setenv("AGENTDECK_INSTANCE_ID", "tgt-1")
+	var out, errb bytes.Buffer
+	if code := RunMail([]string{"read", id}, &out, &errb); code == 0 {
+		t.Fatalf("withdrawn letter should refuse read")
+	}
+	if line := OfferNext("tgt-1", ""); line != "" {
+		t.Fatalf("withdrawn letter should not be offered: %q", line)
+	}
+}
+
+func TestNestedSocketMismatchDoesNotMarkRead(t *testing.T) {
+	e := setupEnv(t)
+	e.writeUserSettings(t, `{"crossSessionInbound":"accept"}`)
+	e.writeRows(t, `[{"id":"tgt-1","title":"target","tool":"claude","status":"idle","status_source":"live","tmux_session":"agentdeck_tgt"}]`)
+	sock := filepath.Join(e.sockDir, "real.sock")
+	_, closeSock := listenSocket(t, sock)
+	defer closeSock()
+	e.writeSessionRecord(t, "100.json", SessionRecord{PID: 100, SessionID: "sid-main", MessagingSocketPath: sock, Tmux: "agentdeck_tgt:@0.%0", Entrypoint: "cli"})
+	target := deck.DeckSession{ID: "tgt-1", Profile: "personal", Tool: "claude"}
+	id, err := Send(target, "secret order", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("AGENTDECK_INSTANCE_ID", "tgt-1")
+	t.Setenv("CLAUDE_CODE_MESSAGING_SOCKET", filepath.Join(e.sockDir, "nested.sock"))
+	var out, errb bytes.Buffer
+	if code := RunMail([]string{"read", id}, &out, &errb); code != 0 {
+		t.Fatalf("read code=%d err=%q", code, errb.String())
+	}
+	if !strings.Contains(errb.String(), "not marking read") {
+		t.Fatalf("expected mismatch warning on stderr, got %q", errb.String())
+	}
+	if st, _ := Status("personal", id); st.State == "landed" {
+		t.Fatalf("nested session should not have marked letter landed")
+	}
+}
+
+func TestMultipleCliRecordsFallBackToTyped(t *testing.T) {
+	e := setupEnv(t)
+	e.writeUserSettings(t, `{"crossSessionInbound":"accept"}`)
+	e.writeRows(t, `[{"id":"tgt-1","title":"target","tool":"claude","status":"idle","status_source":"live","tmux_session":"agentdeck_tgt"}]`)
+	e.writeSessionRecord(t, "100.json", SessionRecord{PID: 100, SessionID: "s1", MessagingSocketPath: "/tmp/a.sock", Tmux: "agentdeck_tgt:@0.%0", Entrypoint: "cli"})
+	e.writeSessionRecord(t, "101.json", SessionRecord{PID: 101, SessionID: "s2", MessagingSocketPath: "/tmp/b.sock", Tmux: "agentdeck_tgt:@0.%0", Entrypoint: "cli"})
+	id, err := Send(deck.DeckSession{ID: "tgt-1", Profile: "personal", Tool: "claude"}, "hi", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(e.fakeDir, "send-args")); err != nil {
+		t.Fatalf("expected fallback to agent-deck session send when multiple cli records exist")
+	}
+	if l, _, err := findLetter(id); err != nil || len(l.Rung) != 1 || l.Rung[0].By != "typed" {
+		t.Fatalf("expected typed rung, got %+v err=%v", l.Rung, err)
+	}
+}
+
+func TestLegacyIDPassesThroughToDeck(t *testing.T) {
+	e := setupEnv(t)
+	testkit.Write(t, filepath.Join(e.fakeDir, "status.json"), `{"state":"landed","landed_at":"2026-12-25T10:00:00Z"}`)
+	st, err := Status("personal", "legacy-send-123")
+	if err != nil || st.State != "landed" || st.LandedAt != "2026-12-25T10:00:00Z" {
+		t.Fatalf("legacy Status = %+v, err=%v", st, err)
+	}
+}

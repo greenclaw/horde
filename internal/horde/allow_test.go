@@ -541,11 +541,11 @@ func TestSpawnSessionStartsAStoppedOne(t *testing.T) {
 					t.Fatalf("exit %d: %s", code, out)
 				}
 				ch := f.changes()
-				if len(ch) != 2 || !slices.Equal(ch[0], []string{"session", "start", "s-9", "--json"}) || ch[1][1] != "send" || !slices.Contains(ch[1], "--idempotency-key") {
+				if len(ch) != 2 || !slices.Equal(ch[0], []string{"session", "start", "s-9", "--json"}) || ch[1][1] != "send" {
 					t.Errorf("calls = %q", ch)
 				}
-				if got := testkit.Read(t, filepath.Join(f.dir, "sent")); got != "[horde tell from chief]\n\ngo on with the docs" {
-					t.Errorf("sent %q", got)
+				if got := testkit.ReadMailTexts(t, os.Getenv("HORDE_HOME"), "s-9"); got != "go on with the docs" {
+					t.Errorf("mail text %q", got)
 				}
 				if rows := wakeLogRows(t); len(rows) != 1 || rows[0]["repo"] != main || rows[0]["session"] != "s-9" {
 					t.Errorf("wake rows = %q", rows)
@@ -555,18 +555,18 @@ func TestSpawnSessionStartsAStoppedOne(t *testing.T) {
 	}
 }
 
-// the printed command repeats exactly the signed text, which no file of the caller holds
+// the printed command repeats the stored mailbox letter with horde mail ring <id>
 func TestSpawnSessionUnprovenNamesTheRepeat(t *testing.T) {
 	f, _, main, msg, _ := sessionRepo(t, "sessions")
 	testkit.Write(t, filepath.Join(f.dir, "start.json"), `{"success":true,"status":"queued"}`)
 	code, out := hordeRun("spawn", main, "--session", "docs", "--message-file", msg)
-	_, rest, ok := strings.Cut(out, "--message-file ")
-	file, _, _ := strings.Cut(rest, " ")
-	if code != 1 || !ok || !strings.Contains(out, "--idempotency-key horde-wake-s-9-") {
+	_, rest, ok := strings.Cut(out, "horde mail ring ")
+	id, _, _ := strings.Cut(strings.TrimSpace(rest), " ")
+	if code != 1 || !ok || !strings.HasPrefix(id, "hm-") {
 		t.Fatalf("exit %d: %s", code, out)
 	}
-	if got := testkit.Read(t, file); got != "[horde tell from chief]\n\ngo on with the docs" {
-		t.Errorf("the repeat sends %q", got)
+	if got := testkit.ReadMailTexts(t, os.Getenv("HORDE_HOME"), "s-9"); got != "" {
+		t.Errorf("queued start should not ring yet, got %q", got)
 	}
 }
 

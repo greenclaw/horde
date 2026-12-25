@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/greenclaw/horde/internal/executor"
+	"github.com/greenclaw/horde/internal/mail"
 	"github.com/greenclaw/horde/internal/repo"
 	"github.com/greenclaw/horde/internal/report"
 
@@ -513,13 +514,18 @@ func deliveredRows(dir string) (rows []sentRow, bad int, err error) {
 		case strings.TrimSpace(line) == "":
 		case json.Unmarshal([]byte(line), &r) != nil:
 			bad++
-		case r.Kind == "message" && (r.Proven() || maySent(r)):
+		case r.Kind == "message":
 			at, err := time.Parse(time.RFC3339, r.At)
 			if err != nil {
-				bad++
+				if r.Proven() || maySent(r) {
+					bad++
+				}
 				continue
 			}
-			rows = append(rows, sentRow{r, at})
+			r.Result, at = mail.ResolveRow(r.SendID, r.Result, at)
+			if r.Proven() || maySent(r) {
+				rows = append(rows, sentRow{r, at})
+			}
 		}
 	}
 	slices.SortStableFunc(rows, func(a, b sentRow) int { return a.at.Compare(b.at) })

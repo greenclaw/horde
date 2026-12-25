@@ -102,7 +102,7 @@ func TestGateLeadCheckFailSendsRound(t *testing.T) {
 	if !strings.HasPrefix(text, "# Fix round 1: a failed lead check on "+r.headSHA[:7]) || !strings.HasSuffix(text, "\n- [smoke] 500 on /orders\n  stack: nil map\n") || strings.Contains(text, "reviews") {
 		t.Fatalf("%q", text)
 	}
-	if !strings.HasSuffix(testkit.Read(t, filepath.Join(r.fake, "sent.txt")), text) {
+	if got := testkit.ReadMailTexts(t, os.Getenv("HORDE_HOME"), "sess-1"); !strings.HasSuffix(got, text) {
 		t.Error("the round was not sent")
 	}
 }

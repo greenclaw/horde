@@ -16,6 +16,7 @@ import (
 
 	"github.com/greenclaw/horde/internal/feedback"
 	"github.com/greenclaw/horde/internal/hooks"
+	"github.com/greenclaw/horde/internal/mail"
 	"github.com/greenclaw/horde/internal/report"
 	"github.com/greenclaw/horde/internal/testkit"
 )
@@ -125,14 +126,56 @@ func (r *deckRig) note(text string) string {
 }
 
 // tick runs one watch tick, which must exit 0, and returns its output.
+// Before running, simulates mailbox delivery for untaken letters whose fake status.<session> is empty or landed.
 func (r *deckRig) tick() string {
 	r.t.Helper()
+	r.simulateMailReads()
 	code, out := horde(r.t, "watch", "--repo", r.main)
 	if code != 0 {
 		r.t.Fatalf("watch exit %d: %s", code, out)
 	}
 	r.profiled()
 	return out
+}
+
+func (r *deckRig) simulateMailReads() {
+	r.t.Helper()
+	root := filepath.Join(r.home, "mail")
+	dirs, err := os.ReadDir(root)
+	if err != nil {
+		return
+	}
+	for _, d := range dirs {
+		if !d.IsDir() {
+			continue
+		}
+		stBytes, _ := os.ReadFile(filepath.Join(r.fake, "status."+d.Name()))
+		st := strings.TrimSpace(string(stBytes))
+		if st != "" && !strings.Contains(st, `"landed"`) {
+			continue
+		}
+		sd := filepath.Join(root, d.Name())
+		files, _ := os.ReadDir(sd)
+		for _, f := range files {
+			if f.IsDir() || !strings.HasSuffix(f.Name(), ".json") {
+				continue
+			}
+			p := filepath.Join(sd, f.Name())
+			b, err := os.ReadFile(p)
+			if err != nil {
+				continue
+			}
+			var l mail.Letter
+			if json.Unmarshal(b, &l) != nil || l.Taken != "" || l.Withdrawn {
+				continue
+			}
+			l.Taken = time.Now().UTC().Format(time.RFC3339)
+			out, err := json.MarshalIndent(l, "", "  ")
+			if err == nil {
+				_ = os.WriteFile(p, append(out, '\n'), 0o600)
+			}
+		}
+	}
 }
 
 // profiled fails the test for an agent-deck call that named no profile or ran with AGENTDECK_PROFILE set; profile list,
@@ -148,6 +191,9 @@ func (r *deckRig) profiled() {
 }
 
 func (r *deckRig) sent(id string) string {
+	if txt := testkit.ReadMailTexts(r.t, r.home, id); txt != "" {
+		return txt
+	}
 	b, _ := os.ReadFile(filepath.Join(r.fake, "sent."+id))
 	return string(b)
 }
@@ -282,7 +328,7 @@ func TestWatchOneMessagePerLiveLead(t *testing.T) {
 		if strings.Join(lines, "\n") != strings.Join(want, "\n") {
 			t.Errorf("%s got:\n%s", id, msg)
 		}
-		if !strings.Contains(out, "queued 2 event(s) for "+id) || !strings.Contains(out, "send_id s-"+id+"-") {
+		if !strings.Contains(out, "queued 2 event(s) for "+id) || !strings.Contains(out, "send_id hm-") {
 			t.Errorf("no send line for %s:\n%s", id, out)
 		}
 	}
@@ -364,6 +410,9 @@ func TestWatchClaimedAndDoneEventsAreNotReoffered(t *testing.T) {
 	r.claimed(taken, "lead", time.Hour, false)
 	r.claimed(finished, "gone", -time.Hour, true) // done stays done, whatever became of its holder
 	r.age(3 * time.Hour)
+	if err := os.RemoveAll(filepath.Join(r.home, "mail", "lead")); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Remove(filepath.Join(r.fake, "sent.lead")); err != nil {
 		t.Fatal(err)
 	}
@@ -2177,9 +2226,10 @@ func TestWatchEscapesPastedContentOnlyForClaude(t *testing.T) {
 	}
 	r.tick()
 
+	// Mailbox delivers message bodies byte for byte without passing pasted_content through the terminal.
 	gotClaude := r.sent("lead-claude")
-	if !strings.Contains(gotClaude, `<`+`\pasted_content>`) || !strings.Contains(gotClaude, `<`+`\/pasted_content>`) {
-		t.Errorf("claude lead should receive escaped tags, got:\n%s", gotClaude)
+	if !strings.Contains(gotClaude, `<pasted_content>`) || !strings.Contains(gotClaude, `</pasted_content>`) {
+		t.Errorf("claude lead mailbox should receive verbatim tags, got:\n%s", gotClaude)
 	}
 	gotCodex := r.sent("lead-codex")
 	if !strings.Contains(gotCodex, `<pasted_content>`) || !strings.Contains(gotCodex, `</pasted_content>`) ||

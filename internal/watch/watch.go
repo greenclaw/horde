@@ -23,6 +23,7 @@ import (
 	"github.com/greenclaw/horde/internal/deck"
 	"github.com/greenclaw/horde/internal/executor"
 	"github.com/greenclaw/horde/internal/feedback"
+	"github.com/greenclaw/horde/internal/mail"
 	"github.com/greenclaw/horde/internal/repo"
 	"github.com/greenclaw/horde/internal/report"
 	"github.com/greenclaw/horde/internal/ship"
@@ -291,7 +292,8 @@ func watchTick(main string, say, warn func(string, ...any)) error {
 	}, say, warn) // watch_done.go
 	totalOpen -= closedN
 	ownerCands := ownerCandidates(repos, &state)
-	if len(events) > 0 || totalOpen > 0 || len(ownerCands) > 0 || len(state.DoneNotices) > 0 || len(releases) > 0 {
+	hasMail := mail.HasUntaken()
+	if len(events) > 0 || totalOpen > 0 || len(ownerCands) > 0 || len(state.DoneNotices) > 0 || len(releases) > 0 || hasMail {
 		wd, derr := shared, sharedErr
 		if wd == nil && derr == nil || closedN > 0 {
 			wd, derr = readDeck()
@@ -302,6 +304,17 @@ func watchTick(main string, say, warn func(string, ...any)) error {
 				warn("state not saved, the next tick may repeat this one: %v", serr)
 			}
 			return derr
+		}
+		if hasMail {
+			mail.RingChangedSockets(func(profile, targetID string) bool {
+				for _, s := range wd.Deck.All {
+					if s.ID == targetID && s.Profile == profile && s.Tool == "claude" {
+						live, err := wd.Deck.Live(s)
+						return err == nil && live
+					}
+				}
+				return false
+			}, say)
 		}
 		execs, erroredTasks, wtErrRepos := collectExecutorEvents(repoTasks, wd, &state, say, warn)
 		execs = append(execs, doneEvents(&state, warn)...)
@@ -454,7 +467,7 @@ func (s *watchState) checkSends(say, warn func(string, ...any)) {
 	var open []queuedSend
 	var delivered, failed, uncertain, unproven int
 	for _, q := range s.Sends {
-		st, err := deck.SendStatus(q.Profile, q.SendID)
+		st, err := mail.Status(q.Profile, q.SendID)
 		age := time.Since(q.At)
 		old := age > reofferAfter // long past the window: no answer will come
 		var exit *exec.ExitError
@@ -798,7 +811,7 @@ func offerAll(main string, open []watchEvent, claims map[string]takeClaim, execs
 		}
 		sends++
 		now := time.Now()
-		sendID, err := deck.SendQueued(s, watchMessage(due))
+		sendID, err := mail.Send(s, watchMessage(due), "")
 		if err != nil {
 			warn("send to %s (%s, profile %s) failed: %v", s.ID, s.Title, s.Profile, err)
 			for _, id := range ids {

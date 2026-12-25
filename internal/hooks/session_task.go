@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/greenclaw/horde/internal/executor"
+	"github.com/greenclaw/horde/internal/mail"
 	"github.com/greenclaw/horde/internal/repo"
 	"github.com/greenclaw/horde/internal/report"
 )
@@ -130,13 +131,16 @@ func lastSent(dir, name string) (last executor.SendRow, lastAt time.Time, found 
 		if err := json.Unmarshal([]byte(l), &row); err != nil {
 			return last, lastAt, false, err
 		}
-		if (row.Kind != "message" && row.Kind != "fix-round") || filepath.Base(row.File) != name ||
-			strings.HasPrefix(row.Result, "refused") || strings.HasPrefix(row.Result, "failed") {
+		if (row.Kind != "message" && row.Kind != "fix-round") || filepath.Base(row.File) != name {
 			continue
 		}
 		at, err := time.Parse(time.RFC3339Nano, row.At)
 		if err != nil {
 			return last, lastAt, false, err
+		}
+		row.Result, at = mail.ResolveRow(row.SendID, row.Result, at)
+		if strings.HasPrefix(row.Result, "refused") || strings.HasPrefix(row.Result, "failed") {
+			continue
 		}
 		if !found || at.After(lastAt) {
 			last, lastAt, found = row, at, true

@@ -74,8 +74,8 @@ func TestGateDeltaFromNearestEarlierReview(t *testing.T) {
 	}
 }
 
-// shiftSends moves the fix-round rows of sends.jsonl d later: the rig claims in the future, a real delivery follows its
-// claim.
+// shiftSends moves the fix-round rows of sends.jsonl (and their mailbox letters' taken times) d later:
+// the rig claims in the future, a real delivery follows its claim.
 func (r *gateRig) shiftSends(d time.Duration) {
 	r.t.Helper()
 	var b strings.Builder
@@ -86,6 +86,22 @@ func (r *gateRig) shiftSends(d time.Duration) {
 		}
 		if executor.FixRoundFile.MatchString(filepath.Base(row.File)) {
 			row.At = at.Add(d).UTC().Format(time.RFC3339)
+			if strings.HasPrefix(row.SendID, "hm-") {
+				matches, _ := filepath.Glob(filepath.Join(os.Getenv("HORDE_HOME"), "mail", "*", row.SendID+".json"))
+				for _, mf := range matches {
+					var obj map[string]any
+					if data, err := os.ReadFile(mf); err == nil && json.Unmarshal(data, &obj) == nil {
+						if ts, ok := obj["taken"].(string); ok {
+							if tt, err := time.Parse(time.RFC3339Nano, ts); err == nil {
+								obj["taken"] = tt.Add(d).UTC().Format(time.RFC3339)
+								if out, err := json.MarshalIndent(obj, "", "  "); err == nil {
+									_ = os.WriteFile(mf, append(out, '\n'), 0o600)
+								}
+							}
+						}
+					}
+				}
+			}
 		}
 		line, _ := json.Marshal(row)
 		b.Write(append(line, '\n'))
@@ -173,7 +189,7 @@ func TestGateFixRoundNotDelivered(t *testing.T) {
 	if code, out, last = r.gate(); code != 0 || last != "gate: fix round 1 sent (2 findings)" || len(r.runs()) != 2 || r.gateRounds() != 1 {
 		t.Fatalf("resend: %d %s %q", code, out, r.runs())
 	}
-	if got := testkit.Read(t, fix); got != mine || !strings.HasSuffix(testkit.Read(t, filepath.Join(r.fake, "sent.txt")), mine) {
+	if got := testkit.Read(t, fix); got != mine || !strings.HasSuffix(testkit.ReadMailTexts(t, os.Getenv("HORDE_HOME"), "sess-1"), mine) {
 		t.Errorf("the round was rewritten or not sent as it is: %q", got)
 	}
 	if _, err := os.Stat(filepath.Join(r.taskDir, "fix-round-2.md")); err == nil {

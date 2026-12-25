@@ -75,7 +75,7 @@ func TestGateClaimAfterAnUnprovenSend(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newMinorRig(t, "none")
-			r.fakeDeck(t, `"session send") touch "$FAKE/resent"; echo '{"send_id":"q-1"}' ;;
+			r.fakeDeck(t, `"session send") `+testkit.FakeMailMark("true")+`touch "$FAKE/resent"; echo '{"send_id":"q-1"}' ;;
 "session send-status") echo '{"state":"landed"}' ;;`)
 			testkit.Write(t, filepath.Join(r.taskDir, riskName), RiskHeader+"a.go: check input\n")
 			testkit.Write(t, filepath.Join(r.taskDir, "fix-round-1.md"), "- [review] F1 | minor | b.txt:1 | x\n")
@@ -164,7 +164,7 @@ func (r *minorRig) sendRow(t *testing.T, name, result string, in time.Duration) 
 func TestGateFailedRiskListIsSentAgain(t *testing.T) {
 	for _, result := range []string{"failed: target not running", "refused: the executor waits on a prompt"} {
 		r := newMinorRig(t, "none")
-		r.fakeDeck(t, `"session send") echo '{"send_id":"q-1"}' ;;
+		r.fakeDeck(t, `"session send") `+testkit.FakeMailMark("true")+`echo '{"send_id":"q-1"}' ;;
 "session send-status") echo '{"state":"landed"}' ;;`)
 		risk := filepath.Join(r.taskDir, riskName)
 		testkit.Write(t, risk, RiskHeader+"a.go: check input\n")
@@ -181,7 +181,7 @@ func TestGateFailedRiskListIsSentAgain(t *testing.T) {
 func TestGateReadsANoteSentOverAMovedHead(t *testing.T) {
 	r := newMinorRig(t, "none")
 	r.markRiskDelivered(t)
-	r.fakeDeck(t, `"session send") echo '{"send_id":"q-1"}' ;;
+	r.fakeDeck(t, `"session send") `+testkit.FakeMailMark("true")+`echo '{"send_id":"q-1"}' ;;
 "session send-status") echo '{"state":"landed"}' ;;`)
 	r.claimAt(t, time.Now(), r.headSHA)
 	head := r.commit(t)
@@ -209,8 +209,10 @@ func TestGateClaimDuringTheProofWait(t *testing.T) {
 	every := executor.SendPollEvery
 	executor.SendPollEvery = 10 * time.Millisecond
 	t.Cleanup(func() { executor.SendPollEvery = every })
+	// Test the direct agent-deck proof-wait path (launch.txt bypasses the mailbox).
 	round := filepath.Join(r.taskDir, "fix-round-1.md")
 	testkit.Write(t, round, "- [review] F1 | minor | b.txt:1 | x\n")
+	testkit.Write(t, filepath.Join(r.taskDir, "launch.txt"), "- [review] F1 | minor | b.txt:1 | x\n")
 
 	var typing, submitted time.Time
 	done := make(chan struct{})

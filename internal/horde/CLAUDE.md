@@ -42,7 +42,7 @@ CLI router, repository setup, dispatcher sandbox, owner consent windows, cross-p
 - `horde allow` refuses the whole call before the window for a non-repo, duplicate, own repo, caller outside a session, or a repo with a session in another agent-deck profile; after Yes it re-runs `look` and skips any repo whose state drifted.
 - `horde sync` updates only the main checkout (never an executor worktree), checks `repo.RepoDriver` and `access(2)` writability (`syncUnwritable`) before `git merge --ff-only`, and runs git with `repo.SafeGit`.
 - `horde docker` trusts names only (never labels), opens volumes/networks only for literal `task-` patterns (`dockerTaskPatterns`), refuses foreign names before calling docker, withholds `dockerSaid` on non-container removals, never passes force/prune flags, `-v` only to `container rm` (its unnamed volumes go too), and logs every `stop`/`remove` (refused ones included) to `<data dir>/beck/log.jsonl`.
-- `horde tell` refuses task executors (use `horde send`), logs every send attempt (and refusals only when cross-profile) to `<data dir>/tell.jsonl` without message text, and replays the same idempotency key (failures included) for 7 days.
+- `horde tell` delivers through `internal/mail` (`mail.SendWithOptions`/`mail.Status`), refuses task executors (use `horde send`), logs attempts to `<data dir>/tell.jsonl` without text, and keys by caller/target/text hash.
 - Cross-profile `horde tell --profile` refuses `-m`, runs `borderRefusal` before sending, writes a `tell.jsonl` `sending` row before handing text to agent-deck, trusts `borderFile` (`/Library/Application Support/ClaudeCode/horde-shared-projects.json`, never written by horde) only when root-owned and not group/world-writable, fails closed on `gitleaks`, withholds foreign paths and raw agent-deck errors (`tellPlainRe`), and asks via `askOwner` when leaving the protected profile (never stored).
 - `border.shares` and `repo.MainCheckout` read `.git` directly, not via git, so `GIT_DIR` cannot mislead them.
 - `askOwner` (`borderDialog`) runs `osascript` on macOS only with text as an argument (never in script source), No default, Yes click-only after 1.5 s, and `ownerWait` = 5 min (callers need a 7 min timeout).
@@ -50,7 +50,7 @@ CLI router, repository setup, dispatcher sandbox, owner consent windows, cross-p
 - `horde launch --harness agy` checks `executor.AgyModelCheck`, trusts the worktree in `~/.gemini/antigravity-cli/settings.json` before branch creation, launches without `-message-file`, and sends `launch.txt` via `executor.RunSend` after the HEAD check.
 - `horde adopt` refuses cross-profile targets and `--profile` differing from the lead's profile; every target command and refusal output names the target's `-p` profile.
 - `horde launch` and `horde adopt` print `reportMissingIDs` only after session creation/adoption; `reportGlobs`, `reportWriteOverlap` and `reportDenied` (not for `agy`) go to stderr for `launch` and stdout for `adopt`.
-- `ownerNote` appends a dispatcher-only note when `HORDE_BECK_REPO` is set: `launch` uses it on `git worktree` cleanup commands, `spawn` on its `agent-deck session send` repeat commands.
+- `ownerNote` appends a dispatcher-only note when `HORDE_BECK_REPO` is set: `launch` uses it on `git worktree` cleanup commands, `spawn` on its `horde mail ring <id>` repeat command (`beckExcluded` includes `horde mail *`).
 
 ## Tests
 

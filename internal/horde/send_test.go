@@ -34,7 +34,7 @@ if [ "$1" = "-p" ]; then shift 2; fi
 case "$1 $2" in
 `+testkit.DeckProfileCase+`"list --json") if [ "$3" = "-all" ]; then `+testkit.CatWithSelf(`"$FAKE/all.json"`)+`; else cat "$FAKE/profile.json"; fi ;;
 "session output") echo ready ;;
-"session send") cat >> "$FAKE/sent.txt"; cat "$FAKE/send.json"; exit "$(cat "$FAKE/send.exit")" ;;
+"session send") `+testkit.FakeMailMark(`grep -q '"landed"' "$FAKE/delivery.json" 2>/dev/null`)+`printf '%s' "$_hm_in" >> "$FAKE/sent.txt"; cat "$FAKE/send.json"; exit "$(cat "$FAKE/send.exit")" ;;
 "session send-status") cat "$FAKE/delivery.json" ;;
 "session command") printf '%s\n' "$*" >> "$FAKE/model.log"; [ -f "$FAKE/command.err" ] && cat "$FAKE/command.err" >&2; [ -x "$FAKE/on-command" ] && "$FAKE/on-command"; cat "$FAKE/command.json"; exit "$(cat "$FAKE/command.exit")" ;;
 "session set") exit "$(cat "$FAKE/set.exit")" ;;
@@ -232,20 +232,20 @@ func TestSendFreshStatus(t *testing.T) {
 		t.Fatalf("status exit %d: %s", code, err0.String())
 	}
 	code, out, errOut := r.send(r.taskDir, r.msg)
-	if code != 0 || !strings.Contains(out, "send: landed") || !strings.Contains(out, "q-1") {
+	if code != 0 || !strings.Contains(out, "send: landed") || !strings.Contains(out, "hm-") {
 		t.Fatalf("exit %d: %q %q", code, out, errOut)
 	}
 	if want := []string{"-p personal session send --queue --json --message-file - sess-1"}; !slices.Equal(r.sends(), want) {
 		t.Errorf("calls %v, want %v", r.sends(), want)
 	}
-	if got := testkit.Read(t, filepath.Join(r.fake, "sent.txt")); got != testkit.Read(t, r.msg) {
+	if got := testkit.Read(t, filepath.Join(r.fake, "sent.txt")); !strings.HasPrefix(got, "horde mail hm-") {
 		t.Errorf("sent %q", got)
 	}
-	if log := testkit.Read(t, filepath.Join(r.fake, "deck.log")); !strings.Contains(log, "-p personal session send-status q-1 --json") {
-		t.Errorf("delivery was not asked about:\n%s", log)
+	if got := testkit.ReadMailTexts(t, os.Getenv("HORDE_HOME"), "sess-1"); got != testkit.Read(t, r.msg) {
+		t.Errorf("mail text %q", got)
 	}
 	row := r.onlyRow()
-	if row.Kind != "message" || row.File != r.msg || row.Head != r.headSHA || row.StatusAt == "" || row.Result != "landed" || row.SendID != "q-1" {
+	if row.Kind != "message" || row.File != r.msg || row.Head != r.headSHA || row.StatusAt == "" || row.Result != "landed" || !strings.HasPrefix(row.SendID, "hm-") {
 		t.Errorf("row %+v", row)
 	}
 	// A second send adds a row and keeps the first.
@@ -312,7 +312,7 @@ func TestSendLooksByItself(t *testing.T) {
 			if code != 0 {
 				t.Fatalf("exit %d: %q %q", code, out, errOut)
 			}
-			if rest := afterSummary(t, out); rest != "send: landed (session sess-1, send_id q-1)\n" {
+			if rest := afterSummary(t, out); !strings.HasPrefix(rest, "send: landed (session sess-1, send_id hm-") {
 				t.Errorf("after the summary: %q", rest)
 			}
 			if got := r.statusHead(); got != r.headSHA {
@@ -467,9 +467,9 @@ func TestSendDeliveryNotProven(t *testing.T) {
 	cases := map[string]struct{ delivery, want string }{
 		"failed":            {`{"state":"failed","reason":"target not running"}`, "failed: target not running"},
 		"uncertain":         {`{"state":"uncertain","reason":"no result"}`, "uncertain: no result"},
-		"typed, settled":    {`{"state":"typed","settled":true,"reason":"not seen"}`, "typed: not seen"},
+		"typed, settled":    {`{"state":"typed","settled":true,"reason":"not seen"}`, "submitted: not seen"},
 		"submitted settled": {`{"state":"submitted","settled":true}`, "submitted"},
-		"still queued":      {`{"state":"queued"}`, "still queued"},
+		"still queued":      {`{"state":"queued"}`, "still submitted"},
 		"no state":          {`{}`, "no state"},
 	}
 	for name, c := range cases {
@@ -484,7 +484,7 @@ func TestSendDeliveryNotProven(t *testing.T) {
 			if n := len(r.sends()); n != 1 {
 				t.Errorf("sent %d times", n)
 			}
-			if row := r.onlyRow(); row.SendID != "q-1" || !strings.Contains(row.Result, c.want) {
+			if row := r.onlyRow(); !strings.HasPrefix(row.SendID, "hm-") || !strings.Contains(row.Result, c.want) {
 				t.Errorf("row %+v", row)
 			}
 		})
@@ -505,24 +505,31 @@ func TestSendWaitsForTheFinalState(t *testing.T) {
 }
 
 func TestSendRejectedAtOnce(t *testing.T) {
-	for name, reply := range map[string]string{"exit 1": `{"success":false,"error":"target not running"}`, "no send_id": `{}`} {
-		t.Run(name, func(t *testing.T) {
-			r := newSendRig(t, "claude")
-			r.looked(0)
-			exit, want := 1, "target not running"
-			if name == "no send_id" {
-				exit, want = 0, "no send_id"
-			}
-			r.answer(exit, reply)
-			code, out, errOut := r.send(r.taskDir, r.msg)
-			if code != 1 || afterSummary(t, out) != "" || !strings.Contains(errOut, want) {
-				t.Fatalf("exit %d: %q %q", code, out, errOut)
-			}
-			if row := r.onlyRow(); !strings.Contains(row.Result, want) {
-				t.Errorf("row %+v", row)
-			}
-		})
-	}
+	t.Run("exit 1", func(t *testing.T) {
+		r := newSendRig(t, "claude")
+		r.looked(0)
+		r.answer(1, `{"success":false,"error":"target not running"}`)
+		code, out, errOut := r.send(r.taskDir, r.msg)
+		if code != 1 || afterSummary(t, out) != "" || !strings.Contains(errOut, "target not running") {
+			t.Fatalf("exit %d: %q %q", code, out, errOut)
+		}
+		if row := r.onlyRow(); !strings.Contains(row.Result, "target not running") {
+			t.Errorf("row %+v", row)
+		}
+	})
+	t.Run("no send_id on launch.txt", func(t *testing.T) {
+		r := newSendRig(t, "claude")
+		r.looked(0)
+		testkit.Write(t, filepath.Join(r.taskDir, "launch.txt"), testkit.Read(t, r.msg))
+		r.answer(0, `{}`)
+		code, out, errOut := r.send(r.taskDir, r.msg)
+		if code != 1 || afterSummary(t, out) != "" || !strings.Contains(errOut, "no send_id") {
+			t.Fatalf("exit %d: %q %q", code, out, errOut)
+		}
+		if row := r.onlyRow(); !strings.Contains(row.Result, "no send_id") {
+			t.Errorf("row %+v", row)
+		}
+	})
 }
 
 func TestSendPause(t *testing.T) {
@@ -548,13 +555,16 @@ func TestSendPause(t *testing.T) {
 				t.Errorf("a pause collected a status: %q", out)
 			}
 			want := "Pause: finish the command you are running, then stop and report your state (last commit, what is done, what is left). Do not start new work until the lead answers."
-			if got := testkit.Read(t, filepath.Join(r.fake, "sent.txt")); got != want {
+			if got := testkit.Read(t, filepath.Join(r.fake, "sent.txt")); !strings.HasPrefix(got, "horde mail hm-") {
 				t.Errorf("sent %q", got)
+			}
+			if got := testkit.ReadMailTexts(t, os.Getenv("HORDE_HOME"), "sess-1"); got != want {
+				t.Errorf("mail text %q", got)
 			}
 			if n := len(r.sends()); n != 1 {
 				t.Errorf("sent %d times", n)
 			}
-			if row := r.onlyRow(); row.Kind != "pause" || row.File != "" || row.Head != r.headSHA || row.Result != "landed" || row.SendID != "q-1" {
+			if row := r.onlyRow(); row.Kind != "pause" || row.File != "" || row.Head != r.headSHA || row.Result != "landed" || !strings.HasPrefix(row.SendID, "hm-") {
 				t.Errorf("row %+v", row)
 			}
 		})
@@ -616,16 +626,23 @@ func TestSendAntigravity(t *testing.T) {
 			if c.code != 0 {
 				said, silent = errOut, afterSummary(t, out)
 			}
-			if code != c.code || silent != "" || !strings.Contains(said, c.verdict) {
-				t.Fatalf("exit %d, want %d and %q: %q %q", code, c.code, c.verdict, out, errOut)
+			want := c.verdict
+			if c.code == 0 {
+				want = "landed"
+			}
+			if code != c.code || silent != "" || !strings.Contains(said, want) {
+				t.Fatalf("exit %d, want %d and %q: %q %q", code, c.code, want, out, errOut)
 			}
 			if want := []string{"-p personal session send --no-wait --json --message-file - sess-1"}; !slices.Equal(r.sends(), want) {
 				t.Errorf("calls %v, want %v", r.sends(), want)
 			}
-			if got := testkit.Read(t, filepath.Join(r.fake, "sent.txt")); got != testkit.Read(t, r.msg) {
+			if got := testkit.Read(t, filepath.Join(r.fake, "sent.txt")); !strings.HasPrefix(got, "horde mail hm-") {
 				t.Errorf("sent %q", got)
 			}
-			if row := r.onlyRow(); row.SendID != "" || !strings.Contains(row.Result, c.verdict) {
+			if got := testkit.ReadMailTexts(t, os.Getenv("HORDE_HOME"), "sess-1"); c.code == 0 && got != testkit.Read(t, r.msg) {
+				t.Errorf("mail text %q", got)
+			}
+			if row := r.onlyRow(); !strings.HasPrefix(row.SendID, "hm-") || !strings.Contains(row.Result, want) {
 				t.Errorf("row %+v", row)
 			}
 		})
@@ -646,9 +663,12 @@ func TestSendAntigravityPrefixesLaunchLine(t *testing.T) {
 			t.Fatalf("exit %d: %s%s", code, out, errOut)
 		}
 		roundText := testkit.Read(t, r.msg)
-		want := launch + "\n\nThe task goes on; a message from the lead:\n\n" + roundText
-		if got := testkit.Read(t, filepath.Join(r.fake, "sent.txt")); got != want {
-			t.Errorf("sent %q, want %q", got, want)
+		wantPrefix := launch + "\n\nThe task goes on; a message from the lead:\n\nhorde mail hm-"
+		if got := testkit.Read(t, filepath.Join(r.fake, "sent.txt")); !strings.HasPrefix(got, wantPrefix) {
+			t.Errorf("sent %q, want prefix %q", got, wantPrefix)
+		}
+		if got := testkit.ReadMailTexts(t, os.Getenv("HORDE_HOME"), "sess-1"); got != roundText {
+			t.Errorf("mail text %q, want %q", got, roundText)
 		}
 		if len(r.notifies()) != 0 {
 			t.Errorf("fix round switched transition records on: %v", r.notifies())
@@ -676,8 +696,11 @@ func TestSendAntigravityPrefixesLaunchLine(t *testing.T) {
 		if code != 0 {
 			t.Fatalf("exit %d: %s%s", code, out, errOut)
 		}
-		if got, want := testkit.Read(t, filepath.Join(r.fake, "sent.txt")), testkit.Read(t, r.msg); got != want {
-			t.Errorf("sent %q, want %q", got, want)
+		if got := testkit.Read(t, filepath.Join(r.fake, "sent.txt")); !strings.HasPrefix(got, "horde mail hm-") {
+			t.Errorf("sent %q", got)
+		}
+		if got, want := testkit.ReadMailTexts(t, os.Getenv("HORDE_HOME"), "sess-1"), testkit.Read(t, r.msg); got != want {
+			t.Errorf("mail text %q, want %q", got, want)
 		}
 	})
 	t.Run("blank launch.txt", func(t *testing.T) {
@@ -689,8 +712,11 @@ func TestSendAntigravityPrefixesLaunchLine(t *testing.T) {
 		if code != 0 {
 			t.Fatalf("exit %d: %s%s", code, out, errOut)
 		}
-		if got, want := testkit.Read(t, filepath.Join(r.fake, "sent.txt")), testkit.Read(t, r.msg); got != want {
-			t.Errorf("sent %q, want %q", got, want)
+		if got := testkit.Read(t, filepath.Join(r.fake, "sent.txt")); !strings.HasPrefix(got, "horde mail hm-") {
+			t.Errorf("sent %q", got)
+		}
+		if got, want := testkit.ReadMailTexts(t, os.Getenv("HORDE_HOME"), "sess-1"), testkit.Read(t, r.msg); got != want {
+			t.Errorf("mail text %q, want %q", got, want)
 		}
 	})
 	t.Run("pause unchanged", func(t *testing.T) {
@@ -703,8 +729,11 @@ func TestSendAntigravityPrefixesLaunchLine(t *testing.T) {
 			t.Fatalf("exit %d: %s%s", code, out, errOut)
 		}
 		want := "Pause: finish the command you are running, then stop and report your state (last commit, what is done, what is left). Do not start new work until the lead answers."
-		if got := testkit.Read(t, filepath.Join(r.fake, "sent.txt")); got != want {
-			t.Errorf("sent %q, want %q", got, want)
+		if got := testkit.Read(t, filepath.Join(r.fake, "sent.txt")); !strings.HasPrefix(got, "horde mail hm-") {
+			t.Errorf("sent %q", got)
+		}
+		if got := testkit.ReadMailTexts(t, os.Getenv("HORDE_HOME"), "sess-1"); got != want {
+			t.Errorf("mail text %q, want %q", got, want)
 		}
 	})
 	t.Run("claude unchanged", func(t *testing.T) {
@@ -716,8 +745,11 @@ func TestSendAntigravityPrefixesLaunchLine(t *testing.T) {
 		if code != 0 {
 			t.Fatalf("exit %d: %s%s", code, out, errOut)
 		}
-		if got, want := testkit.Read(t, filepath.Join(r.fake, "sent.txt")), testkit.Read(t, r.msg); got != want {
-			t.Errorf("sent %q, want %q", got, want)
+		if got := testkit.Read(t, filepath.Join(r.fake, "sent.txt")); !strings.HasPrefix(got, "horde mail hm-") {
+			t.Errorf("sent %q", got)
+		}
+		if got, want := testkit.ReadMailTexts(t, os.Getenv("HORDE_HOME"), "sess-1"), testkit.Read(t, r.msg); got != want {
+			t.Errorf("mail text %q, want %q", got, want)
 		}
 	})
 }
@@ -769,8 +801,11 @@ func TestSendMessageFlag(t *testing.T) {
 		if got := testkit.Read(t, files[0]); got != text {
 			t.Errorf("file content %q, want %q", got, text)
 		}
-		if got := testkit.Read(t, filepath.Join(r.fake, "sent.txt")); got != text {
-			t.Errorf("sent %q, want %q", got, text)
+		if got := testkit.Read(t, filepath.Join(r.fake, "sent.txt")); !strings.HasPrefix(got, "horde mail hm-") {
+			t.Errorf("sent %q, want ring line", got)
+		}
+		if got := testkit.ReadMailTexts(t, os.Getenv("HORDE_HOME"), "sess-1"); got != text {
+			t.Errorf("mail text %q, want %q", got, text)
 		}
 		row := r.onlyRow()
 		if row.Kind != "message" || row.File != files[0] || row.Result != "landed" {

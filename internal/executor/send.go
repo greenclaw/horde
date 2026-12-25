@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/greenclaw/horde/internal/deck"
+	"github.com/greenclaw/horde/internal/mail"
 	"github.com/greenclaw/horde/internal/repo"
 	"github.com/greenclaw/horde/internal/report"
 )
@@ -182,14 +183,30 @@ func RunSend(args []string, stdout, stderr io.Writer) int {
 	var at time.Time
 	if err == nil {
 		var proven bool
-		if meta.Tool == "antigravity" {
-			toSend := msg
-			if !pause {
-				toSend = withLaunchLine(dir, msg)
+		isLaunchLine := false
+		if line, rerr := os.ReadFile(filepath.Join(dir, "launch.txt")); rerr == nil && strings.TrimSpace(string(line)) != "" && strings.TrimSpace(string(line)) == strings.TrimSpace(msg) {
+			isLaunchLine = true
+		}
+		if isLaunchLine {
+			// The task's first line is NOT sent through the mailbox: the stop hook and transcriptHasLine look for it directly.
+			if meta.Tool == "antigravity" {
+				toSend := msg
+				if !pause {
+					toSend = withLaunchLine(dir, msg)
+				}
+				row.Result, proven = deck.SendDirect(sess, toSend)
+			} else {
+				row.Result, row.SendID, at, proven = sendDirectQueuedAndProve(sess, msg)
 			}
-			row.Result, proven = sendDirect(sess, toSend)
 		} else {
-			row.Result, row.SendID, at, proven = sendAndProve(sess, msg)
+			opts := mail.SendOptions{}
+			if meta.Tool == "antigravity" {
+				opts.Direct = true
+				if !pause {
+					opts.LinePrefix = launchLinePrefix(dir)
+				}
+			}
+			row.Result, row.SendID, at, proven = sendAndProveOpts(sess, msg, opts)
 		}
 		to := "session " + sess.ID
 		if row.SendID != "" {
@@ -200,15 +217,13 @@ func RunSend(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stdout, "send: %s (%s)\n", row.Result, to)
 			// the task line, by its text (a copy sent by another path counts): horde launch kept records off until now.
 			// Antigravity stays off: agent-deck reports it as waiting at once while it works, and horde watch covers it.
-			if meta.Tool != "antigravity" {
-				if line, err := os.ReadFile(filepath.Join(dir, "launch.txt")); err == nil && strings.TrimSpace(string(line)) != "" && strings.TrimSpace(string(line)) == strings.TrimSpace(msg) {
-					title := sess.Title
-					if title == "" {
-						title = filepath.Base(dir)
-					}
-					if err := deck.TransitionNotifyOn(sess.Profile, sess.ID, title); err != nil {
-						fmt.Fprintf(stderr, "send: warning: %v\n", err)
-					}
+			if meta.Tool != "antigravity" && isLaunchLine {
+				title := sess.Title
+				if title == "" {
+					title = filepath.Base(dir)
+				}
+				if err := deck.TransitionNotifyOn(sess.Profile, sess.ID, title); err != nil {
+					fmt.Fprintf(stderr, "send: warning: %v\n", err)
 				}
 			}
 		} else {
@@ -493,20 +508,38 @@ func findSendExecutor(dir string) (sendExecutor, error) {
 	return ex, nil
 }
 
-// sendAndProve queues msg and asks agent-deck about it until the answer is final. Only a message seen in the target's
-// transcript ("landed") is proven, as in `horde watch`. at is when the message was in front of the executor: the landing
-// time, or, for a message submitted and never proven, the moment this loop first saw it submitted, never before the
-// submission and kept however the asking ends. It is zero when neither is known: a message that may still wait must not
-// get an early date.
+// sendAndProve delivers msg through the mailbox and asks mail.Status about it until the answer is final.
 func sendAndProve(s deck.DeckSession, msg string) (result, sendID string, at time.Time, proven bool) {
+	return sendAndProveOpts(s, msg, mail.SendOptions{})
+}
+
+func sendAndProveOpts(s deck.DeckSession, msg string, opts mail.SendOptions) (result, sendID string, at time.Time, proven bool) {
 	asked := time.Now().Truncate(time.Second) // a transcript may keep whole seconds
+	sendID, err := mail.SendWithOptions(s, msg, "", opts)
+	if err != nil {
+		e := FoldLines(err.Error())
+		if strings.HasPrefix(e, "failed: ") {
+			return e, sendID, at, false
+		}
+		return "failed: " + e, sendID, at, false
+	}
+	return pollStatus(s.Profile, sendID, asked, mail.Status)
+}
+
+// sendDirectQueuedAndProve queues msg (launch.txt, which does not go through the mailbox) through agent-deck directly.
+func sendDirectQueuedAndProve(s deck.DeckSession, msg string) (result, sendID string, at time.Time, proven bool) {
+	asked := time.Now().Truncate(time.Second)
 	sendID, err := deck.SendQueued(s, msg)
 	if err != nil {
 		return "failed: " + FoldLines(err.Error()), "", at, false
 	}
+	return pollStatus(s.Profile, sendID, asked, deck.SendStatus)
+}
+
+func pollStatus(profile, sendID string, asked time.Time, statusFn func(string, string) (deck.SendState, error)) (result, id string, at time.Time, proven bool) {
 	var submitted time.Time
 	for deadline := time.Now().Add(SendPollLimit); ; time.Sleep(SendPollEvery) {
-		st, err := deck.SendStatus(s.Profile, sendID)
+		st, err := statusFn(profile, sendID)
 		var exit *exec.ExitError
 		switch {
 		case err == nil && st.State == "landed":
@@ -533,6 +566,19 @@ func sendAndProve(s deck.DeckSession, msg string) (result, sendID string, at tim
 	}
 }
 
+// launchLinePrefix returns the Antigravity launch line prefix (with agyContinueHeader) when launch.txt is non-blank.
+func launchLinePrefix(dir string) string {
+	data, err := os.ReadFile(filepath.Join(dir, "launch.txt"))
+	if err != nil {
+		return ""
+	}
+	line := strings.TrimSpace(string(data))
+	if line == "" {
+		return ""
+	}
+	return line + "\n\n" + agyContinueHeader + "\n\n"
+}
+
 // withLaunchLine puts the task's trimmed launch.txt line in front of msg unless launch.txt is absent, unreadable,
 // blank, or msg already starts with it. Antigravity starts a new conversation after a session restart, and the stop
 // hook knows an executor only by its first user message.
@@ -548,42 +594,8 @@ func withLaunchLine(dir, msg string) string {
 	return line + "\n\n" + agyContinueHeader + "\n\n" + msg
 }
 
-// sendDirect is the send to an Antigravity session, whose composer agent-deck does not detect: --no-wait, no send_id,
-// and the delivery verdict of the reply is the proof. Only a verdict starting with "delivered" counts.
 func sendDirect(s deck.DeckSession, msg string) (result string, proven bool) {
-	ctx, cancel := context.WithTimeout(context.Background(), repo.DoneTimeout)
-	defer cancel()
-	if s.Profile == "" {
-		return fmt.Sprintf("refused: agent-deck session %s names no profile", s.ID), false
-	}
-	cmd := exec.CommandContext(ctx, "agent-deck", deck.DeckArgs(s.Profile, "session", "send", "--no-wait", "--json", "--message-file", "-", s.ID)...)
-	cmd.Env = deck.Env()
-	var out, errOut bytes.Buffer
-	cmd.Stdin, cmd.Stdout, cmd.Stderr, cmd.WaitDelay = strings.NewReader(msg), &out, &errOut, 5*time.Second
-	err := cmd.Run()
-	if errors.Is(err, exec.ErrWaitDelay) { // it exited 0 and something it started still holds an output pipe
-		err = nil
-	}
-	var r struct {
-		Delivery string `json:"delivery"`
-		Error    string `json:"error"`
-	}
-	_ = json.Unmarshal(out.Bytes(), &r) // no readable verdict is a failure below
-	verdict := FoldLines(strings.TrimSuffix(r.Delivery+": "+r.Error, ": "))
-	switch {
-	case err == nil && strings.HasPrefix(r.Delivery, "delivered"):
-		return verdict, true
-	case r.Delivery != "":
-		return verdict, false
-	}
-	why := r.Error
-	if why == "" {
-		why = out.String() + errOut.String()
-	}
-	if err != nil {
-		why = err.Error() + ": " + why
-	}
-	return "failed: no delivery verdict: " + FoldLines(why), false
+	return deck.SendDirect(s, msg)
 }
 
 // FoldLines folds any text, such as another program's stderr, into one line.

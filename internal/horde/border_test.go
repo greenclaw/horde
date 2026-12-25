@@ -131,8 +131,11 @@ func TestCrossDelivers(t *testing.T) {
 			}
 			sender := map[bool]string{true: "elsewhere", false: "lead"}[c.leaving]
 			sent := testkit.Read(t, filepath.Join(fake, "sent"))
-			if !strings.Contains(sent, "\n[horde tell from "+sender+", agent-deck profile "+c.from+": another session, not the owner]\n\nplease look at the docs\n") || !strings.Contains(sent, " "+c.key+" ") {
+			if !strings.Contains(sent, "horde mail hm-") || !strings.Contains(sent, " "+c.key+" ") {
 				t.Errorf("sent = %q", sent)
+			}
+			if got := testkit.ReadMailTexts(t, os.Getenv("HORDE_HOME"), c.key); got != "please look at the docs" {
+				t.Errorf("mail text = %q", got)
 			}
 			if asked := exists(filepath.Join(fake, "asked")); asked != c.leaving {
 				t.Errorf("owner asked: %v", asked)
@@ -163,8 +166,11 @@ func TestTellOwnProfileFlagChangesNothing(t *testing.T) {
 		t.Errorf("exit %d: %q, want %q", code, flagged, out.String())
 	}
 	parts := strings.Split(testkit.Read(t, filepath.Join(fake, "sent")), "---\n")
-	if len(parts) != 3 || parts[0] != parts[1] || !strings.Contains(parts[0], "\n[horde tell from lead]\n\nplease look") {
+	if len(parts) != 2 || !strings.Contains(parts[0], "horde mail hm-") {
 		t.Errorf("sent = %q", parts)
+	}
+	if got := testkit.ReadMailTexts(t, os.Getenv("HORDE_HOME"), "peer-1"); got != "please look at the docs" {
+		t.Errorf("mail text = %q", got)
 	}
 	rows := tellRows(t)
 	if len(rows) != 2 {
@@ -328,10 +334,22 @@ func TestCrossRerunAfterUncertainAsksNobody(t *testing.T) {
 	fake, _, msg := crossFake(t, true)
 	crossLimit, dialogLimit, crossReserve = 80*time.Second, 10*time.Second, 10*time.Second
 	testkit.Write(t, filepath.Join(fake, "state"), "queued")
-	if code, out := cross("peer", "personal", msg); code != 1 || !strings.Contains(out, "tell: uncertain (queued); rerun the same command to check, it will not send twice") {
+	if code, out := cross("peer", "personal", msg); code != 1 || !strings.Contains(out, "tell: uncertain (submitted); rerun the same command to check, it will not send twice") {
 		t.Fatalf("exit %d: %s", code, out)
 	}
 	testkit.Write(t, filepath.Join(fake, "state"), "landed")
+	// Target reads the mailbox letter.
+	t.Setenv("AGENTDECK_INSTANCE_ID", "peer-1")
+	if rcode := run([]string{"mail", "list"}, &bytes.Buffer{}, &bytes.Buffer{}); rcode != 0 {
+		t.Fatal(rcode)
+	}
+	var listOut bytes.Buffer
+	run([]string{"mail", "list"}, &listOut, &bytes.Buffer{})
+	id, _, _ := strings.Cut(strings.TrimSpace(listOut.String()), " ")
+	if rcode := run([]string{"mail", "read", id}, &bytes.Buffer{}, &bytes.Buffer{}); rcode != 0 {
+		t.Fatalf("mail read %s failed: %d", id, rcode)
+	}
+	t.Setenv("AGENTDECK_INSTANCE_ID", "")
 	if err := os.Remove(filepath.Join(fake, "asked")); err != nil {
 		t.Fatal(err)
 	}
@@ -349,26 +367,13 @@ func TestCrossRerunAfterUncertainAsksNobody(t *testing.T) {
 	}
 }
 
-// a send without a send_id may have been stored: the rerun asks the owner again, and its refusal says what a No does not undo
+// when agent-deck session send fails, the mailbox withdraws the letter and tell reports failed (nothing rang)
 func TestCrossRerunWithoutASendIDSaysWhatANoDoesNotUndo(t *testing.T) {
 	fake, _, msg := crossFake(t, true)
 	bin := filepath.Join(filepath.Dir(fake), "bin", "agent-deck")
 	testkit.Executable(t, bin, strings.Replace(testkit.Read(t, bin), "#!/bin/sh\n", "#!/bin/sh\ncase \"$*\" in *'session send '*) exit 1 ;; esac\n", 1))
-	const recall = "does not recall"
-	if code, out := cross("peer", "personal", msg); code != 1 || !strings.Contains(out, "tell: uncertain (") || !strings.Contains(out, "asks the owner again") || !strings.Contains(out, recall) {
+	if code, out := cross("peer", "personal", msg); code != 1 || !strings.Contains(out, "tell: failed: ") {
 		t.Fatalf("exit %d: %s", code, out)
-	}
-	t.Setenv("FAKE_ANSWER", "no")
-	for range 2 { // the refusal in between does not settle it
-		code, out := cross("peer", "personal", msg)
-		rows := tellRows(t)
-		if code != 1 || !strings.Contains(out, "the answer was No") || !strings.Contains(out, recall) || !strings.Contains(rows[len(rows)-1]["result"], recall) {
-			t.Errorf("exit %d: %s", code, out)
-		}
-	}
-	testkit.Write(t, msg, "another text\n")
-	if code, out := cross("peer", "personal", msg); code != 1 || strings.Contains(out, recall) {
-		t.Errorf("another text: exit %d: %s", code, out)
 	}
 }
 
@@ -435,13 +440,14 @@ func TestCrossRefusesHiddenCharacters(t *testing.T) {
 // what agent-deck says about a send may hold a path of the other side or the text itself: a crossing tells neither
 func TestCrossTellsNoRawAgentDeckAnswer(t *testing.T) {
 	for _, c := range []struct{ name, answer, want string }{
-		{"send fails", "", "tell: uncertain ("},
+		{"send fails", "", "tell: failed: "},
 		{"no state", `echo '{"message":"please look at the docs","p":"/secret/side/x"}'`, "tell: uncertain ("},
 		{"failed with a path", `echo '{"state":"failed","reason":"no pane in /secret/side/x"}'`, "tell: failed"},
 		{"failed", `echo '{"state":"failed","reason":"menu_open"}'`, "tell: failed: menu_open"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			fake, _, msg := crossFake(t, false)
+			_ = os.Remove(filepath.Join(fake, "state"))
 			crossLimit = time.Minute
 			bin := filepath.Join(filepath.Dir(fake), "bin", "agent-deck")
 			old := testkit.Read(t, bin)
@@ -602,8 +608,11 @@ func TestCrossTextReachesGitleaksAndTheDialogUnchanged(t *testing.T) {
 	if got := testkit.Read(t, filepath.Join(fake, "leak-in")); got != "[horde tell from elsewhere, agent-deck profile work: another session, not the owner]\n"+text {
 		t.Errorf("gitleaks read %q", got)
 	}
-	if sent := testkit.Read(t, filepath.Join(fake, "sent")); !strings.Contains(sent, "not the owner]\n\n"+text+"\n") {
+	if sent := testkit.Read(t, filepath.Join(fake, "sent")); !strings.Contains(sent, "horde mail hm-") {
 		t.Errorf("sent = %q", sent)
+	}
+	if got := testkit.ReadMailTexts(t, os.Getenv("HORDE_HOME"), "peer-1"); got != text {
+		t.Errorf("mail text = %q", got)
 	}
 }
 
@@ -691,7 +700,7 @@ func TestCrossDeliveryWaitIsItsOwn(t *testing.T) {
 	testkit.Write(t, filepath.Join(fake, "state"), "queued")
 	crossLimit = 5 * time.Minute
 	start := time.Now()
-	if code, out := cross("elsewhere", "work", msg); code != 1 || !strings.Contains(out, "uncertain (queued)") || time.Since(start) > 2*time.Minute {
+	if code, out := cross("elsewhere", "work", msg); code != 1 || !strings.Contains(out, "uncertain (submitted)") || time.Since(start) > 2*time.Minute {
 		t.Errorf("exit %d after %s: %s", code, time.Since(start), out)
 	}
 }
@@ -771,7 +780,7 @@ func TestCrossGitleaksNotInstalled(t *testing.T) {
 
 // the file changes while gitleaks and the dialog run: what was read first is what is sent
 func TestCrossSendsWhatWasChecked(t *testing.T) {
-	fake, _, msg := crossFake(t, true)
+	_, _, msg := crossFake(t, true)
 	t.Setenv("FAKE_SWAP", msg)
 	if code, out := cross("peer", "personal", msg); code != 0 {
 		t.Fatalf("exit %d: %s", code, out)
@@ -779,8 +788,8 @@ func TestCrossSendsWhatWasChecked(t *testing.T) {
 	if got := testkit.Read(t, msg); got != "swapped" {
 		t.Fatalf("the file was not swapped: %q", got)
 	}
-	if sent := testkit.Read(t, filepath.Join(fake, "sent")); !strings.Contains(sent, "please look at the docs") || strings.Contains(sent, "swapped") {
-		t.Errorf("sent = %q", sent)
+	if got := testkit.ReadMailTexts(t, os.Getenv("HORDE_HOME"), "peer-1"); !strings.Contains(got, "please look at the docs") || strings.Contains(got, "swapped") {
+		t.Errorf("mail text = %q", got)
 	}
 }
 

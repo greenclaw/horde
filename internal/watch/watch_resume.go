@@ -17,8 +17,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/greenclaw/horde/internal/deck"
 	"github.com/greenclaw/horde/internal/executor"
+	"github.com/greenclaw/horde/internal/mail"
 	"github.com/greenclaw/horde/internal/repo"
 	"github.com/greenclaw/horde/internal/report"
 )
@@ -188,7 +188,7 @@ func resumeExecutor(taskID, taskDir, repoCanon string, sc report.StopCheck, hasS
 		return raise(fmt.Sprintf("%d resumes within %s did not help", resumeMax, resumeWindow))
 	}
 	id := "rs-" + repo.Sum(fmt.Sprintf("%s\n%s", taskDir, now.Format(time.RFC3339Nano)))[:10]
-	sendID, err := deck.SendQueued(execSess.DeckSession, resumeText)
+	sendID, err := mail.Send(execSess.DeckSession, resumeText, "")
 	result := "queued"
 	if err != nil {
 		result = "failed: " + executor.FoldLines(err.Error())

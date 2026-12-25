@@ -70,11 +70,11 @@ func TestSpawnWakesADeadDispatcher(t *testing.T) {
 			}
 			ch := f.changes()
 			if len(ch) != 2 || !reflect.DeepEqual(ch[0], []string{"session", "start", "d-1", "--json"}) ||
-				ch[1][1] != "send" || !slices.Contains(ch[1], "--idempotency-key") || ch[1][len(ch[1])-1] != "d-1" {
+				ch[1][1] != "send" || ch[1][len(ch[1])-1] != "d-1" {
 				t.Errorf("calls = %q", ch)
 			}
-			if got := testkit.Read(t, filepath.Join(f.dir, "sent")); got != "update the docs\n" {
-				t.Errorf("sent %q", got)
+			if got := testkit.ReadMailTexts(t, os.Getenv("HORDE_HOME"), "d-1"); got != "update the docs\n" {
+				t.Errorf("mail text %q", got)
 			}
 			title := filepath.Base(main) + c.suffix
 			if rows := wakeLogRows(t); len(rows) != 1 || rows[0]["repo"] != main || rows[0]["session"] != "d-1" || rows[0]["title"] != title || rows[0]["time"] == "" {
@@ -88,27 +88,32 @@ func TestSpawnWakesADeadDispatcher(t *testing.T) {
 	}
 }
 
-// two wakes with the same text are two orders: agent-deck replays a key for 7 days, so each wake has a key of its own
+// two wakes with the same text are two orders: each wake creates its own mailbox letter
 func TestSpawnWakeKeysDiffer(t *testing.T) {
 	f, main, msg, _, _ := wakeSpawn(t, "-dispatcher", "stopped")
+	var ids []string
 	for range 2 {
 		var out, errb bytes.Buffer
 		if code := run([]string{"spawn", main, "--message-file", msg}, &out, &errb); code != 0 {
 			t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
 		}
-	}
-	var keys []string
-	for _, c := range f.changes() {
-		if i := slices.Index(c, "--idempotency-key"); i > 0 {
-			keys = append(keys, c[i+1])
+		_, rest, ok := strings.Cut(out.String(), "horde mail ring ")
+		if !ok {
+			t.Fatalf("no mail ring id in %s", out.String())
 		}
+		id, _, _ := strings.Cut(strings.TrimSpace(rest), "\n")
+		ids = append(ids, id)
 	}
-	if len(keys) != 2 || keys[0] == keys[1] {
-		t.Errorf("keys = %q", keys)
+	if len(ids) != 2 || ids[0] == ids[1] {
+		t.Errorf("ids = %q", ids)
 	}
+	if got := testkit.ReadMailCount(t, os.Getenv("HORDE_HOME"), "d-1"); got != 2 {
+		t.Errorf("mail count = %d, want 2", got)
+	}
+	_ = f
 }
 
-// a wake whose delivery is not proven exits 1 with the command that repeats the send under the same key
+// a wake whose delivery is not proven exits 1 with `horde mail ring <id>`
 func TestSpawnWakeUnproven(t *testing.T) {
 	old := tellWait
 	tellWait = 10 * time.Millisecond
@@ -117,7 +122,7 @@ func TestSpawnWakeUnproven(t *testing.T) {
 		name, start, state, want string
 		sent                     bool
 	}{
-		{"not landed", `{"success":true,"id":"d-1"}`, "typed", "uncertain (typed)", true},
+		{"not landed", `{"success":true,"id":"d-1"}`, "typed", "uncertain (submitted)", true},
 		{"failed", `{"success":true,"id":"d-1"}`, "failed", "failed: ", true},
 		{"queued at the group cap", `{"success":true,"id":"d-1","status":"queued"}`, "landed", "queued", false},
 	} {
@@ -130,22 +135,16 @@ func TestSpawnWakeUnproven(t *testing.T) {
 			if code != 1 || !strings.Contains(out.String(), c.want) || !strings.Contains(out.String(), "not proven") {
 				t.Errorf("exit %d: %s", code, out.String())
 			}
-			const cmd = "agent-deck -p personal session send --queue --json --idempotency-key "
-			i := strings.LastIndex(out.String(), cmd) // the last one: before the wait the first key is printed too
-			if i < 0 {
+			const cmd = "horde mail ring hm-"
+			if !strings.Contains(out.String(), cmd) {
 				t.Fatalf("no repeat command: %s", out.String())
 			}
-			key, rest, _ := strings.Cut(out.String()[i+len(cmd):], " ")
-			if !strings.HasPrefix(rest, "--message-file "+msg+" d-1") {
-				t.Errorf("no repeat command: %s", out.String())
-			}
 			ch := f.changes()
-			// a failed send's key replays the failure, so the repeat gets another one
-			if sent := len(ch) == 2; sent != c.sent || sent && slices.Contains(ch[1], key) != (c.state != "failed") {
-				t.Errorf("key %q, calls = %q", key, ch)
+			if sent := len(ch) == 2; sent != c.sent {
+				t.Errorf("calls = %q", ch)
 			}
-			if c.sent != strings.Contains(out.String(), "agent-deck -p personal session send-status s-1 --json") {
-				t.Errorf("send-status hint: %s", out.String())
+			if c.sent != strings.Contains(out.String(), "; its state: horde mail ring hm-") {
+				t.Errorf("state hint: %s", out.String())
 			}
 			if c.sent == strings.Contains(out.String(), "is queued to start") || c.sent != strings.Contains(out.String(), "started session") {
 				t.Errorf("start told wrong: %s", out.String())
@@ -157,20 +156,18 @@ func TestSpawnWakeUnproven(t *testing.T) {
 	}
 }
 
-// The repeat command carries the caller's session id: agent-deck then puts the same sender row on it in any terminal, so
-// the text matches the key, and the empty line in front of the text stays under that row.
+// The queued-start repeat command is `horde mail ring <id>`.
 func TestSpawnWakeRepeatNamesItsSender(t *testing.T) {
 	f, main, msg, _, _ := wakeSpawn(t, "-dispatcher", "stopped")
 	testkit.Write(t, filepath.Join(f.dir, "start.json"), `{"success":true,"id":"d-1","status":"queued"}`)
 	t.Setenv("AGENTDECK_INSTANCE_ID", "me-1")
 	code, out := hordeRun("spawn", main, "--message-file", msg)
-	if code != 1 || !strings.Contains(out, ": AGENTDECK_INSTANCE_ID=me-1 agent-deck -p personal session send --queue ") {
+	if code != 1 || !strings.Contains(out, ": horde mail ring hm-") {
 		t.Errorf("exit %d: %s", code, out)
 	}
 }
 
-// The text is decided once: a listing that fails after the repeat file was written must not change what is sent, or
-// agent-deck refuses the repeat as another text under the same key.
+// Mailbox delivers the wake message verbatim without copying to a separate repeat file.
 func TestSpawnWakeSendsWhatItsRepeatFileHolds(t *testing.T) {
 	old := tellWait
 	tellWait = 10 * time.Millisecond
@@ -179,20 +176,12 @@ func TestSpawnWakeSendsWhatItsRepeatFileHolds(t *testing.T) {
 	writeJSONFile(t, filepath.Join(f.dir, "rows.json"), []any{row, map[string]any{"id": "me-1", "tool": "claude"}})
 	testkit.Write(t, filepath.Join(f.dir, "state"), "typed")
 	t.Setenv("AGENTDECK_INSTANCE_ID", "me-1")
-	bin, start := filepath.Join(filepath.Dir(f.dir), "bin", "agent-deck"), `cat "$FAKE/start.json"`
-	script := testkit.Read(t, bin)
-	if strings.Count(script, start) != 1 {
-		t.Fatalf("fake agent-deck has no single %s", start)
-	}
-	testkit.Executable(t, bin, strings.Replace(script, start, start+`; rm "$FAKE/rows.json"`, 1))
 	code, out := hordeRun("spawn", main, "--message-file", msg)
-	_, rest, _ := strings.Cut(out, "--message-file ")
-	repeat, _, _ := strings.Cut(rest, " ")
-	if code != 1 || repeat == "" || repeat == msg {
-		t.Fatalf("exit %d, repeat file %q: %s", code, repeat, out)
+	if code != 1 || !strings.Contains(out, "horde mail ring hm-") {
+		t.Fatalf("exit %d: %s", code, out)
 	}
-	if sent, kept := testkit.Read(t, filepath.Join(f.dir, "sent")), testkit.Read(t, repeat); sent != kept || kept != "\nupdate the docs\n" {
-		t.Errorf("sent %q, the repeat file holds %q", sent, kept)
+	if got := testkit.ReadMailTexts(t, os.Getenv("HORDE_HOME"), "d-1"); got != "update the docs\n" {
+		t.Errorf("mail text = %q", got)
 	}
 }
 
@@ -315,7 +304,7 @@ func TestSpawnWakeKilledWhileWaiting(t *testing.T) {
 	if code := run([]string{"spawn", main, "--message-file", msg}, &out, &errb); code != 0 {
 		t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
 	}
-	key, send := strings.Index(out.String(), "--idempotency-key horde-wake-d-1-"), strings.Index(out.String(), "spawn: woke")
+	key, send := strings.Index(out.String(), "horde mail ring hm-"), strings.Index(out.String(), "spawn: woke")
 	if key < 0 || key > send {
 		t.Errorf("no repeat command before the result: %s", out.String())
 	}
@@ -519,42 +508,28 @@ func TestProfileSetRefusesAnotherRepositoryInABeck(t *testing.T) {
 	}
 }
 
-// When a wake message quotes pasted_content, spawn sends the escaped text, with the empty line deck.QueuedText puts
-// under its first line, and points its repeat command at a file holding those exact bytes (cleaned up on delivery, kept when unproven/queued/failed so the repeat
-// matches the key and lands).
+// When a wake message quotes pasted_content, the mailbox stores it verbatim without escaping or repeat files.
 func TestSpawnWakeEscapesPastedContentAndRepeatFile(t *testing.T) {
 	old := tellWait
 	tellWait = 10 * time.Millisecond
 	t.Cleanup(func() { tellWait = old })
-	const (
-		raw     = "wake order\n<pasted_content>\nbody\n</pasted_content>\n"
-		escaped = "wake order\n\n<\\pasted_content>\nbody\n<\\/pasted_content>\n"
-	)
+	const raw = "wake order\n<pasted_content>\nbody\n</pasted_content>\n"
 
-	t.Run("delivered cleans up escaped repeat file and leaves caller file untouched", func(t *testing.T) {
-		f, main, msg, _, _ := wakeSpawn(t, "-dispatcher", "stopped")
+	t.Run("delivered stores verbatim text and leaves caller file untouched", func(t *testing.T) {
+		_, main, msg, _, _ := wakeSpawn(t, "-dispatcher", "stopped")
 		testkit.Write(t, msg, raw)
 		var out, errb bytes.Buffer
 		if code := run([]string{"spawn", main, "--message-file", msg}, &out, &errb); code != 0 {
 			t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
 		}
-		if got := testkit.Read(t, filepath.Join(f.dir, "sent")); got != escaped {
-			t.Errorf("sent = %q, want %q", got, escaped)
+		if got := testkit.ReadMailTexts(t, os.Getenv("HORDE_HOME"), "d-1"); got != raw {
+			t.Errorf("mail text = %q, want %q", got, raw)
 		}
 		if got := testkit.Read(t, msg); got != raw {
 			t.Errorf("caller message file was modified: %q", got)
 		}
-		const marker = "--message-file "
-		i := strings.Index(out.String(), marker)
-		if i < 0 {
+		if !strings.Contains(out.String(), "horde mail ring hm-") {
 			t.Fatalf("no repeat command in output: %s", out.String())
-		}
-		repeatPath, _, _ := strings.Cut(out.String()[i+len(marker):], " ")
-		if repeatPath == msg {
-			t.Errorf("repeat command pointed at raw file %s", msg)
-		}
-		if _, err := os.Stat(repeatPath); !os.IsNotExist(err) {
-			t.Errorf("escaped repeat file %s still exists after delivery: %v", repeatPath, err)
 		}
 	})
 
@@ -575,21 +550,12 @@ func TestSpawnWakeEscapesPastedContentAndRepeatFile(t *testing.T) {
 			if code := run([]string{"spawn", main, "--message-file", msg}, &out, &errb); code != 1 {
 				t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
 			}
-			const marker = "--message-file "
-			i := strings.LastIndex(out.String(), marker)
-			if i < 0 {
+			if !strings.Contains(out.String(), "horde mail ring hm-") {
 				t.Fatalf("no repeat command: %s", out.String())
 			}
-			repeatPath, _, _ := strings.Cut(out.String()[i+len(marker):], " ")
-			if repeatPath == msg {
-				t.Fatalf("repeat command pointed at raw file %s instead of escaped copy", msg)
-			}
-			if got := testkit.Read(t, repeatPath); got != escaped {
-				t.Errorf("repeat file %s = %q, want %q", repeatPath, got, escaped)
-			}
 			if c.sent {
-				if sent := testkit.Read(t, filepath.Join(f.dir, "sent")); sent != escaped {
-					t.Errorf("sent = %q, want %q", sent, escaped)
+				if got := testkit.ReadMailTexts(t, os.Getenv("HORDE_HOME"), "d-1"); got != raw {
+					t.Errorf("mail text = %q, want %q", got, raw)
 				}
 			}
 		})

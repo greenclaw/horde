@@ -22,7 +22,10 @@ func statusRig(t *testing.T, first string) *menuRig {
 	if !strings.Contains(text, fixed) {
 		t.Fatal("fixture: no send-status answer to replace")
 	}
+	text = strings.Replace(text, testkit.FakeMailMark("true"), "", 1)
 	testkit.Executable(t, bin, strings.Replace(text, fixed, `"session send-status") if [ -f "$FAKE/first.json" ]; then cat "$FAKE/first.json"; rm "$FAKE/first.json"; else cat "$FAKE/status.json"; fi ;;`, 1))
+	// These tests cover the direct agent-deck polling loop (launch.txt, which bypasses the mailbox).
+	testkit.Write(t, filepath.Join(r.taskDir, "launch.txt"), testkit.Read(t, r.msg))
 	r.answer(first)
 	return r
 }
@@ -98,7 +101,7 @@ func TestSendWithoutAnArrivalTime(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			r := statusRig(t, c.last)
 			testkit.Write(t, filepath.Join(r.fake, "first.json"), c.first)
-			result, _, at, _ := sendAndProve(deck.DeckSession{ID: "sess-1", Profile: "personal"}, "x")
+			result, _, at, _ := sendDirectQueuedAndProve(deck.DeckSession{ID: "sess-1", Profile: "personal"}, "x")
 			if result != c.result || !at.IsZero() {
 				t.Errorf("result %q at %s", result, at)
 			}
@@ -122,7 +125,7 @@ func TestSendSubmittedThenNoAnswer(t *testing.T) {
 			}
 			SendPollLimit = 2500 * time.Millisecond
 			start := time.Now()
-			result, _, at, proven := sendAndProve(deck.DeckSession{ID: "sess-1", Profile: "personal"}, "x")
+			result, _, at, proven := sendDirectQueuedAndProve(deck.DeckSession{ID: "sess-1", Profile: "personal"}, "x")
 			if proven || !strings.HasPrefix(result, "uncertain: ") || at.Before(start) || at.After(start.Add(2*time.Second)) {
 				t.Errorf("result %q at %s, start %s", result, at, start)
 			}
@@ -139,7 +142,7 @@ func TestSendLandedInWholeSeconds(t *testing.T) {
 	}
 	statusRig(t, `{"state":"landed","landed_at":"`+landed.Format(time.RFC3339)+`"}`)
 	asked := time.Now()
-	if _, _, at, _ := sendAndProve(deck.DeckSession{ID: "sess-1", Profile: "personal"}, "x"); !at.Equal(landed) && asked.Truncate(time.Second).Equal(landed) {
+	if _, _, at, _ := sendDirectQueuedAndProve(deck.DeckSession{ID: "sess-1", Profile: "personal"}, "x"); !at.Equal(landed) && asked.Truncate(time.Second).Equal(landed) {
 		t.Errorf("dated %s, want %s", at, landed)
 	}
 }

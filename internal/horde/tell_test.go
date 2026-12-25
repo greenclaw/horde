@@ -42,7 +42,7 @@ func tellFake(t *testing.T) (fake, main, msg string) {
 		"\"profile list\") echo '{\"profiles\":[{\"name\":\"personal\"},{\"name\":\"work\"}]}' ;;\n"+
 		"\"session current\") cat \"$FAKE/current.json\" || exit 1 ;;\n"+
 		"\"list --json\") if [ \"$3\" = -all ]; then echo '[]'; else cat \"$FAKE/rows-$p.json\"; fi ;;\n"+
-		"\"session send\") [ -z \"$FAKE_SENDFAIL\" ] || { echo 'statedb: attempt to write a readonly database' >&2; exit 1; }; [ -z \"$FAKE_NOID\" ] || { echo '{}'; exit 0; }; { printf '%s ' \"$@\"; echo; cat; echo; echo ---; } >> \"$FAKE/sent\"; echo '{\"send_id\":\"s-1\"}' ;;\n"+
+		"\"session send\") [ -z \"$FAKE_SENDFAIL\" ] || { echo 'statedb: attempt to write a readonly database' >&2; exit 1; }; [ -z \"$FAKE_NOID\" ] || { echo '{}'; exit 0; }; "+testkit.FakeMailMark(`[ -z "$FAKE_HANG" ] && [ -f "$FAKE/state" ] && [ "$(cat "$FAKE/state")" = landed ]`)+"{ printf '%s ' \"$@\"; echo; printf '%s' \"$_hm_in\"; echo; echo ---; } >> \"$FAKE/sent\"; echo '{\"send_id\":\"s-1\"}' ;;\n"+
 		"\"session send-status\") [ -z \"$FAKE_HANG\" ] || exec sleep 30; echo \"{\\\"state\\\":\\\"$(cat \"$FAKE/state\")\\\"}\" ;;\n"+
 		"esac\n")
 	t.Setenv("PATH", filepath.Join(base, "bin")+":"+os.Getenv("PATH"))
@@ -72,21 +72,23 @@ func TestTellDelivers(t *testing.T) {
 		t.Errorf("out = %q", out.String())
 	}
 	sent := testkit.Read(t, filepath.Join(fake, "sent"))
-	if !strings.Contains(sent, "--idempotency-key") || !strings.Contains(sent, "peer-1") ||
-		!strings.Contains(sent, "[horde tell from lead]\n\nplease look at the docs") {
+	if !strings.Contains(sent, "peer-1") || !strings.Contains(sent, "horde mail hm-") {
 		t.Errorf("sent = %q", sent)
+	}
+	if got := testkit.ReadMailTexts(t, os.Getenv("HORDE_HOME"), "peer-1"); got != "please look at the docs" {
+		t.Errorf("mail text = %q", got)
 	}
 	log := testkit.Read(t, filepath.Join(os.Getenv("HORDE_HOME"), "tell.jsonl"))
 	if !strings.Contains(log, `"target":"peer"`) || !strings.Contains(log, `"result":"delivered"`) {
 		t.Errorf("tell.jsonl = %q", log)
 	}
-	// the same command again uses the same key, so agent-deck types nothing twice
+	// the same command again reuses the existing mailbox letter and rings nothing twice
 	if code := run([]string{"tell", "peer", "--message-file", filepath.Join(main, ".horde", "m.md")}, &out, &errb); code != 0 {
 		t.Fatalf("rerun: exit %d", code)
 	}
 	parts := strings.Split(testkit.Read(t, filepath.Join(fake, "sent")), "---\n")
-	if len(parts) < 2 || strings.SplitN(parts[0], "\n", 2)[0] != strings.SplitN(parts[1], "\n", 2)[0] {
-		t.Errorf("rerun argv differs: %q", parts)
+	if len(parts) != 2 {
+		t.Errorf("rerun should not send twice: %q", parts)
 	}
 }
 
@@ -95,7 +97,7 @@ func TestTellUncertain(t *testing.T) {
 	testkit.Write(t, filepath.Join(fake, "state"), "queued")
 	var out, errb bytes.Buffer
 	code := run([]string{"tell", "peer", "--message-file", msg}, &out, &errb)
-	if code != 1 || !strings.Contains(out.String(), "tell: uncertain (queued); rerun the same command to check, it will not send twice") {
+	if code != 1 || !strings.Contains(out.String(), "tell: uncertain (submitted); rerun the same command to check, it will not send twice") {
 		t.Errorf("exit %d: %s%s", code, out.String(), errb.String())
 	}
 }
@@ -137,14 +139,13 @@ func TestTellBoundsAHungAgentDeck(t *testing.T) {
 	}
 }
 
-// a failed send command may never have stored the key: tell says rerun, not change the text
+// a failed ring command withdraws the mailbox letter: tell answers failed
 func TestTellSendCommandFailureIsUncertain(t *testing.T) {
 	_, _, msg := tellFake(t)
 	t.Setenv("FAKE_SENDFAIL", "1")
 	var out, errb bytes.Buffer
 	code := run([]string{"tell", "peer", "--message-file", msg}, &out, &errb)
-	if code != 1 || !strings.Contains(out.String(), "tell: uncertain (agent-deck session send:") ||
-		!strings.Contains(out.String(), "rerun the same command") || strings.Contains(out.String(), "replays") {
+	if code != 1 || !strings.Contains(out.String(), "tell: failed: ") {
 		t.Errorf("exit %d: %s%s", code, out.String(), errb.String())
 	}
 }
@@ -395,6 +396,7 @@ func TestTellSubagentTaskBranchWorktree(t *testing.T) {
 	}
 }
 
+// Mailbox stores pasted_content verbatim (it does not pass through the terminal).
 func TestTellEscapesPastedContentAndKeepsKey(t *testing.T) {
 	fake, _, msg := tellFake(t)
 	raw := "line 1\nquote <pasted_content> and </pasted_content>\n"
@@ -403,18 +405,12 @@ func TestTellEscapesPastedContentAndKeepsKey(t *testing.T) {
 	if code := run([]string{"tell", "peer", "--message-file", msg}, &out, &errb); code != 0 {
 		t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
 	}
-	sent := testkit.Read(t, filepath.Join(fake, "sent"))
-	if !strings.Contains(sent, `quote <\pasted_content> and <\/pasted_content>`) {
-		t.Errorf("sent text should be escaped, got:\n%s", sent)
-	}
-	if strings.Contains(sent, "<pasted_content>") || strings.Contains(sent, "</pasted_content>") {
-		t.Errorf("sent text still holds raw tag:\n%s", sent)
-	}
-	// ReadCheckedFile trims one trailing newline; the key hashes that unescaped text (not the escaped text).
 	trimmed := strings.TrimSuffix(raw, "\n")
-	wantKey := "horde-tell-" + repo.Sum("me-1\x00peer-1\x00" + repo.Sum(trimmed))[:24]
-	if !strings.Contains(sent, "--idempotency-key "+wantKey+" ") {
-		t.Errorf("idempotency key changed: want %s in:\n%s", wantKey, sent)
+	if got := testkit.ReadMailTexts(t, os.Getenv("HORDE_HOME"), "peer-1"); got != trimmed {
+		t.Errorf("mail text = %q, want verbatim %q", got, trimmed)
+	}
+	if sent := testkit.Read(t, filepath.Join(fake, "sent")); strings.Contains(sent, "pasted_content") {
+		t.Errorf("ring line leaked body text:\n%s", sent)
 	}
 }
 
@@ -429,9 +425,11 @@ func TestTellMessageFlag(t *testing.T) {
 			t.Errorf("out = %q", out.String())
 		}
 		sent := testkit.Read(t, filepath.Join(fake, "sent"))
-		if !strings.Contains(sent, "--idempotency-key") || !strings.Contains(sent, "peer-1") ||
-			!strings.Contains(sent, "[horde tell from lead]\n\nplease look at the docs") {
+		if !strings.Contains(sent, "peer-1") || !strings.Contains(sent, "horde mail hm-") {
 			t.Errorf("sent = %q", sent)
+		}
+		if got := testkit.ReadMailTexts(t, os.Getenv("HORDE_HOME"), "peer-1"); got != "please look at the docs" {
+			t.Errorf("mail text = %q", got)
 		}
 		log := testkit.Read(t, filepath.Join(os.Getenv("HORDE_HOME"), "tell.jsonl"))
 		if !strings.Contains(log, `"target":"peer"`) || !strings.Contains(log, `"result":"delivered"`) {
@@ -449,12 +447,11 @@ func TestTellMessageFlag(t *testing.T) {
 			t.Fatalf("-m exit %d: %s%s", code, out.String(), errb.String())
 		}
 		parts := strings.Split(testkit.Read(t, filepath.Join(fake, "sent")), "---\n")
-		if len(parts) < 2 || parts[0] != parts[1] {
-			t.Errorf("file and -m sends differ: %q", parts)
+		if len(parts) != 2 {
+			t.Errorf("same text by file and -m should reuse mailbox letter and ring once: %q", parts)
 		}
-		wantKey := "horde-tell-" + repo.Sum("me-1\x00peer-1\x00" + repo.Sum("please look at the docs"))[:24]
-		if !strings.Contains(parts[1], "--idempotency-key "+wantKey+" ") {
-			t.Errorf("key mismatch: want %s in %q", wantKey, parts[1])
+		if got := testkit.ReadMailCount(t, os.Getenv("HORDE_HOME"), "peer-1"); got != 1 {
+			t.Errorf("mail count = %d, want 1", got)
 		}
 	})
 
@@ -464,10 +461,10 @@ func TestTellMessageFlag(t *testing.T) {
 		if code := run([]string{"tell", "peer", "-m", "-leading dash message"}, &out, &errb); code != 0 {
 			t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
 		}
-		sent := testkit.Read(t, filepath.Join(fake, "sent"))
-		if !strings.Contains(sent, "[horde tell from lead]\n\n-leading dash message") {
-			t.Errorf("sent = %q", sent)
+		if got := testkit.ReadMailTexts(t, os.Getenv("HORDE_HOME"), "peer-1"); got != "-leading dash message" {
+			t.Errorf("mail text = %q", got)
 		}
+		_ = fake
 	})
 
 	t.Run("both, neither, and missing arg are usage errors", func(t *testing.T) {

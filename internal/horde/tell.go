@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/greenclaw/horde/internal/deck"
+	"github.com/greenclaw/horde/internal/mail"
 	"github.com/greenclaw/horde/internal/repo"
 	"github.com/greenclaw/horde/internal/report"
 	"github.com/greenclaw/horde/internal/ship"
@@ -163,10 +164,16 @@ func runTell(args []string, stdout, stderr io.Writer) int {
 		sendID := p.sendID
 		if sendID == "" {
 			var err error
-			sendID, err = deck.SendQueuedKey(deck.DeckSession{ID: p.target.ID, Title: p.target.Title, Tool: p.target.Tool, Profile: p.to}, p.signed(), key)
+			opts := mail.SendOptions{Sender: p.caller.Title, SenderID: p.caller.ID, SenderProfile: p.from}
+			sendID, err = mail.SendWithOptions(deck.DeckSession{ID: p.target.ID, Title: p.target.Title, Tool: p.target.Tool, Profile: p.to}, p.text, key, opts)
 			if err != nil {
-				// agent-deck may or may not have stored the key: a rerun replays the stored send or sends anew, either way once
-				done <- "uncertain (agent-deck session send: " + repo.OneLine(err.Error(), 200) + ")"
+				if sendID != "" {
+					sent <- sendID
+					done <- "failed: " + repo.OneLine(err.Error(), 200)
+					return
+				}
+				// mailbox could not store the letter: a rerun tries again safely
+				done <- "uncertain (mail send: " + repo.OneLine(err.Error(), 200) + ")"
 				return
 			}
 		}
@@ -351,14 +358,14 @@ func tellList(profile string) ([]tellRow, error) {
 	return rows, err
 }
 
-// tellSettle waits up to wait for send-status to say landed or failed.
+// tellSettle waits up to wait for mail.Status (or agent-deck for legacy ids) to say landed or failed.
 func tellSettle(profile, sendID string, wait time.Duration) string {
 	if sendID == "" { // nothing to ask about; a rerun with the same key gets the send_id
 		return "uncertain (agent-deck gave no send_id)"
 	}
 	deadline := time.Now().Add(wait)
 	for {
-		st, err := deck.SendStatus(profile, sendID)
+		st, err := mail.Status(profile, sendID)
 		switch {
 		case err == nil && st.State == "landed":
 			return "delivered"

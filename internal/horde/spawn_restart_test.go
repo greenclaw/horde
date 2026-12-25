@@ -48,11 +48,11 @@ func TestSpawnRestartsAnIdleDispatcher(t *testing.T) {
 		t.Fatalf("exit %d: %s", code, out)
 	}
 	ch := f.changes()
-	if len(ch) != 2 || !slices.Equal(ch[0], []string{"session", "restart", "--if-idle", "--json", "d-1"}) || ch[1][1] != "send" || !slices.Contains(ch[1], "--idempotency-key") {
+	if len(ch) != 2 || !slices.Equal(ch[0], []string{"session", "restart", "--if-idle", "--json", "d-1"}) || ch[1][1] != "send" {
 		t.Errorf("calls = %q", ch)
 	}
-	if got := testkit.Read(t, filepath.Join(f.dir, "sent")); got != "go on with the docs\n" {
-		t.Errorf("sent %q", got)
+	if got := testkit.ReadMailTexts(t, os.Getenv("HORDE_HOME"), "d-1"); got != "go on with the docs\n" {
+		t.Errorf("mail text %q", got)
 	}
 	if !strings.Contains(testkit.Read(t, role), "horde docker list") || !exists(settings) {
 		t.Error("the role file was not made anew")
@@ -80,8 +80,8 @@ func TestSpawnRestartsAPlainSession(t *testing.T) {
 		if ch := f.changes(); len(ch) != 2 || !slices.Equal(ch[0], []string{"session", "restart", "--if-idle", "--json", "s-9"}) || ch[1][1] != "send" {
 			t.Errorf("calls = %q", ch)
 		}
-		if got := testkit.Read(t, filepath.Join(f.dir, "sent")); got != "[horde tell from chief]\n\ngo on with the docs" {
-			t.Errorf("sent %q", got)
+		if got := testkit.ReadMailTexts(t, os.Getenv("HORDE_HOME"), "s-9"); got != "go on with the docs" {
+			t.Errorf("mail text %q", got)
 		}
 	}
 }
@@ -205,7 +205,7 @@ func TestSpawnRestartUnproven(t *testing.T) {
 	f, _, main, msg, _, _ := restartRepo(t, scopeDispatcher)
 	testkit.Write(t, filepath.Join(f.dir, "state"), "typed")
 	code, out := hordeRun("spawn", main, "--restart", "--message-file", msg)
-	if code != 1 || !strings.Contains(out, "not proven delivered") || !strings.Contains(out, "agent-deck -p personal session send --queue --json --idempotency-key horde-wake-d-1-") {
+	if code != 1 || !strings.Contains(out, "not proven delivered") || !strings.Contains(out, "horde mail ring hm-") {
 		t.Errorf("exit %d: %s", code, out)
 	}
 	// the next refusal over the live session tells that the order may have arrived
