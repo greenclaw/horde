@@ -589,5 +589,23 @@ func regenHead(dir string, sc report.StopCheck, base func() repo.Base) (string, 
 	if err := repo.RegenMerged(sc.Tree, rec.From, rec.To, "refs/remotes/"+rec.Ref, regen.Path, repo.ParsePostAcceptPaths(profile)); err != nil {
 		return "", err
 	}
+	// RegenMerged also accepts a conflict-free base merge; regen.json is only written when the merge conflicted in regen.Path.
+	merges, err := repo.GitOut("-C", sc.Tree, "rev-list", "--first-parent", "--merges", rec.From+".."+rec.To)
+	if err != nil {
+		return "", err
+	}
+	m := strings.Fields(merges)
+	if len(m) == 0 {
+		return "", fmt.Errorf("no merge between %.7s and %.7s", rec.From, rec.To)
+	}
+	b, err := repo.GitOut("-C", sc.Tree, "rev-parse", "--verify", "--quiet", m[0]+"^2^{commit}")
+	if err != nil {
+		return "", err
+	}
+	if _, _, regenerated, err := repo.MergedBase(sc.Tree, rec.From, b, regen.Path, nil); err != nil {
+		return "", err
+	} else if !regenerated {
+		return "", fmt.Errorf("the merge %.7s did not conflict in %s", m[0], regen.Path)
+	}
 	return rec.To, nil
 }

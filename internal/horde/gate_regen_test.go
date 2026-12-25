@@ -498,6 +498,30 @@ func TestGateRegenRerunRefusesHandMergeWithExtraFile(t *testing.T) {
 	}
 }
 
+// regen.json written by hand naming a conflict-free base merge (plus a Post-accept edit) is not a regeneration merge:
+// regenHead refuses it and does not skip the clock check.
+func TestGateRegenRerunRefusesConflictFreeBaseMerge(t *testing.T) {
+	r, _ := newRegenRig(t, regenScript, map[string]string{"c.txt": "c\n"}, "Lead checks before ship: smoke\nPost-accept paths: docs/**\n")
+	claimed := r.regenNewerThanClaim()
+	testkit.Git(t, r.mainDir, "fetch", "-q", "origin")
+	testkit.Git(t, r.worktree, "merge", "-q", "--no-ff", "--no-edit", "refs/remotes/origin/main")
+	if err := os.MkdirAll(filepath.Join(r.worktree, "docs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, filepath.Join(r.worktree, "docs", "note.md"), "note\n")
+	testkit.Git(t, r.worktree, "add", "docs/note.md")
+	testkit.Git(t, r.worktree, "commit", "-q", "-m", "docs: note")
+	to := r.treeHead()
+	testkit.Write(t, filepath.Join(r.taskDir, "regen.json"), `{"from":"`+claimed+`","to":"`+to+`","path":"gen.txt","ref":"origin/main","ts":"x"}`)
+	if code, out, _ := r.gate(); code != 1 || !strings.Contains(out, "after the stop check at ") || !strings.Contains(out, "claim completion again") {
+		t.Fatalf("gate (newer merge): %d %s", code, out)
+	}
+	r.stopCheck(time.Minute, false)
+	if code, out, _ := r.gate(); code != 1 || !strings.Contains(out, "did not conflict in gen.txt") {
+		t.Fatalf("gate (later claim): %d %s", code, out)
+	}
+}
+
 // The gate's own regeneration merge plus an uncommitted change, one more commit, or a changed report.json stays refused.
 func TestGateRegenRerunRefusesTamperedMergeOrReport(t *testing.T) {
 	t.Run("uncommitted tracked change", func(t *testing.T) {

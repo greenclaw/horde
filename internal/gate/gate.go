@@ -152,7 +152,7 @@ func RunGate(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 1
 	case sc.Head == "" || sc.Tree == "":
 		return refuse("stop-check.json names no head or no tree; the executor must claim completion again")
-	case preOK && (sc.Head != preSC.Head || sc.Tree != preSC.Tree):
+	case preOK && (sc.Head != preSC.Head || sc.Tree != preSC.Tree || sc.ReportSHA256 != preSC.ReportSHA256 || sc.CheckedAt != preSC.CheckedAt):
 		return refuse("stop-check.json changed during acceptance; run horde gate again")
 	case !preOK:
 		claimTree = checkClaimTree(dir, sc, eff.resolve)
@@ -173,6 +173,18 @@ func RunGate(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 	}
 	regenTo, postTo := claimTree.regenTo, claimTree.postTo
+	if preOK {
+		// Re-check that the tree is still clean at the proven head after report.Accept ran.
+		want := sc.Head
+		if regenTo != "" {
+			want = regenTo
+		} else if postTo != "" {
+			want = postTo
+		}
+		if err := treeAt(sc.Tree, want); err != nil {
+			return refuse("the tree changed during acceptance: %v; run horde gate again", err)
+		}
+	}
 	briefPath := filepath.Join(dir, "brief.md")
 	brief, err := report.ParseBrief(briefPath)
 	if err != nil {
