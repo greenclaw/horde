@@ -229,7 +229,7 @@ func resumedOnTheNextTick(t *testing.T, msgResult string) {
 	if resumes(r) != 1 || !strings.Contains(out, "CC1: executor stopped on a temporary API error") {
 		t.Fatalf("want one resume, got %d:\n%s", resumes(r), out)
 	}
-	if rows := testkit.Read(t, filepath.Join(dir, "sends.jsonl")); !strings.Contains(rows, `"kind":"resume","file":"","head":"","status_at":"","result":"queued","send_id":"s-exec-cc-`) {
+	if rows := testkit.Read(t, filepath.Join(dir, "sends.jsonl")); !strings.Contains(rows, `"kind":"resume","file":"","head":"","status_at":"","result":"queued","send_id":"hm-`) {
 		t.Fatalf("no resume row:\n%s", rows)
 	}
 	if repo.FileExists(filepath.Join(dir, "status.json")) {

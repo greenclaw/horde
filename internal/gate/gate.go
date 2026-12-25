@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/greenclaw/horde/internal/executor"
+	"github.com/greenclaw/horde/internal/mail"
 	"github.com/greenclaw/horde/internal/repo"
 	"github.com/greenclaw/horde/internal/report"
 
@@ -265,7 +266,14 @@ func RunGate(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 	if err != nil {
 		return refuse("stop-check.json has no readable checked_at; the executor must claim completion again")
 	}
-	answers := func(r sentRow) bool { return claimed.Truncate(time.Second).After(r.at) } // a send row has whole seconds
+	answers := func(r sentRow) bool {
+		// A mailbox letter that exists on disk and is still untaken has not been read yet: a claim never answers it.
+		// Missing (e.g. pruned >7d after read) or unreadable letters fall back to the timestamp rule.
+		if mail.IsMailID(r.SendID) && mail.IsUntaken(r.SendID) {
+			return false
+		}
+		return claimed.Truncate(time.Second).After(r.at) // a send row has whole seconds
+	}
 	if !answers(risk) {
 		if !risk.Proven() { // it may never arrive: waiting would never end
 			return g.lead("risk list delivery unproven: look, then send it again with horde send")
@@ -559,13 +567,18 @@ func deliveredRows(dir string) (rows []sentRow, bad int, err error) {
 		case strings.TrimSpace(line) == "":
 		case json.Unmarshal([]byte(line), &r) != nil:
 			bad++
-		case r.Kind == "message" && (r.Proven() || maySent(r)):
+		case r.Kind == "message":
 			at, err := time.Parse(time.RFC3339, r.At)
 			if err != nil {
-				bad++
+				if r.Proven() || maySent(r) {
+					bad++
+				}
 				continue
 			}
-			rows = append(rows, sentRow{r, at})
+			r.Result, at = mail.ResolveRow(r.SendID, r.Result, at)
+			if r.Proven() || maySent(r) {
+				rows = append(rows, sentRow{r, at})
+			}
 		}
 	}
 	slices.SortStableFunc(rows, func(a, b sentRow) int { return a.at.Compare(b.at) })

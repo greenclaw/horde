@@ -46,8 +46,8 @@ func (r *gateRig) mergeRound(n string) {
 	if m == nil || !strings.HasPrefix(r.headSHA, m[1]) || m[2] != "b.txt" || strings.Count(text, "\n- [") != 1 {
 		r.t.Fatalf("fix-round-%s.md: %q", n, text)
 	}
-	if !strings.HasSuffix(testkit.Read(r.t, filepath.Join(r.fake, "sent.txt")), text) {
-		r.t.Errorf("fix-round-%s.md was not sent", n)
+	if got := testkit.ReadMailTexts(r.t, os.Getenv("HORDE_HOME"), "sess-1"); !strings.Contains(got, text) {
+		r.t.Errorf("fix-round-%s.md was not sent (mail=%q)", n, got)
 	}
 }
 

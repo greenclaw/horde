@@ -20,6 +20,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/greenclaw/horde/internal/feedback"
+	"github.com/greenclaw/horde/internal/mail"
 	"github.com/greenclaw/horde/internal/repo"
 	"github.com/greenclaw/horde/internal/report"
 )
@@ -32,6 +33,7 @@ const (
 var (
 	exitRe        = regexp.MustCompile(`Exit code (-?\d+)`)
 	LaunchRe      = regexp.MustCompile(`^\s*(?:(?:\[agent-deck from:[^\]]*\]|<teammate-message\b(?:"[^"]*"|'[^']*'|[^>"'])*>)\s*)*Task ([A-Za-z0-9][A-Za-z0-9._-]*):`)
+	mailReadRe    = regexp.MustCompile(`(?:^|[\s;&|(/])horde\s+mail\s+read\s+(hm-[0-9a-f]{12})\b`)
 	agyDurationRe = regexp.MustCompile(`^Duration:\s+([0-9]+(?:\.[0-9]+)?(?:ns|us|µs|ms|s|m|h)(?:[0-9]+(?:\.[0-9]+)?(?:ns|us|µs|ms|s|m|h))*)$`)
 	agyExitRe     = regexp.MustCompile(`^Command exited with code (-?\d+)\.$`)
 )
@@ -288,6 +290,30 @@ func postTool(ev map[string]any) {
 	if repo.Str(ev, "tool_name") != "Bash" || hook != "PostToolUse" && hook != "PostToolUseFailure" {
 		return
 	}
+	if hook == "PostToolUse" {
+		if resp, isObj := ev["tool_response"].(map[string]any); isObj && resp["interrupted"] != true && !backgroundMarked(resp) {
+			if unknown, _ := ev["exit_unknown"].(bool); !unknown {
+				if bg, _ := repo.Nested(ev, "tool_input", "run_in_background").(bool); !bg {
+					agyOK := true
+					outText := repo.Str(resp, "stdout")
+					if isAgyRunCommand(ev) {
+						outText = repo.Str(ev, "result")
+						code, hasExit, _, _ := parseAgyResult(outText)
+						agyOK = hasExit && code == 0
+					}
+					if agyOK {
+						if self := os.Getenv("AGENTDECK_INSTANCE_ID"); self != "" {
+							for _, m := range mailReadRe.FindAllStringSubmatch(repo.Str(ev, "tool_input", "command"), -1) {
+								if strings.Contains(outText, "[horde mail "+m[1]+" from ") {
+									mail.MarkTakenFromHook(self, m[1], repo.Str(ev, "session_id"))
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
 	main, ok := repo.MainCheckout(repo.Str(ev, "cwd"))
 	session := report.Sanitize(repo.Str(ev, "session_id"))
 	if !ok || session == "" {
@@ -540,11 +566,41 @@ type guard struct {
 }
 
 // stopHook returns the JSON decision to print, or "" to let the stop pass.
+// A stop that claims completion is judged first (stop-check.json written, a refusal wins);
+// only a stop that would pass (event Stop, never SubagentStop) is then blocked for an untaken mailbox letter.
 func stopHook(ev map[string]any) string {
 	name := repo.Str(ev, "hook_event_name")
-	if (name != "Stop" && name != "SubagentStop") || !completionClaim(repo.Str(ev, "last_assistant_message")) {
+	if name != "Stop" && name != "SubagentStop" {
 		return ""
 	}
+	if completionClaim(repo.Str(ev, "last_assistant_message")) {
+		if block := stopCompletionCheck(ev, name); block != "" {
+			return block
+		}
+	}
+	if name == "Stop" {
+		return offerMailStop(ev)
+	}
+	return ""
+}
+
+func offerMailStop(ev map[string]any) string {
+	self := os.Getenv("AGENTDECK_INSTANCE_ID")
+	if self == "" {
+		return ""
+	}
+	line := mail.OfferNext(self, repo.Str(ev, "session_id"))
+	if line == "" {
+		return ""
+	}
+	out, err := json.Marshal(map[string]string{"decision": "block", "reason": line})
+	if err != nil {
+		return ""
+	}
+	return string(out)
+}
+
+func stopCompletionCheck(ev map[string]any, name string) string {
 	cwd := repo.Str(ev, "cwd")
 	main, ok := repo.MainCheckout(cwd)
 	if !ok {

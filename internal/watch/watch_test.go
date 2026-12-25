@@ -16,6 +16,7 @@ import (
 
 	"github.com/greenclaw/horde/internal/feedback"
 	"github.com/greenclaw/horde/internal/hooks"
+	"github.com/greenclaw/horde/internal/mail"
 	"github.com/greenclaw/horde/internal/report"
 	"github.com/greenclaw/horde/internal/testkit"
 )
@@ -25,6 +26,7 @@ type deckRig struct {
 	t               *testing.T
 	main, wt        string
 	home, fake, bin string
+	seenMail        map[string]map[string]mail.Letter // sessionID -> letterID -> snapshot of rung letter
 }
 
 type fakeSession struct{ id, profile, path, status string }
@@ -125,14 +127,113 @@ func (r *deckRig) note(text string) string {
 }
 
 // tick runs one watch tick, which must exit 0, and returns its output.
+// Before running, simulates mailbox delivery for untaken letters whose fake status.<session> is empty or landed.
 func (r *deckRig) tick() string {
 	r.t.Helper()
+	r.captureMailTexts()
+	r.simulateMailReads()
 	code, out := horde(r.t, "watch", "--repo", r.main)
 	if code != 0 {
 		r.t.Fatalf("watch exit %d: %s", code, out)
 	}
+	r.captureMailTexts()
 	r.profiled()
 	return out
+}
+
+func (r *deckRig) captureMailTexts() {
+	r.t.Helper()
+	root := filepath.Join(r.home, "mail")
+	dirs, err := os.ReadDir(root)
+	if err != nil {
+		r.seenMail = nil
+		return
+	}
+	if r.seenMail == nil {
+		r.seenMail = map[string]map[string]mail.Letter{}
+	}
+	liveSessions := map[string]bool{}
+	for _, d := range dirs {
+		if !d.IsDir() {
+			continue
+		}
+		sid := d.Name()
+		liveSessions[sid] = true
+		sd := filepath.Join(root, sid)
+		files, _ := os.ReadDir(sd)
+		liveLetters := map[string]bool{}
+		for _, f := range files {
+			if f.IsDir() || !strings.HasSuffix(f.Name(), ".json") {
+				continue
+			}
+			b, err := os.ReadFile(filepath.Join(sd, f.Name()))
+			if err != nil {
+				continue
+			}
+			var l mail.Letter
+			if json.Unmarshal(b, &l) != nil || len(l.Rung) == 0 {
+				continue
+			}
+			liveLetters[l.ID] = true
+			if l.Text == "" {
+				continue
+			}
+			if r.seenMail[sid] == nil {
+				r.seenMail[sid] = map[string]mail.Letter{}
+			}
+			r.seenMail[sid][l.ID] = l
+		}
+		for id := range r.seenMail[sid] {
+			if !liveLetters[id] {
+				delete(r.seenMail[sid], id)
+			}
+		}
+	}
+	for sid := range r.seenMail {
+		if !liveSessions[sid] {
+			delete(r.seenMail, sid)
+		}
+	}
+}
+
+func (r *deckRig) simulateMailReads() {
+	r.t.Helper()
+	root := filepath.Join(r.home, "mail")
+	dirs, err := os.ReadDir(root)
+	if err != nil {
+		return
+	}
+	for _, d := range dirs {
+		if !d.IsDir() {
+			continue
+		}
+		stBytes, _ := os.ReadFile(filepath.Join(r.fake, "status."+d.Name()))
+		st := strings.TrimSpace(string(stBytes))
+		if st != "" && !strings.Contains(st, `"landed"`) {
+			continue
+		}
+		sd := filepath.Join(root, d.Name())
+		files, _ := os.ReadDir(sd)
+		for _, f := range files {
+			if f.IsDir() || !strings.HasSuffix(f.Name(), ".json") {
+				continue
+			}
+			p := filepath.Join(sd, f.Name())
+			b, err := os.ReadFile(p)
+			if err != nil {
+				continue
+			}
+			var l mail.Letter
+			if json.Unmarshal(b, &l) != nil || l.Taken != "" || len(l.Rung) == 0 || l.Rung[len(l.Rung)-1].State == "failed" || l.Rung[len(l.Rung)-1].State == "uncertain" {
+				continue
+			}
+			l.Taken = time.Now().UTC().Format(time.RFC3339)
+			out, err := json.MarshalIndent(l, "", "  ")
+			if err == nil {
+				_ = os.WriteFile(p, append(out, '\n'), 0o600)
+			}
+		}
+	}
 }
 
 // profiled fails the test for an agent-deck call that named no profile or ran with AGENTDECK_PROFILE set; profile list,
@@ -148,6 +249,31 @@ func (r *deckRig) profiled() {
 }
 
 func (r *deckRig) sent(id string) string {
+	r.captureMailTexts()
+	if m := r.seenMail[id]; len(m) > 0 {
+		ls := make([]mail.Letter, 0, len(m))
+		for _, l := range m {
+			ls = append(ls, l)
+		}
+		slices.SortFunc(ls, func(a, b mail.Letter) int {
+			if a.Created != b.Created {
+				return strings.Compare(a.Created, b.Created)
+			}
+			return strings.Compare(a.ID, b.ID)
+		})
+		var b strings.Builder
+		for _, l := range ls {
+			for _, rg := range l.Rung {
+				if rg.SendID != "" || rg.By == "socket" {
+					b.WriteString(l.Text)
+				}
+			}
+		}
+		return b.String()
+	}
+	if txt := testkit.ReadMailTexts(r.t, r.home, id); txt != "" {
+		return txt
+	}
 	b, _ := os.ReadFile(filepath.Join(r.fake, "sent."+id))
 	return string(b)
 }
@@ -282,7 +408,7 @@ func TestWatchOneMessagePerLiveLead(t *testing.T) {
 		if strings.Join(lines, "\n") != strings.Join(want, "\n") {
 			t.Errorf("%s got:\n%s", id, msg)
 		}
-		if !strings.Contains(out, "queued 2 event(s) for "+id) || !strings.Contains(out, "send_id s-"+id+"-") {
+		if !strings.Contains(out, "queued 2 event(s) for "+id) || !strings.Contains(out, "send_id hm-") {
 			t.Errorf("no send line for %s:\n%s", id, out)
 		}
 	}
@@ -361,6 +487,11 @@ func TestWatchClaimedAndDoneEventsAreNotReoffered(t *testing.T) {
 	r.sessions(fakeSession{"lead", "personal", r.main, "waiting"})
 	taken, finished, free := r.note("taken"), r.note("finished"), r.note("free")
 	r.tick()
+	r.tick() // tick 1's letter is read and recorded landed before ageing 3h
+	before := map[string]bool{}
+	for _, f := range r.mailFiles("lead") {
+		before[f] = true
+	}
 	r.claimed(taken, "lead", time.Hour, false)
 	r.claimed(finished, "gone", -time.Hour, true) // done stays done, whatever became of its holder
 	r.age(3 * time.Hour)
@@ -368,10 +499,33 @@ func TestWatchClaimedAndDoneEventsAreNotReoffered(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.tick()
-	msg := r.sent("lead")
+	var msg string
+	for _, f := range r.mailFiles("lead") {
+		if !before[f] {
+			var l mail.Letter
+			if err := json.Unmarshal([]byte(testkit.Read(t, f)), &l); err != nil {
+				t.Fatal(err)
+			}
+			msg += l.Text
+		}
+	}
 	if !strings.Contains(msg, "owner: 1 new") || !strings.Contains(msg, free) || strings.Contains(msg, taken) || strings.Contains(msg, finished) {
 		t.Fatalf("%s", msg)
 	}
+}
+
+func (r *deckRig) mailFiles(id string) []string {
+	entries, err := os.ReadDir(filepath.Join(r.home, "mail", id))
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".json") {
+			out = append(out, filepath.Join(r.home, "mail", id, e.Name()))
+		}
+	}
+	return out
 }
 
 func TestWatchLostClaimIsReofferedAfter2h(t *testing.T) {
@@ -2177,9 +2331,10 @@ func TestWatchEscapesPastedContentOnlyForClaude(t *testing.T) {
 	}
 	r.tick()
 
+	// Mailbox delivers message bodies byte for byte without passing pasted_content through the terminal.
 	gotClaude := r.sent("lead-claude")
-	if !strings.Contains(gotClaude, `<`+`\pasted_content>`) || !strings.Contains(gotClaude, `<`+`\/pasted_content>`) {
-		t.Errorf("claude lead should receive escaped tags, got:\n%s", gotClaude)
+	if !strings.Contains(gotClaude, `<pasted_content>`) || !strings.Contains(gotClaude, `</pasted_content>`) {
+		t.Errorf("claude lead mailbox should receive verbatim tags, got:\n%s", gotClaude)
 	}
 	gotCodex := r.sent("lead-codex")
 	if !strings.Contains(gotCodex, `<pasted_content>`) || !strings.Contains(gotCodex, `</pasted_content>`) ||

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/greenclaw/horde/internal/deck"
+	"github.com/greenclaw/horde/internal/mail"
 	"github.com/greenclaw/horde/internal/repo"
 )
 
@@ -173,7 +174,7 @@ func spawnSession(main, title, file string, restart bool, stdout, stderr io.Writ
 			return fail("%s", why)
 		}
 	}
-	return spawnWake(main, s, live, tellPlan{caller: me, text: text}.signed(), "", "its own settings and conversation", stdout, stderr, fail)
+	return spawnWake(main, s, live, text, mail.SendOptions{Sender: me.Title, SenderID: me.ID, SenderProfile: profile}, "its own settings and conversation", stdout, stderr, fail)
 }
 
 // spawnBusy says why the live session s may not be restarted now (the calling session itself, an open menu, or a running
@@ -261,34 +262,17 @@ func spawnExisting(p beckPlan, found []beckRow, file string, crossing, restart b
 		return fail("message file: %v", err)
 	}
 	beckWarnLeads(p.main, s.profile, stdout)
-	return spawnWake(p.main, s, live, string(text), file, p.settings, stdout, stderr, fail)
+	return spawnWake(p.main, s, live, string(text), mail.SendOptions{}, p.settings, stdout, stderr, fail)
 }
 
-// spawnWake starts s, a session of main that is not live, or restarts a live one (--if-idle, never --force), and sends
-// it text with a fresh idempotency key. file holds exactly text, "" when no file does; with says what the session runs
-// with. When agent-deck gets another text than file holds (deck.QueuedText), the repeat command names a copy of it under
-// <data dir>/beck/<key>.txt (removed on delivery or a failed/skipped restart). It prints the repeat command before
-// waiting and exits 0 only on delivered; queued starts (nothing sent), skips, and unsettled sends exit 1.
-func spawnWake(main string, s beckRow, live bool, text, file, with string, stdout, stderr io.Writer, fail func(string, ...any) int) int {
-	// a key of this wake's own: agent-deck replays a key for 7 days, and the same text may be a new order tomorrow
+// spawnWake starts s, a session of main that is not live, or restarts a live one (--if-idle, never --force), stores
+// text as a mailbox letter with a fresh idempotency key, and rings it. It prints the `horde mail ring <id>` repeat
+// command before waiting and exits 0 only on delivered; queued starts (nothing rung), skips, and unsettled sends exit 1.
+func spawnWake(main string, s beckRow, live bool, text string, opts mail.SendOptions, with string, stdout, stderr io.Writer, fail func(string, ...any) int) int {
+	// a key of this wake's own: the same text may be a new order tomorrow
 	key := fmt.Sprintf("horde-wake-%s-%d", s.ID, time.Now().UnixNano())
-	repeatFile := file
 	sess := s.session()
 	sess.Tool = s.Tool
-	queued := deck.QueuedText(sess, text) // once: the file and the send must hold the same text
-	if queued != text || file == "" {
-		data, err := repo.DataDir()
-		if err == nil {
-			dir := filepath.Join(data, "beck")
-			if err = os.MkdirAll(dir, 0o700); err == nil {
-				repeatFile = filepath.Join(dir, key+".txt")
-				err = os.WriteFile(repeatFile, []byte(queued), 0o600)
-			}
-		}
-		if err != nil {
-			return fail("cannot write the wake message for a repeat: %v", err)
-		}
-	}
 	verb, event, args := "started", "wake", []string{"session", "start", s.ID, "--json"}
 	if live { // --if-idle looks again under agent-deck's send lock; never --force
 		verb, event, args = "restarted", "restart", []string{"session", "restart", "--if-idle", "--json", s.ID}
@@ -297,9 +281,6 @@ func spawnWake(main string, s beckRow, live bool, text, file, with string, stdou
 	why := "" // no restart
 	if live {
 		why = restartSkipped(out, err)
-	}
-	if (err != nil || why != "") && repeatFile != file {
-		_ = os.Remove(repeatFile)
 	}
 	if why != "" {
 		if isBeckTitle(main, s.Title) {
@@ -313,13 +294,11 @@ func spawnWake(main string, s beckRow, live bool, text, file, with string, stdou
 	if err := beckLog(main, event, s.ID, s.Title); err != nil {
 		fmt.Fprintln(stderr, "horde spawn: log:", err)
 	}
-	repeat := func() string {
-		sender := "" // agent-deck's sender row is part of the text its key check compares: the same one from any terminal
-		if id := os.Getenv("AGENTDECK_INSTANCE_ID"); id != "" {
-			sender = "AGENTDECK_INSTANCE_ID=" + beckQuote(id) + " "
-		}
-		return fmt.Sprintf("%sagent-deck -p %s session send --queue --json --idempotency-key %s --message-file %s %s", sender, s.profile, key, beckQuote(repeatFile), s.ID)
+	letter, err := mail.Store(sess, text, key, opts)
+	if err != nil {
+		return fail("session %s (%s) was %s, but cannot write the wake message to the mailbox: %v", s.Title, s.ID, verb, err)
 	}
+	repeat := func() string { return "horde mail ring " + letter.ID }
 	var st struct{ Status string }
 	_ = json.Unmarshal([]byte(out), &st) // the send below is the proof; only a queued start needs this answer
 	if st.Status == "queued" {
@@ -328,36 +307,34 @@ func spawnWake(main string, s beckRow, live bool, text, file, with string, stdou
 		return 1
 	}
 	fmt.Fprintf(stdout, "spawn: %s session %s (%s) with %s\n", verb, s.Title, s.ID, with)
-	// before the wait: a caller killed in it still has the key
+	// before the wait: a caller killed in it still has the letter id
 	fmt.Fprintf(stdout, "spawn: sending the message, its result follows; only if no result line comes, repeat it with this command (horde tell would send it twice)%s: %s\n", ownerNote(), repeat())
-	// one bound for the send and its status checks, as in runTell: each call may run up to repo.DoneTimeout
 	done := make(chan [2]string, 1)
 	go func() {
-		id, err := deck.SendQueuedText(sess, queued, key)
-		if err != nil {
-			done <- [2]string{"uncertain (agent-deck session send: " + repo.OneLine(err.Error(), 200) + ")"}
+		if _, err := mail.Ring(letter.ID); err != nil {
+			if st, serr := mail.Status(s.profile, letter.ID); serr == nil && st.State == "landed" {
+				done <- [2]string{"delivered"}
+				return
+			} else if serr == nil && st.State == "uncertain" {
+				done <- [2]string{"uncertain (" + repo.OneLine(err.Error(), 200) + ")", "; its state: horde mail ring " + letter.ID}
+				return
+			}
+			done <- [2]string{"failed: " + repo.OneLine(err.Error(), 200)}
 			return
 		}
-		// agent-deck may refuse a repeat (its key check compares the text, sender row included), so the state is named too
-		done <- [2]string{tellSettle(s.profile, id, tellWait), fmt.Sprintf("; its state: agent-deck -p %s session send-status %s --json", s.profile, id)}
+		done <- [2]string{tellSettle(s.profile, letter.ID, tellWait), "; its state: horde mail ring " + letter.ID}
 	}()
 	var result [2]string
 	select {
 	case result = <-done:
 	case <-time.After(tellWait + 5*time.Second):
-		result[0] = "uncertain (agent-deck did not answer in time)"
+		result[0] = "uncertain (horde mail did not answer in time)"
 	}
 	if result[0] == "delivered" {
-		if repeatFile != file {
-			_ = os.Remove(repeatFile)
-		}
 		fmt.Fprintf(stdout, "spawn: %s %s, message delivered\n", map[bool]string{false: "woke", true: "restarted"}[live], s.Title)
 		return 0
 	}
-	if strings.HasPrefix(result[0], "failed") {
-		key += "-2" // the first key replays the failure
-	}
-	fmt.Fprintf(stdout, "spawn: the session was %s, but the message is not proven delivered: %s; this command repeats it and never sends it twice%s: %s%s\n",
+	fmt.Fprintf(stdout, "spawn: the session was %s, but the message is not proven delivered: %s; the letter waits in the mailbox, this command rings it again and never sends it twice%s: %s%s\n",
 		verb, result[0], ownerNote(), repeat(), result[1])
 	return 1
 }

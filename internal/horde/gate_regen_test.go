@@ -443,10 +443,20 @@ func TestGateReviewNamesTheRegeneration(t *testing.T) {
 // regenNewerThanClaim backdates every send row before any claim in the test, claims again with r.claim(0), sleeps past
 // the second boundary so the regeneration merge's file and reflog dates are strictly newer than stop-check.json's
 // checked_at, and returns the claimed head.
-func (r *gateRig) regenNewerThanClaim() string {
+func (r *gateRig) dateSends(ts string) {
 	r.t.Helper()
 	sends := filepath.Join(r.taskDir, "sends.jsonl")
-	testkit.Write(r.t, sends, regexp.MustCompile(`"at":"[^"]*"`).ReplaceAllString(testkit.Read(r.t, sends), `"at":"2026-01-02T03:04:05Z"`))
+	testkit.Write(r.t, sends, regexp.MustCompile(`"at":"[^"]*"`).ReplaceAllString(testkit.Read(r.t, sends), `"at":"`+ts+`"`))
+	matches, _ := filepath.Glob(filepath.Join(os.Getenv("HORDE_HOME"), "mail", "*", "*.json"))
+	for _, mf := range matches {
+		raw := testkit.Read(r.t, mf)
+		testkit.Write(r.t, mf, regexp.MustCompile(`"taken":\s*"[^"]*"`).ReplaceAllString(raw, `"taken": "`+ts+`"`))
+	}
+}
+
+func (r *gateRig) regenNewerThanClaim() string {
+	r.t.Helper()
+	r.dateSends("2026-01-02T03:04:05Z")
 	r.claim(0)
 	time.Sleep(1100 * time.Millisecond) // file dates come from the reflog, in whole seconds
 	return r.headSHA

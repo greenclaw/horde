@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/greenclaw/horde/internal/executor"
+	"github.com/greenclaw/horde/internal/mail"
 	"github.com/greenclaw/horde/internal/repo"
 	"github.com/greenclaw/horde/internal/report"
 )
@@ -101,7 +102,7 @@ func roundLine(dir string) string {
 		}
 		// sends.jsonl rows have whole seconds: a claim in the send's own second may precede it and does not count
 		// (watch's staleClaim reads them the same way).
-		unseen := row.Kind == "message" && !row.Proven() && (row.Head == "" || row.Head == sc.Head)
+		unseen := row.Kind == "message" && ((mail.IsMailID(row.SendID) && mail.IsUntaken(row.SendID)) || (!row.Proven() && (row.Head == "" || row.Head == sc.Head)))
 		if at.Truncate(time.Second).After(sent.Truncate(time.Second)) && !unseen {
 			if sc.Head == "" {
 				return "Fix round: " + path + ", answered by a later claim."
@@ -130,15 +131,19 @@ func lastSent(dir, name string) (last executor.SendRow, lastAt time.Time, found 
 		if err := json.Unmarshal([]byte(l), &row); err != nil {
 			return last, lastAt, false, err
 		}
-		if (row.Kind != "message" && row.Kind != "fix-round") || filepath.Base(row.File) != name ||
-			strings.HasPrefix(row.Result, "refused") || strings.HasPrefix(row.Result, "failed") {
+		if (row.Kind != "message" && row.Kind != "fix-round") || filepath.Base(row.File) != name {
 			continue
 		}
 		at, err := time.Parse(time.RFC3339Nano, row.At)
 		if err != nil {
 			return last, lastAt, false, err
 		}
-		if !found || at.After(lastAt) {
+		untaken := mail.IsMailID(row.SendID) && mail.IsUntaken(row.SendID)
+		row.Result, at = mail.ResolveRow(row.SendID, row.Result, at)
+		if !untaken && (strings.HasPrefix(row.Result, "refused") || strings.HasPrefix(row.Result, "failed")) {
+			continue
+		}
+		if !found || !at.Before(lastAt) {
 			last, lastAt, found = row, at, true
 		}
 	}

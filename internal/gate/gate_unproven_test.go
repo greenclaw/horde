@@ -75,7 +75,7 @@ func TestGateClaimAfterAnUnprovenSend(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newMinorRig(t, "none")
-			r.fakeDeck(t, `"session send") touch "$FAKE/resent"; echo '{"send_id":"q-1"}' ;;
+			r.fakeDeck(t, `"session send") `+testkit.FakeMailMark("true")+`touch "$FAKE/resent"; echo '{"send_id":"q-1"}' ;;
 "session send-status") echo '{"state":"landed"}' ;;`)
 			testkit.Write(t, filepath.Join(r.taskDir, riskName), RiskHeader+"a.go: check input\n")
 			testkit.Write(t, filepath.Join(r.taskDir, "fix-round-1.md"), "- [review] F1 | minor | b.txt:1 | x\n")
@@ -164,7 +164,7 @@ func (r *minorRig) sendRow(t *testing.T, name, result string, in time.Duration) 
 func TestGateFailedRiskListIsSentAgain(t *testing.T) {
 	for _, result := range []string{"failed: target not running", "refused: the executor waits on a prompt"} {
 		r := newMinorRig(t, "none")
-		r.fakeDeck(t, `"session send") echo '{"send_id":"q-1"}' ;;
+		r.fakeDeck(t, `"session send") `+testkit.FakeMailMark("true")+`echo '{"send_id":"q-1"}' ;;
 "session send-status") echo '{"state":"landed"}' ;;`)
 		risk := filepath.Join(r.taskDir, riskName)
 		testkit.Write(t, risk, RiskHeader+"a.go: check input\n")
@@ -181,7 +181,7 @@ func TestGateFailedRiskListIsSentAgain(t *testing.T) {
 func TestGateReadsANoteSentOverAMovedHead(t *testing.T) {
 	r := newMinorRig(t, "none")
 	r.markRiskDelivered(t)
-	r.fakeDeck(t, `"session send") echo '{"send_id":"q-1"}' ;;
+	r.fakeDeck(t, `"session send") `+testkit.FakeMailMark("true")+`echo '{"send_id":"q-1"}' ;;
 "session send-status") echo '{"state":"landed"}' ;;`)
 	r.claimAt(t, time.Now(), r.headSHA)
 	head := r.commit(t)
@@ -197,8 +197,8 @@ func TestGateReadsANoteSentOverAMovedHead(t *testing.T) {
 	}
 }
 
-// The whole path: a real horde send whose typing is held back, whose submission is never proven and whose verdict comes
-// late, then claims made around it (2026-12-20: the round was called undelivered although the executor had answered it).
+// The whole path: a real horde send through the mailbox whose typing is held back, whose submission is never proven
+// and whose verdict comes late, then claims made around it before and after the letter is read.
 func TestGateClaimDuringTheProofWait(t *testing.T) {
 	r := newMinorRig(t, "none")
 	r.markRiskDelivered(t)
@@ -230,17 +230,38 @@ func TestGateClaimDuringTheProofWait(t *testing.T) {
 	}
 	<-done
 	answered := submitted.Add(3 * time.Second) // inside the proof wait
-	r.claimAt(t, answered, r.headSHA)
-	if code, out, last := r.gate(); code != 3 || last != roundNoCommit {
-		t.Errorf("claim without a commit: %d %s", code, out)
-	}
 	head := r.commit(t)
+	// Untaken mailbox letter: even a later claim with a new commit cannot answer an unread fix round.
+	r.claimAt(t, answered, head)
+	if code, out, last := r.gate(); code != 3 || last != roundUnanswered {
+		t.Errorf("unread claim with a commit: %d %s", code, out)
+	}
 	r.claimAt(t, typing, head)
 	if code, out, last := r.gate(); code != 3 || last != roundUnanswered {
-		t.Errorf("claim between the send command and the submission: %d %s", code, out)
+		t.Errorf("unread claim between send and submission: %d %s", code, out)
+	}
+	// Once the executor reads the letter, a claim before the read still waits and a claim after it advances.
+	mailRoot := filepath.Join(os.Getenv("HORDE_HOME"), "mail")
+	sdirs, err := os.ReadDir(mailRoot)
+	if err != nil || len(sdirs) != 1 {
+		t.Fatalf("mail session dirs = %v, err = %v", sdirs, err)
+	}
+	sd := filepath.Join(mailRoot, sdirs[0].Name())
+	files, err := os.ReadDir(sd)
+	if err != nil || len(files) != 1 {
+		t.Fatalf("mail files = %v, err = %v", files, err)
+	}
+	letterPath := filepath.Join(sd, files[0].Name())
+	raw := testkit.Read(t, letterPath)
+	readAt := submitted.Add(time.Second)
+	raw = strings.Replace(raw, "{", "{\"taken\":\""+readAt.UTC().Format(time.RFC3339)+"\",", 1)
+	testkit.Write(t, letterPath, raw)
+	r.claimAt(t, typing, head)
+	if code, out, last := r.gate(); code != 0 || last != "gate: waiting for the fix round" {
+		t.Errorf("read claim before taken time: %d %s", code, out)
 	}
 	r.claimAt(t, answered, head)
 	if code, out, last := r.gate(); code != 0 || last != reviewReached {
-		t.Errorf("claim with a commit: %d %s", code, out)
+		t.Errorf("read claim after taken time: %d %s", code, out)
 	}
 }

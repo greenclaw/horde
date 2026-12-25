@@ -105,7 +105,7 @@ func TestGateReviewCoversFullReview(t *testing.T) {
 
 func TestGateReviewCoversFixRoundChain(t *testing.T) {
 	r := newMinorRig(t, "lead (fresh reviewer)")
-	r.fakeDeck(t, `"session send") echo '{"send_id":"q-1"}' ;;
+	r.fakeDeck(t, `"session send") `+testkit.FakeMailMark("true")+`echo '{"send_id":"q-1"}' ;;
 "session send-status") echo '{"state":"landed"}' ;;`)
 	r.markRiskDelivered(t)
 	head1 := r.headSHA

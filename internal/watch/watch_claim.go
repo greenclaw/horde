@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/greenclaw/horde/internal/executor"
+	"github.com/greenclaw/horde/internal/mail"
 )
 
 // answeredBy is the pseudo recipient a stale claim notice is recorded as delivered to.
@@ -36,12 +37,15 @@ func claimAnswered(taskDir string, claimAt time.Time) (string, error) {
 			return "", fmt.Errorf("line %d: %w", i+1, err)
 		}
 		// launch.txt is the task line (horde watch's queued launch or a resend of it), never an answer to a claim
-		if r.Kind != "message" && r.Kind != "fix-round" || filepath.Base(r.File) == "launch.txt" ||
-			strings.HasPrefix(r.Result, "refused") || strings.HasPrefix(r.Result, "failed") {
+		if r.Kind != "message" && r.Kind != "fix-round" || filepath.Base(r.File) == "launch.txt" {
 			continue
 		}
 		at, err := time.Parse(time.RFC3339, r.At)
-		if err != nil || !at.After(claimAt) {
+		if err != nil {
+			continue
+		}
+		r.Result, at = mail.ResolveRow(r.SendID, r.Result, at)
+		if strings.HasPrefix(r.Result, "refused") || strings.HasPrefix(r.Result, "failed") || !at.After(claimAt) {
 			continue
 		}
 		return fmt.Sprintf("%s %s (%s, %s)", r.Kind, filepath.Base(r.File), r.Result, r.At), nil

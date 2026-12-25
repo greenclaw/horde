@@ -46,7 +46,7 @@ if [ "$1" = "-p" ]; then shift 2; fi
 case "$1 $2" in
 `+testkit.DeckProfileCase+`"list --json") if [ "$3" = "-all" ]; then `+testkit.CatWithSelf(`"$FAKE/all.json"`)+`; else cat "$FAKE/profile.json"; fi ;;
 "session output") echo ready ;;
-"session send") cat >> "$FAKE/sent.txt"; echo '{"send_id":"q-1","state":"queued"}' ;;
+"session send") `+testkit.FakeMailMark("true")+`printf '%s' "$_hm_in" >> "$FAKE/sent.txt"; echo '{"send_id":"q-1","state":"queued"}' ;;
 "session send-status") echo '{"state":"landed"}' ;;
 "session command") [ -f "$FAKE/after-command.json" ] && cp "$FAKE/after-command.json" "$FAKE/profile.json"; echo '{"ok":true}' ;;
 "session set") exit 0 ;;

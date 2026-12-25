@@ -55,7 +55,7 @@ func newBeckFake(t *testing.T) *beckFake {
 		"\"session show \"*) cat \"$FAKE/show.json\" ;;\n"+
 		"\"session restart \"*) [ -z \"$FAKE_RESTARTFAIL\" ] || { echo 'no such session' >&2; exit 1; }; [ ! -f \"$FAKE/restart.json\" ] || cat \"$FAKE/restart.json\" ;;\n"+
 		"\"session start \"*) [ -z \"$FAKE_STARTFAIL\" ] || { echo 'already running' >&2; exit 1; }; cat \"$FAKE/start.json\" ;;\n"+
-		"\"session send \"*) cat >> \"$FAKE/sent\"; echo '{\"send_id\":\"s-1\"}' ;;\n"+
+		"\"session send \"*) "+testkit.FakeMailMark(`[ ! -f "$FAKE/state" ] || [ "$(cat "$FAKE/state")" = landed ]`)+"printf '%s' \"$_hm_in\" >> \"$FAKE/sent\"; echo '{\"send_id\":\"s-1\"}' ;;\n"+
 		"\"session send-status \"*) echo \"{\\\"state\\\":\\\"$(cat \"$FAKE/state\")\\\"}\" ;;\n"+
 		"launch*) [ -z \"$FAKE_HANG\" ] || { [ \"$FAKE_HANG\" != json ] || echo '{\"worktree_branch\":\"prefix/task/T1\"}'; exec sleep 30; }; echo '{\"id\":\"new-1\"}' ;;\n"+
 		"esac\n")

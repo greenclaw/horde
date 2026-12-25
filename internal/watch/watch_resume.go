@@ -17,8 +17,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/greenclaw/horde/internal/deck"
 	"github.com/greenclaw/horde/internal/executor"
+	"github.com/greenclaw/horde/internal/mail"
 	"github.com/greenclaw/horde/internal/repo"
 	"github.com/greenclaw/horde/internal/report"
 )
@@ -188,15 +188,37 @@ func resumeExecutor(taskID, taskDir, repoCanon string, sc report.StopCheck, hasS
 		return raise(fmt.Sprintf("%d resumes within %s did not help", resumeMax, resumeWindow))
 	}
 	id := "rs-" + repo.Sum(fmt.Sprintf("%s\n%s", taskDir, now.Format(time.RFC3339Nano)))[:10]
-	sendID, err := deck.SendQueued(execSess.DeckSession, resumeText)
+	sendID, err := mail.Send(execSess.DeckSession, resumeText, "")
 	result := "queued"
 	if err != nil {
-		result = "failed: " + executor.FoldLines(err.Error())
+		if sendID != "" {
+			if st, serr := mail.Status(execSess.Profile, sendID); serr == nil && st.State == "landed" {
+				result = "landed"
+				err = nil
+			} else if serr != nil || st.State == "uncertain" {
+				result = "uncertain: " + executor.FoldLines(err.Error())
+				if rerr := executor.AppendSendRow(taskDir, executor.SendRow{At: now.UTC().Format(time.RFC3339), Kind: "resume", Result: result, SendID: sendID}); rerr != nil {
+					warn("%s: sends.jsonl not written: %v", taskID, rerr)
+				}
+				state.Sends = append(state.Sends, queuedSend{Session: execSess.ID, Profile: execSess.Profile, SendID: sendID, At: now, Events: []string{id}})
+				state.track(id, execSess.ID).Offered = now
+				rs.Resumes = append(rs.Resumes, now)
+				rs.Last = id
+				warn("%s: resume letter %s waits in the mailbox (uncertain ring: %s)", taskID, sendID, executor.FoldLines(err.Error()))
+				return
+			}
+		}
+		if err != nil {
+			result = "failed: " + executor.FoldLines(err.Error())
+		}
 	}
 	if rerr := executor.AppendSendRow(taskDir, executor.SendRow{At: now.UTC().Format(time.RFC3339), Kind: "resume", Result: result, SendID: sendID}); rerr != nil {
 		warn("%s: sends.jsonl not written: %v", taskID, rerr)
 	}
 	if err != nil {
+		if sendID != "" {
+			return raise(fmt.Sprintf("the resume letter %s waits in the mailbox (last ring failed: %s)", sendID, executor.FoldLines(err.Error())))
+		}
 		return raise("the resume message could not be queued: " + executor.FoldLines(err.Error()))
 	}
 	state.Sends = append(state.Sends, queuedSend{Session: execSess.ID, Profile: execSess.Profile, SendID: sendID, At: now, Events: []string{id}})
@@ -214,7 +236,7 @@ func openWork(taskDir string, sc report.StopCheck, hasSC bool, scPath string, wa
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return false, err
 	}
-	var lastMsg, lastPause time.Time
+	var lastMsg, lastPause, lastUntaken time.Time
 	for _, line := range strings.Split(string(data), "\n") {
 		var r executor.SendRow
 		if json.Unmarshal([]byte(line), &r) != nil {
@@ -224,7 +246,16 @@ func openWork(taskDir string, sc report.StopCheck, hasSC bool, scPath string, wa
 		if err != nil {
 			continue
 		}
+		untaken := r.Kind == "message" && mail.IsMailID(r.SendID) && mail.IsUntaken(r.SendID)
+		r.Result, at = mail.ResolveRow(r.SendID, r.Result, at)
 		switch {
+		case untaken:
+			if at.After(lastUntaken) {
+				lastUntaken = at
+			}
+			if at.After(lastMsg) {
+				lastMsg = at
+			}
 		case strings.HasPrefix(r.Result, "refused") || strings.HasPrefix(r.Result, "failed"):
 		case r.Kind == "message":
 			if at.After(lastMsg) {
@@ -238,6 +269,9 @@ func openWork(taskDir string, sc report.StopCheck, hasSC bool, scPath string, wa
 	}
 	if !lastPause.IsZero() && !lastPause.Before(lastMsg) {
 		return false, nil // the lead paused it
+	}
+	if !lastUntaken.IsZero() {
+		return true, nil // an untaken mailbox message cannot be answered by a claim
 	}
 	if !hasSC {
 		return !lastMsg.IsZero() || repo.FileExists(filepath.Join(taskDir, "launch.txt")), nil

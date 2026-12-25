@@ -37,11 +37,13 @@ func newStatusRig(t *testing.T, id, branch string) *statusRig {
 	taskDir := filepath.Join(mainDir, ".horde", "tasks", id)
 	fake := filepath.Join(base, "fake")
 	bin := filepath.Join(base, "bin")
-	for _, d := range []string{taskDir, fake, bin} {
+	dataDir := filepath.Join(base, "data")
+	for _, d := range []string{taskDir, fake, bin, dataDir} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
+	t.Setenv("HORDE_HOME", dataDir)
 	brief := fmt.Sprintf("# Task %s: test\nBase: main @ %s\n\n## Run config\nMode: session\nMethodology: dev\n\n## Stage owners\nImplement: executor\n\n## Done when\n- Behaviour: it works\n", id, baseSHA)
 	testkit.Write(t, filepath.Join(taskDir, "brief.md"), brief)
 

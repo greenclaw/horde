@@ -26,7 +26,7 @@ make install                   # tests, build, copy to ~/.local/bin/horde
 
 ## Conventions and boundaries
 
-- `cmd/horde/main.go`: the entry point, calls `horde.Main`. Stdlib only (`go.mod`). No other package under `internal/` imports `internal/horde`. `internal/buildinfo` and `internal/repo` import no other horde package; `internal/deck` imports `internal/repo` only; only `_test.go` files import `internal/testkit`. `scripts/ship/` and `skills/` stay at the root. Module `github.com/greenclaw/horde` (`go install github.com/greenclaw/horde/cmd/horde@latest`); `-X` sets `github.com/greenclaw/horde/internal/buildinfo.Version` and `.Commit`.
+- `cmd/horde/main.go`: calls `horde.Main`. Stdlib only (`go.mod`). Nothing under `internal/` imports `internal/horde`. `internal/buildinfo`, `internal/repo` import no horde pkg; `internal/deck` imports `repo` only; `internal/mail` imports `repo`, `deck` only; only `_test.go` imports `internal/testkit`. `scripts/ship/`, `skills/` stay at root. Module `github.com/greenclaw/horde` (`go install github.com/greenclaw/horde/cmd/horde@latest`); `-X` sets `github.com/greenclaw/horde/internal/buildinfo.Version`, `.Commit`.
 - External programs: tests fake them on `PATH`. Only `gh`'s stdout is parsed, and strictly: the first whole JSON value that starts a line with `{` or `[` (`ghJSON` in `internal/ship`, `internal/watch` and `scripts/ship`), or the line a `-q` answer must hold (`ghLine` in `scripts/ship`, which asks again for an answer without that line as for a failed call); anything else is an error naming the call and the first 200 bytes of its output. `gh` prints a multi-line `hint: ...` block on stderr when it runs under an agent; the fake `gh` of the ship, done, watch-owner and scripts/ship tests prints it around every answer on both streams.
 - Cross-package runtime rules: every `agent-deck` call horde makes names a profile with `-p` (`deck.CallerProfile`, owner 2026-12-13: never agent-deck's default by silence, never create an unknown profile) and runs without `AGENTDECK_PROFILE` in its environment (`deck.Run`, `deck.Env`). Every `claude -p` horde starts uses `repo.ClaudeEnv` (without `AGENTDECK_*` variables and with `COGSCRIBE_DISABLE=1`, `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` and `HORDE_HEADLESS=1`). Commands that run outside the dispatcher's sandbox read file arguments through `repo.ReadCheckedFile`.
 - `internal/horde/templates/`: embedded into the binary (`HORDE.md`, `profile.md`, `brief.md`). A template change must raise its `<!-- horde-version: N -->` first line, or installed copies are not told apart.
@@ -43,14 +43,15 @@ Put package notes in that package's `CLAUDE.md` and routine behaviour in Go doc 
 Read each package's guide when touching, reviewing, or calling it (gate reviewers and other harnesses do not load nested files):
 
 - `internal/horde/CLAUDE.md`: `init`, `install`, `dispatcher`/`beck`, `profile set`, `launch`, `spawn`, `tell`, `sync`, `adopt`, `commit`.
-- `internal/repo/CLAUDE.md`: git, profile, checked-file, effective-base, semver, merge/carry, process helpers.
-- `internal/deck/CLAUDE.md`: `agent-deck`/`tmux`, `-p` profiles, liveness, queued sends, transition notify, worktrees.
-- `internal/report/CLAUDE.md`: `report`, ledger, wrappers, freshness, docs exemption, bg rows, `--accept`.
-- `internal/hooks/CLAUDE.md`: `hook pre-tool|post-tool|stop|session-start`, compact/resume task block.
+- `internal/repo/CLAUDE.md`: git, profile, checked-file, effective-base, semver, merge/carry, process.
+- `internal/deck/CLAUDE.md`: `agent-deck`/`tmux`, `-p` profiles, liveness, sends, transition notify, worktrees.
+- `internal/mail/CLAUDE.md`: mailbox (`hm-`), socket/typed ring, `mail read|list|ring`, `ResolveRow`.
+- `internal/report/CLAUDE.md`: `report`, ledger, wrappers, freshness, docs, bg rows, `--accept`.
+- `internal/hooks/CLAUDE.md`: `hook pre-tool|post-tool|stop|session-start`, compact/resume block.
 - `internal/feedback/CLAUDE.md`: feedback store (`feedback.jsonl`, 4000-byte cut, `<id>.txt`).
-- `internal/executor/CLAUDE.md`: `status` (`sqlite3`), `send`, `model`, `menu`, fix-round rules, Antigravity limits.
-- `internal/gate/CLAUDE.md`: `gate`, `--record`, `review`, `critique`, agents, schema, base/regen merge, `Ship by gate`.
-- `internal/ship/CLAUDE.md`: `ship`, `--tasks`, `ship_merge`, PR text checks, `done`, `tasks`, `close`, `version`.
-- `internal/watch/CLAUDE.md`: `watch`, `take`, `remind`, `feedback` CLI, `ask`/`answer`/`reject`/`withdraw`/`questions`, `handover`.
-- `internal/digest/CLAUDE.md`: `digest`, `--triage`, `--plist`, refusals, work/personal boundary, fix-round table.
+- `internal/executor/CLAUDE.md`: `status` (`sqlite3`), `send`, `model`, `menu`, fix-rounds, agy limits.
+- `internal/gate/CLAUDE.md`: `gate`, `--record`, `review`, `critique`, agents, schema, merge, `Ship by gate`.
+- `internal/ship/CLAUDE.md`: `ship`, `--tasks`, `ship_merge`, PR checks, `done`, `tasks`, `close`, `version`.
+- `internal/watch/CLAUDE.md`: `watch`, `take`, `remind`, `feedback`, `ask`/`answer`/`reject`/`withdraw`/`questions`, `handover`.
+- `internal/digest/CLAUDE.md`: `digest`, `--triage`, `--plist`, refusals, work/personal, fix-rounds.
 - `scripts/ship/CLAUDE.md`: `bin/horde-ship` (`<pr>`, `--release`), `ghLine`/`ghJSON`, fake `gh`.

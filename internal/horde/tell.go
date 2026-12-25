@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/greenclaw/horde/internal/deck"
+	"github.com/greenclaw/horde/internal/mail"
 	"github.com/greenclaw/horde/internal/repo"
 	"github.com/greenclaw/horde/internal/report"
 	"github.com/greenclaw/horde/internal/ship"
@@ -55,8 +56,9 @@ func (p tellPlan) signed() string {
 // trailing \n or \r\n trimmed) or a message file (--message-file, repo.ReadCheckedFile under the main checkout) to one live
 // Claude session of the caller's own agent-deck profile or, with --profile, of another one: then every check of
 // borderRefusal comes first and each attempt is a row in tell.jsonl. The message key hashes caller id, target id and text
-// sha256 (same text replays for 7 days, including failures). It waits up to tellWait for landed, printing `tell: delivered
-// to <title>` or exit 1 with uncertain/failed (rerun checks without resending). A dispatcher runs it outside its sandbox
+// sha256. Untaken letters wait in the mailbox and rerunning the same command rings them again without sending twice;
+// taken letters with the same key return delivered without ringing again. It waits up to tellWait for landed, printing
+// `tell: delivered to <title>` or exit 1 with uncertain/failed. A dispatcher runs it outside its sandbox
 // (beckExcluded), where agent-deck can write its state. Never a task executor: executors get messages through horde send,
 // which keeps sends.jsonl and its checks.
 func runTell(args []string, stdout, stderr io.Writer) int {
@@ -161,12 +163,52 @@ func runTell(args []string, stdout, stderr io.Writer) int {
 	sent := make(chan string, 1) // the send_id, once agent-deck gave one
 	go func() {
 		sendID := p.sendID
-		if sendID == "" {
+		if sendID != "" && mail.IsMailID(sendID) {
+			// Crossing rerun for an existing mailbox letter: if still untaken, ring it again without asking the owner again.
+			if st, serr := mail.Status(p.to, sendID); serr == nil && st.State == "landed" {
+				sent <- sendID
+				done <- "delivered"
+				return
+			}
+			if _, rerr := mail.Ring(sendID); rerr != nil {
+				sent <- sendID
+				if st, serr := mail.Status(p.to, sendID); serr == nil && st.State == "landed" {
+					done <- "delivered"
+					return
+				} else if serr == nil && st.State == "failed" {
+					done <- "failed: " + repo.OneLine(rerr.Error(), 200)
+					return
+				}
+				done <- "uncertain (" + repo.OneLine(rerr.Error(), 200) + ")"
+				return
+			}
+		} else if sendID == "" {
 			var err error
-			sendID, err = deck.SendQueuedKey(deck.DeckSession{ID: p.target.ID, Title: p.target.Title, Tool: p.target.Tool, Profile: p.to}, p.signed(), key)
+			opts := mail.SendOptions{Sender: p.caller.Title, SenderID: p.caller.ID, SenderProfile: p.from}
+			sendID, err = mail.SendWithOptions(deck.DeckSession{ID: p.target.ID, Title: p.target.Title, Tool: p.target.Tool, Profile: p.to}, p.text, key, opts)
 			if err != nil {
-				// agent-deck may or may not have stored the key: a rerun replays the stored send or sends anew, either way once
-				done <- "uncertain (agent-deck session send: " + repo.OneLine(err.Error(), 200) + ")"
+				if sendID != "" {
+					sent <- sendID
+					// Check the letter state: a stop hook may have delivered it, or the last ring may be uncertain or failed.
+					if st, serr := mail.Status(p.to, sendID); serr == nil && st.State == "landed" {
+						done <- "delivered"
+						return
+					} else if serr == nil && st.State == "uncertain" {
+						why := st.Reason
+						if why == "" {
+							why = err.Error()
+						}
+						done <- "uncertain (" + repo.OneLine(why, 200) + ")"
+						return
+					} else if serr == nil && st.State == "failed" {
+						done <- "failed: " + repo.OneLine(err.Error(), 200)
+						return
+					}
+					done <- "uncertain (" + repo.OneLine(err.Error(), 200) + ")"
+					return
+				}
+				// mailbox could not store the letter: a rerun tries again safely
+				done <- "uncertain (mail send: " + repo.OneLine(err.Error(), 200) + ")"
 				return
 			}
 		}
@@ -202,12 +244,16 @@ func runTell(args []string, stdout, stderr io.Writer) int {
 	case result == "delivered":
 		fmt.Fprintf(stdout, "tell: delivered to %s\n", title)
 		return 0
+	case strings.HasPrefix(result, "failed") && (p.sendID == "" || mail.IsMailID(p.sendID)):
+		fmt.Fprintf(stdout, "tell: %s; the letter waits in the mailbox, rerun the same command to ring it again, it will not send twice\n", result)
 	case strings.HasPrefix(result, "failed"):
 		fmt.Fprintf(stdout, "tell: %s; the same text to this session replays this failure for 7 days (the send's key): change the text to retry\n", result)
+	case strings.HasPrefix(result, "uncertain (mail send:"):
+		fmt.Fprintf(stdout, "tell: %s; no letter was stored in the mailbox, rerun the same command to try again\n", result)
 	case p.crossing && p.sendID == "":
 		fmt.Fprintf(stdout, "tell: %s; the message may have been stored: rerun the same command to check, it will not send twice, but it runs every check again and, where a Yes is needed, asks the owner again; a No then does not recall this send\n", result)
 	default:
-		fmt.Fprintf(stdout, "tell: %s; rerun the same command to check, it will not send twice\n", result)
+		fmt.Fprintf(stdout, "tell: %s; the letter waits in the mailbox, rerun the same command to ring it again, it will not send twice\n", result)
 	}
 	return 1
 }
@@ -351,19 +397,21 @@ func tellList(profile string) ([]tellRow, error) {
 	return rows, err
 }
 
-// tellSettle waits up to wait for send-status to say landed or failed.
+// tellSettle waits up to wait for mail.Status (or agent-deck for legacy ids) to say landed or failed.
 func tellSettle(profile, sendID string, wait time.Duration) string {
 	if sendID == "" { // nothing to ask about; a rerun with the same key gets the send_id
 		return "uncertain (agent-deck gave no send_id)"
 	}
 	deadline := time.Now().Add(wait)
 	for {
-		st, err := deck.SendStatus(profile, sendID)
+		st, err := mail.Status(profile, sendID)
 		switch {
 		case err == nil && st.State == "landed":
 			return "delivered"
 		case err == nil && st.State == "failed":
 			return "failed: " + st.Reason
+		case err == nil && st.State == "uncertain" && st.Reason == "agent-deck gave no send_id":
+			return "uncertain (" + st.Reason + ")"
 		}
 		if !time.Now().Before(deadline) {
 			if err != nil {
@@ -458,7 +506,20 @@ func tellUnsettled(p tellPlan) (id string, maybeSent bool) {
 		}
 		at, _ := time.Parse(time.RFC3339, r["ts"]) // unreadable: long ago
 		switch {
-		case r["result"] == "delivered" || strings.HasPrefix(r["result"], "failed"):
+		case r["result"] == "delivered":
+			id, sentAt = "", time.Time{}
+		case strings.HasPrefix(r["result"], "failed"):
+			cand := id
+			if cand == "" {
+				cand = r["send_id"]
+			}
+			// Keep an hm- send_id across a failed row (taken or untaken): reruns either return delivered or ring it without asking again.
+			if mail.IsMailID(cand) {
+				if id != cand {
+					id, idAt = cand, at
+				}
+				break
+			}
 			id, sentAt = "", time.Time{}
 		case r["result"] == "sending":
 			sentAt = at

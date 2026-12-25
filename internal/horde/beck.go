@@ -120,7 +120,7 @@ func beckName(args []string, i int) (part string, next int, ok bool) {
 // (beckRefresh), which horde's ship and the documented update run; a running session takes them for certain after a restart.
 var beckExcluded = []string{
 	"horde report *", "horde ship *", "horde close *", "horde done *", "horde adopt *", "horde tasks *", "horde status *",
-	"horde send *", "horde take *", "horde feedback *", "horde remind *", "horde launch *", "horde spawn *", "horde allow *", "horde tell *", "horde digest *", "horde version",
+	"horde send *", "horde take *", "horde feedback *", "horde remind *", "horde launch *", "horde spawn *", "horde allow *", "horde tell *", "horde mail *", "horde digest *", "horde version",
 	"horde ask *", "horde answer *", "horde reject *", "horde withdraw *", "horde questions *", "horde questions",
 	"horde gate *", "horde critique *", "horde review *", "horde model *", "horde profile *", "horde menu *", "horde sync *", "horde sync", "horde docker *",
 	"agent-deck list *", "agent-deck session send *", "agent-deck session output *", "agent-deck session show *",
