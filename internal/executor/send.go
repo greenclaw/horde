@@ -33,14 +33,18 @@ const (
 	anywayFlag        = "--anyway"
 	sendUsage         = "usage: horde send [--keep-model] [--anyway] <task dir> <file> | <task dir> -m <text> | --pause <task dir>"
 	pauseText         = "Pause: finish the command you are running, then stop and report your state (last commit, what is done, what is left). Do not start new work until the lead answers."
+	busyResult        = "submitted: the executor is working; the letter waits in the mailbox and is read when its turn ends"
 	agyContinueHeader = "The task goes on; a message from the lead:"
 )
 
 // How long a queued send is asked about. agent-deck watches a typed message for two minutes before it settles it.
+// SendBusyAfter and SendBusyCheckEvery govern when horde send may stop waiting on a working executor's mailbox letter.
 var (
-	SendPollEvery = time.Second
-	SendPollLimit = 5 * time.Minute
-	SendNow       = time.Now
+	SendPollEvery      = time.Second
+	SendPollLimit      = 5 * time.Minute
+	SendBusyAfter      = 30 * time.Second
+	SendBusyCheckEvery = 10 * time.Second
+	SendNow            = time.Now
 )
 
 // SendRow is one line of sends.jsonl. at is, for a message horde send sent, when it was in front of the executor, when
@@ -68,7 +72,18 @@ func (r SendRow) Proven() bool {
 	return r.Result == "landed" || strings.HasPrefix(r.Result, "delivered")
 }
 
+// RunSend runs a send with the full SendPollLimit wait (used by horde gate and horde launch).
 func RunSend(args []string, stdout, stderr io.Writer) int {
+	return runSend(args, stdout, stderr, false)
+}
+
+// RunSendAllowBusy is RunSend for `horde send`: a mailbox letter whose last ring was delivered by horde itself
+// stops waiting after SendBusyAfter when the executor is live and working now, exiting 0 with busyResult.
+func RunSendAllowBusy(args []string, stdout, stderr io.Writer) int {
+	return runSend(args, stdout, stderr, true)
+}
+
+func runSend(args []string, stdout, stderr io.Writer, allowBusy bool) int {
 	var savedMsg string
 	if len(args) == 3 && args[1] == "-m" && !strings.HasPrefix(args[0], "-") {
 		task, text := args[0], args[2]
@@ -202,7 +217,20 @@ func RunSend(args []string, stdout, stderr io.Writer) int {
 					opts.LinePrefix = launchLinePrefix(dir)
 				}
 			}
-			row.Result, row.SendID, at, proven = sendAndProveOpts(sess, msg, opts)
+			var busyCheck func(string) bool
+			if allowBusy && !pause {
+				taskID, fallbackPath := filepath.Base(dir), meta.Path
+				busyCheck = func(sendID string) bool {
+					if !mail.RungByHorde(sendID) {
+						return false
+					}
+					if !sessionIsWorking(taskID, sess, fallbackPath) {
+						return false
+					}
+					return mail.RungByHorde(sendID)
+				}
+			}
+			row.Result, row.SendID, at, proven = sendAndProveOpts(sess, msg, opts, busyCheck)
 		}
 		to := "session " + sess.ID
 		if row.SendID != "" {
@@ -222,6 +250,9 @@ func RunSend(args []string, stdout, stderr io.Writer) int {
 					fmt.Fprintf(stderr, "send: warning: %v\n", err)
 				}
 			}
+		} else if row.Result == busyResult {
+			code = 0
+			fmt.Fprintf(stdout, "send: %s (%s)\n", row.Result, to)
 		} else if mail.IsMailID(row.SendID) {
 			fmt.Fprintf(stderr, "send: %s (%s); the letter waits in the mailbox, rerun `horde mail ring %s` to ring it again (it does nothing once read)\n", row.Result, to, row.SendID)
 		} else {
@@ -506,12 +537,29 @@ func findSendExecutor(dir string) (sendExecutor, error) {
 	return ex, nil
 }
 
-// sendAndProve delivers msg through the mailbox and asks mail.Status about it until the answer is final.
-func sendAndProve(s deck.DeckSession, msg string) (result, sendID string, at time.Time, proven bool) {
-	return sendAndProveOpts(s, msg, mail.SendOptions{})
+// sessionIsWorking reads the executor's state anew using horde status's own state rules (including Antigravity).
+func sessionIsWorking(taskID string, sess deck.DeckSession, fallbackPath string) bool {
+	row, err := readStatusProfileRow(sess)
+	if err != nil {
+		return false
+	}
+	row = deck.SettleError(row, func() (StatusProfileRow, error) { return readStatusProfileRow(sess) })
+	if row.Path == "" {
+		row.Path = fallbackPath
+	}
+	if row.Substate == "interactive-menu" {
+		return false
+	}
+	_, state := sessionState(taskID, row, nil)
+	return state == "running" || state == "working"
 }
 
-func sendAndProveOpts(s deck.DeckSession, msg string, opts mail.SendOptions) (result, sendID string, at time.Time, proven bool) {
+// sendAndProve delivers msg through the mailbox and asks mail.Status about it until the answer is final.
+func sendAndProve(s deck.DeckSession, msg string) (result, sendID string, at time.Time, proven bool) {
+	return sendAndProveOpts(s, msg, mail.SendOptions{}, nil)
+}
+
+func sendAndProveOpts(s deck.DeckSession, msg string, opts mail.SendOptions, busyCheck func(string) bool) (result, sendID string, at time.Time, proven bool) {
 	asked := time.Now().Truncate(time.Second) // a transcript may keep whole seconds
 	sendID, err := mail.SendWithOptions(s, msg, "", opts)
 	if err != nil {
@@ -545,7 +593,7 @@ func sendAndProveOpts(s deck.DeckSession, msg string, opts mail.SendOptions) (re
 		}
 		return "failed: " + e, sendID, at, false
 	}
-	return pollStatus(s.Profile, sendID, asked, mail.Status)
+	return pollStatus(s.Profile, sendID, asked, mail.Status, busyCheck)
 }
 
 // sendDirectQueuedAndProve queues msg (launch.txt, which does not go through the mailbox) through agent-deck directly.
@@ -555,14 +603,20 @@ func sendDirectQueuedAndProve(s deck.DeckSession, msg string) (result, sendID st
 	if err != nil {
 		return "failed: " + FoldLines(err.Error()), "", at, false
 	}
-	return pollStatus(s.Profile, sendID, asked, deck.SendStatus)
+	return pollStatus(s.Profile, sendID, asked, deck.SendStatus, nil)
 }
 
-func pollStatus(profile, sendID string, asked time.Time, statusFn func(string, string) (deck.SendState, error)) (result, id string, at time.Time, proven bool) {
-	var submitted time.Time
-	for deadline := time.Now().Add(SendPollLimit); ; time.Sleep(SendPollEvery) {
+func pollStatus(profile, sendID string, asked time.Time, statusFn func(string, string) (deck.SendState, error), busyCheck func(string) bool) (result, id string, at time.Time, proven bool) {
+	var submitted, nextBusyCheck time.Time
+	now := time.Now()
+	busyAt := now.Add(SendBusyAfter)
+	if !mail.IsMailID(sendID) {
+		busyCheck = nil
+	}
+	for deadline := now.Add(SendPollLimit); ; time.Sleep(SendPollEvery) {
 		st, err := statusFn(profile, sendID)
 		var exit *exec.ExitError
+		now = time.Now()
 		switch {
 		case err == nil && st.State == "landed":
 			if landed, perr := time.Parse(time.RFC3339, st.LandedAt); perr == nil && !landed.Before(asked) { // an earlier one is another message's
@@ -576,9 +630,17 @@ func pollStatus(profile, sendID string, asked time.Time, statusFn func(string, s
 			return strings.TrimSuffix(st.State+": "+FoldLines(st.Reason), ": "), sendID, at, false
 		case sendID == "" || errors.As(err, &exit) && exit.ExitCode() == 2: // no answer will come
 			return "uncertain: " + FoldLines(err.Error()), sendID, submitted, false
-		case time.Now().Before(deadline):
-			if err == nil && st.State == "submitted" && submitted.IsZero() {
-				submitted = time.Now()
+		case now.Before(deadline):
+			if err == nil && st.State == "submitted" {
+				if submitted.IsZero() {
+					submitted = now
+				}
+				if busyCheck != nil && !st.Settled && !now.Before(busyAt) && (nextBusyCheck.IsZero() || !now.Before(nextBusyCheck)) {
+					nextBusyCheck = now.Add(SendBusyCheckEvery)
+					if busyCheck(sendID) {
+						return busyResult, sendID, submitted, false
+					}
+				}
 			}
 		case err != nil:
 			return "uncertain: " + FoldLines(err.Error()), sendID, submitted, false
