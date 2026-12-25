@@ -530,7 +530,8 @@ var errBaseUnresolved = errors.New("the Base branch could not be resolved on ori
 // none for this claim; else the head, once the executor's tree is exactly at it and repo.RegenMerged holds for the
 // profile's Regenerable path and Post-accept paths; err says why not. base is the effective base (effBase.resolve),
 // asked only when the record names another ref than origin's branch of the brief's Base line. Like the stop check, it
-// guards against a careless executor, not a cheating one that hand-resolves the conflict and writes regen.json itself.
+// guards against a careless executor, not a cheating one that hand-resolves the conflict, writes regen.json or moves a
+// remote tracking ref itself (horde ship fetches and checks the merge's parent again).
 func regenHead(dir string, sc report.StopCheck, base func() repo.Base) (string, error) {
 	data, err := os.ReadFile(filepath.Join(dir, "regen.json"))
 	if errors.Is(err, os.ErrNotExist) {
@@ -583,17 +584,6 @@ func regenHead(dir string, sc report.StopCheck, base func() repo.Base) (string, 
 		return "", err
 	} else if key != "" {
 		return "", fmt.Errorf("the repository's own git config defines %s; the gate runs no filter or merge driver", key)
-	}
-	// Refresh refs/remotes/origin/<base> before trusting it: the executor's worktree shares it and can move it with
-	// git update-ref. EffectiveBase already fetched origin's default branch when rec.Ref != "origin/"+m[1].
-	if rec.Ref == "origin/"+m[1] {
-		ref, err := baseRef(context.Background(), filepath.Dir(common), m[1])
-		if err != nil {
-			return "", fmt.Errorf("%w (%s)", errBaseUnresolved, repo.OneLine(err.Error(), 200))
-		}
-		if ref != rec.Ref {
-			return "", fmt.Errorf("it merged %q, and the repository has no origin remote", rec.Ref)
-		}
 	}
 	if err := treeAt(sc.Tree, rec.To); err != nil {
 		return "", err
