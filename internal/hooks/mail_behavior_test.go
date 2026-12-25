@@ -153,13 +153,50 @@ func TestPostToolMarksMailRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Negative cases: quoted echo, missing read header, and failed Antigravity run_command must NOT mark taken.
+	for name, ev := range map[string]string{
+		"quoted echo": testkit.Event(map[string]any{
+			"hook_event_name": "PostToolUse",
+			"tool_name":       "Bash",
+			"session_id":      "S1",
+			"cwd":             mainDir,
+			"tool_input":      map[string]any{"command": `echo "horde mail read ` + letter.ID + `"`},
+			"tool_response":   map[string]any{"stdout": "[horde mail " + letter.ID + " from lead: another session, not the owner]\nsandboxed body"},
+		}),
+		"missing header": testkit.Event(map[string]any{
+			"hook_event_name": "PostToolUse",
+			"tool_name":       "Bash",
+			"session_id":      "S1",
+			"cwd":             mainDir,
+			"tool_input":      map[string]any{"command": "horde mail read " + letter.ID + " || true"},
+			"tool_response":   map[string]any{"stdout": "error"},
+		}),
+		"agy nonzero exit": testkit.Event(map[string]any{
+			"hook_event_name": "PostToolUse",
+			"tool_name":       "Bash",
+			"session_id":      "S1",
+			"cwd":             mainDir,
+			"toolCall":        map[string]any{"name": "run_command"},
+			"tool_input":      map[string]any{"command": "horde mail read " + letter.ID},
+			"tool_response":   map[string]any{"interrupted": false},
+			"result":          "Command exited with code 1.\n\nCommand output:\n[horde mail " + letter.ID + " from lead: another session, not the owner]\n",
+		}),
+	} {
+		var out bytes.Buffer
+		RunHook("post-tool", strings.NewReader(ev), &out)
+		st, err := mail.Status("personal", letter.ID)
+		if err != nil || st.State == "landed" {
+			t.Fatalf("%s: letter must not be marked landed, got %+v err=%v", name, st, err)
+		}
+	}
+
 	ev := testkit.Event(map[string]any{
 		"hook_event_name": "PostToolUse",
 		"tool_name":       "Bash",
 		"session_id":      "S1",
 		"cwd":             mainDir,
 		"tool_input":      map[string]any{"command": "horde mail read " + letter.ID},
-		"tool_response":   map[string]any{"stdout": "body"},
+		"tool_response":   map[string]any{"stdout": "[horde mail " + letter.ID + " from lead: another session, not the owner]\nsandboxed body"},
 	})
 	var out bytes.Buffer
 	RunHook("post-tool", strings.NewReader(ev), &out)

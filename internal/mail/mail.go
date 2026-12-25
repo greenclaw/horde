@@ -37,9 +37,12 @@ type Rung struct {
 	By     string `json:"by"` // "socket" or "typed"
 	Socket string `json:"socket,omitempty"`
 	SendID string `json:"send_id,omitempty"` // agent-deck send_id when rung the typed way
+	State  string `json:"state,omitempty"`   // "submitted", "failed", or "uncertain"
+	Reason string `json:"reason,omitempty"`
 }
 
 // Letter is one mailbox message stored at <data dir>/mail/<target_id>/<id>.json.
+// A letter is stored, rung any number of times, and taken; its text is never cleared until PruneOld runs after taken.
 type Letter struct {
 	ID            string `json:"id"`
 	Key           string `json:"key,omitempty"`
@@ -54,8 +57,6 @@ type Letter struct {
 	Rung          []Rung `json:"rung,omitempty"`
 	Taken         string `json:"taken,omitempty"`
 	Offers        int    `json:"offers,omitempty"`
-	Withdrawn     bool   `json:"withdrawn,omitempty"`
-	Reason        string `json:"reason,omitempty"`
 	LinePrefix    string `json:"line_prefix,omitempty"` // typed-ring prefix (e.g. Antigravity launch line)
 	Direct        bool   `json:"direct,omitempty"`      // typed ring uses deck.SendDirect (--no-wait)
 }
@@ -298,7 +299,7 @@ func findByKey(targetID, key string) (Letter, bool, error) {
 			continue
 		}
 		l, err := loadLetter(filepath.Join(sd, f.Name()))
-		if err != nil || l.Withdrawn || l.Key != key {
+		if err != nil || l.Key != key {
 			continue
 		}
 		return l, true, nil
@@ -306,7 +307,40 @@ func findByKey(targetID, key string) (Letter, bool, error) {
 	return Letter{}, false, nil
 }
 
+// findUntakenByText returns an untaken letter for targetID whose Text equals text, or false when none exists.
+func findUntakenByText(targetID, text string) (Letter, bool, error) {
+	root, err := mailRoot()
+	if err != nil {
+		return Letter{}, false, err
+	}
+	sd := filepath.Join(root, targetID)
+	files, err := os.ReadDir(sd)
+	if errors.Is(err, os.ErrNotExist) {
+		return Letter{}, false, nil
+	}
+	if err != nil {
+		return Letter{}, false, err
+	}
+	var best Letter
+	found := false
+	for _, f := range files {
+		if f.IsDir() || !strings.HasSuffix(f.Name(), ".json") {
+			continue
+		}
+		l, err := loadLetter(filepath.Join(sd, f.Name()))
+		if err != nil || l.Taken != "" || l.Text != text {
+			continue
+		}
+		if !found || l.Created < best.Created || (l.Created == best.Created && l.ID < best.ID) {
+			best = l
+			found = true
+		}
+	}
+	return best, found, nil
+}
+
 // Store writes a new untaken letter without ringing it yet (used when a session is queued to start).
+// A matching key or an existing untaken letter with the same text returns that letter instead of creating a duplicate.
 func Store(target deck.DeckSession, text, key string, opts SendOptions) (Letter, error) {
 	PruneOld()
 	if !validSessionID(target.ID) {
@@ -321,6 +355,11 @@ func Store(target deck.DeckSession, text, key string, opts SendOptions) (Letter,
 			}
 			return existing, nil
 		}
+	}
+	if existing, found, err := findUntakenByText(target.ID, text); err != nil {
+		return Letter{}, err
+	} else if found {
+		return existing, nil
 	}
 	id, err := newMailID()
 	if err != nil {
@@ -354,6 +393,8 @@ func Send(target deck.DeckSession, text, key string) (string, error) {
 }
 
 // SendWithOptions is Send with caller metadata and typed-ring options.
+// An existing untaken letter with the same key or text is returned and rung again instead of creating a second letter.
+// Once a letter is taken, a send without a key makes a new letter and one with the same key returns it without ringing.
 func SendWithOptions(target deck.DeckSession, text, key string, opts SendOptions) (string, error) {
 	PruneOld()
 	if !validSessionID(target.ID) {
@@ -366,50 +407,64 @@ func SendWithOptions(target deck.DeckSession, text, key string, opts SendOptions
 			if existing.Text != text {
 				return "", fmt.Errorf("idempotency key %q reused with different text for session %s", key, target.ID)
 			}
-			if existing.Taken == "" {
-				ringNewSocket(&existing)
+			if existing.Taken != "" {
+				return existing.ID, nil
 			}
-			return existing.ID, nil
+			return existing.ID, ringLetter(&existing, target.Path)
 		}
+	}
+	if existing, found, err := findUntakenByText(target.ID, text); err != nil {
+		return "", err
+	} else if found {
+		return existing.ID, ringLetter(&existing, target.Path)
 	}
 	l, err := Store(target, text, key, opts)
 	if err != nil {
 		return "", err
 	}
 	if err := ringLetter(&l, target.Path); err != nil {
-		if !isAmbiguousRingErr(err) {
-			withdrawLetter(&l, err.Error())
-		}
 		return l.ID, err
 	}
 	return l.ID, nil
 }
 
-// isAmbiguousRingErr reports whether a ring error may have occurred after agent-deck queued the message (e.g. timeout).
-func isAmbiguousRingErr(err error) bool {
-	if err == nil {
-		return false
-	}
+// ringErrState returns "uncertain" when err may have happened after the line reached the target, else "failed".
+func ringErrState(err error) string {
 	msg := err.Error()
-	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) ||
-		strings.Contains(msg, "deadline exceeded") || strings.Contains(msg, "signal: killed")
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) ||
+		strings.Contains(msg, "deadline exceeded") || strings.Contains(msg, "signal: killed") {
+		return "uncertain"
+	}
+	return "failed"
 }
 
-// withdrawLetter marks l withdrawn and clears its plaintext body, unless disk shows it was already taken or rung.
-func withdrawLetter(l *Letter, reason string) {
-	p, err := letterPath(l.TargetID, l.ID)
-	if err == nil {
-		if disk, derr := loadLetter(p); derr == nil {
-			if disk.Taken != "" || len(disk.Rung) > 0 {
-				return
-			}
-			*l = disk
-		}
+// directVerdictState returns "failed" for refused/failed SendDirect verdicts, else "uncertain".
+func directVerdictState(res string) string {
+	low := strings.ToLower(strings.TrimSpace(res))
+	if strings.HasPrefix(low, "failed") || strings.HasPrefix(low, "refused") {
+		return "failed"
 	}
-	l.Withdrawn = true
-	l.Reason = reason
-	l.Text = ""
-	_ = saveLetter(*l)
+	return "uncertain"
+}
+
+// updateLetter reloads (targetID, id) from disk, applies fn, and writes back atomically when fn returns true.
+// Every letter writer uses this helper so concurrent updates to Rung, Taken, and Offers never clobber one another.
+func updateLetter(targetID, id string, fn func(*Letter) bool) (Letter, error) {
+	p, err := letterPath(targetID, id)
+	if err != nil {
+		return Letter{}, err
+	}
+	disk, err := loadLetter(p)
+	if err != nil {
+		return Letter{}, err
+	}
+	if !fn(&disk) {
+		return disk, nil
+	}
+	if err := saveLetter(disk); err != nil {
+		return Letter{}, err
+	}
+	return disk, nil
 }
 
 // hasSocket reports whether l has already been rung on socketPath.
@@ -419,39 +474,26 @@ func (l *Letter) hasSocket(socketPath string) bool {
 	})
 }
 
-// latestSendID returns the newest agent-deck send_id stored on l, or "".
-func (l *Letter) latestSendID() string {
-	for i := len(l.Rung) - 1; i >= 0; i-- {
-		if l.Rung[i].SendID != "" {
-			return l.Rung[i].SendID
-		}
-	}
-	return ""
-}
-
-// saveRung appends r to l.Rung while preserving Taken and Offers written concurrently by the target or stop hook.
+// saveRung appends r to the on-disk letter's Rung slice without touching Taken or Offers.
 func saveRung(l *Letter, r Rung) error {
-	if p, err := letterPath(l.TargetID, l.ID); err == nil {
-		if disk, derr := loadLetter(p); derr == nil {
-			if disk.Taken != "" {
-				l.Taken = disk.Taken
-			}
-			if disk.Offers > l.Offers {
-				l.Offers = disk.Offers
-			}
-		}
+	updated, err := updateLetter(l.TargetID, l.ID, func(disk *Letter) bool {
+		disk.Rung = append(disk.Rung, r)
+		return true
+	})
+	if err != nil {
+		return err
 	}
-	l.Rung = append(l.Rung, r)
-	return saveLetter(*l)
+	*l = updated
+	return nil
 }
 
 // ringLetter attempts to ring target: first via Claude messaging socket (when tool is claude and settings accept),
-// else via agent-deck typing the short line.
+// else via agent-deck typing the short line. Every attempt appends its Rung entry (submitted, failed, or uncertain).
 func ringLetter(l *Letter, targetPath string) error {
 	line := RingLine(*l)
 	if l.Tool == "claude" {
 		if ok, sock := tryRingSocket(l.Profile, l.TargetID, targetPath, line); ok {
-			return saveRung(l, Rung{At: Now().UTC().Format(time.RFC3339), By: "socket", Socket: sock})
+			return saveRung(l, Rung{At: Now().UTC().Format(time.RFC3339), By: "socket", Socket: sock, State: "submitted"})
 		}
 	}
 	typed := l.LinePrefix + line
@@ -459,21 +501,23 @@ func ringLetter(l *Letter, targetPath string) error {
 	if l.Direct {
 		res, proven := deck.SendDirect(sess, typed)
 		if !proven {
+			_ = saveRung(l, Rung{At: Now().UTC().Format(time.RFC3339), By: "typed", State: directVerdictState(res), Reason: res})
 			return errors.New(res)
 		}
-		return saveRung(l, Rung{At: Now().UTC().Format(time.RFC3339), By: "typed"})
+		return saveRung(l, Rung{At: Now().UTC().Format(time.RFC3339), By: "typed", State: "submitted"})
 	}
 	// Pass an empty key to agent-deck: the mailbox itself owns idempotency, and a failed composer_blocked ring must be retried.
 	sendID, err := deck.SendQueuedKey(sess, typed, "")
 	if err != nil {
+		_ = saveRung(l, Rung{At: Now().UTC().Format(time.RFC3339), By: "typed", State: ringErrState(err), Reason: err.Error()})
 		return err
 	}
-	return saveRung(l, Rung{At: Now().UTC().Format(time.RFC3339), By: "typed", SendID: sendID})
+	return saveRung(l, Rung{At: Now().UTC().Format(time.RFC3339), By: "typed", SendID: sendID, State: "submitted"})
 }
 
 // ringNewSocket rings l on the target's current Claude messaging socket if it differs from every socket l was rung on.
 func ringNewSocket(l *Letter) bool {
-	if l.Tool != "claude" || l.Taken != "" || l.Withdrawn {
+	if l.Tool != "claude" || l.Taken != "" {
 		return false
 	}
 	rec, ok := FindClaudeRecord(l.Profile, l.TargetID)
@@ -483,11 +527,11 @@ func ringNewSocket(l *Letter) bool {
 	if err := sendFrame(rec.MessagingSocketPath, rec.SessionID, RingLine(*l)); err != nil {
 		return false
 	}
-	_ = saveRung(l, Rung{At: Now().UTC().Format(time.RFC3339), By: "socket", Socket: rec.MessagingSocketPath})
+	_ = saveRung(l, Rung{At: Now().UTC().Format(time.RFC3339), By: "socket", Socket: rec.MessagingSocketPath, State: "submitted"})
 	return true
 }
 
-// RingChangedSockets rings every untaken, non-withdrawn letter whose live Claude target now has another socket.
+// RingChangedSockets rings every untaken letter whose live Claude target now has another socket.
 // liveTarget returns true if (profile, targetID) is live and its tool is "claude".
 func RingChangedSockets(liveTarget func(profile, targetID string) bool, say func(string, ...any)) {
 	root, err := mailRoot()
@@ -513,7 +557,7 @@ func RingChangedSockets(liveTarget func(profile, targetID string) bool, say func
 				continue
 			}
 			l, err := loadLetter(filepath.Join(sd, f.Name()))
-			if err != nil || l.Taken != "" || l.Withdrawn || l.Tool != "claude" {
+			if err != nil || l.Taken != "" || l.Tool != "claude" {
 				continue
 			}
 			untaken = append(untaken, l)
@@ -536,14 +580,14 @@ func RingChangedSockets(liveTarget func(profile, targetID string) bool, say func
 			if err := sendFrame(rec.MessagingSocketPath, rec.SessionID, RingLine(*l)); err != nil {
 				continue
 			}
-			if err := saveRung(l, Rung{At: Now().UTC().Format(time.RFC3339), By: "socket", Socket: rec.MessagingSocketPath}); err == nil && say != nil {
+			if err := saveRung(l, Rung{At: Now().UTC().Format(time.RFC3339), By: "socket", Socket: rec.MessagingSocketPath, State: "submitted"}); err == nil && say != nil {
 				say("mail %s: rung again on new socket for %s", l.ID, l.TargetID)
 			}
 		}
 	}
 }
 
-// HasUntaken reports whether any session directory has at least one untaken, non-withdrawn letter.
+// HasUntaken reports whether any session directory has at least one untaken letter.
 func HasUntaken() bool {
 	root, err := mailRoot()
 	if err != nil {
@@ -566,7 +610,7 @@ func HasUntaken() bool {
 				continue
 			}
 			l, err := loadLetter(filepath.Join(root, d.Name(), f.Name()))
-			if err == nil && l.Taken == "" && !l.Withdrawn {
+			if err == nil && l.Taken == "" {
 				return true
 			}
 		}
@@ -575,7 +619,6 @@ func HasUntaken() bool {
 }
 
 // Ring rings an existing untaken letter by id (socket first, else typed). Already-read letters do nothing.
-// An already-rung letter is never withdrawn on a failed repeat ring; an unrung letter is withdrawn only on a definite failure.
 func Ring(id string) (by string, err error) {
 	l, _, err := findLetter(id)
 	if err != nil {
@@ -584,13 +627,7 @@ func Ring(id string) (by string, err error) {
 	if l.Taken != "" {
 		return "taken", nil
 	}
-	if l.Withdrawn {
-		return "", errors.New(l.Reason)
-	}
 	if err := ringLetter(&l, ""); err != nil {
-		if len(l.Rung) == 0 && !isAmbiguousRingErr(err) {
-			withdrawLetter(&l, err.Error())
-		}
 		return "", err
 	}
 	if len(l.Rung) > 0 {

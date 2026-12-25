@@ -12,6 +12,7 @@ import (
 )
 
 // Status reports delivery state in deck.SendState terms. IDs without the hm- prefix are asked from agent-deck.
+// A taken letter always reports landed (even after a failed ring); an untaken letter's state comes from its last ring.
 func Status(profile, id string) (deck.SendState, error) {
 	if !IsMailID(id) {
 		return deck.SendStatus(profile, id)
@@ -27,38 +28,48 @@ func Status(profile, id string) (deck.SendState, error) {
 	if l.Taken != "" {
 		return deck.SendState{State: "landed", LandedAt: l.Taken, Settled: true}, nil
 	}
-	if l.Withdrawn {
-		return deck.SendState{State: "failed", Reason: l.Reason, Settled: true}, nil
+	if len(l.Rung) == 0 {
+		return deck.SendState{State: "queued", Settled: false}, nil
 	}
-	if sendID := l.latestSendID(); sendID != "" && len(l.Rung) > 0 && l.Rung[len(l.Rung)-1].By == "typed" && l.Rung[len(l.Rung)-1].SendID == sendID {
+	last := l.Rung[len(l.Rung)-1]
+	if last.State == "failed" {
+		return deck.SendState{State: "failed", Reason: last.Reason, Settled: true}, nil
+	}
+	if last.State == "uncertain" {
+		return deck.SendState{State: "uncertain", Reason: last.Reason, Settled: false}, nil
+	}
+	if last.By == "typed" && !l.Direct && last.SendID == "" {
+		return deck.SendState{State: "uncertain", Reason: "agent-deck gave no send_id", Settled: false}, nil
+	}
+	if last.By == "typed" && last.SendID != "" {
 		prof := l.Profile
 		if prof == "" {
 			prof = profile
 		}
-		dst, derr := deck.SendStatus(prof, sendID)
+		dst, derr := deck.SendStatus(prof, last.SendID)
 		if derr != nil {
 			return deck.SendState{}, derr
 		}
 		if dst.State == "failed" {
-			// Re-load from disk before withdrawing: the target may have read the letter or been rung on a socket meanwhile.
-			if p, perr := letterPath(l.TargetID, l.ID); perr == nil {
-				if disk, loadErr := loadLetter(p); loadErr == nil {
-					if disk.Taken != "" {
-						return deck.SendState{State: "landed", LandedAt: disk.Taken, Settled: true}, nil
-					}
-					if disk.Withdrawn {
-						return deck.SendState{State: "failed", Reason: disk.Reason, Settled: true}, nil
-					}
-					if len(disk.Rung) == 0 || disk.Rung[len(disk.Rung)-1].By != "typed" || disk.Rung[len(disk.Rung)-1].SendID != sendID {
-						return deck.SendState{State: "submitted", Settled: false}, nil
-					}
-					l = disk
+			// Reload before recording the failed verdict: only update this rung if it is still the last rung and untaken.
+			updated, _ := updateLetter(l.TargetID, l.ID, func(disk *Letter) bool {
+				if disk.Taken != "" || len(disk.Rung) == 0 {
+					return false
 				}
+				idx := len(disk.Rung) - 1
+				if disk.Rung[idx].By != "typed" || disk.Rung[idx].SendID != last.SendID {
+					return false
+				}
+				disk.Rung[idx].State = "failed"
+				disk.Rung[idx].Reason = dst.Reason
+				return true
+			})
+			if updated.Taken != "" {
+				return deck.SendState{State: "landed", LandedAt: updated.Taken, Settled: true}, nil
 			}
-			l.Withdrawn = true
-			l.Reason = dst.Reason
-			l.Text = ""
-			_ = saveLetter(l)
+			if len(updated.Rung) > 0 && (updated.Rung[len(updated.Rung)-1].By != "typed" || updated.Rung[len(updated.Rung)-1].SendID != last.SendID) {
+				return deck.SendState{State: "submitted", Settled: false}, nil
+			}
 			return deck.SendState{State: "failed", Reason: dst.Reason, Settled: true}, nil
 		}
 		if dst.State == "uncertain" {
@@ -67,12 +78,6 @@ func Status(profile, id string) (deck.SendState, error) {
 		if dst.State != "landed" && dst.Settled {
 			return deck.SendState{State: "submitted", Reason: dst.Reason, Settled: true}, nil
 		}
-	}
-	if len(l.Rung) == 0 {
-		return deck.SendState{State: "queued", Settled: false}, nil
-	}
-	if last := l.Rung[len(l.Rung)-1]; last.By == "typed" && !l.Direct && last.SendID == "" {
-		return deck.SendState{State: "uncertain", Reason: "agent-deck gave no send_id", Settled: false}, nil
 	}
 	return deck.SendState{State: "submitted", Settled: false}, nil
 }
@@ -93,8 +98,14 @@ func ResolveRow(sendID, result string, at time.Time) (string, time.Time) {
 		}
 		return "landed", at
 	}
-	if l.Withdrawn {
-		return strings.TrimSuffix("failed: "+l.Reason, ": "), at
+	if len(l.Rung) > 0 {
+		last := l.Rung[len(l.Rung)-1]
+		switch last.State {
+		case "failed":
+			return strings.TrimSuffix("failed: "+last.Reason, ": "), at
+		case "uncertain":
+			return strings.TrimSuffix("uncertain: "+last.Reason, ": "), at
+		}
 	}
 	return "submitted", at
 }
@@ -111,7 +122,7 @@ func MarkTakenFromHook(sessionID, id, evSessionID string) {
 		return
 	}
 	l, err := loadLetter(path)
-	if err != nil || l.Withdrawn || l.Taken != "" {
+	if err != nil || l.Taken != "" {
 		return
 	}
 	if sockEnv := os.Getenv("CLAUDE_CODE_MESSAGING_SOCKET"); sockEnv != "" && l.Tool == "claude" {
@@ -126,11 +137,16 @@ func MarkTakenFromHook(sessionID, id, evSessionID string) {
 			return
 		}
 	}
-	l.Taken = Now().UTC().Format(time.RFC3339)
-	_ = saveLetter(l)
+	_, _ = updateLetter(sessionID, id, func(disk *Letter) bool {
+		if disk.Taken != "" {
+			return false
+		}
+		disk.Taken = Now().UTC().Format(time.RFC3339)
+		return true
+	})
 }
 
-// OfferNext returns the ring line of the oldest untaken, non-withdrawn letter for sessionID that has been offered fewer
+// OfferNext returns the ring line of the oldest untaken letter for sessionID that has been offered fewer
 // than MaxStopOffers times, incrementing its offer count. For Claude targets, evSessionID must equal the sessionId in
 // the target's live cli record (nested runs inherit AGENTDECK_INSTANCE_ID). Unreadable letters are silently skipped.
 func OfferNext(sessionID, evSessionID string) string {
@@ -152,7 +168,7 @@ func OfferNext(sessionID, evSessionID string) string {
 			continue
 		}
 		l, err := loadLetter(filepath.Join(sd, f.Name()))
-		if err != nil || l.Taken != "" || l.Withdrawn || l.Offers >= MaxStopOffers {
+		if err != nil || l.Taken != "" || l.Offers >= MaxStopOffers {
 			continue
 		}
 		candidates = append(candidates, l)
@@ -178,11 +194,22 @@ func OfferNext(sessionID, evSessionID string) string {
 				continue
 			}
 		}
-		l.Offers++
-		if err := saveLetter(l); err != nil {
+		offered := false
+		updated, err := updateLetter(sessionID, l.ID, func(disk *Letter) bool {
+			if disk.Taken != "" || disk.Offers >= MaxStopOffers {
+				return false
+			}
+			disk.Offers++
+			offered = true
+			return true
+		})
+		if err != nil {
 			return "" // never block if we cannot record the offer
 		}
-		return RingLine(l)
+		if !offered {
+			continue
+		}
+		return RingLine(updated)
 	}
 	return ""
 }

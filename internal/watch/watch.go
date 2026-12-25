@@ -813,6 +813,21 @@ func offerAll(main string, open []watchEvent, claims map[string]takeClaim, execs
 		now := time.Now()
 		sendID, err := mail.Send(s, watchMessage(due), "")
 		if err != nil {
+			if sendID != "" {
+				if st, serr := mail.Status(s.Profile, sendID); serr != nil || st.State != "failed" {
+					// The letter stays live and its last ring is not definitively failed: track it so watch never sends a duplicate.
+					warn("send to %s (%s, profile %s) uncertain (kept as %s): %v", s.ID, s.Title, s.Profile, sendID, err)
+					queued++
+					state.Sends = append(state.Sends, queuedSend{Session: s.ID, Profile: s.Profile, SendID: sendID, At: now, Events: ids})
+					for _, id := range ids {
+						o := state.track(id, s.ID)
+						o.Offered, o.Retry = now, false
+						rememberTask(id)
+						offered[id] = true
+					}
+					continue
+				}
+			}
 			warn("send to %s (%s, profile %s) failed: %v", s.ID, s.Title, s.Profile, err)
 			for _, id := range ids {
 				state.track(id, s.ID)

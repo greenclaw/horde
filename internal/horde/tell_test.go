@@ -97,7 +97,7 @@ func TestTellUncertain(t *testing.T) {
 	testkit.Write(t, filepath.Join(fake, "state"), "queued")
 	var out, errb bytes.Buffer
 	code := run([]string{"tell", "peer", "--message-file", msg}, &out, &errb)
-	if code != 1 || !strings.Contains(out.String(), "tell: uncertain (submitted); rerun the same command to check, it will not send twice") {
+	if code != 1 || !strings.Contains(out.String(), "tell: uncertain (submitted); the letter waits in the mailbox, rerun the same command to ring it again, it will not send twice") {
 		t.Errorf("exit %d: %s%s", code, out.String(), errb.String())
 	}
 }
@@ -119,7 +119,7 @@ func TestTellFailedNamesTheKey(t *testing.T) {
 	testkit.Write(t, filepath.Join(fake, "state"), "failed")
 	var out, errb bytes.Buffer
 	code := run([]string{"tell", "peer", "--message-file", msg}, &out, &errb)
-	if code != 1 || !strings.Contains(out.String(), "tell: failed") || !strings.Contains(out.String(), "change the text to retry") {
+	if code != 1 || !strings.Contains(out.String(), "tell: failed") || !strings.Contains(out.String(), "the letter waits in the mailbox, rerun the same command to ring it again, it will not send twice") || strings.Contains(out.String(), "replays this failure") {
 		t.Errorf("exit %d: %s%s", code, out.String(), errb.String())
 	}
 }
@@ -139,13 +139,13 @@ func TestTellBoundsAHungAgentDeck(t *testing.T) {
 	}
 }
 
-// a failed ring command withdraws the mailbox letter: tell answers failed
+// a failed ring command leaves the mailbox letter waiting: tell answers failed without stale replay advice
 func TestTellSendCommandFailureIsUncertain(t *testing.T) {
 	_, _, msg := tellFake(t)
 	t.Setenv("FAKE_SENDFAIL", "1")
 	var out, errb bytes.Buffer
 	code := run([]string{"tell", "peer", "--message-file", msg}, &out, &errb)
-	if code != 1 || !strings.Contains(out.String(), "tell: failed: ") {
+	if code != 1 || !strings.Contains(out.String(), "tell: failed: ") || !strings.Contains(out.String(), "waits in the mailbox") || strings.Contains(out.String(), "replays") {
 		t.Errorf("exit %d: %s%s", code, out.String(), errb.String())
 	}
 }

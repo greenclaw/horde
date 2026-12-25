@@ -224,6 +224,7 @@ func openWork(taskDir string, sc report.StopCheck, hasSC bool, scPath string, wa
 		if err != nil {
 			continue
 		}
+		r.Result, at = mail.ResolveRow(r.SendID, r.Result, at)
 		switch {
 		case strings.HasPrefix(r.Result, "refused") || strings.HasPrefix(r.Result, "failed"):
 		case r.Kind == "message":

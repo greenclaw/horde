@@ -26,7 +26,7 @@ type deckRig struct {
 	t               *testing.T
 	main, wt        string
 	home, fake, bin string
-	seenMail        map[string]map[string]mail.Letter // sessionID -> letterID -> snapshot before withdrawal clears Text
+	seenMail        map[string]map[string]mail.Letter // sessionID -> letterID -> snapshot of rung letter
 }
 
 type fakeSession struct{ id, profile, path, status string }
@@ -224,7 +224,7 @@ func (r *deckRig) simulateMailReads() {
 				continue
 			}
 			var l mail.Letter
-			if json.Unmarshal(b, &l) != nil || l.Taken != "" || l.Withdrawn {
+			if json.Unmarshal(b, &l) != nil || l.Taken != "" || len(l.Rung) == 0 || l.Rung[len(l.Rung)-1].State == "failed" || l.Rung[len(l.Rung)-1].State == "uncertain" {
 				continue
 			}
 			l.Taken = time.Now().UTC().Format(time.RFC3339)
@@ -263,7 +263,11 @@ func (r *deckRig) sent(id string) string {
 		})
 		var b strings.Builder
 		for _, l := range ls {
-			b.WriteString(l.Text)
+			for _, rg := range l.Rung {
+				if rg.SendID != "" || rg.By == "socket" {
+					b.WriteString(l.Text)
+				}
+			}
 		}
 		return b.String()
 	}

@@ -297,8 +297,26 @@ func TestEmptyKeyMakesTwoLettersAndKeyReuses(t *testing.T) {
 	e.writeRows(t, `[{"id":"tgt-1","title":"target","tool":"kimi","status":"idle","status_source":"live"}]`)
 	target := deck.DeckSession{ID: "tgt-1", Profile: "personal", Tool: "kimi"}
 
+	// While untaken, same text with empty key reuses the letter and rings it again.
 	id1, err := Send(target, "same words", "")
 	if err != nil {
+		t.Fatal(err)
+	}
+	idSame, err := Send(target, "same words", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id1 != idSame {
+		t.Fatalf("untaken empty-key resend gave different ids: %q vs %q", id1, idSame)
+	}
+	if l, _, _ := findLetter(id1); len(l.Rung) != 2 {
+		t.Fatalf("expected untaken resend to ring again, got %d rungs", len(l.Rung))
+	}
+	// Once taken, empty key makes a new letter.
+	if _, err := updateLetter("tgt-1", id1, func(disk *Letter) bool {
+		disk.Taken = Now().UTC().Format(time.RFC3339)
+		return true
+	}); err != nil {
 		t.Fatal(err)
 	}
 	id2, err := Send(target, "same words", "")
@@ -306,7 +324,7 @@ func TestEmptyKeyMakesTwoLettersAndKeyReuses(t *testing.T) {
 		t.Fatal(err)
 	}
 	if id1 == id2 {
-		t.Fatalf("empty key reused letter id %q", id1)
+		t.Fatalf("empty key reused taken letter id %q", id1)
 	}
 
 	k1, err := Send(target, "keyed", "my-key")
@@ -412,7 +430,7 @@ func fileExists(p string) bool {
 	return err == nil
 }
 
-func TestTypedStatusFailedWithdrawsLetter(t *testing.T) {
+func TestTypedStatusFailedKeepsLetterReadable(t *testing.T) {
 	e := setupEnv(t)
 	e.writeRows(t, `[{"id":"tgt-1","title":"target","tool":"kimi","status":"idle","status_source":"live"}]`)
 	target := deck.DeckSession{ID: "tgt-1", Profile: "personal", Tool: "kimi"}
@@ -425,14 +443,15 @@ func TestTypedStatusFailedWithdrawsLetter(t *testing.T) {
 	if err != nil || st.State != "failed" || st.Reason != "composer_blocked" {
 		t.Fatalf("Status = %+v, err=%v", st, err)
 	}
-	// Withdrawn letter can no longer be read or offered.
+	// Letter stays intact and readable; once read, Status reports landed even after the failed ring.
 	t.Setenv("AGENTDECK_INSTANCE_ID", "tgt-1")
 	var out, errb bytes.Buffer
-	if code := RunMail([]string{"read", id}, &out, &errb); code == 0 {
-		t.Fatalf("withdrawn letter should refuse read")
+	if code := RunMail([]string{"read", id}, &out, &errb); code != 0 || !strings.Contains(out.String(), "hello") {
+		t.Fatalf("letter should stay readable after failed ring: code=%d out=%q err=%q", code, out.String(), errb.String())
 	}
-	if line := OfferNext("tgt-1", ""); line != "" {
-		t.Fatalf("withdrawn letter should not be offered: %q", line)
+	st, err = Status("personal", id)
+	if err != nil || st.State != "landed" {
+		t.Fatalf("Status after read = %+v err=%v, want landed", st, err)
 	}
 }
 
@@ -514,7 +533,7 @@ func jsonInt(n int) string {
 	return string(b)
 }
 
-func TestRepeatRingFailureDoesNotWithdraw(t *testing.T) {
+func TestRepeatRingFailureKeepsLetterAndRecordsState(t *testing.T) {
 	e := setupEnv(t)
 	e.writeRows(t, `[{"id":"tgt-1","title":"target","tool":"kimi","status":"idle","status_source":"live"}]`)
 	target := deck.DeckSession{ID: "tgt-1", Profile: "personal", Tool: "kimi"}
@@ -527,26 +546,40 @@ func TestRepeatRingFailureDoesNotWithdraw(t *testing.T) {
 		t.Fatal("expected repeat Ring to return error")
 	}
 	l, _, err := findLetter(id)
-	if err != nil || l.Withdrawn || l.Text != "keep this body" {
-		t.Fatalf("repeat Ring failure withdrew or altered letter: %+v err=%v", l, err)
+	if err != nil || l.Text != "keep this body" || len(l.Rung) != 2 || l.Rung[1].State != "failed" {
+		t.Fatalf("repeat Ring failure altered letter wrongly: %+v err=%v", l, err)
+	}
+	if st, serr := Status("personal", id); serr != nil || st.State != "failed" {
+		t.Fatalf("Status after failed repeat ring = %+v err=%v, want failed", st, serr)
 	}
 }
 
-func TestWithdrawClearsPlaintext(t *testing.T) {
+func TestUntakenSameTextReusesLetterAndKeepsTextOnFailure(t *testing.T) {
 	e := setupEnv(t)
 	e.writeRows(t, `[{"id":"tgt-1","title":"target","tool":"kimi","status":"idle","status_source":"live"}]`)
+	target := deck.DeckSession{ID: "tgt-1", Profile: "personal", Tool: "kimi"}
 	t.Setenv("FAKE_SEND_FAIL", "1")
-	id, err := Send(deck.DeckSession{ID: "tgt-1", Profile: "personal", Tool: "kimi"}, "top-secret-token", "")
+	id1, err := Send(target, "top-secret-token", "")
 	if err == nil {
-		t.Fatal("expected definite send failure")
+		t.Fatal("expected send failure")
 	}
-	l, _, lerr := findLetter(id)
-	if lerr != nil || !l.Withdrawn || l.Text != "" {
-		t.Fatalf("expected withdrawn letter with cleared text, got %+v err=%v", l, lerr)
+	l, _, lerr := findLetter(id1)
+	if lerr != nil || l.Text != "top-secret-token" || len(l.Rung) != 1 || l.Rung[0].State != "failed" {
+		t.Fatalf("expected failed rung with text preserved, got %+v err=%v", l, lerr)
+	}
+	// Repeat send without key reuses the same untaken letter and rings it again.
+	t.Setenv("FAKE_SEND_FAIL", "")
+	id2, err := Send(target, "top-secret-token", "")
+	if err != nil || id2 != id1 {
+		t.Fatalf("repeat Send = (%q, %v), want (%q, nil)", id2, err, id1)
+	}
+	l, _, _ = findLetter(id1)
+	if len(l.Rung) != 2 || l.Rung[1].State != "submitted" {
+		t.Fatalf("expected 2 rungs with latest submitted, got %+v", l.Rung)
 	}
 }
 
-func TestStatusFailedReloadsBeforeWithdraw(t *testing.T) {
+func TestStatusFailedReloadsBeforeMarkingRung(t *testing.T) {
 	t.Run("preserves concurrent taken", func(t *testing.T) {
 		e := setupEnv(t)
 		e.writeRows(t, `[{"id":"tgt-1","title":"target","tool":"kimi","status":"idle","status_source":"live"}]`)
@@ -565,12 +598,12 @@ func TestStatusFailedReloadsBeforeWithdraw(t *testing.T) {
 		if err != nil || st.State != "landed" || st.LandedAt != "2026-12-25T15:00:00Z" {
 			t.Fatalf("Status = %+v err=%v, want landed", st, err)
 		}
-		if l, _, _ := findLetter(id); l.Withdrawn || l.Taken == "" {
-			t.Fatalf("letter clobbered: %+v", l)
+		if l, _, _ := findLetter(id); l.Taken == "" {
+			t.Fatalf("letter taken erased: %+v", l)
 		}
 	})
 
-	t.Run("skips withdraw after newer socket rung", func(t *testing.T) {
+	t.Run("skips marking old rung after newer socket rung", func(t *testing.T) {
 		e := setupEnv(t)
 		e.writeRows(t, `[{"id":"tgt-1","title":"target","tool":"claude","status":"idle","status_source":"live"}]`)
 		id, err := Send(deck.DeckSession{ID: "tgt-1", Profile: "personal", Tool: "claude"}, "body", "")
@@ -578,7 +611,7 @@ func TestStatusFailedReloadsBeforeWithdraw(t *testing.T) {
 			t.Fatal(err)
 		}
 		l, _, _ := findLetter(id)
-		if err := saveRung(&l, Rung{At: Now().UTC().Format(time.RFC3339), By: "socket", Socket: "/tmp/new.sock"}); err != nil {
+		if err := saveRung(&l, Rung{At: Now().UTC().Format(time.RFC3339), By: "socket", Socket: "/tmp/new.sock", State: "submitted"}); err != nil {
 			t.Fatal(err)
 		}
 		testkit.Write(t, filepath.Join(e.fakeDir, "status.json"), `{"state":"failed","reason":"old typed"}`)
@@ -586,8 +619,8 @@ func TestStatusFailedReloadsBeforeWithdraw(t *testing.T) {
 		if err != nil || st.State != "submitted" {
 			t.Fatalf("Status = %+v err=%v, want submitted", st, err)
 		}
-		if l, _, _ := findLetter(id); l.Withdrawn || l.Text != "body" {
-			t.Fatalf("letter wrongly withdrawn: %+v", l)
+		if l, _, _ := findLetter(id); l.Text != "body" || l.Rung[len(l.Rung)-1].State != "submitted" {
+			t.Fatalf("newer socket rung clobbered: %+v", l)
 		}
 	})
 }
@@ -618,5 +651,83 @@ func TestProjectLocalHoldBlocksSocketAndHomeConfigFound(t *testing.T) {
 	got, ok := findRecordForTmux("agentdeck_home")
 	if !ok || got.SessionID != "sid-home" {
 		t.Fatalf("expected record from HOME/.claude/sessions, got %+v ok=%v", got, ok)
+	}
+}
+
+func TestSendWithOptionsRingsExistingUnrungLetter(t *testing.T) {
+	e := setupEnv(t)
+	e.writeRows(t, `[{"id":"tgt-1","title":"target","tool":"kimi","status":"idle","status_source":"live"}]`)
+	target := deck.DeckSession{ID: "tgt-1", Profile: "personal", Tool: "kimi"}
+	l, err := Store(target, "unrung order", "k-unrung", SendOptions{Sender: "lead"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := SendWithOptions(target, "unrung order", "k-unrung", SendOptions{Sender: "lead"})
+	if err != nil || id != l.ID {
+		t.Fatalf("SendWithOptions = (%q, %v), want (%q, nil)", id, err, l.ID)
+	}
+	after, _, err := findLetter(l.ID)
+	if err != nil || len(after.Rung) != 1 || after.Rung[0].By != "typed" {
+		t.Fatalf("expected existing unrung letter to be rung, got %+v err=%v", after, err)
+	}
+}
+
+func TestUpdateLetterPreservesConcurrentFields(t *testing.T) {
+	e := setupEnv(t)
+	_ = e
+	target := deck.DeckSession{ID: "tgt-1", Profile: "personal", Tool: "claude"}
+	l, err := Store(target, "secret", "", SendOptions{Sender: "lead"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale := l
+	// Simulate stop hook incrementing Offers concurrently on disk.
+	if _, err := updateLetter(l.TargetID, l.ID, func(disk *Letter) bool {
+		disk.Offers = 2
+		return true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveRung(&stale, Rung{At: Now().UTC().Format(time.RFC3339), By: "socket", Socket: "/tmp/s.sock", State: "submitted"}); err != nil {
+		t.Fatal(err)
+	}
+	after, _, err := findLetter(l.ID)
+	if err != nil || after.Offers != 2 || len(after.Rung) != 1 || after.Text != "secret" {
+		t.Fatalf("updateLetter clobbered concurrent field: %+v err=%v", after, err)
+	}
+}
+
+func TestUncertainDirectVerdictRecordedAndReadable(t *testing.T) {
+	e := setupEnv(t)
+	e.writeRows(t, `[{"id":"agy-1","title":"exec","tool":"antigravity","status":"idle","status_source":"live"}]`)
+	testkit.Executable(t, filepath.Join(filepath.Dir(e.fakeDir), "bin", "agent-deck"), "#!/bin/sh\n"+
+		"[ \"$1\" = -p ] && shift 2\n"+
+		"case \"$1 $2\" in\n"+
+		"\"profile list\") echo '{\"default_profile\":\"personal\",\"profiles\":[{\"name\":\"personal\"}]}' ;;\n"+
+		"\"list --json\") cat \"$FAKE/rows.json\" ;;\n"+
+		"\"session send\") echo '{\"delivery\":\"unverified\"}' ;;\n"+
+		"esac\n")
+	target := deck.DeckSession{ID: "agy-1", Profile: "personal", Tool: "antigravity"}
+	id, err := SendWithOptions(target, "agy order", "", SendOptions{Sender: "lead", Direct: true})
+	if err == nil {
+		t.Fatal("expected error for unverified verdict")
+	}
+	st, serr := Status("personal", id)
+	if serr != nil || st.State != "uncertain" {
+		t.Fatalf("Status = %+v err=%v, want uncertain", st, serr)
+	}
+	after, _, ferr := findLetter(id)
+	if ferr != nil || after.Text != "agy order" {
+		t.Fatalf("letter must stay readable after unverified verdict, got %+v err=%v", after, ferr)
+	}
+}
+
+func TestManagedSettingsDirErrorFailsClosed(t *testing.T) {
+	e := setupEnv(t)
+	e.writeUserSettings(t, `{"crossSessionInbound":"accept"}`)
+	// A regular file named managed-settings.d makes os.ReadDir fail with ENOTDIR (not ErrNotExist).
+	testkit.Write(t, filepath.Join(e.managedDir, "managed-settings.d"), "not a dir")
+	if crossSessionInboundAccepted() {
+		t.Fatal("non-ErrNotExist error reading managed-settings.d must fail closed")
 	}
 }

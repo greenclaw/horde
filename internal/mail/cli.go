@@ -64,10 +64,6 @@ func runRead(id string, stdout, stderr io.Writer) int {
 		}
 		return 1
 	}
-	if l.Withdrawn {
-		fmt.Fprintf(stderr, "horde mail: letter %s was withdrawn (%s)\n", id, l.Reason)
-		return 1
-	}
 	if l.Taken != "" {
 		fmt.Fprintf(stdout, "already read at %s: do it only if you have not\n%s", l.Taken, l.Text)
 		return 0
@@ -81,10 +77,23 @@ func runRead(id string, stdout, stderr io.Writer) int {
 		}
 	}
 	if mark {
-		l.Taken = Now().UTC().Format(time.RFC3339)
+		already := ""
 		// When the mark cannot be written (e.g. a dispatcher's sandbox), still print the text and exit 0;
 		// horde hook post-tool runs outside the sandbox and sets the mark.
-		_ = saveLetter(l)
+		if updated, uerr := updateLetter(self, id, func(disk *Letter) bool {
+			if disk.Taken != "" {
+				already = disk.Taken
+				return false
+			}
+			disk.Taken = Now().UTC().Format(time.RFC3339)
+			return true
+		}); uerr == nil {
+			l = updated
+			if already != "" {
+				fmt.Fprintf(stdout, "already read at %s: do it only if you have not\n%s", already, l.Text)
+				return 0
+			}
+		}
 	}
 	fmt.Fprintf(stdout, "%s\n%s", readHeader(l), l.Text)
 	return 0
@@ -120,7 +129,7 @@ func runList(stdout, stderr io.Writer) int {
 			continue
 		}
 		l, err := loadLetter(filepath.Join(sd, f.Name()))
-		if err != nil || l.Taken != "" || l.Withdrawn {
+		if err != nil || l.Taken != "" {
 			continue
 		}
 		untaken = append(untaken, l)
@@ -150,10 +159,6 @@ func runRing(id string, stdout, stderr io.Writer) int {
 	if l.Taken != "" {
 		fmt.Fprintf(stdout, "mail: %s already read at %s\n", l.ID, l.Taken)
 		return 0
-	}
-	if l.Withdrawn {
-		fmt.Fprintf(stdout, "mail: %s failed (%s)\n", l.ID, l.Reason)
-		return 1
 	}
 	by, err := Ring(l.ID)
 	if err != nil {

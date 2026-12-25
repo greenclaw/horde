@@ -33,7 +33,7 @@ const (
 var (
 	exitRe        = regexp.MustCompile(`Exit code (-?\d+)`)
 	LaunchRe      = regexp.MustCompile(`^\s*(?:(?:\[agent-deck from:[^\]]*\]|<teammate-message\b(?:"[^"]*"|'[^']*'|[^>"'])*>)\s*)*Task ([A-Za-z0-9][A-Za-z0-9._-]*):`)
-	mailReadRe    = regexp.MustCompile(`(?:^|[\s;&|("'/])horde\s+mail\s+read\s+(hm-[0-9a-f]{12})\b`)
+	mailReadRe    = regexp.MustCompile(`(?:^|[\s;&|(/])horde\s+mail\s+read\s+(hm-[0-9a-f]{12})\b`)
 	agyDurationRe = regexp.MustCompile(`^Duration:\s+([0-9]+(?:\.[0-9]+)?(?:ns|us|µs|ms|s|m|h)(?:[0-9]+(?:\.[0-9]+)?(?:ns|us|µs|ms|s|m|h))*)$`)
 	agyExitRe     = regexp.MustCompile(`^Command exited with code (-?\d+)\.$`)
 )
@@ -294,9 +294,20 @@ func postTool(ev map[string]any) {
 		if resp, isObj := ev["tool_response"].(map[string]any); isObj && resp["interrupted"] != true && !backgroundMarked(resp) {
 			if unknown, _ := ev["exit_unknown"].(bool); !unknown {
 				if bg, _ := repo.Nested(ev, "tool_input", "run_in_background").(bool); !bg {
-					if self := os.Getenv("AGENTDECK_INSTANCE_ID"); self != "" {
-						for _, m := range mailReadRe.FindAllStringSubmatch(repo.Str(ev, "tool_input", "command"), -1) {
-							mail.MarkTakenFromHook(self, m[1], repo.Str(ev, "session_id"))
+					agyOK := true
+					outText := repo.Str(resp, "stdout")
+					if isAgyRunCommand(ev) {
+						outText = repo.Str(ev, "result")
+						code, hasExit, _, _ := parseAgyResult(outText)
+						agyOK = hasExit && code == 0
+					}
+					if agyOK {
+						if self := os.Getenv("AGENTDECK_INSTANCE_ID"); self != "" {
+							for _, m := range mailReadRe.FindAllStringSubmatch(repo.Str(ev, "tool_input", "command"), -1) {
+								if strings.Contains(outText, "[horde mail "+m[1]+" from ") {
+									mail.MarkTakenFromHook(self, m[1], repo.Str(ev, "session_id"))
+								}
+							}
 						}
 					}
 				}

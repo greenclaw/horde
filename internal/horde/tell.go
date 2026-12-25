@@ -169,7 +169,22 @@ func runTell(args []string, stdout, stderr io.Writer) int {
 			if err != nil {
 				if sendID != "" {
 					sent <- sendID
-					done <- "failed: " + repo.OneLine(err.Error(), 200)
+					// Check the letter state: a stop hook may have delivered it, or the last ring may be uncertain or failed.
+					if st, serr := mail.Status(p.to, sendID); serr == nil && st.State == "landed" {
+						done <- "delivered"
+						return
+					} else if serr == nil && st.State == "uncertain" {
+						why := st.Reason
+						if why == "" {
+							why = err.Error()
+						}
+						done <- "uncertain (" + repo.OneLine(why, 200) + ")"
+						return
+					} else if serr == nil && st.State == "failed" {
+						done <- "failed: " + repo.OneLine(err.Error(), 200)
+						return
+					}
+					done <- "uncertain (" + repo.OneLine(err.Error(), 200) + ")"
 					return
 				}
 				// mailbox could not store the letter: a rerun tries again safely
@@ -209,12 +224,14 @@ func runTell(args []string, stdout, stderr io.Writer) int {
 	case result == "delivered":
 		fmt.Fprintf(stdout, "tell: delivered to %s\n", title)
 		return 0
+	case strings.HasPrefix(result, "failed") && (p.sendID == "" || mail.IsMailID(p.sendID)):
+		fmt.Fprintf(stdout, "tell: %s; the letter waits in the mailbox, rerun the same command to ring it again, it will not send twice\n", result)
 	case strings.HasPrefix(result, "failed"):
 		fmt.Fprintf(stdout, "tell: %s; the same text to this session replays this failure for 7 days (the send's key): change the text to retry\n", result)
 	case p.crossing && p.sendID == "":
 		fmt.Fprintf(stdout, "tell: %s; the message may have been stored: rerun the same command to check, it will not send twice, but it runs every check again and, where a Yes is needed, asks the owner again; a No then does not recall this send\n", result)
 	default:
-		fmt.Fprintf(stdout, "tell: %s; rerun the same command to check, it will not send twice\n", result)
+		fmt.Fprintf(stdout, "tell: %s; the letter waits in the mailbox, rerun the same command to ring it again, it will not send twice\n", result)
 	}
 	return 1
 }

@@ -270,6 +270,21 @@ func TestGateUncertainRoundKeepsItsNumber(t *testing.T) {
 		t.Fatalf("never claimed: %d %s", code, out)
 	}
 	r.delivery(`{"state":"landed"}`)
+	// Mark fix round 1's mailbox letter taken so the gate treats it as read before the claim at +2m.
+	for _, row := range r.rows() {
+		if executor.FixRoundFile.MatchString(filepath.Base(row.File)) && strings.HasPrefix(row.SendID, "hm-") {
+			matches, _ := filepath.Glob(filepath.Join(os.Getenv("HORDE_HOME"), "mail", "*", row.SendID+".json"))
+			for _, mf := range matches {
+				var obj map[string]any
+				if data, err := os.ReadFile(mf); err == nil && json.Unmarshal(data, &obj) == nil {
+					obj["taken"] = time.Now().Add(time.Minute).UTC().Format(time.RFC3339)
+					if out, err := json.MarshalIndent(obj, "", "  "); err == nil {
+						_ = os.WriteFile(mf, append(out, '\n'), 0o600)
+					}
+				}
+			}
+		}
+	}
 	r.commitInWorktree("c.txt", "c\n", "fix: c")
 	r.claim(2 * time.Minute)
 	if code, out, last := r.gate(); code != 0 || last != "gate: fix round 2 sent (4 findings)" {

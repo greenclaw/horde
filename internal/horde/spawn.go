@@ -327,7 +327,7 @@ func spawnWake(main string, s beckRow, live bool, text string, opts mail.SendOpt
 		fmt.Fprintf(stdout, "spawn: %s %s, message delivered\n", map[bool]string{false: "woke", true: "restarted"}[live], s.Title)
 		return 0
 	}
-	fmt.Fprintf(stdout, "spawn: the session was %s, but the message is not proven delivered: %s; this command repeats it and never sends it twice%s: %s%s\n",
+	fmt.Fprintf(stdout, "spawn: the session was %s, but the message is not proven delivered: %s; the letter waits in the mailbox, this command rings it again and never sends it twice%s: %s%s\n",
 		verb, result[0], ownerNote(), repeat(), result[1])
 	return 1
 }

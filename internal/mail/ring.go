@@ -131,7 +131,11 @@ func crossSessionInboundAccepted(targetDirs ...string) bool {
 	}
 	mdir := ManagedSettingsDir()
 	trustFiles = append(trustFiles, filepath.Join(mdir, "managed-settings.json"))
-	if entries, err := os.ReadDir(filepath.Join(mdir, "managed-settings.d")); err == nil {
+	entries, err := os.ReadDir(filepath.Join(mdir, "managed-settings.d"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	if err == nil {
 		var names []string
 		for _, e := range entries {
 			if strings.HasSuffix(e.Name(), ".json") {

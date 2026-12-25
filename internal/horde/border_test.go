@@ -334,7 +334,7 @@ func TestCrossRerunAfterUncertainAsksNobody(t *testing.T) {
 	fake, _, msg := crossFake(t, true)
 	crossLimit, dialogLimit, crossReserve = 80*time.Second, 10*time.Second, 10*time.Second
 	testkit.Write(t, filepath.Join(fake, "state"), "queued")
-	if code, out := cross("peer", "personal", msg); code != 1 || !strings.Contains(out, "tell: uncertain (submitted); rerun the same command to check, it will not send twice") {
+	if code, out := cross("peer", "personal", msg); code != 1 || !strings.Contains(out, "tell: uncertain (submitted); the letter waits in the mailbox, rerun the same command to ring it again, it will not send twice") {
 		t.Fatalf("exit %d: %s", code, out)
 	}
 	testkit.Write(t, filepath.Join(fake, "state"), "landed")

@@ -554,26 +554,7 @@ func TestSpawnWakeEscapesPastedContentAndRepeatFile(t *testing.T) {
 				t.Fatalf("no repeat command: %s", out.String())
 			}
 			if c.sent {
-				if c.state == "failed" {
-					// Withdrawn letters clear their plaintext body on disk.
-					if got := testkit.ReadMailTexts(t, os.Getenv("HORDE_HOME"), "d-1"); got != "" {
-						t.Errorf("withdrawn mail text = %q, want empty", got)
-					}
-					files, err := os.ReadDir(filepath.Join(os.Getenv("HORDE_HOME"), "mail", "d-1"))
-					if err != nil || len(files) != 1 {
-						t.Fatalf("mail files = %v, err = %v", files, err)
-					}
-					var l struct {
-						Withdrawn bool   `json:"withdrawn"`
-						Text      string `json:"text"`
-					}
-					if err := json.Unmarshal([]byte(testkit.Read(t, filepath.Join(os.Getenv("HORDE_HOME"), "mail", "d-1", files[0].Name()))), &l); err != nil {
-						t.Fatal(err)
-					}
-					if !l.Withdrawn || l.Text != "" {
-						t.Errorf("letter after failed send = %+v, want withdrawn with empty text", l)
-					}
-				} else if got := testkit.ReadMailTexts(t, os.Getenv("HORDE_HOME"), "d-1"); got != raw {
+				if got := testkit.ReadMailTexts(t, os.Getenv("HORDE_HOME"), "d-1"); got != raw {
 					t.Errorf("mail text = %q, want %q", got, raw)
 				}
 			}
