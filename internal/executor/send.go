@@ -222,12 +222,6 @@ func runSend(args []string, stdout, stderr io.Writer, allowBusy bool) int {
 				}
 				mainDir, _ := repo.MainCheckout(dir)
 				wtRemove := fmt.Sprintf("git -C %s worktree remove %s", mainDir, sess.Path)
-				if sess.Path == "" {
-					wtRemove = fmt.Sprintf("git -C %s worktree list; git -C %s worktree remove <that worktree>", mainDir, mainDir)
-				}
-				if mainDir == "" {
-					wtRemove = "git worktree list; git worktree remove <that worktree>"
-				}
 				if os.Getenv("HORDE_BECK_REPO") != "" {
 					wtRemove += " (a dispatcher cannot run this: ask the owner to run it)"
 				}
