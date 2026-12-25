@@ -506,7 +506,20 @@ func tellUnsettled(p tellPlan) (id string, maybeSent bool) {
 		}
 		at, _ := time.Parse(time.RFC3339, r["ts"]) // unreadable: long ago
 		switch {
-		case r["result"] == "delivered" || strings.HasPrefix(r["result"], "failed"):
+		case r["result"] == "delivered":
+			id, sentAt = "", time.Time{}
+		case strings.HasPrefix(r["result"], "failed"):
+			cand := id
+			if cand == "" {
+				cand = r["send_id"]
+			}
+			// Keep an hm- send_id whose letter is still untaken so reruns ring it without asking the owner again.
+			if mail.IsMailID(cand) && mail.IsUntaken(cand) {
+				if id != cand {
+					id, idAt = cand, at
+				}
+				break
+			}
 			id, sentAt = "", time.Time{}
 		case r["result"] == "sending":
 			sentAt = at

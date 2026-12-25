@@ -227,7 +227,7 @@ func RunSend(args []string, stdout, stderr io.Writer) int {
 				}
 			}
 		} else if mail.IsMailID(row.SendID) {
-			fmt.Fprintf(stderr, "send: %s (%s); the letter waits in the mailbox, rerun the same command to ring it again, it will not send twice\n", row.Result, to)
+			fmt.Fprintf(stderr, "send: %s (%s); the letter waits in the mailbox, rerun `horde mail ring %s` to ring it again (it does nothing once read)\n", row.Result, to, row.SendID)
 		} else {
 			fmt.Fprintf(stderr, "send: %s (%s); delivery not proven, look before sending again\n", row.Result, to)
 		}

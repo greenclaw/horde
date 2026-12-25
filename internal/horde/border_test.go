@@ -388,6 +388,30 @@ func TestCrossRerunUntakenRingsWithoutAskingAgain(t *testing.T) {
 	}
 }
 
+// tellUnsettled keeps an hm- send_id across a failed row while the letter is still untaken.
+func TestTellUnsettledKeepsUntakenFailedID(t *testing.T) {
+	_, _, msg := crossFake(t, true)
+	p := tellPlan{caller: tellRow{ID: "w-1", Title: "caller"}, target: tellRow{ID: "peer-1", Title: "peer"}, from: "work", to: "personal", text: testkit.Read(t, msg), crossing: true}
+	dataDir := os.Getenv("HORDE_HOME")
+	id := "hm-abcdef012345"
+	mp := filepath.Join(dataDir, "mail", "peer-1", id+".json")
+	if err := os.MkdirAll(filepath.Dir(mp), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, mp, `{"id":"`+id+`","target_id":"peer-1","profile":"personal","tool":"claude","text":"x"}`)
+	p.sendID = id
+	if err := tellLog(p, "sending"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tellLog(p, "failed: composer_blocked"); err != nil {
+		t.Fatal(err)
+	}
+	gotID, maybe := tellUnsettled(p)
+	if gotID != id || !maybe {
+		t.Fatalf("tellUnsettled = (%q, %v), want (%q, true) while letter is untaken", gotID, maybe, id)
+	}
+}
+
 // when agent-deck session send fails, the letter stays in the mailbox with failed state and tell reports failed
 func TestCrossRerunWithoutASendIDSaysWhatANoDoesNotUndo(t *testing.T) {
 	fake, _, msg := crossFake(t, true)

@@ -527,9 +527,12 @@ func (s *watchState) checkSends(say, warn func(string, ...any)) {
 				continue
 			}
 			unproven++
-			for _, id := range q.Events {
-				if o := s.Offers[id][q.Session]; o != nil && o.MailID == q.SendID {
-					o.MailID = ""
+			// Keep MailID while untaken so any later re-offer rings the same letter instead of creating a duplicate.
+			if mail.IsMailID(q.SendID) {
+				for _, id := range q.Events {
+					if o := s.track(id, q.Session); o != nil {
+						o.MailID = q.SendID
+					}
 				}
 			}
 			s.record(q.Events, q.Session, arrived, say, warn)
@@ -844,7 +847,13 @@ func offerAll(main string, open []watchEvent, claims map[string]takeClaim, execs
 		var fresh []watchEvent
 		for _, e := range due {
 			mid := ""
-			if o := state.Offers[e.id][s.ID]; o != nil && o.MailID != "" && mail.IsUntaken(o.MailID) {
+			if o := state.Offers[e.id][s.ID]; o != nil && o.MailID != "" {
+				if st, serr := mail.Status(s.Profile, o.MailID); serr == nil && st.State == "landed" {
+					o.MailID = ""
+					rememberTask(e.id)
+					state.record([]string{e.id}, s.ID, landed, say, warn)
+					continue
+				}
 				mid = o.MailID
 			}
 			if mid == "" {

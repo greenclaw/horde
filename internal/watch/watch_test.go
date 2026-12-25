@@ -496,6 +496,14 @@ func TestWatchClaimedAndDoneEventsAreNotReoffered(t *testing.T) {
 	if err := os.Remove(filepath.Join(r.fake, "sent.lead")); err != nil {
 		t.Fatal(err)
 	}
+	// Reset stored MailIDs to match the deleted fake inbox so tick 2 composes a fresh notice with only unclaimed events.
+	s := r.state()
+	for _, leads := range s.Offers {
+		for _, o := range leads {
+			o.MailID = ""
+		}
+	}
+	saveTestState(t, r, s)
 	r.tick()
 	msg := r.sent("lead")
 	if !strings.Contains(msg, "owner: 1 new") || !strings.Contains(msg, free) || strings.Contains(msg, taken) || strings.Contains(msg, finished) {

@@ -312,6 +312,13 @@ func spawnWake(main string, s beckRow, live bool, text string, opts mail.SendOpt
 	done := make(chan [2]string, 1)
 	go func() {
 		if _, err := mail.Ring(letter.ID); err != nil {
+			if st, serr := mail.Status(s.profile, letter.ID); serr == nil && st.State == "landed" {
+				done <- [2]string{"delivered"}
+				return
+			} else if serr == nil && st.State == "uncertain" {
+				done <- [2]string{"uncertain (" + repo.OneLine(err.Error(), 200) + ")", "; its state: horde mail ring " + letter.ID}
+				return
+			}
 			done <- [2]string{"failed: " + repo.OneLine(err.Error(), 200)}
 			return
 		}

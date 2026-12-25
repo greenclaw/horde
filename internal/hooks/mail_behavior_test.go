@@ -206,6 +206,30 @@ func TestPostToolMarksMailRead(t *testing.T) {
 	}
 }
 
+func TestRoundLineUntakenFailedMailboxLetterIsUnseen(t *testing.T) {
+	mainDir, taskDir := testkit.CheckFixture(t)
+	setupMailHookEnv(t, mainDir)
+	round := filepath.Join(taskDir, "fix-round-1.md")
+	testkit.Write(t, round, "- [review] F1 | minor | a.txt:1 | fix\n")
+	// Untaken letter whose last ring failed (composer_blocked).
+	l, err := mail.Store(deck.DeckSession{ID: "exec-1", Profile: "personal", Tool: "claude"}, "fix round 1", "", mail.SendOptions{Sender: "gate"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(os.Getenv("HORDE_HOME"), "mail", "exec-1", l.ID+".json")
+	raw := testkit.Read(t, p)
+	testkit.Write(t, p, `{"rung":[{"at":"`+time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)+`","by":"typed","state":"failed","reason":"composer_blocked"}],`+raw[1:])
+	sentAt := time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)
+	sends := `{"at":"` + sentAt + `","kind":"fix-round","file":"` + round + `","result":"written"}` + "\n" +
+		`{"at":"` + sentAt + `","kind":"message","file":"` + round + `","head":"oldhead","send_id":"` + l.ID + `","result":"failed: composer_blocked"}` + "\n"
+	testkit.Write(t, filepath.Join(taskDir, "sends.jsonl"), sends)
+	sc := `{"ok":true,"checked_at":"` + time.Now().UTC().Format(time.RFC3339Nano) + `","head":"newhead"}`
+	testkit.Write(t, filepath.Join(taskDir, "stop-check.json"), sc)
+	if got := roundLine(taskDir); !strings.Contains(got, ", open.") {
+		t.Fatalf("roundLine = %q, want open for untaken failed mailbox letter", got)
+	}
+}
+
 func stopHookDecode(t *testing.T, ev string) string {
 	t.Helper()
 	var out bytes.Buffer

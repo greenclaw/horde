@@ -611,7 +611,7 @@ func TestSendAntigravity(t *testing.T) {
 		"delivered":           {0, agyReply, 0, "delivered"},
 		"delivered with text": {0, `{"success":true,"delivery":"delivered; submission not confirmed"}`, 0, "delivered; submission not confirmed"},
 		"submitted":           {0, `{"success":true,"delivery":"submitted"}`, 1, "submitted"},
-		"unverified":          {0, strings.Replace(agyReply, `"delivery":"delivered"`, `"delivery":"unverified"`, 1), 1, "unverified"},
+		"unverified":          {0, strings.Replace(agyReply, `"delivery":"delivered"`, `"delivery":"unverified"`, 1), 1, "uncertain: unverified"},
 		"typed not submitted": {1, `{"success":false,"delivery":"typed_not_submitted","error":"still in the composer"}`, 1, "typed_not_submitted: still in the composer"},
 		"error, no verdict":   {1, `{"success":false,"error":"session is not running"}`, 1, "session is not running"},
 		"no json":             {0, ``, 1, "no delivery verdict"},
@@ -632,6 +632,9 @@ func TestSendAntigravity(t *testing.T) {
 			}
 			if code != c.code || silent != "" || !strings.Contains(said, want) {
 				t.Fatalf("exit %d, want %d and %q: %q %q", code, c.code, want, out, errOut)
+			}
+			if c.code != 0 && !strings.Contains(said, "horde mail ring hm-") {
+				t.Errorf("expected horde mail ring hint on failed/uncertain mailbox send, got %q", said)
 			}
 			if want := []string{"-p personal session send --no-wait --json --message-file - sess-1"}; !slices.Equal(r.sends(), want) {
 				t.Errorf("calls %v, want %v", r.sends(), want)

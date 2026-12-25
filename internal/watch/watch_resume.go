@@ -191,7 +191,26 @@ func resumeExecutor(taskID, taskDir, repoCanon string, sc report.StopCheck, hasS
 	sendID, err := mail.Send(execSess.DeckSession, resumeText, "")
 	result := "queued"
 	if err != nil {
-		result = "failed: " + executor.FoldLines(err.Error())
+		if sendID != "" {
+			if st, serr := mail.Status(execSess.Profile, sendID); serr == nil && st.State == "landed" {
+				result = "landed"
+				err = nil
+			} else if serr != nil || st.State == "uncertain" {
+				result = "uncertain: " + executor.FoldLines(err.Error())
+				if rerr := executor.AppendSendRow(taskDir, executor.SendRow{At: now.UTC().Format(time.RFC3339), Kind: "resume", Result: result, SendID: sendID}); rerr != nil {
+					warn("%s: sends.jsonl not written: %v", taskID, rerr)
+				}
+				state.Sends = append(state.Sends, queuedSend{Session: execSess.ID, Profile: execSess.Profile, SendID: sendID, At: now, Events: []string{id}})
+				state.track(id, execSess.ID).Offered = now
+				rs.Resumes = append(rs.Resumes, now)
+				rs.Last = id
+				warn("%s: resume letter %s waits in the mailbox (uncertain ring: %s)", taskID, sendID, executor.FoldLines(err.Error()))
+				return
+			}
+		}
+		if err != nil {
+			result = "failed: " + executor.FoldLines(err.Error())
+		}
 	}
 	if rerr := executor.AppendSendRow(taskDir, executor.SendRow{At: now.UTC().Format(time.RFC3339), Kind: "resume", Result: result, SendID: sendID}); rerr != nil {
 		warn("%s: sends.jsonl not written: %v", taskID, rerr)

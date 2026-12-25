@@ -3,6 +3,7 @@ package mail
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net"
 	"os"
 	"os/exec"
@@ -757,6 +758,16 @@ func TestUntakenSameTextDifferentSendersStaySeparate(t *testing.T) {
 func TestResolveRowMissingIsLandedAndCorruptIsUncertain(t *testing.T) {
 	setupEnv(t)
 	at := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	// Absent mail root (e.g. wrong HORDE_HOME) is an error, NOT a pruned read letter.
+	res, _ := ResolveRow("hm-deadbeef0001", "uncertain: still submitted", at)
+	if !strings.HasPrefix(res, "uncertain: mail unreadable:") {
+		t.Fatalf("absent mail root ResolveRow = %q, want uncertain: mail unreadable:...", res)
+	}
+	// Once mail root exists, a missing letter file was pruned after being taken -> landed at row time.
+	root, _ := mailRoot()
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	res, gotAt := ResolveRow("hm-deadbeef0001", "uncertain: still submitted", at)
 	if res != "landed" || !gotAt.Equal(at) {
 		t.Fatalf("missing letter ResolveRow = (%q, %v), want (landed, %v)", res, gotAt, at)
@@ -769,5 +780,29 @@ func TestResolveRowMissingIsLandedAndCorruptIsUncertain(t *testing.T) {
 	res, _ = ResolveRow("hm-deadbeef0002", "submitted", at)
 	if !strings.HasPrefix(res, "uncertain: mail unreadable:") {
 		t.Fatalf("corrupt letter ResolveRow = %q, want uncertain: mail unreadable:...", res)
+	}
+}
+
+func TestFindLetterReturnsStatError(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("running as root bypasses chmod 000")
+	}
+	e := setupEnv(t)
+	_ = e
+	sd := filepath.Join(os.Getenv("HORDE_HOME"), "mail", "tgt-1")
+	if err := os.MkdirAll(sd, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(sd, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(sd, 0o700) })
+	_, _, err := findLetter("hm-deadbeef0003")
+	if err == nil || errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("findLetter on unreadable dir returned %v, want non-ErrNotExist error", err)
+	}
+	res, _ := ResolveRow("hm-deadbeef0003", "submitted", time.Now().UTC())
+	if !strings.HasPrefix(res, "uncertain: mail unreadable:") {
+		t.Fatalf("ResolveRow on unreadable dir = %q, want uncertain: mail unreadable:...", res)
 	}
 }

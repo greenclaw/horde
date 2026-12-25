@@ -162,6 +162,9 @@ func findLetter(id string) (Letter, string, error) {
 	}
 	entries, err := os.ReadDir(root)
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return Letter{}, "", fmt.Errorf("mail root missing: %s", root)
+		}
 		return Letter{}, "", err
 	}
 	for _, e := range entries {
@@ -169,7 +172,14 @@ func findLetter(id string) (Letter, string, error) {
 			continue
 		}
 		p := filepath.Join(root, e.Name(), id+".json")
-		if fi, statErr := os.Stat(p); statErr == nil && fi.Mode().IsRegular() {
+		fi, statErr := os.Stat(p)
+		if statErr != nil {
+			if errors.Is(statErr, os.ErrNotExist) {
+				continue
+			}
+			return Letter{}, p, statErr
+		}
+		if fi.Mode().IsRegular() {
 			l, err := loadLetter(p)
 			return l, p, err
 		}

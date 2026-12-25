@@ -138,11 +138,12 @@ func lastSent(dir, name string) (last executor.SendRow, lastAt time.Time, found 
 		if err != nil {
 			return last, lastAt, false, err
 		}
+		untaken := mail.IsMailID(row.SendID) && mail.IsUntaken(row.SendID)
 		row.Result, at = mail.ResolveRow(row.SendID, row.Result, at)
-		if strings.HasPrefix(row.Result, "refused") || strings.HasPrefix(row.Result, "failed") {
+		if !untaken && (strings.HasPrefix(row.Result, "refused") || strings.HasPrefix(row.Result, "failed")) {
 			continue
 		}
-		if !found || at.After(lastAt) {
+		if !found || !at.Before(lastAt) {
 			last, lastAt, found = row, at, true
 		}
 	}
