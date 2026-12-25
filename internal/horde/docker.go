@@ -64,35 +64,58 @@ func (c dockerContainer) hasAnonymousVolume() bool {
 	})
 }
 
-// dockerUnnamedGone says how many unnamed volumes of the container id went for good, "" when none did. It asks docker again
-// after the removal instead of foretelling it: docker keeps one that another container holds or that the container was given
-// by its name (probed 2026-12-25), and a removal that failed can have deleted some.
-func dockerUnnamedGone(id string, containers []dockerContainer) string {
-	gone := map[string]bool{}
+// dockerUnnamedNote says what became of the unnamed volumes of the container id after its removal, which ended with
+// rmErr; "" when there is nothing to tell. It asks docker again instead of foretelling it: docker keeps one that another
+// container holds or that the container was given by its name, as compose does (probed 2026-12-25), and a removal that
+// failed can have deleted some.
+func dockerUnnamedNote(id string, containers []dockerContainer, rmErr error) string {
+	had := map[string]bool{}
 	for _, c := range containers {
 		for _, m := range c.Mounts {
 			if c.ID == id && m.Type == "volume" && dockerAnonRe.MatchString(m.Name) {
-				gone[m.Name] = true
+				had[m.Name] = true
 			}
 		}
 	}
-	if len(gone) == 0 {
+	if len(had) == 0 {
 		return ""
 	}
-	left, err := dockerVolumeNames()
+	volumes, err := dockerVolumeNames()
 	if err != nil {
 		return "its unnamed volumes may be gone for good: docker did not list the volumes after the removal"
 	}
-	for _, v := range left {
-		delete(gone, v.Name)
+	var left []string
+	for _, v := range volumes {
+		if had[v.Name] {
+			left = append(left, v.Name)
+		}
 	}
-	switch len(gone) {
-	case 0:
-		return ""
-	case 1:
-		return "1 unnamed volume removed for good"
+	var notes []string
+	add := func(n int, what string) {
+		if n == 1 {
+			notes = append(notes, "1 unnamed volume "+what)
+		} else if n > 1 {
+			notes = append(notes, fmt.Sprintf("%d unnamed volumes %s", n, what))
+		}
 	}
-	return fmt.Sprintf("%d unnamed volumes removed for good", len(gone))
+	add(len(had)-len(left), "removed for good")
+	var said dockerSaid
+	switch {
+	case len(left) == 0 || errors.As(rmErr, &said): // docker refused: what is left stays with the container
+	case rmErr != nil: // a timeout: docker may still be at it
+		add(len(left), "may still go for good: docker gave no answer")
+	default:
+		now, err := dockerContainers()
+		if err != nil {
+			add(len(left), "left behind, docker did not say whether a container holds it")
+			break
+		}
+		left = slices.DeleteFunc(left, func(v string) bool {
+			return slices.ContainsFunc(now, func(c dockerContainer) bool { return c.ID != id && c.hasVolume(v) })
+		})
+		add(len(left), "left behind, held by no container")
+	}
+	return strings.Join(notes, ", ")
 }
 
 func (c dockerContainer) onNetwork(n dockerNamed) bool {
@@ -218,7 +241,7 @@ func dockerDo(main, verb string, names []string, stdout io.Writer) (notes []stri
 		err := dockerAct(patterns, verb, t)
 		note := ""
 		if verb == "remove" && t.kind == "container" {
-			note = dockerUnnamedGone(t.id, st.containers)
+			note = dockerUnnamedNote(t.id, st.containers, err)
 		}
 		if err != nil {
 			if note != "" {
