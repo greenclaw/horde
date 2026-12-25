@@ -23,8 +23,13 @@ import (
 	"github.com/greenclaw/horde/internal/ship"
 )
 
-// launchTimeout bounds agent-deck launch, which waits for the session to be ready before it sends the message.
-var launchTimeout = adoptSendTimeout
+// launchTimeout bounds agent-deck launch. launchProofLimit bounds the wait for the session's Claude transcript
+// to hold the task line after a -startup-query launch.
+var (
+	launchTimeout    = adoptSendTimeout
+	launchProofLimit = 60 * time.Second
+	launchProofEvery = time.Second
+)
 
 const launchUsage = "usage: horde launch <task dir> --harness claude|kimi|agy [--model m] [--effort e] [--profile <agent-deck profile>]"
 
@@ -40,12 +45,14 @@ var (
 // worktreeBranchPrefix, existingSession, existingWorktree, and launchBranch. For agy it also requires branch
 // feature/task/<ID> or task/<ID> and no stale status.json head, trusts the worktree (trustAgyWorkspace), launches
 // `-c antigravity` with `--dangerously-skip-permissions -no-wait` and no `-message-file`, and sends launch.txt via
-// executor.RunSend after the HEAD check. It builds the agent-deck command itself (always -w task/<ID>, -location
+// executor.RunSend after the HEAD check. For claude and kimi it passes `-startup-query <task line>` in place of
+// `-message-file`, refuses a full group (removing any branch it created), waits up to launchProofLimit for the line to
+// stand in the session's transcript (executor.LaunchTranscript, executor.TranscriptHasLine), and calls
+// deck.TransitionNotifyOn only once proven. It builds the agent-deck command itself (always -w task/<ID>, -location
 // subdirectory, harness wrapper when present or kimi-k3-env for kimi, -no-transition-notify), writes launch.json
 // (writeLaunchRecord) once started/queued or on timeout, prints reportMissingIDs (stdout), reportWriteOverlap and, except for agy, reportDenied (stderr),
-// checks the worktree HEAD matches Base (MISMATCH names the cleanup commands with `-p`), handles queued launches
-// (launch-queued.json for claude/kimi; resend line only for agy), and calls deck.TransitionNotifyOn for non-queued
-// claude/kimi launches.
+// checks the worktree HEAD matches Base (MISMATCH names the cleanup commands with `-p`), and handles queued launches
+// (launch-queued.json for claude/kimi; resend line only for agy).
 func runLaunch(args []string, stdout, stderr io.Writer) int {
 	var task, harness, model, effort, profileFlag string
 	for i := 0; i < len(args); i++ {
@@ -242,7 +249,7 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 	// the start stays silent: agent-deck's idle record of a session without its task line reads as a fault to the lead;
 	// records go on once the line is proven delivered (below, horde send of launch.txt, horde watch for a queued launch)
 	argv := []string{"launch", "-c", "claude", "-t", id, "-w", "task/" + id, "-location", "subdirectory",
-		"-message-file", launchPath}
+		"-startup-query", launch}
 	if wrapper != "" {
 		argv = append(argv, "-wrapper", wrapper+" {command}")
 	}
@@ -263,8 +270,8 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 	ctx, cancel := context.WithTimeout(context.Background(), launchTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "agent-deck", deck.DeckArgs(profile, append(argv, main)...)...)
-	var seen bytes.Buffer
-	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr, cmd.WaitDelay = ".", deck.Env(), io.MultiWriter(stdout, &seen), stderr, 5*time.Second
+	var seen, errSeen bytes.Buffer
+	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr, cmd.WaitDelay = ".", deck.Env(), io.MultiWriter(stdout, &seen), io.MultiWriter(stderr, &errSeen), 5*time.Second
 	var out struct {
 		ID      string `json:"id"`
 		Branch  string `json:"worktree_branch"`
@@ -290,6 +297,26 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 			return refuse("agent-deck launch timed out after %s; session %s and a worktree for branch %s (under %s/.worktrees) may remain.\n"+
 				"check agent-deck list --json -all, then: agent-deck -p %s session stop %s; agent-deck -p %s remove %s; git -C %s worktree list; git -C %s worktree remove <that worktree>%s%s",
 				launchTimeout, id, branch, main, profile, id, profile, id, main, main, ownerNote(), cleanup)
+		}
+		if !agy && strings.Contains(seen.String()+errSeen.String(), "startup query cannot be queued") {
+			wtText := ""
+			if _, wtErr := os.Lstat(wtPath); wtErr == nil {
+				wtText = fmt.Sprintf("worktree %s remains: git -C %s worktree remove %s", wtPath, main, wtPath)
+			} else if !errors.Is(wtErr, os.ErrNotExist) {
+				wtText = fmt.Sprintf("cannot check worktree %s: %v", wtPath, wtErr)
+			}
+			if create {
+				if _, derr := repo.GitOut("-C", main, "branch", "-D", branch); derr != nil {
+					if wtText == "" {
+						wtText = fmt.Sprintf("git -C %s worktree list; remove any worktree on it", main)
+					}
+					return refuse("the group is full: launch again when a session has ended (branch %s could not be removed: %v; %s%s%s)", branch, derr, wtText, ownerNote(), cleanup)
+				}
+			}
+			if wtText != "" {
+				return refuse("the group is full: launch again when a session has ended (%s%s)", wtText, ownerNote())
+			}
+			return refuse("the group is full: launch again when a session has ended")
 		}
 		if cleanup != "" {
 			cleanup = fmt.Sprintf("\nbranch %s may remain: git -C %s worktree list; remove any worktree on it%s%s", branch, main, ownerNote(), cleanup)
@@ -357,12 +384,103 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "launch: ok (agy on %s, task line delivered)\n", model)
 		return 0
 	}
-	// agent-deck's launch returns once the message is sent (probed 2026-12-18: status waiting, message_pending false)
+	if reason := waitForLaunchLine(profile, out.ID, id, launch); reason != "" {
+		remove := fmt.Sprintf("git -C %s worktree remove %s", main, out.Path)
+		if out.Path == "" {
+			remove = fmt.Sprintf("git -C %s worktree list; git -C %s worktree remove <that worktree>", main, main)
+		}
+		fmt.Fprintf(stderr, "launch: session %s started, its task line is not proven delivered (%s): look at it (agent-deck -p %s session output %s); "+
+			"if it stands at an empty prompt and nothing comes, stop and remove it (agent-deck -p %s session stop %s; agent-deck -p %s remove %s; %s%s%s) and launch again; "+
+			"only if it has a transcript without the line, run horde send %s launch.txt\n",
+			out.ID, reason, profile, out.ID, profile, out.ID, profile, out.ID, remove, ownerNote(), cleanup, dir)
+		return 1
+	}
+	// waitForLaunchLine proved the line stands in the session's transcript
 	if err := deck.TransitionNotifyOn(profile, out.ID, id); err != nil {
 		fmt.Fprintf(stderr, "launch: warning: %v\n", err)
 	}
-	fmt.Fprintf(stdout, "launch: ok (%s on %s, effort %s)\n", harness, model, effort)
+	fmt.Fprintf(stdout, "launch: ok (%s on %s, effort %s, task line delivered)\n", harness, model, effort)
 	return 0
+}
+
+// waitForLaunchLine polls agent-deck for the session's transcript_path or claude_session_id until launch appears as a
+// main-chain user message or launchProofLimit expires. Returns "" when proven, else the reason it could not be proven.
+func waitForLaunchLine(profile, sessionID, title, launch string) string {
+	deadline := time.Now().Add(launchProofLimit)
+	for {
+		reason := checkLaunchTranscript(profile, sessionID, title, launch)
+		if reason == "" {
+			return ""
+		}
+		if !time.Now().Before(deadline) {
+			return reason
+		}
+		wait := launchProofEvery
+		if rem := time.Until(deadline); rem < wait {
+			wait = rem
+		}
+		time.Sleep(wait)
+	}
+}
+
+func checkLaunchTranscript(profile, sessionID, title, launch string) string {
+	data, err := deck.Run(".", deck.DeckArgs(profile, "list", "--json")...)
+	var rows []struct {
+		ID             string `json:"id"`
+		Title          string `json:"title"`
+		TranscriptPath string `json:"transcript_path"`
+		Claude         string `json:"claude_session_id"`
+	}
+	if err == nil {
+		err = json.Unmarshal([]byte(data), &rows)
+	}
+	if err == nil {
+		var ids []string
+		for _, r := range rows {
+			ids = append(ids, r.ID)
+		}
+		err = deck.CheckOwnRow(profile, ids)
+	}
+	if err != nil {
+		return "cannot list agent-deck sessions: " + executor.FoldLines(err.Error())
+	}
+	var trPath, claudeID string
+	found := false
+	for _, r := range rows {
+		if r.ID == sessionID {
+			trPath, claudeID, found = r.TranscriptPath, r.Claude, true
+			break
+		}
+	}
+	if !found && sessionID == title {
+		for _, r := range rows {
+			if r.Title == title {
+				trPath, claudeID, found = r.TranscriptPath, r.Claude, true
+				break
+			}
+		}
+	}
+	if !found {
+		return fmt.Sprintf("session %s is not listed by agent-deck", sessionID)
+	}
+	tr, known, err := executor.LaunchTranscript(trPath, claudeID)
+	if err != nil {
+		return "cannot find transcript: " + executor.FoldLines(err.Error())
+	}
+	if !known {
+		return "agent-deck names neither its transcript nor its Claude session id"
+	}
+	has, err := executor.TranscriptHasLine(tr, launch)
+	if err != nil {
+		return "cannot read transcript: " + executor.FoldLines(err.Error())
+	}
+	if has {
+		return ""
+	}
+	if tr == "" {
+		return fmt.Sprintf("its transcript file was not written within %s", launchProofLimit)
+	}
+	return fmt.Sprintf("the task line was not seen in %s within %s", tr, launchProofLimit)
 }
 
 // writeLaunchRecord writes <task dir>/launch.json for every harness once agent-deck started, queued, or may have

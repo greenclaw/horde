@@ -368,7 +368,9 @@ func TestSendBusyKeepsLongWaitCases(t *testing.T) {
 				text = strings.Replace(text, `"session send-status") echo '{"state":"landed"}' ;;`, `"session send-status") echo '{"state":"submitted"}' ;;`, 1)
 				testkit.Executable(t, bin, text)
 				testkit.Write(t, filepath.Join(r.taskDir, "launch.txt"), testkit.Read(t, r.msg))
-				r.setProfileRow(map[string]string{"id": "sess-1", "tool": "claude", "status": "running", "status_source": "live", "tmux_session": "tm-1", "model": "opus"})
+				tr := filepath.Join(r.fake, "transcript.jsonl")
+				testkit.Write(t, tr, "")
+				r.setProfileRow(map[string]string{"id": "sess-1", "tool": "claude", "status": "running", "status_source": "live", "tmux_session": "tm-1", "model": "opus", "transcript_path": tr})
 			},
 			args: func(r *menuRig) []string { return []string{r.taskDir, filepath.Join(r.taskDir, "launch.txt")} },
 		},

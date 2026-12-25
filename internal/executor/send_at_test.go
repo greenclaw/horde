@@ -26,6 +26,9 @@ func statusRig(t *testing.T, first string) *menuRig {
 	testkit.Executable(t, bin, strings.Replace(text, fixed, `"session send-status") if [ -f "$FAKE/first.json" ]; then cat "$FAKE/first.json"; rm "$FAKE/first.json"; else cat "$FAKE/status.json"; fi ;;`, 1))
 	// These tests cover the direct agent-deck polling loop (launch.txt, which bypasses the mailbox).
 	testkit.Write(t, filepath.Join(r.taskDir, "launch.txt"), testkit.Read(t, r.msg))
+	tr := filepath.Join(r.fake, "transcript.jsonl")
+	testkit.Write(t, tr, "")
+	r.setProfileRow(map[string]string{"id": "sess-1", "tool": "claude", "status": "waiting", "status_source": "live", "tmux_session": "tm-1", "model": "opus", "transcript_path": tr})
 	r.answer(first)
 	return r
 }

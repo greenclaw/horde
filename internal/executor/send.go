@@ -197,15 +197,71 @@ func runSend(args []string, stdout, stderr io.Writer, allowBusy bool) int {
 	}
 	var at time.Time
 	if err == nil {
-		var proven bool
+		var proven, refused bool
 		isLaunchLine := false
 		if line, rerr := os.ReadFile(filepath.Join(dir, "launch.txt")); rerr == nil && strings.TrimSpace(string(line)) != "" && strings.TrimSpace(string(line)) == strings.TrimSpace(msg) {
 			isLaunchLine = true
 		}
 		if isLaunchLine {
-			// The task's first line is NOT sent through the mailbox: the stop hook and transcriptHasLine look for it directly.
+			// The task's first line is NOT sent through the mailbox: the stop hook and TranscriptHasLine look for it directly.
 			if meta.Tool == "antigravity" {
 				row.Result, proven = sendAgyLaunch(sess, msg)
+			} else if checkTr, checkErr := isClaudeOrKimiLaunch(dir, sess, meta); checkErr != nil {
+				refused = true
+				row.Result = "refused: " + FoldLines(checkErr.Error())
+				fmt.Fprintf(stderr, "horde: send %s\n", row.Result)
+			} else if checkTr {
+				claudeID := sess.Claude
+				if claudeID == "" {
+					claudeID = meta.Claude
+				}
+				tr, known, trErr := LaunchTranscript(meta.TranscriptPath, claudeID)
+				var statErr error
+				if trErr == nil && known && tr != "" {
+					_, statErr = os.Stat(tr)
+				}
+				mainDir, _ := repo.MainCheckout(dir)
+				wtRemove := fmt.Sprintf("git -C %s worktree remove %s", mainDir, sess.Path)
+				if os.Getenv("HORDE_BECK_REPO") != "" {
+					wtRemove += " (a dispatcher cannot run this: ask the owner to run it)"
+				}
+				wayOut := fmt.Sprintf("look at it (agent-deck -p %s session output %s); if it stands at an empty prompt and nothing comes, stop and remove it (agent-deck -p %s session stop %s; agent-deck -p %s remove %s; %s) and launch again",
+					sess.Profile, sess.ID, sess.Profile, sess.ID, sess.Profile, sess.ID, wtRemove)
+				switch {
+				case trErr != nil:
+					refused = true
+					row.Result = "refused: transcript cannot be read: " + FoldLines(trErr.Error())
+					fmt.Fprintf(stderr, "horde: send %s\n", row.Result)
+				case !known:
+					refused = true
+					row.Result = "refused: transcript cannot be found: agent-deck names neither its transcript nor its Claude session id; " + wayOut
+					fmt.Fprintf(stderr, "horde: send %s\n", row.Result)
+				case tr == "":
+					refused = true
+					row.Result = "refused: transcript cannot be found: no transcript file exists yet for Claude session " + claudeID + "; " + wayOut
+					fmt.Fprintf(stderr, "horde: send %s\n", row.Result)
+				case statErr != nil:
+					refused = true
+					why := "read"
+					extra := ""
+					if errors.Is(statErr, os.ErrNotExist) {
+						why = "found"
+						extra = "; " + wayOut
+					}
+					row.Result = "refused: transcript cannot be " + why + ": " + FoldLines(statErr.Error()) + extra
+					fmt.Fprintf(stderr, "horde: send %s\n", row.Result)
+				default:
+					has, readErr := TranscriptHasLine(tr, strings.TrimSpace(msg))
+					if readErr != nil {
+						refused = true
+						row.Result = "refused: transcript cannot be read: " + FoldLines(readErr.Error())
+						fmt.Fprintf(stderr, "horde: send %s\n", row.Result)
+					} else if has {
+						row.Result, proven = "delivered: the line stands in the transcript already", true
+					} else {
+						row.Result, row.SendID, at, proven = sendDirectQueuedAndProve(sess, msg)
+					}
+				}
 			} else {
 				row.Result, row.SendID, at, proven = sendDirectQueuedAndProve(sess, msg)
 			}
@@ -236,7 +292,9 @@ func runSend(args []string, stdout, stderr io.Writer, allowBusy bool) int {
 		if row.SendID != "" {
 			to += ", send_id " + row.SendID
 		}
-		if proven {
+		if refused {
+			// already printed above
+		} else if proven {
 			code = 0
 			fmt.Fprintf(stdout, "send: %s (%s)\n", row.Result, to)
 			// the task line, by its text (a copy sent by another path counts): horde launch kept records off until now.
@@ -611,6 +669,36 @@ func sendAndProveOpts(s deck.DeckSession, msg string, opts mail.SendOptions, bus
 		return "failed: " + e, sendID, at, false
 	}
 	return pollStatus(s.Profile, sendID, asked, mail.Status, busyCheck)
+}
+
+// isClaudeOrKimiLaunch reports whether launch.txt must pass the Claude transcript check before sending.
+// Empty tool names, Claude transcript fields, or a launch.json recording claude/kimi all count as Claude/Kimi so a
+// degraded or aliased agent-deck row cannot bypass the duplicate-delivery guard. An unreadable or unparseable
+// launch.json returns an error so the caller refuses rather than guessing.
+func isClaudeOrKimiLaunch(dir string, sess deck.DeckSession, meta StatusProfileRow) (bool, error) {
+	switch meta.Tool {
+	case "antigravity":
+		return false, nil
+	case "claude", "kimi", "":
+		return true, nil
+	}
+	if meta.TranscriptPath != "" || meta.Claude != "" || sess.Claude != "" {
+		return true, nil
+	}
+	var rec struct {
+		Harness string `json:"harness"`
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "launch.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("cannot read launch.json to check executor harness: %w", err)
+	}
+	if err := json.Unmarshal(data, &rec); err != nil {
+		return false, fmt.Errorf("cannot parse launch.json to check executor harness: %w", err)
+	}
+	return rec.Harness == "claude" || rec.Harness == "kimi", nil
 }
 
 // sendDirectQueuedAndProve queues msg (launch.txt, which does not go through the mailbox) through agent-deck directly.
