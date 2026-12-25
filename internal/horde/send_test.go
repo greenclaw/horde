@@ -1299,9 +1299,6 @@ func (r *sendRig) notifies() []string {
 	return calls
 }
 
-// horde launch starts every executor with -no-transition-notify: a proven delivery of the task line (launch.txt)
-// switches its transition records on (except for antigravity, whose working state agent-deck misreads as waiting);
-// any other file or an unproven delivery leaves them as they are.
 func (r *sendRig) setTranscriptPath(path string) {
 	r.t.Helper()
 	var rows []map[string]string
@@ -1320,6 +1317,9 @@ func (r *sendRig) emptyTranscript() {
 	r.setTranscriptPath(tr)
 }
 
+// horde launch starts every executor with -no-transition-notify: a proven delivery of the task line (launch.txt)
+// switches its transition records on (except for antigravity, whose working state agent-deck misreads as waiting);
+// any other file or an unproven delivery leaves them as they are.
 func TestSendLaunchLineSwitchesTransitionRecordsOn(t *testing.T) {
 	on := []string{"-p personal session set-transition-notify sess-1 on"}
 	for _, c := range []struct {
@@ -1483,6 +1483,54 @@ func TestSendLaunchChecksTranscriptFirst(t *testing.T) {
 		r.looked(0)
 		code, out, errOut := r.send(r.taskDir, "launch.txt")
 		if code != 1 || len(r.sends()) != 0 || !strings.Contains(errOut, "transcript") {
+			t.Fatalf("exit %d, sends %q: %q %q", code, r.sends(), out, errOut)
+		}
+	})
+	t.Run("missing named transcript path refuses without sending", func(t *testing.T) {
+		r := newSendRig(t, "claude")
+		missing := filepath.Join(t.TempDir(), "does-not-exist.jsonl")
+		testkit.Write(t, filepath.Join(r.taskDir, "launch.txt"), "Task SD-1: implement.\n")
+		setTranscript(r, missing, "")
+		r.looked(0)
+		code, out, errOut := r.send(r.taskDir, "launch.txt")
+		if code != 1 || len(r.sends()) != 0 || !strings.Contains(errOut, "transcript cannot be found") {
+			t.Fatalf("exit %d, sends %q: %q %q", code, r.sends(), out, errOut)
+		}
+		for _, w := range []string{"agent-deck -p personal session output sess-1", "agent-deck -p personal session stop sess-1", "agent-deck -p personal remove sess-1", "launch again"} {
+			if !strings.Contains(errOut, w) {
+				t.Errorf("stderr lacks %q:\n%s", w, errOut)
+			}
+		}
+		if len(r.notifies()) != 0 {
+			t.Errorf("notifies %q, want none", r.notifies())
+		}
+	})
+	t.Run("claude id with no transcript file refuses without sending", func(t *testing.T) {
+		t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+		r := newSendRig(t, "claude")
+		testkit.Write(t, filepath.Join(r.taskDir, "launch.txt"), "Task SD-1: implement.\n")
+		setTranscript(r, "", "cid-missing")
+		r.looked(0)
+		code, out, errOut := r.send(r.taskDir, "launch.txt")
+		if code != 1 || len(r.sends()) != 0 || !strings.Contains(errOut, "transcript cannot be found") || !strings.Contains(errOut, "cid-missing") {
+			t.Fatalf("exit %d, sends %q: %q %q", code, r.sends(), out, errOut)
+		}
+		for _, w := range []string{"agent-deck -p personal session stop sess-1", "agent-deck -p personal remove sess-1", "launch again"} {
+			if !strings.Contains(errOut, w) {
+				t.Errorf("stderr lacks %q:\n%s", w, errOut)
+			}
+		}
+		if len(r.notifies()) != 0 {
+			t.Errorf("notifies %q, want none", r.notifies())
+		}
+	})
+	t.Run("custom tool with corrupt launch.json refuses without sending", func(t *testing.T) {
+		r := newSendRig(t, "kimi-custom")
+		testkit.Write(t, filepath.Join(r.taskDir, "launch.txt"), "Task SD-1: implement.\n")
+		testkit.Write(t, filepath.Join(r.taskDir, "launch.json"), "{not json")
+		r.looked(0)
+		code, out, errOut := r.send(r.taskDir, "launch.txt")
+		if code != 1 || len(r.sends()) != 0 || !strings.Contains(errOut, "cannot parse launch.json") {
 			t.Fatalf("exit %d, sends %q: %q %q", code, r.sends(), out, errOut)
 		}
 	})

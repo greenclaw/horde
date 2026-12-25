@@ -990,13 +990,34 @@ func TestLaunchStartupQueryRefusesFullGroupAndDeletesBranch(t *testing.T) {
 		f, main, task := launchRepo(t)
 		t.Setenv("FAKE_QUEUED", "1")
 		t.Setenv("FAKE_QUEUED_WT", "1")
+		wt := filepath.Join(main, ".worktrees", "feature-task-T1")
 		var out, errb bytes.Buffer
 		code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb)
 		for _, want := range []string{
 			"the group is full: launch again when a session has ended",
 			"could not be removed",
-			"git -C " + main + " worktree list; remove any worktree on it",
+			"worktree " + wt + " remains: git -C " + main + " worktree remove " + wt,
 			"branch -D feature/task/T1",
+		} {
+			if !strings.Contains(errb.String(), want) {
+				t.Errorf("stderr lacks %q:\n%s", want, errb.String())
+			}
+		}
+		if code != 1 || f.notifyCalls() != 0 {
+			t.Errorf("exit %d, notifies %d", code, f.notifyCalls())
+		}
+	})
+	t.Run("names worktree when reusing existing branch", func(t *testing.T) {
+		f, main, task := launchRepo(t)
+		testkit.Git(t, main, "branch", "feature/task/T1", "HEAD")
+		t.Setenv("FAKE_QUEUED", "1")
+		t.Setenv("FAKE_QUEUED_WT", "1")
+		wt := filepath.Join(main, ".worktrees", "feature-task-T1")
+		var out, errb bytes.Buffer
+		code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb)
+		for _, want := range []string{
+			"the group is full: launch again when a session has ended",
+			"worktree " + wt + " remains: git -C " + main + " worktree remove " + wt,
 		} {
 			if !strings.Contains(errb.String(), want) {
 				t.Errorf("stderr lacks %q:\n%s", want, errb.String())
@@ -1023,11 +1044,22 @@ func TestLaunchStartupQueryNotProvenInTranscript(t *testing.T) {
 			if code != 1 || !strings.Contains(errb.String(), "session new-1 started, its task line is not proven delivered") || !strings.Contains(errb.String(), want) {
 				t.Fatalf("exit %d, want %q:\n%s%s", code, want, out.String(), errb.String())
 			}
+			for _, w := range []string{"agent-deck -p personal session stop new-1", "agent-deck -p personal remove new-1", "and launch again", "only if it has a transcript without the line, run horde send " + task + " launch.txt"} {
+				if !strings.Contains(errb.String(), w) {
+					t.Errorf("stderr lacks %q:\n%s", w, errb.String())
+				}
+			}
 			if strings.Contains(out.String(), "launch: ok") {
 				t.Errorf("printed ok: %s", out.String())
 			}
 			if n := f.notifyCalls(); n != 0 {
 				t.Errorf("set-transition-notify called %d times", n)
+			}
+			if calls := f.changes(); len(calls) != 1 || calls[0][0] != "launch" {
+				t.Errorf("expected only the launch call (no second send), got %q", calls)
+			}
+			if _, err := os.Stat(filepath.Join(f.dir, "sent.txt")); !os.IsNotExist(err) {
+				t.Errorf("sent.txt created on unproven launch: %v", err)
 			}
 			if b := testkit.Git(t, main, "branch", "--list", "feature/task/T1"); b == "" {
 				t.Error("branch should not be removed on unproven launch")

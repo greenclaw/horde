@@ -299,10 +299,22 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 				launchTimeout, id, branch, main, profile, id, profile, id, main, main, ownerNote(), cleanup)
 		}
 		if !agy && strings.Contains(seen.String()+errSeen.String(), "startup query cannot be queued") {
+			wtText := ""
+			if _, wtErr := os.Lstat(wtPath); wtErr == nil {
+				wtText = fmt.Sprintf("worktree %s remains: git -C %s worktree remove %s", wtPath, main, wtPath)
+			} else if !errors.Is(wtErr, os.ErrNotExist) {
+				wtText = fmt.Sprintf("cannot check worktree %s: %v", wtPath, wtErr)
+			}
 			if create {
 				if _, derr := repo.GitOut("-C", main, "branch", "-D", branch); derr != nil {
-					return refuse("the group is full: launch again when a session has ended (branch %s could not be removed: %v; git -C %s worktree list; remove any worktree on it%s%s)", branch, derr, main, ownerNote(), cleanup)
+					if wtText == "" {
+						wtText = fmt.Sprintf("git -C %s worktree list; remove any worktree on it", main)
+					}
+					return refuse("the group is full: launch again when a session has ended (branch %s could not be removed: %v; %s%s%s)", branch, derr, wtText, ownerNote(), cleanup)
 				}
+			}
+			if wtText != "" {
+				return refuse("the group is full: launch again when a session has ended (%s%s)", wtText, ownerNote())
 			}
 			return refuse("the group is full: launch again when a session has ended")
 		}
@@ -377,9 +389,10 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 		if out.Path == "" {
 			remove = fmt.Sprintf("git -C %s worktree list; git -C %s worktree remove <that worktree>", main, main)
 		}
-		fmt.Fprintf(stderr, "launch: session %s started, its task line is not proven delivered (%s): look at it (agent-deck -p %s session output %s), "+
-			"then horde send %s launch.txt; or clean up: agent-deck -p %s session stop %s; agent-deck -p %s remove %s; %s%s%s\n",
-			out.ID, reason, profile, out.ID, dir, profile, out.ID, profile, out.ID, remove, ownerNote(), cleanup)
+		fmt.Fprintf(stderr, "launch: session %s started, its task line is not proven delivered (%s): look at it (agent-deck -p %s session output %s); "+
+			"if it stands at an empty prompt and nothing comes, stop and remove it (agent-deck -p %s session stop %s; agent-deck -p %s remove %s; %s%s%s) and launch again; "+
+			"only if it has a transcript without the line, run horde send %s launch.txt\n",
+			out.ID, reason, profile, out.ID, profile, out.ID, profile, out.ID, remove, ownerNote(), cleanup, dir)
 		return 1
 	}
 	// waitForLaunchLine proved the line stands in the session's transcript
