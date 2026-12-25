@@ -454,7 +454,8 @@ func (r *gateRig) regenNewerThanClaim() string {
 // A second horde gate on the same claim after the gate's own regeneration merge (whose files are newer than the claim)
 // goes on; horde report check --accept run alone keeps refusing by file time.
 func TestGateRegenRerunAcceptsMergeNewerThanClaim(t *testing.T) {
-	r, _ := newRegenRig(t, regenScript, map[string]string{"gen.txt": "base\n"}, "Lead checks before ship: smoke\n")
+	// c.txt gives the merge a new blob whose reflog date is strictly newer than the claim (gen.txt keeps the task's blob).
+	r, _ := newRegenRig(t, regenScript, map[string]string{"gen.txt": "base\n", "c.txt": "c\n"}, "Lead checks before ship: smoke\n")
 	claimed := r.regenNewerThanClaim()
 	code, out, last := r.gate()
 	head := r.treeHead()
@@ -511,7 +512,7 @@ func TestGateRegenRerunRefusesTamperedMergeOrReport(t *testing.T) {
 		}
 	})
 	t.Run("untracked file", func(t *testing.T) {
-		r, _ := newRegenRig(t, regenScript, map[string]string{"gen.txt": "base\n"}, "Lead checks before ship: smoke\n")
+		r, _ := newRegenRig(t, regenScript, map[string]string{"gen.txt": "base\n", "c.txt": "c\n"}, "Lead checks before ship: smoke\n")
 		r.regenNewerThanClaim()
 		if code, out, _ := r.gate(); code != 3 || !strings.Contains(out, "gate: regenerated gen.txt") {
 			t.Fatalf("first run: %d %s", code, out)
