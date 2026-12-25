@@ -258,9 +258,9 @@ def labels(c):
     x, y = px(0, SJ + 1.5, 16); s.append(lab(x - 24, y - 10, "lead", "writes brief.md", c, "end"))
     x, y = px(7, LINES[-1] + .6, Z); s.append(lab(x - 30, y + 36, "horde launch", "one brief, one executor each", c, "end"))
     x, y = px(EX + 3.6, LINES[0] - 1.1, 28); s.append(lab(x + 24, y - 6, "executors", "own worktree each", c))
-    x, y = px(VALVE - .9, SJ + .9, 0); s.append(lab(x - 14, y + 30, "stop hook", "checks ran after the last change?", c, "end"))
+    x, y = px(VALVE - .9, SJ + .9, 0); s.append(lab(x - 14, y + 30, "stop hook", "report valid, work committed?", c, "end"))
     s.append(f'<g class="tr {window(4.0, 6.05)}"><text x="{x - 14:g}" y="{y + 70:g}" text-anchor="end" class="w">'
-             'Stop refused: report.json is missing or invalid</text></g>')
+             'Stop refused: nothing committed</text></g>')
     x, y = px(GATE + 4, SJ - 1.6, 30); s.append(lab(x + 18, y - 4, "horde gate", "risk list, reviewers", c))
     s.append(f'<g class="tr {window(7.4, 9.4)}"><text x="{x + 18:g}" y="{y + 38:g}" class="w">'
              'fix round 1 -&gt; same executor</text></g>')
@@ -273,7 +273,7 @@ def labels(c):
     return "".join(s), css
 
 TEXT = ("lead writes brief.md horde launch one brief, one executor each executors own worktree each stop hook "
-        "checks ran after the last change? Stop refused: report.json is missing or invalid horde gate risk list, reviewers "
+        "report valid, work committed? Stop refused: nothing committed horde gate risk list, reviewers "
         "fix round 1 -> same executor gate: clean horde ship PR merged, worktree removed")
 
 def build(name):
@@ -286,8 +286,8 @@ def build(name):
            # static end frame by default; the loop runs only when the viewer has not asked for reduced motion
            + "@media (prefers-reduced-motion:no-preference){" + css_anim + "}")
     desc = ("One Horde task as a pipe scene: the lead writes a brief; horde launch sends work to three executors, "
-            "each in its own worktree; the story crate reaches the stop hook, which closes once because the report "
-            "is missing, goes back, reruns and passes; horde gate's reviewers send one fix round back to the same "
+            "each in its own worktree; the story crate reaches the stop hook, which closes once because nothing "
+            "is committed, goes back, commits and passes; horde gate's reviewers send one fix round back to the same "
             "executor, then the gate turns clean; horde ship merges the pull request and removes the worktree.")
     return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}" role="img" aria-labelledby="t d">'
             f'<title id="t">How a Horde task flows from brief to ship</title><desc id="d">{escape(desc)}</desc>'

@@ -130,10 +130,8 @@ func (r *gateRig) claim(in time.Duration) {
 	r.t.Helper()
 	writeReport(r.t, r.taskDir, map[string]any{
 		"task_id": "SD-1", "status": "success", "summary": "done",
-		"stages":        []any{map[string]any{"name": "implement", "status": "done"}},
-		"done_when":     []any{map[string]any{"check": "it works", "kind": "behaviour", "result": "pass", "evidence": "saw it"}},
-		"changed_files": []any{}, "decisions_made": []any{"chose the narrow guard"}, "deviations": []any{}, "shared_file_requests": []any{},
-		"residual_risk": []any{}, "reading_list": []any{}, "lessons": []any{},
+		"decisions_made": []any{"chose the narrow guard"}, "deviations": []any{}, "shared_file_requests": []any{},
+		"residual_risk": []any{}, "lessons": []any{},
 	})
 	r.stopCheck(in, false)
 }
@@ -231,7 +229,7 @@ func TestGateRunsOnePhasePerRun(t *testing.T) {
 			t.Errorf("argv lacks %q: %s", want, runs[0])
 		}
 	}
-	if strings.Contains(runs[0], "Bash(go ") { // the profile's checks ran before the claim
+	if strings.Contains(runs[0], "Bash(go ") { // a review reads, it runs no checks
 		t.Errorf("argv allows a check: %s", runs[0])
 	}
 	if strings.Contains(runs[0], "--json-schema") { // the risk list stays a free-text answer

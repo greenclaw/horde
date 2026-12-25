@@ -9,9 +9,9 @@ import (
 	"github.com/greenclaw/horde/internal/testkit"
 )
 
-const skeletonLine = "report.json is the unfilled skeleton: fill it (status, summary, stages, done_when), then run horde report check; " + fillLine
+const skeletonLine = "report.json is the unfilled skeleton: fill it (status, summary), then run horde report check; " + fillLine
 
-const fillLine = "fill: status one of success|partial_success|blocked|failed; stages[].status one of done|skipped|n/a; done_when[].result one of pass|fail|skipped"
+const fillLine = "fill: status one of success|partial_success|blocked|failed; success means that every Done-when line holds on the last commit and every stage of the executor is done; otherwise the status is partial_success and deviations names what does not hold or was not run"
 
 // putStdin runs horde report put with the given stdin.
 func putStdin(t *testing.T, input string, args ...string) (int, string) {
@@ -82,7 +82,7 @@ func TestUnfilledSkeletonIsOneLine(t *testing.T) {
 	if code, out := horde(t, "report", "new", taskDir); code != 0 {
 		t.Fatal(out)
 	}
-	code, out := checkNoLedger(t, taskDir)
+	code, out := checkReport(t, taskDir)
 	if code != 1 || strings.TrimSpace(out) != skeletonLine {
 		t.Errorf("want exactly the skeleton line; got %d:\n%s", code, out)
 	}
@@ -93,7 +93,7 @@ func TestStopSaysSkeletonInOneLine(t *testing.T) {
 	horde(t, "report", "new", taskDir)
 	_, out := hookRun(t, "stop", testkit.StopEvent(mainDir, testkit.ExecTranscript(t, mainDir), testkit.Claim, nil))
 	d, reason := decision(t, out)
-	if d != "block" || !strings.Contains(reason, skeletonLine) || strings.Contains(reason, "stages[0]") {
+	if d != "block" || !strings.Contains(reason, skeletonLine) || strings.Contains(reason, "summary: ") {
 		t.Errorf("reason: %s", reason)
 	}
 }
@@ -102,9 +102,8 @@ func TestStatusWithOtherEmptyFieldsKeepsFieldProblems(t *testing.T) {
 	_, taskDir := testkit.TaskFixture(t)
 	r := goodReport()
 	r["summary"] = ""
-	r["stages"] = []any{map[string]any{"name": "implement", "status": ""}}
 	writeReport(t, taskDir, r)
-	code, out := checkNoLedger(t, taskDir)
+	code, out := checkReport(t, taskDir)
 	if code != 1 || strings.Contains(out, "unfilled skeleton") || !strings.Contains(out, "summary: must not be empty") {
 		t.Errorf("want field-by-field problems; got %d:\n%s", code, out)
 	}

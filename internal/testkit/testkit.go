@@ -255,26 +255,12 @@ func TaskFixture(t *testing.T) (mainDir, taskDir string) {
 	return mainDir, taskDir
 }
 
-// CheckFixture is TaskFixture run from the main checkout: a plain report check dates the files of the tree it
-// runs in, which must be the fixture's, not the checkout running go test.
+// CheckFixture is TaskFixture run from the main checkout.
 func CheckFixture(t *testing.T) (mainDir, taskDir string) {
 	t.Helper()
 	mainDir, taskDir = TaskFixture(t)
 	t.Chdir(mainDir)
 	return mainDir, taskDir
-}
-
-func ReadLedger(t *testing.T, path string) []map[string]any {
-	t.Helper()
-	var out []map[string]any
-	for _, l := range strings.Split(strings.TrimSpace(Read(t, path)), "\n") {
-		var m map[string]any
-		if err := json.Unmarshal([]byte(l), &m); err != nil {
-			t.Fatalf("bad ledger line %q: %v", l, err)
-		}
-		out = append(out, m)
-	}
-	return out
 }
 
 // Hook events, transcripts and feedback rows, shared by the hooks and horde tests.

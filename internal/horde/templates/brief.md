@@ -1,4 +1,4 @@
-<!-- horde-version: 25 -->
+<!-- horde-version: 26 -->
 # Task <ID>: <one-line objective>
 Ticket: <board link or t:#N, or none; with a Board in the profile: none - <why>>     Lead session: <agent-deck title>     Base: <branch> @ <short sha>
 
@@ -45,7 +45,7 @@ Scratch: only under `.horde/tasks/<ID>/`; delete nothing you did not create; nev
 Out of scope: pre-existing failures elsewhere
 
 ## Done when
-- `<a check command from .horde/profile.md, narrowed to the touched paths>` passes   <!-- a bullet is a command check only when it starts with the command in backticks; a first span of one command, then `exits N`, requires exit N; research: check that the artifact exists, not the measured value; a `.horde/` path is absolute; run each command alone, not piped and not chained, after the last change; a bug fix may add the red run: `go -C <main checkout>/.horde/tasks/<ID>/base test -run <Test> ./pkg` exits 1 (worktree at Base; run it from your own tree; a build failure exits 1 too, so the report quotes the failing line) -->
+- `<a check command from .horde/profile.md, narrowed to the touched paths>` passes   <!-- start the bullet with the command in backticks; research: check that the artifact exists, not the measured value; a `.horde/` path is absolute; a bug fix may add the red run: `go -C <main checkout>/.horde/tasks/<ID>/base test -run <Test> ./pkg` exits 1 (worktree at Base; run it from your own tree; a build failure exits 1 too, so the report quotes the failing line) -->
 - `<the profile's Docs: command>` passes   <!-- omit when the profile says Docs: none -->
 - Behaviour: <observable result>
 - Smoke: <command the smoke owner runs, or none>
@@ -57,4 +57,4 @@ Stop and report what is missing. Do not mock, substitute or guess.
 <only what the executor cannot find itself: links, prior reports, error text>
 
 ## Report
-Run `horde report new <task dir>` for the skeleton and fill it in a file of your own; hand it in with `horde report put <task dir> < <your file>` (or edit `<task dir>/report.json` directly when you can write there). Run each Done-when command as its own command, without a pipe, after your last change. Run `horde report check <task dir>` before you say you are done. Put any lessons or proposed rules in the report's "lessons" array (do not run /handover or /retro and do not write a session-log entry). End your final message with `Report: <path to report.json>`. A claim of completion without a valid report is refused.
+Run `horde report new <task dir>` for the skeleton and fill it in a file of your own; hand it in with `horde report put <task dir> < <your file>` (or edit `<task dir>/report.json` directly when you can write there). `success` means that every Done-when line holds on the last commit and every stage of the executor is done; otherwise the status is `partial_success` and `deviations` names what does not hold or was not run. Run `horde report check <task dir>` before you say you are done. Put any lessons or proposed rules in the report's "lessons" array (do not run /handover or /retro and do not write a session-log entry). End your final message with `Report: <path to report.json>`. A claim of completion without a valid report is refused.

@@ -388,7 +388,7 @@ Limits of the example: EGM reviews project documents before code, not diffs. Its
 | H3 | Before `agent-deck launch` | `-model` is present; `-effort` for claude and codex. The brief path is checked by H2 | Installed 2026-11-24 |
 | H2 | Before `Agent` for the executor types from the profile and before launching a session into its own working copy | The brief exists; a `Methodology` is chosen; `Stage owners` and `Done when` are present; no unchosen options are left in the launch settings and the owners | Installed 2026-11-24 |
 | H7 | When an executor stops | Report schema; a stage is done or skipped with a reason | Step 3 |
-| H12 | After `Bash` in an executor | Writes the check-run ledger; H7 compares the report against it | Step 3, together with H7 |
+| H12 | After `Bash` in an executor | Writes the check-run ledger; H7 compares the report against it | Step 3, together with H7. Removed on 2026-12-25 after a measurement on 307 tasks: one real catch, already seen by the executor, against 47 refusals that were horde's own fault. |
 | H5 | Before `Edit` and `Write` in an executor | The path is within `Scope: Write`; migrations per the brief | Deferred until the first conflict; see below on permissions |
 | H6 | Before `Bash` | Push to dev, force push, DB reset | Partly exists: your hooks on push and on the test DB name |
 | H4 | Before launching `plan-review-gate` and the reviewer | The stage was already done by another owner | Deferred: the owners in the brief can remove the duplicate without it |
@@ -599,7 +599,7 @@ Roman sent the same research, done in Hermes Agent. This is a secondary source: 
 | Executor effort, full loop | `sonnet/high` | `sonnet/medium` | Nobody has data; `medium` is the models' default [D-model]. A question for an A/B on your tickets |
 | Fact-check | `haiku/low` | `sonnet/medium` | No data. A fact-check against docs is reading with a risk of missing something, so I keep sonnet **[engineering judgement]** |
 | Model hook | Rewrite through `updatedInput`, reject only an unknown type | Reject | **Took the hybrid** (§4.5 after the table): fill in what can be derived unambiguously, reject the rest |
-| Proof that tests really ran | A ledger from `PostToolUse` on `Bash`, checked against the report | The parent re-runs the checks | **Took the ledger** as H12; kept the re-run for integration |
+| Proof that tests really ran | A ledger from `PostToolUse` on `Bash`, checked against the report | The parent re-runs the checks | **Took the ledger** as H12; kept the re-run for integration. Removed on 2026-12-25 after a measurement on 307 tasks: one real catch, already seen by the executor, against 47 refusals that were horde's own fault. |
 | Brief | `BUDGET`, an explicit "not your job" list | None | **Added** `Budget` (→ `maxTurns` [D-sub]) and `Not your job` to the §4.3 template |
 | Brief "rendered by a hook" | Yes | Filled in by the `delegate` skill | Equivalent; rendering by a skill is easier to debug **[engineering judgement]** |
 

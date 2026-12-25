@@ -2263,27 +2263,19 @@ func TestWatchClaimReadFailureLeavesNoticesUnclaimedAndOffersGoOn(t *testing.T) 
 	}
 }
 
-// The lead's hint names the executor's tree, so a plain check run from the main checkout dates the right files.
-func TestClaimedEventTextNamesTheExecutorTree(t *testing.T) {
-	sc := report.StopCheck{OK: true, Tree: "/x/wt", Session: "S1"}
-	if got := claimedEventText("T1", "/m/.horde/tasks/T1", sc); !strings.HasSuffix(got, "read: horde report check /m/.horde/tasks/T1 --fresh /x/wt --session S1") {
-		t.Error(got)
+func TestClaimedEventTextNamesTheCheck(t *testing.T) {
+	for dir, word := range map[string]string{"/m/.horde/tasks/T1": "/m/.horde/tasks/T1", "/m y/.horde/tasks/T1": "'/m y/.horde/tasks/T1'"} {
+		if got := claimedEventText("T1", dir, report.StopCheck{OK: true, Tree: "/x/wt", Session: "S1"}); got != "T1: executor claimed completion, stop check ok; read: horde report check "+word {
+			t.Error(got)
+		}
 	}
-	sc.Tree = "/x/my wt"
-	if got := claimedEventText("T1", "/m/.horde/tasks/T1", sc); !strings.HasSuffix(got, "--fresh '/x/my wt' --session S1") {
-		t.Error(got)
-	}
-	sc = report.StopCheck{OK: false, GaveUp: true, Problems: []string{"report.json is missing"}, Tree: "/x/wt", Session: "S1"}
-	if got := claimedEventText("T1", "/m/.horde/tasks/T1", sc); !strings.Contains(got, "stop check refused (report.json is missing); read: horde report check /m/.horde/tasks/T1 --fresh /x/wt --session S1") {
-		t.Error(got)
-	}
-	sc.Tree = ""
-	if got := claimedEventText("T1", "/m/.horde/tasks/T1", sc); !strings.HasSuffix(got, "read: horde report check /m/.horde/tasks/T1") {
+	sc := report.StopCheck{GaveUp: true, Problems: []string{"report.json is missing"}, Tree: "/x/wt", Session: "S1"}
+	if got := claimedEventText("T1", "/m/.horde/tasks/T1", sc); !strings.HasSuffix(got, "stop check refused (report.json is missing); read: horde report check /m/.horde/tasks/T1") {
 		t.Error(got)
 	}
 }
 
-func TestWatchExecClaimedGaveUpNamesTreeAndSession(t *testing.T) {
+func TestWatchExecClaimedGaveUp(t *testing.T) {
 	r := newDeckRig(t)
 	r.registerRepos(r.main)
 	r.sessionsFull(fakeFullSession{id: "lead-1", title: "my-lead", profile: "personal", path: r.main, status: "waiting"})
@@ -2310,7 +2302,7 @@ func TestWatchExecClaimedGaveUpNamesTreeAndSession(t *testing.T) {
 	if r.sends() != 1 {
 		t.Fatalf("want 1 send, got %d:\n%s", r.sends(), tickOut)
 	}
-	wantHint := fmt.Sprintf("read: horde report check %s --fresh %s --session S-g1", shellWord(repo.Canon(taskDir)), shellWord(sc.Tree))
+	wantHint := "read: horde report check " + shellWord(repo.Canon(taskDir))
 	if msg := r.sent("lead-1"); !strings.Contains(msg, "G1: executor claimed completion, stop check refused (") || !strings.Contains(msg, wantHint) {
 		t.Fatalf("watch notice missing refused claim hint %q:\n%s", wantHint, msg)
 	}

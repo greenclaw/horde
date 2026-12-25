@@ -1198,14 +1198,7 @@ func shellWord(s string) string {
 }
 
 func claimedEventText(taskID, taskDir string, sc report.StopCheck) string {
-	// The plain check dates the files of the directory it runs in; the lead runs it elsewhere, so name the executor's tree.
 	read := "horde report check " + shellWord(taskDir)
-	if sc.Tree != "" {
-		read += " --fresh " + shellWord(sc.Tree)
-		if sc.Session != "" {
-			read += " --session " + shellWord(sc.Session)
-		}
-	}
 	if sc.OK {
 		return fmt.Sprintf("%s: executor claimed completion, stop check ok; read: %s", taskID, read)
 	}

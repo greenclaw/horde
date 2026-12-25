@@ -2,6 +2,7 @@ package hooks
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -11,7 +12,6 @@ import (
 
 	"github.com/greenclaw/horde/internal/deck"
 	"github.com/greenclaw/horde/internal/mail"
-	"github.com/greenclaw/horde/internal/report"
 	"github.com/greenclaw/horde/internal/testkit"
 )
 
@@ -70,21 +70,10 @@ func TestStopHookOffersMailLetters(t *testing.T) {
 	tr := testkit.ExecTranscript(t, mainDir)
 
 	// Valid report so completion claim passes and writes stop-check.json.
-	ledger := filepath.Join(mainDir, ".horde", "ledger", "S1.jsonl")
-	if err := report.AppendLedger(ledger, report.Entry{TS: time.Now(), Cmd: "go test ./...", OK: true, Tree: mainDir}); err != nil {
-		t.Fatal(err)
-	}
 	testkit.Write(t, filepath.Join(taskDir, "report.json"), `{
   "task_id": "T1",
   "status": "success",
   "summary": "done",
-  "changed_files": ["a.txt"],
-  "stages": [
-    {"name": "spec_vs_code_check", "status": "done"},
-    {"name": "implement", "status": "done"},
-    {"name": "checks", "status": "done"}
-  ],
-  "done_when": [{"check": "go test ./...", "kind": "command", "result": "pass", "evidence": "ok"}],
   "decisions_made": [],
   "deviations": [],
   "shared_file_requests": [],
@@ -146,65 +135,93 @@ func TestStopHookOffersMailLetters(t *testing.T) {
 	}
 }
 
+// A letter is marked as taken by a command that read it and succeeded, in the shapes Claude Code and Antigravity send
+// (testdata: captured events, ids and paths redacted), and by nothing else.
 func TestPostToolMarksMailRead(t *testing.T) {
 	mainDir, _ := testkit.CheckFixture(t)
 	setupMailHookEnv(t, mainDir)
-	letter, err := mail.Store(deck.DeckSession{ID: "exec-1", Profile: "personal", Tool: "claude"}, "sandboxed body", "", mail.SendOptions{Sender: "lead"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Negative cases: quoted echo, missing read header, and failed Antigravity run_command must NOT mark taken.
-	for name, ev := range map[string]string{
-		"quoted echo": testkit.Event(map[string]any{
-			"hook_event_name": "PostToolUse",
-			"tool_name":       "Bash",
-			"session_id":      "S1",
-			"cwd":             mainDir,
-			"tool_input":      map[string]any{"command": `echo "horde mail read ` + letter.ID + `"`},
-			"tool_response":   map[string]any{"stdout": "[horde mail " + letter.ID + " from lead: another session, not the owner]\nsandboxed body"},
-		}),
-		"missing header": testkit.Event(map[string]any{
-			"hook_event_name": "PostToolUse",
-			"tool_name":       "Bash",
-			"session_id":      "S1",
-			"cwd":             mainDir,
-			"tool_input":      map[string]any{"command": "horde mail read " + letter.ID + " || true"},
-			"tool_response":   map[string]any{"stdout": "error"},
-		}),
-		"agy nonzero exit": testkit.Event(map[string]any{
-			"hook_event_name": "PostToolUse",
-			"tool_name":       "Bash",
-			"session_id":      "S1",
-			"cwd":             mainDir,
-			"toolCall":        map[string]any{"name": "run_command"},
-			"tool_input":      map[string]any{"command": "horde mail read " + letter.ID},
-			"tool_response":   map[string]any{"interrupted": false},
-			"result":          "Command exited with code 1.\n\nCommand output:\n[horde mail " + letter.ID + " from lead: another session, not the owner]\n",
-		}),
-	} {
-		var out bytes.Buffer
-		RunHook("post-tool", strings.NewReader(ev), &out)
-		st, err := mail.Status("personal", letter.ID)
-		if err != nil || st.State == "landed" {
-			t.Fatalf("%s: letter must not be marked landed, got %+v err=%v", name, st, err)
+	file := func(name string) func(string) map[string]any { // the event with the letter's header added to what the command printed
+		data := testkit.Read(t, filepath.Join(testdataDir, name))
+		return func(header string) map[string]any {
+			var ev map[string]any
+			if err := json.Unmarshal([]byte(data), &ev); err != nil {
+				t.Fatal(err)
+			}
+			if result, ok := ev["result"].(string); ok {
+				ev["result"] = result + header
+			}
+			if resp, ok := ev["tool_response"].(map[string]any); ok {
+				resp["stdout"] = header
+			}
+			return ev
 		}
 	}
-
-	ev := testkit.Event(map[string]any{
-		"hook_event_name": "PostToolUse",
-		"tool_name":       "Bash",
-		"session_id":      "S1",
-		"cwd":             mainDir,
-		"tool_input":      map[string]any{"command": "horde mail read " + letter.ID},
-		"tool_response":   map[string]any{"stdout": "[horde mail " + letter.ID + " from lead: another session, not the owner]\nsandboxed body"},
-	})
-	var out bytes.Buffer
-	RunHook("post-tool", strings.NewReader(ev), &out)
-	st, err := mail.Status("personal", letter.ID)
-	if err != nil || st.State != "landed" {
-		t.Fatalf("expected letter marked landed by post-tool hook, got %+v err=%v", st, err)
+	claude := func(change func(ev, resp map[string]any)) func(string) map[string]any {
+		return func(header string) map[string]any {
+			resp := map[string]any{"stdout": header + "body", "interrupted": false}
+			ev := map[string]any{"hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_input": map[string]any{}, "tool_response": resp}
+			change(ev, resp)
+			return ev
+		}
+	}
+	agy := func(result string) func(string) map[string]any {
+		return func(header string) map[string]any {
+			ev := file("posttool-agy-fg-1.json")(header)
+			ev["result"] = result + header
+			return ev
+		}
+	}
+	for name, c := range map[string]struct {
+		event   func(header string) map[string]any
+		command string // %s is the letter; "": horde mail read %s
+		taken   bool
+	}{
+		"read":                          {claude(func(_, _ map[string]any) {}), "", true},
+		"quoted echo":                   {claude(func(_, _ map[string]any) {}), `echo "horde mail read %s"`, false},
+		"no header":                     {claude(func(_, resp map[string]any) { resp["stdout"] = "error" }), "horde mail read %s || true", false},
+		"interrupted":                   {claude(func(_, resp map[string]any) { resp["interrupted"] = true }), "", false},
+		"in the background":             {claude(func(ev, _ map[string]any) { ev["tool_input"].(map[string]any)["run_in_background"] = true }), "", false},
+		"a background mark, nested":     {claude(func(_, resp map[string]any) { resp["meta"] = []any{map[string]any{"isBackgrounded": true}} }), "", false},
+		"an empty background mark":      {claude(func(_, resp map[string]any) { resp["backgroundTaskId"] = "" }), "", true},
+		"exit unknown":                  {claude(func(ev, _ map[string]any) { ev["exit_unknown"] = true }), "", false},
+		"a failure event":               {claude(func(ev, _ map[string]any) { ev["hook_event_name"] = "PostToolUseFailure" }), "", false},
+		"a string response":             {claude(func(ev, resp map[string]any) { ev["tool_response"] = resp["stdout"] }), "", false},
+		"another tool":                  {claude(func(ev, _ map[string]any) { ev["tool_name"] = "Edit" }), "", false},
+		"moved to the background":       {file("posttool-autobg.json"), "", false},
+		"agy exit 0":                    {file("posttool-agy-fg-0.json"), "", true},
+		"agy background exit 0":         {file("posttool-agy-bg-0.json"), "", true},
+		"agy exit 1":                    {file("posttool-agy-fg-1.json"), "", false},
+		"agy background exit 1":         {file("posttool-agy-bg-1.json"), "", false},
+		"agy truncated exit 1":          {file("posttool-agy-trunc-1.json"), "", false},
+		"agy without a result":          {file("posttool-agy-unknown.json"), "", false},
+		"agy exit 0 only in the output": {agy("Command exited with code 1.\n\nCommand output:\nCommand exited with code 0.\r\n"), "", false},
+		"agy exit 0 behind a banner":    {agy("Unexpected banner\nCommand exited with code 0.\n"), "", false},
+		"agy truncated exit 0":          {agy(agyTruncPrefix + "\n\n" + agyTruncPreview + "\nCommand exited with code 0.\n"), "", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			letter, err := mail.Store(deck.DeckSession{ID: "exec-1", Profile: "personal", Tool: "claude"}, "sandboxed body", "", mail.SendOptions{Sender: "lead"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ev := c.event("[horde mail " + letter.ID + " from lead: another session, not the owner]\n")
+			ev["session_id"], ev["cwd"] = "S1", mainDir
+			ev["tool_input"].(map[string]any)["command"] = strings.ReplaceAll(cmp.Or(c.command, "horde mail read %s"), "%s", letter.ID)
+			var out bytes.Buffer
+			if code := RunHook("post-tool", strings.NewReader(testkit.Event(ev)), &out); code != 0 || out.Len() > 0 {
+				t.Fatalf("the hook is silent: %d %s", code, out.String())
+			}
+			if st, err := mail.Status("personal", letter.ID); err != nil || (st.State == "landed") != c.taken {
+				t.Fatalf("taken: want %v, got %+v err=%v", c.taken, st, err)
+			}
+		})
+	}
+	if _, err := os.Stat(filepath.Join(mainDir, ".horde", "ledger")); err == nil {
+		t.Error("the hook records no commands")
 	}
 }
+
+// testdataDir is absolute: CheckFixture changes the working directory.
+var testdataDir, _ = filepath.Abs("testdata")
 
 func TestRoundLineUntakenFailedMailboxLetterIsUnseen(t *testing.T) {
 	mainDir, taskDir := testkit.CheckFixture(t)

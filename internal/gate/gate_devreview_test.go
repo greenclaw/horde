@@ -15,45 +15,33 @@ func devBrief(owner, smoke string) string {
 	if owner != "" {
 		owner = "Live smoke: " + owner + "\n"
 	}
+	if smoke != "" {
+		smoke = "- Smoke: " + smoke + "\n"
+	}
 	return "# Task T-1: x\nBase: main @ 0000000\n## Stage owners\nImplement: executor\n" + owner +
-		"Package review: lead (dev-review-gate)\n## Done when\n- `go test ./...` passes\n- Smoke: " + smoke + "\n"
+		"Package review: lead (dev-review-gate)\n## Done when\n- `go test ./...` passes\n" + smoke
 }
 
 func TestDevReviewCallArgs(t *testing.T) {
-	smokeRow := func(result string) string {
-		return testkit.JsonLine(t, map[string]any{"done_when": []map[string]any{
-			{"check": "go test ./...", "kind": "command", "result": "pass", "evidence": ""},
-			{"check": "bin/horde init", "kind": "command", "result": result, "evidence": ""}}})
-	}
 	for _, c := range []struct {
-		name, owner, smoke, report string
+		name, owner, smoke, status string
 		risk                       bool
 		want                       string
 	}{
-		{"lead smoke, no risk list", "lead after integration", "none", "{}", false, "pending"},
-		{"lead smoke, risk list", "lead after integration", "none", "{}", true, "pending"},
-		{"executor smoke passed", "executor", "`bin/horde init`", smokeRow("pass"), true, "pass"},
-		{"executor smoke failed", "executor", "`bin/horde init`", smokeRow("fail"), false, "pending"},
-		{"executor smoke not in the report", "executor", "`bin/horde init`", "{}", false, "pending"},
-		{"executor owner, Smoke none", "executor", "none", smokeRow("pass"), false, "pending"},
-		{"no Live smoke line: the executor's", "", "`bin/horde init`", smokeRow("pass"), false, "pass"},
-		{"a passed check named in the bullet, smoke row missing", "executor", "`bin/horde init` after `go test ./...`",
-			testkit.JsonLine(t, map[string]any{"done_when": []map[string]any{{"check": "go test ./...", "kind": "command", "result": "pass"}}}), false, "pending"},
-		{"prose bullet quoting a passed command, its own row missing", "executor", "run `go test ./...` and see ok",
-			testkit.JsonLine(t, map[string]any{"done_when": []map[string]any{{"check": "go test ./...", "kind": "command", "result": "pass"}}}), false, "pending"},
-		{"prose bullet quoting a passed command, its own row failed", "executor", "run `go test ./...` and see ok",
-			testkit.JsonLine(t, map[string]any{"done_when": []map[string]any{{"check": "go test ./...", "kind": "command", "result": "pass"}, {"check": "run `go test ./...` and see ok", "kind": "behaviour", "result": "fail"}}}), false, "pending"},
-		{"prose bullet passed", "executor", "run `go test ./...` and see ok",
-			testkit.JsonLine(t, map[string]any{"done_when": []map[string]any{{"check": "run `go test ./...` and see ok", "kind": "behaviour", "result": "pass"}}}), false, "pass"},
-		{"two leading spans passed", "executor", "`bin/horde init` and `a && b` exits 0",
-			testkit.JsonLine(t, map[string]any{"done_when": []map[string]any{{"check": "bin/horde init", "kind": "command", "result": "pass"}, {"check": "a", "kind": "command", "result": "pass"}, {"check": "b", "kind": "command", "result": "pass"}}}), false, "pass"},
-		{"behaviour smoke passed", "executor", "the gate prints the call",
-			testkit.JsonLine(t, map[string]any{"done_when": []map[string]any{{"check": "the gate prints the call", "kind": "behaviour", "result": "pass"}}}), false, "pass"},
+		{"lead smoke, no risk list", "lead after integration", "none", "success", false, "pending"},
+		{"lead smoke, risk list", "lead after integration", "`bin/horde init`", "success", true, "pending"},
+		{"executor smoke, success", "executor", "`bin/horde init`", "success", true, "pass"},
+		{"executor smoke in prose, success", "executor", "the gate prints the call", "success", false, "pass"},
+		{"executor smoke, partial_success", "executor", "`bin/horde init`", "partial_success", false, "pending"},
+		{"executor smoke, no status", "executor", "`bin/horde init`", "", false, "pending"},
+		{"executor owner, Smoke none", "executor", "none", "success", false, "pending"},
+		{"executor owner, no Smoke bullet", "executor", "", "success", false, "pending"},
+		{"no Live smoke line: the executor's", "", "`bin/horde init`", "success", false, "pass"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			g, _, _ := proseRig(t, "session")
 			testkit.Write(t, filepath.Join(g.dir, "brief.md"), devBrief(c.owner, c.smoke))
-			testkit.Write(t, filepath.Join(g.dir, "report.json"), c.report)
+			testkit.Write(t, filepath.Join(g.dir, "report.json"), `{"status":"`+c.status+`"}`)
 			risks := "none: no risk list"
 			if c.risk {
 				risks = filepath.Join(g.dir, riskName)

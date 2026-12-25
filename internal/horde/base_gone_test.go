@@ -75,7 +75,6 @@ func TestGateRegenOnAGoneBase(t *testing.T) {
 			// a claim of now, answering a risk list sent before it; the regeneration writes gen.txt after it
 			r.dateSends("2026-01-02T03:04:05Z")
 			r.claim(0)
-			time.Sleep(1100 * time.Millisecond) // file dates come from the reflog, in whole seconds
 			claimed := r.headSHA
 			code, out, last := r.gate()
 			head := r.treeHead()
@@ -90,21 +89,15 @@ func TestGateRegenOnAGoneBase(t *testing.T) {
 			url := testkit.Git(t, r.mainDir, "remote", "get-url", "origin")
 			testkit.Git(t, r.mainDir, "remote", "set-url", "origin", filepath.Join(t.TempDir(), "gone.git"))
 			const unresolved = "the Base branch could not be resolved on origin (git ls-remote"
-			// the merge is newer than the claim: refused, the file named, a new claim asked for and origin named as its condition
-			if code, out, _ := r.gate(); code != 1 || !strings.Contains(out, " changed at ") ||
-				!strings.Contains(out, "; the executor must claim completion again, once origin can be read: ") || !strings.Contains(out, unresolved) {
-				t.Fatalf("unreadable origin, refused by the acceptance: %d %s", code, out)
+			if code, out, _ := r.gate(); code != 1 || !strings.Contains(out, unresolved) ||
+				!strings.Contains(out, "; run horde gate again once origin can be read") || strings.Contains(out, "claim completion again") {
+				t.Fatalf("unreadable origin: %d %s", code, out)
 			}
 			testkit.Git(t, r.mainDir, "remote", "set-url", "origin", url)
 			if code, out, last := r.gate(); code != 3 || !strings.HasPrefix(last, "gate: lead decides (lead check smoke on "+head[:7]+": no result recorded;") || strings.Count(out, goneNote) != 1 {
 				t.Fatalf("a readable origin goes on after its regeneration merge: %d %s", code, out)
 			}
 			testkit.Git(t, r.mainDir, "remote", "set-url", "origin", filepath.Join(t.TempDir(), "gone.git"))
-			r.claim(time.Minute) // later than the gate's own merge, however slow the machine is: the gate's own check of the merge
-			if code, out, _ := r.gate(); code != 1 || !strings.Contains(out, unresolved) ||
-				!strings.Contains(out, "; run horde gate again once origin can be read") || strings.Contains(out, "claim completion again") {
-				t.Fatalf("unreadable origin, refused by the gate: %d %s", code, out)
-			}
 			if code, out := r.record("smoke", "pass", "ok\n"); code != 1 || !strings.Contains(out, "(regen.json: it merged \"origin/main\", not origin/A, and the Base branch could not be resolved") ||
 				!strings.Contains(out, ": run horde gate --record again once origin can be read") {
 				t.Fatalf("record, unreadable origin: %d %s", code, out)

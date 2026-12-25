@@ -6,8 +6,8 @@ import (
 )
 
 func TestBriefTemplateScratchLineForbidsStash(t *testing.T) {
-	if !strings.HasPrefix(briefMD, "<!-- horde-version: 25 -->\n") {
-		t.Errorf("brief template first line must be version 25, got %q", strings.SplitN(briefMD, "\n", 2)[0])
+	if !strings.HasPrefix(briefMD, "<!-- horde-version: 26 -->\n") {
+		t.Errorf("brief template first line must be version 26, got %q", strings.SplitN(briefMD, "\n", 2)[0])
 	}
 	if !strings.Contains(briefMD, "\nTicket: "+ticketPlaceholders[2]+"     Lead session:") {
 		t.Error("the template's Ticket placeholder is not the one the ticket check knows")
@@ -37,8 +37,8 @@ func TestBriefTemplateRuleInputsAndRedRun(t *testing.T) {
 }
 
 func TestContractNamesWhoRefusesALaunch(t *testing.T) {
-	if v := versionOf(hordeMD); v != 30 {
-		t.Errorf("HORDE.md version %d, want 30", v)
+	if v := versionOf(hordeMD); v != 31 {
+		t.Errorf("HORDE.md version %d, want 31", v)
 	}
 	if !strings.Contains(hordeMD, "`horde launch` refuses one without it") || !strings.Contains(hordeMD, "a hook refuses an Agent call that starts an executor") {
 		t.Error("HORDE.md does not say what refuses a launch")

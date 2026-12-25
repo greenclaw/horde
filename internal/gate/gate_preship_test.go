@@ -104,7 +104,6 @@ func TestSmokeResultLeadBeforeShip(t *testing.T) {
 
 // A comment is no part of a Smoke bullet: neither its checks nor the text the lead is shown hold it.
 func TestSmokeBulletWithAComment(t *testing.T) {
-	dir := t.TempDir()
 	for bullet, want := range map[string]string{
 		"Smoke: `run.sh` <!-- e.g. `x` --> and `b.sh`": "`run.sh`   and `b.sh`",
 		"Smoke: open the page <!-- on the stand":       "open the page",
@@ -114,14 +113,6 @@ func TestSmokeBulletWithAComment(t *testing.T) {
 		brief := "## Stage owners\nLive smoke: executor\n\n## Done when\n- " + bullet + "\n"
 		if _, got := briefSmoke([]byte(brief)); strings.Join(got, "; ") != want {
 			t.Errorf("%q: %q, want %q", bullet, got, want)
-		}
-	}
-	// report new lists the checks without the comment, so the rows of a passed smoke are found
-	testkit.Write(t, filepath.Join(dir, "brief.md"), "## Stage owners\nLive smoke: executor\n\n## Done when\n- Smoke: `run.sh` <!-- c --> and `b.sh`\n- Smoke: open the page <!-- c -->\n")
-	for page, want := range map[string]string{"pass": "pass", "fail": "pending"} {
-		testkit.Write(t, filepath.Join(dir, "report.json"), `{"done_when":[{"check":"run.sh","result":"pass"},{"check":"b.sh","result":"pass"},{"check":"open the page","result":"`+page+`"}]}`)
-		if got := smokeResult(dir, nil); got != want {
-			t.Errorf("page %s: %s, want %s", page, got, want)
 		}
 	}
 }
@@ -214,10 +205,10 @@ func TestLeadCheckRefusals(t *testing.T) {
 	}
 }
 
-// The line for a lead check lets a run the accepted claim proves count (t:#354), on the claimed head: not for smoke and
+// The line for a lead check offers the executor's own run (t:#354), on the claimed head: not for smoke and
 // docs, not on a regenerated merge, where horde gate --record refuses that head, and not after any fail the lead recorded,
 // on whatever head: that run may be older than the fail.
-func TestAwaitingTakesTheClaimsRun(t *testing.T) {
+func TestAwaitingOffersTheExecutorsRun(t *testing.T) {
 	_, tree := testkit.Repo(t)
 	commit := func(msg string) string {
 		testkit.Git(t, tree, "commit", "-q", "--allow-empty", "-m", msg)
@@ -225,13 +216,13 @@ func TestAwaitingTakesTheClaimsRun(t *testing.T) {
 	}
 	old, claimed, tip, next := commit("old"), commit("claimed"), commit("tip"), commit("next")
 	const only = "run it (--started is true only for a run begun after this line on that head: repeat an earlier or a refused run), then "
-	proven := "run it (--started is true only for a run begun after this line on that head, or for a run of the check's exact command that the accepted claim proves (a done_when row with result pass): record that one with --started " +
-		claimed[:7] + " and name it in the notes; repeat any other earlier or a refused run), then "
+	offered := "run it (--started is true only for a run begun after this line on that head, or for the executor's own run of the check's exact command on " + claimed[:7] + ": record that one with --started " +
+		claimed[:7] + " and name it in the notes as the executor's own word; repeat any other earlier or a refused run), then "
 	for name, c := range map[string]struct {
 		check, head, regenTo, failOn, want string
 	}{
-		"other check":            {"lint", claimed, "", "", proven},
-		"on a post-accept tip":   {"lint", next, "", "", proven},
+		"other check":            {"lint", claimed, "", "", offered},
+		"on a post-accept tip":   {"lint", next, "", "", offered},
 		"on a regen merge":       {"lint", next, next, "", only},
 		"smoke":                  {"smoke", claimed, "", "", only},
 		"docs":                   {"docs", claimed, "", "", only},

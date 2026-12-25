@@ -47,13 +47,11 @@ type digest struct {
 		StopPrevious     int `json:"stop_previous"`
 		Denied           int `json:"denied"` // calls stopped by a permission rule, or by the sandbox or system
 		DeniedPrevious   int `json:"denied_previous"`
-		LedgerRepeats    int `json:"ledger_repeats"`
 		Feedback         int `json:"feedback"`
 		Lessons          int `json:"lessons"`
 	} `json:"totals"`
 	Premise       []premiseRule     `json:"premise"` // every rule, the obsolete ones first
 	Groups        map[string]*group `json:"groups"`  // refusal, denial and Stop-hook groups
-	LedgerRepeats []ledgerRepeat    `json:"ledger_repeats"`
 	Feedback      []feedbackKind    `json:"feedback"`
 	BriefFindings []briefFinding    `json:"brief_findings"` // [brief] findings of the fix rounds in the window
 	Lessons       []lesson          `json:"lessons"`
@@ -108,7 +106,7 @@ func (d *digest) rowTime(source string, row map[string]any, field string) (time.
 }
 
 func (d *digest) noteSkips() {
-	for _, source := range []string{"transcripts", "ledgers", "feedback", "reports"} {
+	for _, source := range []string{"transcripts", "feedback", "reports"} {
 		s := d.skips[source]
 		if s == nil {
 			continue
@@ -144,7 +142,6 @@ func collectDigest(d *digest, home, premiseState string) error {
 	if relative > 0 {
 		d.note("skipped %d registry paths that are not absolute", relative)
 	}
-	d.readLedgerRepeats(repos)
 	d.readFeedback(home)
 	d.readLessons(repos)
 	d.readRounds(repos)
@@ -154,7 +151,7 @@ func collectDigest(d *digest, home, premiseState string) error {
 
 func (d *digest) empty() bool {
 	// rules that still hold are listed next to signals but are not one
-	return d.Totals.Premise+len(d.Groups)+len(d.LedgerRepeats)+len(d.Feedback)+len(d.BriefFindings)+len(d.Lessons) == 0
+	return d.Totals.Premise+len(d.Groups)+len(d.Feedback)+len(d.BriefFindings)+len(d.Lessons) == 0
 }
 
 func (d *digest) text() string {
@@ -171,8 +168,8 @@ func (d *digest) text() string {
 	t := d.Totals
 	line("horde digest: side %s", d.Side)
 	line("window: %s .. %s (previous: the same length before it)", stamp(d.Since), stamp(d.Until))
-	line("totals: premise %d obsolete of %d, refusals %d, denied %d, stop %d, ledger repeats %d, feedback %d, lessons %d",
-		t.Premise, len(d.Premise), t.Refusals, t.Denied, t.Stop, t.LedgerRepeats, t.Feedback, t.Lessons)
+	line("totals: premise %d obsolete of %d, refusals %d, denied %d, stop %d, feedback %d, lessons %d",
+		t.Premise, len(d.Premise), t.Refusals, t.Denied, t.Stop, t.Feedback, t.Lessons)
 	for _, n := range d.Notes {
 		line("note: %s", n)
 	}
@@ -219,12 +216,6 @@ func (d *digest) text() string {
 	groups(eventRefusal, "PreToolUse refusals", t.Refusals, t.RefusalsPrevious)
 	groups(eventDenied, "Permission, sandbox or system denials", t.Denied, t.DeniedPrevious)
 	groups(eventStop, "Stop-hook feedback", t.Stop, t.StopPrevious)
-	if len(d.LedgerRepeats) > 0 {
-		line("\n## Ledger repeats (%d)", t.LedgerRepeats)
-		for _, r := range d.LedgerRepeats {
-			line("%s\n  runs %d, sessions %s", r.Command, r.Runs, strings.Join(r.Sessions, ", "))
-		}
-	}
 	if len(d.Feedback) > 0 {
 		line("\n## Feedback (%d)", t.Feedback)
 		for _, k := range d.Feedback {
@@ -321,7 +312,7 @@ func RunDigest(args []string, stdout, stderr io.Writer) int {
 		return runTriage(stdout, stderr)
 	}
 	d := &digest{Side: *side, Until: time.Now(), Premise: []premiseRule{}, Groups: map[string]*group{},
-		LedgerRepeats: []ledgerRepeat{}, Feedback: []feedbackKind{}, BriefFindings: []briefFinding{}, Lessons: []lesson{}, Rounds: []roundsRow{}, Notes: []string{}}
+		Feedback: []feedbackKind{}, BriefFindings: []briefFinding{}, Lessons: []lesson{}, Rounds: []roundsRow{}, Notes: []string{}}
 	var err error
 	if *until != "" {
 		if d.Until, err = time.Parse(time.RFC3339, *until); err != nil {

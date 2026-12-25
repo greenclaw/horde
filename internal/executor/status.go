@@ -114,12 +114,13 @@ func collectTaskStatus(dir string, brief report.BriefInfo) statusView {
 	var sc report.StopCheck
 	var tree string
 	var treeErr error
-	var scBad error // the file was read but not parsed: its tree, session and give-up are all unknown
 	scData, scErr := os.ReadFile(filepath.Join(dir, "stop-check.json"))
 	byBranch := errors.Is(scErr, os.ErrNotExist)
+	var gaveUpErr error // why it is unknown whether the stop hook gave up
 	if scErr == nil {
 		if err := json.Unmarshal(scData, &sc); err != nil {
-			sc, scBad = report.StopCheck{}, fmt.Errorf("stop-check.json: not valid JSON: %w", err)
+			sc = report.StopCheck{} // its tree, session and give-up are all unknown
+			gaveUpErr = err
 		}
 		if !filepath.IsAbs(sc.Tree) {
 			treeErr = errors.New("stop-check.json names no executor tree")
@@ -127,7 +128,7 @@ func collectTaskStatus(dir string, brief report.BriefInfo) statusView {
 			tree = sc.Tree
 		}
 	} else if !byBranch {
-		treeErr = scErr
+		treeErr, gaveUpErr = scErr, scErr
 	}
 
 	common, mainErr := repo.CommonDirBy(func(args ...string) (string, error) { return repo.DoneRun(".", "git", args...) }, dir)
@@ -226,18 +227,7 @@ func collectTaskStatus(dir string, brief report.BriefInfo) statusView {
 	v.tree, v.sessErr = tree, sessErr
 	v.commits = branchCommits(mainDir, mainErr, brief.Base, v.branch)
 	v.dirty = treeDirty(tree, treeErr)
-	// A stop-check.json without a tree says nothing about where the executor works: look the worktree up.
-	repTree, repErr := tree, treeErr
-	if scBad != nil {
-		repErr = scBad
-	} else if repTree == "" && scErr == nil {
-		if repErr = errors.Join(mainErr, wtErr); repErr == nil {
-			var wt deck.WorktreeEntry
-			wt, repErr = deck.WorktreeByTask(wts, id)
-			repTree = wt.Path
-		}
-	}
-	v.report = taskReportStatus(dir, repTree, repErr, sc)
+	v.report = taskReportStatus(dir, sc, gaveUpErr)
 	v.fixRounds = listFixRounds(dir)
 	v.reviews = listReviewTraces(dir)
 	return v
@@ -378,7 +368,7 @@ func antigravityState(taskID string, r StatusProfileRow) (display, record string
 	return fmt.Sprintf("%s (activity %s, %s ago%s)", state, mtime.Format(time.RFC3339), age.Round(time.Second), lk.note), state
 }
 
-// agyTitleMatches: the task id as a whole token, so LEDGER-12 does not match LEDGER-123.
+// agyTitleMatches: the task id as a whole token, so PARSER-12 does not match PARSER-123.
 func agyTitleMatches(title, taskID string) bool {
 	isTok := func(r rune) bool {
 		return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '-' || r == '_'
@@ -1188,11 +1178,10 @@ func treeDirty(tree string, treeErr error) string {
 	return fmt.Sprintf("dirty (%d)\n%s", len(lines), out)
 }
 
-// taskReportStatus checks the report as the stop hook did: in the executor's tree, against its session's
-// ledger. The ledger rules are never run against the current directory.
-func taskReportStatus(dir, tree string, treeErr error, sc report.StopCheck) string {
-	path := filepath.Join(dir, "report.json")
-	data, err := os.ReadFile(path)
+// taskReportStatus is the report's status and whether its form is valid, or that the stop hook gave up on it. With gaveUpErr
+// (a stop check that cannot be read) the give-up is unknown, so a valid form is no pass.
+func taskReportStatus(dir string, sc report.StopCheck, gaveUpErr error) string {
+	data, err := os.ReadFile(filepath.Join(dir, "report.json"))
 	if errors.Is(err, os.ErrNotExist) {
 		return "missing"
 	}
@@ -1213,38 +1202,17 @@ func taskReportStatus(dir, tree string, treeErr error, sc report.StopCheck) stri
 		}
 		return fmt.Sprintf("status=%s, check=fail (stop hook gave up%s)", status, why)
 	}
-	if tree != "" {
-		// A plain directory left at the path would be checked as the checkout around it.
-		if _, treeErr = os.Stat(tree); treeErr == nil && !repo.SamePath(report.TreeRoot(tree), tree) {
-			treeErr = fmt.Errorf("%s is not a git checkout", tree)
+	if problems := report.ReportProblems(dir); len(problems) > 0 {
+		return fmt.Sprintf("status=%s, check=fail (%s)", status, report.FirstLine(problems[0]))
+	}
+	if gaveUpErr != nil {
+		var pe *os.PathError
+		if errors.As(gaveUpErr, &pe) {
+			gaveUpErr = pe.Err
 		}
-	} else if treeErr == nil {
-		treeErr = errors.New("executor tree is unknown")
+		return fmt.Sprintf("status=%s, check=unknown (stop-check.json: %v)", status, gaveUpErr)
 	}
-	args := []string{"check", dir, "--no-ledger"}
-	if treeErr == nil {
-		args = []string{"check", dir, "--fresh", tree}
-		if sc.Session != "" {
-			args = append(args, "--session", sc.Session)
-		}
-	}
-	var outBuf, errBuf bytes.Buffer
-	code := report.RunReport(args, nil, &outBuf, &errBuf)
-	if code == 0 {
-		if treeErr != nil {
-			return fmt.Sprintf("status=%s, check=unknown (ledger rules skipped: %v)", status, treeErr)
-		}
-		return fmt.Sprintf("status=%s, check=pass", status)
-	}
-	msg := strings.TrimSpace(outBuf.String())
-	if msg == "" {
-		msg = strings.TrimSpace(errBuf.String())
-	}
-	firstLine, _, _ := strings.Cut(msg, "\n")
-	if firstLine == "" {
-		return fmt.Sprintf("status=%s, check=fail", status)
-	}
-	return fmt.Sprintf("status=%s, check=fail (%s)", status, firstLine)
+	return fmt.Sprintf("status=%s, check=pass", status)
 }
 
 func listFixRounds(dir string) string {

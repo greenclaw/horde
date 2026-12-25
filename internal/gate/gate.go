@@ -43,12 +43,15 @@ var reviewTmpl string
 //go:embed templates/review.schema.json
 var reviewSchema string
 
+// claimAgain ends the instructions of every risk list and round: only that line is a claim (hooks.completionClaim).
+const claimAgain = "claim completion again with the line `Report: <path to report.json>`"
+
 const (
 	gateUsage  = "usage: horde gate [--reviewer-model sonnet|opus] <task dir> | --risk-delivered <task dir> | --record <check> <task dir> pass|fail <file> --started <sha>"
 	riskName   = "risk-check.md"
 	RiskHeader = "# Risk list: a self-check, not a fix round\n\n" +
 		"Answer every item below in report.json as a decisions_made or deviations entry: fixed (with the commit), or not a\n" +
-		"defect (with the reason). Then recommit, rerun every Done-when command and claim completion again. This is not a\n" +
+		"defect (with the reason). Then recommit, rerun every Done-when command and " + claimAgain + ". This is not a\n" +
 		"fix round.\n\n"
 )
 
@@ -140,10 +143,8 @@ func RunGate(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 	if preOK {
 		claimTree = checkClaimTree(dir, preSC, eff.resolve)
 	}
-	// When regenHead has proven the tree is at the gate's own regeneration merge, its files are newer than the claim by
-	// construction, so the commit decides (clock false), as at ship time. A missing, unreadable or unproven record
-	// leaves clock true and keeps today's refusal.
-	sc, code := report.Accept(dir, stdout, stderr, claimTree.regenTo == "")
+	// Whether the tree moved since the claim is checkClaimTree's question, stricter than `report check --accept`.
+	sc, code := report.Accept(dir, stdout)
 	if code != 0 {
 		return 1
 	}
@@ -621,7 +622,8 @@ func (g *gateRun) riskPhase() int {
 			}
 			return failed(err.Error())
 		}
-		prompt, err := render(riskTmpl, map[string]any{"Brief": filepath.Join(g.dir, "brief.md"), "From": g.rangeStart(), "Head": g.head, "Files": files, "Allowed": g.allowedText()})
+		status, _ := report.ReportStatus(g.dir)
+		prompt, err := render(riskTmpl, map[string]any{"Brief": filepath.Join(g.dir, "brief.md"), "From": g.rangeStart(), "Head": g.head, "Files": files, "Allowed": g.allowedText(), "Status": status})
 		if err != nil {
 			return failed(err.Error())
 		}
@@ -949,7 +951,7 @@ func (g *gateRun) review(kind, model string, prev *reviewRow, delivered []sentRo
 	if err != nil {
 		return "", "", err
 	}
-	data["Claims"] = string(claims)
+	data["Claims"], data["Status"] = string(claims), report["status"]
 	prompt, err := render(reviewTmpl, data)
 	if err != nil {
 		return "", "", err

@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -51,7 +50,7 @@ func (r PreshipRecord) madeOn() string { return cmp.Or(r.MadeOn, r.Head) }
 const LeadCheckRoundHeader = "# Fix round %d: a failed lead check on %.7s, written by horde gate\n\n" +
 	"The lead ran the check(s) below on this head before ship and they failed; each finding is the lead's notes. Fix or\n" +
 	"answer each one in report.json as a decisions_made entry: fixed (with the commit) or not a defect (with the reason).\n" +
-	"Make one commit, rerun every Done-when command, run horde report check and claim completion again.\n"
+	"Make one commit, rerun every Done-when command, run horde report check and " + claimAgain + ".\n"
 
 // leadChecks are the task's lead checks in order: the profile's list, then smoke when the brief's Live smoke owner is
 // "lead before ship" and the list lacks it. A missing profile lists none; an unreadable one, or a name off the form, is
@@ -251,9 +250,9 @@ func (g *gateRun) preship(delivered []sentRow, bad int) (code int, stop bool) {
 }
 
 // awaiting is the lead call for a check without a pass on the head: what to run and, last, the exact record command with
-// the head to run it on as --started. For a check other than smoke and docs the executor's own run counts when the
-// accepted claim proves it (t:#354); whether its command is the check's is the lead's to say, since the profile names
-// checks, not commands. That run was on the claimed head, which --record takes unless a regeneration merged the base in. It is not
+// the head to run it on as --started. For a check other than smoke and docs the lead may record the executor's own run
+// of the check's exact command, as the executor's word (t:#354); whether its command is the check's is the lead's to say, since
+// the profile names checks, not commands. That run was on the claimed head, which --record takes unless a regeneration merged the base in. It is not
 // offered after a fail the lead recorded, on whatever head: a commit touching only Post-accept paths keeps an older run
 // valid for the next claim, so the run may be older than the fail and its fix.
 func (g *gateRun) awaiting(check string, rec PreshipRecord) string {
@@ -272,12 +271,12 @@ func (g *gateRun) awaiting(check string, rec PreshipRecord) string {
 		}
 		return s
 	}
-	proven := ": repeat an earlier or a refused run"
+	other := ": repeat an earlier or a refused run"
 	if check != "smoke" && check != "docs" && g.regenTo != g.head && rec.Result != "fail" {
-		proven = ", or for a run of the check's exact command that the accepted claim proves (a done_when row with result pass): record that one with --started " +
-			short(g.claimed) + " and name it in the notes; repeat any other earlier or a refused run"
+		other = ", or for the executor's own run of the check's exact command on " + short(g.claimed) + ": record that one with --started " +
+			short(g.claimed) + " and name it in the notes as the executor's own word; repeat any other earlier or a refused run"
 	}
-	return fmt.Sprintf("lead check %s on %.7s: %s%s; run it (--started is true only for a run begun after this line on that head%s), then horde gate --record %s %s pass|fail <notes file> --started %s", check, g.head, g.noPass(rec), what, proven, check, g.dir, short(g.head))
+	return fmt.Sprintf("lead check %s on %.7s: %s%s; run it (--started is true only for a run begun after this line on that head%s), then horde gate --record %s %s pass|fail <notes file> --started %s", check, g.head, g.noPass(rec), what, other, check, g.dir, short(g.head))
 }
 
 // leadFinding is one finding of a failed check: [smoke] and [docs] by name, [check] <name>: for any other; the notes'
@@ -313,25 +312,6 @@ func startedAt(tree, sha string) (string, error) {
 		return "", fmt.Errorf("it names the commit %.7s, not a sha of its own", full)
 	}
 	return full, nil
-}
-
-// uncommitted are the modified and the untracked, not ignored, files of tree, a changed submodule included whatever the
-// repository's config says. git only warns about what it cannot read (a directory without permission) and exits 0, so
-// anything it says on stderr is an error here.
-func uncommitted(tree string) ([]string, error) {
-	// not repo.GitOut: its trim would eat the first entry's leading space
-	cmd := exec.Command("git", "-C", tree, "--no-optional-locks", "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=none")
-	var said strings.Builder
-	cmd.Stderr = &said
-	out, err := cmd.Output()
-	if err != nil || said.Len() > 0 {
-		return nil, fmt.Errorf("cannot tell whether it is clean: git status: %s", cmp.Or(strings.TrimSpace(said.String()), fmt.Sprint(err)))
-	}
-	files := zPaths(string(out))
-	for i, e := range files {
-		files[i] = e[min(3, len(e)):] // "XY path"
-	}
-	return files, nil
 }
 
 // runRecord is `horde gate --record`: the lead's result of one lead check on the task's accepted head. The check runs for
@@ -387,7 +367,7 @@ func runRecord(args []string, stdout, stderr io.Writer) int {
 		return refuse("--started <sha> is missing: the head of the executor's tree when the check began. Run git -C %s rev-parse --short HEAD before the check starts, then the check, then record it with that sha; a check begun without it is run again", sc.Tree)
 	}
 	// before HEAD is read, so a commit made in between shows as a moved HEAD
-	dirty, err := uncommitted(sc.Tree)
+	dirty, err := report.Uncommitted(sc.Tree, "--ignore-submodules=none") // a changed submodule counts whatever the repository's config says
 	if err != nil {
 		return refuse("the executor's tree %s: %s", sc.Tree, repo.OneLine(err.Error(), 200))
 	}

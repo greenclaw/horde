@@ -576,12 +576,12 @@ func preShip(taskDir, profile string, stderr io.Writer) (sc report.StopCheck, su
 	all := []func() []string{
 		func() []string {
 			var problems []string
-			sc, problems = report.AcceptCheck(taskDir, stderr, false)
+			sc, problems = report.AcceptCheck(taskDir)
 			if len(problems) == 0 && sc.Head == "" && !leadCommits(taskDir) {
 				problems = []string{"stop-check.json has no head, so what was accepted is unknown; the executor must commit its work and claim completion again"}
 			}
 			accepted = len(problems) == 0
-			return append(report.ReportProblems(taskDir, nil, true, ""), problems...)
+			return append(report.ReportProblems(taskDir), problems...)
 		},
 		func() []string {
 			var status string

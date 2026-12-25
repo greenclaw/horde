@@ -139,21 +139,21 @@ func isAncestorChecked(tree, a, b string) (ok, known bool) {
 	return false, false
 }
 
-// The patterns of report.bulletChecks (unexported there).
 var (
-	noteLabelRe = regexp.MustCompile(`^[A-Za-z][A-Za-z-]*(?: [A-Za-z-]+)?:\s+`)
-	behaviourRe = regexp.MustCompile(`(?i)^behaviou?r:`)
-	exitsRe     = regexp.MustCompile(`^\s*exits\s+([0-9]+)\b`)
-	noteSmokeRe = regexp.MustCompile(`(?i)^smoke:\s`)
+	commandSpanRe = regexp.MustCompile("^`([^`]+)`")
+	commandJoinRe = regexp.MustCompile(`^\s*(?:and|then|,|&&)\s*`)
+	noteLabelRe   = regexp.MustCompile(`^[A-Za-z][A-Za-z-]*(?: [A-Za-z-]+)?:\s+`)
+	behaviourRe   = regexp.MustCompile(`(?i)^behaviou?r:`)
+	exitsRe       = regexp.MustCompile(`^\s*exits\s+([0-9]+)\b`)
+	noteSmokeRe   = regexp.MustCompile(`(?i)^smoke:\s`)
 )
 
-// briefRuns says whether a Done-when bullet runs cmd and expects it to pass, reading the bullet as report.bulletChecks
-// does: after an optional label, its leading backtick spans joined by and, then, a comma or &&. A span equal to cmd
+// briefRuns says whether a Done-when bullet runs cmd and expects it to pass. The commands of a bullet are, after an
+// optional label, its leading backtick spans joined by and, then, a comma or &&. A span equal to cmd
 // counts, and so does an && segment of it when no segment before it in its span, and no span before it that is only a cd or
-// pushd, changes the directory. A bullet with an unquoted pipe or ; in a span (a behaviour check there), a Behaviour bullet, a first span
-// followed directly by "exits N" with N other than 0 and a Smoke bullet whose Live smoke owner is not the executor (report
-// moves it to leadSmoke) never count.
-// ponytail: a lighter copy of report.bulletChecks; && is split without reading quotes.
+// pushd, changes the directory. A bullet with an unquoted pipe or ; in a span (it hides the exit code), a Behaviour bullet, a first span
+// followed directly by "exits N" with N other than 0 and a Smoke bullet whose Live smoke owner is not the executor never count.
+// ponytail: && is split without reading quotes.
 func briefRuns(brief []byte, cmd string) bool {
 	owner, _ := briefSmoke(brief)
 	smokeOurs := strings.HasPrefix(owner, "executor")
@@ -177,7 +177,7 @@ func briefRuns(brief []byte, cmd string) bool {
 func bulletRuns(full, cmd string) bool {
 	var spans []string
 	for rest := full; ; {
-		m := smokeSpanRe.FindStringSubmatch(rest)
+		m := commandSpanRe.FindStringSubmatch(rest)
 		if m == nil {
 			break
 		}
@@ -186,14 +186,14 @@ func bulletRuns(full, cmd string) bool {
 		}
 		spans = append(spans, m[1])
 		rest = rest[len(m[0]):]
-		j := smokeJoinRe.FindString(rest)
+		j := commandJoinRe.FindString(rest)
 		if j == "" || !strings.HasPrefix(rest[len(j):], "`") {
 			break
 		}
 		rest = rest[len(j):]
 	}
 	if len(spans) == 1 {
-		if m := exitsRe.FindStringSubmatch(full[len(smokeSpanRe.FindString(full)):]); m != nil {
+		if m := exitsRe.FindStringSubmatch(full[len(commandSpanRe.FindString(full)):]); m != nil {
 			if n, err := strconv.Atoi(m[1]); err == nil && n != 0 {
 				return false
 			}

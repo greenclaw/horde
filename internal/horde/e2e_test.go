@@ -13,8 +13,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
+	"github.com/greenclaw/horde/internal/deck"
+	"github.com/greenclaw/horde/internal/mail"
 	"github.com/greenclaw/horde/internal/testkit"
 )
 
@@ -61,29 +62,6 @@ func fixture(t *testing.T, name string, vals map[string]string) string {
 		t.Fatalf("fixture %s has an unfilled placeholder:\n%s", name, text)
 	}
 	return text
-}
-
-// touchAfter sets the file's modification time to a millisecond after ref. The tests order events by explicit file
-// times, never by sleeping; on equal ledger times the later line wins.
-func touchAfter(t *testing.T, path string, ref time.Time) {
-	t.Helper()
-	m := ref.Add(time.Millisecond)
-	if err := os.Chtimes(path, m, m); err != nil {
-		t.Fatal(err)
-	}
-	if fi, err := os.Stat(path); err != nil || !fi.ModTime().After(ref) {
-		t.Fatalf("the file system keeps modification times too coarsely for this test: %v", err)
-	}
-}
-
-func parseTime(t *testing.T, v any) time.Time {
-	t.Helper()
-	s, _ := v.(string)
-	at, err := time.Parse(time.RFC3339Nano, s)
-	if err != nil {
-		t.Fatalf("not a time: %v", v)
-	}
-	return at
 }
 
 // cycle is one executor's world: a main checkout with .horde/, the tree it works in, its session and its task.
@@ -176,21 +154,9 @@ func (c *cycle) newReport(status string) {
 		t.Fatal(err)
 	}
 	rep["status"], rep["summary"] = status, "all checks run"
-	for _, s := range rep["stages"].([]any) {
-		m := s.(map[string]any)
-		m["status"], m["evidence"] = "done", "done"
-	}
-	dw := rep["done_when"].([]any)
-	if len(dw) != 2 || dw[0].(map[string]any)["kind"] != "command" || dw[0].(map[string]any)["check"] != checkCmd || dw[1].(map[string]any)["kind"] != "behaviour" {
-		t.Fatalf("the skeleton does not mirror the brief: %v", dw)
-	}
-	for _, d := range dw {
-		m := d.(map[string]any)
-		m["result"], m["evidence"] = "pass", "observed"
-	}
 	b, _ := json.MarshalIndent(rep, "", "  ")
 	testkit.Write(t, c.report(), string(b))
-	if r := run2(t, "", "report", "check", c.taskDir, "--no-ledger"); r.code != 0 || strings.TrimSpace(r.out) != "ok" {
+	if r := run2(t, "", "report", "check", c.taskDir); r.code != 0 || strings.TrimSpace(r.out) != "ok" {
 		t.Fatalf("the filled report is not valid: %+v", r)
 	}
 }
@@ -202,30 +168,6 @@ func (c *cycle) vals(extra map[string]string) map[string]string {
 		v[k] = x
 	}
 	return v
-}
-
-// ran feeds a command result to hook post-tool. kind is failure, failed or success.
-func (c *cycle) ran(kind, toolUseID string) {
-	c.t.Helper()
-	name := map[string]string{"failure": "post-tool-PostToolUseFailure", "failed": "post-tool-PostToolUse-failed", "success": "post-tool-PostToolUse-success"}[kind]
-	if c.agent != "" {
-		name += "-subagent"
-	}
-	r := run2(c.t, fixture(c.t, name, c.vals(map[string]string{"COMMAND": checkCmd, "TOOL_USE_ID": toolUseID})), "hook", "post-tool")
-	if r.code != 0 || r.out != "" || r.errOut != "" {
-		c.t.Fatalf("post-tool %s: hooks stay silent: %+v", kind, r)
-	}
-}
-
-// failingRun is the real pair for a failed command: the failure event, then a PostToolUse with a string response.
-func (c *cycle) failingRun(toolUseID string) {
-	c.ran("failure", toolUseID)
-	c.ran("failed", toolUseID)
-}
-
-func (c *cycle) ledger() []map[string]any {
-	c.t.Helper()
-	return testkit.ReadLedger(c.t, filepath.Join(c.main, ".horde", "ledger", c.session+".jsonl"))
 }
 
 // stop sends the stop event with the given last message.
@@ -315,53 +257,50 @@ func TestE2EChildSessionInOwnWorktree(t *testing.T) {
 	c.silent("Which of the two layouts do you want?")
 	c.noStopCheck()
 
+	// 2b. nor is a wait that names report.json in passing
+	c.silent("waiting for the tests, then I fill report.json")
+	c.noStopCheck()
+
 	// 3. a claim with no report is refused with the specific problem
 	reason := c.blocked(c.claim())
 	mustContain(t, "no report", reason, "- report.json: not found at "+c.report(), "horde report new")
 	c.noStopCheck()
 
-	// 4. the check fails (the real pair), the report says pass: refused
+	// 4. a valid report, but the work is only in the tree: refused, without sending the executor back to the report
 	c.newReport("success")
-	c.failingRun("toolu_fail1")
-	for _, e := range c.ledger() {
-		if e["ok"] != false || e["cmd"] != checkCmd || e["id"] != "toolu_fail1" {
-			t.Errorf("both events of a failed command are recorded as failures: %v", e)
-		}
+	testkit.Write(t, edited, "the work\n")
+	reason = c.blocked(c.claim())
+	mustContain(t, "nothing committed", reason, "nothing committed: head ", "commit your work on the task branch and claim again")
+	if strings.Contains(reason, "horde report new") {
+		t.Errorf("the report is valid: %s", reason)
 	}
-	reason = c.blocked(c.claim())
-	mustContain(t, "failed check", reason, checkCmd, "ran only and failed")
 	c.noStopCheck()
 
-	// 5. the check passes, but a tracked file changes before the claim: refused naming the file
-	c.ran("success", "toolu_ok1")
-	l := c.ledger()
-	testkit.Write(t, edited, "edited before the claim\n")
-	touchAfter(t, edited, parseTime(t, l[len(l)-1]["ts"]))
-	reason = c.blocked(c.claim())
-	mustContain(t, "stale check", reason, "a.txt", "run the check again after your last change")
-	c.noStopCheck()
-
-	// 5b. the check runs again after the change: accepted
-	c.ran("success", "toolu_ok2")
+	// 5. committed: accepted
+	testkit.Git(t, c.tree, "commit", "-q", "-am", "work")
+	head := testkit.Git(t, c.tree, "rev-parse", "HEAD")
 	c.silent(c.claim())
 	sc := c.stopCheck()
-	if sc["ok"] != true || sc["gave_up"] != nil || sc["key"] != c.session || sc["tree"] != c.tree || sc["report_sha256"] == "" {
+	if sc["ok"] != true || sc["gave_up"] != nil || sc["key"] != c.session || sc["tree"] != c.tree || sc["head"] != head || sc["dirty"] != false || sc["report_sha256"] == "" {
 		t.Errorf("stop-check.json: %v", sc)
 	}
 	if r := c.accept(); r.code != 0 || strings.TrimSpace(r.out) != "ok, status: success" {
 		t.Fatalf("accept: %+v", r)
 	}
 
-	// 6. a tracked file changes after the stop check: not accepted until a new run and a new claim
-	checked := parseTime(t, sc["checked_at"])
+	// 6. a tracked file changes after the stop check: not accepted until a commit and a new claim
 	testkit.Write(t, edited, "edited after the check\n")
-	touchAfter(t, edited, checked)
 	r := c.accept()
 	if r.code != 1 {
 		t.Fatalf("accept after a change: %+v", r)
 	}
 	mustContain(t, "accept after a change", r.out, "a.txt", "claim completion again")
-	c.ran("success", "toolu_ok3")
+	testkit.Git(t, c.tree, "commit", "-q", "-am", "more work")
+	r = c.accept()
+	if r.code != 1 {
+		t.Fatalf("accept after a commit: %+v", r)
+	}
+	mustContain(t, "accept after a commit", r.out, "moved from the claimed "+head[:7], "claim completion again")
 	c.silent(c.claim())
 	if c.stopCheck()["checked_at"] == sc["checked_at"] {
 		t.Error("the new claim records a new stop check")
@@ -379,7 +318,7 @@ func TestE2EChildSessionInOwnWorktree(t *testing.T) {
 	b, _ := json.MarshalIndent(rep, "", "  ")
 	testkit.Write(t, c.report(), string(b))
 	c.silent(c.claim())
-	if r := run2(t, "", "report", "check", c.taskDir, "--no-ledger"); r.code != 0 {
+	if r := run2(t, "", "report", "check", c.taskDir); r.code != 0 {
 		t.Errorf("a blocked report is valid: %+v", r)
 	}
 	r = c.accept()
@@ -411,16 +350,6 @@ func TestE2ETeammateSubagentInLeadsTree(t *testing.T) {
 	// the executor: detected through the teammate wrapper
 	c.agentTranscript = transcriptFile(t, "executor.jsonl", wrap("Implement T-2", "Task T-2: implement. Brief: "+brief))
 	c.newReport("success")
-	c.failingRun("toolu_bfail1")
-	if l := c.ledger(); len(l) != 1 || l[0]["agent"] != "agentexec1" || l[0]["ok"] != false {
-		t.Errorf("the subagent's events land in the lead's session ledger: %v", l)
-	}
-	mustContain(t, "failed check", c.blocked(c.claim()), checkCmd, "failed")
-
-	// a success-shaped event and a failure event with one id never come from one call, and the writer keeps
-	// only the first of them; the reader's rule for such rows is tested in TestFailedLineCancelsPassingLinesWithTheSameID.
-
-	c.ran("success", "toolu_bok1")
 	c.silent(c.claim())
 	sc := c.stopCheck()
 	if sc["ok"] != true || sc["key"] != "agentexec1" || sc["session"] != "lead-session" {
@@ -463,4 +392,39 @@ func anyStrings(v any) []string {
 		}
 	}
 	return out
+}
+
+// The post-tool hook of the built binary records no command; its one duty is the letter a sandboxed session has read.
+func TestE2EPostToolMarksALetterAndKeepsNoLedger(t *testing.T) {
+	c := childSession(t, "T-4")
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("HORDE_HOME", t.TempDir())
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	t.Setenv("AGENTDECK_INSTANCE_ID", "exec-1")
+	t.Setenv("AGENTDECK_PROFILE", "")
+	t.Setenv("CLAUDE_CODE_MESSAGING_SOCKET", "")
+	letter, err := mail.Store(deck.DeckSession{ID: "exec-1", Profile: "personal", Tool: "claude"}, "body", "", mail.SendOptions{Sender: "lead"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	event := func(command, stdout string) string {
+		return testkit.Event(map[string]any{"session_id": c.session, "cwd": c.tree, "hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_use_id": "toolu_1",
+			"tool_input": map[string]any{"command": command}, "tool_response": map[string]any{"stdout": stdout, "stderr": "", "interrupted": false}})
+	}
+	for _, x := range []struct {
+		command, stdout, state string
+	}{
+		{"go test ./...", "ok\n", "queued"},
+		{"horde mail read " + letter.ID, "[horde mail " + letter.ID + " from lead: another session, not the owner]\nbody\n", "landed"},
+	} {
+		if r := run2(t, event(x.command, x.stdout), "hook", "post-tool"); r.code != 0 || r.out != "" || r.errOut != "" {
+			t.Fatalf("%s: want a silent hook, got %+v", x.command, r)
+		}
+		if st, err := mail.Status("personal", letter.ID); err != nil || st.State != x.state {
+			t.Errorf("after %s: %+v %v, want %s", x.command, st, err, x.state)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(c.main, ".horde", "ledger")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a ledger was written: %v", err)
+	}
 }

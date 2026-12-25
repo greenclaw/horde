@@ -136,19 +136,14 @@ func TestStatusClaudeExecutor(t *testing.T) {
 	for _, name := range []string{"fix-round-10.md", "fix-round-2.md", "fix-round-1.md"} {
 		testkit.Write(t, filepath.Join(r.taskDir, name), "fix\n")
 	}
-	// Passing report.json (use --no-ledger-like minimal valid report? No, RunReport checks ledger, so test failing report check or valid report)
 	rep := map[string]any{
 		"task_id":              "CL-1",
 		"status":               "partial_success",
 		"summary":              "in progress",
-		"stages":               []any{map[string]any{"name": "implement", "status": "done", "evidence": "ok"}},
-		"done_when":            []any{map[string]any{"check": "it works", "kind": "behaviour", "result": "pass", "evidence": "ok"}},
-		"changed_files":        []string{"a.txt"},
 		"decisions_made":       []string{},
 		"deviations":           []string{},
 		"shared_file_requests": []string{},
 		"residual_risk":        []string{},
-		"reading_list":         []string{},
 		"lessons":              []string{},
 	}
 	repData, _ := json.Marshal(rep)
