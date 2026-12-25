@@ -76,6 +76,16 @@ func TestAgyLaunchProvenByItsRecord(t *testing.T) {
 			t.Errorf("typed %q", got)
 		}
 	})
+	t.Run("beside an unreadable old conversation", func(t *testing.T) {
+		r, cli, tree, _ := agyLaunchRig(t, record)
+		testkit.AgySummariesDBAdd(t, cli, "conv-bad", tree)
+		if err := os.MkdirAll(filepath.Join(cli, "brain", "conv-bad", ".system_generated", "logs", "transcript_full.jsonl"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if code, said := r.sendLaunch(); code != 0 {
+			t.Fatalf("exit %d: %s", code, said)
+		}
+	})
 	t.Run("new message in a known conversation", func(t *testing.T) {
 		r, cli, tree, line := agyLaunchRig(t, record)
 		testkit.AgySummariesDBAdd(t, cli, "conv-1", tree)
@@ -120,7 +130,7 @@ func TestAgyLaunchNotProven(t *testing.T) {
 		testkit.Write(t, filepath.Join(cli, "conversation_summaries.db"), "no database")
 		_ = os.Remove(filepath.Join(cli, "conversation_summaries.db-wal"))
 		code, said := r.sendLaunch()
-		if code != 1 || !strings.Contains(said, "failed: agy's conversations cannot be read") || r.sent() {
+		if code != 1 || !strings.Contains(said, "agy's conversations cannot be read") || r.sent() {
 			t.Fatalf("exit %d, typed %v: %s", code, r.sent(), said)
 		}
 	})

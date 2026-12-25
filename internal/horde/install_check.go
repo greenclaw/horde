@@ -16,7 +16,8 @@ import (
 // (read 2026-12-20): https://git-scm.com/install, https://github.com/cli/cli/tree/trunk/docs,
 // https://code.claude.com/docs/en/setup, https://github.com/asheshgoplani/agent-deck#install,
 // https://github.com/tmux/tmux/wiki/Installing; an empty linux means the darwin command serves both. sqlite3 is left out:
-// only horde status on an Antigravity executor asks it.
+// only Antigravity executors need it, for horde status and for the proof that the task line arrived; without it horde
+// types no task line and says why, and macOS ships it.
 var neededPrograms = []struct{ name, use, darwin, linux string }{
 	{"git", "worktrees, branches, merges", "xcode-select --install",
 		"sudo apt-get install git (Debian, Ubuntu) or sudo dnf install git (Fedora)"},

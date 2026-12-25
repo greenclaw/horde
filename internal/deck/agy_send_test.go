@@ -60,6 +60,9 @@ func (r *agyRig) log(name string) string {
 func (r *agyRig) want(msg, state, reason, typed, enters string) {
 	r.t.Helper()
 	got, why := SendAgy(r.sess, msg)
+	if strings.Contains(why, "DRAFT") {
+		r.t.Errorf("somebody's text in the reason %q", why)
+	}
 	if got != state || !strings.Contains(why, reason) || (reason == "") != (why == "") {
 		r.t.Errorf("SendAgy = %q, %q; want %q, %q", got, why, state, reason)
 	}
@@ -190,12 +193,31 @@ func TestSendAgyOwnLineLeftInTheBox(t *testing.T) {
 		r.write("pane.txt", testkit.AgyPane("first and more", agyTestBar))
 		r.want("first", "failed", AgyDraft, "first\n", "")
 	})
+	t.Run("a command is entered only by its repeat", func(t *testing.T) {
+		r := newAgyRig(t, testkit.AgyPane("", agyTestBar))
+		r.short()
+		r.write("typed.sh", `echo 1 > "$d/mode.txt"`)
+		r.want("/model x", "uncertain", "tmux mode", "/model x\n", "")
+		r.write("typed.sh", "")
+		r.write("mode.txt", "0")
+		AgyTiming.Render = 5 * time.Second
+		r.want("a letter", "failed", "horde's own /model x", "/model x\n", "")
+		r.want("/model x", "submitted", "", "/model x\n", "Enter\n")
+	})
 	t.Run("queued, then put back by an Esc", func(t *testing.T) {
 		r := left(t)
 		r.want("first", "submitted", "", "first\n", "Enter\n")
 		r.write("pane.txt", testkit.AgyPane("first", agyTestBar))
 		r.want("second", "submitted", "", "first\nsecond\n", "Enter\nEnter\nEnter\n")
 	})
+}
+
+// A dialog that comes with the Enter may have eaten it and hides the box: not submitted.
+func TestSendAgyDialogAfterEnter(t *testing.T) {
+	r := newAgyRig(t, testkit.AgyPane("", agyTestBar))
+	r.short()
+	r.write("enter.sh", `echo "Allow? Yes No" > "$d/pane.txt"`)
+	r.want("hello", "uncertain", "after Enter: no input box", "hello\n", "Enter\n")
 }
 
 func TestSendAgyCommandPassesItsCompletions(t *testing.T) {

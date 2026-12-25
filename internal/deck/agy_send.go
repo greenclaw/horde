@@ -39,7 +39,7 @@ const AgyDraft = "the input box holds text"
 //     to type into: a menu, a question, a dialog, a session still starting, or a pane in a tmux mode (somebody
 //     scrolled back; the mode swallows keys and horde never leaves it).
 //   - "uncertain": msg was typed or may have been, and either got no Enter (the box did not hold exactly that line, a
-//     menu opened, the pane went into a mode) or still stood in the box after it.
+//     menu opened, the pane went into a mode), or after it still stood in the box or no box could be read.
 //   - "submitted", without a reason: agy took the line out of the box. A working agy queues it. This is no proof that
 //     agy acted on it; the caller has its own.
 //
@@ -47,7 +47,7 @@ const AgyDraft = "the input box holds text"
 //
 // One send at a time per tmux session (a lock file in the data directory). That file also keeps the last line typed:
 // found again alone in the box, without its Enter or put back there by an Esc in a working agy, it is horde's own and
-// no draft, so the next send submits it first.
+// no draft, so the next send submits it first. Not a slash command: its caller has already said that it did not run.
 //
 // What the screen looks like was read from agy 1.6.2 (2026-12-25). A new version breaks this when it changes the box
 // (two full-width rules of ─ with a "> " line between them), the grey (SGR 90 or 2) of the placeholder, the ● of the
@@ -102,6 +102,9 @@ func sendAgy(s DeckSession, msg string, wait time.Duration) (state, reason strin
 			typed = true
 			break
 		}
+		if strings.HasPrefix(own, "/") { // reported as not run: only its own repeat may run it now
+			return "failed", "the input box holds horde's own " + own + ", which got no Enter: clear it there, or give that command again"
+		}
 		// another line of horde's own
 		if state, reason := enterAgy(name, own); state != "submitted" {
 			return "failed", "an earlier line of horde's stands in the input box: " + reason
@@ -139,18 +142,18 @@ func enterAgy(name, line string) (state, reason string) {
 		case box.empty():
 			return "uncertain", "typed, no Enter: the line did not appear in the input box"
 		}
-		return "uncertain", "typed, no Enter: the input box holds other text: " + repo.FirstRunes(foldSpaces(strings.Join(box.text, " ")), 120)
+		return "uncertain", "typed, no Enter: the input box holds other text" // never that text: reasons are stored
 	}
 	if err := TmuxSendKey(name, "Enter"); err != nil {
 		return "uncertain", "typed, Enter failed: " + foldSpaces(err.Error())
 	}
 	for deadline := time.Now().Add(AgyTiming.Render); ; time.Sleep(AgyTiming.Every) {
 		box := lookAgy(name, line)
-		if box.read && !box.holds(line) {
+		if box.why == "" && !box.holds(line) {
 			return "submitted", ""
 		}
 		if !time.Now().Before(deadline) {
-			if !box.read {
+			if box.why != "" { // a dialog may have eaten the Enter and hide the line
 				return "uncertain", "after Enter: " + box.why
 			}
 			return "uncertain", "the line still stands in the input box after Enter"
@@ -160,7 +163,6 @@ func enterAgy(name, line string) (state, reason string) {
 
 // agyBox is one look at the pane.
 type agyBox struct {
-	read bool     // the pane could be captured
 	why  string   // why nothing may be typed or entered now; empty when the box is certain
 	text []string // the box's lines without prompt and placeholder; nil when it is empty or not found
 }
@@ -194,7 +196,6 @@ func lookAgy(name, line string) agyBox {
 		return agyBox{why: foldSpaces(err.Error())}
 	}
 	box := parseAgyBox(pane, strings.HasPrefix(line, "/"))
-	box.read = true
 	if mode = strings.TrimSpace(mode); mode != "0" {
 		box.why = "the pane is in a tmux mode (somebody scrolled back)"
 	}

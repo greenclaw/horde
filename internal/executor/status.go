@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -613,12 +614,13 @@ func sendAgyLaunch(s deck.DeckSession, msg string) (result string, proven bool) 
 	started := time.Now().Truncate(time.Second) // agy records whole seconds
 	seen, err := agyLastUserSteps(s.Path)
 	if err != nil {
-		return "failed: agy's conversations cannot be read, so nothing could prove the launch line: " + FoldLines(err.Error()), false
+		return "failed: nothing typed, agy's conversations cannot be read, so nothing could prove the launch line: " + FoldLines(err.Error()), false
 	}
-	if state, why := deck.SendAgy(s, line); state != "submitted" {
-		return state + ": " + why, false
+	state, why := deck.SendAgy(s, line)
+	if state == "failed" {
+		return "failed: " + why, false
 	}
-	why := ""
+	state = strings.TrimSuffix(state+": "+why, ": ") // an uncertain line may have arrived: the record says it
 	for deadline := time.Now().Add(AgyLaunchProofLimit); ; time.Sleep(agyLaunchProofEvery) {
 		id, err := agyConvHolding(s.Path, line, seen, started)
 		if id != "" {
@@ -628,7 +630,7 @@ func sendAgyLaunch(s deck.DeckSession, msg string) (result string, proven bool) 
 			why = "; last read: " + FoldLines(err.Error())
 		}
 		if !time.Now().Before(deadline) {
-			return fmt.Sprintf("not proven: submitted, but agy recorded no new user message with the launch line within %s%s", AgyLaunchProofLimit, why), false
+			return fmt.Sprintf("not proven: %s, but agy recorded no new user message with the launch line within %s%s", state, AgyLaunchProofLimit, why), false
 		}
 	}
 }
@@ -649,10 +651,10 @@ func agyLastUserSteps(tree string) (map[string]int, error) {
 	last := map[string]int{}
 	for _, c := range convs {
 		msgs, err := agyUserMsgs(cli, c.id)
-		if err != nil { // its old messages would look new later
-			return nil, err
-		}
 		last[c.id] = -1
+		if err != nil { // its old messages would look new later: it proves nothing
+			last[c.id] = math.MaxInt
+		}
 		for _, m := range msgs {
 			last[c.id] = max(last[c.id], m.step)
 		}
