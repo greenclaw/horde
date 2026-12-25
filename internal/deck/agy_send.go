@@ -45,8 +45,9 @@ const AgyDraft = "the input box holds text"
 //
 // Between the last look and the key, some milliseconds stay open: a key or dialog of that moment is not noticed.
 //
-// One send at a time per tmux session (a lock file in the data directory). That file also keeps the last line that
-// got no Enter: found again alone in the box, it is horde's own and no draft, so the next send submits it first.
+// One send at a time per tmux session (a lock file in the data directory). That file also keeps the last line typed:
+// found again alone in the box, without its Enter or put back there by an Esc in a working agy, it is horde's own and
+// no draft, so the next send submits it first.
 //
 // What the screen looks like was read from agy 1.6.2 (2026-12-25). A new version breaks this when it changes the box
 // (two full-width rules of ─ with a "> " line between them), the grey (SGR 90 or 2) of the placeholder, the ● of the
@@ -101,7 +102,7 @@ func sendAgy(s DeckSession, msg string, wait time.Duration) (state, reason strin
 			typed = true
 			break
 		}
-		// another line of horde's own that got no Enter
+		// another line of horde's own
 		if state, reason := enterAgy(name, own); state != "submitted" {
 			return "failed", "an earlier line of horde's stands in the input box: " + reason
 		}
@@ -119,11 +120,7 @@ func sendAgy(s DeckSession, msg string, wait time.Duration) (state, reason strin
 			return "uncertain", foldSpaces(err.Error())
 		}
 	}
-	state, reason = enterAgy(name, line)
-	if state == "submitted" {
-		_ = writeOwnLine(lock, "") // a line left there matters only if the box holds exactly it again
-	}
-	return state, reason
+	return enterAgy(name, line)
 }
 
 // enterAgy presses Enter once the box holds exactly line, and looks until line is out of it.

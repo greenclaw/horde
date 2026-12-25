@@ -190,11 +190,11 @@ func TestSendAgyOwnLineLeftInTheBox(t *testing.T) {
 		r.write("pane.txt", testkit.AgyPane("first and more", agyTestBar))
 		r.want("first", "failed", AgyDraft, "first\n", "")
 	})
-	t.Run("somebody typed it after it was submitted", func(t *testing.T) {
+	t.Run("queued, then put back by an Esc", func(t *testing.T) {
 		r := left(t)
 		r.want("first", "submitted", "", "first\n", "Enter\n")
 		r.write("pane.txt", testkit.AgyPane("first", agyTestBar))
-		r.want("first", "failed", AgyDraft, "first\n", "Enter\n")
+		r.want("second", "submitted", "", "first\nsecond\n", "Enter\nEnter\nEnter\n")
 	})
 }
 
