@@ -1,7 +1,7 @@
 package executor
 
-// horde model for an Antigravity executor: the model is an id `agy models` lists, sent as /model <id> through tmux
-// (deck.SendAgy via sendDirect), whose typing verdict is not the proof: the proof is the pane's status bar
+// horde model for an Antigravity executor: the model is an id `agy models` lists, typed as /model <id>
+// (deck.SendAgy). That agy took the line is not the proof: the proof is the pane's status bar
 // naming the model's display name, which `agy models` prints beside the id ("gemini-4-neon-high\tGemini 4 Neon (High)";
 // the bar reads "… │ Gemini 4 Neon (High) │ 100%q").
 
@@ -169,16 +169,13 @@ func runAgyModel(dir string, sess deck.DeckSession, model, reason string, stdout
 	case cur == want:
 		return refuse("session %s already runs %s (per its status bar: %s)", sess.ID, model, cur)
 	}
-	verdict, _ := sendDirect(sess, "/model "+model) // agy gives a slash command no delivery verdict: the bar decides
+	state, sendWhy := deck.SendAgy(sess, "/model "+model)
 	row := SendRow{Kind: "model", Model: model, Reason: reason}
-	if strings.HasPrefix(verdict, "refused:") { // nothing went out: no wait, the cause first
-		row.Result = "not proven: send " + verdict
+	if state == "failed" { // nothing was typed: no wait
+		row.Result = "not proven: nothing typed: " + sendWhy
 		return agyModelEnd(dir, row, false, stdout, stderr, sess.ID, want)
 	}
-	failed := ""
-	if strings.HasPrefix(verdict, "failed:") { // agent-deck failed; the line may still have been typed, so the bar is read
-		failed = "send " + verdict + "; "
-	}
+	verdict := strings.TrimSuffix(state+": "+sendWhy, ": ")
 	seen, why, read := cur, "", false // read: a bar was read after the send
 	sent, readAt := time.Now(), time.Duration(0)
 	for deadline := sent.Add(agyProofLimit); ; time.Sleep(agyProofEvery) {
@@ -193,19 +190,17 @@ func runAgyModel(dir string, sess deck.DeckSession, model, reason string, stdout
 	if seen == want {
 		row.Result = "switched: status bar shows " + want
 	} else {
-		row.Result = fmt.Sprintf("not proven: %sstatus bar still shows %s after %s", failed, seen, agyProofLimit)
+		row.Result = fmt.Sprintf("not proven: status bar still shows %s after %s", seen, agyProofLimit)
 		if read && why != "" { // the last good read is older than the last attempt
-			row.Result = fmt.Sprintf("not proven: %sstatus bar showed %s when last read, %s after the send; later reads failed until %s", failed, seen, readAt, agyProofLimit)
+			row.Result = fmt.Sprintf("not proven: status bar showed %s when last read, %s after the send; later reads failed until %s", seen, readAt, agyProofLimit)
 		}
 		if !read {
-			row.Result = fmt.Sprintf("not proven: %sthe status bar was not read after the send in %s (before it: %s)", failed, agyProofLimit, cur)
+			row.Result = fmt.Sprintf("not proven: the status bar was not read after the send in %s (before it: %s)", agyProofLimit, cur)
 		}
 		if why != "" {
 			row.Result += "; last read: " + why
 		}
-		if failed == "" {
-			row.Result += "; send: " + verdict
-		}
+		row.Result += "; send: " + verdict
 	}
 	return agyModelEnd(dir, row, seen == want, stdout, stderr, sess.ID, want)
 }

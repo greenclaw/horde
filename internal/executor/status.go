@@ -600,141 +600,135 @@ func agyActivityTime(convDir, convID string) (time.Time, error) {
 	return newest, nil
 }
 
-// AgyLaunchProofLimit and AgyLaunchProofEvery bound polling agy's records after typing the launch line.
+// AgyLaunchProofLimit and agyLaunchProofEvery: how long and how often agy's records are read for the launch line.
 var (
 	AgyLaunchProofLimit = 60 * time.Second
-	AgyLaunchProofEvery = time.Second
+	agyLaunchProofEvery = time.Second
 )
 
-var agyUserReqRe = regexp.MustCompile(`(?s)<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>`)
+// sendAgyLaunch types the launch line into an Antigravity session and proves it by agy's own record: a user message
+// that holds the line, in a conversation of the session's tree, newer than anything noted there before the typing.
+func sendAgyLaunch(s deck.DeckSession, msg string) (result string, proven bool) {
+	line := FoldLines(msg)
+	started := time.Now().Truncate(time.Second) // agy records whole seconds
+	seen, err := agyLastUserSteps(s.Path)
+	if err != nil {
+		return "failed: agy's conversations cannot be read, so nothing could prove the launch line: " + FoldLines(err.Error()), false
+	}
+	if state, why := deck.SendAgy(s, line); state != "submitted" {
+		return state + ": " + why, false
+	}
+	why := ""
+	for deadline := time.Now().Add(AgyLaunchProofLimit); ; time.Sleep(agyLaunchProofEvery) {
+		id, err := agyConvHolding(s.Path, line, seen, started)
+		if id != "" {
+			return "delivered: agy recorded it in conversation " + id, true
+		}
+		if why = ""; err != nil {
+			why = "; last read: " + FoldLines(err.Error())
+		}
+		if !time.Now().Before(deadline) {
+			return fmt.Sprintf("not proven: submitted, but agy recorded no new user message with the launch line within %s%s", AgyLaunchProofLimit, why), false
+		}
+	}
+}
 
+// agyUserMsg is a user message of an agy transcript; step grows within a conversation.
 type agyUserMsg struct {
 	step int
+	at   time.Time
 	text string
 }
 
-type agyConvMark struct {
-	count    int
-	lastStep int
-}
-
-type agyLaunchSnapshot struct {
-	cliDir string
-	tree   string
-	convs  map[string]agyConvMark
-}
-
-// snapshotAgyLaunch records every top-level agy conversation currently attached to tree and its USER_INPUT count and
-// last step_index, so proveAgyLaunch only accepts a conversation or user message strictly newer than the send.
-func snapshotAgyLaunch(tree string) (agyLaunchSnapshot, error) {
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return agyLaunchSnapshot{}, errors.New("home directory is unknown")
-	}
-	cliDir := filepath.Join(home, ".gemini", "antigravity-cli")
-	snap := agyLaunchSnapshot{cliDir: cliDir, tree: tree, convs: map[string]agyConvMark{}}
-	if tree == "" {
-		return snap, nil
-	}
-	convs, err := agyWorkspaceConvs(filepath.Join(cliDir, "conversations"), tree)
+// agyLastUserSteps: the last user message's step of every conversation of tree, -1 for one without any.
+func agyLastUserSteps(tree string) (map[string]int, error) {
+	cli, convs, err := agyTreeConvs(tree)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return snap, nil
-		}
-		return snap, err
+		return nil, err
 	}
+	last := map[string]int{}
 	for _, c := range convs {
-		msgs := readAgyUserMsgs(cliDir, c.id)
-		mark := agyConvMark{count: len(msgs), lastStep: -1}
+		msgs, err := agyUserMsgs(cli, c.id)
+		if err != nil { // its old messages would look new later
+			return nil, err
+		}
+		last[c.id] = -1
 		for _, m := range msgs {
-			if m.step > mark.lastStep {
-				mark.lastStep = m.step
-			}
+			last[c.id] = max(last[c.id], m.step)
 		}
-		snap.convs[c.id] = mark
 	}
-	return snap, nil
+	return last, nil
 }
 
-// proveAgyLaunch polls agy's conversation index and transcripts until AgyLaunchProofLimit for a new conversation or a
-// new USER_INPUT message in tree that holds want (whitespace-folded). An older conversation never proves delivery.
-func proveAgyLaunch(snap agyLaunchSnapshot, want string) (result string, proven bool) {
-	needle := FoldLines(want)
-	if needle == "" {
-		return "not proven: empty launch line", false
-	}
-	if snap.tree == "" {
-		return "not proven: executor worktree path is unknown", false
-	}
-	deadline := time.Now().Add(AgyLaunchProofLimit)
-	convDir := filepath.Join(snap.cliDir, "conversations")
-	var lastErr error
-	for {
-		convs, err := agyWorkspaceConvs(convDir, snap.tree)
-		if err != nil {
-			lastErr = err
-		} else {
-			lastErr = nil
-			for _, c := range convs {
-				msgs := readAgyUserMsgs(snap.cliDir, c.id)
-				prev, existed := snap.convs[c.id]
-				for idx, m := range msgs {
-					if existed && idx < prev.count && m.step <= prev.lastStep {
-						continue
-					}
-					if strings.Contains(FoldLines(m.text), needle) {
-						if !existed {
-							return fmt.Sprintf("delivered (agy record: conversation %s)", c.id), true
-						}
-						return fmt.Sprintf("delivered (agy record: conversation %s step %d)", c.id, m.step), true
-					}
-				}
+// agyConvHolding is the conversation of tree with a user message that holds line, is after the step seen names for it
+// and not older than since. An unreadable conversation does not hide another one.
+func agyConvHolding(tree, line string, seen map[string]int, since time.Time) (string, error) {
+	cli, convs, err := agyTreeConvs(tree)
+	for _, c := range convs {
+		msgs, merr := agyUserMsgs(cli, c.id)
+		if merr != nil {
+			err = merr
+		}
+		last, old := seen[c.id]
+		for _, m := range msgs {
+			if (!old || m.step > last) && !m.at.Before(since) && strings.Contains(FoldLines(m.text), line) {
+				return c.id, nil
 			}
 		}
-		if !time.Now().Before(deadline) {
-			break
-		}
-		time.Sleep(AgyLaunchProofEvery)
 	}
-	if lastErr != nil {
-		return fmt.Sprintf("not proven: no new agy record holding the launch line after %s (last read: %s)", AgyLaunchProofLimit, FoldLines(lastErr.Error())), false
-	}
-	return fmt.Sprintf("not proven: no new agy conversation or user message holding the launch line after %s", AgyLaunchProofLimit), false
+	return "", err
 }
 
-func readAgyUserMsgs(cliDir, convID string) []agyUserMsg {
-	logs := filepath.Join(cliDir, "brain", convID, ".system_generated", "logs")
-	var data []byte
-	var err error
-	for _, name := range []string{"transcript_full.jsonl", "transcript.jsonl"} {
-		data, err = os.ReadFile(filepath.Join(logs, name))
-		if err == nil {
-			break
-		}
+// agyTreeConvs is agyWorkspaceConvs under the home directory's agy; no database yet means no conversation.
+func agyTreeConvs(tree string) (cli string, convs []agyConv, err error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", nil, err
+	}
+	if tree == "" {
+		return "", nil, errors.New("the session names no directory")
+	}
+	cli = filepath.Join(home, ".gemini", "antigravity-cli")
+	convs, err = agyWorkspaceConvs(filepath.Join(cli, "conversations"), tree)
+	if errors.Is(err, os.ErrNotExist) {
+		err = nil
+	}
+	return cli, convs, err
+}
+
+var agyUserReqRe = regexp.MustCompile(`(?s)<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>`)
+
+// agyUserMsgs reads the user messages of a conversation's transcript, which agy keeps in full and in a shortened form
+// (the agy hook adapter reads them the same way). A conversation without a transcript has none.
+func agyUserMsgs(cli, conv string) ([]agyUserMsg, error) {
+	logs := filepath.Join(cli, "brain", conv, ".system_generated", "logs")
+	data, err := os.ReadFile(filepath.Join(logs, "transcript_full.jsonl"))
+	if errors.Is(err, os.ErrNotExist) {
+		data, err = os.ReadFile(filepath.Join(logs, "transcript.jsonl"))
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
 	}
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	var out []agyUserMsg
-	for _, line := range strings.Split(string(data), "\n") {
-		if !strings.Contains(line, `"USER_INPUT"`) {
-			continue
-		}
+	for _, l := range strings.Split(string(data), "\n") {
 		var row struct {
-			Step    int    `json:"step_index"`
-			Type    string `json:"type"`
-			Content string `json:"content"`
+			Step    int       `json:"step_index"`
+			Type    string    `json:"type"`
+			At      time.Time `json:"created_at"`
+			Content string    `json:"content"`
 		}
-		if json.Unmarshal([]byte(line), &row) != nil || row.Type != "USER_INPUT" {
+		if !strings.Contains(l, `"USER_INPUT"`) || json.Unmarshal([]byte(l), &row) != nil || row.Type != "USER_INPUT" { // the last line may be half written
 			continue
 		}
-		text := row.Content
-		if m := agyUserReqRe.FindStringSubmatch(text); m != nil {
-			text = m[1]
+		if m := agyUserReqRe.FindStringSubmatch(row.Content); m != nil {
+			row.Content = m[1]
 		}
-		out = append(out, agyUserMsg{step: row.Step, text: text})
+		out = append(out, agyUserMsg{row.Step, row.At, row.Content})
 	}
-	return out
+	return out, nil
 }
 
 const (

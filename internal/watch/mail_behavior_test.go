@@ -287,14 +287,7 @@ func TestWatchResumeUncertainIsNotRecordedAsFailed(t *testing.T) {
 func TestWatchOfferAllKeepsMailIDOnFailedSendStatus(t *testing.T) {
 	r := newDeckRig(t)
 	r.sessions(fakeSession{id: "lead-1", profile: "personal", path: r.main, status: "waiting"})
-	// Fake agent-deck send-status fails with unknown error.
-	bin := filepath.Join(r.bin, "agent-deck")
-	script := testkit.Read(t, bin)
-	old := `"session send-status") `
-	if !strings.Contains(script, old) {
-		t.Fatalf("fake agent-deck missing %q:\n%s", old, script)
-	}
-	testkit.Executable(t, bin, strings.Replace(script, old, old+`echo "unknown send_id" >&2; exit 1; `, 1))
+	testkit.Write(t, filepath.Join(r.fake, "status.lead-1"), "unknown")
 
 	evA := r.note("event A aged")
 	evB := r.note("event B aged")
@@ -306,7 +299,7 @@ func TestWatchOfferAllKeepsMailIDOnFailedSendStatus(t *testing.T) {
 	}
 	pA := filepath.Join(r.home, "mail", "lead-1", lA.ID+".json")
 	rawA := testkit.Read(t, pA)
-	rungJSON := `"rung":[{"at":"` + oldTime.UTC().Format(time.RFC3339) + `","by":"typed","send_id":"send-unknown-a","state":"submitted"}],`
+	rungJSON := `"rung":[{"at":"` + oldTime.UTC().Format(time.RFC3339) + `","by":"typed","send_id":"s-lead-1-1","state":"submitted"}],`
 	testkit.Write(t, pA, "{"+rungJSON+rawA[1:])
 
 	saveTestState(t, r, watchState{

@@ -16,6 +16,7 @@ import (
 
 	"github.com/greenclaw/horde/internal/deck"
 	"github.com/greenclaw/horde/internal/executor"
+	"github.com/greenclaw/horde/internal/hooks"
 	"github.com/greenclaw/horde/internal/testkit"
 )
 
@@ -598,77 +599,21 @@ func TestSendPauseWithoutSession(t *testing.T) {
 	}
 }
 
-const sendAgyBorder = "────────────────────────────────────────────────────────────────────────────────"
-
-// attachAgyTmux configures r with fake tmux typing into an agy box, failing every agent-deck session send, and
-// creating an agy conversation transcript holding the typed line when markLaunchRecord is true.
-func (r *sendRig) attachAgyTmux(boxLine string, markRead, markLaunchRecord bool) {
+// agyPane gives the rig's Antigravity session a pane with text in its input box, and an agent-deck that fails every
+// session send. At Enter the typed line is copied to sent.txt, its letter is read and agy records it.
+func (r *sendRig) agyPane(text string) {
 	r.t.Helper()
-	w, we, rw, re, ae := deck.AgyWaitLimit, deck.AgyWaitEvery, deck.AgyRenderWait, deck.AgyRenderEvery, deck.AgyAfterEnterWait
-	pl, pe := executor.AgyLaunchProofLimit, executor.AgyLaunchProofEvery
-	deck.AgyWaitLimit, deck.AgyWaitEvery, deck.AgyRenderWait, deck.AgyRenderEvery, deck.AgyAfterEnterWait = 80*time.Millisecond, 10*time.Millisecond, 60*time.Millisecond, 10*time.Millisecond, 0
-	executor.AgyLaunchProofLimit, executor.AgyLaunchProofEvery = 180*time.Millisecond, 15*time.Millisecond
-	r.t.Cleanup(func() {
-		deck.AgyWaitLimit, deck.AgyWaitEvery, deck.AgyRenderWait, deck.AgyRenderEvery, deck.AgyAfterEnterWait = w, we, rw, re, ae
-		executor.AgyLaunchProofLimit, executor.AgyLaunchProofEvery = pl, pe
-	})
-	home := filepath.Join(filepath.Dir(r.fake), "home")
-	cli := filepath.Join(home, ".gemini", "antigravity-cli")
-	if err := os.MkdirAll(filepath.Join(cli, "conversations"), 0o755); err != nil {
+	cli := filepath.Join(filepath.Dir(r.fake), "home", ".gemini", "antigravity-cli")
+	if err := os.MkdirAll(cli, 0o755); err != nil {
 		r.t.Fatal(err)
 	}
-	r.t.Setenv("HOME", home)
+	r.t.Setenv("HOME", filepath.Join(filepath.Dir(r.fake), "home"))
 	testkit.AgySummariesDB(r.t, cli, nil)
 	r.answer(1, `{"error":"session send must not be called for agy"}`)
-	testkit.Write(r.t, filepath.Join(r.fake, "pane.txt"),
-		"\x1b[90m"+sendAgyBorder+"\x1b[39m\n"+boxLine+"\n\x1b[90m"+sendAgyBorder+"\x1b[39m\nrepo │ main │ Gemini Helium (High) │ 0%q\n")
-	markReadHook := ""
-	if markRead {
-		markReadHook = `
-		mid=$(printf '%s' "$_typed" | sed -n 's/.*horde mail read \(hm-[0-9a-f]\{12\}\).*/\1/p')
-		if [ -n "$mid" ]; then
-			p="$HORDE_HOME/mail/sess-1/$mid.json"
-			if [ -f "$p" ]; then
-				python3 -c 'import json,sys,time; d=json.load(open(sys.argv[1])); d["taken"]=time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime()); json.dump(d,open(sys.argv[1],"w"))' "$p"
-			fi
-		fi`
-	}
-	markLaunchHook := ""
-	if markLaunchRecord {
-		newLogDir := filepath.Join(cli, "brain", "conv-send", ".system_generated", "logs")
-		markLaunchHook = `
-		mkdir -p "` + newLogDir + `"
-		python3 -c 'import json,sys; print(json.dumps({"step_index":0,"type":"USER_INPUT","content":"<USER_REQUEST>\n"+open(sys.argv[1]).read()+"\n</USER_REQUEST>"}))' "$FAKE/sent.txt" > "` + filepath.Join(newLogDir, "transcript.jsonl") + `"
-		sqlite3 "` + filepath.Join(cli, "conversation_summaries.db") + `" "insert into conversation_summaries values ('conv-send','SD-1','[\"file://` + r.worktree + `\"]',0);"`
-	}
-	testkit.Executable(r.t, filepath.Join(r.bin, "tmux"), `#!/bin/sh
-if [ "$1" = -u ]; then shift; fi
-printf '%s\n' "$*" >> "$FAKE/tmux.log"
-case "$1" in
-display-message) echo 0 ;;
-capture-pane) cat "$FAKE/pane.txt" ;;
-send-keys)
-	shift
-	is_lit=0
-	[ "$1" = -l ] && { is_lit=1; shift; }
-	[ "$1" = -t ] && shift 2
-	[ "$1" = -- ] && shift
-	if [ "$is_lit" = 1 ]; then
-		printf '%s' "$1" > "$FAKE/sent.txt"
-		printf '\033[90m%s\033[39m\n\033[94m>\033[39m %s\n\033[90m%s\033[39m\nrepo │ main │ Gemini Helium (High) │ 0%%q\n' "`+sendAgyBorder+`" "$1" "`+sendAgyBorder+`" > "$FAKE/pane.txt"
-		exit 0
-	fi
-	if [ "$1" = Enter ]; then
-		_typed=$(cat "$FAKE/sent.txt")
-		[ -f "$FAKE/keep.in.box" ] || printf '\033[90m%s\033[39m\n\033[94m>\033[39m\n\033[90m%s\033[39m\nrepo │ main │ Gemini Helium (High) │ 0%%q\n' "`+sendAgyBorder+`" "`+sendAgyBorder+`" > "$FAKE/pane.txt"
-		`+markReadHook+markLaunchHook+`
-		exit 0
-	fi
-	exit 2
-	;;
-*) exit 2 ;;
-esac
-`)
+	testkit.FakeAgyTmux(r.t, r.bin, r.fake, testkit.AgyPane(text, "repo │ main │ Gemini Helium (High) │ 0%q"))
+	testkit.Write(r.t, filepath.Join(r.fake, "enter.sh"), `printf '%s' "$text" > "$d/sent.txt"
+printf '%s' "$text" | { `+testkit.FakeMailMark("true")+`}
+`+testkit.AgyRecord(cli, r.worktree, "conv-1"))
 }
 
 // An Antigravity send goes through tmux directly (never agent-deck session send): mail read proves letters,
@@ -677,7 +622,7 @@ func TestSendAntigravity(t *testing.T) {
 	t.Run("landed after mail read", func(t *testing.T) {
 		r := newSendRig(t, "antigravity")
 		r.looked(0)
-		r.attachAgyTmux("\x1b[94m>\x1b[39m", true, false)
+		r.agyPane("")
 		code, out, errOut := r.send(r.taskDir, r.msg)
 		if code != 0 || errOut != "" || !strings.Contains(afterSummary(t, out), "landed") {
 			t.Fatalf("exit %d: out=%q err=%q", code, out, errOut)
@@ -698,7 +643,7 @@ func TestSendAntigravity(t *testing.T) {
 	t.Run("draft in box fails without typing", func(t *testing.T) {
 		r := newSendRig(t, "antigravity")
 		r.looked(0)
-		r.attachAgyTmux("\x1b[94m>\x1b[39m my draft", false, false)
+		r.agyPane("my draft")
 		code, _, errOut := r.send(r.taskDir, r.msg)
 		if code != 1 || !strings.Contains(errOut, "the input box holds text") || !strings.Contains(errOut, "horde mail ring hm-") {
 			t.Fatalf("exit %d: err=%q", code, errOut)
@@ -713,8 +658,12 @@ func TestSendAntigravity(t *testing.T) {
 	t.Run("still in box after Enter is uncertain", func(t *testing.T) {
 		r := newSendRig(t, "antigravity")
 		r.looked(0)
-		r.attachAgyTmux("\x1b[94m>\x1b[39m", false, false)
-		testkit.Write(t, filepath.Join(r.fake, "keep.in.box"), "")
+		r.agyPane("")
+		testkit.Write(t, filepath.Join(r.fake, "enter.sh"), "")
+		testkit.Write(t, filepath.Join(r.fake, "keep"), "")
+		old := deck.AgyTiming
+		deck.AgyTiming.Render = 50 * time.Millisecond
+		defer func() { deck.AgyTiming = old }()
 		code, _, errOut := r.send(r.taskDir, r.msg)
 		if code != 1 || !strings.Contains(errOut, "uncertain:") || !strings.Contains(errOut, "horde mail ring hm-") {
 			t.Fatalf("exit %d: err=%q", code, errOut)
@@ -731,7 +680,7 @@ func TestSendAntigravityPrefixesLaunchLine(t *testing.T) {
 	t.Run("fix round", func(t *testing.T) {
 		r := newSendRig(t, "antigravity")
 		r.looked(0)
-		r.attachAgyTmux("\x1b[94m>\x1b[39m", true, false)
+		r.agyPane("")
 		launch := "Task SD-1: implement. Brief: " + filepath.Join(r.taskDir, "brief.md")
 		testkit.Write(t, filepath.Join(r.taskDir, "launch.txt"), launch+"\n")
 		code, out, errOut := r.send(r.taskDir, r.msg)
@@ -744,6 +693,9 @@ func TestSendAntigravityPrefixesLaunchLine(t *testing.T) {
 		if !strings.HasPrefix(got, wantPrefix) || strings.Contains(got, "\n") {
 			t.Errorf("sent %q, want one-line prefix %q", got, wantPrefix)
 		}
+		if m := hooks.LaunchRe.FindStringSubmatch(got); m == nil || m[1] != "SD-1" {
+			t.Errorf("the stop hook does not know the executor by %q", got)
+		}
 		if got := testkit.ReadMailTexts(t, os.Getenv("HORDE_HOME"), "sess-1"); got != roundText {
 			t.Errorf("mail text %q, want %q", got, roundText)
 		}
@@ -754,7 +706,7 @@ func TestSendAntigravityPrefixesLaunchLine(t *testing.T) {
 	t.Run("launch line unchanged", func(t *testing.T) {
 		r := newSendRig(t, "antigravity")
 		r.looked(0)
-		r.attachAgyTmux("\x1b[94m>\x1b[39m", false, true)
+		r.agyPane("")
 		launchLine := "Task SD-1: implement. Brief: " + filepath.Join(r.taskDir, "brief.md")
 		testkit.Write(t, filepath.Join(r.taskDir, "launch.txt"), launchLine+"\n")
 		code, out, errOut := r.send(r.taskDir, "launch.txt")
@@ -768,7 +720,7 @@ func TestSendAntigravityPrefixesLaunchLine(t *testing.T) {
 	t.Run("without launch.txt", func(t *testing.T) {
 		r := newSendRig(t, "antigravity")
 		r.looked(0)
-		r.attachAgyTmux("\x1b[94m>\x1b[39m", true, false)
+		r.agyPane("")
 		code, out, errOut := r.send(r.taskDir, r.msg)
 		if code != 0 {
 			t.Fatalf("exit %d: %s%s", code, out, errOut)
@@ -783,7 +735,7 @@ func TestSendAntigravityPrefixesLaunchLine(t *testing.T) {
 	t.Run("blank launch.txt", func(t *testing.T) {
 		r := newSendRig(t, "antigravity")
 		r.looked(0)
-		r.attachAgyTmux("\x1b[94m>\x1b[39m", true, false)
+		r.agyPane("")
 		testkit.Write(t, filepath.Join(r.taskDir, "launch.txt"), "  \n\t\n")
 		code, out, errOut := r.send(r.taskDir, r.msg)
 		if code != 0 {
@@ -798,7 +750,7 @@ func TestSendAntigravityPrefixesLaunchLine(t *testing.T) {
 	})
 	t.Run("pause unchanged", func(t *testing.T) {
 		r := newSendRig(t, "antigravity")
-		r.attachAgyTmux("\x1b[94m>\x1b[39m", true, false)
+		r.agyPane("")
 		launch := "Task SD-1: implement. Brief: " + filepath.Join(r.taskDir, "brief.md")
 		testkit.Write(t, filepath.Join(r.taskDir, "launch.txt"), launch+"\n")
 		code, out, errOut := r.send("--pause", r.taskDir)
@@ -1359,7 +1311,7 @@ func TestSendLaunchLineSwitchesTransitionRecordsOn(t *testing.T) {
 		t.Run(c.tool, func(t *testing.T) {
 			r := newSendRig(t, c.tool)
 			if c.tool == "antigravity" {
-				r.attachAgyTmux("\x1b[94m>\x1b[39m", true, true)
+				r.agyPane("")
 			}
 			launch := filepath.Join(r.taskDir, "launch.txt")
 			testkit.Write(t, launch, "Task SD-1: implement. Brief: "+filepath.Join(r.taskDir, "brief.md")+"\n")

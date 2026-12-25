@@ -4,199 +4,132 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/greenclaw/horde/internal/deck"
 	"github.com/greenclaw/horde/internal/testkit"
 )
 
-const agyExecBorder = "────────────────────────────────────────────────────────────────────────────────"
-
-func agyLaunchRig(t *testing.T, substate string) (*menuRig, string, string, string) {
+// agyLaunchRig: an Antigravity executor before its launch line, an agent-deck that fails every session send, and agy's
+// records under cli. enter is run at Enter.
+func agyLaunchRig(t *testing.T, enter func(cli, tree string) string) (r *menuRig, cli, tree, line string) {
 	t.Helper()
-	if _, err := exec.LookPath("sqlite3"); err != nil {
-		t.Skip("no sqlite3")
-	}
-	r := newMenuRigFor(t, "antigravity", "", substate, "")
-	w, we, rw, re, ae := deck.AgyWaitLimit, deck.AgyWaitEvery, deck.AgyRenderWait, deck.AgyRenderEvery, deck.AgyAfterEnterWait
-	pl, pe := AgyLaunchProofLimit, AgyLaunchProofEvery
-	deck.AgyWaitLimit = 80 * time.Millisecond
-	deck.AgyWaitEvery = 10 * time.Millisecond
-	deck.AgyRenderWait = 60 * time.Millisecond
-	deck.AgyRenderEvery = 10 * time.Millisecond
-	deck.AgyAfterEnterWait = 0
-	AgyLaunchProofLimit = 180 * time.Millisecond
-	AgyLaunchProofEvery = 15 * time.Millisecond
-	t.Cleanup(func() {
-		deck.AgyWaitLimit, deck.AgyWaitEvery, deck.AgyRenderWait, deck.AgyRenderEvery, deck.AgyAfterEnterWait = w, we, rw, re, ae
-		AgyLaunchProofLimit, AgyLaunchProofEvery = pl, pe
-	})
-
-	home := filepath.Join(filepath.Dir(r.fake), "home")
-	cli := filepath.Join(home, ".gemini", "antigravity-cli")
-	if err := os.MkdirAll(filepath.Join(cli, "conversations"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("HOME", home)
-	// Point agent-deck profile list/list/session send: session send always fails!
+	r = newMenuRigFor(t, "antigravity", "", "", "")
 	bin := filepath.Join(filepath.Dir(r.fake), "bin")
-	testkit.Executable(t, filepath.Join(bin, "agent-deck"), `#!/bin/sh
-if [ "$1" = "-p" ]; then shift 2; fi
-case "$1 $2" in
-`+testkit.DeckProfileCase+`"list --json") if [ "$3" = "-all" ]; then `+testkit.CatWithSelf(`"$FAKE/all.json"`)+`; else cat "$FAKE/profile.json"; fi ;;
-"session show") echo '{"id":"sess-1","tool":"antigravity","model":""}' ;;
-"session send") echo "session send failed" >&2; exit 1 ;;
-*) exit 2 ;;
-esac
-`)
-	pane := "\x1b[90m" + agyExecBorder + "\x1b[39m\n\x1b[94m>\x1b[39m\n\x1b[90m" + agyExecBorder + "\x1b[39m\nrepo │ main │ Gemini Helium (High) │ 0%q\n"
-	testkit.Write(t, filepath.Join(r.fake, "pane.txt"), pane)
-	testkit.Executable(t, filepath.Join(bin, "tmux"), `#!/bin/sh
-if [ "$1" = -u ]; then shift; fi
-printf '%s\n' "$*" >> "$FAKE/tmux.log"
-case "$1" in
-display-message) echo 0 ;;
-capture-pane) cat "$FAKE/pane.txt" ;;
-send-keys)
-	shift
-	is_lit=0
-	if [ "$1" = -l ]; then is_lit=1; shift; fi
-	if [ "$1" = -t ]; then shift 2; fi
-	if [ "$1" = -- ]; then shift; fi
-	if [ "$is_lit" = 1 ]; then
-		printf '%s\n' "$1" > "$FAKE/typed.txt"
-		printf '\033[90m%s\033[39m\n\033[94m>\033[39m %s\n\033[90m%s\033[39m\nrepo │ main │ Gemini Helium (High) │ 0%%q\n' "`+agyExecBorder+`" "$1" "`+agyExecBorder+`" > "$FAKE/pane.txt"
-		exit 0
-	fi
-	if [ "$1" = Enter ]; then
-		printf '\033[90m%s\033[39m\n\033[94m>\033[39m\n\033[90m%s\033[39m\nrepo │ main │ Gemini Helium (High) │ 0%%q\n' "`+agyExecBorder+`" "`+agyExecBorder+`" > "$FAKE/pane.txt"
-		if [ -f "$FAKE/on-enter.sh" ]; then sh "$FAKE/on-enter.sh"; fi
-		exit 0
-	fi
-	exit 2
-	;;
-*) exit 2 ;;
-esac
-`)
-	var all []struct {
-		Path string `json:"path"`
-	}
-	_ = json.Unmarshal([]byte(testkit.Read(t, filepath.Join(r.fake, "all.json"))), &all)
-	wt := ""
-	if len(all) > 0 {
-		wt = all[0].Path
-	}
-	launchLine := "Task " + filepath.Base(r.taskDir) + ": implement. Brief: " + filepath.Join(r.taskDir, "brief.md")
-	testkit.Write(t, filepath.Join(r.taskDir, "launch.txt"), launchLine+"\n")
-	return r, cli, wt, launchLine
-}
-
-func writeAgyTranscript(t *testing.T, cli, convID string, msgs ...struct {
-	step int
-	text string
-}) {
-	t.Helper()
-	logDir := filepath.Join(cli, "brain", convID, ".system_generated", "logs")
-	if err := os.MkdirAll(logDir, 0o755); err != nil {
+	testkit.Executable(t, filepath.Join(bin, "agent-deck"), strings.Replace(testkit.Read(t, filepath.Join(bin, "agent-deck")),
+		`"session send") `, `"session send") echo broken >&2; exit 1 ;; "unused") `, 1))
+	cli = filepath.Join(os.Getenv("HOME"), ".gemini", "antigravity-cli")
+	if err := os.MkdirAll(cli, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	var b strings.Builder
-	for _, m := range msgs {
-		row := map[string]any{
-			"step_index": m.step,
-			"source":     "USER_EXPLICIT",
-			"type":       "USER_INPUT",
-			"status":     "DONE",
-			"created_at": time.Now().UTC().Format(time.RFC3339),
-			"content":    "<USER_REQUEST>\n" + m.text + "\n</USER_REQUEST>",
-		}
-		raw, _ := json.Marshal(row)
-		b.Write(raw)
-		b.WriteByte('\n')
-	}
-	testkit.Write(t, filepath.Join(logDir, "transcript.jsonl"), b.String())
-}
-
-func TestAgyLaunchOldConversationDoesNotProve(t *testing.T) {
-	r, cli, wt, launchLine := agyLaunchRig(t, "")
-	testkit.AgySummariesDB(t, cli, [][4]string{{"conv-old", "0", "[\"file://" + wt + "\"]", "old"}})
-	writeAgyTranscript(t, cli, "conv-old", struct {
-		step int
-		text string
-	}{0, launchLine})
-	code, errOut := r.send(r.taskDir, "launch.txt")
-	if code != 1 || !strings.Contains(errOut, "not proven") {
-		t.Fatalf("old conversation must not prove launch: code=%d err=%q", code, errOut)
-	}
-}
-
-func TestAgyLaunchLostLineDoesNotProve(t *testing.T) {
-	r, cli, _, _ := agyLaunchRig(t, "")
 	testkit.AgySummariesDB(t, cli, nil)
-	code, errOut := r.send(r.taskDir, "launch.txt")
-	if code != 1 || !strings.Contains(errOut, "not proven") {
-		t.Fatalf("lost launch line must not prove: code=%d err=%q", code, errOut)
+	var rows []struct{ Path string }
+	if err := json.Unmarshal([]byte(testkit.Read(t, filepath.Join(r.fake, "all.json"))), &rows); err != nil {
+		t.Fatal(err)
 	}
+	tree = rows[0].Path
+	line = "Task MN-1: implement. Brief: " + filepath.Join(r.taskDir, "brief.md")
+	testkit.Write(t, filepath.Join(r.taskDir, "launch.txt"), line+"\n")
+	testkit.FakeAgyTmux(t, bin, r.fake, testkit.AgyPane("", "repo │ main │ Gemini Helium (High) │ 0%q"))
+	testkit.Write(t, filepath.Join(r.fake, "enter.sh"), enter(cli, tree))
+	return r, cli, tree, line
 }
 
-func TestAgyLaunchNewConversationProves(t *testing.T) {
-	r, cli, wt, launchLine := agyLaunchRig(t, "")
-	testkit.AgySummariesDB(t, cli, [][4]string{{"conv-old", "0", "[\"file://" + wt + "\"]", "old"}})
-	writeAgyTranscript(t, cli, "conv-old", struct {
-		step int
-		text string
-	}{0, "unrelated"})
-	// After Enter, simulate agy writing a new conversation containing the launch line.
-	newLogDir := filepath.Join(cli, "brain", "conv-new", ".system_generated", "logs")
-	rowJSON, _ := json.Marshal(map[string]any{
-		"step_index": 0,
-		"type":       "USER_INPUT",
-		"content":    "<USER_REQUEST>\n" + launchLine + "\n</USER_REQUEST>",
-	})
-	testkit.Executable(t, filepath.Join(r.fake, "on-enter.sh"), "#!/bin/sh\n"+
-		"mkdir -p '"+newLogDir+"'\n"+
-		"printf '%s\\n' '"+string(rowJSON)+"' > '"+filepath.Join(newLogDir, "transcript.jsonl")+"'\n"+
-		"sqlite3 '"+filepath.Join(cli, "conversation_summaries.db")+"' \"insert into conversation_summaries values ('conv-new','new','[\\\"file://"+wt+"\\\"]',0);\"\n")
+func (r *menuRig) sendLaunch() (int, string) {
 	var out, errOut bytes.Buffer
 	code := RunSend([]string{r.taskDir, "launch.txt"}, &out, &errOut)
-	if code != 0 || !strings.Contains(out.String(), "delivered") {
-		t.Fatalf("new conversation must prove launch: code=%d out=%q err=%q", code, out.String(), errOut.String())
-	}
+	return code, out.String() + errOut.String()
 }
 
-func TestAgyLaunchNewUserMessageProves(t *testing.T) {
-	r, cli, wt, launchLine := agyLaunchRig(t, "")
-	testkit.AgySummariesDB(t, cli, [][4]string{{"conv-1", "0", "[\"file://" + wt + "\"]", "t"}})
-	writeAgyTranscript(t, cli, "conv-1", struct {
-		step int
-		text string
-	}{0, "earlier message"})
-	rowJSON, _ := json.Marshal(map[string]any{
-		"step_index": 5,
-		"type":       "USER_INPUT",
-		"content":    "<USER_REQUEST>\n" + launchLine + "\n</USER_REQUEST>",
+func shortLaunchProof(t *testing.T) {
+	limit, every := AgyLaunchProofLimit, agyLaunchProofEvery
+	AgyLaunchProofLimit, agyLaunchProofEvery = 100*time.Millisecond, 20*time.Millisecond
+	t.Cleanup(func() { AgyLaunchProofLimit, agyLaunchProofEvery = limit, every })
+}
+
+// agySaid is a transcript line of a user message.
+func agySaid(t *testing.T, step int, at time.Time, text string) string {
+	return testkit.JsonLine(t, map[string]any{"step_index": step, "type": "USER_INPUT", "created_at": at.UTC().Format(time.RFC3339),
+		"content": "<USER_REQUEST>\n" + text + "\n</USER_REQUEST>"}) + "\n"
+}
+
+func writeAgyTranscript(t *testing.T, cli, conv, text string) {
+	t.Helper()
+	dir := filepath.Join(cli, "brain", conv, ".system_generated", "logs")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, filepath.Join(dir, "transcript.jsonl"), text)
+}
+
+func TestAgyLaunchProvenByItsRecord(t *testing.T) {
+	record := func(cli, tree string) string { return testkit.AgyRecord(cli, tree, "conv-1") }
+	t.Run("new conversation", func(t *testing.T) {
+		r, _, _, line := agyLaunchRig(t, record)
+		code, said := r.sendLaunch()
+		if code != 0 || !strings.Contains(said, "delivered: agy recorded it in conversation conv-1") || !r.lastRow().Proven() {
+			t.Fatalf("exit %d: %s", code, said)
+		}
+		if got := testkit.Read(t, filepath.Join(r.fake, "typed.log")); got != line+"\n" {
+			t.Errorf("typed %q", got)
+		}
 	})
-	tx := filepath.Join(cli, "brain", "conv-1", ".system_generated", "logs", "transcript.jsonl")
-	testkit.Executable(t, filepath.Join(r.fake, "on-enter.sh"), "#!/bin/sh\n"+
-		"printf '%s\\n' '"+string(rowJSON)+"' >> '"+tx+"'\n")
-	var out, errOut bytes.Buffer
-	code := RunSend([]string{r.taskDir, "launch.txt"}, &out, &errOut)
-	if code != 0 || !strings.Contains(out.String(), "delivered") {
-		t.Fatalf("new user message must prove launch: code=%d out=%q err=%q", code, out.String(), errOut.String())
-	}
+	t.Run("new message in a known conversation", func(t *testing.T) {
+		r, cli, tree, line := agyLaunchRig(t, record)
+		testkit.AgySummariesDBAdd(t, cli, "conv-1", tree)
+		writeAgyTranscript(t, cli, "conv-1", agySaid(t, 0, time.Now().Add(-time.Hour), line))
+		if code, said := r.sendLaunch(); code != 0 {
+			t.Fatalf("exit %d: %s", code, said)
+		}
+	})
 }
 
-func TestAgyInteractiveMenuStillRefused(t *testing.T) {
-	r, _, _, _ := agyLaunchRig(t, "interactive-menu")
-	code, errOut := r.send(r.taskDir, "launch.txt")
-	if code != 1 || !strings.Contains(errOut, "waits on a prompt") {
-		t.Fatalf("interactive-menu must still be refused: code=%d err=%q", code, errOut)
+func TestAgyLaunchNotProven(t *testing.T) {
+	nothing := func(cli, tree string) string { return "" }
+	for name, prepare := range map[string]func(r *menuRig, cli, tree, line string){
+		"lost line": func(*menuRig, string, string, string) {},
+		"old conversation": func(r *menuRig, cli, tree, line string) {
+			testkit.AgySummariesDBAdd(t, cli, "conv-old", tree)
+			writeAgyTranscript(t, cli, "conv-old", agySaid(t, 0, time.Now(), line))
+		},
+		"old conversation listed late": func(r *menuRig, cli, tree, line string) {
+			writeAgyTranscript(t, cli, "conv-old", agySaid(t, 0, time.Now().Add(-time.Hour), line))
+			testkit.Write(t, filepath.Join(r.fake, "enter.sh"), "sqlite3 '"+cli+"/conversation_summaries.db' \"insert into conversation_summaries values ('conv-old','','[\\\"file://"+tree+"\\\"]',0)\"")
+		},
+		"another message": func(r *menuRig, cli, tree, line string) {
+			testkit.Write(t, filepath.Join(r.fake, "enter.sh"), "text=other\n"+testkit.AgyRecord(cli, tree, "conv-1"))
+		},
+		"another tree": func(r *menuRig, cli, tree, line string) {
+			testkit.Write(t, filepath.Join(r.fake, "enter.sh"), testkit.AgyRecord(cli, filepath.Dir(tree), "conv-1"))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			shortLaunchProof(t)
+			r, cli, tree, line := agyLaunchRig(t, nothing)
+			prepare(r, cli, tree, line)
+			code, said := r.sendLaunch()
+			if code != 1 || !strings.Contains(said, "not proven: submitted, but agy recorded no new user message") || r.lastRow().Proven() {
+				t.Fatalf("exit %d: %s", code, said)
+			}
+		})
 	}
-	if _, err := os.Stat(filepath.Join(r.fake, "tmux.log")); !os.IsNotExist(err) {
-		t.Fatalf("must not touch tmux while substate is interactive-menu")
-	}
+	t.Run("unreadable records: nothing typed", func(t *testing.T) {
+		r, cli, _, _ := agyLaunchRig(t, nothing)
+		testkit.Write(t, filepath.Join(cli, "conversation_summaries.db"), "no database")
+		_ = os.Remove(filepath.Join(cli, "conversation_summaries.db-wal"))
+		code, said := r.sendLaunch()
+		if code != 1 || !strings.Contains(said, "failed: agy's conversations cannot be read") || r.sent() {
+			t.Fatalf("exit %d, typed %v: %s", code, r.sent(), said)
+		}
+	})
+	t.Run("draft in the box", func(t *testing.T) {
+		r, _, _, _ := agyLaunchRig(t, nothing)
+		testkit.Write(t, filepath.Join(r.fake, "pane.txt"), testkit.AgyPane("a draft", "a │ b │ c"))
+		code, said := r.sendLaunch()
+		if code != 1 || !strings.Contains(said, "failed: the input box holds text") || r.sent() {
+			t.Fatalf("exit %d, typed %v: %s", code, r.sent(), said)
+		}
+	})
 }

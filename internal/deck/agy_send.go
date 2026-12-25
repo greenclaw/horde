@@ -5,8 +5,11 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -16,498 +19,365 @@ import (
 	"github.com/greenclaw/horde/internal/repo"
 )
 
-// Tunable timers for SendAgy; tests shorten them.
-var (
-	AgyWaitLimit      = 20 * time.Second
-	AgyWaitEvery      = 250 * time.Millisecond
-	AgyRenderWait     = time.Second
-	AgyRenderEvery    = 50 * time.Millisecond
-	AgyAfterEnterWait = 250 * time.Millisecond
-	AgyLockTimeout    = 30 * time.Second
-)
+// AgyTimers bound one SendAgy.
+type AgyTimers struct {
+	Wait   time.Duration // how long an input box may be missing before the send gives up
+	Render time.Duration // how long agy may take to show the typed line, and to take it out of the box after Enter
+	Every  time.Duration // between two looks at the pane
+	Lock   time.Duration // how long another send to the same session is waited for
+}
 
-const (
-	agyMinBorderRunes = 20
-	agyBelowBoxLimit  = 12
-	agyMaxBoxHeight   = 16
-	agyLockEvery      = 25 * time.Millisecond
-)
+// AgyTiming is a variable for tests that must see a wait run out.
+var AgyTiming = AgyTimers{Wait: 20 * time.Second, Render: 5 * time.Second, Every: 200 * time.Millisecond, Lock: time.Minute}
 
-type agyBoxState int
+// AgyDraft is SendAgy's reason when somebody's text stands in the input box.
+const AgyDraft = "the input box holds text"
 
-const (
-	boxNone agyBoxState = iota
-	boxUnknown
-	boxEmpty
-	boxDraft
-)
-
-// SendAgy types msg as one line into an Antigravity session's tmux pane on agent-deck's server (tmuxEnv) and sends
-// Enter as a second tmux call. Returns state ("submitted", "failed", or "uncertain") and reason (empty when submitted).
+// SendAgy types msg, folded into one line (a line break would be an Enter), into the tmux pane of an Antigravity
+// session and presses Enter in a second tmux call. The state is one of
+//   - "failed": nothing of msg was typed. The box holds text (AgyDraft), or for AgyTiming.Wait there was no input box
+//     to type into: a menu, a question, a dialog, a session still starting, or a pane in a tmux mode (somebody
+//     scrolled back; the mode swallows keys and horde never leaves it).
+//   - "uncertain": msg was typed or may have been, and either got no Enter (the box did not hold exactly that line, a
+//     menu opened, the pane went into a mode) or still stood in the box after it.
+//   - "submitted", without a reason: agy took the line out of the box. A working agy queues it. This is no proof that
+//     agy acted on it; the caller has its own.
 //
-// Before typing, it waits up to AgyWaitLimit for an input box when none is visible (a menu, permission prompt, dialog,
-// startup screen, or a pane in a tmux mode such as copy-mode; horde never leaves a tmux mode). If the box holds
-// non-placeholder text, it returns ("failed", "the input box holds text") immediately without typing. If the pane
-// cannot be read for certain, it does not type.
+// Between the last look and the key, some milliseconds stay open: a key or dialog of that moment is not noticed.
 //
-// Between send-keys -l and Enter, it captures again: Enter goes only when the pane is in no tmux mode, the box holds
-// exactly the typed line, and (for non-slash lines) no menu navigation bar opened below the box; otherwise it sends no
-// Enter and returns "uncertain" with what it saw. A window of some milliseconds remains between the last pane check and
-// tmux sending Enter; a keystroke or dialog arriving in that window is not prevented. After Enter, it waits
-// AgyAfterEnterWait and captures once more: the typed line still standing in the box returns "uncertain", else
-// "submitted".
+// One send at a time per tmux session (a lock file in the data directory). That file also keeps the last line that
+// got no Enter: found again alone in the box, it is horde's own and no draft, so the next send submits it first.
 //
-// A per-tmux-session flock under the horde data directory serializes concurrent sends so two lines never interleave.
-//
-// What a newer Antigravity CLI version could break (observed on agy 1.6.2): the input box border rune ('─'), prompt
-// marker ('>'), placeholder styling (SGR 90 bright black or SGR 2 dim), continuation line indent ("  "), queued-line
-// marker ('▸' above the box), slash-command highlight (SGR 94) and autocomplete footer ("↑/↓ Navigate").
+// What the screen looks like was read from agy 1.6.2 (2026-12-25). A new version breaks this when it changes the box
+// (two full-width rules of ─ with a "> " line between them), the grey (SGR 90 or 2) of the placeholder, the ● of the
+// background task panel or the ↑/↓ hint of a menu under the box. A box it cannot find or read is never typed into.
 func SendAgy(s DeckSession, msg string) (state, reason string) {
+	return sendAgy(s, msg, AgyTiming.Wait)
+}
+
+// SendAgyNow is SendAgy without the wait for an input box, for a caller that comes again by itself.
+func SendAgyNow(s DeckSession, msg string) (state, reason string) { return sendAgy(s, msg, 0) }
+
+func sendAgy(s DeckSession, msg string, wait time.Duration) (state, reason string) {
+	line := foldSpaces(msg)
+	if line == "" {
+		return "failed", "empty message"
+	}
 	if s.Profile == "" {
 		return "failed", fmt.Sprintf("agent-deck session %s names no profile", s.ID)
 	}
-	tmuxName, err := TmuxSession(s.Profile, s.ID)
+	name, err := TmuxSession(s.Profile, s.ID)
 	if err != nil {
-		return "failed", fmt.Sprintf("cannot read tmux session for %s: %s", s.ID, foldSpaces(err.Error()))
+		return "failed", foldSpaces(err.Error())
 	}
-	if tmuxName == "" {
+	if name == "" {
 		return "failed", fmt.Sprintf("agent-deck names no tmux session for %s", s.ID)
 	}
-	oneLine := foldSpaces(msg)
-	if oneLine == "" {
-		return "failed", "empty message"
-	}
-
-	unlock, err := lockTmuxSession(tmuxName)
+	lock, err := lockAgy(name)
 	if err != nil {
-		return "failed", fmt.Sprintf("cannot lock tmux session %s: %s", tmuxName, foldSpaces(err.Error()))
+		return "failed", foldSpaces(err.Error())
 	}
-	defer unlock()
-
-	// Wait up to AgyWaitLimit for an empty/placeholder input box; a draft fails immediately.
-	deadline := time.Now().Add(AgyWaitLimit)
-	lastWhy := "no input box on screen"
-	for {
-		mode, merr := tmuxPaneInMode(tmuxName)
-		if merr != nil {
-			lastWhy = "cannot read tmux pane mode: " + foldSpaces(merr.Error())
-		} else if mode != "0" {
-			lastWhy = fmt.Sprintf("pane is in tmux mode (%s)", mode)
-		} else {
-			pane, cerr := tmuxCaptureANSI(tmuxName)
-			if cerr != nil {
-				lastWhy = "cannot capture pane: " + foldSpaces(cerr.Error())
-			} else {
-				st, _, why := parseAgyInputBox(pane)
-				switch st {
-				case boxEmpty:
-					goto readyToType
-				case boxDraft:
-					return "failed", "the input box holds text"
-				case boxNone:
-					lastWhy = "no input box on screen"
-				default:
-					lastWhy = "cannot read input box: " + why
-				}
+	defer lock.Close() // which unlocks it
+	own, err := readOwnLine(lock)
+	if err != nil {
+		return "failed", foldSpaces(err.Error())
+	}
+	typed := false
+	for deadline := time.Now().Add(wait); ; time.Sleep(AgyTiming.Every) {
+		box := lookAgy(name, own)
+		if !box.empty() && !box.holds(own) {
+			return "failed", AgyDraft
+		}
+		if box.why != "" {
+			if !time.Now().Before(deadline) {
+				return "failed", box.why
 			}
-		}
-		if !time.Now().Before(deadline) {
-			return "failed", lastWhy
-		}
-		time.Sleep(AgyWaitEvery)
-	}
-
-readyToType:
-	if err := tmuxSendLiteral(tmuxName, oneLine); err != nil {
-		msg := err.Error()
-		if errors.Is(err, errDeadline(msg)) || strings.Contains(msg, "deadline exceeded") || strings.Contains(msg, "signal: killed") {
-			return "uncertain", "send-keys -l interrupted: " + foldSpaces(msg)
-		}
-		return "failed", "send-keys -l failed: " + foldSpaces(msg)
-	}
-
-	// Between literal text and Enter: wait briefly for agy to render the typed line, but stop immediately on any
-	// draft/mismatch, disappeared box, menu, or tmux mode.
-	renderDeadline := time.Now().Add(AgyRenderWait)
-	isSlash := strings.HasPrefix(oneLine, "/")
-	for {
-		mode, merr := tmuxPaneInMode(tmuxName)
-		if merr != nil {
-			return "uncertain", "cannot read tmux pane mode before Enter: " + foldSpaces(merr.Error())
-		}
-		if mode != "0" {
-			return "uncertain", fmt.Sprintf("pane entered tmux mode (%s) before Enter", mode)
-		}
-		pane, cerr := tmuxCaptureANSI(tmuxName)
-		if cerr != nil {
-			return "uncertain", "cannot capture pane before Enter: " + foldSpaces(cerr.Error())
-		}
-		st, lines, why := parseAgyInputBox(pane)
-		switch st {
-		case boxNone:
-			return "uncertain", "input box disappeared (menu or dialog opened) before Enter"
-		case boxUnknown:
-			return "uncertain", "cannot read input box before Enter: " + why
-		case boxEmpty:
-			if !time.Now().Before(renderDeadline) {
-				return "uncertain", "typed line did not appear in input box before Enter"
-			}
-			time.Sleep(AgyRenderEvery)
 			continue
-		case boxDraft:
-			if !boxMatchesTyped(lines, oneLine) {
-				return "uncertain", "input box holds different text before Enter: " + repo.FirstRunes(strings.Join(lines, " "), 120)
+		}
+		if box.empty() {
+			break
+		}
+		if own == line {
+			typed = true
+			break
+		}
+		// another line of horde's own that got no Enter
+		if state, reason := enterAgy(name, own); state != "submitted" {
+			return "failed", "an earlier line of horde's stands in the input box: " + reason
+		}
+		own = ""
+	}
+	if !typed {
+		if err := writeOwnLine(lock, line); err != nil {
+			return "failed", foldSpaces(err.Error())
+		}
+		if _, err := repo.DoneRunEnv(tmuxEnv(), ".", "tmux", "-u", "send-keys", "-l", "-t", "="+name+":", "--", line); err != nil {
+			var exit *exec.ExitError
+			if errors.As(err, &exit) || errors.Is(err, exec.ErrNotFound) { // tmux itself said no
+				return "failed", foldSpaces(err.Error())
 			}
-			if !isSlash && agyMenuBelowBox(pane) {
-				return "uncertain", "menu opened below input box before Enter"
-			}
-			goto readyToEnter
+			return "uncertain", foldSpaces(err.Error())
 		}
 	}
-
-readyToEnter:
-	if err := tmuxSendEnter(tmuxName); err != nil {
-		return "uncertain", "Enter failed: " + foldSpaces(err.Error())
+	state, reason = enterAgy(name, line)
+	if state == "submitted" {
+		_ = writeOwnLine(lock, "") // a line left there matters only if the box holds exactly it again
 	}
-	if AgyAfterEnterWait > 0 {
-		time.Sleep(AgyAfterEnterWait)
-	}
-	pane, cerr := tmuxCaptureANSI(tmuxName)
-	if cerr != nil {
-		return "uncertain", "cannot capture pane after Enter: " + foldSpaces(cerr.Error())
-	}
-	if st, lines, _ := parseAgyInputBox(pane); st == boxDraft && boxMatchesTyped(lines, oneLine) {
-		return "uncertain", "typed line is still in the input box after Enter"
-	}
-	return "submitted", ""
+	return state, reason
 }
 
-func errDeadline(msg string) error {
-	if strings.Contains(msg, "deadline exceeded") {
-		return os.ErrDeadlineExceeded
+// enterAgy presses Enter once the box holds exactly line, and looks until line is out of it.
+func enterAgy(name, line string) (state, reason string) {
+	for deadline := time.Now().Add(AgyTiming.Render); ; time.Sleep(AgyTiming.Every) {
+		box := lookAgy(name, line)
+		if box.why == "" && box.holds(line) {
+			break
+		}
+		if time.Now().Before(deadline) {
+			continue
+		}
+		switch {
+		case box.why != "":
+			return "uncertain", "typed, no Enter: " + box.why
+		case box.empty():
+			return "uncertain", "typed, no Enter: the line did not appear in the input box"
+		}
+		return "uncertain", "typed, no Enter: the input box holds other text: " + repo.FirstRunes(foldSpaces(strings.Join(box.text, " ")), 120)
 	}
-	return nil
+	if err := TmuxSendKey(name, "Enter"); err != nil {
+		return "uncertain", "typed, Enter failed: " + foldSpaces(err.Error())
+	}
+	for deadline := time.Now().Add(AgyTiming.Render); ; time.Sleep(AgyTiming.Every) {
+		box := lookAgy(name, line)
+		if box.read && !box.holds(line) {
+			return "submitted", ""
+		}
+		if !time.Now().Before(deadline) {
+			if !box.read {
+				return "uncertain", "after Enter: " + box.why
+			}
+			return "uncertain", "the line still stands in the input box after Enter"
+		}
+	}
+}
+
+// agyBox is one look at the pane.
+type agyBox struct {
+	read bool     // the pane could be captured
+	why  string   // why nothing may be typed or entered now; empty when the box is certain
+	text []string // the box's lines without prompt and placeholder; nil when it is empty or not found
+}
+
+func (b agyBox) empty() bool { return b.text == nil }
+
+// holds: the box's text, wrapped by agy at a space (which it drops) or inside a long word, is line and nothing else.
+func (b agyBox) holds(line string) bool {
+	if line == "" || b.text == nil {
+		return false
+	}
+	rest := line
+	for _, t := range b.text {
+		var ok bool
+		if rest, ok = strings.CutPrefix(strings.TrimPrefix(rest, " "), strings.TrimSpace(t)); !ok {
+			return false
+		}
+	}
+	return rest == ""
+}
+
+// lookAgy reads the pane once. line is what the box is expected to hold: under a slash command agy shows its
+// completions, which Enter passes; under anything else such a list is a menu.
+func lookAgy(name, line string) agyBox {
+	mode, err := repo.DoneRunEnv(tmuxEnv(), ".", "tmux", "-u", "display-message", "-p", "-t", "="+name+":", "#{pane_in_mode}")
+	if err != nil {
+		return agyBox{why: foldSpaces(err.Error())}
+	}
+	pane, err := repo.DoneRunEnv(tmuxEnv(), ".", "tmux", "-u", "capture-pane", "-e", "-p", "-t", "="+name+":")
+	if err != nil {
+		return agyBox{why: foldSpaces(err.Error())}
+	}
+	box := parseAgyBox(pane, strings.HasPrefix(line, "/"))
+	box.read = true
+	if mode = strings.TrimSpace(mode); mode != "0" {
+		box.why = "the pane is in a tmux mode (somebody scrolled back)"
+	}
+	return box
+}
+
+// agyBelow is how many lines under the box may be something unknown: the status bar (a command of the user's own
+// settings prints it) and a hint such as "press esc again to rewind". The smallest menu seen there had six.
+const agyBelow = 3
+
+// parseAgyBox finds the input box in a capture with escapes: the lowest two rules of one width with a "> " line right
+// under the first. Under it agy may draw a panel of background tasks closed by a third rule, the status bar, and, with
+// the box still drawn and empty, a menu that has the keyboard (/model, /permissions).
+func parseAgyBox(pane string, slash bool) agyBox {
+	lines := strings.Split(pane, "\n")
+	top, bottom := -1, -1
+	for i := len(lines) - 1; i >= 0; i-- {
+		w := agyRule(lines[i])
+		if w == 0 {
+			continue
+		}
+		if bottom >= 0 && w == agyRule(lines[bottom]) && strings.HasPrefix(agyPlain(lines[i+1]), ">") {
+			top = i
+			break
+		}
+		bottom = i
+	}
+	if top < 0 {
+		return agyBox{why: "no input box on the screen"}
+	}
+	var box agyBox
+	cells, ok := agyCells(strings.Join(lines[top+1:bottom], "\n"))
+	if !ok {
+		return agyBox{why: "the input box cannot be read: an unknown escape sequence in it"}
+	}
+	var text strings.Builder
+	draft := false
+	for _, c := range cells[1:] { // after the prompt
+		text.WriteRune(c.r)
+		draft = draft || !c.grey && !unicode.IsSpace(c.r)
+	}
+	if draft {
+		box.text = strings.Split(text.String(), "\n")
+	}
+	unknown := 0
+	for _, l := range lines[bottom+1:] {
+		p := strings.TrimSpace(agyPlain(l))
+		switch {
+		case p == "" && !strings.Contains(l, "\x1b]") || strings.HasPrefix(p, "●") || agyRule(l) > 0:
+		case strings.Contains(p, "↑/↓") && !(slash && strings.Contains(p, "Complete")):
+			box.why = "a menu is open under the input box"
+			return box
+		case strings.Contains(p, "↑/↓"):
+			return box
+		default:
+			unknown++
+		}
+	}
+	if unknown > agyBelow {
+		box.why = "something is open under the input box"
+	}
+	return box
+}
+
+// agyRule is the width of a line that is one rule of ─ from the first column on, else 0. The model picker draws a
+// short indented one.
+func agyRule(line string) int {
+	p := strings.TrimRight(agyPlain(line), " ")
+	if n := utf8.RuneCountInString(p); n >= 20 && strings.Trim(p, "─") == "" {
+		return n
+	}
+	return 0
+}
+
+// agyPlain is the line without its colours, up to another escape sequence.
+func agyPlain(line string) string {
+	cells, _ := agyCells(line)
+	var b strings.Builder
+	for _, c := range cells {
+		b.WriteRune(c.r)
+	}
+	return b.String()
+}
+
+type agyCell struct {
+	r    rune
+	grey bool
+}
+
+// agyCells splits a capture into runes, each with whether it is grey, the colour of agy's placeholder. tmux carries a
+// colour over a line break. ok is false on an escape sequence other than a colour.
+func agyCells(s string) (cells []agyCell, ok bool) {
+	black, dim := false, false
+	for s != "" {
+		if seq, found := strings.CutPrefix(s, "\x1b["); found {
+			end := strings.IndexFunc(seq, func(r rune) bool { return r != ';' && !unicode.IsDigit(r) })
+			if end < 0 || seq[end] != 'm' {
+				return cells, false
+			}
+			codes := strings.Split(seq[:end], ";")
+			for i := 0; i < len(codes); i++ {
+				n, _ := strconv.Atoi(codes[i]) // an empty code is 0
+				switch {
+				case n == 0:
+					black, dim = false, false
+				case n == 2:
+					dim = true
+				case n == 22:
+					dim = false
+				case n == 38 || n == 48:
+					if n == 38 {
+						black = false
+					}
+					if i+1 < len(codes) && codes[i+1] == "5" {
+						i += 2
+					} else {
+						i += 4
+					}
+				case n >= 30 && n <= 39 || n >= 90 && n <= 97:
+					black = n == 90
+				}
+			}
+			s = seq[end+1:]
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(s)
+		if r == '\x1b' {
+			return cells, false
+		}
+		if r != '\r' {
+			cells = append(cells, agyCell{r, black || dim})
+		}
+		s = s[size:]
+	}
+	return cells, true
 }
 
 func foldSpaces(s string) string { return strings.Join(strings.Fields(s), " ") }
 
-func tmuxPaneInMode(name string) (string, error) {
-	out, err := repo.DoneRunEnv(tmuxEnv(), ".", "tmux", "-u", "display-message", "-p", "-t", "="+name+":", "#{pane_in_mode}")
-	if err != nil {
-		return "", err
-	}
-	return strings.TrimSpace(out), nil
-}
-
-func tmuxCaptureANSI(name string) (string, error) {
-	return repo.DoneRunEnv(tmuxEnv(), ".", "tmux", "-u", "capture-pane", "-e", "-p", "-t", "="+name+":")
-}
-
-func tmuxSendLiteral(name, text string) error {
-	_, err := repo.DoneRunEnv(tmuxEnv(), ".", "tmux", "-u", "send-keys", "-l", "-t", "="+name+":", "--", text)
-	return err
-}
-
-func tmuxSendEnter(name string) error {
-	_, err := repo.DoneRunEnv(tmuxEnv(), ".", "tmux", "-u", "send-keys", "-t", "="+name+":", "Enter")
-	return err
-}
-
-func lockTmuxSession(tmuxName string) (func(), error) {
-	dataDir, err := repo.DataDir()
+// lockAgy opens and locks the session's file in the data directory. Closing it unlocks it.
+// ponytail: one file of a few bytes per tmux session stays behind; sweep them if they ever count.
+func lockAgy(tmuxName string) (*os.File, error) {
+	data, err := repo.DataDir()
 	if err != nil {
 		return nil, err
 	}
-	lockDir := filepath.Join(dataDir, "locks")
-	if err := os.MkdirAll(lockDir, 0o700); err != nil {
+	dir := filepath.Join(data, "typing")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
 	sum := sha256.Sum256([]byte(tmuxName))
-	lockPath := filepath.Join(lockDir, "tmux-"+hex.EncodeToString(sum[:8])+".lock")
-	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	f, err := os.OpenFile(filepath.Join(dir, hex.EncodeToString(sum[:8])), os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return nil, err
 	}
-	deadline := time.Now().Add(AgyLockTimeout)
-	for {
+	for deadline := time.Now().Add(AgyTiming.Lock); ; time.Sleep(25 * time.Millisecond) {
 		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
 		if err == nil {
-			return func() {
-				_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
-				_ = f.Close()
-			}, nil
+			return f, nil
 		}
-		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EAGAIN) {
-			_ = f.Close()
-			return nil, err
+		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EINTR) {
+			f.Close()
+			return nil, fmt.Errorf("lock %s: %w", f.Name(), err)
 		}
 		if !time.Now().Before(deadline) {
-			_ = f.Close()
-			return nil, fmt.Errorf("timed out after %s waiting for lock", AgyLockTimeout)
-		}
-		time.Sleep(agyLockEvery)
-	}
-}
-
-type styledSpan struct {
-	text string
-	gray bool // SGR 90 (bright black) or SGR 2 (dim)
-}
-
-// scanANSI parses CSI SGR sequences in s into styled spans. It reports unknown=true on any non-SGR escape sequence
-// (OSC, DCS, or unknown CSI final byte) so the caller fails closed rather than misreading a styled box.
-func scanANSI(s string) (spans []styledSpan, unknown bool) {
-	var buf strings.Builder
-	fgGray, dim := false, false
-	flush := func() {
-		if buf.Len() > 0 {
-			spans = append(spans, styledSpan{text: buf.String(), gray: fgGray || dim})
-			buf.Reset()
-		}
-	}
-	for i := 0; i < len(s); i++ {
-		if s[i] != 0x1b {
-			buf.WriteByte(s[i])
-			continue
-		}
-		if i+1 >= len(s) || s[i+1] != '[' {
-			return nil, true
-		}
-		j := i + 2
-		for j < len(s) && s[j] >= 0x30 && s[j] <= 0x3f {
-			j++
-		}
-		for j < len(s) && s[j] >= 0x20 && s[j] <= 0x2f {
-			j++
-		}
-		if j >= len(s) || s[j] != 'm' {
-			return nil, true
-		}
-		flush()
-		params := s[i+2 : j]
-		applySGR(params, &fgGray, &dim)
-		i = j
-	}
-	flush()
-	return spans, false
-}
-
-func applySGR(params string, fgGray, dim *bool) {
-	if params == "" {
-		*fgGray, *dim = false, false
-		return
-	}
-	parts := strings.Split(params, ";")
-	for k := 0; k < len(parts); k++ {
-		p := parts[k]
-		switch p {
-		case "", "0":
-			*fgGray, *dim = false, false
-		case "2":
-			*dim = true
-		case "22":
-			*dim = false
-		case "90":
-			*fgGray = true
-		case "39", "30", "31", "32", "33", "34", "35", "36", "37", "91", "92", "93", "94", "95", "96", "97":
-			*fgGray = false
-		case "38":
-			// Extended foreground: 38;5;n or 38;2;r;g;b — never treat as placeholder gray.
-			*fgGray = false
-			if k+1 < len(parts) && parts[k+1] == "5" {
-				k += 2
-			} else if k+1 < len(parts) && parts[k+1] == "2" {
-				k += 4
-			}
-		case "48":
-			if k+1 < len(parts) && parts[k+1] == "5" {
-				k += 2
-			} else if k+1 < len(parts) && parts[k+1] == "2" {
-				k += 4
-			}
+			f.Close()
+			return nil, fmt.Errorf("another send to this session did not end within %s", AgyTiming.Lock)
 		}
 	}
 }
 
-func stripPlain(s string) (string, bool) {
-	spans, unknown := scanANSI(s)
-	if unknown {
-		return "", true
-	}
-	var b strings.Builder
-	for _, sp := range spans {
-		b.WriteString(sp.text)
-	}
-	return b.String(), false
+func readOwnLine(f *os.File) (string, error) {
+	data, err := io.ReadAll(io.NewSectionReader(f, 0, 1<<20))
+	return string(data), err
 }
 
-func isBorderLine(line string) bool {
-	plain, unknown := stripPlain(line)
-	if unknown {
-		return false
+func writeOwnLine(f *os.File, line string) error {
+	if err := f.Truncate(0); err != nil {
+		return err
 	}
-	trimmed := strings.TrimSpace(plain)
-	if utf8.RuneCountInString(trimmed) < agyMinBorderRunes {
-		return false
-	}
-	for _, r := range trimmed {
-		if r != '─' {
-			return false
-		}
-	}
-	return true
-}
-
-func findAgyBoxBounds(lines []string) (top, bottom int, ok bool) {
-	bottom = -1
-	below := 0
-	for i := len(lines) - 1; i >= 0; i-- {
-		plain, _ := stripPlain(lines[i])
-		if isBorderLine(lines[i]) {
-			bottom = i
-			break
-		}
-		if strings.TrimSpace(plain) != "" {
-			below++
-			if below > agyBelowBoxLimit {
-				return 0, 0, false
-			}
-		}
-	}
-	if bottom <= 0 {
-		return 0, 0, false
-	}
-	for i := bottom - 1; i >= 0 && bottom-i <= agyMaxBoxHeight; i-- {
-		if isBorderLine(lines[i]) {
-			return i, bottom, true
-		}
-	}
-	return 0, 0, false
-}
-
-// agyMenuBelowBox reports whether a selection/navigation footer ("↑/↓ Navigate") appears below the input box.
-// For slash commands (/model <id>), agy renders an inline completion footer that still submits on Enter.
-func agyMenuBelowBox(ansiPane string) bool {
-	rawLines := strings.Split(ansiPane, "\n")
-	for i := range rawLines {
-		rawLines[i] = strings.TrimRight(rawLines[i], "\r")
-	}
-	_, bottom, ok := findAgyBoxBounds(rawLines)
-	if !ok {
-		return false
-	}
-	for _, l := range rawLines[bottom+1:] {
-		plain, _ := stripPlain(l)
-		if strings.Contains(plain, "↑/↓") && strings.Contains(plain, "Navigate") {
-			return true
-		}
-	}
-	return false
-}
-
-// parseAgyInputBox inspects an ANSI-encoded capture of an agy pane and classifies its input box.
-func parseAgyInputBox(ansiPane string) (state agyBoxState, contentLines []string, reason string) {
-	rawLines := strings.Split(ansiPane, "\n")
-	for i := range rawLines {
-		rawLines[i] = strings.TrimRight(rawLines[i], "\r")
-	}
-	top, bottom, ok := findAgyBoxBounds(rawLines)
-	if !ok {
-		return boxNone, nil, "no bordered input box near the bottom of the pane"
-	}
-	if bottom-top < 2 {
-		return boxUnknown, nil, "input box has no prompt line"
-	}
-	inner := rawLines[top+1 : bottom]
-	firstSpans, unknown := scanANSI(inner[0])
-	if unknown {
-		return boxUnknown, nil, "unknown escape sequence on prompt line"
-	}
-	// Locate '>' prompt marker after optional leading spaces.
-	sawPrompt := false
-	var restSpans []styledSpan
-	for _, sp := range firstSpans {
-		if sawPrompt {
-			restSpans = append(restSpans, sp)
-			continue
-		}
-		for idx, r := range sp.text {
-			if unicode.IsSpace(r) {
-				continue
-			}
-			if r != '>' {
-				return boxUnknown, nil, "prompt line does not start with '>'"
-			}
-			sawPrompt = true
-			tail := sp.text[idx+utf8.RuneLen(r):]
-			if tail != "" {
-				restSpans = append(restSpans, styledSpan{text: tail, gray: sp.gray})
-			}
-			break
-		}
-	}
-	if !sawPrompt {
-		return boxUnknown, nil, "prompt line has no '>'"
-	}
-	var firstPlain strings.Builder
-	hasNonSpace := false
-	allGray := true
-	for _, sp := range restSpans {
-		firstPlain.WriteString(sp.text)
-		for _, r := range sp.text {
-			if !unicode.IsSpace(r) {
-				hasNonSpace = true
-				if !sp.gray {
-					allGray = false
-				}
-			}
-		}
-	}
-	lines := []string{strings.TrimPrefix(firstPlain.String(), " ")}
-	for _, l := range inner[1:] {
-		plain, unk := stripPlain(l)
-		if unk {
-			return boxUnknown, nil, "unknown escape sequence on continuation line"
-		}
-		lines = append(lines, strings.TrimPrefix(plain, "  "))
-		if strings.TrimSpace(plain) != "" {
-			hasNonSpace = true
-			allGray = false
-		}
-	}
-	if !hasNonSpace {
-		return boxEmpty, nil, ""
-	}
-	if len(inner) == 1 && allGray {
-		return boxEmpty, nil, ""
-	}
-	return boxDraft, lines, ""
-}
-
-// boxMatchesTyped reports whether the (possibly wrapped) plain text lines inside the agy input box equal want.
-// At each wrap boundary, either one space in want was replaced by the wrap or the line wrapped mid-word.
-func boxMatchesTyped(lines []string, want string) bool {
-	if len(lines) == 0 {
-		return false
-	}
-	rem := want
-	for i, l := range lines {
-		seg := strings.TrimRight(l, " ")
-		if i > 0 {
-			seg = strings.TrimLeft(seg, " ")
-		} else {
-			seg = strings.TrimLeft(seg, " ")
-		}
-		if seg == "" {
-			continue
-		}
-		if i > 0 && len(rem) < len(want) && strings.HasPrefix(rem, " ") {
-			rem = rem[1:]
-		}
-		if !strings.HasPrefix(rem, seg) {
-			return false
-		}
-		rem = rem[len(seg):]
-	}
-	return rem == ""
+	_, err := f.WriteAt([]byte(line), 0)
+	return err
 }

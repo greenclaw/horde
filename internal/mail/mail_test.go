@@ -512,6 +512,25 @@ func TestNestedSocketMismatchDoesNotMarkRead(t *testing.T) {
 	}
 }
 
+// In a dispatcher's sandbox agent-deck lists nothing, so no session record is found: the mark is the hook's, and the
+// reader is told nothing (2026-12-25: one took the line for a fault).
+func TestReadWithoutARecordIsSilent(t *testing.T) {
+	e := setupEnv(t)
+	l, err := Store(deck.DeckSession{ID: "tgt-1", Profile: "personal", Tool: "claude"}, "secret order", "", SendOptions{Sender: "lead"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGENTDECK_INSTANCE_ID", "tgt-1")
+	t.Setenv("CLAUDE_CODE_MESSAGING_SOCKET", filepath.Join(e.sockDir, "own.sock"))
+	var out, errb bytes.Buffer
+	if code := RunMail([]string{"read", l.ID}, &out, &errb); code != 0 || !strings.Contains(out.String(), "secret order") || errb.Len() != 0 {
+		t.Fatalf("read: %d %q %q", code, out.String(), errb.String())
+	}
+	if !IsUntaken(l.ID) {
+		t.Error("marked read without the hook")
+	}
+}
+
 func TestMultipleCliRecordsFallBackToTyped(t *testing.T) {
 	e := setupEnv(t)
 	e.writeUserSettings(t, `{"crossSessionInbound":"accept"}`)
@@ -723,43 +742,6 @@ func TestUpdateLetterPreservesConcurrentFields(t *testing.T) {
 	after, _, err := findLetter(l.ID)
 	if err != nil || after.Offers != 2 || len(after.Rung) != 1 || after.Text != "secret" {
 		t.Fatalf("updateLetter clobbered concurrent field: %+v err=%v", after, err)
-	}
-}
-
-func TestUncertainDirectVerdictRecordedAndReadable(t *testing.T) {
-	dir, target := agyMailEnv(t, "\x1b[94m>\x1b[39m")
-	// Make tmux leave the typed line standing in the box after Enter -> uncertain.
-	bin := filepath.Join(dir, "bin")
-	testkit.Executable(t, filepath.Join(bin, "tmux"), `#!/bin/sh
-if [ "$1" = -u ]; then shift; fi
-case "$1" in
-display-message) echo 0 ;;
-capture-pane) cat "$FAKE_AGY/pane.txt" ;;
-send-keys)
-	shift
-	is_lit=0
-	if [ "$1" = -l ]; then is_lit=1; shift; fi
-	if [ "$1" = -t ]; then shift 2; fi
-	if [ "$1" = -- ]; then shift; fi
-	if [ "$is_lit" = 1 ]; then
-		printf '\033[90m%s\033[39m\n\033[94m>\033[39m %s\n\033[90m%s\033[39m\nrepo │ main │ Gemini Helium (High) │ 0%%q\n' "`+agyTestBorder+`" "$1" "`+agyTestBorder+`" > "$FAKE_AGY/pane.txt"
-	fi
-	exit 0
-	;;
-*) exit 2 ;;
-esac
-`)
-	id, err := SendWithOptions(target, "agy order", "", SendOptions{Sender: "lead", Direct: true})
-	if err == nil {
-		t.Fatal("expected error for uncertain tmux send")
-	}
-	st, serr := Status("personal", id)
-	if serr != nil || st.State != "uncertain" {
-		t.Fatalf("Status = %+v err=%v, want uncertain", st, serr)
-	}
-	after, _, ferr := findLetter(id)
-	if ferr != nil || after.Text != "agy order" {
-		t.Fatalf("letter must stay readable after uncertain verdict, got %+v err=%v", after, ferr)
 	}
 }
 

@@ -71,8 +71,8 @@ func runRead(id string, stdout, stderr io.Writer) int {
 	mark := true
 	if sockEnv := os.Getenv("CLAUDE_CODE_MESSAGING_SOCKET"); sockEnv != "" && l.Tool == "claude" {
 		rec, ok := FindClaudeRecord(l.Profile, l.TargetID)
-		if !ok || rec.MessagingSocketPath != sockEnv {
-			mark = false
+		mark = ok && rec.MessagingSocketPath == sockEnv
+		if ok && !mark { // without a record (a dispatcher's sandbox lets it ask neither agent-deck nor ps) the hook marks
 			fmt.Fprintln(stderr, "horde mail: not marking read: CLAUDE_CODE_MESSAGING_SOCKET does not match this session's record")
 		}
 	}

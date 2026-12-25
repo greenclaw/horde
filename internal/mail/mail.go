@@ -503,9 +503,15 @@ func (l *Letter) hasSocket(socketPath string) bool {
 	})
 }
 
-// saveRung appends r to the on-disk letter's Rung slice without touching Taken or Offers.
+// saveRung appends r to the on-disk letter's Rung slice without touching Taken or Offers. A repeat of the last failure
+// replaces it: horde watch tries again every few minutes while a draft stands.
 func saveRung(l *Letter, r Rung) error {
 	updated, err := updateLetter(l.TargetID, l.ID, func(disk *Letter) bool {
+		if n := len(disk.Rung) - 1; n >= 0 && r.State == "failed" {
+			if last := disk.Rung[n]; last.State == r.State && last.By == r.By && last.Reason == r.Reason && last.SendID == r.SendID {
+				disk.Rung = disk.Rung[:n]
+			}
+		}
 		disk.Rung = append(disk.Rung, r)
 		return true
 	})
@@ -525,19 +531,11 @@ func ringLetter(l *Letter, targetPath string) error {
 			return saveRung(l, Rung{At: Now().UTC().Format(time.RFC3339), By: "socket", Socket: sock, State: "submitted"})
 		}
 	}
+	if l.Direct {
+		return ringAgy(l, deck.SendAgy)
+	}
 	typed := l.LinePrefix + line
 	sess := deck.DeckSession{ID: l.TargetID, Profile: l.Profile, Tool: l.Tool}
-	if l.Direct {
-		state, reason := deck.SendAgy(sess, typed)
-		if state == "submitted" {
-			return saveRung(l, Rung{At: Now().UTC().Format(time.RFC3339), By: "typed", State: "submitted"})
-		}
-		_ = saveRung(l, Rung{At: Now().UTC().Format(time.RFC3339), By: "typed", State: state, Reason: reason})
-		if reason != "" {
-			return fmt.Errorf("%s: %s", state, reason)
-		}
-		return errors.New(state)
-	}
 	// Pass an empty key to agent-deck: the mailbox itself owns idempotency, and a failed composer_blocked ring must be retried.
 	sendID, err := deck.SendQueuedKey(sess, typed, "")
 	if err != nil {
@@ -545,6 +543,16 @@ func ringLetter(l *Letter, targetPath string) error {
 		return err
 	}
 	return saveRung(l, Rung{At: Now().UTC().Format(time.RFC3339), By: "typed", SendID: sendID, State: "submitted"})
+}
+
+// ringAgy types l's ring line into its Antigravity session with send, deck.SendAgy or deck.SendAgyNow.
+func ringAgy(l *Letter, send func(deck.DeckSession, string) (state, reason string)) error {
+	state, reason := send(deck.DeckSession{ID: l.TargetID, Profile: l.Profile, Tool: l.Tool}, l.LinePrefix+RingLine(*l))
+	err := saveRung(l, Rung{At: Now().UTC().Format(time.RFC3339), By: "typed", State: state, Reason: reason})
+	if state != "submitted" {
+		return fmt.Errorf("%s: %s", state, reason)
+	}
+	return err
 }
 
 // ringNewSocket rings l on the target's current Claude messaging socket if it differs from every socket l was rung on.
@@ -619,63 +627,58 @@ func RingChangedSockets(liveTarget func(profile, targetID string) bool, say func
 	}
 }
 
-// RingFailedAgy re-rings untaken Antigravity letters whose last ring failed (draft, no input box, or tmux mode).
-// Letters whose last ring was submitted or uncertain are skipped so a letter is never typed twice blindly.
-// If a ring fails again for a session, the rest of that session's letters wait for the next tick.
+// RingFailedAgy rings the untaken Antigravity letters again whose last ring did not reach agy: it failed (a draft, no
+// input box, a tmux mode), is uncertain, or was cut off before it was recorded. An idle target ends no turn, so no stop
+// hook offers them. A submitted one is left alone. It waits for no input box, since horde watch comes again; after a
+// ring that did not go through the session's other letters wait too. liveTarget is asked once per session.
 func RingFailedAgy(liveTarget func(profile, targetID string) bool, say func(string, ...any)) {
 	root, err := mailRoot()
 	if err != nil {
 		return
 	}
-	dirs, err := os.ReadDir(root)
+	paths, err := filepath.Glob(filepath.Join(root, "*", IDPrefix+"*.json"))
 	if err != nil {
 		return
 	}
-	for _, d := range dirs {
-		if !d.IsDir() || !validSessionID(d.Name()) {
+	waiting := map[string][]Letter{}
+	for _, p := range paths {
+		l, err := loadLetter(p)
+		if err != nil || !l.waitsForAgy() || l.TargetID != filepath.Base(filepath.Dir(p)) {
 			continue
 		}
-		sd := filepath.Join(root, d.Name())
-		files, err := os.ReadDir(sd)
-		if err != nil {
+		waiting[l.TargetID] = append(waiting[l.TargetID], l)
+	}
+	for target, letters := range waiting {
+		if !liveTarget(letters[0].Profile, target) {
 			continue
 		}
-		var failed []Letter
-		for _, f := range files {
-			if f.IsDir() || !strings.HasSuffix(f.Name(), ".json") {
+		slices.SortFunc(letters, func(a, b Letter) int { return strings.Compare(a.Created+a.ID, b.Created+b.ID) })
+		for _, l := range letters {
+			p, err := letterPath(target, l.ID)
+			if err != nil {
+				break
+			}
+			if l, err = loadLetter(p); err != nil || !l.waitsForAgy() { // read or rung since
 				continue
 			}
-			l, err := loadLetter(filepath.Join(sd, f.Name()))
-			if err != nil || l.Taken != "" || l.Tool != "antigravity" || len(l.Rung) == 0 {
-				continue
+			if ringAgy(&l, deck.SendAgyNow) != nil {
+				break
 			}
-			if l.Rung[len(l.Rung)-1].State != "failed" {
-				continue
-			}
-			failed = append(failed, l)
-		}
-		if len(failed) == 0 {
-			continue
-		}
-		if !liveTarget(failed[0].Profile, d.Name()) {
-			continue
-		}
-		slices.SortFunc(failed, func(a, b Letter) int {
-			if c := strings.Compare(a.Created, b.Created); c != 0 {
-				return c
-			}
-			return strings.Compare(a.ID, b.ID)
-		})
-		for i := range failed {
-			l := &failed[i]
-			if err := ringLetter(l, ""); err != nil {
-				break // still blocked (draft, no box, tmux mode): try again next tick
-			}
-			if say != nil {
-				say("mail %s: rung again for %s", l.ID, l.TargetID)
-			}
+			say("mail %s: rung again for %s", l.ID, l.TargetID)
 		}
 	}
+}
+
+// waitsForAgy: see RingFailedAgy. A letter without any ring counts after two minutes; before, its send may be waiting.
+func (l *Letter) waitsForAgy() bool {
+	if l.Taken != "" || !l.Direct {
+		return false
+	}
+	if n := len(l.Rung); n > 0 {
+		return l.Rung[n-1].State != "submitted"
+	}
+	created, err := time.Parse(time.RFC3339, l.Created)
+	return err == nil && Now().Sub(created) > 2*time.Minute
 }
 
 // HasUntaken reports whether any session directory has at least one untaken letter.

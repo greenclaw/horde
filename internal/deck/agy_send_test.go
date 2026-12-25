@@ -1,7 +1,6 @@
 package deck
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,330 +11,257 @@ import (
 	"github.com/greenclaw/horde/internal/testkit"
 )
 
-const testBorder = "────────────────────────────────────────────────────────────────────────────────"
+const agyTestBar = "repo │ main │ Gemini Helium (High) │ 0%q"
 
-func agyBoxPane(boxLines ...string) string {
-	var b strings.Builder
-	b.WriteString("\x1b[90m" + testBorder + "\x1b[39m\n")
-	for _, l := range boxLines {
-		b.WriteString(l + "\n")
-	}
-	b.WriteString("\x1b[90m" + testBorder + "\x1b[39m\n")
-	b.WriteString("\x1b[1m\x1b[34mrepo\x1b[0m │ \x1b[36mmain\x1b[32m✓\x1b[39m │ \x1b[32m0%\x1b[39m │ \x1b[35mGemini Helium (High)\x1b[39m │ \x1b[2m0%q\x1b[0m\n")
-	return b.String()
-}
-
-func fastAgyTimers(t *testing.T) {
-	t.Helper()
-	w, we, rw, re, ae, lt := AgyWaitLimit, AgyWaitEvery, AgyRenderWait, AgyRenderEvery, AgyAfterEnterWait, AgyLockTimeout
-	AgyWaitLimit = 120 * time.Millisecond
-	AgyWaitEvery = 10 * time.Millisecond
-	AgyRenderWait = 80 * time.Millisecond
-	AgyRenderEvery = 10 * time.Millisecond
-	AgyAfterEnterWait = 0
-	AgyLockTimeout = 5 * time.Second
-	t.Cleanup(func() {
-		AgyWaitLimit, AgyWaitEvery, AgyRenderWait, AgyRenderEvery, AgyAfterEnterWait, AgyLockTimeout = w, we, rw, re, ae, lt
-	})
-}
-
-type agyTmuxRig struct {
+type agyRig struct {
+	t    *testing.T
 	dir  string
-	bin  string
 	sess DeckSession
 }
 
-// newAgyTmuxRig installs fake agent-deck (which fails every session send) and fake tmux whose state files live in dir:
-// mode.txt (default "0"), before.txt, mid.txt (after send-keys -l), after.txt (after Enter).
-// If mid.txt is absent, send-keys -l writes the typed line into the box automatically; if after.txt is absent, Enter clears it.
-func newAgyTmuxRig(t *testing.T, initialPane string) *agyTmuxRig {
+// newAgyRig: an agent-deck that fails every session send, and a pane. A test that waits for nothing keeps the real
+// waits; short() is for one that must see them run out.
+func newAgyRig(t *testing.T, pane string) *agyRig {
 	t.Helper()
-	fastAgyTimers(t)
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "bin")
-	if err := os.MkdirAll(bin, 0o755); err != nil {
+	if err := os.Mkdir(bin, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	testkit.Write(t, filepath.Join(dir, "pane.txt"), initialPane)
-	testkit.Write(t, filepath.Join(dir, "mode.txt"), "0")
 	testkit.Executable(t, filepath.Join(bin, "agent-deck"), `#!/bin/sh
-if [ "$1" = -p ]; then shift 2; fi
-case "$1 $2" in
-"profile list") echo '{"default_profile":"personal","profiles":[{"name":"personal"}]}' ;;
-"list --json") echo '[{"id":"agy-1","title":"T1","tool":"antigravity","status":"waiting","status_source":"live","tmux_session":"tm-agy-1"}]' ;;
-"session send") echo "session send must not be called" >&2; exit 99 ;;
-*) exit 2 ;;
-esac
-`)
-	// Fake tmux logs every call to tmux.log and updates pane.txt across send-keys -l and Enter.
-	testkit.Executable(t, filepath.Join(bin, "tmux"), `#!/bin/sh
-if [ "$1" = -u ]; then shift; fi
-printf '%s\n' "$*" >> "$FAKE_TMUX/tmux.log"
+[ "$1" = -p ] && shift 2
 case "$1" in
-display-message)
-	[ -f "$FAKE_TMUX/mode-mid.txt" ] && [ -f "$FAKE_TMUX/typed.flag" ] && exec cat "$FAKE_TMUX/mode-mid.txt"
-	cat "$FAKE_TMUX/mode.txt"
-	;;
-capture-pane)
-	if [ -f "$FAKE_TMUX/after.flag" ] && [ -f "$FAKE_TMUX/after.txt" ]; then
-		exec cat "$FAKE_TMUX/after.txt"
-	fi
-	if [ -f "$FAKE_TMUX/typed.flag" ] && [ -f "$FAKE_TMUX/mid.txt" ]; then
-		exec cat "$FAKE_TMUX/mid.txt"
-	fi
-	cat "$FAKE_TMUX/pane.txt"
-	;;
-send-keys)
-	shift
-	is_lit=0
-	if [ "$1" = -l ]; then is_lit=1; shift; fi
-	if [ "$1" = -t ]; then shift 2; fi
-	if [ "$1" = -- ]; then shift; fi
-	if [ "$is_lit" = 1 ]; then
-		: > "$FAKE_TMUX/typed.flag"
-		printf '%s' "$1" > "$FAKE_TMUX/typed.txt"
-		if [ ! -f "$FAKE_TMUX/mid.txt" ]; then
-			printf '\033[90m────────────────────────────────────────────────────────────────────────────────\033[39m\n' > "$FAKE_TMUX/pane.txt"
-			printf '\033[94m>\033[39m %s\n' "$1" >> "$FAKE_TMUX/pane.txt"
-			printf '\033[90m────────────────────────────────────────────────────────────────────────────────\033[39m\n' >> "$FAKE_TMUX/pane.txt"
-			printf 'repo │ main │ Gemini Helium (High) │ 0%%q\n' >> "$FAKE_TMUX/pane.txt"
-		fi
-		exit 0
-	fi
-	if [ "$1" = Enter ]; then
-		: > "$FAKE_TMUX/after.flag"
-		printf 'Enter\n' >> "$FAKE_TMUX/enter.log"
-		if [ ! -f "$FAKE_TMUX/after.txt" ]; then
-			printf '\033[90m────────────────────────────────────────────────────────────────────────────────\033[39m\n' > "$FAKE_TMUX/pane.txt"
-			printf '\033[94m>\033[39m\n' >> "$FAKE_TMUX/pane.txt"
-			printf '\033[90m────────────────────────────────────────────────────────────────────────────────\033[39m\n' >> "$FAKE_TMUX/pane.txt"
-			printf 'repo │ main │ Gemini Helium (High) │ 0%%q\n' >> "$FAKE_TMUX/pane.txt"
-		fi
-		exit 0
-	fi
-	exit 2
-	;;
-*) exit 2 ;;
+profile) echo '{"default_profile":"personal","profiles":[{"name":"personal"}]}' ;;
+list) echo '[{"id":"agy-1","title":"T1","tool":"antigravity","status":"waiting","status_source":"live","tmux_session":"tm-1"}]' ;;
+*) echo "agent-deck $1 $2 must not be called" >&2; exit 99 ;;
 esac
 `)
-	t.Setenv("FAKE_TMUX", dir)
+	testkit.FakeAgyTmux(t, bin, dir, pane)
 	t.Setenv("HORDE_HOME", filepath.Join(dir, "horde"))
+	t.Setenv("AGENTDECK_INSTANCE_ID", "")
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	return &agyTmuxRig{
-		dir:  dir,
-		bin:  bin,
-		sess: DeckSession{ID: "agy-1", Profile: "personal", Tool: "antigravity"},
-	}
+	return &agyRig{t, dir, DeckSession{ID: "agy-1", Profile: "personal", Tool: "antigravity"}}
 }
 
-func (r *agyTmuxRig) tmuxLog() string {
-	data, _ := os.ReadFile(filepath.Join(r.dir, "tmux.log"))
+func (r *agyRig) short() {
+	old := AgyTiming
+	AgyTiming.Wait, AgyTiming.Render, AgyTiming.Every = 100*time.Millisecond, 100*time.Millisecond, 10*time.Millisecond
+	r.t.Cleanup(func() { AgyTiming = old })
+}
+
+func (r *agyRig) write(name, text string) { testkit.Write(r.t, filepath.Join(r.dir, name), text) }
+
+func (r *agyRig) log(name string) string {
+	data, _ := os.ReadFile(filepath.Join(r.dir, name))
 	return string(data)
 }
 
-func TestSendAgyEmptyAndPlaceholder(t *testing.T) {
-	cases := map[string]string{
-		"empty":        agyBoxPane("\x1b[94m>\x1b[39m"),
-		"auto mode":    agyBoxPane("\x1b[94m>\x1b[39m \x1b[90mAuto mode: edits & safe commands auto-approved (shift+tab to cycle)\x1b[39m"),
-		"plan mode":    agyBoxPane("\x1b[94m>\x1b[39m \x1b[90mPlan mode: research & plan only (shift+tab to cycle)\x1b[39m"),
-		"accept edits": agyBoxPane("\x1b[94m>\x1b[39m \x1b[90mAccept-edits mode: file edits auto-approved (shift+tab to cycle)\x1b[39m"),
-		"queued above": "\x1b[90m▸ earlier queued line (alt+m to send immediately)\x1b[39m\n" + agyBoxPane("\x1b[94m>\x1b[39m"),
+// want sends msg and checks the state, a part of the reason, and what was typed and entered.
+func (r *agyRig) want(msg, state, reason, typed, enters string) {
+	r.t.Helper()
+	got, why := SendAgy(r.sess, msg)
+	if got != state || !strings.Contains(why, reason) || (reason == "") != (why == "") {
+		r.t.Errorf("SendAgy = %q, %q; want %q, %q", got, why, state, reason)
 	}
-	for name, pane := range cases {
+	if got := r.log("typed.log"); got != typed {
+		r.t.Errorf("typed %q, want %q", got, typed)
+	}
+	if got := r.log("enter.log"); got != enters {
+		r.t.Errorf("keys %q, want %q", got, enters)
+	}
+}
+
+const agyPlaceholder = "\x1b[90mAuto mode: edits & safe commands auto-approved (shift+tab to cycle)\x1b[39m"
+
+const agyKeysHint = "  \x1b[1m\x1b[94m↑/↓\x1b[0m\x1b[90m Navigate · \x1b[1m\x1b[94menter\x1b[0m\x1b[90m Select"
+
+// agyUnder is pane with more lines between the box and the status bar.
+func agyUnder(pane, below string) string {
+	return strings.Replace(pane, "\x1b[39m"+agyTestBar, "\x1b[39m"+below+"\n"+agyTestBar, 1)
+}
+
+func TestSendAgyTypesIntoAnEmptyBox(t *testing.T) {
+	for name, pane := range map[string]string{
+		"empty":               testkit.AgyPane("", agyTestBar),
+		"placeholder":         testkit.AgyPane(agyPlaceholder, agyTestBar),
+		"wrapped placeholder": testkit.AgyPane("\x1b[90mAuto mode: edits & safe\ncommands auto-approved\x1b[39m", agyTestBar),
+		"queued line above":   "⣽ Working...\n\x1b[90m▸ earlier (alt+m to send immediately)\x1b[39m\n" + testkit.AgyPane("", agyTestBar),
+		// what agy 1.6.2 draws while a background task runs
+		"background task": agyUnder(testkit.AgyPane("", agyTestBar), "  ● [16:48:15] python3 waiter.py running\n\x1b[90m"+strings.Repeat("─", 80)+"\n\x1b[39m  press esc again to rewind"),
+	} {
 		t.Run(name, func(t *testing.T) {
-			r := newAgyTmuxRig(t, pane)
-			state, reason := SendAgy(r.sess, "horde mail hm-111111111111 from lead: run \"horde mail read hm-111111111111\"")
-			if state != "submitted" || reason != "" {
-				t.Fatalf("SendAgy = (%q, %q), want (submitted, \"\")\nlog:\n%s", state, reason, r.tmuxLog())
-			}
-			if !strings.Contains(r.tmuxLog(), "send-keys -l") || !strings.Contains(r.tmuxLog(), "Enter") {
-				t.Fatalf("expected literal send-keys and separate Enter:\n%s", r.tmuxLog())
+			newAgyRig(t, pane).want("one\n\ntwo  three\n", "submitted", "", "one two three\n", "Enter\n")
+		})
+	}
+}
+
+func TestSendAgyLeavesADraft(t *testing.T) {
+	for name, pane := range map[string]string{
+		"plain":            testkit.AgyPane("my draft", agyTestBar),
+		"second line":      testkit.AgyPane("\nsecond", agyTestBar),
+		"command":          testkit.AgyPane("\x1b[94m/model\x1b[39m", agyTestBar),
+		"with completions": agyUnder(testkit.AgyPane("/mo", agyTestBar), agyKeysHint+" · tab Complete"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newAgyRig(t, pane)
+			r.want("hello", "failed", AgyDraft, "", "")
+			if r.log("pane.txt") != pane {
+				t.Error("the draft changed")
 			}
 		})
 	}
 }
 
-func TestSendAgyDraftRefusedNothingTyped(t *testing.T) {
-	cases := map[string]string{
-		"plain draft":   agyBoxPane("\x1b[94m>\x1b[39m my unsent draft"),
-		"wrapped draft": agyBoxPane("\x1b[94m>\x1b[39m line one", "  line two"),
-		"slash draft":   agyBoxPane("\x1b[94m>\x1b[39m \x1b[94m/model\x1b[39m"),
-	}
-	for name, pane := range cases {
+func TestSendAgyNoBoxNoKey(t *testing.T) {
+	empty := testkit.AgyPane("", agyTestBar)
+	for name, c := range map[string]struct{ pane, mode, reason string }{
+		"trust question": {"Do you trust the contents of this project?\n\n\x1b[94m> Yes, I trust this folder\x1b[39m\n  No, exit\n\n" + agyKeysHint + "\n" + agyTestBar + "\n", "0", "no input box"},
+		// agy keeps the empty box above an open picker (seen live 2026-12-25)
+		"model picker":   {agyUnder(empty, "Switch Model\n\n  Search:\n          \x1b[90m"+strings.Repeat("─", 20)+"\x1b[39m\n> Gemini Helium\n\nKeyboard: ↑/↓ Navigate  enter Select"), "0", "a menu is open"},
+		"long dialog":    {agyUnder(empty, "Title\n\nYes\nNo\n"), "0", "something is open"},
+		"tmux mode":      {empty, "1", "tmux mode"},
+		"unknown escape": {testkit.AgyPane("\x1b]8;;https://x\x07link\x1b]8;;\x07", agyTestBar), "0", "cannot be read"},
+		"starting":       {"", "0", "no input box"},
+	} {
 		t.Run(name, func(t *testing.T) {
-			r := newAgyTmuxRig(t, pane)
-			state, reason := SendAgy(r.sess, "hello")
-			if state != "failed" || reason != "the input box holds text" {
-				t.Fatalf("SendAgy = (%q, %q), want (failed, \"the input box holds text\")", state, reason)
-			}
-			if strings.Contains(r.tmuxLog(), "send-keys") {
-				t.Fatalf("must not send any key when box holds text:\n%s", r.tmuxLog())
-			}
+			r := newAgyRig(t, c.pane)
+			r.short()
+			r.write("mode.txt", c.mode)
+			r.want("hello", "failed", c.reason, "", "")
 		})
 	}
 }
 
-func TestSendAgyNoBoxAndCopyModeWaitsThenFails(t *testing.T) {
-	t.Run("trust menu", func(t *testing.T) {
-		r := newAgyTmuxRig(t, "Do you trust this folder?\n> Yes, I trust this folder\n  No, exit\n")
-		state, reason := SendAgy(r.sess, "hello")
-		if state != "failed" || !strings.Contains(reason, "no input box") {
-			t.Fatalf("SendAgy = (%q, %q), want failed with no input box", state, reason)
-		}
-		if strings.Contains(r.tmuxLog(), "send-keys") {
-			t.Fatalf("must not send any key:\n%s", r.tmuxLog())
-		}
-	})
-
-	t.Run("copy mode", func(t *testing.T) {
-		r := newAgyTmuxRig(t, agyBoxPane("\x1b[94m>\x1b[39m"))
-		testkit.Write(t, filepath.Join(r.dir, "mode.txt"), "1")
-		state, reason := SendAgy(r.sess, "hello")
-		if state != "failed" || !strings.Contains(reason, "tmux mode") {
-			t.Fatalf("SendAgy = (%q, %q), want failed with tmux mode", state, reason)
-		}
-		if strings.Contains(r.tmuxLog(), "send-keys") {
-			t.Fatalf("must not send any key or leave copy mode:\n%s", r.tmuxLog())
-		}
-	})
-}
-
-func TestSendAgyMutationBeforeEnterGetsNoEnter(t *testing.T) {
-	t.Run("draft merged before Enter", func(t *testing.T) {
-		r := newAgyTmuxRig(t, agyBoxPane("\x1b[94m>\x1b[39m"))
-		testkit.Write(t, filepath.Join(r.dir, "mid.txt"), agyBoxPane("\x1b[94m>\x1b[39m DRAFT hello"))
-		state, reason := SendAgy(r.sess, "hello")
-		if state != "uncertain" || !strings.Contains(reason, "different text") {
-			t.Fatalf("SendAgy = (%q, %q), want uncertain with different text", state, reason)
-		}
-		if strings.Contains(r.tmuxLog(), "Enter") {
-			t.Fatalf("must not press Enter:\n%s", r.tmuxLog())
-		}
-	})
-
-	t.Run("picker opened before Enter", func(t *testing.T) {
-		r := newAgyTmuxRig(t, agyBoxPane("\x1b[94m>\x1b[39m"))
-		testkit.Write(t, filepath.Join(r.dir, "mid.txt"), "Select model:\n> Gemini Helium\n")
-		state, reason := SendAgy(r.sess, "hello")
-		if state != "uncertain" || !strings.Contains(reason, "input box") {
-			t.Fatalf("SendAgy = (%q, %q), want uncertain", state, reason)
-		}
-		if strings.Contains(r.tmuxLog(), "Enter") {
-			t.Fatalf("must not press Enter:\n%s", r.tmuxLog())
-		}
-	})
-
-	t.Run("copy mode entered before Enter", func(t *testing.T) {
-		r := newAgyTmuxRig(t, agyBoxPane("\x1b[94m>\x1b[39m"))
-		testkit.Write(t, filepath.Join(r.dir, "mode-mid.txt"), "1")
-		state, reason := SendAgy(r.sess, "hello")
-		if state != "uncertain" || !strings.Contains(reason, "tmux mode") {
-			t.Fatalf("SendAgy = (%q, %q), want uncertain with tmux mode", state, reason)
-		}
-		if strings.Contains(r.tmuxLog(), "Enter") {
-			t.Fatalf("must not press Enter:\n%s", r.tmuxLog())
-		}
-	})
-
-	t.Run("menu below box for non-slash line", func(t *testing.T) {
-		r := newAgyTmuxRig(t, agyBoxPane("\x1b[94m>\x1b[39m"))
-		menuBelow := "\x1b[90m" + testBorder + "\x1b[39m\n" +
-			"\x1b[94m>\x1b[39m hello\n" +
-			"\x1b[90m" + testBorder + "\x1b[39m\n" +
-			"  \x1b[1m\x1b[94m↑/↓\x1b[0m\x1b[90m Navigate · \x1b[1m\x1b[94menter\x1b[0m\x1b[90m Select\x1b[39m\n" +
-			"repo │ main │ Gemini Helium (High) │ 0%q\n"
-		testkit.Write(t, filepath.Join(r.dir, "mid.txt"), menuBelow)
-		state, reason := SendAgy(r.sess, "hello")
-		if state != "uncertain" || !strings.Contains(reason, "menu") {
-			t.Fatalf("SendAgy = (%q, %q), want uncertain with menu", state, reason)
-		}
-		if strings.Contains(r.tmuxLog(), "Enter") {
-			t.Fatalf("must not press Enter:\n%s", r.tmuxLog())
-		}
-	})
-}
-
-func TestSendAgyOneLineAndSlashAutocomplete(t *testing.T) {
-	r := newAgyTmuxRig(t, agyBoxPane("\x1b[94m>\x1b[39m"))
-	slashBelow := "\x1b[90m" + testBorder + "\x1b[39m\n" +
-		"\x1b[94m>\x1b[39m \x1b[94m/model\x1b[39m gemini-helium-low\n" +
-		"\x1b[90m" + testBorder + "\x1b[39m\n" +
-		"\x1b[94m> Gemini Helium (Low)\x1b[39m  \x1b[2mgemini-helium-low\x1b[0m\n" +
-		"  \x1b[1m\x1b[94m↑/↓\x1b[0m\x1b[90m Navigate · \x1b[1m\x1b[94menter\x1b[0m\x1b[90m Select · \x1b[1m\x1b[94mtab\x1b[0m\x1b[90m Complete\x1b[39m\n" +
-		"repo │ main │ Gemini Helium (High) │ 0%q\n"
-	testkit.Write(t, filepath.Join(r.dir, "mid.txt"), slashBelow)
-	testkit.Write(t, filepath.Join(r.dir, "after.txt"), agyBoxPane("\x1b[94m>\x1b[39m"))
-	state, reason := SendAgy(r.sess, "/model\ngemini-helium-low")
-	if state != "submitted" || reason != "" {
-		t.Fatalf("SendAgy = (%q, %q), want submitted", state, reason)
+// A session still starting gets its line once the box is there; SendAgyNow does not wait.
+func TestSendAgyWaitsForTheBox(t *testing.T) {
+	r := newAgyRig(t, "")
+	if state, why := SendAgyNow(r.sess, "hello"); state != "failed" || !strings.Contains(why, "no input box") {
+		t.Errorf("SendAgyNow = %q, %q", state, why)
 	}
-	if got := testkit.Read(t, filepath.Join(r.dir, "typed.txt")); got != "/model gemini-helium-low" {
-		t.Fatalf("typed %q, want single line", got)
+	time.AfterFunc(300*time.Millisecond, func() {
+		_ = os.WriteFile(filepath.Join(r.dir, "pane.txt"), []byte(testkit.AgyPane("", agyTestBar)), 0o644)
+	})
+	r.want("hello", "submitted", "", "hello\n", "Enter\n")
+}
+
+func TestSendAgyNoEnterWhenTheScreenChanged(t *testing.T) {
+	for name, c := range map[string]struct{ typed, reason string }{
+		"draft before it": {`box "DRAFT $text"`, "holds other text"},
+		"draft after it":  {`box "$text DRAFT"`, "holds other text"},
+		"swallowed":       {`box ""`, "did not appear"},
+		"dialog":          {`echo "Allow? Yes No" > "$d/pane.txt"`, "no input box"},
+		"menu under it":   {`printf '↑/↓ Navigate\nbar\n' >> "$d/pane.txt"`, "a menu is open"},
+		"tmux mode":       {`echo 1 > "$d/mode.txt"`, "tmux mode"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newAgyRig(t, testkit.AgyPane("", agyTestBar))
+			r.short()
+			r.write("typed.sh", c.typed)
+			r.want("hello", "uncertain", c.reason, "hello\n", "")
+		})
 	}
 }
 
-func TestSendAgyLineStillInBoxAfterEnterIsUncertain(t *testing.T) {
-	r := newAgyTmuxRig(t, agyBoxPane("\x1b[94m>\x1b[39m"))
-	testkit.Write(t, filepath.Join(r.dir, "after.txt"), agyBoxPane("\x1b[94m>\x1b[39m hello"))
-	state, reason := SendAgy(r.sess, "hello")
-	if state != "uncertain" || !strings.Contains(reason, "still in") {
-		t.Fatalf("SendAgy = (%q, %q), want uncertain still in box", state, reason)
+func TestSendAgyStillInTheBox(t *testing.T) {
+	r := newAgyRig(t, testkit.AgyPane("", agyTestBar))
+	r.short()
+	r.write("keep", "")
+	r.want("hello", "uncertain", "still stands", "hello\n", "Enter\n")
+}
+
+// horde's own line that got no Enter is no draft: the same send only enters it, another one submits it first.
+func TestSendAgyOwnLineLeftInTheBox(t *testing.T) {
+	left := func(t *testing.T) *agyRig {
+		r := newAgyRig(t, testkit.AgyPane("", agyTestBar))
+		r.short()
+		r.write("typed.sh", `echo 1 > "$d/mode.txt"`)
+		r.want("first", "uncertain", "tmux mode", "first\n", "")
+		r.write("typed.sh", "")
+		r.write("mode.txt", "0")
+		AgyTiming.Render = 5 * time.Second // short() puts it back
+		return r
+	}
+	t.Run("same line", func(t *testing.T) { left(t).want("first", "submitted", "", "first\n", "Enter\n") })
+	t.Run("another line", func(t *testing.T) {
+		left(t).want("second", "submitted", "", "first\nsecond\n", "Enter\nEnter\n")
+	})
+	t.Run("edited since", func(t *testing.T) {
+		r := left(t)
+		r.write("pane.txt", testkit.AgyPane("first and more", agyTestBar))
+		r.want("first", "failed", AgyDraft, "first\n", "")
+	})
+	t.Run("somebody typed it after it was submitted", func(t *testing.T) {
+		r := left(t)
+		r.want("first", "submitted", "", "first\n", "Enter\n")
+		r.write("pane.txt", testkit.AgyPane("first", agyTestBar))
+		r.want("first", "failed", AgyDraft, "first\n", "Enter\n")
+	})
+}
+
+func TestSendAgyCommandPassesItsCompletions(t *testing.T) {
+	r := newAgyRig(t, testkit.AgyPane("", agyTestBar))
+	r.write("typed.sh", `printf '\033[94m> Gemini Helium (Low)\n\n  ↑/↓ Navigate · enter Select · tab Complete\nbar\n' >> "$d/pane.txt"`)
+	r.want("/model gemini-helium-low", "submitted", "", "/model gemini-helium-low\n", "Enter\n")
+}
+
+func TestSendAgyTmuxFails(t *testing.T) {
+	r := newAgyRig(t, testkit.AgyPane("", agyTestBar))
+	r.write("type.fail", "can't find pane")
+	r.want("hello", "failed", "can't find pane", "", "")
+	none := r.sess
+	none.ID = "gone"
+	if state, why := SendAgy(none, "x"); state != "failed" || !strings.Contains(why, "no tmux session") {
+		t.Errorf("%q %q", state, why)
 	}
 }
 
-func TestSendAgyUnknownEscRefused(t *testing.T) {
-	r := newAgyTmuxRig(t, agyBoxPane("\x1b[94m>\x1b[39m \x1b]8;;https://x\x07weird\x1b]8;;\x07"))
-	state, _ := SendAgy(r.sess, "hello")
-	if state != "failed" || strings.Contains(r.tmuxLog(), "send-keys") {
-		t.Fatalf("SendAgy = %q, log:\n%s", state, r.tmuxLog())
+// How agy wraps in a pane of 70 columns: at spaces, and a long word at any place (seen live 2026-12-25).
+func TestAgyBoxHoldsWrappedLine(t *testing.T) {
+	line := `Task R1: implement. Brief: /home/me/projects/horde/.horde/tasks/R1/scratch/repo/.horde/tasks/R1/brief.md The task goes on; a message from the lead: horde mail hm-0123456789ab from lead: run "horde mail read hm-0123456789ab" and do what it says`
+	wrapped := "Task R1: implement. Brief:\n/home/me/projects/horde/.horde/tasks/R1/scratch/repo/\n.horde/tasks/R1/brief.md The task goes on; a message from the\nlead: horde mail hm-0123456789ab from lead: run \"horde mail read\nhm-0123456789ab\" and do what it says"
+	for text, want := range map[string]bool{
+		wrapped: true, "x " + wrapped: false, wrapped + "\nmore": false, strings.Replace(wrapped, "The task", "The tasks", 1): false,
+	} {
+		if box := parseAgyBox(testkit.AgyPane(text, agyTestBar), false); box.why != "" || box.holds(line) != want {
+			t.Errorf("holds = %v (%s), want %v: %q", !want, box.why, want, text)
+		}
 	}
 }
 
-func TestSendAgyBoxWrapMatching(t *testing.T) {
-	want := `Task AGY-RING: implement. Brief: /Users/example/repo/.horde/tasks/AGY-RING/brief.md The task goes on; a message from the lead: horde mail hm-0123456789ab from lead: run "horde mail read hm-0123456789ab" and do what it says`
-	wrapped := []string{
-		"Task AGY-RING: implement. Brief:",
-		"/Users/example/repo/.horde/tasks/AGY-RING/brief.md The task goes",
-		"on; a message from the lead: horde mail hm-0123456789ab from lead: run",
-		`"horde mail read hm-0123456789ab" and do what it says`,
-	}
-	if !boxMatchesTyped(wrapped, want) {
-		t.Fatalf("wrapped lines should match want")
-	}
-	if boxMatchesTyped(append([]string{"DRAFT " + wrapped[0]}, wrapped[1:]...), want) {
-		t.Fatalf("merged draft must not match want")
-	}
-}
-
-func TestSendAgyConcurrentLock(t *testing.T) {
-	r := newAgyTmuxRig(t, agyBoxPane("\x1b[94m>\x1b[39m"))
-	// Serialize two sends and verify log pairs send-keys -l immediately followed by Enter (with capture/mode between).
+func TestSendAgyOneAtATime(t *testing.T) {
+	r := newAgyRig(t, testkit.AgyPane("", agyTestBar))
 	var wg sync.WaitGroup
-	errs := make(chan string, 2)
-	for i := 1; i <= 2; i++ {
+	for _, msg := range []string{"one", "two", "three"} {
 		wg.Add(1)
-		go func(n int) {
+		go func() {
 			defer wg.Done()
-			msg := fmt.Sprintf("msg-%d", n)
-			if st, why := SendAgy(r.sess, msg); st != "submitted" {
-				errs <- fmt.Sprintf("%s: %s (%s)", msg, st, why)
+			if state, why := SendAgy(r.sess, msg); state != "submitted" {
+				t.Errorf("%s: %s (%s)", msg, state, why)
 			}
-		}(i)
+		}()
 	}
 	wg.Wait()
-	close(errs)
-	for e := range errs {
-		t.Error(e)
-	}
-	var ops []string
-	for _, line := range strings.Split(r.tmuxLog(), "\n") {
-		if strings.Contains(line, "send-keys -l") {
-			ops = append(ops, "L")
-		} else if strings.Contains(line, "send-keys") && strings.Contains(line, "Enter") {
-			ops = append(ops, "E")
+	var keys string
+	for _, l := range strings.Split(r.log("tmux.log"), "\n") {
+		if strings.HasPrefix(l, "send-keys -l") {
+			keys += "t"
+		} else if strings.HasPrefix(l, "send-keys") {
+			keys += "E"
 		}
 	}
-	if strings.Join(ops, "") != "LELE" {
-		t.Fatalf("interleaved send-keys sequence %q, want LELE\nlog:\n%s", strings.Join(ops, ""), r.tmuxLog())
+	if keys != "tEtEtE" {
+		t.Errorf("keys %q", keys)
+	}
+
+	old := AgyTiming
+	AgyTiming.Lock = 50 * time.Millisecond
+	defer func() { AgyTiming = old }()
+	held, err := lockAgy("tm-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	if state, why := SendAgy(r.sess, "four"); state != "failed" || !strings.Contains(why, "another send") {
+		t.Errorf("%q %q", state, why)
 	}
 }

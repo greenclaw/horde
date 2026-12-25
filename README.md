@@ -89,7 +89,7 @@ Horde also needs the programs below. `horde install` names each one it does not 
 | git, [gh](https://cli.github.com/) (logged in) | worktrees, branches, pull requests |
 | [Claude Code](https://code.claude.com/docs/en/overview) | the lead, executors, reviewers (`claude -p`) |
 | [agent-deck](https://github.com/asheshgoplani/agent-deck), tmux | launching and messaging executor sessions |
-| sqlite3 | only for `horde status` on Antigravity executors |
+| sqlite3 | only for Antigravity executors: `horde status`, and the proof that the task line arrived |
 
 `horde install` writes the `delegate` skill to `<claude dir>/skills/delegate` and the two review workflows (`plan-review-gate` critiques a plan before the work, `dev-review-gate` reviews the finished change) to `<claude dir>/workflows/`, and merges the six hooks below into `<claude dir>/settings.json` (`<claude dir>` is `--claude-dir`, else `$CLAUDE_CONFIG_DIR`, else `~/.claude`). A binary that is not on your `PATH` is copied to `~/.local/bin` (or `--dir`). Your other settings and hooks stay, a changed settings file is backed up next to it first, and a skill or workflow you edited is moved to `skill-backup/` or `workflow-backup/` in Horde's data directory before the new one takes its place. It writes no settings, and prints the hooks instead, with `--print-only`, when the settings file is not a JSON object, and when your managed settings set `allowManagedHooksOnly`.
 

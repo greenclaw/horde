@@ -12,26 +12,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/greenclaw/horde/internal/deck"
 	"github.com/greenclaw/horde/internal/executor"
 	"github.com/greenclaw/horde/internal/testkit"
 )
 
-const hordeAgyBorder = "────────────────────────────────────────────────────────────────────────────────"
-
 // agyRepo is launchRepo for an Antigravity brief, with a fake agy that lists models, an Antigravity settings.json
-// holding settings (empty: none), fake agent-deck that fails session send, and fake tmux that types into the box and
-// records a new agy conversation holding the launch line unless FAKE_AGY_NO_RECORD=1.
+// holding settings (empty: none), an agent-deck that fails session send, and a pane whose Enter makes agy record the typed line
+// (enter.sh).
 func agyRepo(t *testing.T, settings string) (f *beckFake, main, task, settingsPath string) {
 	t.Helper()
-	w, we, rw, re, ae := deck.AgyWaitLimit, deck.AgyWaitEvery, deck.AgyRenderWait, deck.AgyRenderEvery, deck.AgyAfterEnterWait
-	pl, pe := executor.AgyLaunchProofLimit, executor.AgyLaunchProofEvery
-	deck.AgyWaitLimit, deck.AgyWaitEvery, deck.AgyRenderWait, deck.AgyRenderEvery, deck.AgyAfterEnterWait = 80*time.Millisecond, 10*time.Millisecond, 60*time.Millisecond, 10*time.Millisecond, 0
-	executor.AgyLaunchProofLimit, executor.AgyLaunchProofEvery = 180*time.Millisecond, 15*time.Millisecond
-	t.Cleanup(func() {
-		deck.AgyWaitLimit, deck.AgyWaitEvery, deck.AgyRenderWait, deck.AgyRenderEvery, deck.AgyAfterEnterWait = w, we, rw, re, ae
-		executor.AgyLaunchProofLimit, executor.AgyLaunchProofEvery = pl, pe
-	})
 	f, main, task = launchRepo(t, "Model: sonnet          Effort: medium", "Model: gemini-4-neon-high")
 	testkit.Executable(t, filepath.Join(f.dir, "front", "agy"), "#!/bin/sh\n"+
 		"[ \"$1\" = models ] || exit 2\n"+
@@ -50,38 +39,8 @@ func agyRepo(t *testing.T, settings string) (f *beckFake, main, task, settingsPa
 	}
 	wt := filepath.Join(main, ".worktrees", "feature-task-T1")
 	testkit.AgySummariesDB(t, cli, nil)
-	testkit.Write(t, filepath.Join(f.dir, "pane.txt"),
-		"\x1b[90m"+hordeAgyBorder+"\x1b[39m\n\x1b[94m>\x1b[39m\n\x1b[90m"+hordeAgyBorder+"\x1b[39m\nrepo │ main │ Gemini 4 Neon (High) │ 0%q\n")
-	testkit.Executable(t, filepath.Join(f.dir, "front", "tmux"), `#!/bin/sh
-if [ "$1" = -u ]; then shift; fi
-case "$1" in
-display-message) echo 0 ;;
-capture-pane) cat "$FAKE/pane.txt" ;;
-send-keys)
-	shift
-	is_lit=0
-	[ "$1" = -l ] && { is_lit=1; shift; }
-	[ "$1" = -t ] && shift 2
-	[ "$1" = -- ] && shift
-	if [ "$is_lit" = 1 ]; then
-		printf '%s' "$1" > "$FAKE/sent.txt"
-		printf '\033[90m%s\033[39m\n\033[94m>\033[39m %s\n\033[90m%s\033[39m\nrepo │ main │ Gemini 4 Neon (High) │ 0%%q\n' "`+hordeAgyBorder+`" "$1" "`+hordeAgyBorder+`" > "$FAKE/pane.txt"
-		exit 0
-	fi
-	if [ "$1" = Enter ]; then
-		printf '\033[90m%s\033[39m\n\033[94m>\033[39m\n\033[90m%s\033[39m\nrepo │ main │ Gemini 4 Neon (High) │ 0%%q\n' "`+hordeAgyBorder+`" "`+hordeAgyBorder+`" > "$FAKE/pane.txt"
-		if [ -z "$FAKE_AGY_NO_RECORD" ]; then
-			mkdir -p "`+filepath.Join(cli, "brain", "conv-launch", ".system_generated", "logs")+`"
-			python3 -c 'import json,sys; print(json.dumps({"step_index":0,"type":"USER_INPUT","content":"<USER_REQUEST>\n"+open(sys.argv[1]).read()+"\n</USER_REQUEST>"}))' "$FAKE/sent.txt" > "`+filepath.Join(cli, "brain", "conv-launch", ".system_generated", "logs", "transcript.jsonl")+`"
-			sqlite3 "`+filepath.Join(cli, "conversation_summaries.db")+`" "insert into conversation_summaries values ('conv-launch','T1','[\"file://`+wt+`\"]',0);"
-		fi
-		exit 0
-	fi
-	exit 2
-	;;
-*) exit 2 ;;
-esac
-`)
+	testkit.FakeAgyTmux(t, filepath.Join(f.dir, "front"), f.dir, testkit.AgyPane("", "repo │ main │ Gemini 4 Neon (High) │ 0%q"))
+	testkit.Write(t, filepath.Join(f.dir, "enter.sh"), testkit.AgyRecord(cli, wt, "conv-launch"))
 	// Fail any agent-deck session send in agy tests to prove launch never calls it.
 	testkit.Write(t, filepath.Join(f.dir, "send.json"), `{"error":"session send must not be called"}`)
 	testkit.Write(t, filepath.Join(f.dir, "send.exit"), "1")
@@ -141,7 +100,7 @@ func TestLaunchAgy(t *testing.T) {
 		t.Errorf("trustedWorkspaces = %q, want the old entries then %s", trusted, wt)
 	}
 	line := "Task T1: implement. Brief: " + filepath.Join(task, "brief.md")
-	if got := testkit.Read(t, filepath.Join(f.dir, "sent.txt")); strings.TrimSpace(got) != line {
+	if got := testkit.Read(t, filepath.Join(f.dir, "typed.log")); got != line+"\n" {
 		t.Errorf("sent %q, want %q", got, line)
 	}
 	var row executor.SendRow
@@ -287,7 +246,10 @@ func TestLaunchAgyRefusals(t *testing.T) {
 // A task line whose delivery is not proven fails the launch and names the resend and the cleanup.
 func TestLaunchAgyUndelivered(t *testing.T) {
 	f, main, task, _ := agyRepo(t, "")
-	t.Setenv("FAKE_AGY_NO_RECORD", "1")
+	testkit.Write(t, filepath.Join(f.dir, "enter.sh"), "")
+	limit := executor.AgyLaunchProofLimit
+	executor.AgyLaunchProofLimit = 50 * time.Millisecond
+	t.Cleanup(func() { executor.AgyLaunchProofLimit = limit })
 	var out, errb bytes.Buffer
 	if code := run([]string{"launch", task, "--harness", "agy"}, &out, &errb); code != 1 {
 		t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())

@@ -84,7 +84,8 @@ func (r *menuRig) send(args ...string) (int, string) {
 
 func (r *menuRig) sent() bool {
 	b, _ := os.ReadFile(filepath.Join(r.fake, "deck.log"))
-	return strings.Contains(string(b), "session send ")
+	_, typed := os.Stat(filepath.Join(r.fake, "typed.log")) // testkit.FakeAgyTmux
+	return strings.Contains(string(b), "session send ") || typed == nil
 }
 
 func (r *menuRig) lastRow() SendRow {

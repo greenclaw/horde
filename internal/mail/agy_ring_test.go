@@ -12,137 +12,140 @@ import (
 	"github.com/greenclaw/horde/internal/testkit"
 )
 
-const agyTestBorder = "────────────────────────────────────────────────────────────────────────────────"
+const agyBar = "repo │ main │ Gemini Helium (High) │ 0%q"
 
-func agyMailEnv(t *testing.T, boxLine string) (dir string, target deck.DeckSession) {
+// agyMailEnv: an Antigravity session with text in its input box, under an agent-deck that fails every session send.
+func agyMailEnv(t *testing.T, text string) (testEnv, deck.DeckSession) {
 	t.Helper()
-	w, we, rw, re, ae := deck.AgyWaitLimit, deck.AgyWaitEvery, deck.AgyRenderWait, deck.AgyRenderEvery, deck.AgyAfterEnterWait
-	deck.AgyWaitLimit = 80 * time.Millisecond
-	deck.AgyWaitEvery = 10 * time.Millisecond
-	deck.AgyRenderWait = 60 * time.Millisecond
-	deck.AgyRenderEvery = 10 * time.Millisecond
-	deck.AgyAfterEnterWait = 0
-	t.Cleanup(func() {
-		deck.AgyWaitLimit, deck.AgyWaitEvery, deck.AgyRenderWait, deck.AgyRenderEvery, deck.AgyAfterEnterWait = w, we, rw, re, ae
-	})
-
-	dir = t.TempDir()
-	bin := filepath.Join(dir, "bin")
-	hordeDir := filepath.Join(dir, "horde")
-	if err := os.MkdirAll(bin, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	pane := "\x1b[90m" + agyTestBorder + "\x1b[39m\n" +
-		boxLine + "\n" +
-		"\x1b[90m" + agyTestBorder + "\x1b[39m\n" +
-		"repo │ main │ Gemini Helium (High) │ 0%q\n"
-	testkit.Write(t, filepath.Join(dir, "pane.txt"), pane)
-	// Fake agent-deck fails every session send.
-	testkit.Executable(t, filepath.Join(bin, "agent-deck"), `#!/bin/sh
-if [ "$1" = -p ]; then shift 2; fi
-case "$1 $2" in
-"profile list") echo '{"default_profile":"personal","profiles":[{"name":"personal"}]}' ;;
-"list --json") echo '[{"id":"agy-1","title":"T1","tool":"antigravity","status":"waiting","status_source":"live","tmux_session":"tm-agy-1"}]' ;;
-"session send") echo "session send failed" >&2; exit 1 ;;
-*) exit 2 ;;
-esac
-`)
-	testkit.Executable(t, filepath.Join(bin, "tmux"), `#!/bin/sh
-if [ "$1" = -u ]; then shift; fi
-printf '%s\n' "$*" >> "$FAKE_AGY/tmux.log"
-case "$1" in
-display-message) echo 0 ;;
-capture-pane) cat "$FAKE_AGY/pane.txt" ;;
-send-keys)
-	shift
-	is_lit=0
-	if [ "$1" = -l ]; then is_lit=1; shift; fi
-	if [ "$1" = -t ]; then shift 2; fi
-	if [ "$1" = -- ]; then shift; fi
-	if [ "$is_lit" = 1 ]; then
-		printf '%s\n' "$1" >> "$FAKE_AGY/typed.log"
-		printf '\033[90m%s\033[39m\n\033[94m>\033[39m %s\n\033[90m%s\033[39m\nrepo │ main │ Gemini Helium (High) │ 0%%q\n' "`+agyTestBorder+`" "$1" "`+agyTestBorder+`" > "$FAKE_AGY/pane.txt"
-		exit 0
-	fi
-	if [ "$1" = Enter ]; then
-		printf '\033[90m%s\033[39m\n\033[94m>\033[39m\n\033[90m%s\033[39m\nrepo │ main │ Gemini Helium (High) │ 0%%q\n' "`+agyTestBorder+`" "`+agyTestBorder+`" > "$FAKE_AGY/pane.txt"
-		exit 0
-	fi
-	exit 2
-	;;
-*) exit 2 ;;
-esac
-`)
-	t.Setenv("FAKE_AGY", dir)
-	t.Setenv("HORDE_HOME", hordeDir)
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	return dir, deck.DeckSession{ID: "agy-1", Profile: "personal", Tool: "antigravity"}
+	e := setupEnv(t)
+	t.Setenv("FAKE_SEND_FAIL", "1")
+	e.writeRows(t, `[{"id":"agy-1","title":"exec","tool":"antigravity","status":"idle","status_source":"live","tmux_session":"tm-1"}]`)
+	testkit.FakeAgyTmux(t, filepath.Join(filepath.Dir(e.fakeDir), "bin"), e.fakeDir, testkit.AgyPane(text, agyBar))
+	return e, deck.DeckSession{ID: "agy-1", Profile: "personal", Tool: "antigravity"}
 }
 
-func TestAgyMailTypedThroughTmuxAndLandedAfterRead(t *testing.T) {
-	dir, target := agyMailEnv(t, "\x1b[94m>\x1b[39m")
-	prefix := "Task T1: implement. Brief: /repo/.horde/tasks/T1/brief.md\n\nThe task goes on; a message from the lead:\n\n"
-	id, err := SendWithOptions(target, "body text", "", SendOptions{Sender: "lead", Direct: true, LinePrefix: prefix})
+func shortAgyWaits(t *testing.T) {
+	old := deck.AgyTiming
+	deck.AgyTiming.Wait, deck.AgyTiming.Render, deck.AgyTiming.Every = 50*time.Millisecond, 50*time.Millisecond, 10*time.Millisecond
+	t.Cleanup(func() { deck.AgyTiming = old })
+}
+
+func (e testEnv) typed(t *testing.T) []string {
+	data, _ := os.ReadFile(filepath.Join(e.fakeDir, "typed.log"))
+	return strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
+}
+
+func (e testEnv) setBox(t *testing.T, text string) {
+	testkit.Write(t, filepath.Join(e.fakeDir, "pane.txt"), testkit.AgyPane(text, agyBar))
+}
+
+func wantState(t *testing.T, id, state, reason string) {
+	t.Helper()
+	if st, err := Status("personal", id); err != nil || st.State != state || !strings.Contains(st.Reason, reason) {
+		t.Fatalf("Status = %+v, %v; want %s %q", st, err, state, reason)
+	}
+}
+
+func TestAgyLetterTypedThenLandedWhenRead(t *testing.T) {
+	e, target := agyMailEnv(t, "")
+	id, err := SendWithOptions(target, "body text", "", SendOptions{Sender: "lead", Direct: true, LinePrefix: "Task T1: implement. Brief: /b.md\n\nGoes on:\n\n"})
 	if err != nil {
-		t.Fatalf("SendWithOptions: %v", err)
+		t.Fatal(err)
 	}
-	typed := testkit.Read(t, filepath.Join(dir, "typed.log"))
-	lines := strings.Split(strings.TrimSuffix(typed, "\n"), "\n")
-	if len(lines) != 1 || !strings.HasPrefix(lines[0], "Task T1: implement. Brief: /repo/.horde/tasks/T1/brief.md The task goes on; a message from the lead: horde mail "+id) {
-		t.Fatalf("typed = %q, want one line with launch prefix", typed)
+	want := "Task T1: implement. Brief: /b.md Goes on: horde mail " + id + " from lead: run \"horde mail read " + id + "\" and do what it says"
+	if got := e.typed(t); len(got) != 1 || got[0] != want {
+		t.Fatalf("typed %q, want %q", got, want)
 	}
-	st, err := Status("personal", id)
-	if err != nil || st.State != "submitted" {
-		t.Fatalf("Status before read = %+v err=%v, want submitted", st, err)
-	}
+	wantState(t, id, "submitted", "")
 	t.Setenv("AGENTDECK_INSTANCE_ID", "agy-1")
 	var out, errb bytes.Buffer
 	if code := RunMail([]string{"read", id}, &out, &errb); code != 0 || !strings.Contains(out.String(), "body text") {
-		t.Fatalf("mail read: code=%d out=%q err=%q", code, out.String(), errb.String())
+		t.Fatalf("read: %d %q %q", code, out.String(), errb.String())
 	}
-	st, err = Status("personal", id)
-	if err != nil || st.State != "landed" {
-		t.Fatalf("Status after read = %+v err=%v, want landed", st, err)
+	wantState(t, id, "landed", "")
+}
+
+func live(string, string) bool { return true }
+
+func noSay(string, ...any) {}
+
+func TestRingFailedAgyAfterADraft(t *testing.T) {
+	e, target := agyMailEnv(t, "my draft")
+	send := func(text string) string {
+		id, err := SendWithOptions(target, text, "", SendOptions{Sender: "lead", Direct: true})
+		if err == nil || err.Error() != "failed: "+deck.AgyDraft {
+			t.Fatalf("err = %v", err)
+		}
+		return id
+	}
+	one, two := send("one"), send("two")
+	for range 3 {
+		RingFailedAgy(live, noSay)
+	}
+	wantState(t, one, "failed", deck.AgyDraft)
+	if l, _, _ := findLetter(one); len(l.Rung) != 1 {
+		t.Errorf("a standing draft grows the letter: %+v", l.Rung)
+	}
+	if got := e.typed(t); got[0] != "" {
+		t.Fatalf("typed %q over the draft", got)
+	}
+
+	e.setBox(t, "")
+	RingFailedAgy(func(string, string) bool { return false }, noSay)
+	wantState(t, one, "failed", "") // the session is not live
+	RingFailedAgy(live, noSay)
+	RingFailedAgy(live, noSay) // submitted ones are left alone
+	wantState(t, one, "submitted", "")
+	wantState(t, two, "submitted", "")
+	if got := e.typed(t); len(got) != 2 {
+		t.Errorf("typed %q, want each letter once", got)
 	}
 }
 
-func TestAgyMailDraftFailsThenRingFailedAgyDeliversAfterClear(t *testing.T) {
-	dir, target := agyMailEnv(t, "\x1b[94m>\x1b[39m my draft")
-	id, err := SendWithOptions(target, "waiting body", "", SendOptions{Sender: "lead", Direct: true})
-	if err == nil || !strings.Contains(err.Error(), "the input box holds text") {
-		t.Fatalf("SendWithOptions err = %v, want input box holds text", err)
+// A line that got no Enter waits in the box; the next ring only enters it.
+func TestRingFailedAgyEntersItsOwnLine(t *testing.T) {
+	e, target := agyMailEnv(t, "")
+	shortAgyWaits(t)
+	testkit.Write(t, filepath.Join(e.fakeDir, "typed.sh"), `echo 1 > "$d/mode.txt"`)
+	id, err := SendWithOptions(target, "one", "", SendOptions{Sender: "lead", Direct: true})
+	if err == nil {
+		t.Fatal("no error")
 	}
-	st, err := Status("personal", id)
-	if err != nil || st.State != "failed" || st.Reason != "the input box holds text" {
-		t.Fatalf("Status = %+v err=%v, want failed/the input box holds text", st, err)
+	wantState(t, id, "uncertain", "tmux mode")
+	testkit.Write(t, filepath.Join(e.fakeDir, "mode.txt"), "0")
+	deck.AgyTiming.Render = 5 * time.Second // shortAgyWaits puts it back
+	RingFailedAgy(live, noSay)
+	wantState(t, id, "submitted", "")
+	if got := e.typed(t); len(got) != 1 {
+		t.Errorf("typed %q, want once", got)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "typed.log")); !os.IsNotExist(err) {
-		t.Fatalf("must not type while draft is in box")
-	}
+}
 
-	// Still holding draft: RingFailedAgy leaves it failed and types nothing.
-	RingFailedAgy(func(profile, targetID string) bool { return true }, nil)
-	if _, err := os.Stat(filepath.Join(dir, "typed.log")); !os.IsNotExist(err) {
-		t.Fatalf("must not type while draft remains")
+// A send that was cut off before its ring was recorded leaves a letter nobody rang.
+func TestRingFailedAgyNeverRung(t *testing.T) {
+	_, target := agyMailEnv(t, "")
+	l, err := Store(target, "one", "", SendOptions{Sender: "lead", Direct: true})
+	if err != nil {
+		t.Fatal(err)
 	}
+	RingFailedAgy(live, noSay) // its send may be waiting for the box
+	wantState(t, l.ID, "queued", "")
+	Now = func() time.Time { return time.Now().Add(3 * time.Minute) }
+	t.Cleanup(func() { Now = time.Now })
+	RingFailedAgy(live, noSay)
+	wantState(t, l.ID, "submitted", "")
+}
 
-	// Draft cleared: RingFailedAgy rings it once -> submitted.
-	testkit.Write(t, filepath.Join(dir, "pane.txt"),
-		"\x1b[90m"+agyTestBorder+"\x1b[39m\n\x1b[94m>\x1b[39m\n\x1b[90m"+agyTestBorder+"\x1b[39m\nrepo │ main │ Gemini Helium (High) │ 0%q\n")
-	RingFailedAgy(func(profile, targetID string) bool { return true }, nil)
-	st, err = Status("personal", id)
-	if err != nil || st.State != "submitted" {
-		t.Fatalf("Status after RingFailedAgy = %+v err=%v, want submitted", st, err)
+func TestUncertainAgyRingKeepsTheLetter(t *testing.T) {
+	e, target := agyMailEnv(t, "")
+	shortAgyWaits(t)
+	testkit.Write(t, filepath.Join(e.fakeDir, "keep"), "")
+	id, err := SendWithOptions(target, "agy order", "", SendOptions{Sender: "lead", Direct: true})
+	if err == nil {
+		t.Fatal("no error for a line that still stands in the box")
 	}
-	typed := strings.Split(strings.TrimSpace(testkit.Read(t, filepath.Join(dir, "typed.log"))), "\n")
-	if len(typed) != 1 {
-		t.Fatalf("want 1 typed ring, got %d: %q", len(typed), typed)
-	}
-
-	// Submitted letter is NOT rung again by RingFailedAgy.
-	RingFailedAgy(func(profile, targetID string) bool { return true }, nil)
-	typed = strings.Split(strings.TrimSpace(testkit.Read(t, filepath.Join(dir, "typed.log"))), "\n")
-	if len(typed) != 1 {
-		t.Fatalf("submitted letter rung again: %q", typed)
+	wantState(t, id, "uncertain", "still stands")
+	if l, _, err := findLetter(id); err != nil || l.Text != "agy order" {
+		t.Fatalf("letter %+v, %v", l, err)
 	}
 }
