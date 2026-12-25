@@ -1492,11 +1492,12 @@ func TestSendLaunchChecksTranscriptFirst(t *testing.T) {
 		testkit.Write(t, filepath.Join(r.taskDir, "launch.txt"), "Task SD-1: implement.\n")
 		setTranscript(r, missing, "")
 		r.looked(0)
+		mainDir, _ := filepath.EvalSymlinks(filepath.Dir(filepath.Dir(filepath.Dir(r.taskDir))))
 		code, out, errOut := r.send(r.taskDir, "launch.txt")
 		if code != 1 || len(r.sends()) != 0 || !strings.Contains(errOut, "transcript cannot be found") {
 			t.Fatalf("exit %d, sends %q: %q %q", code, r.sends(), out, errOut)
 		}
-		for _, w := range []string{"agent-deck -p personal session output sess-1", "agent-deck -p personal session stop sess-1", "agent-deck -p personal remove sess-1", "launch again"} {
+		for _, w := range []string{"agent-deck -p personal session output sess-1", "agent-deck -p personal session stop sess-1", "agent-deck -p personal remove sess-1", "git -C " + mainDir + " worktree remove " + r.worktree, "launch again"} {
 			if !strings.Contains(errOut, w) {
 				t.Errorf("stderr lacks %q:\n%s", w, errOut)
 			}
@@ -1507,15 +1508,17 @@ func TestSendLaunchChecksTranscriptFirst(t *testing.T) {
 	})
 	t.Run("claude id with no transcript file refuses without sending", func(t *testing.T) {
 		t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+		t.Setenv("HORDE_BECK_REPO", "/some/repo")
 		r := newSendRig(t, "claude")
 		testkit.Write(t, filepath.Join(r.taskDir, "launch.txt"), "Task SD-1: implement.\n")
 		setTranscript(r, "", "cid-missing")
 		r.looked(0)
+		mainDir, _ := filepath.EvalSymlinks(filepath.Dir(filepath.Dir(filepath.Dir(r.taskDir))))
 		code, out, errOut := r.send(r.taskDir, "launch.txt")
 		if code != 1 || len(r.sends()) != 0 || !strings.Contains(errOut, "transcript cannot be found") || !strings.Contains(errOut, "cid-missing") {
 			t.Fatalf("exit %d, sends %q: %q %q", code, r.sends(), out, errOut)
 		}
-		for _, w := range []string{"agent-deck -p personal session stop sess-1", "agent-deck -p personal remove sess-1", "launch again"} {
+		for _, w := range []string{"agent-deck -p personal session stop sess-1", "agent-deck -p personal remove sess-1", "git -C " + mainDir + " worktree remove " + r.worktree + " (a dispatcher cannot run this: ask the owner to run it)", "launch again"} {
 			if !strings.Contains(errOut, w) {
 				t.Errorf("stderr lacks %q:\n%s", w, errOut)
 			}

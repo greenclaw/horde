@@ -220,8 +220,19 @@ func runSend(args []string, stdout, stderr io.Writer, allowBusy bool) int {
 				if trErr == nil && known && tr != "" {
 					_, statErr = os.Stat(tr)
 				}
-				wayOut := fmt.Sprintf("look at it (agent-deck -p %s session output %s); if it stands at an empty prompt and nothing comes, stop and remove it (agent-deck -p %s session stop %s; agent-deck -p %s remove %s) and launch again",
-					sess.Profile, sess.ID, sess.Profile, sess.ID, sess.Profile, sess.ID)
+				mainDir, _ := repo.MainCheckout(dir)
+				wtRemove := fmt.Sprintf("git -C %s worktree remove %s", mainDir, sess.Path)
+				if sess.Path == "" {
+					wtRemove = fmt.Sprintf("git -C %s worktree list; git -C %s worktree remove <that worktree>", mainDir, mainDir)
+				}
+				if mainDir == "" {
+					wtRemove = "git worktree list; git worktree remove <that worktree>"
+				}
+				if os.Getenv("HORDE_BECK_REPO") != "" {
+					wtRemove += " (a dispatcher cannot run this: ask the owner to run it)"
+				}
+				wayOut := fmt.Sprintf("look at it (agent-deck -p %s session output %s); if it stands at an empty prompt and nothing comes, stop and remove it (agent-deck -p %s session stop %s; agent-deck -p %s remove %s; %s) and launch again",
+					sess.Profile, sess.ID, sess.Profile, sess.ID, sess.Profile, sess.ID, wtRemove)
 				switch {
 				case trErr != nil:
 					refused = true
