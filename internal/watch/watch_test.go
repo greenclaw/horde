@@ -26,6 +26,7 @@ type deckRig struct {
 	t               *testing.T
 	main, wt        string
 	home, fake, bin string
+	seenMail        map[string]map[string]mail.Letter // sessionID -> letterID -> snapshot before withdrawal clears Text
 }
 
 type fakeSession struct{ id, profile, path, status string }
@@ -129,13 +130,70 @@ func (r *deckRig) note(text string) string {
 // Before running, simulates mailbox delivery for untaken letters whose fake status.<session> is empty or landed.
 func (r *deckRig) tick() string {
 	r.t.Helper()
+	r.captureMailTexts()
 	r.simulateMailReads()
 	code, out := horde(r.t, "watch", "--repo", r.main)
 	if code != 0 {
 		r.t.Fatalf("watch exit %d: %s", code, out)
 	}
+	r.captureMailTexts()
 	r.profiled()
 	return out
+}
+
+func (r *deckRig) captureMailTexts() {
+	r.t.Helper()
+	root := filepath.Join(r.home, "mail")
+	dirs, err := os.ReadDir(root)
+	if err != nil {
+		r.seenMail = nil
+		return
+	}
+	if r.seenMail == nil {
+		r.seenMail = map[string]map[string]mail.Letter{}
+	}
+	liveSessions := map[string]bool{}
+	for _, d := range dirs {
+		if !d.IsDir() {
+			continue
+		}
+		sid := d.Name()
+		liveSessions[sid] = true
+		sd := filepath.Join(root, sid)
+		files, _ := os.ReadDir(sd)
+		liveLetters := map[string]bool{}
+		for _, f := range files {
+			if f.IsDir() || !strings.HasSuffix(f.Name(), ".json") {
+				continue
+			}
+			b, err := os.ReadFile(filepath.Join(sd, f.Name()))
+			if err != nil {
+				continue
+			}
+			var l mail.Letter
+			if json.Unmarshal(b, &l) != nil || len(l.Rung) == 0 {
+				continue
+			}
+			liveLetters[l.ID] = true
+			if l.Text == "" {
+				continue
+			}
+			if r.seenMail[sid] == nil {
+				r.seenMail[sid] = map[string]mail.Letter{}
+			}
+			r.seenMail[sid][l.ID] = l
+		}
+		for id := range r.seenMail[sid] {
+			if !liveLetters[id] {
+				delete(r.seenMail[sid], id)
+			}
+		}
+	}
+	for sid := range r.seenMail {
+		if !liveSessions[sid] {
+			delete(r.seenMail, sid)
+		}
+	}
 }
 
 func (r *deckRig) simulateMailReads() {
@@ -191,6 +249,24 @@ func (r *deckRig) profiled() {
 }
 
 func (r *deckRig) sent(id string) string {
+	r.captureMailTexts()
+	if m := r.seenMail[id]; len(m) > 0 {
+		ls := make([]mail.Letter, 0, len(m))
+		for _, l := range m {
+			ls = append(ls, l)
+		}
+		slices.SortFunc(ls, func(a, b mail.Letter) int {
+			if a.Created != b.Created {
+				return strings.Compare(a.Created, b.Created)
+			}
+			return strings.Compare(a.ID, b.ID)
+		})
+		var b strings.Builder
+		for _, l := range ls {
+			b.WriteString(l.Text)
+		}
+		return b.String()
+	}
 	if txt := testkit.ReadMailTexts(r.t, r.home, id); txt != "" {
 		return txt
 	}
