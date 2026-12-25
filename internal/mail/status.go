@@ -87,6 +87,31 @@ func Status(profile, id string) (deck.SendState, error) {
 	return deck.SendState{State: "submitted", Settled: false}, nil
 }
 
+// RungByHorde reports whether id is a readable untaken mailbox letter whose last ring was submitted by horde itself
+// (over the Claude messaging socket to the target's current live process, or typed directly through tmux), not queued
+// through agent-deck.
+func RungByHorde(id string) bool {
+	if !IsMailID(id) {
+		return false
+	}
+	l, _, err := findLetter(id)
+	if err != nil || l.Taken != "" || len(l.Rung) == 0 {
+		return false
+	}
+	last := l.Rung[len(l.Rung)-1]
+	if last.State != "submitted" {
+		return false
+	}
+	if last.By == "socket" {
+		if last.Socket == "" {
+			return false
+		}
+		rec, ok := FindClaudeRecord(l.Profile, l.TargetID)
+		return ok && rec.MessagingSocketPath == last.Socket
+	}
+	return last.By == "typed" && l.Direct && last.SendID == ""
+}
+
 // ResolveRow refreshes a sends.jsonl row's result and timestamp from the mailbox when sendID is a mailbox id.
 // Non-mailbox ids return the inputs unchanged. Because only taken letters are ever pruned, a missing letter counts as
 // landed at the row's own time; any other read error returns uncertain naming the error.

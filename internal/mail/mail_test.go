@@ -838,3 +838,151 @@ func TestFindLetterReturnsStatError(t *testing.T) {
 		t.Fatalf("findLetter missed healthy letter after unreadable dir: %+v err=%v", found, ferr)
 	}
 }
+
+func TestRungByHorde(t *testing.T) {
+	e := setupEnv(t)
+	e.writeRows(t, `[{"id":"t-1","tool":"claude","status":"running","status_source":"live","tmux_session":"tm-1"}]`)
+	e.writeSessionRecord(t, "4242.json", SessionRecord{
+		PID:                 4242,
+		SessionID:           "cs-1",
+		MessagingSocketPath: "/tmp/s.sock",
+		Tmux:                "tm-1",
+		ProcStart:           "Fri Dec 25 10:00:00 2026",
+		Entrypoint:          "cli",
+		Cwd:                 t.TempDir(),
+	})
+	write := func(l Letter) {
+		t.Helper()
+		if err := saveLetter(l); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := "2026-12-25T10:00:00Z"
+	cases := map[string]struct {
+		id     string
+		letter *Letter
+		want   bool
+	}{
+		"non-mail id": {id: "q-1", want: false},
+		"missing":     {id: "hm-000000000099", want: false},
+		"queued (no rungs)": {
+			id: "hm-000000000001",
+			letter: &Letter{
+				ID: "hm-000000000001", TargetID: "t-1", Profile: "personal", Tool: "claude", Text: "hi", Created: now,
+			},
+			want: false,
+		},
+		"socket submitted": {
+			id: "hm-000000000002",
+			letter: &Letter{
+				ID: "hm-000000000002", TargetID: "t-1", Profile: "personal", Tool: "claude", Text: "hi", Created: now,
+				Rung: []Rung{{At: now, By: "socket", Socket: "/tmp/s.sock", State: "submitted"}},
+			},
+			want: true,
+		},
+		"socket submitted, restarted to another socket": {
+			id: "hm-000000000011",
+			letter: &Letter{
+				ID: "hm-000000000011", TargetID: "t-1", Profile: "personal", Tool: "claude", Text: "hi", Created: now,
+				Rung: []Rung{{At: now, By: "socket", Socket: "/tmp/old.sock", State: "submitted"}},
+			},
+			want: false,
+		},
+		"socket submitted, no live claude record": {
+			id: "hm-000000000012",
+			letter: &Letter{
+				ID: "hm-000000000012", TargetID: "t-gone", Profile: "personal", Tool: "claude", Text: "hi", Created: now,
+				Rung: []Rung{{At: now, By: "socket", Socket: "/tmp/s.sock", State: "submitted"}},
+			},
+			want: false,
+		},
+		"socket submitted, empty socket": {
+			id: "hm-000000000013",
+			letter: &Letter{
+				ID: "hm-000000000013", TargetID: "t-1", Profile: "personal", Tool: "claude", Text: "hi", Created: now,
+				Rung: []Rung{{At: now, By: "socket", Socket: "", State: "submitted"}},
+			},
+			want: false,
+		},
+		"direct tmux submitted": {
+			id: "hm-000000000003",
+			letter: &Letter{
+				ID: "hm-000000000003", TargetID: "t-1", Profile: "personal", Tool: "antigravity", Direct: true, Text: "hi", Created: now,
+				Rung: []Rung{{At: now, By: "typed", State: "submitted"}},
+			},
+			want: true,
+		},
+		"agent-deck typed submitted": {
+			id: "hm-000000000004",
+			letter: &Letter{
+				ID: "hm-000000000004", TargetID: "t-1", Profile: "personal", Tool: "claude", Direct: false, Text: "hi", Created: now,
+				Rung: []Rung{{At: now, By: "typed", SendID: "q-1", State: "submitted"}},
+			},
+			want: false,
+		},
+		"direct with send_id": {
+			id: "hm-000000000005",
+			letter: &Letter{
+				ID: "hm-000000000005", TargetID: "t-1", Profile: "personal", Tool: "antigravity", Direct: true, Text: "hi", Created: now,
+				Rung: []Rung{{At: now, By: "typed", SendID: "q-1", State: "submitted"}},
+			},
+			want: false,
+		},
+		"socket taken": {
+			id: "hm-000000000006",
+			letter: &Letter{
+				ID: "hm-000000000006", TargetID: "t-1", Profile: "personal", Tool: "claude", Text: "hi", Created: now, Taken: now,
+				Rung: []Rung{{At: now, By: "socket", Socket: "/tmp/s.sock", State: "submitted"}},
+			},
+			want: false,
+		},
+		"socket failed": {
+			id: "hm-000000000007",
+			letter: &Letter{
+				ID: "hm-000000000007", TargetID: "t-1", Profile: "personal", Tool: "claude", Text: "hi", Created: now,
+				Rung: []Rung{{At: now, By: "socket", Socket: "/tmp/s.sock", State: "failed", Reason: "closed"}},
+			},
+			want: false,
+		},
+		"direct uncertain": {
+			id: "hm-000000000008",
+			letter: &Letter{
+				ID: "hm-000000000008", TargetID: "t-1", Profile: "personal", Tool: "antigravity", Direct: true, Text: "hi", Created: now,
+				Rung: []Rung{{At: now, By: "typed", State: "uncertain", Reason: "no enter"}},
+			},
+			want: false,
+		},
+		"agent-deck then socket": {
+			id: "hm-000000000009",
+			letter: &Letter{
+				ID: "hm-000000000009", TargetID: "t-1", Profile: "personal", Tool: "claude", Text: "hi", Created: now,
+				Rung: []Rung{
+					{At: now, By: "typed", SendID: "q-1", State: "submitted"},
+					{At: now, By: "socket", Socket: "/tmp/s.sock", State: "submitted"},
+				},
+			},
+			want: true,
+		},
+		"socket then agent-deck": {
+			id: "hm-000000000010",
+			letter: &Letter{
+				ID: "hm-000000000010", TargetID: "t-1", Profile: "personal", Tool: "claude", Text: "hi", Created: now,
+				Rung: []Rung{
+					{At: now, By: "socket", Socket: "/tmp/s.sock", State: "submitted"},
+					{At: now, By: "typed", SendID: "q-2", State: "submitted"},
+				},
+			},
+			want: false,
+		},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			if c.letter != nil {
+				write(*c.letter)
+			}
+			if got := RungByHorde(c.id); got != c.want {
+				t.Fatalf("RungByHorde(%q) = %v, want %v", c.id, got, c.want)
+			}
+		})
+	}
+}
