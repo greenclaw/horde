@@ -266,20 +266,23 @@ func spawnExisting(p beckPlan, found []beckRow, file string, crossing, restart b
 
 // spawnWake starts s, a session of main that is not live, or restarts a live one (--if-idle, never --force), and sends
 // it text with a fresh idempotency key. file holds exactly text, "" when no file does; with says what the session runs
-// with. When text contains a pasted_content tag or file is empty, the repeat command names an escaped copy under
+// with. When agent-deck gets another text than file holds (deck.QueuedText), the repeat command names a copy of it under
 // <data dir>/beck/<key>.txt (removed on delivery or a failed/skipped restart). It prints the repeat command before
 // waiting and exits 0 only on delivered; queued starts (nothing sent), skips, and unsettled sends exit 1.
 func spawnWake(main string, s beckRow, live bool, text, file, with string, stdout, stderr io.Writer, fail func(string, ...any) int) int {
 	// a key of this wake's own: agent-deck replays a key for 7 days, and the same text may be a new order tomorrow
 	key := fmt.Sprintf("horde-wake-%s-%d", s.ID, time.Now().UnixNano())
 	repeatFile := file
-	if escaped := deck.EscapePastedContentTag(text); escaped != text || file == "" {
+	sess := s.session()
+	sess.Tool = s.Tool
+	queued := deck.QueuedText(sess, text) // once: the file and the send must hold the same text
+	if queued != text || file == "" {
 		data, err := repo.DataDir()
 		if err == nil {
 			dir := filepath.Join(data, "beck")
 			if err = os.MkdirAll(dir, 0o700); err == nil {
 				repeatFile = filepath.Join(dir, key+".txt")
-				err = os.WriteFile(repeatFile, []byte(escaped), 0o600)
+				err = os.WriteFile(repeatFile, []byte(queued), 0o600)
 			}
 		}
 		if err != nil {
@@ -311,7 +314,11 @@ func spawnWake(main string, s beckRow, live bool, text, file, with string, stdou
 		fmt.Fprintln(stderr, "horde spawn: log:", err)
 	}
 	repeat := func() string {
-		return fmt.Sprintf("agent-deck -p %s session send --queue --json --idempotency-key %s --message-file %s %s", s.profile, key, beckQuote(repeatFile), s.ID)
+		sender := "" // agent-deck's sender row is part of the text its key check compares: the same one from any terminal
+		if id := os.Getenv("AGENTDECK_INSTANCE_ID"); id != "" {
+			sender = "AGENTDECK_INSTANCE_ID=" + beckQuote(id) + " "
+		}
+		return fmt.Sprintf("%sagent-deck -p %s session send --queue --json --idempotency-key %s --message-file %s %s", sender, s.profile, key, beckQuote(repeatFile), s.ID)
 	}
 	var st struct{ Status string }
 	_ = json.Unmarshal([]byte(out), &st) // the send below is the proof; only a queued start needs this answer
@@ -324,16 +331,14 @@ func spawnWake(main string, s beckRow, live bool, text, file, with string, stdou
 	// before the wait: a caller killed in it still has the key
 	fmt.Fprintf(stdout, "spawn: sending the message, its result follows; only if no result line comes, repeat it with this command (horde tell would send it twice)%s: %s\n", ownerNote(), repeat())
 	// one bound for the send and its status checks, as in runTell: each call may run up to repo.DoneTimeout
-	sess := s.session()
-	sess.Tool = s.Tool
 	done := make(chan [2]string, 1)
 	go func() {
-		id, err := deck.SendQueuedKey(sess, text, key)
+		id, err := deck.SendQueuedText(sess, queued, key)
 		if err != nil {
 			done <- [2]string{"uncertain (agent-deck session send: " + repo.OneLine(err.Error(), 200) + ")"}
 			return
 		}
-		// from another session agent-deck refuses the repeat (its sender tag changes the text), so the state is named too
+		// agent-deck may refuse a repeat (its key check compares the text, sender row included), so the state is named too
 		done <- [2]string{tellSettle(s.profile, id, tellWait), fmt.Sprintf("; its state: agent-deck -p %s session send-status %s --json", s.profile, id)}
 	}()
 	var result [2]string

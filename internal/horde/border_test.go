@@ -131,7 +131,7 @@ func TestCrossDelivers(t *testing.T) {
 			}
 			sender := map[bool]string{true: "elsewhere", false: "lead"}[c.leaving]
 			sent := testkit.Read(t, filepath.Join(fake, "sent"))
-			if !strings.Contains(sent, "\n[horde tell from "+sender+", agent-deck profile "+c.from+": another session, not the owner]\nplease look at the docs\n") || !strings.Contains(sent, " "+c.key+" ") {
+			if !strings.Contains(sent, "\n[horde tell from "+sender+", agent-deck profile "+c.from+": another session, not the owner]\n\nplease look at the docs\n") || !strings.Contains(sent, " "+c.key+" ") {
 				t.Errorf("sent = %q", sent)
 			}
 			if asked := exists(filepath.Join(fake, "asked")); asked != c.leaving {
@@ -163,7 +163,7 @@ func TestTellOwnProfileFlagChangesNothing(t *testing.T) {
 		t.Errorf("exit %d: %q, want %q", code, flagged, out.String())
 	}
 	parts := strings.Split(testkit.Read(t, filepath.Join(fake, "sent")), "---\n")
-	if len(parts) != 3 || parts[0] != parts[1] || !strings.Contains(parts[0], "\n[horde tell from lead]\nplease look") {
+	if len(parts) != 3 || parts[0] != parts[1] || !strings.Contains(parts[0], "\n[horde tell from lead]\n\nplease look") {
 		t.Errorf("sent = %q", parts)
 	}
 	rows := tellRows(t)
@@ -602,7 +602,7 @@ func TestCrossTextReachesGitleaksAndTheDialogUnchanged(t *testing.T) {
 	if got := testkit.Read(t, filepath.Join(fake, "leak-in")); got != "[horde tell from elsewhere, agent-deck profile work: another session, not the owner]\n"+text {
 		t.Errorf("gitleaks read %q", got)
 	}
-	if sent := testkit.Read(t, filepath.Join(fake, "sent")); !strings.Contains(sent, "not the owner]\n"+text+"\n") {
+	if sent := testkit.Read(t, filepath.Join(fake, "sent")); !strings.Contains(sent, "not the owner]\n\n"+text+"\n") {
 		t.Errorf("sent = %q", sent)
 	}
 }

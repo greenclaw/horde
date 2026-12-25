@@ -73,7 +73,7 @@ func TestTellDelivers(t *testing.T) {
 	}
 	sent := testkit.Read(t, filepath.Join(fake, "sent"))
 	if !strings.Contains(sent, "--idempotency-key") || !strings.Contains(sent, "peer-1") ||
-		!strings.Contains(sent, "[horde tell from lead]\nplease look at the docs") {
+		!strings.Contains(sent, "[horde tell from lead]\n\nplease look at the docs") {
 		t.Errorf("sent = %q", sent)
 	}
 	log := testkit.Read(t, filepath.Join(os.Getenv("HORDE_HOME"), "tell.jsonl"))
@@ -430,7 +430,7 @@ func TestTellMessageFlag(t *testing.T) {
 		}
 		sent := testkit.Read(t, filepath.Join(fake, "sent"))
 		if !strings.Contains(sent, "--idempotency-key") || !strings.Contains(sent, "peer-1") ||
-			!strings.Contains(sent, "[horde tell from lead]\nplease look at the docs") {
+			!strings.Contains(sent, "[horde tell from lead]\n\nplease look at the docs") {
 			t.Errorf("sent = %q", sent)
 		}
 		log := testkit.Read(t, filepath.Join(os.Getenv("HORDE_HOME"), "tell.jsonl"))
@@ -465,7 +465,7 @@ func TestTellMessageFlag(t *testing.T) {
 			t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
 		}
 		sent := testkit.Read(t, filepath.Join(fake, "sent"))
-		if !strings.Contains(sent, "[horde tell from lead]\n-leading dash message") {
+		if !strings.Contains(sent, "[horde tell from lead]\n\n-leading dash message") {
 			t.Errorf("sent = %q", sent)
 		}
 	})
