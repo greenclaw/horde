@@ -456,6 +456,34 @@ func TestTypedStatusFailedKeepsLetterReadable(t *testing.T) {
 	}
 }
 
+func TestStatusReloadsLandedWhenSendStatusFails(t *testing.T) {
+	e := setupEnv(t)
+	e.writeRows(t, `[{"id":"tgt-1","title":"target","tool":"kimi","status":"idle","status_source":"live"}]`)
+	target := deck.DeckSession{ID: "tgt-1", Profile: "personal", Tool: "kimi"}
+	id, err := Send(target, "read meanwhile", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, _ := letterPath("tgt-1", id)
+	takenAt := Now().UTC().Format(time.RFC3339)
+	takenFile := filepath.Join(e.fakeDir, "taken.json")
+	raw := testkit.Read(t, p)
+	testkit.Write(t, takenFile, `{"taken":"`+takenAt+`",`+raw[1:])
+	// Fake send-status marks the letter taken on disk (simulating a concurrent mail read) and then fails.
+	testkit.Executable(t, filepath.Join(filepath.Dir(e.fakeDir), "bin", "agent-deck"), "#!/bin/sh\n"+
+		"[ \"$1\" = -p ] && shift 2\n"+
+		"case \"$1 $2\" in\n"+
+		"\"profile list\") echo '{\"default_profile\":\"personal\",\"profiles\":[{\"name\":\"personal\"}]}' ;;\n"+
+		"\"session send-status\") cp \""+takenFile+"\" \""+p+"\"; echo 'boom' >&2; exit 1 ;;\n"+
+		"*) exit 2 ;;\n"+
+		"esac\n")
+
+	st, err := Status("personal", id)
+	if err != nil || st.State != "landed" || st.LandedAt != takenAt {
+		t.Fatalf("Status = %+v, err=%v; want landed at %s", st, err, takenAt)
+	}
+}
+
 func TestNestedSocketMismatchDoesNotMarkRead(t *testing.T) {
 	e := setupEnv(t)
 	e.writeUserSettings(t, `{"crossSessionInbound":"accept"}`)
@@ -699,19 +727,31 @@ func TestUpdateLetterPreservesConcurrentFields(t *testing.T) {
 }
 
 func TestUncertainDirectVerdictRecordedAndReadable(t *testing.T) {
-	e := setupEnv(t)
-	e.writeRows(t, `[{"id":"agy-1","title":"exec","tool":"antigravity","status":"idle","status_source":"live"}]`)
-	testkit.Executable(t, filepath.Join(filepath.Dir(e.fakeDir), "bin", "agent-deck"), "#!/bin/sh\n"+
-		"[ \"$1\" = -p ] && shift 2\n"+
-		"case \"$1 $2\" in\n"+
-		"\"profile list\") echo '{\"default_profile\":\"personal\",\"profiles\":[{\"name\":\"personal\"}]}' ;;\n"+
-		"\"list --json\") cat \"$FAKE/rows.json\" ;;\n"+
-		"\"session send\") echo '{\"delivery\":\"unverified\"}' ;;\n"+
-		"esac\n")
-	target := deck.DeckSession{ID: "agy-1", Profile: "personal", Tool: "antigravity"}
+	dir, target := agyMailEnv(t, "\x1b[94m>\x1b[39m")
+	// Make tmux leave the typed line standing in the box after Enter -> uncertain.
+	bin := filepath.Join(dir, "bin")
+	testkit.Executable(t, filepath.Join(bin, "tmux"), `#!/bin/sh
+if [ "$1" = -u ]; then shift; fi
+case "$1" in
+display-message) echo 0 ;;
+capture-pane) cat "$FAKE_AGY/pane.txt" ;;
+send-keys)
+	shift
+	is_lit=0
+	if [ "$1" = -l ]; then is_lit=1; shift; fi
+	if [ "$1" = -t ]; then shift 2; fi
+	if [ "$1" = -- ]; then shift; fi
+	if [ "$is_lit" = 1 ]; then
+		printf '\033[90m%s\033[39m\n\033[94m>\033[39m %s\n\033[90m%s\033[39m\nrepo │ main │ Gemini Helium (High) │ 0%%q\n' "`+agyTestBorder+`" "$1" "`+agyTestBorder+`" > "$FAKE_AGY/pane.txt"
+	fi
+	exit 0
+	;;
+*) exit 2 ;;
+esac
+`)
 	id, err := SendWithOptions(target, "agy order", "", SendOptions{Sender: "lead", Direct: true})
 	if err == nil {
-		t.Fatal("expected error for unverified verdict")
+		t.Fatal("expected error for uncertain tmux send")
 	}
 	st, serr := Status("personal", id)
 	if serr != nil || st.State != "uncertain" {
@@ -719,7 +759,7 @@ func TestUncertainDirectVerdictRecordedAndReadable(t *testing.T) {
 	}
 	after, _, ferr := findLetter(id)
 	if ferr != nil || after.Text != "agy order" {
-		t.Fatalf("letter must stay readable after unverified verdict, got %+v err=%v", after, ferr)
+		t.Fatalf("letter must stay readable after uncertain verdict, got %+v err=%v", after, ferr)
 	}
 }
 

@@ -58,7 +58,7 @@ type Letter struct {
 	Taken         string `json:"taken,omitempty"`
 	Offers        int    `json:"offers,omitempty"`
 	LinePrefix    string `json:"line_prefix,omitempty"` // typed-ring prefix (e.g. Antigravity launch line)
-	Direct        bool   `json:"direct,omitempty"`      // typed ring uses deck.SendDirect (--no-wait)
+	Direct        bool   `json:"direct,omitempty"`      // typed ring uses deck.SendAgy (tmux)
 }
 
 // SendOptions supplies optional caller metadata and typed-ring behavior.
@@ -476,15 +476,6 @@ func ringErrState(err error) string {
 	return "failed"
 }
 
-// directVerdictState returns "failed" for refused/failed SendDirect verdicts, else "uncertain".
-func directVerdictState(res string) string {
-	low := strings.ToLower(strings.TrimSpace(res))
-	if strings.HasPrefix(low, "failed") || strings.HasPrefix(low, "refused") {
-		return "failed"
-	}
-	return "uncertain"
-}
-
 // updateLetter reloads (targetID, id) from disk, applies fn, and writes back atomically when fn returns true.
 // Every letter writer uses this helper so concurrent updates to Rung, Taken, and Offers never clobber one another.
 func updateLetter(targetID, id string, fn func(*Letter) bool) (Letter, error) {
@@ -537,12 +528,15 @@ func ringLetter(l *Letter, targetPath string) error {
 	typed := l.LinePrefix + line
 	sess := deck.DeckSession{ID: l.TargetID, Profile: l.Profile, Tool: l.Tool}
 	if l.Direct {
-		res, proven := deck.SendDirect(sess, typed)
-		if !proven {
-			_ = saveRung(l, Rung{At: Now().UTC().Format(time.RFC3339), By: "typed", State: directVerdictState(res), Reason: res})
-			return errors.New(res)
+		state, reason := deck.SendAgy(sess, typed)
+		if state == "submitted" {
+			return saveRung(l, Rung{At: Now().UTC().Format(time.RFC3339), By: "typed", State: "submitted"})
 		}
-		return saveRung(l, Rung{At: Now().UTC().Format(time.RFC3339), By: "typed", State: "submitted"})
+		_ = saveRung(l, Rung{At: Now().UTC().Format(time.RFC3339), By: "typed", State: state, Reason: reason})
+		if reason != "" {
+			return fmt.Errorf("%s: %s", state, reason)
+		}
+		return errors.New(state)
 	}
 	// Pass an empty key to agent-deck: the mailbox itself owns idempotency, and a failed composer_blocked ring must be retried.
 	sendID, err := deck.SendQueuedKey(sess, typed, "")
@@ -620,6 +614,65 @@ func RingChangedSockets(liveTarget func(profile, targetID string) bool, say func
 			}
 			if err := saveRung(l, Rung{At: Now().UTC().Format(time.RFC3339), By: "socket", Socket: rec.MessagingSocketPath, State: "submitted"}); err == nil && say != nil {
 				say("mail %s: rung again on new socket for %s", l.ID, l.TargetID)
+			}
+		}
+	}
+}
+
+// RingFailedAgy re-rings untaken Antigravity letters whose last ring failed (draft, no input box, or tmux mode).
+// Letters whose last ring was submitted or uncertain are skipped so a letter is never typed twice blindly.
+// If a ring fails again for a session, the rest of that session's letters wait for the next tick.
+func RingFailedAgy(liveTarget func(profile, targetID string) bool, say func(string, ...any)) {
+	root, err := mailRoot()
+	if err != nil {
+		return
+	}
+	dirs, err := os.ReadDir(root)
+	if err != nil {
+		return
+	}
+	for _, d := range dirs {
+		if !d.IsDir() || !validSessionID(d.Name()) {
+			continue
+		}
+		sd := filepath.Join(root, d.Name())
+		files, err := os.ReadDir(sd)
+		if err != nil {
+			continue
+		}
+		var failed []Letter
+		for _, f := range files {
+			if f.IsDir() || !strings.HasSuffix(f.Name(), ".json") {
+				continue
+			}
+			l, err := loadLetter(filepath.Join(sd, f.Name()))
+			if err != nil || l.Taken != "" || l.Tool != "antigravity" || len(l.Rung) == 0 {
+				continue
+			}
+			if l.Rung[len(l.Rung)-1].State != "failed" {
+				continue
+			}
+			failed = append(failed, l)
+		}
+		if len(failed) == 0 {
+			continue
+		}
+		if !liveTarget(failed[0].Profile, d.Name()) {
+			continue
+		}
+		slices.SortFunc(failed, func(a, b Letter) int {
+			if c := strings.Compare(a.Created, b.Created); c != 0 {
+				return c
+			}
+			return strings.Compare(a.ID, b.ID)
+		})
+		for i := range failed {
+			l := &failed[i]
+			if err := ringLetter(l, ""); err != nil {
+				break // still blocked (draft, no box, tmux mode): try again next tick
+			}
+			if say != nil {
+				say("mail %s: rung again for %s", l.ID, l.TargetID)
 			}
 		}
 	}

@@ -3,7 +3,6 @@ package horde
 import (
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -74,13 +73,7 @@ func TestGateRegenOnAGoneBase(t *testing.T) {
 			landA(t, r.mainDir, clone, mode, map[string]string{"gen.txt": "base\n"})
 			r.answered()
 			// a claim of now, answering a risk list sent before it; the regeneration writes gen.txt after it
-			sends := filepath.Join(r.taskDir, "sends.jsonl")
-			testkit.Write(t, sends, regexp.MustCompile(`"at":"[^"]*"`).ReplaceAllString(testkit.Read(t, sends), `"at":"2026-01-02T03:04:05Z"`))
-			if matches, _ := filepath.Glob(filepath.Join(os.Getenv("HORDE_HOME"), "mail", "*", "*.json")); len(matches) > 0 {
-				for _, mf := range matches {
-					testkit.Write(t, mf, regexp.MustCompile(`"taken":\s*"[^"]*"`).ReplaceAllString(testkit.Read(t, mf), `"taken":"2026-01-02T03:04:05Z"`))
-				}
-			}
+			r.dateSends("2026-01-02T03:04:05Z")
 			r.claim(0)
 			time.Sleep(1100 * time.Millisecond) // file dates come from the reflog, in whole seconds
 			claimed := r.headSHA

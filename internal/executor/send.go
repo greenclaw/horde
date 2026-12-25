@@ -194,7 +194,18 @@ func RunSend(args []string, stdout, stderr io.Writer) int {
 				if !pause {
 					toSend = withLaunchLine(dir, msg)
 				}
-				row.Result, proven = deck.SendDirect(sess, toSend)
+				toSend = FoldLines(toSend)
+				snap, snapErr := snapshotAgyLaunch(meta.Path)
+				if snapErr != nil {
+					row.Result, proven = "failed: cannot read agy conversations before send: "+FoldLines(snapErr.Error()), false
+				} else {
+					st, why := deck.SendAgy(sess, toSend)
+					if st != "submitted" {
+						row.Result, proven = strings.TrimSuffix(st+": "+FoldLines(why), ": "), false
+					} else {
+						row.Result, proven = proveAgyLaunch(snap, toSend)
+					}
+				}
 			} else {
 				row.Result, row.SendID, at, proven = sendDirectQueuedAndProve(sess, msg)
 			}
@@ -592,36 +603,41 @@ func pollStatus(profile, sendID string, asked time.Time, statusFn func(string, s
 	}
 }
 
-// launchLinePrefix returns the Antigravity launch line prefix (with agyContinueHeader) when launch.txt is non-blank.
+// launchLinePrefix returns the single-line Antigravity launch line prefix (with agyContinueHeader) when launch.txt is non-blank.
+// It holds no newline because tmux send-keys treats a newline as Enter.
 func launchLinePrefix(dir string) string {
 	data, err := os.ReadFile(filepath.Join(dir, "launch.txt"))
 	if err != nil {
 		return ""
 	}
-	line := strings.TrimSpace(string(data))
+	line := FoldLines(string(data))
 	if line == "" {
 		return ""
 	}
-	return line + "\n\n" + agyContinueHeader + "\n\n"
+	return line + " " + agyContinueHeader + " "
 }
 
-// withLaunchLine puts the task's trimmed launch.txt line in front of msg unless launch.txt is absent, unreadable,
-// blank, or msg already starts with it. Antigravity starts a new conversation after a session restart, and the stop
-// hook knows an executor only by its first user message.
+// withLaunchLine puts the task's trimmed launch.txt line in front of msg on one line unless launch.txt is absent,
+// unreadable, blank, or msg already starts with it. Antigravity starts a new conversation after a session restart, and
+// the stop hook knows an executor only by its first user message.
 func withLaunchLine(dir, msg string) string {
 	data, err := os.ReadFile(filepath.Join(dir, "launch.txt"))
 	if err != nil {
 		return msg
 	}
-	line := strings.TrimSpace(string(data))
-	if line == "" || strings.HasPrefix(strings.TrimSpace(msg), line) {
+	line := FoldLines(string(data))
+	if line == "" || strings.HasPrefix(FoldLines(msg), line) {
 		return msg
 	}
-	return line + "\n\n" + agyContinueHeader + "\n\n" + msg
+	return line + " " + agyContinueHeader + " " + msg
 }
 
 func sendDirect(s deck.DeckSession, msg string) (result string, proven bool) {
-	return deck.SendDirect(s, msg)
+	st, why := deck.SendAgy(s, msg)
+	if st == "submitted" {
+		return "submitted", false // tmux typing alone never proves delivery; callers prove via mail read, agy record, or status bar
+	}
+	return strings.TrimSuffix(st+": "+FoldLines(why), ": "), false
 }
 
 // FoldLines folds any text, such as another program's stderr, into one line.

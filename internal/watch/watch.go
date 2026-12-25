@@ -317,6 +317,15 @@ func watchTick(main string, say, warn func(string, ...any)) error {
 				}
 				return false
 			}, say)
+			mail.RingFailedAgy(func(profile, targetID string) bool {
+				for _, s := range wd.Deck.All {
+					if s.ID == targetID && s.Profile == profile && s.Tool == "antigravity" {
+						live, err := wd.Deck.Live(s)
+						return err == nil && live
+					}
+				}
+				return false
+			}, say)
 		}
 		execs, erroredTasks, wtErrRepos := collectExecutorEvents(repoTasks, wd, &state, say, warn)
 		execs = append(execs, doneEvents(&state, warn)...)

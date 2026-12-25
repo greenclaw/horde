@@ -600,6 +600,143 @@ func agyActivityTime(convDir, convID string) (time.Time, error) {
 	return newest, nil
 }
 
+// AgyLaunchProofLimit and AgyLaunchProofEvery bound polling agy's records after typing the launch line.
+var (
+	AgyLaunchProofLimit = 60 * time.Second
+	AgyLaunchProofEvery = time.Second
+)
+
+var agyUserReqRe = regexp.MustCompile(`(?s)<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>`)
+
+type agyUserMsg struct {
+	step int
+	text string
+}
+
+type agyConvMark struct {
+	count    int
+	lastStep int
+}
+
+type agyLaunchSnapshot struct {
+	cliDir string
+	tree   string
+	convs  map[string]agyConvMark
+}
+
+// snapshotAgyLaunch records every top-level agy conversation currently attached to tree and its USER_INPUT count and
+// last step_index, so proveAgyLaunch only accepts a conversation or user message strictly newer than the send.
+func snapshotAgyLaunch(tree string) (agyLaunchSnapshot, error) {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return agyLaunchSnapshot{}, errors.New("home directory is unknown")
+	}
+	cliDir := filepath.Join(home, ".gemini", "antigravity-cli")
+	snap := agyLaunchSnapshot{cliDir: cliDir, tree: tree, convs: map[string]agyConvMark{}}
+	if tree == "" {
+		return snap, nil
+	}
+	convs, err := agyWorkspaceConvs(filepath.Join(cliDir, "conversations"), tree)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return snap, nil
+		}
+		return snap, err
+	}
+	for _, c := range convs {
+		msgs := readAgyUserMsgs(cliDir, c.id)
+		mark := agyConvMark{count: len(msgs), lastStep: -1}
+		for _, m := range msgs {
+			if m.step > mark.lastStep {
+				mark.lastStep = m.step
+			}
+		}
+		snap.convs[c.id] = mark
+	}
+	return snap, nil
+}
+
+// proveAgyLaunch polls agy's conversation index and transcripts until AgyLaunchProofLimit for a new conversation or a
+// new USER_INPUT message in tree that holds want (whitespace-folded). An older conversation never proves delivery.
+func proveAgyLaunch(snap agyLaunchSnapshot, want string) (result string, proven bool) {
+	needle := FoldLines(want)
+	if needle == "" {
+		return "not proven: empty launch line", false
+	}
+	if snap.tree == "" {
+		return "not proven: executor worktree path is unknown", false
+	}
+	deadline := time.Now().Add(AgyLaunchProofLimit)
+	convDir := filepath.Join(snap.cliDir, "conversations")
+	var lastErr error
+	for {
+		convs, err := agyWorkspaceConvs(convDir, snap.tree)
+		if err != nil {
+			lastErr = err
+		} else {
+			lastErr = nil
+			for _, c := range convs {
+				msgs := readAgyUserMsgs(snap.cliDir, c.id)
+				prev, existed := snap.convs[c.id]
+				for idx, m := range msgs {
+					if existed && idx < prev.count && m.step <= prev.lastStep {
+						continue
+					}
+					if strings.Contains(FoldLines(m.text), needle) {
+						if !existed {
+							return fmt.Sprintf("delivered (agy record: conversation %s)", c.id), true
+						}
+						return fmt.Sprintf("delivered (agy record: conversation %s step %d)", c.id, m.step), true
+					}
+				}
+			}
+		}
+		if !time.Now().Before(deadline) {
+			break
+		}
+		time.Sleep(AgyLaunchProofEvery)
+	}
+	if lastErr != nil {
+		return fmt.Sprintf("not proven: no new agy record holding the launch line after %s (last read: %s)", AgyLaunchProofLimit, FoldLines(lastErr.Error())), false
+	}
+	return fmt.Sprintf("not proven: no new agy conversation or user message holding the launch line after %s", AgyLaunchProofLimit), false
+}
+
+func readAgyUserMsgs(cliDir, convID string) []agyUserMsg {
+	logs := filepath.Join(cliDir, "brain", convID, ".system_generated", "logs")
+	var data []byte
+	var err error
+	for _, name := range []string{"transcript_full.jsonl", "transcript.jsonl"} {
+		data, err = os.ReadFile(filepath.Join(logs, name))
+		if err == nil {
+			break
+		}
+	}
+	if err != nil {
+		return nil
+	}
+	var out []agyUserMsg
+	for _, line := range strings.Split(string(data), "\n") {
+		if !strings.Contains(line, `"USER_INPUT"`) {
+			continue
+		}
+		var row struct {
+			Step    int    `json:"step_index"`
+			Type    string `json:"type"`
+			Content string `json:"content"`
+		}
+		if json.Unmarshal([]byte(line), &row) != nil || row.Type != "USER_INPUT" {
+			continue
+		}
+		text := row.Content
+		if m := agyUserReqRe.FindStringSubmatch(text); m != nil {
+			text = m[1]
+		}
+		out = append(out, agyUserMsg{step: row.Step, text: text})
+	}
+	return out
+}
+
 const (
 	agyLimitHint      = "a Gemini model id avoids third-party limits: horde model <task dir> <id>"
 	agyLogStartGrace  = time.Minute

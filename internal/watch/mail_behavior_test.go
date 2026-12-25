@@ -283,3 +283,61 @@ func TestWatchResumeUncertainIsNotRecordedAsFailed(t *testing.T) {
 		t.Fatalf("sends.jsonl = %s, want uncertain result", raw)
 	}
 }
+
+func TestWatchOfferAllKeepsMailIDOnFailedSendStatus(t *testing.T) {
+	r := newDeckRig(t)
+	r.sessions(fakeSession{id: "lead-1", profile: "personal", path: r.main, status: "waiting"})
+	// Fake agent-deck send-status fails with unknown error.
+	bin := filepath.Join(r.bin, "agent-deck")
+	script := testkit.Read(t, bin)
+	old := `"session send-status") `
+	if !strings.Contains(script, old) {
+		t.Fatalf("fake agent-deck missing %q:\n%s", old, script)
+	}
+	testkit.Executable(t, bin, strings.Replace(script, old, old+`echo "unknown send_id" >&2; exit 1; `, 1))
+
+	evA := r.note("event A aged")
+	evB := r.note("event B aged")
+	oldTime := time.Now().Add(-3 * time.Hour)
+	target := deck.DeckSession{ID: "lead-1", Profile: "personal", Tool: "kimi"}
+	lA, err := mail.Store(target, evA, "", mail.SendOptions{Sender: "horde watch"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pA := filepath.Join(r.home, "mail", "lead-1", lA.ID+".json")
+	rawA := testkit.Read(t, pA)
+	rungJSON := `"rung":[{"at":"` + oldTime.UTC().Format(time.RFC3339) + `","by":"typed","send_id":"send-unknown-a","state":"submitted"}],`
+	testkit.Write(t, pA, "{"+rungJSON+rawA[1:])
+
+	saveTestState(t, r, watchState{
+		SeededRepos: []string{r.main},
+		Offers: map[string]map[string]*watchOffer{
+			evA: {"lead-1": {Offered: oldTime, Count: 1, MailID: lA.ID}},
+			evB: {"lead-1": {Offered: oldTime, Count: 0}},
+		},
+	})
+	out := r.tick()
+	if strings.Contains(out, "status unreadable") {
+		t.Fatalf("unexpected status unreadable line:\n%s", out)
+	}
+	if got := testkit.ReadMailCount(t, r.home, "lead-1"); got != 2 {
+		t.Fatalf("mail count = %d, want 2 (A keeps its own letter, B alone in second)\n%s", got, out)
+	}
+	entries, err := os.ReadDir(filepath.Join(r.home, "mail", "lead-1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sawOnlyA, sawOnlyB bool
+	for _, e := range entries {
+		raw := testkit.Read(t, filepath.Join(r.home, "mail", "lead-1", e.Name()))
+		if e.Name() == lA.ID+".json" && strings.Contains(raw, evA) && !strings.Contains(raw, evB) {
+			sawOnlyA = true
+		}
+		if e.Name() != lA.ID+".json" && strings.Contains(raw, evB) && !strings.Contains(raw, evA) {
+			sawOnlyB = true
+		}
+	}
+	if !sawOnlyA || !sawOnlyB {
+		t.Fatalf("want A alone in %s and B alone in second letter; sawOnlyA=%v sawOnlyB=%v\n%s", lA.ID, sawOnlyA, sawOnlyB, out)
+	}
+}

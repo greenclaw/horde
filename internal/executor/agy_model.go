@@ -1,8 +1,7 @@
 package executor
 
-// horde model for an Antigravity executor: the model is an id `agy models` lists, sent as /model <id> on agy's own
-// route (sendDirect), whose delivery verdict is not the proof: agy answers a slash command with no verdict (7 of 7
-// sends on 2026-12-14 read "delivery not proven" while the switch happened). The proof is the pane's status bar
+// horde model for an Antigravity executor: the model is an id `agy models` lists, sent as /model <id> through tmux
+// (deck.SendAgy via sendDirect), whose typing verdict is not the proof: the proof is the pane's status bar
 // naming the model's display name, which `agy models` prints beside the id ("gemini-4-neon-high\tGemini 4 Neon (High)";
 // the bar reads "… │ Gemini 4 Neon (High) │ 100%q").
 

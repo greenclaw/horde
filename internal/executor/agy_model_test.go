@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/greenclaw/horde/internal/deck"
 	"github.com/greenclaw/horde/internal/testkit"
 )
 
@@ -17,19 +18,55 @@ func agyModelRig(t *testing.T, bar string) *menuRig {
 	t.Helper()
 	r := newMenuRigFor(t, "antigravity", "", "", "")
 	bin := filepath.Join(filepath.Dir(r.fake), "bin")
+	w, we, rw, re, ae := deck.AgyWaitLimit, deck.AgyWaitEvery, deck.AgyRenderWait, deck.AgyRenderEvery, deck.AgyAfterEnterWait
+	deck.AgyWaitLimit, deck.AgyWaitEvery, deck.AgyRenderWait, deck.AgyRenderEvery, deck.AgyAfterEnterWait = 80*time.Millisecond, 10*time.Millisecond, 60*time.Millisecond, 10*time.Millisecond, 0
+	t.Cleanup(func() {
+		deck.AgyWaitLimit, deck.AgyWaitEvery, deck.AgyRenderWait, deck.AgyRenderEvery, deck.AgyAfterEnterWait = w, we, rw, re, ae
+	})
 	testkit.Executable(t, filepath.Join(bin, "agent-deck"), `#!/bin/sh
 printf '%s\n' "$*" >> "$FAKE/deck.log"
 if [ "$1" = "-p" ]; then shift 2; fi
 case "$1 $2" in
 `+testkit.DeckProfileCase+`"list --json") if [ "$3" = "-all" ]; then `+testkit.CatWithSelf(`"$FAKE/all.json"`)+`; else cat "$FAKE/profile.json"; fi ;;
 "session show") echo '{"id":"sess-1","tool":"antigravity","model":""}' ;;
-"session send") cat >> "$FAKE/sent.txt"; [ -f "$FAKE/send.fail" ] && { echo boom >&2; exit 1; }; [ -f "$FAKE/pane-after.txt" ] && cp "$FAKE/pane-after.txt" "$FAKE/pane.txt"; echo '{"delivery":"submitted"}' ;;
+"session send") echo "session send must not be called" >&2; exit 99 ;;
 *) exit 2 ;;
 esac
 `)
-	testkit.Executable(t, filepath.Join(bin, "tmux"), "#!/bin/sh\n[ \"$1\" = -u ] && shift\n[ \"$1\" = capture-pane ] && exec cat \"$FAKE/pane.txt\"\nexit 2\n")
+	const border = "────────────────────────────────────────────────────────────────────────────────"
+	testkit.Executable(t, filepath.Join(bin, "tmux"), `#!/bin/sh
+[ "$1" = -u ] && shift
+case "$1" in
+display-message) echo 0 ;;
+capture-pane)
+	for a; do [ "$a" = -e ] && exec cat "$FAKE/box.txt"; done
+	exec cat "$FAKE/pane.txt"
+	;;
+send-keys)
+	shift
+	is_lit=0
+	[ "$1" = -l ] && { is_lit=1; shift; }
+	[ "$1" = -t ] && shift 2
+	[ "$1" = -- ] && shift
+	if [ "$is_lit" = 1 ]; then
+		[ -f "$FAKE/send.fail" ] && { echo boom >&2; exit 1; }
+		printf '%s' "$1" > "$FAKE/sent.txt"
+		printf '\033[90m%s\033[39m\n\033[94m>\033[39m %s\n\033[90m%s\033[39m\n%s\n' "`+border+`" "$1" "`+border+`" "$(cat "$FAKE/pane.txt" | tail -n 3 | head -n 1)" > "$FAKE/box.txt"
+		exit 0
+	fi
+	if [ "$1" = Enter ]; then
+		[ -f "$FAKE/pane-after.txt" ] && cp "$FAKE/pane-after.txt" "$FAKE/pane.txt"
+		printf '\033[90m%s\033[39m\n\033[94m>\033[39m\n\033[90m%s\033[39m\n%s\n' "`+border+`" "`+border+`" "$(cat "$FAKE/pane.txt" | tail -n 3 | head -n 1)" > "$FAKE/box.txt"
+		exit 0
+	fi
+	exit 2
+	;;
+*) exit 2 ;;
+esac
+`)
 	testkit.Executable(t, filepath.Join(bin, "agy"), "#!/bin/sh\n[ \"$1\" = models ] || exit 2\n[ -f \"$FAKE/agy.txt\" ] && exec cat \"$FAKE/agy.txt\"\necho 'Fetching available models...'\nprintf 'ID\\tNAME\\n'\nprintf 'gemini-4-neon-high\\tGemini 4 Neon (High)\\ngemini-pro-orchestrator-neon\\tOrchestrator (Neon)\\n'\n")
 	testkit.Write(t, filepath.Join(r.fake, "pane.txt"), "> \n"+bar+"\n\n")
+	testkit.Write(t, filepath.Join(r.fake, "box.txt"), "\x1b[90m"+border+"\x1b[39m\n\x1b[94m>\x1b[39m\n\x1b[90m"+border+"\x1b[39m\n"+bar+"\n")
 	limit, every := agyProofLimit, agyProofEvery
 	agyProofLimit, agyProofEvery = 100*time.Millisecond, time.Millisecond
 	t.Cleanup(func() { agyProofLimit, agyProofEvery = limit, every })
@@ -121,10 +158,10 @@ func TestAgyModelSendFailureNamedFirst(t *testing.T) {
 	r := agyModelRig(t, "x │ Gemini 4 Neon (High) │ 1%q")
 	testkit.Write(t, filepath.Join(r.fake, "send.fail"), "")
 	code, _, errOut := runModel(r, "gemini-pro-orchestrator-neon")
-	if code != 1 || !strings.Contains(errOut, "not proven: send failed: no delivery verdict") {
+	if code != 1 || !strings.Contains(errOut, "not proven: send failed:") {
 		t.Fatalf("code %d err %q", code, errOut)
 	}
-	if row := r.lastRow(); !strings.HasPrefix(row.Result, "not proven: send failed: no delivery verdict") || !strings.Contains(row.Result, "boom") {
+	if row := r.lastRow(); !strings.HasPrefix(row.Result, "not proven: send failed:") || !strings.Contains(row.Result, "boom") {
 		t.Errorf("row %+v", row)
 	}
 }
@@ -169,7 +206,35 @@ func TestAgyModelStaleLastRead(t *testing.T) {
 	agyProofLimit = 3 * time.Second // two reads must fit in it on a busy machine
 	bin := filepath.Join(filepath.Dir(r.fake), "bin")
 	// the first capture after the send sees the old bar, every later one fails
-	testkit.Executable(t, filepath.Join(bin, "tmux"), "#!/bin/sh\n[ \"$1\" = -u ] && shift\n[ \"$1\" = capture-pane ] || exit 2\n[ -f \"$FAKE/sent.txt\" ] || exec cat \"$FAKE/pane.txt\"\n[ -f \"$FAKE/read-once\" ] && { echo gone >&2; exit 1; }\n: > \"$FAKE/read-once\"\nexec cat \"$FAKE/pane.txt\"\n")
+	const border = "────────────────────────────────────────────────────────────────────────────────"
+	testkit.Executable(t, filepath.Join(bin, "tmux"), `#!/bin/sh
+[ "$1" = -u ] && shift
+case "$1" in
+display-message) echo 0 ;;
+send-keys)
+	shift
+	is_lit=0
+	[ "$1" = -l ] && { is_lit=1; shift; }
+	[ "$1" = -t ] && shift 2
+	[ "$1" = -- ] && shift
+	if [ "$is_lit" = 1 ]; then
+		printf '%s' "$1" > "$FAKE/sent.txt"
+		printf '\033[90m%s\033[39m\n\033[94m>\033[39m %s\n\033[90m%s\033[39m\nx │ Gemini 4 Neon (High) │ 1%%q\n' "`+border+`" "$1" "`+border+`" > "$FAKE/box.txt"
+		exit 0
+	fi
+	printf '\033[90m%s\033[39m\n\033[94m>\033[39m\n\033[90m%s\033[39m\nx │ Gemini 4 Neon (High) │ 1%%q\n' "`+border+`" "`+border+`" > "$FAKE/box.txt"
+	exit 0
+	;;
+capture-pane)
+	for a; do [ "$a" = -e ] && exec cat "$FAKE/box.txt"; done
+	[ -f "$FAKE/sent.txt" ] || exec cat "$FAKE/pane.txt"
+	[ -f "$FAKE/read-once" ] && { echo gone >&2; exit 1; }
+	: > "$FAKE/read-once"
+	exec cat "$FAKE/pane.txt"
+	;;
+*) exit 2 ;;
+esac
+`)
 	code, _, errOut := runModel(r, "gemini-pro-orchestrator-neon")
 	if code != 1 || !strings.Contains(errOut, "not proven: status bar showed Gemini 4 Neon (High) when last read, ") || !strings.Contains(errOut, "later reads failed until 3s; last read: the pane cannot be read") || strings.Contains(errOut, "still shows") {
 		t.Fatalf("code %d err %q", code, errOut)
