@@ -46,7 +46,7 @@ Read each package's guide when touching, reviewing, or calling it (gate reviewer
 - `internal/repo/CLAUDE.md`: git, profile, checked-file, effective-base, semver, merge/carry, process.
 - `internal/deck/CLAUDE.md`: `agent-deck`/`tmux`, `-p` profiles, liveness, sends, transition notify, worktrees.
 - `internal/mail/CLAUDE.md`: mailbox (`hm-`), socket/typed ring, `mail read|list|ring`, `ResolveRow`.
-- `internal/report/CLAUDE.md`: `report`, ledger, wrappers, freshness, docs, bg rows, `--accept`.
+- `internal/report/CLAUDE.md`: `report new|put|check`, schema, `--accept`, `BriefInfo`, `StopCheck`.
 - `internal/hooks/CLAUDE.md`: `hook pre-tool|post-tool|stop|session-start`, compact/resume block.
 - `internal/feedback/CLAUDE.md`: feedback store (`feedback.jsonl`, 4000-byte cut, `<id>.txt`).
 - `internal/executor/CLAUDE.md`: `status` (`sqlite3`), `send`, `model`, `menu`, fix-rounds, agy limits.

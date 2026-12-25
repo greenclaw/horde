@@ -13,17 +13,17 @@ import (
 
 func TestAgyTitleMatches(t *testing.T) {
 	for title, want := range map[string]bool{
-		"Implement Task LEDGER-12":             true,
-		"LEDGER-12 Fix Round 2":                true,
-		"Task LEDGER-12: implement. Brief: /x": true,
-		"LEDGER-123 x":                         false,
-		"Implement Task XLEDGER-12":            false,
-		"LEDGER-12_b":                          false,
+		"Implement Task PARSER-12":             true,
+		"PARSER-12 Fix Round 2":                true,
+		"Task PARSER-12: implement. Brief: /x": true,
+		"PARSER-123 x":                         false,
+		"Implement Task XPARSER-12":            false,
+		"PARSER-12_b":                          false,
 		"(untitled)":                           false,
-		"fix (LEDGER-12)":                      true,
-		"LEDGER-123 then LEDGER-12 later":      true,
+		"fix (PARSER-12)":                      true,
+		"PARSER-123 then PARSER-12 later":      true,
 	} {
-		if got := agyTitleMatches(title, "LEDGER-12"); got != want {
+		if got := agyTitleMatches(title, "PARSER-12"); got != want {
 			t.Errorf("agyTitleMatches(%q) = %v, want %v", title, got, want)
 		}
 	}

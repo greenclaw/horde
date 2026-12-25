@@ -22,17 +22,17 @@
 <p>
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/flow-dark.svg">
-    <img alt="How a Horde task moves: the lead writes a brief, horde launch hands work to three executors in their own worktrees, the stop hook refuses one executor's first claim of done until its checks pass, horde gate sends one fix round back to the same executor and then turns clean, and horde ship merges the pull request and removes the worktree." src="docs/assets/flow-light.svg" width="100%">
+    <img alt="How a Horde task moves: the lead writes a brief, horde launch hands work to three executors in their own worktrees, the stop hook refuses one executor's first claim of done until its work is committed, horde gate sends one fix round back to the same executor and then turns clean, and horde ship merges the pull request and removes the worktree." src="docs/assets/flow-light.svg" width="100%">
   </picture>
 </p>
 
-With many sessions running at once, two things go wrong: an agent reports done when its checks never ran, and review findings get lost between sessions. Horde writes each hand-off down as a file, checks every claim of done with code, and sends every review finding back to the session that made the change.
+With many sessions running at once, two things go wrong: an agent says it is done and nobody looks at the work, and review findings get lost between sessions. Horde writes each hand-off down as a file, lets only committed work with a valid report through, has it reviewed by a fresh session, and sends every review finding back to the session that made the change.
 
 ## What Horde guarantees
 
 | Guarantee | Enforced by |
 |---|---|
-| An executor cannot finish on a claim alone: its report must be valid, and every check it lists must have run and passed after its last change. | The Claude Code stop hook and a per-session ledger of the commands it ran |
+| An executor cannot finish on a claim alone: its report must be valid and its branch must hold a commit of its own; work left uncommitted goes no further. | The Claude Code stop hook, and `horde gate`, which refuses a tree with uncommitted work |
 | Only accepted, reviewed work ships, at the commit that was accepted. | `horde ship` refuses a task without acceptance, without a review its brief names, or with a pull request head past the accepted commit (unless the later commits touch only the profile's post-accept paths, or merge the brief's base branch cleanly and otherwise touch only those paths) |
 | Every reviewer finding reaches the executor. | `horde gate` sends each one as a fix round; a third round needs the lead's written decision |
 | Cleanup never loses work. | `horde done`, run by `horde ship` and `horde close`, removes the session and the worktree only from a clean tree, deletes the branch only once the merge is proven, and leaves anything it cannot prove safe |
@@ -41,7 +41,7 @@ With many sessions running at once, two things go wrong: an agent reports done w
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/terminal-dark.svg">
-  <img alt="The same task in the lead's terminal: horde launch starts the executor, the stop hook refuses its first claim of done because go test never ran, horde gate sends one fix round and then reports clean, and horde ship prints DONE." src="docs/assets/terminal-light.svg" width="100%">
+  <img alt="The same task in the lead's terminal: horde launch starts the executor, the stop hook refuses its first claim of done because nothing is committed, horde gate sends one fix round and then reports clean, and horde ship prints DONE." src="docs/assets/terminal-light.svg" width="100%">
 </picture>
 
 The terminal shows the same task from the lead's side. The **lead** is the Claude Code session you talk to: it writes specs and ships, and does not write the code. An **executor** is a child session that implements one task in its own worktree. The **brief** is the task file the lead writes; the **report** is the file the executor hands back.
@@ -53,7 +53,7 @@ The terminal shows the same task from the lead's side. The **lead** is the Claud
 flowchart LR
     A["Lead writes the brief<br/>.horde/tasks/FIX-1/brief.md"] --> B["horde launch<br/>executor in its own worktree"]
     B --> C["Executor implements,<br/>commits, writes report.json"]
-    C --> D{"Stop hook:<br/>report valid, checks ran<br/>after the last change?"}
+    C --> D{"Stop hook:<br/>report valid,<br/>work committed?"}
     D -- no --> C
     D -- yes --> E["horde gate<br/>risk list, reviewers"]
     E -- findings --> F["Fix round sent<br/>to the same executor"]
@@ -66,7 +66,7 @@ flowchart LR
 - **Lead.** Writes the brief, accepts the report, runs the gate, ships. It does no ticket work itself.
 - **Executor.** Implements, runs the checks the brief lists, commits to its own branch, answers fix rounds. It never pushes or merges.
 - **Brief.** `.horde/tasks/<ID>/brief.md` in the main checkout: objective, decisions already made, scope, the commands that prove it is done, and who owns each stage. The launch message carries only the task id and the brief's path.
-- **Report.** `report.json` next to the brief: what changed, which checks ran, decisions, deviations, residual risk. A Claude Code stop hook refuses the executor's "done" while the report is missing, invalid, or names a check that did not run and pass after the last change.
+- **Report.** `report.json` next to the brief: the status, a summary, decisions, deviations, residual risk. A Claude Code stop hook refuses the executor's "done" while the report is missing or invalid, or while its work is not committed.
 - **Gate.** `horde gate` accepts the report, sends the executor a risk list from a read-only agent, then runs one fresh headless reviewer per review kind the brief names. Every finding goes back to the same executor as a fix round until the reviews come back clean, or the gate hands the decision to the lead.
 
 Horde lives in the repository it manages: `.horde/` sits in the main checkout, is kept out of git through `.git/info/exclude`, and is found from any worktree.
@@ -100,12 +100,12 @@ Horde also needs the programs below. `horde install` names each one it does not 
 |---|---|---|
 | `SessionStart` | `horde hook session-start` | points a session in a Horde repository to `.horde/HORDE.md` |
 | `PreToolUse` (Agent) | `horde hook pre-tool` | in a Horde repository, refuses an Agent call that starts an executor (its prompt has the launch form's `Brief: <path>/brief.md`, or the profile lists its type in `Executor agent types`) without a model, or with a missing or incomplete brief or an ended task; every other call passes, one that only cites a brief included |
-| `PostToolUse`, `PostToolUseFailure` (Bash) | `horde hook post-tool` | records each command and its exit in a per-session ledger |
-| `Stop`, `SubagentStop` | `horde hook stop` | refuses an executor's claim of completion without a valid report |
+| `PostToolUse`, `PostToolUseFailure` (Bash) | `horde hook post-tool` | marks a mailbox letter as taken once the session has read it |
+| `Stop`, `SubagentStop` | `horde hook stop` | refuses an executor's claim of completion without a valid report, or with nothing committed |
 
 </details>
 
-A hook never fails a session: its handler swallows its own errors and exits 0, and it prints only a refused Agent call, a stop decision or the session-start pointer. An Agent call it cannot judge passes, with one line on stderr. The stop check runs only for a session launched as an executor whose last message claims completion.
+A hook never fails a session: its handler swallows its own errors and exits 0, and it prints only a refused Agent call, a stop decision or the session-start pointer. An Agent call it cannot judge passes, with one line on stderr. The stop check runs only for a session launched as an executor whose last message claims completion with the line `Report: <path>/report.json`.
 
 ## Quick start
 

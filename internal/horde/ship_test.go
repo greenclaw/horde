@@ -306,13 +306,13 @@ func TestShipOldStopCheckIsTreatedAsDirtyWithNote(t *testing.T) {
 	}
 }
 
-// A rebase or checkout rewrites modification times: at ship time the clock is not a rule, report.json changes still are.
-func TestShipIgnoresClockButNotReportChange(t *testing.T) {
+// A rebase or checkout rewrites modification times: horde ship does not look at them, only at a changed report.json.
+func TestShipIgnoresFileTimesButNotAReportChange(t *testing.T) {
 	mainDir, taskDir, head := shipFixture(t, shipLabel+"echo DONE")
 	testkit.Write(t, filepath.Join(mainDir, "a.txt"), "changed later\n")
 	testkit.Write(t, filepath.Join(taskDir, "stop-check.json"), `{"ok": true, "tree": "`+mainDir+`", "checked_at": "2020-01-01T00:00:00Z", "head": "`+head+`", "dirty": false, "report_sha256": "`+report.FileSum(filepath.Join(taskDir, "report.json"))+`"}`)
 	if code, out := horde(t, "ship", taskDir, "7"); code != 0 {
-		t.Fatalf("clock rule applied: %d %s", code, out)
+		t.Fatalf("file times judged: %d %s", code, out)
 	}
 	r := goodReport()
 	r["summary"] = "edited"

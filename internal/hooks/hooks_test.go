@@ -27,7 +27,7 @@ func TestExecutorDetection(t *testing.T) {
 	reviewer := "You review. Brief (the spec for this task): " + filepath.Join(taskDir, "brief.md") + " Report: x"
 	mismatch := "Task T2: x. Brief: " + filepath.Join(taskDir, "brief.md")
 	blocks := []any{map[string]any{"type": "text", "text": "Task T1: go. "}, map[string]any{"type": "text", "text": "Brief: " + filepath.Join(taskDir, "brief.md")}}
-	wrap := `<teammate-message teammate_id="team-lead" summary="Fix ledger for real events">` + "\n"
+	wrap := `<teammate-message teammate_id="team-lead" summary="Fix hooks for real events">` + "\n"
 	meta := map[string]any{"type": "user", "isMeta": true, "message": map[string]any{"content": "caveat: local commands"}}
 	rel := "Task T1: x. Brief: .horde/tasks/T1/brief.md"
 	t.Setenv("HOME", filepath.Dir(mainDir))

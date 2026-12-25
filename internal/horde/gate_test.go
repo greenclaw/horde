@@ -229,7 +229,7 @@ func TestGateRunsOnePhasePerRun(t *testing.T) {
 			t.Errorf("argv lacks %q: %s", want, runs[0])
 		}
 	}
-	if strings.Contains(runs[0], "Bash(go ") { // the profile's checks ran before the claim
+	if strings.Contains(runs[0], "Bash(go ") { // a review reads, it runs no checks
 		t.Errorf("argv allows a check: %s", runs[0])
 	}
 	if strings.Contains(runs[0], "--json-schema") { // the risk list stays a free-text answer

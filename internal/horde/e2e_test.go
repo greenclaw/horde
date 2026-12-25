@@ -14,6 +14,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/greenclaw/horde/internal/deck"
+	"github.com/greenclaw/horde/internal/mail"
 	"github.com/greenclaw/horde/internal/testkit"
 )
 
@@ -390,4 +392,39 @@ func anyStrings(v any) []string {
 		}
 	}
 	return out
+}
+
+// The post-tool hook of the built binary records no command; its one duty is the letter a sandboxed session has read.
+func TestE2EPostToolMarksALetterAndKeepsNoLedger(t *testing.T) {
+	c := childSession(t, "T-4")
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("HORDE_HOME", t.TempDir())
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	t.Setenv("AGENTDECK_INSTANCE_ID", "exec-1")
+	t.Setenv("AGENTDECK_PROFILE", "")
+	t.Setenv("CLAUDE_CODE_MESSAGING_SOCKET", "")
+	letter, err := mail.Store(deck.DeckSession{ID: "exec-1", Profile: "personal", Tool: "claude"}, "body", "", mail.SendOptions{Sender: "lead"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	event := func(command, stdout string) string {
+		return testkit.Event(map[string]any{"session_id": c.session, "cwd": c.tree, "hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_use_id": "toolu_1",
+			"tool_input": map[string]any{"command": command}, "tool_response": map[string]any{"stdout": stdout, "stderr": "", "interrupted": false}})
+	}
+	for _, x := range []struct {
+		command, stdout, state string
+	}{
+		{"go test ./...", "ok\n", "queued"},
+		{"horde mail read " + letter.ID, "[horde mail " + letter.ID + " from lead: another session, not the owner]\nbody\n", "landed"},
+	} {
+		if r := run2(t, event(x.command, x.stdout), "hook", "post-tool"); r.code != 0 || r.out != "" || r.errOut != "" {
+			t.Fatalf("%s: want a silent hook, got %+v", x.command, r)
+		}
+		if st, err := mail.Status("personal", letter.ID); err != nil || st.State != x.state {
+			t.Errorf("after %s: %+v %v, want %s", x.command, st, err, x.state)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(c.main, ".horde", "ledger")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a ledger was written: %v", err)
+	}
 }

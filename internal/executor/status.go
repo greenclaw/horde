@@ -366,7 +366,7 @@ func antigravityState(taskID string, r StatusProfileRow) (display, record string
 	return fmt.Sprintf("%s (activity %s, %s ago%s)", state, mtime.Format(time.RFC3339), age.Round(time.Second), lk.note), state
 }
 
-// agyTitleMatches: the task id as a whole token, so LEDGER-12 does not match LEDGER-123.
+// agyTitleMatches: the task id as a whole token, so PARSER-12 does not match PARSER-123.
 func agyTitleMatches(title, taskID string) bool {
 	isTok := func(r rune) bool {
 		return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '-' || r == '_'

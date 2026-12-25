@@ -31,15 +31,16 @@ THEMES = {  # the greenclaw profile palette, backgrounds set to GitHub's (as in 
 
 # Rows. cmd: (verb, args) typed at the prompt during type=(start, end). out: icon ok/fail/"",
 # colour class, text, t = second it appears, run = second its running state starts.
-# Every out line is printed by horde (launch.go, hooks.go + ledger.go, gate_agent.go,
+# Every out line is printed by horde (launch.go, hooks.go, gate_agent.go,
 # ship_tasks.go, the ship command's DONE); paths shortened to the task directory.
 ROWS = [
     dict(kind="cmd", verb="horde launch", args=" .horde/tasks/FIX-1 --harness claude", type=(0.3, 0.95)),
     dict(kind="out", icon="ok", cls="out", text="launch: ok (claude on opus, effort medium)", run=1.05, t=1.7),
     dict(kind="note", text="# executor implements, then claims it is done", t=2.1),
-    dict(kind="out", icon="fail", cls="bad", text="Stop refused: .horde/tasks/FIX-1/report.json is missing or invalid.", t=2.5),
-    dict(kind="out", icon="", cls="bad", text='- done_when[1] "go test ./...": never ran in the recorded session', t=2.7),
-    dict(kind="note", text="# executor runs go test ./..., claims again: accepted", t=3.2),
+    # one line of the hook, wrapped here
+    dict(kind="out", icon="fail", cls="bad", text="Stop refused: nothing committed: head 5c1d9e0 has no commit beyond Base 5c1d9e0; commit your work", t=2.5),
+    dict(kind="out", icon="", cls="bad", text="on the task branch and claim again (move scratch files to .horde/tasks/FIX-1 or delete them)", t=2.5),
+    dict(kind="note", text="# executor commits its work, claims again: accepted", t=3.2),
     dict(kind="cmd", verb="horde gate", args=" .horde/tasks/FIX-1", type=(3.6, 4.15)),
     dict(kind="out", icon="", cls="out", text="gate: fix round 1 sent (1 findings)", run=4.25, t=4.95),
     dict(kind="note", text="# executor fixes the finding, claims again", t=5.4),
@@ -165,7 +166,7 @@ def terminal(theme):
             f'<g class="scene">{"".join(rows)}</g>')
     title = "Horde in a terminal: one task from launch to ship"
     desc = ("The lead launches an executor for task FIX-1; the stop hook refuses its first claim of done "
-            "because go test never ran; horde gate sends one fix round, then reports clean; horde ship prints DONE.")
+            "because nothing is committed; horde gate sends one fix round, then reports clean; horde ship prints DONE.")
     return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}" role="img" '
             f'aria-labelledby="t d"><title id="t">{escape(title)}</title><desc id="d">{escape(desc)}</desc>'
             f'<style>{css}</style>{body}</svg>\n')

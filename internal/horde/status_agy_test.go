@@ -28,12 +28,12 @@ func agyConvDir() string {
 }
 
 func TestStatusAntigravityFixRoundTitleNewestWins(t *testing.T) {
-	r := agyRig(t, "LEDGER-12")
+	r := agyRig(t, "PARSER-12")
 	testkit.Write(t, filepath.Join(r.fake, "agy.txt"), strings.Join([]string{
 		"ID SIZE MODIFIED STATUS TITLE",
-		"conv-impl-uuid 1.0 MB 2026-12-01 15:40 idle Implement Task LEDGER-12",
-		"conv-fix-uuid 1.0 MB 2026-12-01 15:46 active LEDGER-12 Fix Round 2",
-		"conv-other-uuid 1.0 MB 2026-12-01 15:47 active LEDGER-123 x",
+		"conv-impl-uuid 1.0 MB 2026-12-01 15:40 idle Implement Task PARSER-12",
+		"conv-fix-uuid 1.0 MB 2026-12-01 15:46 active PARSER-12 Fix Round 2",
+		"conv-other-uuid 1.0 MB 2026-12-01 15:47 active PARSER-123 x",
 	}, "\n")+"\n")
 	for id, age := range map[string]time.Duration{"conv-impl-uuid": 10 * time.Minute, "conv-fix-uuid": 0, "conv-other-uuid": 0} {
 		p := filepath.Join(agyConvDir(), id+".db")
@@ -43,7 +43,7 @@ func TestStatusAntigravityFixRoundTitleNewestWins(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// the LEDGER-123 conversation is newest but must not count; the fix round (fresh) wins over the old one
+	// the PARSER-123 conversation is newest but must not count; the fix round (fresh) wins over the old one
 	var out, errBuf bytes.Buffer
 	if code := executor.RunStatus([]string{r.taskDir}, &out, &errBuf); code != 0 {
 		t.Fatalf("exit %d", code)
@@ -51,11 +51,11 @@ func TestStatusAntigravityFixRoundTitleNewestWins(t *testing.T) {
 	if !strings.Contains(out.String(), "state: working (activity ") {
 		t.Errorf("want working, got:\n%s", out.String())
 	}
-	// only the unrelated LEDGER-123 conversation: unknown
-	testkit.Write(t, filepath.Join(r.fake, "agy.txt"), "ID SIZE MODIFIED STATUS TITLE\nconv-other-uuid 1.0 MB 2026-12-01 15:47 active LEDGER-123 x\n")
+	// only the unrelated PARSER-123 conversation: unknown
+	testkit.Write(t, filepath.Join(r.fake, "agy.txt"), "ID SIZE MODIFIED STATUS TITLE\nconv-other-uuid 1.0 MB 2026-12-01 15:47 active PARSER-123 x\n")
 	out.Reset()
 	executor.RunStatus([]string{r.taskDir}, &out, &errBuf)
-	if !strings.Contains(out.String(), "state: unknown: no antigravity conversation titled for task LEDGER-12") {
+	if !strings.Contains(out.String(), "state: unknown: no antigravity conversation titled for task PARSER-12") {
 		t.Errorf("want unknown, got:\n%s", out.String())
 	}
 }

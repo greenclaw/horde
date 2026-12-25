@@ -192,7 +192,7 @@ func planSettings(path string, want hooksSnippet) (settingsPlan, error) {
 // there that is horde's own (isHordeHook) is kept, later ones removed (a group left empty with them dropped), none adds
 // a group. A horde entry under any matcher that runs another path gets this binary's command and, without one, the
 // timeout, so no stale path fails on every event; in a group of another matcher it stays and adds nothing (the hooks
-// are idempotent: post-tool keeps one ledger row per tool_use_id). It reports whether settings changed.
+// are idempotent: post-tool marks a letter that is already taken no second time). It reports whether settings changed.
 func mergeHooks(settings map[string]any, want hooksSnippet) (bool, error) {
 	hooks := map[string]any{}
 	if h, ok := settings["hooks"]; ok {
