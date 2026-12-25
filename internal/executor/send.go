@@ -39,10 +39,12 @@ const (
 
 // How long a queued send is asked about. agent-deck watches a typed message for two minutes before it settles it.
 // SendBusyAfter and SendBusyCheckEvery govern when horde send may stop waiting on a working executor's mailbox letter.
+// SendAgyBusyAfter exceeds antigravityState's 2-minute window so working implies a db/wal write after the ring.
 var (
 	SendPollEvery      = time.Second
 	SendPollLimit      = 5 * time.Minute
 	SendBusyAfter      = 30 * time.Second
+	SendAgyBusyAfter   = 2*time.Minute + time.Second
 	SendBusyCheckEvery = 10 * time.Second
 	SendNow            = time.Now
 )
@@ -217,14 +219,14 @@ func runSend(args []string, stdout, stderr io.Writer, allowBusy bool) int {
 					opts.LinePrefix = launchLinePrefix(dir)
 				}
 			}
-			var busyCheck func(string) bool
+			var busyCheck func(string, time.Time) bool
 			if allowBusy && !pause {
-				taskID, fallbackPath := filepath.Base(dir), meta.Path
-				busyCheck = func(sendID string) bool {
+				taskID := filepath.Base(dir)
+				busyCheck = func(sendID string, ringAt time.Time) bool {
 					if !mail.RungByHorde(sendID) {
 						return false
 					}
-					if !sessionIsWorking(taskID, sess, fallbackPath) {
+					if !sessionIsWorking(taskID, sess, ringAt) {
 						return false
 					}
 					return mail.RungByHorde(sendID)
@@ -538,20 +540,36 @@ func findSendExecutor(dir string) (sendExecutor, error) {
 }
 
 // sessionIsWorking reads the executor's state anew using horde status's own state rules (including Antigravity).
-func sessionIsWorking(taskID string, sess deck.DeckSession, fallbackPath string) bool {
+// For Antigravity it also waits past SendAgyBusyAfter (>2m), refuses when AntigravityLimitNote reports an active
+// limit, and refuses when AntigravityActivityNote had to fall back to a guessed conversation (non-empty lookup note).
+func sessionIsWorking(taskID string, sess deck.DeckSession, ringAt time.Time) bool {
 	row, err := readStatusProfileRow(sess)
 	if err != nil {
 		return false
 	}
 	row = deck.SettleError(row, func() (StatusProfileRow, error) { return readStatusProfileRow(sess) })
 	if row.Path == "" {
-		row.Path = fallbackPath
+		row.Path = sess.Path
 	}
 	if row.Substate == "interactive-menu" {
 		return false
 	}
+	if row.Tool == "antigravity" {
+		if !time.Now().After(ringAt.Add(SendAgyBusyAfter)) {
+			return false
+		}
+		if limit, _ := AntigravityLimitNote(row); limit != "" {
+			return false
+		}
+		_, state := sessionState(taskID, row, nil)
+		if state != "working" {
+			return false
+		}
+		_, lk, err := AntigravityActivityNote(taskID, row)
+		return err == nil && lk.note == ""
+	}
 	_, state := sessionState(taskID, row, nil)
-	return state == "running" || state == "working"
+	return state == "running"
 }
 
 // sendAndProve delivers msg through the mailbox and asks mail.Status about it until the answer is final.
@@ -559,7 +577,7 @@ func sendAndProve(s deck.DeckSession, msg string) (result, sendID string, at tim
 	return sendAndProveOpts(s, msg, mail.SendOptions{}, nil)
 }
 
-func sendAndProveOpts(s deck.DeckSession, msg string, opts mail.SendOptions, busyCheck func(string) bool) (result, sendID string, at time.Time, proven bool) {
+func sendAndProveOpts(s deck.DeckSession, msg string, opts mail.SendOptions, busyCheck func(string, time.Time) bool) (result, sendID string, at time.Time, proven bool) {
 	asked := time.Now().Truncate(time.Second) // a transcript may keep whole seconds
 	sendID, err := mail.SendWithOptions(s, msg, "", opts)
 	if err != nil {
@@ -606,17 +624,17 @@ func sendDirectQueuedAndProve(s deck.DeckSession, msg string) (result, sendID st
 	return pollStatus(s.Profile, sendID, asked, deck.SendStatus, nil)
 }
 
-func pollStatus(profile, sendID string, asked time.Time, statusFn func(string, string) (deck.SendState, error), busyCheck func(string) bool) (result, id string, at time.Time, proven bool) {
+func pollStatus(profile, sendID string, asked time.Time, statusFn func(string, string) (deck.SendState, error), busyCheck func(string, time.Time) bool) (result, id string, at time.Time, proven bool) {
 	var submitted, nextBusyCheck time.Time
-	now := time.Now()
-	busyAt := now.Add(SendBusyAfter)
+	ringAt := time.Now()
+	busyAt := ringAt.Add(SendBusyAfter)
 	if !mail.IsMailID(sendID) {
 		busyCheck = nil
 	}
-	for deadline := now.Add(SendPollLimit); ; time.Sleep(SendPollEvery) {
+	for deadline := ringAt.Add(SendPollLimit); ; time.Sleep(SendPollEvery) {
 		st, err := statusFn(profile, sendID)
 		var exit *exec.ExitError
-		now = time.Now()
+		now := time.Now()
 		switch {
 		case err == nil && st.State == "landed":
 			if landed, perr := time.Parse(time.RFC3339, st.LandedAt); perr == nil && !landed.Before(asked) { // an earlier one is another message's
@@ -637,7 +655,7 @@ func pollStatus(profile, sendID string, asked time.Time, statusFn func(string, s
 				}
 				if busyCheck != nil && !st.Settled && !now.Before(busyAt) && (nextBusyCheck.IsZero() || !now.Before(nextBusyCheck)) {
 					nextBusyCheck = now.Add(SendBusyCheckEvery)
-					if busyCheck(sendID) {
+					if busyCheck(sendID, ringAt) {
 						return busyResult, sendID, submitted, false
 					}
 				}

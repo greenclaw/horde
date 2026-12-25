@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -16,10 +17,10 @@ import (
 
 func setBusyTimings(t *testing.T, poll, busyAfter, busyEvery, limit time.Duration) {
 	t.Helper()
-	op, oa, oe, ol := SendPollEvery, SendBusyAfter, SendBusyCheckEvery, SendPollLimit
-	SendPollEvery, SendBusyAfter, SendBusyCheckEvery, SendPollLimit = poll, busyAfter, busyEvery, limit
+	op, oa, oagy, oe, ol := SendPollEvery, SendBusyAfter, SendAgyBusyAfter, SendBusyCheckEvery, SendPollLimit
+	SendPollEvery, SendBusyAfter, SendAgyBusyAfter, SendBusyCheckEvery, SendPollLimit = poll, busyAfter, busyAfter, busyEvery, limit
 	t.Cleanup(func() {
-		SendPollEvery, SendBusyAfter, SendBusyCheckEvery, SendPollLimit = op, oa, oe, ol
+		SendPollEvery, SendBusyAfter, SendAgyBusyAfter, SendBusyCheckEvery, SendPollLimit = op, oa, oagy, oe, ol
 	})
 }
 
@@ -491,6 +492,97 @@ func TestSendBusyAntigravityDirect(t *testing.T) {
 
 	t.Run("idle keeps long wait and exits 1", func(t *testing.T) {
 		r := setupAgy(t, 10*time.Minute)
+		setBusyTimings(t, 10*time.Millisecond, 150*time.Millisecond, 50*time.Millisecond, 600*time.Millisecond)
+		start := time.Now()
+		code, _, errOut := r.sendBusy(r.taskDir, r.msg)
+		elapsed := time.Since(start)
+		if code != 1 || !strings.Contains(errOut, "uncertain: still submitted after") {
+			t.Fatalf("exit %d, err=%q, want 1 and uncertain: still submitted after", code, errOut)
+		}
+		if elapsed < 500*time.Millisecond {
+			t.Fatalf("elapsed = %s, expected long wait >= 600ms", elapsed)
+		}
+	})
+
+	t.Run("default agy wait blocks early exit inside 2m window", func(t *testing.T) {
+		r := setupAgy(t, 10*time.Second)
+		origAgy := SendAgyBusyAfter
+		setBusyTimings(t, 10*time.Millisecond, 150*time.Millisecond, 50*time.Millisecond, 600*time.Millisecond)
+		SendAgyBusyAfter = origAgy // leave at default > 2m
+		start := time.Now()
+		code, _, errOut := r.sendBusy(r.taskDir, r.msg)
+		elapsed := time.Since(start)
+		if code != 1 || !strings.Contains(errOut, "uncertain: still submitted after") {
+			t.Fatalf("exit %d, err=%q, want 1 and uncertain: still submitted after", code, errOut)
+		}
+		if elapsed < 500*time.Millisecond {
+			t.Fatalf("elapsed = %s, expected long wait >= 600ms", elapsed)
+		}
+	})
+
+	t.Run("active limit keeps long wait and exits 1", func(t *testing.T) {
+		r := setupAgy(t, 10*time.Second)
+		home := os.Getenv("HOME")
+		logDir := filepath.Join(home, ".gemini", "antigravity-cli", "log")
+		if err := os.MkdirAll(logDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		now := time.Now()
+		logName := "cli-" + now.Format("20060102_150405") + ".log"
+		ts := now.Format("0102 15:04:05.000000")
+		logText := "I" + ts + " 1 app.go:1] workspace=" + r.worktreePath() + "\n" +
+			"E" + ts + " 1 errorreport.go:1] RESOURCE_EXHAUSTED quota reached\n"
+		testkit.Write(t, filepath.Join(logDir, logName), logText)
+		setBusyTimings(t, 10*time.Millisecond, 150*time.Millisecond, 50*time.Millisecond, 600*time.Millisecond)
+		start := time.Now()
+		code, _, errOut := r.sendBusy(r.taskDir, r.msg)
+		elapsed := time.Since(start)
+		if code != 1 || !strings.Contains(errOut, "uncertain: still submitted after") {
+			t.Fatalf("exit %d, err=%q, want 1 and uncertain: still submitted after", code, errOut)
+		}
+		if elapsed < 500*time.Millisecond {
+			t.Fatalf("elapsed = %s, expected long wait >= 600ms", elapsed)
+		}
+	})
+
+	writeAgyIndex := func(t *testing.T, r *menuRig, convID, title string) {
+		t.Helper()
+		cliDir := filepath.Join(os.Getenv("HOME"), ".gemini", "antigravity-cli")
+		dbFile := filepath.Join(cliDir, "conversation_summaries.db")
+		sql := `CREATE TABLE conversation_summaries (conversation_id TEXT, title TEXT, workspace_uris TEXT, nesting_depth INTEGER);` +
+			`INSERT INTO conversation_summaries VALUES ('` + convID + `', '` + title + `', '["file://` + r.worktreePath() + `"]', 0);`
+		cmd := exec.Command("sqlite3", dbFile, sql)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("sqlite3: %v: %s", err, out)
+		}
+	}
+
+	t.Run("empty row path falls back to sess.Path", func(t *testing.T) {
+		r := setupAgy(t, 10*time.Second)
+		writeAgyIndex(t, r, "conv-agy-1", "Task MN-1")
+		// Drop both path and conversation_id from profile.json; all.json (sess.Path) still names the worktree.
+		r.setProfileRow(map[string]string{
+			"id": "sess-1", "tool": "antigravity", "status": "waiting", "status_source": "live", "tmux_session": "tm-1",
+		})
+		setBusyTimings(t, 10*time.Millisecond, 200*time.Millisecond, 50*time.Millisecond, 3*time.Second)
+		start := time.Now()
+		code, out, errOut := r.sendBusy(r.taskDir, r.msg)
+		elapsed := time.Since(start)
+		if code != 0 || !strings.Contains(out, busyResult) {
+			t.Fatalf("exit %d, out=%q err=%q, want 0 and %q", code, out, errOut, busyResult)
+		}
+		if elapsed >= 2500*time.Millisecond {
+			t.Fatalf("elapsed = %s, expected early exit before 3s limit", elapsed)
+		}
+	})
+
+	t.Run("untitled workspace guess keeps long wait and exits 1", func(t *testing.T) {
+		r := setupAgy(t, 10*time.Second)
+		writeAgyIndex(t, r, "conv-agy-1", "unrelated reviewer session")
+		r.setProfileRow(map[string]string{
+			"id": "sess-1", "tool": "antigravity", "status": "waiting", "status_source": "live",
+			"tmux_session": "tm-1", "path": r.worktreePath(),
+		})
 		setBusyTimings(t, 10*time.Millisecond, 150*time.Millisecond, 50*time.Millisecond, 600*time.Millisecond)
 		start := time.Now()
 		code, _, errOut := r.sendBusy(r.taskDir, r.msg)
