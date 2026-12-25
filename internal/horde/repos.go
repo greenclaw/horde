@@ -231,8 +231,9 @@ func beckRefreshOnce(r string, stdout, stderr io.Writer) (changed bool) {
 		}
 	}
 	p, err := beckPlanFirst(main, beckMode{configDirs: dirs, ownDirs: own})
-	if unsorted := beckUnsorted(""); errors.As(err, &unsorted) {
-		not("%v: the owner's %s sorts them", err, on)
+	var unsorted beckUnsorted
+	if errors.As(err, &unsorted) {
+		not("%v: %s", err, beckUnsortedHint(main, profileField(string(data), "Code dirs"), unsorted.names, on))
 		return false
 	} else if err != nil {
 		not("%v", err)
@@ -276,6 +277,40 @@ func beckRefreshOnce(r string, stdout, stderr io.Writer) (changed bool) {
 	}
 	fmt.Fprint(stdout, restarts)
 	return false
+}
+
+// beckUnsortedHint builds the tail of beckRefreshOnce's line for unsorted tracked top-level entries: first a
+// horde profile set "Code dirs" command (with --dir so it works from anywhere, or --value-file when the value holds a
+// backtick, quote or "$("), then the owner's horde dispatcher --on fallback. When profile set would refuse the value,
+// it names only the old way.
+func beckUnsortedHint(main, currentCode string, names []string, on string) string {
+	old := fmt.Sprintf("the owner's %s sorts them", on)
+	all := append(profileList(currentCode), names...)
+	if len(all) == 0 {
+		return old
+	}
+	for _, n := range names {
+		if !safeName(n) || strings.Trim(strings.TrimSpace(n), "`") != n {
+			return old
+		}
+	}
+	for _, e := range all {
+		if err := beckEntryCheck(e); err != nil {
+			return old
+		}
+	}
+	val := listValue(all)
+	if strings.ContainsAny(val, "\t\n\r"+joiners) || strings.ContainsFunc(val, hidden) || strings.HasPrefix(val, "TODO") || strings.EqualFold(val, "none") {
+		return old
+	}
+	if strings.ContainsAny(main, "\t\n\r"+joiners) || strings.ContainsFunc(main, hidden) {
+		return old
+	}
+	arg := beckQuote(val)
+	if strings.ContainsAny(val, "`'\"") || strings.Contains(val, "$(") {
+		arg = "--value-file <file>"
+	}
+	return fmt.Sprintf("horde profile set \"Code dirs\" %s --dir %s opens the owner's window (\"Open dirs\" for no product code); the owner's %s still sorts them", arg, beckQuote(main), on)
 }
 
 // beckDir is <data dir>/beck, symlinks resolved, as beckPlanFirst names it.

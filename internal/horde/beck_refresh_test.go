@@ -120,7 +120,11 @@ func TestInitAllSaysWhyADispatcherIsNotRefreshed(t *testing.T) {
 	testkit.Git(t, main, "add", "newfile")
 	before := testkit.Read(t, profile)
 	out := initAllOut(t)
-	if !strings.Contains(out, "dispatcher settings not refreshed: top-level entries in neither") || !strings.Contains(out, "newfile") || !strings.Contains(out, "horde dispatcher --on "+main) {
+	wantSet := `horde profile set "Code dirs" 'backend, *.go, newfile' --dir ` + beckQuote(main)
+	wantOn := "horde dispatcher --on " + beckQuote(main)
+	setIdx, onIdx := strings.Index(out, wantSet), strings.Index(out, wantOn)
+	if !strings.Contains(out, "dispatcher settings not refreshed: top-level entries in neither") || !strings.Contains(out, "newfile") ||
+		setIdx < 0 || onIdx < 0 || setIdx >= onIdx || !strings.Contains(out, "owner's window") || !strings.Contains(out, `"Open dirs"`) {
 		t.Errorf("unsorted entry: %s", out)
 	}
 	if testkit.Read(t, settings) != old || testkit.Read(t, profile) != before {
@@ -133,6 +137,99 @@ func TestInitAllSaysWhyADispatcherIsNotRefreshed(t *testing.T) {
 	testkit.Write(t, filepath.Join(main, ".claude", "settings.json"), `{"permissions":{"allow":["Edit"]}}`)
 	if out := initAllOut(t); !strings.Contains(out, "dispatcher settings not refreshed: ") || strings.Contains(out, "horde dispatcher --on") || testkit.Read(t, settings) != old {
 		t.Errorf("project settings: %s", out)
+	}
+}
+
+func TestBeckRefreshUnsortedLineCases(t *testing.T) {
+	main := "/repo/app"
+	on := "horde dispatcher --on " + beckQuote(main)
+	for _, c := range []struct {
+		name, main, code string
+		names            []string
+		want             string
+		notWant          []string
+	}{
+		{"one dir", main, "backend", []string{"newdir"}, `horde profile set "Code dirs" 'backend, newdir' --dir /repo/app`, nil},
+		{"two dirs", main, "backend, src", []string{"alpha", "beta"}, `horde profile set "Code dirs" 'backend, src, alpha, beta' --dir /repo/app`, nil},
+		{"space in name", main, "backend", []string{"my dir"}, `horde profile set "Code dirs" 'backend, my dir' --dir /repo/app`, nil},
+		{"space in main path", "/repo/my app", "backend", []string{"newdir"}, `horde profile set "Code dirs" 'backend, newdir' --dir '/repo/my app'`, nil},
+		{"empty code dirs", main, "", []string{"newdir"}, `horde profile set "Code dirs" newdir --dir /repo/app`, []string{", newdir"}},
+		{"none code dirs", main, "none", []string{"newdir"}, `horde profile set "Code dirs" newdir --dir /repo/app`, []string{", newdir", "none,"}},
+		{"backtick in name", main, "backend", []string{"a`id`b"}, `horde profile set "Code dirs" --value-file <file> --dir /repo/app`, []string{"a`id`b"}},
+		{"single quote in name", main, "backend", []string{"a'b"}, `horde profile set "Code dirs" --value-file <file> --dir /repo/app`, []string{"a'b"}},
+		{"double quote in name", main, "backend", []string{`a"b`}, `horde profile set "Code dirs" --value-file <file> --dir /repo/app`, []string{`a"b`}},
+		{"cmd sub in name", main, "backend", []string{"$(id)"}, `horde profile set "Code dirs" --value-file <file> --dir /repo/app`, []string{"$(id)"}},
+		{"leading backtick in name", main, "backend", []string{"`newdir`"}, "the owner's " + on + " sorts them", []string{"horde profile set"}},
+		{"newline in name", main, "backend", []string{"a\nb"}, "the owner's " + on + " sorts them", []string{"horde profile set"}},
+		{"comma in name", main, "backend", []string{"a,b"}, "the owner's " + on + " sorts them", []string{"horde profile set"}},
+		{"glob in new name", main, "backend", []string{"a*"}, "the owner's " + on + " sorts them", []string{"horde profile set"}},
+		{"todo-only empty code dirs", main, "", []string{"TODOdir"}, `horde profile set "Code dirs" --value-file <file> --dir /repo/app`, []string{"`TODOdir`"}},
+		{"none as only new name", main, "", []string{"none"}, "the owner's " + on + " sorts them", []string{"horde profile set"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			caseOn := "horde dispatcher --on " + beckQuote(c.main)
+			got := beckUnsortedHint(c.main, c.code, c.names, caseOn)
+			if strings.ContainsAny(got, "\n\r") {
+				t.Errorf("multi-line hint: %q", got)
+			}
+			if !strings.Contains(got, c.want) {
+				t.Errorf("got %q, want substring %q", got, c.want)
+			}
+			for _, bad := range c.notWant {
+				if strings.Contains(got, bad) {
+					t.Errorf("got %q, must not contain %q", got, bad)
+				}
+			}
+			if strings.Contains(got, "horde profile set") {
+				if setIdx, onIdx := strings.Index(got, "horde profile set"), strings.Index(got, caseOn); setIdx >= onIdx {
+					t.Errorf("profile set must come before dispatcher --on: %q", got)
+				}
+				if !strings.Contains(got, "owner's window") || !strings.Contains(got, `"Open dirs"`) {
+					t.Errorf("missing window or Open dirs note: %q", got)
+				}
+			}
+		})
+	}
+}
+
+func TestInitAllUnsortedCommandRunsProfileSet(t *testing.T) {
+	f, _, main, profile := windowRepo(t, beckOnKeys)
+	if c, out, e := runCmd("init", main); c != 0 {
+		t.Fatal(c, out, e)
+	}
+	if _, err := beckPrepare(main, false, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(main, "newdir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, filepath.Join(main, "newdir", "a.go"), "package newdir\n")
+	testkit.Git(t, main, "add", "newdir")
+	// Add a second unsorted dir with a space and confirm the exact suggested value works via profile set --dir
+	if err := os.Mkdir(filepath.Join(main, "my dir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, filepath.Join(main, "my dir", "b.go"), "package mydir\n")
+	testkit.Git(t, main, "add", "my dir")
+	out := initAllOut(t)
+	wantVal := "backend, *.go, my dir, newdir"
+	wantCmd := `horde profile set "Code dirs" ` + beckQuote(wantVal) + " --dir " + beckQuote(main)
+	if !strings.Contains(out, wantCmd) {
+		t.Fatalf("output lacks %q:\n%s", wantCmd, out)
+	}
+	// Run profile set with the exact value and --dir from an unrelated working directory (caller's own repo too).
+	t.Chdir(t.TempDir())
+	t.Setenv(beckRepoEnv, main)
+	code, setOut := profileSet(main, "Code dirs", wantVal)
+	if code != 0 || f.asked() == "" {
+		t.Fatalf("profile set failed: exit %d: %s (asked %q)", code, setOut, f.asked())
+	}
+	if got := profileField(testkit.Read(t, profile), "Code dirs"); got != wantVal {
+		t.Errorf("Code dirs = %q, want %q", got, wantVal)
+	}
+	// After accepting the suggested command, init --all is silent on the dispatcher.
+	if after := initAllOut(t); strings.Contains(after, "dispatcher settings not refreshed") {
+		t.Errorf("still not refreshed after profile set: %s", after)
 	}
 }
 
