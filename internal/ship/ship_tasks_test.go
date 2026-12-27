@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -597,6 +598,98 @@ func TestShipTasksPushFailAfterLandNamesDeleteCommand(t *testing.T) {
 		t.Fatalf("integration branch should remain on origin (words only, no deletion); stderr:\n%s", stderr)
 	}
 	for _, want := range []string{"may stand on origin", "git push origin --delete refs/heads/" + branch} {
+		if !strings.Contains(stderr, want) {
+			t.Fatalf("stderr missing %q:\n%s", want, stderr)
+		}
+	}
+}
+
+func TestShipTasksPRListErrorAfterCreateRetriesAndGuides(t *testing.T) {
+	t.Run("exhausted", func(t *testing.T) {
+		r := newShipTasksRig(t, "echo DONE")
+		a, b := r.task("A", "a1.txt", "a\n"), r.task("B", "b1.txt", "b\n")
+		t.Setenv("FAKE_PR_LIST_FAIL_AFTER_CREATE", "1")
+		sleeps := noShipSleep(t)
+
+		code, stdout, stderr := runShip("--tasks", a.dir, b.dir)
+		if code != 1 {
+			t.Fatalf("exit=%d stdout=%q stderr=%q (want exit 1)", code, stdout, stderr)
+		}
+		branch := strings.TrimSpace(testkit.Read(t, filepath.Join(r.fake, "pr7.branch")))
+		head := r.originRef("refs/heads/" + branch)
+		wantCmd := "horde ship --tasks " + a.dir + " " + b.dir + " <pr> --review <file> --head " + head
+		for _, want := range []string{branch, "network error", "do not build again", wantCmd} {
+			if !strings.Contains(stderr, want) {
+				t.Fatalf("stderr missing %q:\n%s", want, stderr)
+			}
+		}
+		if *sleeps != openPRRetries {
+			t.Fatalf("sleeps=%d, want %d", *sleeps, openPRRetries)
+		}
+	})
+
+	t.Run("transient then succeeds", func(t *testing.T) {
+		r := newShipTasksRig(t, "echo DONE")
+		a, b := r.task("A", "a1.txt", "a\n"), r.task("B", "b1.txt", "b\n")
+		ghOverride := "if [ \"$1 $2\" = \"pr list\" ] && [ -e \"$FAKE/create_ran\" ] && [ ! -e \"$FAKE/list_failed_once\" ]; then\n" +
+			"  : > \"$FAKE/list_failed_once\"; echo 'network error' >&2; exit 1\n" +
+			"fi\n" + shipTasksFakeGH
+		testkit.Executable(t, filepath.Join(r.bin, "gh"), "#!/bin/sh\n"+ghOverride)
+		sleeps := noShipSleep(t)
+
+		code, stdout, stderr := runShip("--tasks", a.dir, b.dir)
+		if code != 0 || !strings.Contains(stdout, "integration pull request pr:#7 at ") {
+			t.Fatalf("exit=%d stdout=%q stderr=%q (want exit 0 with integration pull request pr:#7)", code, stdout, stderr)
+		}
+		if *sleeps != 1 {
+			t.Fatalf("sleeps=%d, want 1", *sleeps)
+		}
+	})
+}
+
+func TestShipTasksSignalDuringPRLagExits130AndKeepsBranch(t *testing.T) {
+	r := newShipTasksRig(t, "echo DONE")
+	a, b := r.task("A", "a1.txt", "a\n"), r.task("B", "b1.txt", "b\n")
+	t.Setenv("FAKE_PR_LIST_LAG_AFTER_CREATE", "always")
+	old := ShipSleep
+	ShipSleep = func(time.Duration) { _ = syscall.Kill(os.Getpid(), syscall.SIGTERM) }
+	t.Cleanup(func() { ShipSleep = old })
+
+	code, stdout, stderr := runShip("--tasks", a.dir, b.dir)
+	if code != 130 {
+		t.Fatalf("exit=%d stdout=%q stderr=%q (want exit 130)", code, stdout, stderr)
+	}
+	branch := strings.TrimSpace(testkit.Read(t, filepath.Join(r.fake, "pr7.branch")))
+	if !strings.Contains(stderr, "interrupted") || !strings.Contains(stderr, branch) {
+		t.Fatalf("stderr missing interrupted or branch %q:\n%s", branch, stderr)
+	}
+	if strings.Contains(stderr, "was pushed and deleted again") {
+		t.Fatalf("stderr claimed branch was deleted:\n%s", stderr)
+	}
+	if got := r.originRef("refs/heads/" + branch); got == "" {
+		t.Fatalf("integration branch %s was deleted from origin", branch)
+	}
+}
+
+func TestShipOpenCreateFailWithMergedPRDoesNotSayNothingWasRun(t *testing.T) {
+	r := newShipTasksRig(t, "echo DONE")
+	a := r.task("A", "a1.txt", "a\n")
+	t.Setenv("FAKE_CREATE_FAIL_AFTER_OPEN", "1")
+	ghOverride := strings.Replace(shipTasksFakeGH,
+		`printf '%s' "$head" > "$FAKE/pr$n.branch"`,
+		`printf '%s' "$head" > "$FAKE/pr$n.branch"; echo MERGED > "$FAKE/pr$n.state"`,
+		1,
+	)
+	testkit.Executable(t, filepath.Join(r.bin, "gh"), "#!/bin/sh\n"+ghOverride)
+
+	code, stdout, stderr := runShip(a.dir)
+	if code != 1 {
+		t.Fatalf("exit=%d stdout=%q stderr=%q (want exit 1)", code, stdout, stderr)
+	}
+	if strings.Contains(stdout, "not accepted, nothing was run") {
+		t.Fatalf("stdout falsely said nothing was run after push:\n%s", stdout)
+	}
+	for _, want := range []string{"task/A", "EOF", "already merged as pr:#7"} {
 		if !strings.Contains(stderr, want) {
 			t.Fatalf("stderr missing %q:\n%s", want, stderr)
 		}
