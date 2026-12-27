@@ -686,9 +686,7 @@ func TestLaunchDuplicateSessionMarksOwnerNoteForDispatcher(t *testing.T) {
 
 func TestLaunchCleanupNoteAtEndAndCustomBranchPrefix(t *testing.T) {
 	f, main, task := launchRepo(t)
-	cfg := filepath.Join(f.dir, "config.toml")
-	testkit.Write(t, cfg, "[worktree]\nbranch_prefix = \"me/\"\n")
-	t.Setenv("FAKE_CFG", cfg)
+	f.config("[worktree]\nbranch_prefix = \"me/\"\n")
 	t.Setenv("FAKE_BRANCH", "me/task/T1")
 	t.Setenv("FAKE_TR_MODE", "empty")
 	t.Setenv(beckRepoEnv, main)
