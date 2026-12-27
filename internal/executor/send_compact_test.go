@@ -353,3 +353,88 @@ func TestStatusContextAfterCompaction(t *testing.T) {
 		}
 	}
 }
+
+func TestLookAgainRefusesStoppedSession(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		commit bool
+		args   []string
+	}{
+		{name: "same head"},
+		{name: "moved head with anyway", commit: true, args: []string{anywayFlag}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newCompactRig(t, "claude", "opus", usageLine(250000))
+			stopped, err := json.Marshal([]map[string]string{{
+				"id":              "sess-1",
+				"tool":            "claude",
+				"status":          "stopped",
+				"status_source":   "live",
+				"tmux_session":    "tm-1",
+				"model":           "opus",
+				"transcript_path": r.transcript,
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			testkit.Write(t, filepath.Join(r.fake, "stopped.json"), string(stopped))
+			extra := `cp "$FAKE/stopped.json" "$FAKE/profile.json"`
+			var newHead string
+			var tree string
+			if tc.commit {
+				wt := testkit.Git(t, filepath.Dir(r.taskDir), "worktree", "list", "--porcelain")
+				i := strings.LastIndex(wt, "worktree ")
+				tree, _, _ = strings.Cut(wt[i+len("worktree "):], "\n")
+				extra += "\n" + fmt.Sprintf("git -C '%s' -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m during-compaction", tree)
+			}
+			r.onCompact(extra)
+
+			round := r.round(1, "- [review] fix it\n")
+			args := append([]string{r.taskDir, round}, tc.args...)
+			code, errOut := r.send(args...)
+			if r.sent() || code == 0 {
+				t.Fatalf("lookAgain let send proceed to stopped session after /compact (exit=%d, sent=%v, stderr=%q)", code, r.sent(), errOut)
+			}
+			if !strings.Contains(errOut, "not live") {
+				t.Fatalf("expected not live refusal, got stderr=%q", errOut)
+			}
+			if tc.commit {
+				newHead = testkit.Git(t, tree, "rev-parse", "HEAD")
+				if after := testkit.Read(t, filepath.Join(r.taskDir, "status.json")); strings.Contains(after, newHead) {
+					t.Fatalf("status.json updated to new head %s on stopped-session refusal:\n%s", newHead, after)
+				}
+			}
+		})
+	}
+}
+
+func TestLookAgainRefusesChangedSession(t *testing.T) {
+	r := newCompactRig(t, "claude", "opus", usageLine(250000))
+	var all []map[string]string
+	if err := json.Unmarshal([]byte(testkit.Read(t, filepath.Join(r.fake, "all.json"))), &all); err != nil {
+		t.Fatal(err)
+	}
+	all[0]["id"] = "sess-2"
+	newAll, _ := json.Marshal(all)
+	newProf, _ := json.Marshal([]map[string]string{{
+		"id":              "sess-2",
+		"tool":            "claude",
+		"status":          "waiting",
+		"status_source":   "live",
+		"tmux_session":    "tm-2",
+		"model":           "opus",
+		"transcript_path": r.transcript,
+	}})
+	testkit.Write(t, filepath.Join(r.fake, "all2.json"), string(newAll))
+	testkit.Write(t, filepath.Join(r.fake, "profile2.json"), string(newProf))
+	r.onCompact(`cp "$FAKE/all2.json" "$FAKE/all.json" && cp "$FAKE/profile2.json" "$FAKE/profile.json"`)
+
+	round := r.round(1, "- [review] fix it\n")
+	code, errOut := r.send(r.taskDir, round)
+	if r.sent() || code == 0 {
+		t.Fatalf("lookAgain sent to old session after another session took the tree (exit=%d, sent=%v, stderr=%q)", code, r.sent(), errOut)
+	}
+	if !strings.Contains(errOut, "session changed") || !strings.Contains(errOut, "sess-1") || !strings.Contains(errOut, "sess-2") {
+		t.Fatalf("expected session changed refusal naming sess-1 and sess-2, got stderr=%q", errOut)
+	}
+}

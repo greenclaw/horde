@@ -193,3 +193,128 @@ func TestStopGaveUpRecordsTreeAndSession(t *testing.T) {
 		}
 	})
 }
+
+func TestLaunchTaskPathWithSpace(t *testing.T) {
+	parent := t.TempDir()
+	mainDir := filepath.Join(parent, "my repo")
+	otherDir := filepath.Join(parent, "other")
+	taskDir := filepath.Join(mainDir, ".horde", "tasks", "T1")
+	task2Dir := filepath.Join(mainDir, ".horde", "tasks", "T2")
+	otherTaskDir := filepath.Join(otherDir, ".horde", "tasks", "T1")
+	for _, d := range []string{taskDir, task2Dir, otherTaskDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		testkit.Write(t, filepath.Join(d, "brief.md"), "# Task "+filepath.Base(d)+"\n")
+	}
+	brief := filepath.Join(taskDir, "brief.md")
+	brief2 := filepath.Join(task2Dir, "brief.md")
+	otherBrief := filepath.Join(otherTaskDir, "brief.md")
+	t.Setenv("HOME", parent)
+	tilde := "~/my repo/.horde/tasks/T1/brief.md"
+
+	cases := []struct {
+		name string
+		text string
+		want bool
+	}{
+		{"space in path", "Task T1: implement. Brief: " + brief, true},
+		{"space in markdown link", "Task T1: implement. Brief: [x](" + brief + ")", true},
+		{"newline in link text", "Task T1: implement. Brief: [the\nbrief](" + brief + ")", true},
+		{"Brief: in link text", "Task T1: implement. Brief: [Brief: T1](" + brief + ")", true},
+		{"Brief: in link text then second Brief:", "Task T1: implement. Brief: [Brief: T1](/docs/a.md) Brief: " + brief, true},
+		{"space in quoted path", `Task T1: implement. Brief: "` + brief + `"`, true},
+		{"space in brackets", "Task T1: implement. Brief: [" + brief + "]", true},
+		{"space in underscore emphasis", "Task T1: implement. Brief: _" + brief + "_", true},
+		{"space in tilde path", "Task T1: implement. Brief: " + tilde, true},
+		{"angle-bracketed relative path", "Task T1: implement. Brief: <.horde/tasks/T1/brief.md>", true},
+		{"angle-bracketed tilde path", "Task T1: implement. Brief: <" + tilde + ">", true},
+		{"sentence with slash before relative path", "Task T1: implement. Brief: read docs/a.md, then .horde/tasks/T1/brief.md", false},
+		{"newline after Brief:", "Task T1: implement. Brief:\n" + brief, true},
+		{"newline inside path after Brief:", "Task T1: implement. Brief: /docs/a.md\n" + brief, false},
+		{"two Brief: labels on one line", "Task T1: implement. Brief: /docs/a.md Brief: " + brief, true},
+		{"other repo T1 then main T1 stops at first match", "Task T1: implement. Brief: " + otherBrief + "\nBrief: " + brief, false},
+		{"spaced bogus path then main T1 line", "Task T1: implement. Brief: /docs/a.md, context " + otherBrief + "\nBrief: " + brief, true},
+		{"parens in bogus path then main T1 line", "Task T1: implement. Brief: /src/app(old)/.horde/tasks/T1/brief.md\nBrief: " + brief, true},
+		{"T2 and T1 same line then main T1 line", "Task T1: implement. Brief: " + brief2 + " Context: " + brief + "\nBrief: " + brief, true},
+		{"two briefs T2 then T1 same line", "Task T1: implement. Brief: " + brief2 + " Context: " + brief, false},
+		{"two briefs T2 line then T1 line", "Task T1: implement. Brief: " + brief2 + "\nBrief: " + brief, true},
+		{"two briefs T1 then T2", "Task T1: implement. Brief: " + brief + "\nBrief: " + brief2, true},
+	}
+	for _, c := range cases {
+		got, ok := launchTask(c.text, mainDir)
+		if ok != c.want || (ok && got != taskDir) {
+			t.Errorf("%s: got (%q, %v), want ok=%v", c.name, got, ok, c.want)
+		}
+	}
+}
+
+func TestStopNothingCommittedOriginPrefixBase(t *testing.T) {
+	testkit.FbHome(t)
+	mainDir, taskDir := testkit.TaskFixture(t)
+	wt := filepath.Join(filepath.Dir(mainDir), "wt")
+	base := testkit.Git(t, wt, "rev-parse", "HEAD")
+
+	origin := filepath.Join(t.TempDir(), "origin.git")
+	testkit.Git(t, mainDir, "init", "--bare", "-q", "-b", "main", origin)
+	testkit.Git(t, mainDir, "remote", "add", "origin", origin)
+	testkit.Git(t, mainDir, "commit", "-q", "--allow-empty", "-m", "main moved")
+	testkit.Git(t, mainDir, "push", "-q", "origin", "main")
+	testkit.Git(t, wt, "merge", "-q", "--ff-only", "origin/main")
+	testkit.Write(t, filepath.Join(wt, "new.go"), "package p\n")
+
+	brief := filepath.Join(taskDir, "brief.md")
+	testkit.Write(t, brief, "# Task T1: test\nBase: origin/main @ "+base[:7]+"\n## Run config\nMode: session\nMethodology: dev\n")
+	testkit.Write(t, filepath.Join(taskDir, "report.json"), `{"task_id": "T1", "status": "success", "summary": "done",
+ "decisions_made": [], "deviations": [], "shared_file_requests": [], "residual_risk": [], "lessons": []}`)
+
+	_, out := hookRun(t, "stop", testkit.StopEvent(mainDir, testkit.ExecTranscript(t, mainDir), testkit.Claim, map[string]any{"cwd": wt}))
+	if !strings.Contains(out, "nothing committed") {
+		t.Fatalf("stop hook allowed fast-forwarded origin/main claim with uncommitted work: got %q", out)
+	}
+}
+
+func TestStopCheckDirtyOnGitStatusStderrWarning(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can read chmod 000 directories")
+	}
+	testkit.FbHome(t)
+	mainDir, taskDir := testkit.TaskFixture(t)
+	wt := filepath.Join(filepath.Dir(mainDir), "wt")
+	testkit.Git(t, wt, "commit", "-q", "--allow-empty", "-m", "work")
+
+	unreadable := filepath.Join(wt, "unreadable")
+	if err := os.Mkdir(unreadable, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(unreadable, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(unreadable, 0o755) })
+
+	testkit.Write(t, filepath.Join(taskDir, "report.json"), `{"task_id": "T1", "status": "success", "summary": "done",
+ "decisions_made": [], "deviations": [], "shared_file_requests": [], "residual_risk": [], "lessons": []}`)
+	_, out := hookRun(t, "stop", testkit.StopEvent(mainDir, testkit.ExecTranscript(t, mainDir), testkit.Claim, map[string]any{"cwd": wt}))
+	if out != "" {
+		t.Fatalf("expected stop hook to pass and record dirty=true, got block: %s", out)
+	}
+	sc, ok := readStopCheck(t, taskDir)
+	if !ok {
+		t.Fatal("stop-check.json not written")
+	}
+	if !sc.Dirty {
+		t.Fatalf("stop-check recorded dirty=false despite git status warning on stderr: %+v", sc)
+	}
+}
+
+func TestStopNothingCommittedIgnoresBaseOutsideHeader(t *testing.T) {
+	mainDir, taskDir := testkit.TaskFixture(t)
+	wt := filepath.Join(filepath.Dir(mainDir), "wt")
+	head := testkit.Git(t, wt, "rev-parse", "HEAD")
+	testkit.Write(t, filepath.Join(wt, "new.go"), "package p\n")
+	testkit.Write(t, filepath.Join(taskDir, "brief.md"), "# Task T1: test\n\n## Run config\nMode: session\nMethodology: dev\n\n## Context\nPrevious: Base: main @ "+head[:7]+"\n")
+
+	if probs := nothingCommitted(taskDir, wt, head); len(probs) != 0 {
+		t.Fatalf("nothingCommitted read Base sha from body instead of header: %v", probs)
+	}
+}

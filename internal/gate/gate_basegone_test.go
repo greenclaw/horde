@@ -1,10 +1,13 @@
 package gate
 
 import (
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/greenclaw/horde/internal/repo"
+	"github.com/greenclaw/horde/internal/report"
 	"github.com/greenclaw/horde/internal/testkit"
 )
 
@@ -97,6 +100,62 @@ func TestGateBaseOriginPrefixIsNotGone(t *testing.T) {
 	}
 	if strings.Contains(out.String(), "base: ") {
 		t.Errorf("a note for a live branch:\n%s", out)
+	}
+}
+
+// A Base line written origin/<branch> strips origin/ for rangeStart, baseCheck and regenHead instead of fetching
+// refs/heads/origin/<branch> or comparing against origin/origin/<branch>.
+func TestGateBaseOriginPrefixStripped(t *testing.T) {
+	g, out, _ := proseRig(t, "session")
+	main := filepath.Dir(filepath.Dir(filepath.Dir(g.dir)))
+	bare := filepath.Join(t.TempDir(), "origin.git")
+	testkit.Git(t, main, "clone", "-q", "--bare", main, bare)
+	testkit.Git(t, main, "remote", "add", "origin", bare)
+	testkit.Git(t, main, "fetch", "-q", "origin")
+	g.branch = "origin/main"
+
+	if ref, need, err := g.baseCheck(); err != nil || ref != "origin/main" || !need.none() {
+		t.Errorf("baseCheck: ref=%q need=%+v err=%v", ref, need, err)
+	}
+	wantStart := testkit.Git(t, main, "merge-base", g.head, "refs/remotes/origin/main")
+	if got := g.rangeStart(); got != wantStart || strings.Contains(out.String(), "warning:") {
+		t.Errorf("rangeStart: got %s want %s\n%s", got, wantStart, out)
+	}
+
+	// regenHead accepts rec.Ref "origin/main" for a real conflicting regenerated merge on Base: origin/main @ <sha>,
+	// and names "origin/main" (not origin/origin/main) on mismatch.
+	testkit.Write(t, filepath.Join(main, ".horde", "profile.md"), "Regenerable: gen.txt -> true\n")
+	testkit.Write(t, filepath.Join(g.dir, "brief.md"), "# Task T: regen\nBase: origin/main @ "+g.base+"\n")
+	testkit.Write(t, filepath.Join(main, "gen.txt"), "base-side\n")
+	testkit.Git(t, main, "add", "gen.txt")
+	testkit.Git(t, main, "commit", "-q", "-m", "main gen")
+	testkit.Git(t, main, "push", "-q", "origin", "main")
+	testkit.Git(t, main, "fetch", "-q", "origin")
+	testkit.Write(t, filepath.Join(g.tree, "gen.txt"), "task-side\n")
+	testkit.Git(t, g.tree, "add", "gen.txt")
+	testkit.Git(t, g.tree, "commit", "-q", "-m", "task gen")
+	from := testkit.Git(t, g.tree, "rev-parse", "HEAD")
+	if out, err := exec.Command("git", "-C", g.tree, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "merge.ff=false", "merge", "-q", "--no-commit", "refs/remotes/origin/main").CombinedOutput(); err == nil {
+		t.Fatalf("expected merge conflict in gen.txt: %s", out)
+	} else if !strings.Contains(string(out), "CONFLICT") {
+		t.Fatalf("merge failed unexpectedly: %v\n%s", err, out)
+	}
+	testkit.Write(t, filepath.Join(g.tree, "gen.txt"), "base-side\ntask-side\n")
+	testkit.Git(t, g.tree, "add", "gen.txt")
+	testkit.Git(t, g.tree, "commit", "-q", "--no-edit", "-m", "regen merge")
+	to := testkit.Git(t, g.tree, "rev-parse", "HEAD")
+	if p := testkit.Git(t, g.tree, "log", "-1", "--format=%P", to); len(strings.Fields(p)) != 2 {
+		t.Fatalf("to %s is not a merge commit: parents=%q", to, p)
+	}
+	testkit.Write(t, filepath.Join(g.dir, "regen.json"), testkit.JsonLine(t, RegenRecord{From: from, To: to, Path: "gen.txt", Ref: "origin/main"}))
+	sc := report.StopCheck{OK: true, Head: from, Tree: g.tree}
+	if got, err := regenHead(g.dir, sc, func() repo.Base { return repo.Base{Name: "origin/main"} }); err != nil || got != to {
+		t.Errorf("regenHead(origin/main) = (%q, %v), want (%q, nil)", got, err, to)
+	}
+	testkit.Write(t, filepath.Join(g.dir, "regen.json"), testkit.JsonLine(t, RegenRecord{From: from, To: to, Path: "gen.txt", Ref: "origin/other"}))
+	_, err := regenHead(g.dir, sc, func() repo.Base { return repo.Base{Name: "origin/main", Err: errBaseUnresolved} })
+	if err == nil || !strings.Contains(err.Error(), "not origin/main,") {
+		t.Errorf("regenHead mismatch error: %v", err)
 	}
 }
 

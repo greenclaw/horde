@@ -215,10 +215,7 @@ func readsSaved(saved map[string]savedRead, path, text string, headers []string)
 
 // isGraphLog reports whether a command accepted by readsRange is git log with --graph before --.
 func isGraphLog(cmd string) bool {
-	f := strings.Fields(cmd)
-	for i := range f {
-		f[i] = repo.Unquote(f[i])
-	}
+	f := shellWords(cmd)
 	if len(f) > 3 && f[0] == "git" && f[1] == "-C" {
 		f = append([]string{"git"}, f[3:]...)
 	}
@@ -312,17 +309,119 @@ func relTo(real, p string) string {
 	return ""
 }
 
-// gitWords are the words of cmd, one plain git command (git -C <tree> made plain git); nil for a pipe or a second
-// command, which may cut the output.
+// readQuoted reads one '...' or "..." segment starting at cmd[*i] (inside double quotes only \" and \\ are unescaped).
+func readQuoted(cmd string, i *int) (string, bool) {
+	if cmd[*i] == '\'' {
+		*i++
+		start := *i
+		end := strings.IndexByte(cmd[start:], '\'')
+		if end < 0 {
+			return "", false
+		}
+		*i = start + end + 1
+		return cmd[start : start+end], true
+	}
+	*i++
+	var b strings.Builder
+	for *i < len(cmd) {
+		switch cmd[*i] {
+		case '\\':
+			if *i+1 >= len(cmd) || cmd[*i+1] != '"' && cmd[*i+1] != '\\' {
+				return "", false
+			}
+			b.WriteByte(cmd[*i+1])
+			*i += 2
+		case '"':
+			*i++
+			return b.String(), true
+		default:
+			b.WriteByte(cmd[*i])
+			*i++
+		}
+	}
+	return "", false
+}
+
+// allowedMixedPrefix reports whether a bare prefix before a quoted segment is a git long option value
+// (--name=[sub:]<quoted>) or short option value (-S<quoted>).
+func allowedMixedPrefix(p string) bool {
+	if strings.HasPrefix(p, "--") {
+		name, _, ok := strings.Cut(p[2:], "=")
+		return ok && name != ""
+	}
+	return len(p) == 2 && p[0] == '-' && (p[1] >= 'A' && p[1] <= 'Z' || p[1] >= 'a' && p[1] <= 'z')
+}
+
+// shellWords splits cmd on ASCII whitespace, keeping a single whole-word '...' or "..." segment together (inside
+// double quotes only \" and \\ are unescaped), accepting --flag=[sub:]<quoted> and -X<quoted> before --, and
+// allowing bare/quoted segments in pathspecs after --. It returns nil on an unclosed quote, a backslash outside
+// quotes or before any other byte inside double quotes, or any other word mixing quoted and bare parts.
+func shellWords(cmd string) []string {
+	isSpace := func(c byte) bool { return c == ' ' || c == '\t' || c == '\r' || c == '\n' }
+	var words []string
+	afterDashDash := false
+	for i := 0; i < len(cmd); {
+		for i < len(cmd) && isSpace(cmd[i]) {
+			i++
+		}
+		if i == len(cmd) {
+			break
+		}
+		if afterDashDash {
+			var b strings.Builder
+			for i < len(cmd) && !isSpace(cmd[i]) {
+				switch cmd[i] {
+				case '\\':
+					return nil
+				case '\'', '"':
+					q, ok := readQuoted(cmd, &i)
+					if !ok {
+						return nil
+					}
+					b.WriteString(q)
+				default:
+					b.WriteByte(cmd[i])
+					i++
+				}
+			}
+			words = append(words, b.String())
+			continue
+		}
+		start := i
+		for i < len(cmd) && !isSpace(cmd[i]) && cmd[i] != '\'' && cmd[i] != '"' && cmd[i] != '\\' {
+			i++
+		}
+		if i < len(cmd) && cmd[i] == '\\' {
+			return nil
+		}
+		prefix := cmd[start:i]
+		if i == len(cmd) || isSpace(cmd[i]) {
+			if prefix == "--" {
+				afterDashDash = true
+			}
+			words = append(words, prefix)
+			continue
+		}
+		if prefix != "" && !allowedMixedPrefix(prefix) {
+			return nil
+		}
+		quoted, ok := readQuoted(cmd, &i)
+		if !ok || i < len(cmd) && !isSpace(cmd[i]) {
+			return nil
+		}
+		words = append(words, prefix+quoted)
+	}
+	return words
+}
+
+// gitWords are the words of cmd, one plain git command (git -C <tree> made plain git); nil for a pipe, a second
+// command, or quoting shellWords rejects.
 func gitWords(cmd string, trees []string) []string {
 	cmd = strings.ReplaceAll(cmd, " 2>&1", "") // stderr joined to the output cuts nothing
-	if strings.ContainsAny(cmd, "|;&<>`$\n") {
+	if strings.ContainsAny(cmd, "|;&<>`$\r\n") {
 		return nil
 	}
-	f := strings.Fields(cmd)
-	for i := range f {
-		f[i] = repo.Unquote(f[i])
-	}
+	f := shellWords(cmd)
 	if len(f) > 3 && f[0] == "git" && f[1] == "-C" && slices.Contains(trees, filepath.Clean(f[2])) {
 		f = append([]string{"git"}, f[3:]...)
 	}

@@ -50,7 +50,8 @@ func ParseBrief(path string) (BriefInfo, error) {
 		return b, err
 	}
 	section := ""
-	if m := BaseRe.FindStringSubmatch(string(data)); m != nil {
+	header, _, _ := strings.Cut(string(data), "\n## ")
+	if m := BaseRe.FindStringSubmatch(header); m != nil {
 		b.Base = m[1]
 	}
 	for _, line := range strings.Split(string(data), "\n") {

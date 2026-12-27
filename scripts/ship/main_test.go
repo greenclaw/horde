@@ -1105,15 +1105,98 @@ func TestConflictOfAnotherHeadBeforeTheTestsIsNoAnswer(t *testing.T) {
 	}
 }
 
-// The base moved while the checks ran: the conflict ends the wait at the poll that sees it.
+// The base moved while the checks ran: the conflict ends the wait at the poll that sees it twice.
 func TestConflictDuringTheWaitStopsIt(t *testing.T) {
 	r := newRig(t)
 	t.Setenv("FAKE_MERGEABLE", "MERGEABLE MERGEABLE MERGEABLE CONFLICTING") // the first is read before the tests
 	r.checks(`[{"name":"a","state":"PENDING","bucket":"pending"}]`)
 	r.do(3, "PR CONFLICTS WITH BASE")
-	if r.count("gh pr merge") != 0 || r.count("gh pr checks") != 2 || len(r.sleeps) != 2 {
+	if r.count("gh pr merge") != 0 || r.count("gh pr checks") != 2 || len(r.sleeps) != 3 {
 		t.Errorf("sleeps %v, calls:\n%s", r.sleeps, strings.Join(r.calls(), "\n"))
 	}
+}
+
+// During the checks wait, a CONFLICTING about another head than the one being shipped is no answer yet.
+func TestWaitForChecksIgnoresStaleConflictingHead(t *testing.T) {
+	r := newRig(t)
+	other := strings.Repeat("2", 40)
+	t.Setenv("FAKE_MERGEABLE", "UNKNOWN UNKNOWN UNKNOWN UNKNOWN UNKNOWN CONFLICTING CONFLICTING CONFLICTING MERGEABLE")
+	t.Setenv("FAKE_VIEW_HEAD", prHead+" "+prHead+" "+prHead+" "+prHead+" "+prHead+" "+other+" "+other+" "+other+" "+prHead)
+	p := `[{"name":"a","state":"PENDING","bucket":"pending"}]`
+	r.checks(p, p, p, `[{"name":"a","state":"SUCCESS","bucket":"pass"}]`)
+	r.do(0, "DONE")
+	if r.count("gh pr merge") != 1 {
+		t.Errorf("calls:\n%s", strings.Join(r.calls(), "\n"))
+	}
+}
+
+// During the checks wait, one CONFLICTING for the shipped head is read again before aborting.
+func TestWaitForChecksRequiresTwoConflictsForHead(t *testing.T) {
+	r := newRig(t)
+	t.Setenv("FAKE_MERGEABLE", "MERGEABLE CONFLICTING MERGEABLE")
+	r.do(0, "DONE")
+	if r.count("gh pr merge") != 1 || len(r.sleeps) != 1 {
+		t.Errorf("sleeps %v, calls:\n%s", r.sleeps, strings.Join(r.calls(), "\n"))
+	}
+}
+
+// A PR whose head really changed while waiting (CONFLICTING for the new head) is refused without merging on unconfirmed checks.
+func TestHeadChangeDuringChecksWaitRefused(t *testing.T) {
+	r := newRig(t)
+	other := strings.Repeat("2", 40)
+	t.Setenv("FAKE_MERGEABLE", "MERGEABLE CONFLICTING")
+	t.Setenv("FAKE_VIEW_HEAD", prHead+" "+other)
+	r.do(3, "GH UNREACHABLE")
+	if r.count("gh pr merge") != 0 || r.count("gh pr view 7 -R o/r --json mergeable") != 1+maxFailures {
+		t.Errorf("calls:\n%s", strings.Join(r.calls(), "\n"))
+	}
+}
+
+// Stale CONFLICTING for another head with green checks in the same poll waits for a confirming poll instead of merging on possibly stale checks.
+func TestWaitForChecksStaleConflictDoesNotAcceptGreen(t *testing.T) {
+	r := newRig(t)
+	other := strings.Repeat("2", 40)
+	t.Setenv("FAKE_MERGEABLE", "MERGEABLE CONFLICTING MERGEABLE")
+	t.Setenv("FAKE_VIEW_HEAD", prHead+" "+other+" "+prHead)
+	r.checks(`[{"name":"a","state":"SUCCESS","bucket":"pass"}]`)
+	r.do(0, "DONE")
+	if r.count("gh pr view 7 -R o/r --json mergeable") != 3 || r.count("gh pr merge") != 1 {
+		t.Errorf("calls:\n%s", strings.Join(r.calls(), "\n"))
+	}
+}
+
+// A MERGEABLE answer between two CONFLICTING reads resets the conflict counter during the checks wait.
+func TestWaitForChecksResetsConflictCountOnMergeable(t *testing.T) {
+	r := newRig(t)
+	t.Setenv("FAKE_MERGEABLE", "MERGEABLE CONFLICTING MERGEABLE CONFLICTING MERGEABLE")
+	p := `[{"name":"a","state":"PENDING","bucket":"pending"}]`
+	r.checks(p, `[{"name":"a","state":"SUCCESS","bucket":"pass"}]`)
+	r.do(0, "DONE")
+	if r.count("gh pr merge") != 1 {
+		t.Errorf("calls:\n%s", strings.Join(r.calls(), "\n"))
+	}
+}
+
+// Both shipRun and release pass the explicit origin/main refspec when fetching tags so single-branch clones do not keep a stale origin/main.
+func TestFetchTagsIncludesMainRefspec(t *testing.T) {
+	const spec = "fetch --tags origin +refs/heads/main:refs/remotes/origin/main"
+	t.Run("ship", func(t *testing.T) {
+		r := newRig(t)
+		r.do(0, "DONE")
+		root := "git -C " + filepath.Join(r.dir, "root") + " "
+		if r.count(root+spec) != 1 {
+			t.Errorf("want %q once, calls:\n%s", root+spec, strings.Join(r.calls(), "\n"))
+		}
+	})
+	t.Run("release", func(t *testing.T) {
+		r := newRig(t)
+		t.Setenv("FAKE_TAGS", "v0.1.10")
+		r.doArgs([]string{"--release"}, 0, "DONE")
+		root := "git -C " + filepath.Join(r.dir, "root") + " "
+		if r.count(root+spec) != 1 {
+			t.Errorf("want %q once, calls:\n%s", root+spec, strings.Join(r.calls(), "\n"))
+		}
+	})
 }
 
 // UNKNOWN is GitHub still computing: not a conflict, re-read each poll, at most maxFailures times before the tests; still

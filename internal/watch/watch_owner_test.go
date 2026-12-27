@@ -114,6 +114,34 @@ func TestWatchOwnerEmptyListGivesNothing(t *testing.T) {
 	}
 }
 
+func TestWatchOwnerGithubSlugInsteadOfRewrite(t *testing.T) {
+	r := ownerRig(t, "[]")
+	testkit.Git(t, r.main, "remote", "set-url", "origin", "https://github.com/octocat/hello-world.git")
+	testkit.Git(t, r.main, "config", "url.git@mirror.example:.insteadOf", "https://github.com/")
+
+	if got := githubSlug(r.main); got != "octocat/hello-world" {
+		t.Fatalf("githubSlug hid configured GitHub origin rewritten by insteadOf: got %q, want %q", got, "octocat/hello-world")
+	}
+
+	// Alias rewritten to github.com still resolves via insteadOf.
+	aliasRepo, _ := testkit.Repo(t)
+	testkit.Git(t, aliasRepo, "remote", "add", "origin", "ghalias:octocat/alias-repo.git")
+	testkit.Git(t, aliasRepo, "config", "url.git@github.com:.insteadOf", "ghalias:")
+	if got := githubSlug(aliasRepo); got != "octocat/alias-repo" {
+		t.Fatalf("githubSlug failed to resolve insteadOf to github.com: got %q, want %q", got, "octocat/alias-repo")
+	}
+
+	// Non-GitHub origin and missing origin stay "".
+	otherRepo, _ := testkit.Repo(t)
+	if got := githubSlug(otherRepo); got != "" {
+		t.Fatalf("githubSlug with no origin: got %q, want %q", got, "")
+	}
+	testkit.Git(t, otherRepo, "remote", "add", "origin", "https://gitlab.example/acme/repo.git")
+	if got := githubSlug(otherRepo); got != "" {
+		t.Fatalf("githubSlug with non-GitHub origin: got %q, want %q", got, "")
+	}
+}
+
 func TestWatchOwnerGhFailureWarnsAndTickContinues(t *testing.T) {
 	r := ownerRig(t, twoIssues)
 	testkit.Write(t, filepath.Join(r.fake, "gh.fail"), "")

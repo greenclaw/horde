@@ -1,6 +1,7 @@
 package mail
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -984,5 +987,402 @@ func TestRungByHorde(t *testing.T) {
 				t.Fatalf("RungByHorde(%q) = %v, want %v", c.id, got, c.want)
 			}
 		})
+	}
+}
+
+func TestUpdateLetterSerializesConcurrentUpdates(t *testing.T) {
+	e := setupEnv(t)
+	e.writeUserSettings(t, `{"crossSessionInbound":"accept"}`)
+	sockPath := filepath.Join(e.sockDir, "s.sock")
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	frameSeen := make(chan struct{}, 2)
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			sc := bufio.NewScanner(conn)
+			if sc.Scan() {
+				frameSeen <- struct{}{}
+			}
+			conn.Close()
+		}
+	}()
+
+	proj := t.TempDir()
+	e.writeRows(t, `[{"id":"tgt-1","title":"lead","tool":"claude","status":"idle","status_source":"live","tmux_session":"tm-1"}]`)
+	e.writeSessionRecord(t, "1234.json", SessionRecord{
+		PID:                 1234,
+		SessionID:           "sid-1",
+		MessagingSocketPath: sockPath,
+		Tmux:                "tm-1:0.0",
+		ProcStart:           "Fri Dec 25 10:00:00 2026",
+		Entrypoint:          "cli",
+		Cwd:                 proj,
+	})
+
+	id, err := SendWithOptions(deck.DeckSession{ID: "tgt-1", Profile: "personal", Tool: "claude", Path: proj}, "hello", "", SendOptions{Sender: "lead"})
+	if err != nil {
+		t.Fatalf("initial SendWithOptions: %v", err)
+	}
+	<-frameSeen
+
+	origNow := Now
+	defer func() { Now = origNow }()
+	var entered atomic.Bool
+	ringDone := make(chan error, 1)
+	Now = func() time.Time {
+		if entered.CompareAndSwap(false, true) {
+			go func() {
+				_, rerr := Ring(id)
+				ringDone <- rerr
+			}()
+			<-frameSeen
+			select {
+			case rerr := <-ringDone:
+				ringDone <- rerr // put back so the caller's read after RunMail never blocks
+				t.Errorf("Ring finished updateLetter while runRead held the lock (err=%v)", rerr)
+			case <-time.After(300 * time.Millisecond):
+			}
+		}
+		return time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)
+	}
+
+	t.Setenv("AGENTDECK_INSTANCE_ID", "tgt-1")
+	var out, errOut bytes.Buffer
+	if code := RunMail([]string{"read", id}, &out, &errOut); code != 0 {
+		t.Fatalf("RunMail read exit %d: %s", code, errOut.String())
+	}
+	if rerr := <-ringDone; rerr != nil {
+		t.Fatalf("concurrent Ring error: %v", rerr)
+	}
+
+	after, _, err := findLetter(id)
+	if err != nil {
+		t.Fatalf("findLetter: %v", err)
+	}
+	if after.Taken == "" {
+		t.Fatalf("updateLetter clobbered concurrent update (wiped Taken): %+v", after)
+	}
+	if len(after.Rung) != 2 {
+		t.Fatalf("updateLetter clobbered concurrent update (lost rung entry): got len(Rung)=%d, want 2 (%+v)", len(after.Rung), after.Rung)
+	}
+}
+
+func TestRunMailReadReadOnlyMailbox(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root bypasses directory permissions")
+	}
+	setupEnv(t)
+	l, err := Store(deck.DeckSession{ID: "tgt-1", Profile: "personal", Tool: "claude"}, "hello world", "", SendOptions{Sender: "lead"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := letterPath("tgt-1", l.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sd := filepath.Dir(p)
+	if err := os.Chmod(sd, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(sd, 0o700) })
+
+	t.Setenv("AGENTDECK_INSTANCE_ID", "tgt-1")
+	t.Setenv("CLAUDE_CODE_MESSAGING_SOCKET", "")
+	var out, errOut bytes.Buffer
+	if code := RunMail([]string{"read", l.ID}, &out, &errOut); code != 0 {
+		t.Fatalf("RunMail read on read-only dir exit %d: %s", code, errOut.String())
+	}
+	want := readHeader(l) + "\nhello world"
+	if out.String() != want {
+		t.Fatalf("stdout = %q, want %q", out.String(), want)
+	}
+	if errOut.Len() != 0 {
+		t.Fatalf("stderr = %q, want empty", errOut.String())
+	}
+	after, err := loadLetter(p)
+	if err != nil || after.Taken != "" {
+		t.Fatalf("after = %+v, err = %v; want Taken empty", after, err)
+	}
+}
+
+func TestPruneOldRemovesLockFileAndMissingSkipsLock(t *testing.T) {
+	setupEnv(t)
+	origNow := Now
+	defer func() { Now = origNow }()
+
+	old := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	Now = func() time.Time { return old }
+	l, err := Store(deck.DeckSession{ID: "tgt-1", Profile: "personal", Tool: "claude"}, "old", "", SendOptions{Sender: "lead"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := updateLetter("tgt-1", l.ID, func(disk *Letter) bool {
+		disk.Taken = old.Format(time.RFC3339)
+		return true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	p, _ := letterPath("tgt-1", l.ID)
+	lockPath := p + ".lock"
+	testkit.Write(t, lockPath, "")
+
+	Now = func() time.Time { return old.Add(KeepTakenFor + time.Hour) }
+	PruneOld()
+	if fileExists(p) || fileExists(lockPath) {
+		t.Fatalf("PruneOld left letter=%v lock=%v", fileExists(p), fileExists(lockPath))
+	}
+
+	missingID := "hm-00000000dead"
+	mp, _ := letterPath("tgt-1", missingID)
+	if _, err := updateLetter("tgt-1", missingID, func(disk *Letter) bool { return true }); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("updateLetter missing err = %v, want ErrNotExist", err)
+	}
+	if fileExists(mp + ".lock") {
+		t.Fatalf("updateLetter created orphan lock file %s for missing letter", mp+".lock")
+	}
+}
+
+func TestUpdateLetterTimesOutAndMailReadStillPrints(t *testing.T) {
+	setupEnv(t)
+	origTimeout := updateLockTimeout
+	updateLockTimeout = 50 * time.Millisecond
+	defer func() { updateLockTimeout = origTimeout }()
+
+	l, err := Store(deck.DeckSession{ID: "tgt-1", Profile: "personal", Tool: "claude"}, "still readable", "", SendOptions{Sender: "lead"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := letterPath("tgt-1", l.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lf, err := os.OpenFile(p+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lf.Close()
+	if err := syscall.Flock(int(lf.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("AGENTDECK_INSTANCE_ID", "tgt-1")
+	t.Setenv("CLAUDE_CODE_MESSAGING_SOCKET", "")
+	done := make(chan struct{})
+	var code int
+	var out, errOut bytes.Buffer
+	go func() {
+		code = RunMail([]string{"read", l.ID}, &out, &errOut)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("RunMail read hung waiting for locked letter")
+	}
+	if code != 0 {
+		t.Fatalf("RunMail read exit %d: %s", code, errOut.String())
+	}
+	if want := readHeader(l) + "\nstill readable"; out.String() != want {
+		t.Fatalf("stdout = %q, want %q", out.String(), want)
+	}
+	after, err := loadLetter(p)
+	if err != nil || after.Taken != "" {
+		t.Fatalf("after = %+v, err = %v; want Taken empty", after, err)
+	}
+}
+
+func TestPruneOldSkipsLockedLetter(t *testing.T) {
+	setupEnv(t)
+	origNow := Now
+	defer func() { Now = origNow }()
+
+	old := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	Now = func() time.Time { return old }
+	l, err := Store(deck.DeckSession{ID: "tgt-1", Profile: "personal", Tool: "claude"}, "old", "", SendOptions{Sender: "lead"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := updateLetter("tgt-1", l.ID, func(disk *Letter) bool {
+		disk.Taken = old.Format(time.RFC3339)
+		return true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	p, _ := letterPath("tgt-1", l.ID)
+	lockPath := p + ".lock"
+	lf, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lf.Close()
+	if err := syscall.Flock(int(lf.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+
+	Now = func() time.Time { return old.Add(KeepTakenFor + time.Hour) }
+	PruneOld()
+	if !fileExists(p) || !fileExists(lockPath) {
+		t.Fatalf("PruneOld removed locked letter=%v lock=%v", !fileExists(p), !fileExists(lockPath))
+	}
+}
+
+func TestCrossSessionInboundChecksWorktreeAndRepoRoot(t *testing.T) {
+	e := setupEnv(t)
+	e.writeUserSettings(t, `{"crossSessionInbound":"accept"}`)
+
+	// Case 1: linked worktree with .horde in main checkout; hold in worktree root, cwd is worktree subdir.
+	mainDir, _ := testkit.Repo(t)
+	baseSHA := testkit.Git(t, mainDir, "rev-parse", "HEAD")
+	wt := filepath.Join(t.TempDir(), "wt-sub")
+	testkit.Git(t, mainDir, "worktree", "add", "-b", "feature/task/SUB-1", wt, baseSHA)
+	sub := filepath.Join(wt, "sub")
+	if err := os.MkdirAll(sub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(wt, ".claude"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, filepath.Join(wt, ".claude", "settings.local.json"), `{"crossSessionInbound":"hold"}`)
+
+	if crossSessionInboundAccepted(sub) {
+		t.Fatalf("crossSessionInboundAccepted(%s) = true, want false (worktree root says hold)", sub)
+	}
+
+	// Case 1b: symlink pointing directly to worktree subdir.
+	linkSub := filepath.Join(t.TempDir(), "link-to-sub")
+	if err := os.Symlink(sub, linkSub); err != nil {
+		t.Fatal(err)
+	}
+	if crossSessionInboundAccepted(linkSub) {
+		t.Fatalf("crossSessionInboundAccepted(%s) = true, want false (symlink to held worktree subdir)", linkSub)
+	}
+
+	// Case 1c: hold in main checkout, clean worktree subdir.
+	if err := os.Remove(filepath.Join(wt, ".claude", "settings.local.json")); err != nil {
+		t.Fatal(err)
+	}
+	if !crossSessionInboundAccepted(sub) {
+		t.Fatalf("crossSessionInboundAccepted(%s) = false, want true (no hold anywhere)", sub)
+	}
+	if err := os.MkdirAll(filepath.Join(mainDir, ".claude"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, filepath.Join(mainDir, ".claude", "settings.json"), `{"crossSessionInbound":"refuse"}`)
+	if crossSessionInboundAccepted(sub) {
+		t.Fatalf("crossSessionInboundAccepted(%s) = true, want false (main checkout says refuse)", sub)
+	}
+
+	// Case 2: git repo WITHOUT .horde/ directory; hold and corrupt JSON in repo root, cwd is subdir.
+	bareMain := t.TempDir()
+	testkit.Git(t, bareMain, "init")
+	bareSub := filepath.Join(bareMain, "deep", "sub")
+	if err := os.MkdirAll(bareSub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(bareMain, ".claude"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, filepath.Join(bareMain, ".claude", "settings.json"), `{"crossSessionInbound":"hold"}`)
+	if crossSessionInboundAccepted(bareSub) {
+		t.Fatalf("crossSessionInboundAccepted(%s) = true, want false (repo without .horde says hold)", bareSub)
+	}
+	testkit.Write(t, filepath.Join(bareMain, ".claude", "settings.json"), `{not json`)
+	if crossSessionInboundAccepted(bareSub) {
+		t.Fatalf("crossSessionInboundAccepted(%s) = true, want false (repo without .horde has corrupt settings)", bareSub)
+	}
+
+	// Case 3: malformed or unreadable .git file in worktree root fails closed even if hold is there.
+	badGit := t.TempDir()
+	badSub := filepath.Join(badGit, "sub")
+	if err := os.MkdirAll(badSub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(badGit, ".claude"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, filepath.Join(badGit, ".claude", "settings.local.json"), `{"crossSessionInbound":"hold"}`)
+	testkit.Write(t, filepath.Join(badGit, ".git"), "not-a-gitdir-pointer\n")
+	if crossSessionInboundAccepted(badSub) {
+		t.Fatalf("crossSessionInboundAccepted(%s) = true, want false (malformed .git file)", badSub)
+	}
+	// Case 3b: missing gitdir target with no hold in the worktree itself must still fail closed.
+	missingWt := t.TempDir()
+	missingSub := filepath.Join(missingWt, "sub")
+	if err := os.MkdirAll(missingSub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	missingGitDir := filepath.Join(t.TempDir(), "missing-admin-dir")
+	testkit.Write(t, filepath.Join(missingWt, ".git"), "gitdir: "+missingGitDir+"\n")
+	if crossSessionInboundAccepted(missingSub) {
+		t.Fatalf("crossSessionInboundAccepted(%s) = true, want false (missing gitdir target)", missingSub)
+	}
+	if os.Geteuid() != 0 {
+		if err := os.Chmod(filepath.Join(badGit, ".git"), 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(filepath.Join(badGit, ".git"), 0o600) })
+		if crossSessionInboundAccepted(badSub) {
+			t.Fatalf("crossSessionInboundAccepted(%s) = true, want false (unreadable .git file)", badSub)
+		}
+	}
+}
+
+func TestResolveRowReportsUnrungLetterAsQueued(t *testing.T) {
+	setupEnv(t)
+	l, err := Store(deck.DeckSession{ID: "tgt-1", Profile: "personal", Tool: "claude"}, "hello", "", SendOptions{Sender: "lead"})
+	if err != nil {
+		t.Fatalf("Store: %v", err)
+	}
+	at := time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)
+	st, serr := Status(l.Profile, l.ID)
+	if serr != nil || st.State != "queued" {
+		t.Fatalf("Status = (%+v, %v), want queued", st, serr)
+	}
+	got, gotAt := ResolveRow(l.ID, "queued", at)
+	if got != "queued" || !gotAt.Equal(at) {
+		t.Fatalf("ResolveRow = (%q, %v), want (%q, %v)", got, gotAt, "queued", at)
+	}
+}
+
+func TestStatusReturnsErrorWhenFailedRungUpdateTimesOut(t *testing.T) {
+	e := setupEnv(t)
+	origTimeout := updateLockTimeout
+	updateLockTimeout = 50 * time.Millisecond
+	defer func() { updateLockTimeout = origTimeout }()
+
+	testkit.Write(t, filepath.Join(e.fakeDir, "status.json"), `{"state":"failed","reason":"composer_blocked"}`)
+	l, err := Store(deck.DeckSession{ID: "tgt-1", Profile: "personal", Tool: "claude"}, "hello", "", SendOptions{Sender: "lead"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := saveRung(&l, Rung{At: Now().UTC().Format(time.RFC3339), By: "typed", SendID: "q-1", State: "submitted"}); err != nil {
+		t.Fatal(err)
+	}
+	p, err := letterPath("tgt-1", l.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lf, err := os.OpenFile(p+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lf.Close()
+	if err := syscall.Flock(int(lf.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+
+	st, serr := Status(l.Profile, l.ID)
+	if serr == nil || !strings.Contains(serr.Error(), "composer_blocked") {
+		t.Fatalf("Status = (%+v, %v), want error naming composer_blocked", st, serr)
+	}
+	if got, _ := ResolveRow(l.ID, "submitted", time.Now().UTC()); got != "submitted" {
+		t.Fatalf("ResolveRow = %q, want %q", got, "submitted")
 	}
 }

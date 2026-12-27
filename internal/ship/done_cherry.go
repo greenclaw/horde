@@ -109,7 +109,7 @@ func (l leftover) inBase(base, tip string) (proof string, err error) {
 		ref, shown := "refs/heads/"+name, name
 		if hasOrigin {
 			ref, shown = "refs/remotes/origin/"+name, "origin/"+name
-			if _, err := repo.DoneRun(l.main, "git", "fetch", "origin", name); err != nil {
+			if err := fetchOriginBranch(repo.DoneTimeout, l.main, name); err != nil {
 				errs = append(errs, shown+": "+err.Error())
 				return "", false
 			}
@@ -619,7 +619,7 @@ func (l leftover) fetchedTip(branch string, origin bool) (string, error) {
 	ref := "refs/heads/" + branch
 	if origin {
 		ref = "refs/remotes/origin/" + branch
-		if _, err := repo.DoneRun(l.main, "git", "fetch", "origin", branch); err != nil {
+		if err := fetchOriginBranch(repo.DoneTimeout, l.main, branch); err != nil {
 			return "", err
 		}
 	}

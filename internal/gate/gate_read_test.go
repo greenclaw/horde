@@ -72,6 +72,68 @@ func TestReadsRange(t *testing.T) {
 	}
 }
 
+func TestReadsRangeQuotedSpacePath(t *testing.T) {
+	from, head := "aaaaaaa1111111", "bbbbbbb2222222"
+	spaceTree, plainTree, quoteTree := "/w/my repo", "/w/t", `/w/my "repo"`
+	trees := []string{spaceTree, plainTree, quoteTree}
+	for name, tc := range map[string]struct {
+		cmd   string
+		exact bool
+		graph bool
+	}{
+		"double-quoted space path":         {`git -C "` + spaceTree + `" diff ` + from + `..` + head, true, false},
+		"single-quoted space path":         {`git -C '` + spaceTree + `' diff ` + from + `..` + head, true, false},
+		"unquoted path without space":      {`git -C ` + plainTree + ` diff ` + from + `..` + head, true, false},
+		"double-quoted space graph log":    {`git -C "` + spaceTree + `" log --graph -p ` + from + `..` + head, true, true},
+		"single-quoted space graph log":    {`git -C '` + spaceTree + `' log --graph -p ` + from + `..` + head, true, true},
+		"unclosed double quote":            {`git -C "` + spaceTree + ` diff ` + from + `..` + head, false, false},
+		"unclosed single quote":            {`git -C '` + spaceTree + ` diff ` + from + `..` + head, false, false},
+		"separator semicolon":              {`git -C "` + spaceTree + `" diff ` + from + `..` + head + `; echo x`, false, false},
+		"separator and-and":                {`git -C "` + spaceTree + `" diff ` + from + `..` + head + ` && echo x`, false, false},
+		"separator pipe":                   {`git -C "` + spaceTree + `" diff ` + from + `..` + head + ` | head`, false, false},
+		"separator newline":                {`git -C "` + spaceTree + `" diff ` + from + `..` + head + "\necho x", false, false},
+		"separator carriage return":        {`git -C "` + spaceTree + `" diff ` + from + `..` + head + "\recho x", false, false},
+		"command substitution bare":        {`git -C "` + spaceTree + `" diff $(echo ` + from + `..` + head + `)`, false, false},
+		"command substitution dquoted":     {`git -C "` + spaceTree + `" diff "$(echo ` + from + `..` + head + `)"`, false, false},
+		"backtick bare":                    {`git -C "` + spaceTree + `" diff ` + "`echo " + from + ".." + head + "`", false, false},
+		"backtick dquoted":                 {`git -C "` + spaceTree + `" diff "` + "`echo " + from + ".." + head + "`" + `"`, false, false},
+		"joined double-quoted and bare":    {`git -C "/w/my "repo diff ` + from + `..` + head, false, false},
+		"joined bare and double-quoted":    {`git -C /w/"my repo" diff ` + from + `..` + head, false, false},
+		"joined double and single quoted":  {`git -C "/w/my "'repo' diff ` + from + `..` + head, false, false},
+		"joined bare and single-quoted":    {`git -C /w/'my repo' diff ` + from + `..` + head, false, false},
+		"escaped closing double quote":     {`git -C "` + spaceTree + `\" diff ` + from + `..` + head, false, false},
+		"unknown escape in double quote":   {`git -C "/w/my\trepo" diff ` + from + `..` + head, false, false},
+		"backslash outside quotes":         {`git -C /w/my\ repo diff ` + from + `..` + head, false, false},
+		"wrong tree with quotes":           {`git -C "/w/other repo" diff ` + from + `..` + head, false, false},
+		"double-quoted space with 2>&1":    {`git -C "` + spaceTree + `" diff ` + from + `..` + head + ` 2>&1`, true, false},
+		"unclosed double quote on range":   {`git -C "` + spaceTree + `" diff "` + from + `..` + head, false, false},
+		"escaped quote inside path":        {`git -C "/w/my \"repo\"" diff ` + from + `..` + head, true, false},
+		"long flag with double-quoted val": {`git log -p --format="%H" ` + from + `..` + head, true, false},
+		"long flag with single-quoted val": {`git log -p --format='%h %s' --graph ` + from + `..` + head, true, true},
+		"long flag quoted trailing junk":   {`git log -p --format="%H"x ` + from + `..` + head, false, false},
+		"long flag quoted graph decoy":     {`git log -p --format="--graph" ` + from + `..` + head, true, false},
+		"long flag quoted output denied":   {`git diff --output="x" HEAD~1 HEAD`, false, false},
+		"empty double-dash flag quoted":    {`git log -p --="x" ` + from + `..` + head, false, false},
+		"long flag sub-prefix dquoted":     {`git log -p --pretty=format:"%h %s" ` + from + `..` + head, true, false},
+		"long flag sub-prefix squoted":     {`git log -p --format=format:'%H' ` + from + `..` + head, true, false},
+		"long flag date format squoted":    {`git log -p --date=format:'%Y' ` + from + `..` + head, true, false},
+		"short flag quoted value":          {`git log -p -S"foo" ` + from + `..` + head, true, false},
+		"short flag -C joined rejected":    {`git -C"` + spaceTree + `" diff ` + from + `..` + head, false, false},
+		"pathspec mixed quotes after --":   {`git diff ` + from + `..` + head + ` -- docs/"a b".md`, true, false},
+		"pathspec unclosed after --":       {`git diff ` + from + `..` + head + ` -- docs/"unclosed.md`, false, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			exact, wide := readsRange(tc.cmd, trees, from, head)
+			if exact != tc.exact || wide {
+				t.Errorf("readsRange(%q) = (exact=%v, wide=%v), want (exact=%v, wide=false)", tc.cmd, exact, wide, tc.exact)
+			}
+			if tc.exact && isGraphLog(tc.cmd) != tc.graph {
+				t.Errorf("isGraphLog(%q) = %v, want %v", tc.cmd, !tc.graph, tc.graph)
+			}
+		})
+	}
+}
+
 func TestGitQuote(t *testing.T) {
 	for p, want := range map[string]string{"b.txt": "b.txt", "ü.txt": `\303\274.txt`, "a\"b\\c": `a\"b\\c`, "a\tb\rc\x01": `a\tb\rc\001`} {
 		if got := gitQuote(p); got != want {

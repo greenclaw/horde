@@ -512,7 +512,13 @@ func profileRestarts(prefix, main, profile string, me tellRow) string {
 			continue
 		}
 		part := ""
-		if p := strings.TrimSuffix(strings.TrimSuffix(s.Title, "-dispatcher"), "-beck"); p != filepath.Base(main) {
+		p := s.Title
+		if trimmed, ok := strings.CutSuffix(p, "-dispatcher"); ok {
+			p = trimmed
+		} else {
+			p = strings.TrimSuffix(p, "-beck")
+		}
+		if p != filepath.Base(main) {
 			part = " --name " + strings.TrimPrefix(p, filepath.Base(main)+"-")
 		}
 		how := fmt.Sprintf("horde spawn %s%s --restart --message-file <file>", beckQuote(main), part)
