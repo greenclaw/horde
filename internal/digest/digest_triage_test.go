@@ -197,6 +197,26 @@ func TestTriageNoSignalsSkipsClaude(t *testing.T) {
 	}
 }
 
+func TestTriageSkipsClaudeWhenOnlyRoundsTableExists(t *testing.T) {
+	e := newDigestEnv(t)
+	e.register(t, "personal")
+	bin := t.TempDir()
+	called := filepath.Join(bin, "claude-called")
+	testkit.Executable(t, filepath.Join(bin, "claude"), "#!/bin/sh\necho called > \""+called+"\"\nexit 1\n")
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	roundsTask(t, filepath.Join(e.repo("personal"), ".horde", "tasks", "OLD-1"),
+		map[string]string{"brief.md": "Model: sonnet\nMethodology: dev\n", "report.json": `{"status":"success"}`}, nil)
+
+	var out, errb bytes.Buffer
+	code := run([]string{"digest", "--triage", "--side", "personal"}, &out, &errb)
+	if _, err := os.Stat(called); err == nil {
+		t.Fatalf("triage called claude -p despite no new signals (exit %d): %s", code, errb.String())
+	}
+	if code != 0 || !strings.Contains(errb.String(), "no claude run") {
+		t.Fatalf("exit %d, want 0 with no claude run: %s", code, errb.String())
+	}
+}
+
 func TestTriageRefusesWorkSide(t *testing.T) {
 	newDigestEnv(t)
 	for _, f := range []string{"--triage", "--plist"} {

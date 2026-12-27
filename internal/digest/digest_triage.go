@@ -238,11 +238,12 @@ func runTriage(stdout, stderr io.Writer) int {
 	}
 	var dg, dgErr bytes.Buffer
 	args := []string{"--side", "personal", "--prompt", "--since", since.Format(time.RFC3339Nano), "--until", until.Format(time.RFC3339Nano)}
-	if code := RunDigest(args, &dg, &dgErr); code != 0 {
+	code, empty := runDigest(args, &dg, &dgErr)
+	if code != 0 {
 		return failed(fmt.Sprintf("digest exit %d: %s", code, clip(hide, dgErr.String(), 200)))
 	}
 	prompt := dg.String()
-	if strings.Contains(prompt, "no new signals for") && !strings.Contains(prompt, "## ") {
+	if empty {
 		_ = repo.WriteAtomic(seenPath, []byte(until.Format(time.RFC3339Nano)+"\n"))
 		_ = os.Remove(flag)
 		logf("no new signals since %s; no claude run", since.Format(time.RFC3339))
