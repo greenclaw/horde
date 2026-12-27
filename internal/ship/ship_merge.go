@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/greenclaw/horde/internal/repo"
@@ -100,6 +101,24 @@ func mergeReady(t shipTask, stderr io.Writer) string {
 
 // shipMerge merges t's tip, which gateTask held to the accepted head, into the main checkout's Base branch.
 func shipMerge(t shipTask, keep bool, stdout, stderr io.Writer) int {
+	common, err := repo.CommonDir(t.main)
+	if err != nil {
+		fmt.Fprintf(stderr, "horde: %v\n", err)
+		return 1
+	}
+	// Non-blocking flock in the git common dir around mergeReady, the merge and its failure path so a second ship never aborts the first.
+	lock, err := os.OpenFile(filepath.Join(common, "horde-merge.lock"), os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		fmt.Fprintf(stderr, "horde: %v\n", err)
+		return 1
+	}
+	defer lock.Close()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); errors.Is(err, syscall.EWOULDBLOCK) {
+		return notAccepted(stdout, "task "+t.id+": another horde ship merge is in progress in "+t.main)
+	} else if err != nil {
+		fmt.Fprintf(stderr, "horde: lock %s: %v\n", lock.Name(), err)
+		return 1
+	}
 	if why := mergeReady(t, stderr); why != "" {
 		return notAccepted(stdout, "task "+t.id+": "+why)
 	}
