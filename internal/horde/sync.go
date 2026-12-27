@@ -59,7 +59,7 @@ func syncMain(dir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	git := func(args ...string) (string, error) {
+	gitRaw := func(args ...string) (string, error) {
 		cmd := exec.Command("git", args...)
 		cmd.Dir, cmd.Env = main, env
 		out, err := cmd.Output()
@@ -70,7 +70,11 @@ func syncMain(dir string) (string, error) {
 			}
 			return "", err
 		}
-		return strings.TrimSpace(string(out)), nil
+		return string(out), nil
+	}
+	git := func(args ...string) (string, error) {
+		out, err := gitRaw(args...)
+		return strings.TrimSpace(out), err
 	}
 	sym, err := git("ls-remote", "--symref", "origin", "HEAD")
 	if err != nil {
@@ -128,7 +132,7 @@ func syncMain(dir string) (string, error) {
 		}
 		return "", fmt.Errorf("HEAD %s is not an ancestor of origin/%s %s (diverged or ahead); nothing changed", head[:7], def, tip[:7])
 	}
-	names, err := git("diff", "--no-renames", "--name-only", "-z", "HEAD", remote)
+	names, err := gitRaw("diff", "--no-renames", "--name-only", "-z", "HEAD", remote)
 	if err != nil {
 		return "", err
 	}
