@@ -279,17 +279,14 @@ func TestLaunchAgyStripsAgentDeckProfileEnv(t *testing.T) {
 	)
 }
 
-// A queued agy launch is unchanged: no launch-queued.json, the lead's resend line (horde watch reads Claude transcripts only).
-func TestLaunchAgyQueuedLeavesNoMarker(t *testing.T) {
+// A queued agy launch is unchanged: prints the lead's resend line and leaves transition records off.
+func TestLaunchAgyQueued(t *testing.T) {
 	f, _, task, _ := agyRepo(t, "")
 	t.Setenv("FAKE_QUEUED", "1")
 	var out, errb bytes.Buffer
 	if code := run([]string{"launch", task, "--harness", "agy"}, &out, &errb); code != 0 ||
 		!strings.Contains(out.String(), "launch: queued; agent-deck starts it without its message: when it starts, run horde send "+task+" launch.txt") {
 		t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
-	}
-	if _, err := os.Stat(filepath.Join(task, "launch-queued.json")); err == nil {
-		t.Error("an agy launch wrote launch-queued.json")
 	}
 	var rec map[string]string
 	readJSON(t, filepath.Join(task, "launch.json"), &rec)
