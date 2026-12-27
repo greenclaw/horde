@@ -1105,14 +1105,52 @@ func TestConflictOfAnotherHeadBeforeTheTestsIsNoAnswer(t *testing.T) {
 	}
 }
 
-// The base moved while the checks ran: the conflict ends the wait at the poll that sees it.
+// The base moved while the checks ran: the conflict ends the wait at the poll that sees it twice.
 func TestConflictDuringTheWaitStopsIt(t *testing.T) {
 	r := newRig(t)
 	t.Setenv("FAKE_MERGEABLE", "MERGEABLE MERGEABLE MERGEABLE CONFLICTING") // the first is read before the tests
 	r.checks(`[{"name":"a","state":"PENDING","bucket":"pending"}]`)
 	r.do(3, "PR CONFLICTS WITH BASE")
-	if r.count("gh pr merge") != 0 || r.count("gh pr checks") != 2 || len(r.sleeps) != 2 {
+	if r.count("gh pr merge") != 0 || r.count("gh pr checks") != 2 || len(r.sleeps) != 3 {
 		t.Errorf("sleeps %v, calls:\n%s", r.sleeps, strings.Join(r.calls(), "\n"))
+	}
+}
+
+// During the checks wait, a CONFLICTING about another head than the one being shipped is no answer yet.
+func TestWaitForChecksIgnoresStaleConflictingHead(t *testing.T) {
+	r := newRig(t)
+	other := strings.Repeat("2", 40)
+	t.Setenv("FAKE_MERGEABLE", "UNKNOWN UNKNOWN UNKNOWN UNKNOWN UNKNOWN CONFLICTING CONFLICTING CONFLICTING MERGEABLE")
+	t.Setenv("FAKE_VIEW_HEAD", prHead+" "+prHead+" "+prHead+" "+prHead+" "+prHead+" "+other+" "+other+" "+other+" "+prHead)
+	p := `[{"name":"a","state":"PENDING","bucket":"pending"}]`
+	r.checks(p, p, p, `[{"name":"a","state":"SUCCESS","bucket":"pass"}]`)
+	r.do(0, "DONE")
+	if r.count("gh pr merge") != 1 {
+		t.Errorf("calls:\n%s", strings.Join(r.calls(), "\n"))
+	}
+}
+
+// During the checks wait, one CONFLICTING for the shipped head is read again before aborting.
+func TestWaitForChecksRequiresTwoConflictsForHead(t *testing.T) {
+	r := newRig(t)
+	t.Setenv("FAKE_MERGEABLE", "MERGEABLE CONFLICTING MERGEABLE")
+	r.do(0, "DONE")
+	if r.count("gh pr merge") != 1 || len(r.sleeps) != 1 {
+		t.Errorf("sleeps %v, calls:\n%s", r.sleeps, strings.Join(r.calls(), "\n"))
+	}
+}
+
+// A PR whose head really changed while waiting (CONFLICTING for the new head) is still refused at merge time.
+func TestHeadChangeDuringChecksWaitRefused(t *testing.T) {
+	r := newRig(t)
+	other := strings.Repeat("2", 40)
+	t.Setenv("FAKE_MERGEABLE", "MERGEABLE CONFLICTING")
+	t.Setenv("FAKE_VIEW_HEAD", prHead+" "+other)
+	t.Setenv("FAKE_MERGE_RC", "1")
+	t.Setenv("FAKE_MERGE_ERR", "GraphQL: Head branch was modified. Review and try the merge again.")
+	r.do(2, "MERGE FAILED")
+	if r.count("gh pr merge 7 -R o/r --merge --delete-branch --match-head-commit "+prHead) != 1 {
+		t.Errorf("calls:\n%s", strings.Join(r.calls(), "\n"))
 	}
 }
 
