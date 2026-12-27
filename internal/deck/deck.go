@@ -670,8 +670,12 @@ func (s DeckSession) Run(dir string, args ...string) error {
 // line switches them on. On an already-on session it is harmless. The error is the caller's warning text.
 func TransitionNotifyOn(profile, session, title string) error {
 	if _, err := Run(".", DeckArgs(profile, "session", "set-transition-notify", session, "on")...); err != nil {
-		return fmt.Errorf("transition records stay off for %s: %s; run agent-deck -p %s session set-transition-notify %s on",
-			title, strings.Join(strings.Fields(err.Error()), " "), profile, session)
+		verb := "run"
+		if os.Getenv("HORDE_BECK_REPO") != "" {
+			verb = "the owner runs"
+		}
+		return fmt.Errorf("transition records stay off for %s: %s; %s agent-deck -p %s session set-transition-notify %s on",
+			title, strings.Join(strings.Fields(err.Error()), " "), verb, profile, session)
 	}
 	return nil
 }
