@@ -1210,6 +1210,30 @@ func TestCrossSessionInboundChecksWorktreeAndRepoRoot(t *testing.T) {
 	if crossSessionInboundAccepted(bareSub) {
 		t.Fatalf("crossSessionInboundAccepted(%s) = true, want false (repo without .horde has corrupt settings)", bareSub)
 	}
+
+	// Case 3: malformed or unreadable .git file in worktree root fails closed even if hold is there.
+	badGit := t.TempDir()
+	badSub := filepath.Join(badGit, "sub")
+	if err := os.MkdirAll(badSub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(badGit, ".claude"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, filepath.Join(badGit, ".claude", "settings.local.json"), `{"crossSessionInbound":"hold"}`)
+	testkit.Write(t, filepath.Join(badGit, ".git"), "not-a-gitdir-pointer\n")
+	if crossSessionInboundAccepted(badSub) {
+		t.Fatalf("crossSessionInboundAccepted(%s) = true, want false (malformed .git file)", badSub)
+	}
+	if os.Geteuid() != 0 {
+		if err := os.Chmod(filepath.Join(badGit, ".git"), 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(filepath.Join(badGit, ".git"), 0o600) })
+		if crossSessionInboundAccepted(badSub) {
+			t.Fatalf("crossSessionInboundAccepted(%s) = true, want false (unreadable .git file)", badSub)
+		}
+	}
 }
 
 func TestResolveRowReportsUnrungLetterAsQueued(t *testing.T) {

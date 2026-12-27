@@ -199,6 +199,9 @@ func crossSessionInboundAccepted(targetDirs ...string) bool {
 		dirs := []string{d}
 		for cur := d; ; cur = filepath.Dir(cur) {
 			if main, found := repo.CheckoutAt(cur); found {
+				if gitCommonDirUnreadable(cur) {
+					return false
+				}
 				if !repo.SamePath(cur, d) {
 					dirs = append(dirs, cur)
 				}
@@ -206,6 +209,10 @@ func crossSessionInboundAccepted(targetDirs ...string) bool {
 					dirs = append(dirs, main)
 				}
 				break
+			}
+			// If .git exists at cur (or cannot be stat'd) and CheckoutAt failed, fail closed.
+			if _, statErr := os.Lstat(filepath.Join(cur, ".git")); !errors.Is(statErr, os.ErrNotExist) {
+				return false
 			}
 			if filepath.Dir(cur) == cur {
 				break
@@ -228,6 +235,33 @@ func crossSessionInboundAccepted(targetDirs ...string) bool {
 		}
 	}
 	return true
+}
+
+// gitCommonDirUnreadable reports whether a .git pointer file at dir has a commondir file that exists but cannot be read.
+func gitCommonDirUnreadable(dir string) bool {
+	git := filepath.Join(dir, ".git")
+	fi, err := os.Lstat(git)
+	if err != nil || fi.IsDir() {
+		return false
+	}
+	data, err := os.ReadFile(git)
+	if err != nil {
+		return true
+	}
+	gitdir, ok := strings.CutPrefix(strings.TrimSpace(string(data)), "gitdir:")
+	if !ok {
+		return true
+	}
+	gitdir = strings.TrimSpace(gitdir)
+	if !filepath.IsAbs(gitdir) {
+		gitdir = filepath.Join(dir, gitdir)
+	}
+	common := filepath.Join(gitdir, "commondir")
+	if _, err := os.Lstat(common); err != nil {
+		return !errors.Is(err, os.ErrNotExist)
+	}
+	_, err = os.ReadFile(common)
+	return err != nil
 }
 
 // FindClaudeRecord reads Claude Code's session records anew across caller and home config dirs and returns the unique
