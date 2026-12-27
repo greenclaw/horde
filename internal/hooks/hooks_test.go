@@ -235,6 +235,7 @@ func TestLaunchTaskPathWithSpace(t *testing.T) {
 		{"two Brief: labels on one line", "Task T1: implement. Brief: /docs/a.md Brief: " + brief, true},
 		{"other repo T1 then main T1 stops at first match", "Task T1: implement. Brief: " + otherBrief + "\nBrief: " + brief, false},
 		{"spaced bogus path then main T1 line", "Task T1: implement. Brief: /docs/a.md, context " + otherBrief + "\nBrief: " + brief, true},
+		{"parens in bogus path then main T1 line", "Task T1: implement. Brief: /src/app(old)/.horde/tasks/T1/brief.md\nBrief: " + brief, true},
 		{"T2 and T1 same line then main T1 line", "Task T1: implement. Brief: " + brief2 + " Context: " + brief + "\nBrief: " + brief, true},
 		{"two briefs T2 then T1 same line", "Task T1: implement. Brief: " + brief2 + " Context: " + brief, false},
 		{"two briefs T2 line then T1 line", "Task T1: implement. Brief: " + brief2 + "\nBrief: " + brief, true},

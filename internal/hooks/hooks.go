@@ -484,9 +484,9 @@ func launchTask(text, main string) (string, bool) {
 			path = filepath.Join(main, path)
 		}
 		dir, ok := ownTask(filepath.Clean(path), main, m[1])
-		// Stop on a match Base would also have made (no whitespace in the path); continue past a rejected spaced match
-		// so a later Brief: line is still read.
-		if ok || strings.IndexFunc(b[1], unicode.IsSpace) < 0 {
+		// Stop on a match Base would also have made (no character excluded by Base's path class); continue past any
+		// rejected match containing one so a later Brief: line is still read.
+		if ok || !strings.ContainsAny(b[1], " \t\r\f\n\"'`*<>()[]") {
 			return dir, ok
 		}
 	}
