@@ -381,7 +381,7 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 		}
 		fmt.Fprintf(stderr, "launch: session %s started, its task line is not proven delivered (%s): look at it (agent-deck -p %s session output %s); "+
 			"if it stands at an empty prompt and nothing comes, stop and remove it (agent-deck -p %s session stop %s; agent-deck -p %s remove %s; %s%s%s) and launch again; "+
-			"only if it has a transcript without the line, run horde send %s launch.txt\n",
+			"otherwise run horde send %s launch.txt (safe in every case: when the line stands in the transcript already it sends nothing and only switches transition records on)\n",
 			out.ID, reason, profile, out.ID, profile, out.ID, profile, out.ID, remove, ownerNote(), cleanup, dir)
 		return 1
 	}

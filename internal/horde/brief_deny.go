@@ -131,7 +131,7 @@ func reportDenied(prefix, main, tree, base string, brief []byte, out io.Writer) 
 				continue
 			}
 			for _, w := range write {
-				abs, onDisk := filepath.Join(tree, w), filepath.Join(main, w) // a queued launch has no worktree yet
+				abs, onDisk := filepath.Join(tree, w), filepath.Join(main, w)
 				if rel, ok := strings.CutPrefix(w, "~/"); ok {
 					abs = filepath.Join(home, rel)
 					onDisk = abs

@@ -1071,7 +1071,7 @@ func TestLaunchStartupQueryNotProvenInTranscript(t *testing.T) {
 			if code != 1 || !strings.Contains(errb.String(), "session new-1 started, its task line is not proven delivered") || !strings.Contains(errb.String(), want) {
 				t.Fatalf("exit %d, want %q:\n%s%s", code, want, out.String(), errb.String())
 			}
-			for _, w := range []string{"agent-deck -p personal session stop new-1", "agent-deck -p personal remove new-1", "and launch again", "only if it has a transcript without the line, run horde send " + task + " launch.txt"} {
+			for _, w := range []string{"agent-deck -p personal session stop new-1", "agent-deck -p personal remove new-1", "and launch again", "otherwise run horde send " + task + " launch.txt (safe in every case: when the line stands in the transcript already it sends nothing and only switches transition records on)"} {
 				if !strings.Contains(errb.String(), w) {
 					t.Errorf("stderr lacks %q:\n%s", w, errb.String())
 				}
