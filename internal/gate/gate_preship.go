@@ -121,13 +121,16 @@ func recordedAfter(tree, head, ts string) bool {
 // made_on names that tip or (for records written before made_on was set on every pass) when ts is strictly later than
 // head's committer time (horde gate --record keeps a pass there on the claimed head, a fail on the tip is recorded on
 // the tip). An older pass, on the claimed head or one before it, never saw those paths and counts by passCarries,
-// which leaves out the check docs (carried): to claimed (covering base merge plus docs), or to head when !merged
-// (covering a pass made on an earlier Post-accept tip).
+// which leaves out the check docs (carried): to claimed (covering base merge plus docs), to head when !merged
+// (covering a pass made on an earlier Post-accept tip), or when rec.Head is claimed and made_on is a Post-accept-only
+// descendant of claimed (covering a pass made on a docs tip followed by a base merge or a dropped/amended tip).
 func leadCheckOnHead(tree, check string, rec PreshipRecord, claimed, head string, merged bool, globs []string) (onHead, carried bool) {
 	if rec.Head == head && (rec.MadeOn == "" || rec.MadeOn == head) || rec.Head != "" && rec.Head == claimed && (merged || rec.Result == "pass" && (rec.MadeOn == head || rec.MadeOn == "" && recordedAfter(tree, head, rec.TS))) {
 		return true, false
 	}
-	carried = passCarries(tree, check, rec, claimed, globs) || !merged && head != claimed && passCarries(tree, check, rec, head, globs)
+	carried = passCarries(tree, check, rec, claimed, globs) ||
+		!merged && head != claimed && passCarries(tree, check, rec, head, globs) ||
+		rec.Result == "pass" && rec.Head != "" && rec.Head == claimed && rec.MadeOn != "" && resultCarries(tree, check, claimed, rec.MadeOn, globs)
 	return carried, carried
 }
 

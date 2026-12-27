@@ -117,7 +117,8 @@ func TestSmokeBulletWithAComment(t *testing.T) {
 	}
 }
 
-// The dev-review-gate call takes the smoke the gate would carry: a pass before docs-only commits, not before code.
+// The dev-review-gate call takes the smoke the gate would carry: a pass before docs-only commits, not before code,
+// and not a pass whose made_on names a dropped regenerated merge.
 func TestSmokeResultCarried(t *testing.T) {
 	dir := preshipDir(t, "", "lead before ship")
 	tree := filepath.Dir(filepath.Dir(filepath.Dir(dir)))
@@ -137,6 +138,21 @@ func TestSmokeResultCarried(t *testing.T) {
 		if got := smokeResult(dir, []string{"docs/**"}); got != c.want {
 			t.Errorf("after %s: %s, want %s", c.file, got, c.want)
 		}
+	}
+	// A smoke pass made on a regenerated merge must not report "pass" when the merge is dropped and HEAD is back at claimed.
+	claimed := testkit.Git(t, tree, "rev-parse", "HEAD")
+	testkit.Git(t, tree, "checkout", "-q", "-b", "other", made)
+	testkit.Write(t, filepath.Join(tree, "o.go"), "o\n")
+	testkit.Git(t, tree, "add", "o.go")
+	testkit.Git(t, tree, "commit", "-q", "-m", "other")
+	testkit.Git(t, tree, "checkout", "-q", "-")
+	testkit.Git(t, tree, "merge", "-q", "--no-ff", "-m", "regen merge", "other")
+	merge := testkit.Git(t, tree, "rev-parse", "HEAD")
+	testkit.Git(t, tree, "reset", "-q", "--hard", claimed)
+	testkit.Write(t, filepath.Join(dir, "preship", "smoke.json"), testkit.JsonLine(t, PreshipRecord{Check: "smoke", Result: "pass", Head: claimed, MadeOn: merge}))
+	testkit.Write(t, filepath.Join(dir, "stop-check.json"), testkit.JsonLine(t, report.StopCheck{OK: true, Tree: tree, Head: claimed}))
+	if got := smokeResult(dir, []string{"docs/**"}); got != "pending" {
+		t.Errorf("dropped regen merge: %s, want pending", got)
 	}
 }
 
@@ -205,8 +221,9 @@ func TestLeadCheckRefusals(t *testing.T) {
 	}
 }
 
-// A smoke pass on the claimed head still carries when horde ship calls LeadCheckRefusals with merged=false after both
-// a base merge and a Post-accept docs commit (internal/ship/ship.go:637).
+// A smoke pass on the claimed head or on a Post-accept docs tip still carries when horde ship calls LeadCheckRefusals
+// with merged=false after both a base merge and a Post-accept docs commit (internal/ship/ship.go:637), or when the docs
+// tip is dropped back to the claimed head.
 func TestLeadCheckRefusalsBaseMergePlusDocs(t *testing.T) {
 	dir := preshipDir(t, "Lead checks before ship: smoke\nPost-accept paths: docs/**\n", "executor")
 	tree := filepath.Dir(filepath.Dir(filepath.Dir(dir)))
@@ -221,23 +238,32 @@ func TestLeadCheckRefusalsBaseMergePlusDocs(t *testing.T) {
 		return testkit.Git(t, tree, "rev-parse", "HEAD")
 	}
 	claimed := commit("app.go")
+	tip := commit("docs/a.md")
 	testkit.Git(t, tree, "checkout", "-q", "-b", "base-side", base)
 	commit("other.go")
 	testkit.Git(t, tree, "checkout", "-q", "-")
 	testkit.Git(t, tree, "merge", "-q", "--no-ff", "-m", "merge base", "base-side")
-	head := commit("docs/a.md")
+	mergedHead := testkit.Git(t, tree, "rev-parse", "HEAD")
 	if err := os.MkdirAll(filepath.Join(dir, "preship"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	testkit.Write(t, filepath.Join(dir, "preship", "smoke.json"), testkit.JsonLine(t, PreshipRecord{
-		Check: "smoke", Result: "pass", Head: claimed, MadeOn: claimed, Started: claimed,
-	}))
-	whys, notes := LeadCheckRefusals(dir, tree, claimed, head, false, []string{"docs/**"})
-	if len(whys) != 0 {
-		t.Fatalf("unexpected refusals for smoke after base merge + docs: %q", whys)
-	}
-	if len(notes) != 1 || !strings.Contains(notes[0], "made on "+claimed[:7]+", not on the head "+head[:7]) {
-		t.Fatalf("unexpected notes: %q", notes)
+	for name, tc := range map[string]struct{ madeOn, head string }{
+		"made on claimed, merge + docs": {claimed, mergedHead},
+		"made on tip, then merge":       {tip, mergedHead},
+		"made on tip, tip dropped":      {tip, claimed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			testkit.Write(t, filepath.Join(dir, "preship", "smoke.json"), testkit.JsonLine(t, PreshipRecord{
+				Check: "smoke", Result: "pass", Head: claimed, MadeOn: tc.madeOn, Started: tc.madeOn,
+			}))
+			whys, notes := LeadCheckRefusals(dir, tree, claimed, tc.head, false, []string{"docs/**"})
+			if len(whys) != 0 {
+				t.Fatalf("unexpected refusals: %q", whys)
+			}
+			if len(notes) != 1 || !strings.Contains(notes[0], "made on "+tc.madeOn[:7]+", not on the head "+tc.head[:7]) {
+				t.Fatalf("unexpected notes: %q", notes)
+			}
+		})
 	}
 }
 
