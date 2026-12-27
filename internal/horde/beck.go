@@ -1076,7 +1076,9 @@ func beckSwitch(main string, on bool, id, part string, force bool, stdout io.Wri
 			code = 1
 			continue
 		}
-		beckLog(main, event, s.ID, s.Title)
+		if err := beckLog(main, event, s.ID, s.Title); err != nil { // the on row is the owner's consent for horde spawn
+			fmt.Fprintf(stdout, "dispatcher: log row not written: %v\n", err)
+		}
 		fmt.Fprintf(stdout, "dispatcher: session %s (%s) %s", s.ID, s.Title, map[bool]string{true: "restricted", false: "unrestricted"}[on])
 		fmt.Fprintln(stdout, map[bool]string{true: ", restarted", false: ", not running: takes effect at its next start"}[live])
 	}
