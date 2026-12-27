@@ -93,3 +93,38 @@ func TestReadSessionContextUsesClaudeConfigDir(t *testing.T) {
 		}
 	})
 }
+
+func TestSymlinkedTaskDirResolved(t *testing.T) {
+	r := newMenuRig(t, "", "")
+	linkDir := filepath.Join(t.TempDir(), "link-to-mn-1")
+	if err := os.Symlink(r.taskDir, linkDir); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("RunStatus", func(t *testing.T) {
+		var out, errOut bytes.Buffer
+		if code := RunStatus([]string{linkDir}, &out, &errOut); code != 0 {
+			t.Fatalf("RunStatus exit %d: %s", code, errOut.String())
+		}
+		if !strings.Contains(out.String(), "session: sess-1") {
+			t.Fatalf("RunStatus failed to resolve symlinked task directory:\n%s", out.String())
+		}
+	})
+
+	t.Run("RunSend file", func(t *testing.T) {
+		var out, errOut bytes.Buffer
+		if code := RunSend([]string{linkDir, r.msg}, &out, &errOut); code != 0 {
+			t.Fatalf("RunSend exit %d: stdout=%s stderr=%s", code, out.String(), errOut.String())
+		}
+	})
+
+	t.Run("RunSend -m", func(t *testing.T) {
+		var out, errOut bytes.Buffer
+		if code := RunSend([]string{linkDir, "-m", "hello via symlink"}, &out, &errOut); code != 0 {
+			t.Fatalf("RunSend -m exit %d: stdout=%s stderr=%s", code, out.String(), errOut.String())
+		}
+		if !strings.Contains(out.String(), "send: landed") {
+			t.Fatalf("RunSend -m stdout = %q, stderr = %q", out.String(), errOut.String())
+		}
+	})
+}

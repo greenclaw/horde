@@ -50,6 +50,9 @@ func RunStatus(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "horde:", err)
 		return 1
 	}
+	if real, err := filepath.EvalSymlinks(dir); err == nil { // the task id is the directory's name, not a link's
+		dir = real
+	}
 	brief, err := report.ParseBrief(filepath.Join(dir, "brief.md"))
 	if err != nil {
 		fmt.Fprintln(stderr, "horde:", err)

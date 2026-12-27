@@ -96,6 +96,9 @@ func runSend(args []string, stdout, stderr io.Writer, allowBusy bool) int {
 			fmt.Fprintln(stderr, "horde:", err)
 			return 1
 		}
+		if real, err := filepath.EvalSymlinks(dir); err == nil { // the task id is the directory's name, not a link's
+			dir = real
+		}
 		if fi, statErr := os.Lstat(filepath.Join(dir, "brief.md")); statErr != nil || !fi.Mode().IsRegular() {
 			fmt.Fprintf(stderr, "horde: send refused: %s is not a task directory (no brief.md)\n", dir)
 			return 1
@@ -134,6 +137,9 @@ func runSend(args []string, stdout, stderr io.Writer, allowBusy bool) int {
 	if err != nil {
 		fmt.Fprintln(stderr, "horde:", err)
 		return 1
+	}
+	if real, err := filepath.EvalSymlinks(dir); err == nil { // the task id is the directory's name, not a link's
+		dir = real
 	}
 	if !pause {
 		row.File = file
