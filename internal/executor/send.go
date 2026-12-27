@@ -48,7 +48,7 @@ var (
 )
 
 // SendRow is one line of sends.jsonl. at is, for a message horde send sent, when it was in front of the executor, when
-// agent-deck says so (sendAndProve); for a row horde watch queued the time of queueing; else the end of the attempt. head
+// agent-deck says so (sendAndProveOpts); for a row horde watch queued the time of queueing; else the end of the attempt. head
 // is the branch head at the attempt, status_at the time of the status.json it was made on (for a pause: the last one
 // there was); either is empty when unknown.
 type SendRow struct {
@@ -629,11 +629,7 @@ func sessionIsWorking(taskID string, sess deck.DeckSession, ringAt time.Time) bo
 	return state == "running"
 }
 
-// sendAndProve delivers msg through the mailbox and asks mail.Status about it until the answer is final.
-func sendAndProve(s deck.DeckSession, msg string) (result, sendID string, at time.Time, proven bool) {
-	return sendAndProveOpts(s, msg, mail.SendOptions{}, nil)
-}
-
+// sendAndProveOpts delivers msg through the mailbox and asks mail.Status about it until the answer is final.
 func sendAndProveOpts(s deck.DeckSession, msg string, opts mail.SendOptions, busyCheck func(string, time.Time) bool) (result, sendID string, at time.Time, proven bool) {
 	asked := time.Now().Truncate(time.Second) // a transcript may keep whole seconds
 	sendID, err := mail.SendWithOptions(s, msg, "", opts)

@@ -2,7 +2,6 @@ package horde
 
 import (
 	"bytes"
-	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -57,7 +56,7 @@ func launchRepo(t *testing.T, replace ...string) (f *beckFake, main, task string
 	t.Cleanup(func() { launchProofLimit, launchProofEvery = oldLimit, oldEvery })
 	// in front of the beck fake: a launch adds the worktree on the branch, as agent-deck does, and prints its JSON;
 	// FAKE_NOWT=1 creates no worktree; FAKE_LISTFAIL=1 fails agent-deck list;
-	// FAKE_QUEUED=1 refuses -startup-query (full group) or adds status queued for agy; FAKE_PENDING=1 adds message_pending true;
+	// FAKE_QUEUED=1 refuses -startup-query (full group) or adds status queued for agy; FAKE_RAW_QUEUED=1 answers status queued with exit 0 even for -startup-query; FAKE_PENDING=1 adds message_pending true;
 	// FAKE_NOPATH=1 prints JSON with no worktree path; FAKE_ODD=1 prints a line before JSON with no id and a relative path; FAKE_MOVE=1 commits on the branch once the worktree is there;
 	// FAKE_NOTIFYFAIL=1 fails session set-transition-notify; FAKE_BRANCH is the branch agent-deck takes (feature/task/T1 without it);
 	// FAKE_TR_MODE controls the claude/kimi transcript: "" writes the startup query line, "empty" writes an empty file,
@@ -122,6 +121,7 @@ func launchRepo(t *testing.T, replace ...string) (f *beckFake, main, task string
 		"esac\n"+
 		"[ -z \"$FAKE_MOVE\" ] || git -C \"$wt\" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m moved || exit 1\n"+
 		"[ -z \"$FAKE_NOPATH\" ] || { echo '{\"id\":\"new-1\"}'; exit 0; }\n"+
+		"[ -z \"$FAKE_RAW_QUEUED\" ] || { printf '{\"id\":\"new-1\",\"status\":\"queued\",\"message_pending\":false,\"worktree_branch\":\"%s\",\"worktree_path\":\"%s\"}\\n' \"$b\" \"$wt\"; exit 0; }\n"+
 		"[ -z \"$FAKE_QUEUED$FAKE_PENDING\" ] || { printf '{\"id\":\"new-1\",\"status\":\"%s\",\"message_pending\":%s,\"worktree_branch\":\"%s\",\"worktree_path\":\"%s\"}\\n' \"${FAKE_QUEUED:+queued}${FAKE_PENDING:+started}\" \"${FAKE_PENDING:+true}${FAKE_QUEUED:+false}\" \"$b\" \"$wt\"; exit 0; }\n"+
 		"[ -z \"$FAKE_ODD\" ] || { echo 'a note first'; echo '{\"worktree_branch\":\"feature/task/T1\",\"worktree_path\":\".worktrees/feature-task-T1\"}'; exit 0; }\n"+
 		"printf '{\"id\":\"new-1\",\"worktree_branch\":\"%s\",\"worktree_path\":\"%s\"}\\n' \"$b\" \"$wt\"\n")
@@ -772,46 +772,76 @@ func TestLaunchRefusesAnExistingWorktree(t *testing.T) {
 	}
 }
 
-func TestLaunchSaysQueuedOrPending(t *testing.T) {
-	// FAKE_QUEUED refuses -startup-query (tested in TestLaunchStartupQueryRefusesFullGroupAndDeletesBranch).
-	f, _, task := launchRepo(t)
-	t.Setenv("FAKE_PENDING", "1")
-	var out, errb bytes.Buffer
-	code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb)
-	want := "launch: queued; horde watch sends the task line when the session starts (or run horde send " + task + " launch.txt yourself)\n"
-	if code != 0 || !strings.HasSuffix(out.String(), want) || strings.Contains(out.String(), "launch: ok") {
-		t.Errorf("exit %d: %s%s", code, out.String(), errb.String())
-	}
-	var m map[string]string
-	if err := json.Unmarshal([]byte(testkit.Read(t, filepath.Join(task, "launch-queued.json"))), &m); err != nil ||
-		m["session"] != "new-1" || m["title"] != "T1" || m["profile"] == "" || m["ts"] == "" {
-		t.Errorf("launch-queued.json = %v (%v)", m, err)
-	}
-	if len(f.changes()) != 1 {
-		t.Errorf("calls = %q", f.changes())
-	}
-}
-
-func TestLaunchQueuedWithoutItsWorktree(t *testing.T) {
-	_, _, task := launchRepo(t)
-	t.Setenv("FAKE_PENDING", "1")
-	t.Setenv("FAKE_NOWT", "1") // the JSON names a worktree agent-deck has not created yet
-	var out, errb bytes.Buffer
-	if code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb); code != 0 || !strings.Contains(out.String(), "launch: queued;") {
-		t.Errorf("exit %d: %s%s", code, out.String(), errb.String())
-	}
-}
-
-func TestLaunchQueuedMismatchSaysQueued(t *testing.T) {
-	_, _, task := launchRepo(t)
-	t.Setenv("FAKE_PENDING", "1")
-	t.Setenv("FAKE_MOVE", "1")
-	var out, errb bytes.Buffer
-	code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb)
-	if code != 1 || !strings.Contains(errb.String(), "MISMATCH") || !strings.Contains(errb.String(), "the session is queued without its message") ||
-		strings.Contains(errb.String(), "live with its message") {
-		t.Errorf("exit %d: %s%s", code, out.String(), errb.String())
-	}
+func TestLaunchIgnoresQueuedAndPendingForClaudeAndKimi(t *testing.T) {
+	t.Run("queued without worktree is MISMATCH", func(t *testing.T) {
+		_, _, task := launchRepo(t)
+		t.Setenv("FAKE_RAW_QUEUED", "1")
+		t.Setenv("FAKE_NOWT", "1")
+		var out, errb bytes.Buffer
+		code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb)
+		if code != 1 || !strings.Contains(errb.String(), "MISMATCH") || !strings.Contains(errb.String(), "live with its message") || strings.Contains(out.String(), "launch: queued") {
+			t.Errorf("exit %d: %s%s", code, out.String(), errb.String())
+		}
+	})
+	t.Run("queued without transcript line exits 1", func(t *testing.T) {
+		f, _, task := launchRepo(t)
+		t.Setenv("FAKE_RAW_QUEUED", "1")
+		t.Setenv("FAKE_TR_MODE", "empty")
+		var out, errb bytes.Buffer
+		code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb)
+		if code != 1 || !strings.Contains(errb.String(), "its task line is not proven delivered") || strings.Contains(out.String(), "launch: ok") || strings.Contains(out.String(), "launch: queued") {
+			t.Errorf("exit %d: %s%s", code, out.String(), errb.String())
+		}
+		if n := f.notifyCalls(); n != 0 {
+			t.Errorf("set-transition-notify called %d times", n)
+		}
+	})
+	t.Run("message_pending without transcript line exits 1", func(t *testing.T) {
+		f, _, task := launchRepo(t)
+		t.Setenv("FAKE_PENDING", "1")
+		t.Setenv("FAKE_TR_MODE", "empty")
+		var out, errb bytes.Buffer
+		code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb)
+		if code != 1 || !strings.Contains(errb.String(), "its task line is not proven delivered") || strings.Contains(out.String(), "launch: ok") || strings.Contains(out.String(), "launch: queued") {
+			t.Errorf("exit %d: %s%s", code, out.String(), errb.String())
+		}
+		if n := f.notifyCalls(); n != 0 {
+			t.Errorf("set-transition-notify called %d times", n)
+		}
+	})
+	t.Run("message_pending with moved branch says live with its message", func(t *testing.T) {
+		_, _, task := launchRepo(t)
+		t.Setenv("FAKE_PENDING", "1")
+		t.Setenv("FAKE_MOVE", "1")
+		var out, errb bytes.Buffer
+		code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb)
+		if code != 1 || !strings.Contains(errb.String(), "MISMATCH") || !strings.Contains(errb.String(), "the session is live with its message") ||
+			strings.Contains(errb.String(), "queued without its message") {
+			t.Errorf("exit %d: %s%s", code, out.String(), errb.String())
+		}
+	})
+	t.Run("queued with transcript line succeeds", func(t *testing.T) {
+		f, _, task := launchRepo(t)
+		t.Setenv("FAKE_RAW_QUEUED", "1")
+		var out, errb bytes.Buffer
+		code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb)
+		if code != 0 || !strings.Contains(out.String(), "launch: ok (claude on sonnet, effort medium, task line delivered)") {
+			t.Errorf("exit %d: %s%s", code, out.String(), errb.String())
+		}
+		if n := f.notifyCalls(); n != 1 {
+			t.Errorf("set-transition-notify called %d times, want 1", n)
+		}
+	})
+	t.Run("kimi queued without transcript line exits 1", func(t *testing.T) {
+		_, _, task := launchRepo(t)
+		t.Setenv("FAKE_RAW_QUEUED", "1")
+		t.Setenv("FAKE_TR_MODE", "empty")
+		var out, errb bytes.Buffer
+		code := run([]string{"launch", task, "--harness", "kimi"}, &out, &errb)
+		if code != 1 || !strings.Contains(errb.String(), "its task line is not proven delivered") || strings.Contains(out.String(), "launch: ok") {
+			t.Errorf("exit %d: %s%s", code, out.String(), errb.String())
+		}
+	})
 }
 
 func TestLaunchExistingWorktreeThroughASymlink(t *testing.T) {
@@ -939,9 +969,9 @@ func (f *beckFake) notifyAfter(t *testing.T, first ...string) int {
 	return f.notifyCalls()
 }
 
-// The start stays silent: a queued launch and a HEAD mismatch never switch transition records on.
+// The start stays silent: a full-group refusal and a HEAD mismatch never switch transition records on.
 func TestLaunchKeepsTransitionRecordsOffUnproven(t *testing.T) {
-	for _, env := range []string{"FAKE_QUEUED", "FAKE_PENDING", "FAKE_MOVE"} {
+	for _, env := range []string{"FAKE_QUEUED", "FAKE_MOVE"} {
 		t.Run(env, func(t *testing.T) {
 			f, _, task := launchRepo(t)
 			t.Setenv(env, "1")
@@ -982,9 +1012,6 @@ func TestLaunchStartupQueryRefusesFullGroupAndDeletesBranch(t *testing.T) {
 	}
 	if n := f.notifyCalls(); n != 0 {
 		t.Errorf("set-transition-notify called %d times", n)
-	}
-	if _, err := os.Stat(filepath.Join(task, "launch-queued.json")); err == nil {
-		t.Error("launch-queued.json written for full group refusal")
 	}
 	t.Run("names worktree when branch deletion fails", func(t *testing.T) {
 		f, main, task := launchRepo(t)
@@ -1044,7 +1071,7 @@ func TestLaunchStartupQueryNotProvenInTranscript(t *testing.T) {
 			if code != 1 || !strings.Contains(errb.String(), "session new-1 started, its task line is not proven delivered") || !strings.Contains(errb.String(), want) {
 				t.Fatalf("exit %d, want %q:\n%s%s", code, want, out.String(), errb.String())
 			}
-			for _, w := range []string{"agent-deck -p personal session stop new-1", "agent-deck -p personal remove new-1", "and launch again", "only if it has a transcript without the line, run horde send " + task + " launch.txt"} {
+			for _, w := range []string{"agent-deck -p personal session stop new-1", "agent-deck -p personal remove new-1", "and launch again", "otherwise run horde send " + task + " launch.txt (safe in every case: when the line stands in the transcript already it sends nothing and only switches transition records on)"} {
 				if !strings.Contains(errb.String(), w) {
 					t.Errorf("stderr lacks %q:\n%s", w, errb.String())
 				}

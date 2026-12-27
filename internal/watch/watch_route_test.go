@@ -148,7 +148,7 @@ func TestWatchExecUnknownSourceTimeIsNamed(t *testing.T) {
 	}
 	var warns []string
 	warn := func(f string, a ...any) { warns = append(warns, fmt.Sprintf(f, a...)) }
-	ee := execEvent{event: watchEvent{id: "ex-unknown"}, kind: "launch", taskDir: repo.Canon(taskDir), repoMain: repo.Canon(r.main)}
+	ee := execEvent{event: watchEvent{id: "ex-unknown"}, kind: "claimed", taskDir: repo.Canon(taskDir), repoMain: repo.Canon(r.main)}
 	if rt, ok := routeExec(ee, wd, &watchState{}, true, warn); ok {
 		t.Fatalf("forwarded to %+v", rt.sessions)
 	}
