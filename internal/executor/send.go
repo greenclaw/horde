@@ -344,6 +344,9 @@ func lookAgain(dir string, sess deck.DeckSession, row *SendRow, anyway bool, dur
 	case err != nil:
 		showStatus(dir, v, row, stdout)
 		row.StatusAt = ""
+	case v.sess.ID != sess.ID || v.sess.Profile != sess.Profile:
+		showStatus(dir, v, row, stdout)
+		err = fmt.Errorf("the executor's session changed during the %s (%s -> %s)", during, sess.ID, v.sess.ID)
 	case v.head == row.Head:
 		if err = checkLive(sess, v.row); err == nil {
 			if err = menuOpen(dir, sess, v.row); err == nil {

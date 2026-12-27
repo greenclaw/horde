@@ -407,3 +407,34 @@ func TestLookAgainRefusesStoppedSession(t *testing.T) {
 		})
 	}
 }
+
+func TestLookAgainRefusesChangedSession(t *testing.T) {
+	r := newCompactRig(t, "claude", "opus", usageLine(250000))
+	var all []map[string]string
+	if err := json.Unmarshal([]byte(testkit.Read(t, filepath.Join(r.fake, "all.json"))), &all); err != nil {
+		t.Fatal(err)
+	}
+	all[0]["id"] = "sess-2"
+	newAll, _ := json.Marshal(all)
+	newProf, _ := json.Marshal([]map[string]string{{
+		"id":              "sess-2",
+		"tool":            "claude",
+		"status":          "waiting",
+		"status_source":   "live",
+		"tmux_session":    "tm-2",
+		"model":           "opus",
+		"transcript_path": r.transcript,
+	}})
+	testkit.Write(t, filepath.Join(r.fake, "all2.json"), string(newAll))
+	testkit.Write(t, filepath.Join(r.fake, "profile2.json"), string(newProf))
+	r.onCompact(`cp "$FAKE/all2.json" "$FAKE/all.json" && cp "$FAKE/profile2.json" "$FAKE/profile.json"`)
+
+	round := r.round(1, "- [review] fix it\n")
+	code, errOut := r.send(r.taskDir, round)
+	if r.sent() || code == 0 {
+		t.Fatalf("lookAgain sent to old session after another session took the tree (exit=%d, sent=%v, stderr=%q)", code, r.sent(), errOut)
+	}
+	if !strings.Contains(errOut, "session changed") || !strings.Contains(errOut, "sess-1") || !strings.Contains(errOut, "sess-2") {
+		t.Fatalf("expected session changed refusal naming sess-1 and sess-2, got stderr=%q", errOut)
+	}
+}
