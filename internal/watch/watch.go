@@ -346,7 +346,7 @@ func watchTick(main string, say, warn func(string, ...any)) error {
 		// a failure here leaves the notices unclaimed this tick; feedback and reminder offers go on
 		nc, cerr := readClaims(dir, notices)
 		if cerr != nil {
-			warn("reading claims before offering: %v", cerr)
+			warn("reading claims for executor and owner notices: %v", cerr)
 		}
 		maps.Copy(claims, nc)
 		events = slices.DeleteFunc(events, func(e watchEvent) bool { return claims[e.id].DoneAt != nil })
