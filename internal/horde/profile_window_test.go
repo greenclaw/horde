@@ -327,21 +327,37 @@ func TestProfileRestartsStripsSingleDispatcherSuffix(t *testing.T) {
 		}
 	}
 
-	// A repo named app-beck with a default dispatcher (app-beck-dispatcher) must not lose its -beck suffix.
-	beckNamed := filepath.Join(t.TempDir(), "app-beck")
-	if err := os.MkdirAll(beckNamed, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	testkit.Git(t, beckNamed, "init", "-q", "-b", "main")
-	beckNamed = repo.RealPath(beckNamed)
-	r := wakeRow("d-repo", beckTitle(beckNamed, ""), beckNamed, "idle")
-	allowRows(t, f, own, r)
-	r["profile"] = "personal"
-	writeJSONFile(t, filepath.Join(f.dir, "sessions.json"), []any{r})
-	got := profileRestarts("profile", beckNamed, "personal", tellRow{})
-	want := "horde spawn " + beckNamed + " --restart --message-file <file>"
-	if !strings.Contains(got, want) || strings.Contains(got, "--name") {
-		t.Errorf("app-beck repo restart hint:\n%s\nwant %q without --name", got, want)
+	// Repos named app-beck or app-dispatcher with default (new and old) or --name beck titles must keep their repo suffix.
+	for _, repoName := range []string{"app-beck", "app-dispatcher"} {
+		named := filepath.Join(t.TempDir(), repoName)
+		if err := os.MkdirAll(named, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		testkit.Git(t, named, "init", "-q", "-b", "main")
+		named = repo.RealPath(named)
+		rRows := []map[string]any{
+			wakeRow("d-new", beckTitle(named, ""), named, "idle"),
+			wakeRow("d-old", beckOldTitle(named, ""), named, "waiting"),
+			wakeRow("d-part-new", beckTitle(named, "beck"), named, "idle"),
+			wakeRow("d-part-old", beckOldTitle(named, "beck"), named, "waiting"),
+		}
+		allowRows(t, f, own, rRows...)
+		for _, r := range rRows {
+			r["profile"] = "personal"
+		}
+		writeJSONFile(t, filepath.Join(f.dir, "sessions.json"), rRows)
+		got := profileRestarts("profile", named, "personal", tellRow{})
+		for _, tc := range []struct{ id, want string }{
+			{"d-new", "horde spawn " + named + " --restart --message-file <file>"},
+			{"d-old", "horde spawn " + named + " --restart --message-file <file>"},
+			{"d-part-new", "horde spawn " + named + " --name beck --restart --message-file <file>"},
+			{"d-part-old", "horde spawn " + named + " --name beck --restart --message-file <file>"},
+		} {
+			line := "(" + tc.id + ") takes the new settings for certain after a restart: " + tc.want
+			if !strings.Contains(got, line) {
+				t.Errorf("%s %s restart hint missing %q:\n%s", repoName, tc.id, line, got)
+			}
+		}
 	}
 }
 
