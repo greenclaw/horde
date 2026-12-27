@@ -65,6 +65,7 @@ type SendRow struct {
 	Key      string `json:"key,omitempty"`            // kind menu: the key sent (a digit or Escape); empty when the menu was only shown
 	PaneSHA  string `json:"pane_sha256,omitempty"`    // kind menu: sha256 of the pane text shown
 	Context  int    `json:"context_tokens,omitempty"` // kind compact: the context before it
+	Session  string `json:"session,omitempty"`        // antigravity launch.txt: the agent-deck session targeted
 }
 
 // Proven: agent-deck, or the lead for a subagent, says the message reached the executor.
@@ -211,7 +212,8 @@ func runSend(args []string, stdout, stderr io.Writer, allowBusy bool) int {
 		if isLaunchLine {
 			// The task's first line is NOT sent through the mailbox: the stop hook and TranscriptHasLine look for it directly.
 			if meta.Tool == "antigravity" {
-				retrySince, retryErr := unprovenAgyLaunchSince(dir, row.File)
+				row.Session = sess.ID
+				retrySince, retryErr := unprovenAgyLaunchSince(dir, row.File, sess.ID, meta.CreatedAt)
 				if retryErr != nil {
 					refused = true
 					row.Result = "refused: nothing typed, " + FoldLines(retryErr.Error())

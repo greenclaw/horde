@@ -393,7 +393,8 @@ func TestAdoptAfterLaunchArrivedDoesNotSuggestClear(t *testing.T) {
 	}
 }
 
-func TestAdoptTranscriptUnreadableOnLaunchCheckRefuses(t *testing.T) {
+// Covers adoptFresh's unreadable-transcript refusal (TranscriptHasLine's error return is also checked in adopt.go).
+func TestAdoptUnreadableTranscriptRefusesWithoutClear(t *testing.T) {
 	r := newAdoptRig(t)
 	if err := os.Mkdir(r.transcript, 0o755); err != nil {
 		t.Fatal(err)

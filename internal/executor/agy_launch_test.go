@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -335,6 +336,118 @@ func TestAgyLaunchResendUnreadableRecordsRefuses(t *testing.T) {
 		code, said := r.sendLaunch()
 		if code != 1 || r.sent() || !strings.Contains(said, "conversation_summaries.db") {
 			t.Fatalf("exit %d, typed %v: %s", code, r.sent(), said)
+		}
+	})
+
+	t.Run("unreadable workspace_uris row in index", func(t *testing.T) {
+		shortLaunchProof(t)
+		r, cli, tree, _ := agyLaunchRig(t, nothing)
+		seedUnproven(t, r.taskDir)
+		testkit.AgySummariesDBAdd(t, cli, "conv-ok", tree)
+		writeAgyTranscript(t, cli, "conv-ok", agySaid(t, 0, time.Now(), "unrelated"))
+		db := filepath.Join(cli, "conversation_summaries.db")
+		if out, err := exec.Command("sqlite3", db, "insert into conversation_summaries values ('conv-bad','','not-json',0)").CombinedOutput(); err != nil {
+			t.Fatalf("sqlite3: %v: %s", err, out)
+		}
+		code, said := r.sendLaunch()
+		if code != 1 || r.sent() || !strings.Contains(said, "conversation_summaries.db") {
+			t.Fatalf("exit %d, typed %v: %s", code, r.sent(), said)
+		}
+	})
+
+	t.Run("unparsable last USER_INPUT line", func(t *testing.T) {
+		shortLaunchProof(t)
+		r, cli, tree, _ := agyLaunchRig(t, nothing)
+		seedUnproven(t, r.taskDir)
+		testkit.AgySummariesDBAdd(t, cli, "conv-1", tree)
+		writeAgyTranscript(t, cli, "conv-1", `{"step_index":"bad","type":"USER_INPUT","created_at":1,"content":"x"}`)
+		code, said := r.sendLaunch()
+		if code != 1 || r.sent() || !strings.Contains(said, "conv-1") {
+			t.Fatalf("exit %d, typed %v: %s", code, r.sent(), said)
+		}
+	})
+
+	t.Run("listed conversation without transcript file", func(t *testing.T) {
+		shortLaunchProof(t)
+		r, cli, tree, _ := agyLaunchRig(t, nothing)
+		seedUnproven(t, r.taskDir)
+		testkit.AgySummariesDBAdd(t, cli, "conv-empty", tree)
+		code, said := r.sendLaunch()
+		if code != 1 || r.sent() || !strings.Contains(said, "conv-empty") {
+			t.Fatalf("exit %d, typed %v: %s", code, r.sent(), said)
+		}
+	})
+}
+
+func TestAgyLaunchRelaunchIgnoresOldSession(t *testing.T) {
+	now := time.Now().Truncate(time.Second)
+
+	t.Run("legacy unproven row older than launch.json ts", func(t *testing.T) {
+		shortLaunchProof(t)
+		r, cli, tree, line := agyLaunchRig(t, func(cli, tree string) string { return testkit.AgyRecord(cli, tree, "conv-new") })
+		oldAt := now.Add(-2 * time.Minute)
+		testkit.Write(t, filepath.Join(r.taskDir, "launch.json"), testkit.JsonLine(t, map[string]string{
+			"harness": "agy", "session": "sess-1", "ts": now.UTC().Format(time.RFC3339),
+		})+"\n")
+		if err := AppendSendRow(r.taskDir, SendRow{
+			At: oldAt.UTC().Format(time.RFC3339), Kind: "message", File: filepath.Join(r.taskDir, "launch.txt"),
+			Result: "not proven: submitted, but agy's records cannot all be read",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		testkit.AgySummariesDBAdd(t, cli, "conv-old", tree)
+		writeAgyTranscript(t, cli, "conv-old", agySaid(t, 0, oldAt, line))
+
+		code, said := r.sendLaunch()
+		if !r.sent() || code != 0 || !strings.Contains(said, "delivered: agy recorded it in conversation conv-new") {
+			t.Fatalf("expected launch to type into new session and prove conv-new; exit %d, typed %v:\n%s", code, r.sent(), said)
+		}
+	})
+
+	t.Run("same-second relaunch distinguished by row session", func(t *testing.T) {
+		shortLaunchProof(t)
+		r, cli, tree, line := agyLaunchRig(t, func(cli, tree string) string { return testkit.AgyRecord(cli, tree, "conv-new") })
+		testkit.Write(t, filepath.Join(r.taskDir, "launch.json"), testkit.JsonLine(t, map[string]string{
+			"harness": "agy", "session": "sess-1", "ts": now.UTC().Format(time.RFC3339),
+		})+"\n")
+		if err := AppendSendRow(r.taskDir, SendRow{
+			At: now.UTC().Format(time.RFC3339), Kind: "message", File: filepath.Join(r.taskDir, "launch.txt"),
+			Result: "not proven: submitted, but agy's records cannot all be read", Session: "sess-old",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		testkit.AgySummariesDBAdd(t, cli, "conv-old", tree)
+		writeAgyTranscript(t, cli, "conv-old", agySaid(t, 0, now, line))
+
+		code, said := r.sendLaunch()
+		if !r.sent() || code != 0 || !strings.Contains(said, "delivered: agy recorded it in conversation conv-new") {
+			t.Fatalf("expected relaunch to ignore sess-old row and type into sess-1; exit %d, typed %v:\n%s", code, r.sent(), said)
+		}
+	})
+
+	t.Run("old launch.txt mtime does not match earlier session", func(t *testing.T) {
+		shortLaunchProof(t)
+		r, cli, tree, line := agyLaunchRig(t, func(cli, tree string) string { return testkit.AgyRecord(cli, tree, "conv-new") })
+		oldAt := now.Add(-10 * time.Minute)
+		launchPath := filepath.Join(r.taskDir, "launch.txt")
+		if err := os.Chtimes(launchPath, oldAt, oldAt); err != nil {
+			t.Fatal(err)
+		}
+		testkit.Write(t, filepath.Join(r.taskDir, "launch.json"), testkit.JsonLine(t, map[string]string{
+			"harness": "agy", "session": "sess-1", "ts": now.UTC().Format(time.RFC3339),
+		})+"\n")
+		if err := AppendSendRow(r.taskDir, SendRow{
+			At: now.UTC().Format(time.RFC3339), Kind: "message", File: launchPath,
+			Result: "not proven: submitted, but agy recorded no new user message", Session: "sess-1",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		testkit.AgySummariesDBAdd(t, cli, "conv-old", tree)
+		writeAgyTranscript(t, cli, "conv-old", agySaid(t, 0, oldAt, line))
+
+		code, said := r.sendLaunch()
+		if !r.sent() || code != 0 || !strings.Contains(said, "delivered: agy recorded it in conversation conv-new") {
+			t.Fatalf("expected old launch.txt mtime not to match conv-old; exit %d, typed %v:\n%s", code, r.sent(), said)
 		}
 	})
 }
