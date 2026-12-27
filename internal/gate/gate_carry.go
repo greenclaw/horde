@@ -38,8 +38,13 @@ func CarryLeadChecks(dir, tree, claimed string, globs []string) error {
 	for _, c := range checks {
 		rec, err := readPreship(dir, c)
 		if err == nil && rec.Head != claimed && passCarries(tree, c, rec, claimed, globs) {
-			rec.Head, rec.MadeOn = claimed, rec.madeOn()
-			err = repo.WriteJSONMode(filepath.Join(dir, "preship", c+".json"), rec, 0o600)
+			// Re-read right before writing so a concurrent horde gate --record (e.g. a fail) is not overwritten.
+			if cur, rerr := readPreship(dir, c); rerr != nil {
+				err = rerr
+			} else if cur == rec {
+				rec.Head, rec.MadeOn = claimed, rec.madeOn()
+				err = repo.WriteJSONMode(filepath.Join(dir, "preship", c+".json"), rec, 0o600)
+			}
 		}
 		errs = append(errs, err)
 	}
