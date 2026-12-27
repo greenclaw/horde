@@ -350,8 +350,22 @@ func TestAgyLaunchResendUnreadableRecordsRefuses(t *testing.T) {
 			t.Fatalf("sqlite3: %v: %s", err, out)
 		}
 		code, said := r.sendLaunch()
-		if code != 1 || r.sent() || !strings.Contains(said, "conversation_summaries.db") {
+		if code != 1 || r.sent() || !strings.Contains(said, "conversation_summaries.db") || !strings.Contains(said, "conv-bad") {
 			t.Fatalf("exit %d, typed %v: %s", code, r.sent(), said)
+		}
+	})
+
+	t.Run("empty workspace_uris row in index does not block retry", func(t *testing.T) {
+		shortLaunchProof(t)
+		r, cli, _, _ := agyLaunchRig(t, func(cli, tree string) string { return testkit.AgyRecord(cli, tree, "conv-new") })
+		seedUnproven(t, r.taskDir)
+		db := filepath.Join(cli, "conversation_summaries.db")
+		if out, err := exec.Command("sqlite3", db, "insert into conversation_summaries values ('conv-no-ws','no workspace','',0)").CombinedOutput(); err != nil {
+			t.Fatalf("sqlite3: %v: %s", err, out)
+		}
+		code, said := r.sendLaunch()
+		if !r.sent() || code != 0 || !strings.Contains(said, "delivered: agy recorded it in conversation conv-new") {
+			t.Fatalf("expected retry to ignore empty workspace_uris and type; exit %d, typed %v:\n%s", code, r.sent(), said)
 		}
 	})
 
@@ -448,6 +462,18 @@ func TestAgyLaunchRelaunchIgnoresOldSession(t *testing.T) {
 		code, said := r.sendLaunch()
 		if !r.sent() || code != 0 || !strings.Contains(said, "delivered: agy recorded it in conversation conv-new") {
 			t.Fatalf("expected old launch.txt mtime not to match conv-old; exit %d, typed %v:\n%s", code, r.sent(), said)
+		}
+	})
+
+	t.Run("first send ignores unreadable launch.json", func(t *testing.T) {
+		shortLaunchProof(t)
+		r, _, _, _ := agyLaunchRig(t, func(cli, tree string) string { return testkit.AgyRecord(cli, tree, "conv-new") })
+		if err := os.Mkdir(filepath.Join(r.taskDir, "launch.json"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		code, said := r.sendLaunch()
+		if !r.sent() || code != 0 || !strings.Contains(said, "delivered: agy recorded it in conversation conv-new") {
+			t.Fatalf("expected first send to ignore unreadable launch.json; exit %d, typed %v:\n%s", code, r.sent(), said)
 		}
 	})
 }

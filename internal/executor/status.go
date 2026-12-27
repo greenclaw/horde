@@ -440,18 +440,27 @@ func agyWorkspaceConvsRead(convDir, tree string, strict bool) ([]agyConv, error)
 		return nil, fmt.Errorf("conversation_summaries.db: unexpected sqlite3 output: %w", err)
 	}
 	var found []agyConv
-	parsed, skipped := 0, 0
+	parsed := 0
+	var skipped []string
 	for _, row := range rows {
+		if row.ID != "" && strings.TrimSpace(row.URIs) == "" { // ordinary agy row with no workspace
+			parsed++
+			continue
+		}
 		var list []string
 		if row.ID == "" || json.Unmarshal([]byte(row.URIs), &list) != nil {
-			skipped++
+			id := row.ID
+			if id == "" {
+				id = "<empty id>"
+			}
+			skipped = append(skipped, id)
 			continue
 		}
 		parsed++
 		for _, raw := range list {
 			u, err := url.Parse(raw)
 			if err != nil {
-				skipped++
+				skipped = append(skipped, row.ID)
 				continue
 			}
 			if u.Scheme != "file" || (u.Host != "" && u.Host != "localhost") {
@@ -466,8 +475,8 @@ func agyWorkspaceConvsRead(convDir, tree string, strict bool) ([]agyConv, error)
 	if len(rows) > 0 && parsed == 0 {
 		return nil, fmt.Errorf("conversation_summaries.db: %d rows, none with readable workspace_uris (format changed?)", len(rows))
 	}
-	if strict && skipped > 0 {
-		return found, fmt.Errorf("conversation_summaries.db: %d row(s) or URI(s) cannot be read (format changed?)", skipped)
+	if strict && len(skipped) > 0 {
+		return found, fmt.Errorf("conversation_summaries.db: %d row(s) or URI(s) cannot be read (%s; format changed?)", len(skipped), strings.Join(skipped, ", "))
 	}
 	return found, nil
 }
@@ -651,10 +660,6 @@ func agySessionStart(dir, sessionID, createdAt string) (time.Time, error) {
 // (by Session ID or recorded before sessionStart) are skipped, and file's mtime is used only when no matching row has
 // a readable timestamp; the returned cutoff is never before sessionStart.
 func unprovenAgyLaunchSince(dir, file, sessionID, createdAt string) (time.Time, error) {
-	sessionStart, err := agySessionStart(dir, sessionID, createdAt)
-	if err != nil {
-		return time.Time{}, err
-	}
 	data, err := os.ReadFile(filepath.Join(dir, "sends.jsonl"))
 	if errors.Is(err, os.ErrNotExist) {
 		return time.Time{}, nil
@@ -662,9 +667,7 @@ func unprovenAgyLaunchSince(dir, file, sessionID, createdAt string) (time.Time, 
 	if err != nil {
 		return time.Time{}, fmt.Errorf("sends.jsonl cannot be read: %w", err)
 	}
-	found := false
-	var since time.Time
-	attemptSpan := deck.AgyTiming.Lock + deck.AgyTiming.Wait + 2*deck.AgyTiming.Render + max(AgyLaunchProofLimit, 60*time.Second)
+	var candidates []SendRow
 	for i, line := range strings.Split(string(data), "\n") {
 		if strings.TrimSpace(line) == "" {
 			continue
@@ -683,6 +686,19 @@ func unprovenAgyLaunchSince(dir, file, sessionID, createdAt string) (time.Time, 
 			!strings.HasPrefix(r.Result, "submitted") && !strings.HasPrefix(r.Result, "uncertain") {
 			continue
 		}
+		candidates = append(candidates, r)
+	}
+	if len(candidates) == 0 {
+		return time.Time{}, nil
+	}
+	sessionStart, err := agySessionStart(dir, sessionID, createdAt)
+	if err != nil {
+		return time.Time{}, err
+	}
+	found := false
+	var since time.Time
+	attemptSpan := deck.AgyTiming.Lock + deck.AgyTiming.Wait + 2*deck.AgyTiming.Render + max(AgyLaunchProofLimit, 60*time.Second)
+	for _, r := range candidates {
 		attemptAt, perr := time.Parse(time.RFC3339Nano, r.At)
 		if perr == nil {
 			if !sessionStart.IsZero() && attemptAt.Before(sessionStart) {
