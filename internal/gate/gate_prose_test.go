@@ -232,32 +232,62 @@ func TestGateRerunStillDueOnTheSameTree(t *testing.T) {
 	}
 }
 
-// A fix round delivered while the reviewers run must be seen before decide acts, never sent a second time.
+// A fix round delivered while the reviewers run must be seen before decide acts, never sent a second time,
+// never shipped over clean reviews, and never reported as a claim without a commit.
 func TestReviewPhaseRereadsDeliveries(t *testing.T) {
-	g, out, _ := proseRig(t, "session", "- F1 | important | b.txt:1 | bug found\nVerdict: fix first")
+	for _, tc := range []struct {
+		name, answer string
+	}{
+		{"findings", "- F1 | important | b.txt:1 | bug found\nVerdict: fix first"},
+		{"clean", testkit.GateClean},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g, out, _ := proseRig(t, "session", tc.answer)
+			roundPath := filepath.Join(g.dir, "fix-round-1.md")
+			testkit.Write(t, roundPath, "# Fix round 1\n- [review] F1 | important | b.txt:1 | old finding\n")
+			if err := executor.AppendSendRow(g.dir, executor.SendRow{
+				At: time.Now().UTC().Add(-5 * time.Second).Format(time.RFC3339), Kind: "fix-round", File: roundPath, Head: g.head, Result: "written", By: "gate",
+			}); err != nil {
+				t.Fatal(err)
+			}
+			landed := testkit.JsonLine(t, executor.SendRow{
+				At: time.Now().UTC().Format(time.RFC3339), Kind: "message", File: roundPath, Head: g.head, Result: "landed",
+			})
+			claudePath, err := exec.LookPath("claude")
+			if err != nil {
+				t.Fatal(err)
+			}
+			bin := filepath.Dir(claudePath)
+			// Append the landed row while the reviewer runs, simulating a concurrent horde send.
+			testkit.Executable(t, claudePath, testkit.Read(t, claudePath)+"\nprintf '%s\\n' \"$LANDED_ROW\" >> \"$SENDS_FILE\"\n")
+			testkit.Executable(t, filepath.Join(bin, "agent-deck"), "#!/bin/sh\necho 'unexpected resend via agent-deck' >&2\nexit 1\n")
+			t.Setenv("LANDED_ROW", landed)
+			t.Setenv("SENDS_FILE", filepath.Join(g.dir, "sends.jsonl"))
+
+			code := g.reviewPhase([]string{"reviewer"}, "sonnet", nil, 0)
+			if code != 3 || !strings.Contains(out.String(), "fix-round-1.md was delivered while the reviewers ran") {
+				t.Fatalf("reviewPhase acted on stale deliveries (code=%d), want exit 3 naming mid-review delivery:\n%s", code, out)
+			}
+			if strings.Contains(out.String(), "claimed again without a commit") {
+				t.Fatalf("reviewPhase falsely reported a claim without a commit:\n%s", out)
+			}
+		})
+	}
+}
+
+// A fix round delivered after reviewPhase's re-read (e.g. during baseCheck fetch or regenerate) must stop fixRound
+// instead of sending the round a second time.
+func TestFixRoundRereadsDeliveries(t *testing.T) {
+	g, out, _ := proseRig(t, "session", testkit.GateClean)
 	roundPath := filepath.Join(g.dir, "fix-round-1.md")
-	testkit.Write(t, roundPath, "# Fix round 1\n- [review] F1 | important | b.txt:1 | old finding\n")
+	testkit.Write(t, roundPath, "# Fix round 1\n- [merge] conflict\n")
 	if err := executor.AppendSendRow(g.dir, executor.SendRow{
-		At: time.Now().UTC().Add(-5 * time.Second).Format(time.RFC3339), Kind: "fix-round", File: roundPath, Head: g.head, Result: "written", By: "gate",
+		At: time.Now().UTC().Format(time.RFC3339), Kind: "message", File: roundPath, Head: g.head, Result: "landed",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	landed := testkit.JsonLine(t, executor.SendRow{
-		At: time.Now().UTC().Format(time.RFC3339), Kind: "message", File: roundPath, Head: g.head, Result: "landed",
-	})
-	claudePath, err := exec.LookPath("claude")
-	if err != nil {
-		t.Fatal(err)
-	}
-	bin := filepath.Dir(claudePath)
-	// Append the landed row while the reviewer runs, simulating a concurrent horde send.
-	testkit.Executable(t, claudePath, testkit.Read(t, claudePath)+"\nprintf '%s\\n' \"$LANDED_ROW\" >> \"$SENDS_FILE\"\n")
-	testkit.Executable(t, filepath.Join(bin, "agent-deck"), "#!/bin/sh\necho 'unexpected resend via agent-deck' >&2\nexit 1\n")
-	t.Setenv("LANDED_ROW", landed)
-	t.Setenv("SENDS_FILE", filepath.Join(g.dir, "sends.jsonl"))
-
-	code := g.reviewPhase([]string{"reviewer"}, "sonnet", nil, 0)
-	if code != 3 || !strings.Contains(out.String(), "without a commit after fix-round-1.md") {
-		t.Fatalf("reviewPhase acted on stale deliveries (code=%d), want exit 3 lead decides after fix-round-1.md:\n%s", code, out)
+	code := g.fixRound("- [merge] conflict\n", 1, nil, 0, mergeRound, "conflict with main")
+	if code != 3 || !strings.Contains(out.String(), "fix-round-1.md was delivered while the gate ran") {
+		t.Fatalf("fixRound acted on stale deliveries (code=%d), want exit 3 naming mid-gate delivery:\n%s", code, out)
 	}
 }

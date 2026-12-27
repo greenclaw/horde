@@ -777,6 +777,9 @@ func (g *gateRun) reviewPhase(kinds []string, model string, delivered []sentRow,
 			fmt.Fprintf(g.stdout, "gate: incomplete (sends.jsonl: %s)\n", executor.FoldLines(ferr.Error()))
 			return 2
 		}
+		if why := newRoundWhy(delivered, fresh, "while the reviewers ran"); why != "" {
+			return g.lead(why)
+		}
 		delivered, bad = fresh, fbad
 	}
 	if len(missing) > 0 {

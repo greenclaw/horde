@@ -646,11 +646,32 @@ func (g *gateRun) lead(why string) int {
 // that did not reach the executor is sent again as the file is now, never rewritten (the lead may have edited it): the
 // send row, not the file, says a round was sent. A round the lead wrote and delivered counts as the gate's own.
 // kind says whose findings these are; for a mergeRound, merge is its reason in the last line and findings its one [merge] line.
+// newRoundWhy reports why the gate must stop when a fix round appears in after that was not in before, "" otherwise.
+func newRoundWhy(before, after []sentRow, when string) string {
+	b, bok := lastRound(before)
+	r, ok := lastRound(after)
+	if !ok || (bok && filepath.Base(r.File) == filepath.Base(b.File) && r.At == b.At && r.SendID == b.SendID) {
+		return ""
+	}
+	if !r.Proven() {
+		return fmt.Sprintf("%s may have been delivered %s; look, then wait or send it again with horde send", filepath.Base(r.File), when)
+	}
+	return fmt.Sprintf("%s was delivered %s; wait for the executor's answers and new claim", filepath.Base(r.File), when)
+}
+
 func (g *gateRun) fixRound(findings string, k int, delivered []sentRow, bad int, kind roundKind, merge string) int {
 	failed := func(why string) int {
 		why = executor.FoldLines(why)
 		fmt.Fprintf(g.stdout, "fix round: failed (%s)\ngate: incomplete (fix round: %s)\n", why, why)
 		return 2
+	}
+	// Re-read after baseCheck/regenerate/preship so a concurrent horde send is never resent as a merge or lead round.
+	if fresh, fbad, ferr := deliveredRows(g.dir); ferr != nil {
+		return failed(ferr.Error())
+	} else if why := newRoundWhy(delivered, fresh, "while the gate ran"); why != "" {
+		return g.lead(why)
+	} else {
+		delivered, bad = fresh, fbad
 	}
 	if bad > 0 { // one of them may be a round's delivery: never send a round twice
 		return failed(fmt.Sprintf("sends.jsonl has %d unreadable row(s), one may be a round's delivery; repair or remove them", bad))
