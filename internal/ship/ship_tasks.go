@@ -300,7 +300,11 @@ func pushAndOpen(main, branch, base, title, body string, stop func(wait bool) bo
 	}
 	if pr == 0 { // the text horde would open it with, before anything goes public
 		if why, err := textRefusal(main, title, body); why != "" || err != nil {
-			return 0, cmp.Or(err, fmt.Errorf("%s; nothing was pushed: open the pull request yourself with a clean text and run horde ship with its number", why))
+			hint := "nothing was pushed: open the pull request yourself with a clean text and run horde ship with its number"
+			if stop != nil {
+				hint = "nothing was pushed and the temporary integration branch was removed: remove the flagged text from the task brief and run horde ship --tasks again"
+			}
+			return 0, cmp.Or(err, fmt.Errorf("%s; %s", why, hint))
 		}
 	}
 	ref := "refs/heads/" + branch

@@ -63,12 +63,13 @@ type prMerge struct {
 	main, base, head string
 	pr               int
 	host, slug       string // the repository the pr calls of gh go to
+	beforeMerge      func() string
 	out              io.Writer
 }
 
 // mergePR runs Ship command pr-merge and returns its exit code; its last line is DONE on success, else the reason.
-func mergePR(main, base string, pr int, head string, out io.Writer) int {
-	m := &prMerge{main: main, base: base, head: head, pr: pr, out: out}
+func mergePR(main, base string, pr int, head string, out io.Writer, beforeMerge func() string) int {
+	m := &prMerge{main: main, base: base, head: head, pr: pr, beforeMerge: beforeMerge, out: out}
 	code, why := m.run()
 	if code != 0 {
 		m.say("%s", why)
@@ -102,6 +103,11 @@ func (m *prMerge) run() (code int, why string) {
 			merged, code, why = m.wait()
 		}
 		if code == 0 && !merged {
+			if m.beforeMerge != nil {
+				if why := m.beforeMerge(); why != "" {
+					return 2, why + nothingMerged
+				}
+			}
 			return m.merge(method)
 		}
 		if code != 0 {

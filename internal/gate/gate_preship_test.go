@@ -2,6 +2,7 @@ package gate
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -238,5 +239,60 @@ func TestAwaitingOffersTheExecutorsRun(t *testing.T) {
 		if got := g.awaiting(c.check, rec); !strings.Contains(got, c.want+"horde gate --record "+c.check+" ") || !strings.HasSuffix(got, " --started "+c.head[:7]) {
 			t.Errorf("%s: %s", name, got)
 		}
+	}
+}
+
+// A preship record updated (for instance, a fail written by horde gate --record) while CarryLeadChecks checks git
+// must not be overwritten by the stale pass read earlier.
+func TestCarryLeadChecksLeavesChangedRecord(t *testing.T) {
+	dir := preshipDir(t, "Lead checks before ship: smoke\nPost-accept paths: docs/**\n", "lead before ship")
+	tree := filepath.Dir(filepath.Dir(filepath.Dir(dir)))
+	testkit.Write(t, filepath.Join(tree, "a.go"), "package a\n")
+	testkit.Git(t, tree, "add", "a.go")
+	testkit.Git(t, tree, "commit", "-q", "-m", "code")
+	h1 := testkit.Git(t, tree, "rev-parse", "HEAD")
+	if err := os.MkdirAll(filepath.Join(tree, "docs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, filepath.Join(tree, "docs", "n.md"), "note\n")
+	testkit.Git(t, tree, "add", "docs/n.md")
+	testkit.Git(t, tree, "commit", "-q", "-m", "docs")
+	h2 := testkit.Git(t, tree, "rev-parse", "HEAD")
+
+	preshipPath := filepath.Join(dir, "preship", "smoke.json")
+	if err := os.MkdirAll(filepath.Dir(preshipPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, preshipPath, testkit.JsonLine(t, PreshipRecord{Check: "smoke", Result: "pass", Head: h1, Started: h1}))
+	failJSON := testkit.JsonLine(t, PreshipRecord{Check: "smoke", Result: "fail", Head: h2, Started: h2})
+
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	t.Setenv("REAL_GIT", realGit)
+	t.Setenv("PRESHIP_PATH", preshipPath)
+	t.Setenv("FAIL_JSON", failJSON)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	testkit.Executable(t, filepath.Join(bin, "git"), "#!/bin/sh\n"+
+		"for a in \"$@\"; do\n"+
+		"  if [ \"$a\" = \"rev-list\" ]; then\n"+
+		"    printf '%s\\n' \"$FAIL_JSON\" > \"$PRESHIP_PATH\"\n"+
+		"    break\n"+
+		"  fi\n"+
+		"done\n"+
+		"exec \"$REAL_GIT\" \"$@\"\n")
+
+	err = CarryLeadChecks(dir, tree, h2, []string{"docs/**"})
+	if err == nil || !strings.Contains(err.Error(), "preship/smoke.json changed while carrying its pass") {
+		t.Fatalf("CarryLeadChecks err = %v, want warning naming changed preship/smoke.json", err)
+	}
+	got, err := readPreship(dir, "smoke")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Result != "fail" {
+		t.Fatalf("preship fail was overwritten with stale pass (got result=%q head=%.7s made_on=%.7s)", got.Result, got.Head, got.MadeOn)
 	}
 }

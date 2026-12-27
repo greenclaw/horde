@@ -423,7 +423,7 @@ func (r agentRun) trace() string {
 
 const FixRoundHeader = "# Fix round %d: every finding of the reviews of %.7s, written by horde gate\n\n" +
 	"Fix or answer each finding below in report.json, naming it by kind and number (reviewer F1): fixed (with the\n" +
-	"commit) or not a defect (with the reason). Make one commit, rerun every Done-when command, run horde report check\n" +
+	"commit) or not a defect (with the reason). Make one commit, rerun every Done-when command, run horde report check with the directory of this task\n" +
 	"and " + claimAgain + ". The severity is the reviewer's own; it decides nothing.\n"
 
 // decide reads the report of every kind on the head and does what they call for: hand the task to the lead, say it
@@ -642,6 +642,19 @@ func (g *gateRun) lead(why string) int {
 	return 3
 }
 
+// newRoundWhy reports why the gate must stop when a fix round appears in after that was not in before, "" otherwise.
+func newRoundWhy(before, after []sentRow, when string) string {
+	b, bok := lastRound(before)
+	r, ok := lastRound(after)
+	if !ok || (bok && filepath.Base(r.File) == filepath.Base(b.File) && r.At == b.At && r.SendID == b.SendID) {
+		return ""
+	}
+	if !r.Proven() {
+		return fmt.Sprintf("%s may have been delivered %s; look, then wait or send it again with horde send", filepath.Base(r.File), when)
+	}
+	return fmt.Sprintf("%s was delivered %s; wait for the executor's answers and new claim", filepath.Base(r.File), when)
+}
+
 // fixRound writes fix-round-<N>.md and sends it as `horde send` does. N is the next free number; the gate's own round
 // that did not reach the executor is sent again as the file is now, never rewritten (the lead may have edited it): the
 // send row, not the file, says a round was sent. A round the lead wrote and delivered counts as the gate's own.
@@ -651,6 +664,14 @@ func (g *gateRun) fixRound(findings string, k int, delivered []sentRow, bad int,
 		why = executor.FoldLines(why)
 		fmt.Fprintf(g.stdout, "fix round: failed (%s)\ngate: incomplete (fix round: %s)\n", why, why)
 		return 2
+	}
+	// Re-read after baseCheck/regenerate/preship so a concurrent horde send is never resent as a merge or lead round.
+	if fresh, fbad, ferr := deliveredRows(g.dir); ferr != nil {
+		return failed(ferr.Error())
+	} else if why := newRoundWhy(delivered, fresh, "while the gate ran"); why != "" {
+		return g.lead(why)
+	} else {
+		delivered, bad = fresh, fbad
 	}
 	if bad > 0 { // one of them may be a round's delivery: never send a round twice
 		return failed(fmt.Sprintf("sends.jsonl has %d unreadable row(s), one may be a round's delivery; repair or remove them", bad))

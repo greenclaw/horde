@@ -768,9 +768,26 @@ func (g *gateRun) reviewPhase(kinds []string, model string, delivered []sentRow,
 		fmt.Fprintln(g.stdout, "interrupted")
 		return 130
 	}
-	if missing = slices.DeleteFunc(missing, func(s string) bool { return s == "" }); len(missing) > 0 {
+	missing = slices.DeleteFunc(missing, func(s string) bool { return s == "" })
+	devMissing := slices.Contains(missing, "review dev-review-gate")
+	if len(missing) == 0 || devMissing {
+		// Re-read deliveries once after the reviewers finish: a concurrent horde send may have delivered a round meanwhile.
+		fresh, fbad, ferr := deliveredRows(g.dir)
+		if ferr != nil {
+			fmt.Fprintf(g.stdout, "gate: incomplete (sends.jsonl: %s)\n", executor.FoldLines(ferr.Error()))
+			return 2
+		}
+		if fbad > bad {
+			return g.lead(fmt.Sprintf("sends.jsonl gained %d unreadable row(s) while the reviewers ran; one may be a round's delivery: repair or remove them", fbad-bad))
+		}
+		if why := newRoundWhy(delivered, fresh, "while the reviewers ran"); why != "" {
+			return g.lead(why)
+		}
+		delivered, bad = fresh, fbad
+	}
+	if len(missing) > 0 {
 		note := ""
-		if slices.Contains(missing, "review dev-review-gate") { // a merge round only when nothing else is missing (mergeMayGo)
+		if devMissing { // a merge round only when nothing else is missing (mergeMayGo)
 			var code int
 			var sent bool
 			if note, code, sent = g.devMissingBase(kinds, files, delivered, bad); sent {

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/greenclaw/horde/internal/repo"
@@ -63,6 +64,9 @@ func reservedCommand(arg string) string {
 // mergeReady is what Ship command merge needs before it merges t's tip: no origin remote, the brief's Base checked out
 // and clean in the main checkout with no merge in progress, and a clean executor tree; "" when all hold.
 func mergeReady(t shipTask, stderr io.Writer) string {
+	if why := closedRefusal(t.dir); why != "" {
+		return why
+	}
 	// with an origin, horde done proves the merge against origin/<base>, which a local merge never reaches
 	switch origin, err := hasOrigin(t.main); {
 	case err != nil:
@@ -100,6 +104,24 @@ func mergeReady(t shipTask, stderr io.Writer) string {
 
 // shipMerge merges t's tip, which gateTask held to the accepted head, into the main checkout's Base branch.
 func shipMerge(t shipTask, keep bool, stdout, stderr io.Writer) int {
+	common, err := repo.CommonDir(t.main)
+	if err != nil {
+		fmt.Fprintf(stderr, "horde: %v\n", err)
+		return 1
+	}
+	// Non-blocking flock in the git common dir around mergeReady, the merge and its failure path so a second ship never aborts the first.
+	lock, err := os.OpenFile(filepath.Join(common, "horde-merge.lock"), os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		fmt.Fprintf(stderr, "horde: %v\n", err)
+		return 1
+	}
+	defer lock.Close()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); errors.Is(err, syscall.EWOULDBLOCK) {
+		return notAccepted(stdout, "task "+t.id+": another horde ship merge is in progress in "+t.main)
+	} else if err != nil {
+		fmt.Fprintf(stderr, "horde: lock %s: %v\n", lock.Name(), err)
+		return 1
+	}
 	if why := mergeReady(t, stderr); why != "" {
 		return notAccepted(stdout, "task "+t.id+": "+why)
 	}
@@ -120,6 +142,8 @@ func shipMerge(t shipTask, keep bool, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "horde: merged %s into %s, but cannot write ship.json: %v\n", t.tip, t.base, err)
 		return 1
 	}
+	// Release the merge lock before cleanup so a second ship is not refused during session/worktree removal.
+	_ = lock.Close()
 	fmt.Fprintf(stdout, "merged %s into %s\n", t.tip[:min(12, len(t.tip))], t.base)
 	if keep {
 		fmt.Fprintf(stdout, "cleanup skipped (--keep): run horde done %s when the worktree is no longer needed\n", t.dir)

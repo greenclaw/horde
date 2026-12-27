@@ -699,3 +699,109 @@ func TestShipTasksMergedPR(t *testing.T) {
 		}
 	})
 }
+
+// A closed task (closed.json) is refused by preShip, --tasks, and right before the ship command runs.
+func TestShipRefusesClosedTask(t *testing.T) {
+	t.Run("check and tasks", func(t *testing.T) {
+		r := newShipTasksRig(t, "echo DONE")
+		a := r.task("A", "a1.txt", "a\n")
+		b := r.task("B", "b1.txt", "b\n")
+		closedPath := filepath.Join(a.dir, "closed.json")
+		testkit.Write(t, closedPath, `{"reason":"superseded by C"}`)
+
+		for _, args := range [][]string{{"--check", a.dir}, {"--tasks", a.dir, b.dir}, {"--tasks", b.dir, a.dir}} {
+			code, stdout, stderr := runShip(args...)
+			if code != 1 || !strings.Contains(stdout, "superseded by C") || !strings.Contains(stdout, "remove "+closedPath) {
+				t.Fatalf("%v: exit=%d stdout=%q stderr=%q (want exit 1 naming reason and removal)", args, code, stdout, stderr)
+			}
+		}
+	})
+
+	t.Run("closed during gh pr view", func(t *testing.T) {
+		marker := filepath.Join(t.TempDir(), "shipped.marker")
+		r := newShipTasksRig(t, "sh -c 'echo ran > "+marker+"; echo DONE'")
+		a := r.task("A", "a1.txt", "a\n")
+		testkit.Git(t, r.main, "push", "-q", "origin", "task/A")
+		testkit.Write(t, filepath.Join(r.fake, "pr7.branch"), "task/A")
+		testkit.Write(t, filepath.Join(r.fake, "pr7.base"), "main")
+		testkit.Write(t, filepath.Join(r.fake, "pr7.title"), "task A")
+		closedPath := filepath.Join(a.dir, "closed.json")
+		ghOverride := strings.Replace(shipTasksFakeGH,
+			`title,body)`,
+			`title,body) printf '{"reason":"abandoned"}' > "$CLOSED_PATH";`,
+			1,
+		)
+		t.Setenv("CLOSED_PATH", closedPath)
+		testkit.Executable(t, filepath.Join(r.bin, "gh"), "#!/bin/sh\n"+ghOverride)
+
+		code, stdout, stderr := runShip("--keep", a.dir, "7")
+		if _, err := os.Stat(marker); code != 1 || err == nil || !strings.Contains(stdout, "abandoned") || !strings.Contains(stdout, "remove "+closedPath) {
+			t.Fatalf("ship ran on a task closed during gh pr view (exit=%d ran=%v stdout=%q stderr=%q)", code, err == nil, stdout, stderr)
+		}
+	})
+
+	t.Run("closed during CarryLeadChecks", func(t *testing.T) {
+		marker := filepath.Join(t.TempDir(), "shipped.marker")
+		r := newShipTasksRig(t, "sh -c 'echo ran > "+marker+"; echo DONE'", "Lead checks before ship: smoke", "Post-accept paths: docs/**")
+		a := r.task("A", "a1.txt", "a\n")
+		h1 := testkit.Git(t, a.tree, "rev-parse", "HEAD")
+		if err := os.MkdirAll(filepath.Join(a.tree, "docs"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		testkit.Write(t, filepath.Join(a.tree, "docs", "n.md"), "note\n")
+		testkit.Git(t, a.tree, "add", "docs/n.md")
+		testkit.Git(t, a.tree, "commit", "-q", "-m", "docs")
+		h2 := testkit.Git(t, a.tree, "rev-parse", "HEAD")
+		testkit.Write(t, filepath.Join(a.dir, "stop-check.json"), testkit.JsonLine(t, report.StopCheck{
+			OK: true, Head: h2, Tree: a.tree, ReportSHA256: report.FileSum(filepath.Join(a.dir, "report.json")),
+			CheckedAt: time.Now().UTC().Format(time.RFC3339Nano),
+		}))
+		if err := os.MkdirAll(filepath.Join(a.dir, "preship"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		testkit.Write(t, filepath.Join(a.dir, "preship", "smoke.json"), `{"check":"smoke","result":"pass","head":"`+h1+`","ts":"2026-12-27T00:00:00Z"}`)
+		testkit.Git(t, r.main, "push", "-q", "origin", "task/A")
+		testkit.Write(t, filepath.Join(r.fake, "pr7.branch"), "task/A")
+		testkit.Write(t, filepath.Join(r.fake, "pr7.base"), "main")
+		testkit.Write(t, filepath.Join(r.fake, "pr7.title"), "task A")
+
+		realGit, err := exec.LookPath("git")
+		if err != nil {
+			t.Fatal(err)
+		}
+		closedPath := filepath.Join(a.dir, "closed.json")
+		bin := t.TempDir()
+		t.Setenv("REAL_GIT", realGit)
+		t.Setenv("CLOSED_PATH", closedPath)
+		t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		testkit.Executable(t, filepath.Join(bin, "git"), "#!/bin/sh\n"+
+			"if [ \"$1\" = \"-C\" ] && [ \"$3\" = \"rev-list\" ] && [ ! -e \"$CLOSED_PATH\" ]; then\n"+
+			"  printf '{\"reason\":\"closed during carry\"}' > \"$CLOSED_PATH\"\n"+
+			"fi\n"+
+			"exec \"$REAL_GIT\" \"$@\"\n")
+
+		code, stdout, stderr := runShip("--keep", a.dir, "7")
+		if _, err := os.Stat(marker); code != 1 || err == nil || !strings.Contains(stdout, "closed during carry") || !strings.Contains(stdout, "remove "+closedPath) {
+			t.Fatalf("ship ran on a task closed during CarryLeadChecks (exit=%d ran=%v stdout=%q stderr=%q)", code, err == nil, stdout, stderr)
+		}
+	})
+}
+
+// When ship --tasks refuses PR text before pushing, its temporary integration branch is removed, so it must not
+// tell the caller to open the PR by hand with that branch.
+func TestShipTasksTextRefusalWording(t *testing.T) {
+	r := newShipTasksRig(t, "true")
+	a := r.task("A", "a1.txt", "a\n")
+	b := r.task("B", "b1.txt", "b\n")
+	bp := filepath.Join(a.dir, "brief.md")
+	testkit.Write(t, bp, strings.Replace(testkit.Read(t, bp), "title of A", "see ~/work/private/notes.md", 1))
+
+	code, stdout, stderr := runShip("--tasks", a.dir, b.dir)
+	combined := stdout + stderr
+	if code != 1 || !strings.Contains(combined, "PR text:") {
+		t.Fatalf("expected PR text refusal (exit 1), got exit %d: %q", code, combined)
+	}
+	if strings.Contains(combined, "open the pull request yourself with a clean text and run horde ship with its number") {
+		t.Fatalf("ship --tasks told user to open a PR from the deleted integration branch: %q", combined)
+	}
+}

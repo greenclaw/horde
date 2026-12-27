@@ -97,11 +97,29 @@ func shipIntegration(args []string, pr int, review, reviewed string, keep bool, 
 		}
 		ids = append(ids, t.id)
 	}
+	beforeMerge := func() string {
+		for _, t := range tasks {
+			if why := closedRefusal(t.dir); why != "" {
+				return "task " + t.id + ": " + why
+			}
+		}
+		if command == prMergeCommand {
+			for _, t := range tasks {
+				if whys, _ := leadCheckRefusals(t.dir, main, t.stop, t.tip, t.postAccept); len(whys) > 0 {
+					return "task " + t.id + ": " + strings.Join(whys, "; ")
+				}
+			}
+		}
+		return ""
+	}
+	if why := beforeMerge(); why != "" {
+		return notAccepted(stdout, why)
+	}
 	if err := recordIntegrationReview(main, pr, head, content); err != nil {
 		return fail(1, "the review was not recorded: %v", err)
 	}
 
-	rec, out := runShipCommand(main, command, tasks[0].base, pr, head, stdout, stderr)
+	rec, out := runShipCommand(main, command, tasks[0].base, pr, head, stdout, stderr, beforeMerge)
 	rec.Waited = waited
 	code := rec.Exit
 	written := true

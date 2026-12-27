@@ -67,3 +67,16 @@ func TestRiskListAndRoundsNameTheClaimLine(t *testing.T) {
 		}
 	}
 }
+
+// horde report check exits 64 without a task directory; every round header must say to pass it.
+func TestRoundHeadersNameReportCheckTaskDir(t *testing.T) {
+	for _, tc := range []struct{ name, header string }{
+		{"FixRoundHeader", FixRoundHeader},
+		{"MergeRoundHeader", MergeRoundHeader},
+		{"LeadCheckRoundHeader", LeadCheckRoundHeader},
+	} {
+		if !strings.Contains(tc.header, "run horde report check with the directory of this task") {
+			t.Errorf("%s does not tell the executor to pass the task directory to horde report check: %s", tc.name, tc.header)
+		}
+	}
+}

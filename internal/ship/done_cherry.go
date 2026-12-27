@@ -212,9 +212,38 @@ func recordMerged(task, baseSHA, base, into string, w io.Writer) (wrote bool, bl
 	if pr.number == 0 && tip != sc.Head {
 		rec.Tip = tip
 	}
-	if err := repo.WriteJSONMode(filepath.Join(task, "ship.json"), rec, 0o600); err != nil { // one mode for ship.json, whoever writes it
+	shipPath := filepath.Join(task, "ship.json")
+	writeFail := func(err error) (bool, error) {
 		fmt.Fprintf(w, "done: record not written: %v\n", err)
 		return false, nil
+	}
+	data, err := json.MarshalIndent(rec, "", "  ")
+	if err != nil {
+		return writeFail(err)
+	}
+	// CreateTemp uses O_EXCL, mode 0600 and retries on clash; os.Link ensures an existing ship.json is never overwritten.
+	f, err := os.CreateTemp(task, ".horde-tmp-*")
+	if err != nil {
+		return writeFail(err)
+	}
+	defer os.Remove(f.Name())
+	if _, err := f.Write(append(data, '\n')); err != nil {
+		f.Close()
+		return writeFail(err)
+	}
+	if err := f.Close(); err != nil {
+		return writeFail(err)
+	}
+	// Re-check closed.json right before linking ship.json exclusively.
+	if _, err := os.Lstat(filepath.Join(task, "closed.json")); err == nil {
+		return true, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return writeFail(err)
+	}
+	if err := os.Link(f.Name(), shipPath); errors.Is(err, os.ErrExist) {
+		return true, nil
+	} else if err != nil {
+		return writeFail(err)
 	}
 	fmt.Fprintf(w, "done: recorded as merged into %s\n", proof)
 	return true, nil

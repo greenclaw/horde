@@ -5,10 +5,13 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/greenclaw/horde/internal/executor"
 	"github.com/greenclaw/horde/internal/testkit"
 )
 
@@ -226,5 +229,99 @@ func TestGateRerunStillDueOnTheSameTree(t *testing.T) {
 	rows, err := ReadReviewRows(g.dir)
 	if err != nil || len(rows) != 2 || rows[1].Head != g.head || rows[1].From != g.base {
 		t.Errorf("rows %+v %v, want the re-run on the new head over the whole range", rows, err)
+	}
+}
+
+// A fix round delivered while the reviewers run must be seen before decide acts, never sent a second time,
+// never shipped over clean reviews, and never reported as a claim without a commit.
+func TestReviewPhaseRereadsDeliveries(t *testing.T) {
+	for _, tc := range []struct {
+		name, answer string
+	}{
+		{"findings", "- F1 | important | b.txt:1 | bug found\nVerdict: fix first"},
+		{"clean", testkit.GateClean},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g, out, _ := proseRig(t, "session", tc.answer)
+			roundPath := filepath.Join(g.dir, "fix-round-1.md")
+			testkit.Write(t, roundPath, "# Fix round 1\n- [review] F1 | important | b.txt:1 | old finding\n")
+			if err := executor.AppendSendRow(g.dir, executor.SendRow{
+				At: time.Now().UTC().Add(-5 * time.Second).Format(time.RFC3339), Kind: "fix-round", File: roundPath, Head: g.head, Result: "written", By: "gate",
+			}); err != nil {
+				t.Fatal(err)
+			}
+			landed := testkit.JsonLine(t, executor.SendRow{
+				At: time.Now().UTC().Format(time.RFC3339), Kind: "message", File: roundPath, Head: g.head, Result: "landed",
+			})
+			claudePath, err := exec.LookPath("claude")
+			if err != nil {
+				t.Fatal(err)
+			}
+			bin := filepath.Dir(claudePath)
+			// Append the landed row while the reviewer runs, simulating a concurrent horde send.
+			testkit.Executable(t, claudePath, testkit.Read(t, claudePath)+"\nprintf '%s\\n' \"$LANDED_ROW\" >> \"$SENDS_FILE\"\n")
+			testkit.Executable(t, filepath.Join(bin, "agent-deck"), "#!/bin/sh\necho 'unexpected resend via agent-deck' >&2\nexit 1\n")
+			t.Setenv("LANDED_ROW", landed)
+			t.Setenv("SENDS_FILE", filepath.Join(g.dir, "sends.jsonl"))
+
+			code := g.reviewPhase([]string{"reviewer"}, "sonnet", nil, 0)
+			if code != 3 || !strings.Contains(out.String(), "fix-round-1.md was delivered while the reviewers ran") {
+				t.Fatalf("reviewPhase acted on stale deliveries (code=%d), want exit 3 naming mid-review delivery:\n%s", code, out)
+			}
+			if strings.Contains(out.String(), "claimed again without a commit") {
+				t.Fatalf("reviewPhase falsely reported a claim without a commit:\n%s", out)
+			}
+		})
+	}
+}
+
+// A fix round delivered after reviewPhase's re-read (e.g. during baseCheck fetch or regenerate) must stop fixRound
+// instead of sending the round a second time.
+func TestFixRoundRereadsDeliveries(t *testing.T) {
+	g, out, _ := proseRig(t, "session", testkit.GateClean)
+	roundPath := filepath.Join(g.dir, "fix-round-1.md")
+	testkit.Write(t, roundPath, "# Fix round 1\n- [merge] conflict\n")
+	if err := executor.AppendSendRow(g.dir, executor.SendRow{
+		At: time.Now().UTC().Format(time.RFC3339), Kind: "message", File: roundPath, Head: g.head, Result: "landed",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	code := g.fixRound("- [merge] conflict\n", 1, nil, 0, mergeRound, "conflict with main")
+	if code != 3 || !strings.Contains(out.String(), "fix-round-1.md was delivered while the gate ran") {
+		t.Fatalf("fixRound acted on stale deliveries (code=%d), want exit 3 naming mid-gate delivery:\n%s", code, out)
+	}
+}
+
+// A fix round delivered during baseCheck or regenerate must stop afterBase before preship, the Unproven-base exit, or shipByGate acts.
+func TestAfterBaseStopsOnMidGateDelivery(t *testing.T) {
+	g, out, _ := proseRig(t, "session", testkit.GateClean)
+	mainDir := filepath.Dir(filepath.Dir(filepath.Dir(g.dir)))
+	testkit.Write(t, filepath.Join(mainDir, ".horde", "profile.md"), "Lead checks before ship: smoke\n")
+	roundPath := filepath.Join(g.dir, "fix-round-1.md")
+	testkit.Write(t, roundPath, "# Fix round 1\n- [review] F1 | important | b.txt:1 | bug\n")
+	if err := executor.AppendSendRow(g.dir, executor.SendRow{
+		At: time.Now().UTC().Format(time.RFC3339), Kind: "message", File: roundPath, Head: g.head, Result: "landed",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	code := g.afterBase(nil, 0)
+	if code != 3 || !strings.Contains(out.String(), "fix-round-1.md was delivered while the gate ran") {
+		t.Fatalf("afterBase went on over mid-gate delivery (code=%d):\n%s", code, out)
+	}
+}
+
+// A new unreadable row appended to sends.jsonl while reviewers run must stop the clean path instead of passing silently.
+func TestReviewPhaseStopsOnNewUnreadableRow(t *testing.T) {
+	g, out, _ := proseRig(t, "session", testkit.GateClean)
+	claudePath, err := exec.LookPath("claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	testkit.Executable(t, claudePath, testkit.Read(t, claudePath)+"\nprintf 'not-json\\n' >> \"$SENDS_FILE\"\n")
+	t.Setenv("SENDS_FILE", filepath.Join(g.dir, "sends.jsonl"))
+
+	code := g.reviewPhase([]string{"reviewer"}, "sonnet", nil, 0)
+	if code != 3 || !strings.Contains(out.String(), "sends.jsonl gained 1 unreadable row(s)") {
+		t.Fatalf("reviewPhase ignored new unreadable row (code=%d):\n%s", code, out)
 	}
 }
