@@ -1154,6 +1154,40 @@ func TestHeadChangeDuringChecksWaitRefused(t *testing.T) {
 	}
 }
 
+// A MERGEABLE answer between two CONFLICTING reads resets the conflict counter during the checks wait.
+func TestWaitForChecksResetsConflictCountOnMergeable(t *testing.T) {
+	r := newRig(t)
+	t.Setenv("FAKE_MERGEABLE", "MERGEABLE CONFLICTING MERGEABLE CONFLICTING MERGEABLE")
+	p := `[{"name":"a","state":"PENDING","bucket":"pending"}]`
+	r.checks(p, `[{"name":"a","state":"SUCCESS","bucket":"pass"}]`)
+	r.do(0, "DONE")
+	if r.count("gh pr merge") != 1 {
+		t.Errorf("calls:\n%s", strings.Join(r.calls(), "\n"))
+	}
+}
+
+// Both shipRun and release pass the explicit origin/main refspec when fetching tags so single-branch clones do not keep a stale origin/main.
+func TestFetchTagsIncludesMainRefspec(t *testing.T) {
+	const spec = "fetch --tags origin +refs/heads/main:refs/remotes/origin/main"
+	t.Run("ship", func(t *testing.T) {
+		r := newRig(t)
+		r.do(0, "DONE")
+		root := "git -C " + filepath.Join(r.dir, "root") + " "
+		if r.count(root+spec) != 1 {
+			t.Errorf("want %q once, calls:\n%s", root+spec, strings.Join(r.calls(), "\n"))
+		}
+	})
+	t.Run("release", func(t *testing.T) {
+		r := newRig(t)
+		t.Setenv("FAKE_TAGS", "v0.1.10")
+		r.doArgs([]string{"--release"}, 0, "DONE")
+		root := "git -C " + filepath.Join(r.dir, "root") + " "
+		if r.count(root+spec) != 1 {
+			t.Errorf("want %q once, calls:\n%s", root+spec, strings.Join(r.calls(), "\n"))
+		}
+	})
+}
+
 // UNKNOWN is GitHub still computing: not a conflict, re-read each poll, at most maxFailures times before the tests; still
 // UNKNOWN at green merges as before.
 func TestUnknownMergeableIsNotAConflict(t *testing.T) {

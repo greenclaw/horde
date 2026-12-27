@@ -229,7 +229,7 @@ func shipRun(args []string, out io.Writer) (code int) {
 		}
 	}
 	say("checking that the merge is in origin/main")
-	if _, e, c := run("git", "-C", root, "fetch", "--tags", "origin"); c != 0 {
+	if _, e, c := run("git", "-C", root, "fetch", "--tags", "origin", "+refs/heads/main:refs/remotes/origin/main"); c != 0 {
 		fmt.Fprint(out, e)
 		return fail("FETCH FAILED", 3)
 	}
@@ -538,7 +538,7 @@ func release(args []string, out io.Writer) int {
 	}
 	// git's reason is shown: a local v* tag naming another commit than origin's ("would clobber existing tag") fails here.
 	// No -q on any fetch: at negative verbosity git prints no ref status line, so a rejection would name no tag (output is shown only on failure).
-	if _, e, c := run("git", "-C", root, "fetch", "--tags", "origin"); c != 0 {
+	if _, e, c := run("git", "-C", root, "fetch", "--tags", "origin", "+refs/heads/main:refs/remotes/origin/main"); c != 0 {
 		fmt.Fprint(out, e)
 		return fail("FETCH FAILED", 3)
 	}
@@ -905,6 +905,9 @@ func waitForChecks(pr, repo, head string, out io.Writer) int {
 			}
 			sleep(pollEvery)
 			continue
+		}
+		if viewOK && view.Mergeable != "UNKNOWN" && view.Mergeable != "CONFLICTING" {
+			conflicts = 0
 		}
 		o, e, _ := run("gh", checksArgs(pr, repo)...)
 		checked, pending := verdict(o, e)
