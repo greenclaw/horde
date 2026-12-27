@@ -92,6 +92,27 @@ func TestReadSessionContextUsesClaudeConfigDir(t *testing.T) {
 			t.Fatalf("err = %v, want %q", err, "transcript path is unknown")
 		}
 	})
+
+	t.Run("falls back to ~/.claude when CLAUDE_CONFIG_DIR has no match", func(t *testing.T) {
+		home := t.TempDir()
+		cfg := t.TempDir()
+		trDir := filepath.Join(home, ".claude", "projects", "proj-home")
+		if err := os.MkdirAll(trDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		testkit.Write(t, filepath.Join(trDir, claudeID+".jsonl"), usageLine(222000))
+		t.Setenv("HOME", home)
+		t.Setenv("CLAUDE_CONFIG_DIR", cfg)
+
+		c, err := readSessionContext(deck.DeckSession{Claude: claudeID}, StatusProfileRow{})
+		if err != nil {
+			t.Fatalf("readSessionContext: %v", err)
+		}
+		n, ok := c.tokens()
+		if !ok || n != 222000 {
+			t.Fatalf("tokens() = (%d, %v), want (222000, true)", n, ok)
+		}
+	})
 }
 
 func TestSymlinkedTaskDirResolved(t *testing.T) {

@@ -1385,9 +1385,23 @@ func readSessionContext(sess deck.DeckSession, meta StatusProfileRow) (transcrip
 	if claudeID == "" {
 		claudeID = meta.Claude
 	}
-	trPath, _, err := LaunchTranscript(meta.TranscriptPath, claudeID)
+	trPath, known, err := LaunchTranscript(meta.TranscriptPath, claudeID)
 	if err != nil {
 		return transcriptContext{}, err
+	}
+	if trPath == "" && known && os.Getenv("CLAUDE_CONFIG_DIR") != "" {
+		if home, herr := os.UserHomeDir(); herr == nil {
+			homeClaude := filepath.Join(home, ".claude")
+			if cfg, cerr := repo.ClaudeConfigDir(); cerr != nil || !repo.SamePath(cfg, homeClaude) {
+				matches, gerr := filepath.Glob(filepath.Join(homeClaude, "projects", "*", claudeID+".jsonl"))
+				if gerr != nil || len(matches) > 1 {
+					return transcriptContext{}, fmt.Errorf("transcript of Claude session %s: %d files (%v)", claudeID, len(matches), gerr)
+				}
+				if len(matches) == 1 {
+					trPath = matches[0]
+				}
+			}
+		}
 	}
 	if trPath == "" {
 		return transcriptContext{}, errors.New("transcript path is unknown")
