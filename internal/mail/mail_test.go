@@ -1,6 +1,7 @@
 package mail
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -984,5 +986,162 @@ func TestRungByHorde(t *testing.T) {
 				t.Fatalf("RungByHorde(%q) = %v, want %v", c.id, got, c.want)
 			}
 		})
+	}
+}
+
+func TestUpdateLetterSerializesConcurrentUpdates(t *testing.T) {
+	e := setupEnv(t)
+	e.writeUserSettings(t, `{"crossSessionInbound":"accept"}`)
+	sockPath := filepath.Join(e.sockDir, "s.sock")
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	frameSeen := make(chan struct{}, 2)
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			sc := bufio.NewScanner(conn)
+			if sc.Scan() {
+				frameSeen <- struct{}{}
+			}
+			conn.Close()
+		}
+	}()
+
+	proj := t.TempDir()
+	e.writeRows(t, `[{"id":"tgt-1","title":"lead","tool":"claude","status":"idle","status_source":"live","tmux_session":"tm-1"}]`)
+	e.writeSessionRecord(t, "1234.json", SessionRecord{
+		PID:                 1234,
+		SessionID:           "sid-1",
+		MessagingSocketPath: sockPath,
+		Tmux:                "tm-1:0.0",
+		ProcStart:           "Fri Dec 25 10:00:00 2026",
+		Entrypoint:          "cli",
+		Cwd:                 proj,
+	})
+
+	id, err := SendWithOptions(deck.DeckSession{ID: "tgt-1", Profile: "personal", Tool: "claude", Path: proj}, "hello", "", SendOptions{Sender: "lead"})
+	if err != nil {
+		t.Fatalf("initial SendWithOptions: %v", err)
+	}
+	<-frameSeen
+
+	origNow := Now
+	defer func() { Now = origNow }()
+	var once sync.Once
+	ringDone := make(chan error, 1)
+	Now = func() time.Time {
+		once.Do(func() {
+			go func() {
+				_, rerr := Ring(id)
+				ringDone <- rerr
+			}()
+			<-frameSeen
+			select {
+			case <-ringDone:
+			case <-time.After(1 * time.Second):
+			}
+		})
+		return time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)
+	}
+
+	t.Setenv("AGENTDECK_INSTANCE_ID", "tgt-1")
+	var out, errOut bytes.Buffer
+	if code := RunMail([]string{"read", id}, &out, &errOut); code != 0 {
+		t.Fatalf("RunMail read exit %d: %s", code, errOut.String())
+	}
+	if rerr := <-ringDone; rerr != nil {
+		t.Fatalf("concurrent Ring error: %v", rerr)
+	}
+
+	after, _, err := findLetter(id)
+	if err != nil {
+		t.Fatalf("findLetter: %v", err)
+	}
+	if after.Taken == "" {
+		t.Fatalf("updateLetter clobbered concurrent update (wiped Taken): %+v", after)
+	}
+	if len(after.Rung) != 2 {
+		t.Fatalf("updateLetter clobbered concurrent update (lost rung entry): got len(Rung)=%d, want 2 (%+v)", len(after.Rung), after.Rung)
+	}
+}
+
+func TestRunMailReadReadOnlyMailbox(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root bypasses directory permissions")
+	}
+	setupEnv(t)
+	l, err := Store(deck.DeckSession{ID: "tgt-1", Profile: "personal", Tool: "claude"}, "hello world", "", SendOptions{Sender: "lead"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := letterPath("tgt-1", l.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sd := filepath.Dir(p)
+	if err := os.Chmod(sd, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(sd, 0o700) })
+
+	t.Setenv("AGENTDECK_INSTANCE_ID", "tgt-1")
+	t.Setenv("CLAUDE_CODE_MESSAGING_SOCKET", "")
+	var out, errOut bytes.Buffer
+	if code := RunMail([]string{"read", l.ID}, &out, &errOut); code != 0 {
+		t.Fatalf("RunMail read on read-only dir exit %d: %s", code, errOut.String())
+	}
+	want := readHeader(l) + "\nhello world"
+	if out.String() != want {
+		t.Fatalf("stdout = %q, want %q", out.String(), want)
+	}
+	if errOut.Len() != 0 {
+		t.Fatalf("stderr = %q, want empty", errOut.String())
+	}
+	after, err := loadLetter(p)
+	if err != nil || after.Taken != "" {
+		t.Fatalf("after = %+v, err = %v; want Taken empty", after, err)
+	}
+}
+
+func TestPruneOldRemovesLockFileAndMissingSkipsLock(t *testing.T) {
+	setupEnv(t)
+	origNow := Now
+	defer func() { Now = origNow }()
+
+	old := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	Now = func() time.Time { return old }
+	l, err := Store(deck.DeckSession{ID: "tgt-1", Profile: "personal", Tool: "claude"}, "old", "", SendOptions{Sender: "lead"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := updateLetter("tgt-1", l.ID, func(disk *Letter) bool {
+		disk.Taken = old.Format(time.RFC3339)
+		return true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	p, _ := letterPath("tgt-1", l.ID)
+	lockPath := p + ".lock"
+	testkit.Write(t, lockPath, "")
+
+	Now = func() time.Time { return old.Add(KeepTakenFor + time.Hour) }
+	PruneOld()
+	if fileExists(p) || fileExists(lockPath) {
+		t.Fatalf("PruneOld left letter=%v lock=%v", fileExists(p), fileExists(lockPath))
+	}
+
+	missingID := "hm-00000000dead"
+	mp, _ := letterPath("tgt-1", missingID)
+	if _, err := updateLetter("tgt-1", missingID, func(disk *Letter) bool { return true }); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("updateLetter missing err = %v, want ErrNotExist", err)
+	}
+	if fileExists(mp + ".lock") {
+		t.Fatalf("updateLetter created orphan lock file %s for missing letter", mp+".lock")
 	}
 }

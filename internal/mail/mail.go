@@ -287,7 +287,9 @@ func PruneOld() {
 				continue
 			}
 			if t.Before(cutoff) {
-				_ = os.Remove(p)
+				if os.Remove(p) == nil {
+					_ = os.Remove(p + ".lock")
+				}
 			}
 		}
 	}
@@ -477,12 +479,29 @@ func ringErrState(err error) string {
 	return "failed"
 }
 
-// updateLetter reloads (targetID, id) from disk, applies fn, and writes back atomically when fn returns true.
-// Every letter writer uses this helper so concurrent updates to Rung, Taken, and Offers never clobber one another.
+// updateLetter reloads (targetID, id) from disk, applies fn, and writes back atomically when fn returns true, holding
+// an exclusive flock on <letter>.json.lock across load, fn and save (nothing slow may run in fn or Now). Lock order:
+// callers that also take lockRings always take lockRings before updateLetter's letter lock; updateLetter never takes
+// lockRings, so the two cannot deadlock. Every letter writer uses this helper so concurrent updates to Rung, Taken,
+// and Offers never clobber one another.
 func updateLetter(targetID, id string, fn func(*Letter) bool) (Letter, error) {
 	p, err := letterPath(targetID, id)
 	if err != nil {
 		return Letter{}, err
+	}
+	if _, err := os.Stat(p); err != nil {
+		return Letter{}, err
+	}
+	lf, err := os.OpenFile(p+".lock", os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return Letter{}, err
+	}
+	defer lf.Close()
+	for err = syscall.EINTR; errors.Is(err, syscall.EINTR); {
+		err = syscall.Flock(int(lf.Fd()), syscall.LOCK_EX)
+	}
+	if err != nil {
+		return Letter{}, fmt.Errorf("lock %s: %w", lf.Name(), err)
 	}
 	disk, err := loadLetter(p)
 	if err != nil {
@@ -554,7 +573,8 @@ func ringLetter(l *Letter, targetPath string) error {
 
 // lockRings locks a target's letter directory from before an Antigravity ring until its result is recorded: shared for
 // rings somebody asked for (deck.SendAgy lets them type one at a time), exclusive and without waiting for RingFailedAgy,
-// which must not act on a result that is about to change. The kernel drops the lock with its process.
+// which must not act on a result that is about to change. Always acquired before updateLetter's per-letter lock. The
+// kernel drops the lock with its process.
 func lockRings(targetID string, how int) (unlock func(), err error) {
 	root, err := mailRoot()
 	if err != nil {
