@@ -184,6 +184,9 @@ func TestPostToolMarksMailRead(t *testing.T) {
 		"13 hex signs":                  {claude(func(_, _ map[string]any) {}), "horde mail read %sc", false},
 		"13 hex signs single-quoted":    {claude(func(_, _ map[string]any) {}), "horde mail read '%sc'", false},
 		"13 hex signs double-quoted":    {claude(func(_, _ map[string]any) {}), `horde mail read "%sc"`, false},
+		"glued after single quote":      {claude(func(_, _ map[string]any) {}), "horde mail read '%s'c", false},
+		"glued after double quote":      {claude(func(_, _ map[string]any) {}), `horde mail read "%s"c`, false},
+		"glued quote after bare":        {claude(func(_, _ map[string]any) {}), "horde mail read %s'c'", false},
 		"quoted echo":                   {claude(func(_, _ map[string]any) {}), `echo "horde mail read %s"`, false},
 		"single-quoted echo":            {claude(func(_, _ map[string]any) {}), `echo "horde mail read '%s'"`, false},
 		"no header":                     {claude(func(_, resp map[string]any) { resp["stdout"] = "error" }), "horde mail read %s || true", false},
@@ -230,20 +233,6 @@ func TestPostToolMarksMailRead(t *testing.T) {
 	}
 }
 
-// matchMailReadIDs returns every letter id matched by mailReadRe in cmd.
-func matchMailReadIDs(cmd string) []string {
-	var ids []string
-	for _, m := range mailReadRe.FindAllStringSubmatch(cmd, -1) {
-		for _, g := range m[1:] {
-			if g != "" {
-				ids = append(ids, g)
-				break
-			}
-		}
-	}
-	return ids
-}
-
 func TestMailReadRe(t *testing.T) {
 	const (
 		id1 = "hm-0123456789ab"
@@ -266,6 +255,15 @@ func TestMailReadRe(t *testing.T) {
 		{"13 hex signs", "horde mail read " + id1 + "c", nil},
 		{"13 hex signs single-quoted", "horde mail read '" + id1 + "c'", nil},
 		{"13 hex signs double-quoted", `horde mail read "` + id1 + `c"`, nil},
+		{"glued after single quote", "horde mail read '" + id1 + "'c", nil},
+		{"glued after double quote", `horde mail read "` + id1 + `"c`, nil},
+		{"glued quotes after single quote", "horde mail read '" + id1 + "''c'", nil},
+		{"glued quotes after double quote", `horde mail read "` + id1 + `""c"`, nil},
+		{"glued quote after bare", "horde mail read " + id1 + "'c'", nil},
+		{"glued redirection digit after single quote", "horde mail read '" + id1 + "'2>&1", nil},
+		{"redirect right after single quote", "horde mail read '" + id1 + "'>out", []string{id1}},
+		{"command substitution right after single quote", "$(horde mail read '" + id1 + "')", []string{id1}},
+		{"glued first then valid second", "horde mail read '" + id1 + "'c; horde mail read " + id2, []string{id2}},
 		{"capital letter", "horde mail read hm-0123456789Ab", nil},
 		{"capital letter single-quoted", "horde mail read 'hm-0123456789Ab'", nil},
 		{"capital letter double-quoted", `horde mail read "hm-0123456789Ab"`, nil},
@@ -277,8 +275,8 @@ func TestMailReadRe(t *testing.T) {
 		{"quoted echo single", `echo "horde mail read '` + id1 + `'"`, nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			if got := matchMailReadIDs(c.cmd); !reflect.DeepEqual(got, c.want) {
-				t.Fatalf("matchMailReadIDs(%q) = %v, want %v", c.cmd, got, c.want)
+			if got := mailReadIDs(c.cmd); !reflect.DeepEqual(got, c.want) {
+				t.Fatalf("mailReadIDs(%q) = %v, want %v", c.cmd, got, c.want)
 			}
 		})
 	}

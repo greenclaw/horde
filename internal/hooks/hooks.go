@@ -4,7 +4,6 @@ package hooks
 import (
 	"bufio"
 	"bytes"
-	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -295,12 +294,31 @@ func postTool(ev map[string]any) {
 			return
 		}
 	}
-	for _, m := range mailReadRe.FindAllStringSubmatch(repo.Str(ev, "tool_input", "command"), -1) {
-		id := cmp.Or(m[1], m[2], m[3])
+	for _, id := range mailReadIDs(repo.Str(ev, "tool_input", "command")) {
 		if strings.Contains(outText, "[horde mail "+id+" from ") {
 			mail.MarkTakenFromHook(self, id, repo.Str(ev, "session_id"))
 		}
 	}
+}
+
+// mailReadIDs returns every mailbox id passed as the argument to `horde mail read` in cmd (bare, single-quoted, or
+// double-quoted). A match must end at a shell word boundary without consuming it, so glued text like `'hm-...'c` is
+// rejected while adjacent `;` or `&&` chains without spaces still match both reads.
+func mailReadIDs(cmd string) []string {
+	var ids []string
+	for _, idx := range mailReadRe.FindAllStringSubmatchIndex(cmd, -1) {
+		end := idx[1]
+		if end < len(cmd) && strings.IndexByte(" \t\r\n;&|)<>", cmd[end]) < 0 {
+			continue
+		}
+		for i := 2; i < len(idx); i += 2 {
+			if idx[i] >= 0 {
+				ids = append(ids, cmd[idx[i]:idx[i+1]])
+				break
+			}
+		}
+	}
+	return ids
 }
 
 // isAgyRunCommand reports whether ev came from Antigravity's run_command PostToolUse hook.
