@@ -247,7 +247,15 @@ func runAdopt(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	if err := adoptSend(tp, target.ID, launch); err != nil {
-		return refuse("%v; parent is already set; check whether the launch message arrived (horde status %s) before adopting again", err, task)
+		// horde status finds a session without stop-check.json only via feature/task/<ID> or task/<ID>
+		// (deck.WorktreeByTask); a session in the main checkout or another branch gets session output.
+		look := fmt.Sprintf("agent-deck -p %s session output %s%s", tp, target.ID, ownerNote())
+		if wts, werr := deck.ListWorktrees(main); werr == nil {
+			if wt, berr := deck.WorktreeByTask(wts, id); berr == nil && repo.SamePath(wt.Path, target.Path) {
+				look = "horde status " + task
+			}
+		}
+		return refuse("%v; parent is already set; check whether the launch message arrived (%s) before adopting again", err, look)
 	}
 	fmt.Fprintln(stdout, "adopt: launch sent")
 	reportMissingIDs("adopt", main, briefPath, brief.Base, stdout, stdout)
