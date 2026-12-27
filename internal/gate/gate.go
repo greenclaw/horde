@@ -662,6 +662,9 @@ func (g *gateRun) riskPhase() int {
 			fmt.Fprintln(g.stdout, "interrupted")
 			return 130
 		}
+		if strings.Contains(sendErr.String(), "WAS delivered") {
+			return failed(sendErr.String())
+		}
 		return failed("not delivered: " + sendErr.String())
 	}
 	fmt.Fprintln(g.stdout, "risk list: sent\ngate: risk list sent")
