@@ -104,9 +104,9 @@ func syncMain(dir string) (string, error) {
 			return "", fmt.Errorf("%s is in progress in %s", f, main)
 		}
 	}
-	if st, err := git("status", "--porcelain", "--untracked-files=no"); err != nil {
+	if st, err := gitRaw("status", "--porcelain", "--untracked-files=no"); err != nil {
 		return "", err
-	} else if st != "" {
+	} else if st = strings.TrimRight(st, "\r\n"); st != "" {
 		return "", fmt.Errorf("tracked files are changed in %s: %s", main, repo.OneLine(st, 200))
 	}
 	remote := "refs/remotes/origin/" + def

@@ -68,7 +68,7 @@ func TestSyncRefuses(t *testing.T) {
 		name, want string
 		prep       func(t *testing.T, mainDir string)
 	}{
-		{"dirty tracked file", "tracked files are changed", func(t *testing.T, m string) {
+		{"dirty tracked file", ":  M a.txt", func(t *testing.T, m string) {
 			testkit.Write(t, filepath.Join(m, "a.txt"), "dirty\n")
 		}},
 		{"another branch", "not on origin's default branch main", func(t *testing.T, m string) {
