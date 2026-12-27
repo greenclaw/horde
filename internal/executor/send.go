@@ -327,9 +327,10 @@ func runSend(args []string, stdout, stderr io.Writer, allowBusy bool) int {
 	return code
 }
 
-// lookAgain checks the executor afresh after a slash command (during names it), which can take minutes: a commit that
-// landed meanwhile is a head the lead never saw (with anyway only a note, and row takes the new head), and the command
-// can leave a picker or prompt open. False when the send is refused; the refusal is said and recorded.
+// lookAgain checks the executor afresh after a slash command (during names it), which can take minutes: the session
+// must still be live, a commit that landed meanwhile is a head the lead never saw (with anyway only a note, and row
+// takes the new head), and the command can leave a picker or prompt open. False when the send is refused; the refusal
+// is said and recorded.
 func lookAgain(dir string, sess deck.DeckSession, row *SendRow, anyway bool, during string, stdout, stderr io.Writer) bool {
 	v, err := freshStatus(dir)
 	next := ""
@@ -338,16 +339,20 @@ func lookAgain(dir string, sess deck.DeckSession, row *SendRow, anyway bool, dur
 		showStatus(dir, v, row, stdout)
 		row.StatusAt = ""
 	case v.head == row.Head:
-		if err = menuOpen(dir, sess, v.row); err == nil {
-			return true
+		if err = checkLive(sess, v.row); err == nil {
+			if err = menuOpen(dir, sess, v.row); err == nil {
+				return true
+			}
 		}
 	case anyway && v.head != "unknown":
 		old := row.Head
 		showStatus(dir, v, row, stdout)
-		if err = menuOpen(dir, sess, v.row); err == nil {
-			if err = recordStatus(dir, v, row); err == nil {
-				movedNote(stdout, old, v.head)
-				return true
+		if err = checkLive(sess, v.row); err == nil {
+			if err = menuOpen(dir, sess, v.row); err == nil {
+				if err = recordStatus(dir, v, row); err == nil {
+					movedNote(stdout, old, v.head)
+					return true
+				}
 			}
 		}
 	default:
@@ -358,6 +363,19 @@ func lookAgain(dir string, sess deck.DeckSession, row *SendRow, anyway bool, dur
 	}
 	refuseSend(dir, *row, err, next, stderr)
 	return false
+}
+
+// checkLive checks that sess is live according to r, without rereading agent-deck (freshStatus already settled a live error).
+func checkLive(sess deck.DeckSession, r StatusProfileRow) error {
+	d := &deck.Deck{Profiles: map[string]deck.DeckProfile{sess.Profile: {Rows: map[string]deck.DeckRow{sess.ID: r.DeckRow}}}}
+	live, err := d.Live(sess)
+	switch {
+	case err != nil:
+		return fmt.Errorf("the executor's session %s cannot be shown to be live: %w", sess.ID, err)
+	case !live:
+		return fmt.Errorf("the executor's session %s is not live (status %s, source %s)", sess.ID, r.Status, r.StatusSource)
+	}
+	return nil
 }
 
 // movedNext is what a lead does about a fix round refused over a moved head.
@@ -470,14 +488,8 @@ func prepareSend(dir string, row *SendRow, anyway bool, stdout io.Writer) (sess 
 		return sess, meta, fmt.Errorf("the executor committed since its last report and your last look (%.7s -> %.7s)"+movedNext, seen[0], v.head)
 	}
 	sess, r := v.sess, v.row
-	// no Reread: collecting the status above already settled a live error
-	d := &deck.Deck{Profiles: map[string]deck.DeckProfile{sess.Profile: {Rows: map[string]deck.DeckRow{sess.ID: r.DeckRow}}}}
-	live, err := d.Live(sess)
-	switch {
-	case err != nil:
-		return sess, meta, fmt.Errorf("the executor's session %s cannot be shown to be live: %w", sess.ID, err)
-	case !live:
-		return sess, meta, fmt.Errorf("the executor's session %s is not live (status %s, source %s)", sess.ID, r.Status, r.StatusSource)
+	if err := checkLive(sess, r); err != nil {
+		return sess, meta, err
 	}
 	if err := menuOpen(dir, sess, r); err != nil {
 		return sess, meta, err
