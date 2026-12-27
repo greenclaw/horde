@@ -202,3 +202,159 @@ func TestDoneFailedPRFallsThroughToOtherProofs(t *testing.T) {
 		}
 	})
 }
+
+func newHooklessDoneRig(t *testing.T) (mainDir, wt, taskDir, fake string) {
+	t.Helper()
+	mainDir, wt = testkit.Repo(t)
+	base := testkit.Git(t, mainDir, "rev-parse", "HEAD")
+	testkit.Write(t, filepath.Join(mainDir, ".git", "info", "exclude"), ".horde/\n.worktrees/\n")
+	origin := filepath.Join(t.TempDir(), "origin.git")
+	testkit.Git(t, mainDir, "init", "-q", "--bare", "-b", "main", origin)
+	testkit.Git(t, mainDir, "remote", "add", "origin", origin)
+	testkit.Git(t, mainDir, "push", "-q", "origin", "main")
+
+	testkit.Git(t, wt, "checkout", "-q", "-b", "feature/task/HC-1")
+	testkit.Write(t, filepath.Join(wt, "work.txt"), "ok\n")
+	testkit.Git(t, wt, "add", "work.txt")
+	testkit.Git(t, wt, "commit", "-q", "-m", "feat: work")
+	tip := testkit.Git(t, wt, "rev-parse", "HEAD")
+	testkit.Git(t, mainDir, "merge", "-q", "--no-ff", "-m", "Merge feature/task/HC-1", tip)
+	testkit.Git(t, mainDir, "push", "-q", "origin", "main")
+
+	taskDir = filepath.Join(mainDir, ".horde", "tasks", "HC-1")
+	if err := os.MkdirAll(taskDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, filepath.Join(taskDir, "brief.md"),
+		"# Task HC-1: hookless\nBase: main @ "+base+"\n\n## Run config\nMode: session\n")
+
+	fake = t.TempDir()
+	bin := t.TempDir()
+	row := `[{"id":"sess-agy-1","title":"HC-1","path":"` + wt + `","tool":"antigravity","status":"waiting","status_source":"live","profile":"personal"}]`
+	testkit.Write(t, filepath.Join(fake, "sessions.json"), row)
+	testkit.Executable(t, filepath.Join(bin, "agent-deck"), "#!/bin/sh\n"+
+		"if [ \"$1\" = \"-p\" ]; then shift 2; fi\n"+
+		"case \"$1 $2\" in\n"+
+		testkit.DeckProfileCase+
+		"\"list --json\") cat \"$FAKE/sessions.json\" ;;\n"+
+		"\"session stop\") exit 0 ;;\n"+
+		"\"remove sess-agy-1\") echo '[]' > \"$FAKE/sessions.json\"; exit 0 ;;\n"+
+		"*) echo \"unexpected agent-deck $*\" >&2; exit 1 ;;\n"+
+		"esac\n")
+	testkit.Executable(t, filepath.Join(bin, "tmux"), "#!/bin/sh\n"+
+		"if [ \"$1 $2\" = \"-u list-panes\" ]; then exit 0; fi\n"+
+		"echo \"unexpected tmux $*\" >&2; exit 1\n")
+	testkit.Executable(t, filepath.Join(bin, "gh"), "#!/bin/sh\necho \"unexpected gh $*\" >&2; exit 1\n")
+	t.Setenv("FAKE", fake)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("TMUX_TMPDIR", t.TempDir())
+	t.Setenv("HORDE_HOME", t.TempDir())
+	return mainDir, wt, taskDir, fake
+}
+
+func TestDoneRecordNotWrittenRemovesNothing(t *testing.T) {
+	mainDir, wt, taskDir, fake := newHooklessDoneRig(t)
+	if err := os.Chmod(taskDir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(taskDir, 0o755) })
+
+	var out1, err1 bytes.Buffer
+	code1 := RunDone([]string{taskDir}, &out1, &err1)
+	if code1 != 1 || !strings.Contains(out1.String(), "done: record not written: ") {
+		t.Fatalf("first run code=%d stdout=%q stderr=%q", code1, out1.String(), err1.String())
+	}
+	if !strings.Contains(testkit.Read(t, filepath.Join(fake, "sessions.json")), "sess-agy-1") {
+		t.Fatalf("session was removed without ship.json; first run stdout:\n%s", out1.String())
+	}
+	if _, err := os.Stat(wt); err != nil {
+		t.Fatalf("worktree was removed without ship.json: %v\nstdout:\n%s", err, out1.String())
+	}
+	if tip := testkit.Git(t, mainDir, "branch", "--list", "feature/task/HC-1"); tip == "" {
+		t.Fatalf("branch was removed without ship.json\nstdout:\n%s", out1.String())
+	}
+
+	if err := os.Chmod(taskDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var out2, err2 bytes.Buffer
+	code2 := RunDone([]string{taskDir}, &out2, &err2)
+	if code2 != 0 || !strings.Contains(out2.String(), "done: ok") {
+		t.Fatalf("second run failed (code=%d): %s\nstderr:\n%s", code2, out2.String(), err2.String())
+	}
+	if _, err := os.Stat(filepath.Join(taskDir, "ship.json")); err != nil {
+		t.Fatalf("ship.json missing after second run: %v", err)
+	}
+}
+
+func TestCleanupIfMergedRetriesWhenRecordNotWritten(t *testing.T) {
+	_, wt, taskDir, fake := newHooklessDoneRig(t)
+	if err := os.Chmod(taskDir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(taskDir, 0o755) })
+
+	var out1 bytes.Buffer
+	recorded, clean := CleanupIfMerged(taskDir, &out1)
+	if recorded || clean || !strings.Contains(out1.String(), "done: record not written: ") {
+		t.Fatalf("first CleanupIfMerged = (%v, %v), want (false, false); out:\n%s", recorded, clean, out1.String())
+	}
+	if !strings.Contains(testkit.Read(t, filepath.Join(fake, "sessions.json")), "sess-agy-1") {
+		t.Fatalf("session removed when ship.json not written:\n%s", out1.String())
+	}
+	if _, err := os.Stat(wt); err != nil {
+		t.Fatalf("worktree removed when ship.json not written: %v", err)
+	}
+
+	if err := os.Chmod(taskDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var out2 bytes.Buffer
+	recorded, clean = CleanupIfMerged(taskDir, &out2)
+	if !recorded || !clean {
+		t.Fatalf("second CleanupIfMerged = (%v, %v), want (true, true); out:\n%s", recorded, clean, out2.String())
+	}
+	if _, err := os.Stat(filepath.Join(taskDir, "ship.json")); err != nil {
+		t.Fatalf("ship.json missing after retry: %v", err)
+	}
+}
+
+func TestDoneWithExistingRecordOrClosedProceeds(t *testing.T) {
+	t.Run("existing ship.json", func(t *testing.T) {
+		mainDir, wt, taskDir, _ := newHooklessDoneRig(t)
+		tip := testkit.Git(t, wt, "rev-parse", "HEAD")
+		testkit.Write(t, filepath.Join(taskDir, "ship.json"), testkit.JsonLine(t, ShipRecord{
+			Command: "horde done", OK: true, Head: tip, Proof: "origin/main",
+		}))
+		var out, errOut bytes.Buffer
+		code := RunDone([]string{taskDir}, &out, &errOut)
+		if code != 0 || !strings.Contains(out.String(), "done: ok") {
+			t.Fatalf("code=%d stdout=%q stderr=%q", code, out.String(), errOut.String())
+		}
+		if _, err := os.Stat(wt); err == nil {
+			t.Fatalf("worktree should be removed")
+		}
+		if br := testkit.Git(t, mainDir, "branch", "--list", "feature/task/HC-1"); br != "" {
+			t.Fatalf("branch should be removed, got %q", br)
+		}
+	})
+
+	t.Run("closed.json", func(t *testing.T) {
+		mainDir, wt, taskDir, fake := newHooklessDoneRig(t)
+		testkit.Write(t, filepath.Join(taskDir, "closed.json"), `{"reason":"superseded"}`)
+		var out, errOut bytes.Buffer
+		code := RunDone([]string{taskDir}, &out, &errOut)
+		if code != 1 || !strings.Contains(out.String(), "kept branch feature/task/HC-1: the task was closed, not shipped") {
+			t.Fatalf("code=%d stdout=%q stderr=%q", code, out.String(), errOut.String())
+		}
+		if strings.Contains(testkit.Read(t, filepath.Join(fake, "sessions.json")), "sess-agy-1") {
+			t.Fatalf("session should be removed for closed task")
+		}
+		if _, err := os.Stat(wt); err == nil {
+			t.Fatalf("worktree should be removed for closed task")
+		}
+		if br := testkit.Git(t, mainDir, "branch", "--list", "feature/task/HC-1"); br == "" {
+			t.Fatalf("branch should be kept for closed task")
+		}
+	})
+}
