@@ -4,6 +4,7 @@ package hooks
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -28,7 +29,7 @@ const maxBlocks = 3 // identical refusals in a row before the stop hook gives up
 
 var (
 	LaunchRe      = regexp.MustCompile(`^\s*(?:(?:\[agent-deck from:[^\]]*\]|<teammate-message\b(?:"[^"]*"|'[^']*'|[^>"'])*>)\s*)*Task ([A-Za-z0-9][A-Za-z0-9._-]*):`)
-	mailReadRe    = regexp.MustCompile(`(?:^|[\s;&|(/])horde\s+mail\s+read\s+(hm-[0-9a-f]{12})\b`)
+	mailReadRe    = regexp.MustCompile(`(?:^|[\s;&|(/])horde\s+mail\s+read\s+(?:'(hm-[0-9a-f]{12})'|"(hm-[0-9a-f]{12})"|(hm-[0-9a-f]{12})\b)`)
 	agyDurationRe = regexp.MustCompile(`^Duration:\s+([0-9]+(?:\.[0-9]+)?(?:ns|us|µs|ms|s|m|h)(?:[0-9]+(?:\.[0-9]+)?(?:ns|us|µs|ms|s|m|h))*)$`)
 	agyExitRe     = regexp.MustCompile(`^Command exited with code (-?\d+)\.$`)
 	// claimRe is the line that claims completion; it never crosses a line end, and a path must end in /report.json. Tried on
@@ -295,8 +296,9 @@ func postTool(ev map[string]any) {
 		}
 	}
 	for _, m := range mailReadRe.FindAllStringSubmatch(repo.Str(ev, "tool_input", "command"), -1) {
-		if strings.Contains(outText, "[horde mail "+m[1]+" from ") {
-			mail.MarkTakenFromHook(self, m[1], repo.Str(ev, "session_id"))
+		id := cmp.Or(m[1], m[2], m[3])
+		if strings.Contains(outText, "[horde mail "+id+" from ") {
+			mail.MarkTakenFromHook(self, id, repo.Str(ev, "session_id"))
 		}
 	}
 }
