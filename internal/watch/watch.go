@@ -334,7 +334,7 @@ func watchTick(main string, say, warn func(string, ...any)) error {
 			openAll = append(openAll, re.event)
 		}
 		state.prune(openAll, erroredTasks, erroredRepos, repoErr != nil)
-		// ex- and ow- events are not in allOpen: a done claim on one stops its offer too
+		// ex- and ow- events are not in allOpen, and a lead may have finished an event while readDeck ran
 		var notices []watchEvent
 		for _, ee := range execs {
 			notices = append(notices, ee.event)
@@ -342,12 +342,14 @@ func watchTick(main string, say, warn func(string, ...any)) error {
 		for _, oe := range owners {
 			notices = append(notices, oe.event)
 		}
+		notices = append(notices, events...)
 		// a failure here leaves the notices unclaimed this tick; feedback and reminder offers go on
 		nc, cerr := readClaims(dir, notices)
 		if cerr != nil {
-			warn("reading claims for executor and owner notices: %v", cerr)
+			warn("reading claims before offering: %v", cerr)
 		}
 		maps.Copy(claims, nc)
+		events = slices.DeleteFunc(events, func(e watchEvent) bool { return claims[e.id].DoneAt != nil })
 		err = offerAll(main, events, claims, execs, owners, releases, wd, &state, say, warn)
 	} else {
 		state.prune(allOpen, nil, erroredRepos, repoErr != nil)

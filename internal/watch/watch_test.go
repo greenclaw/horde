@@ -1,6 +1,7 @@
 package watch
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"github.com/greenclaw/horde/internal/repo"
@@ -2363,5 +2364,58 @@ func TestWatchIgnoresLeftoverLaunchQueuedFile(t *testing.T) {
 	}
 	if _, err := os.Stat(doneMarker); err != nil {
 		t.Errorf("finished task marker removed or missing: %v", err)
+	}
+}
+
+func TestWatchSkipsEventFinishedDuringDeckRead(t *testing.T) {
+	r := newDeckRig(t)
+	r.registerRepos(r.main)
+	r.sessionsFull(
+		fakeFullSession{id: "lead-1", title: "my-lead", profile: "personal", path: r.main, status: "waiting"},
+	)
+	realDeck := filepath.Join(r.bin, "agent-deck")
+	origDeck := filepath.Join(r.bin, "agent-deck.real")
+	if err := os.Rename(realDeck, origDeck); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Executable(t, realDeck, "#!/bin/sh\n"+
+		"a1=\"$1\"; a2=\"$2\"; a3=\"$3\"; a4=\"$4\"; a5=\"$5\"\n"+
+		"if [ \"$a1\" = \"-p\" ]; then a1=\"$a3\"; a2=\"$a4\"; a3=\"$a5\"; fi\n"+
+		"if [ \"$a1 $a2 $a3\" = \"list --json -all\" ] && [ ! -e \"$FAKE/list.started\" ]; then\n"+
+		"  : > \"$FAKE/list.started\"\n"+
+		"  while [ ! -e \"$FAKE/list.release\" ]; do sleep 0.02; done\n"+
+		"fi\n"+
+		"exec \""+origDeck+"\" \"$@\"\n")
+
+	id := r.note("finished during deck read")
+	t.Setenv("AGENTDECK_INSTANCE_ID", "lead-1")
+	t.Setenv("AGENTDECK_PROFILE", "personal")
+
+	var out, errb bytes.Buffer
+	done := make(chan int, 1)
+	go func() {
+		done <- RunWatch([]string{"--repo", r.main}, &out, &errb)
+	}()
+
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if _, err := os.Stat(filepath.Join(r.fake, "list.started")); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("readWatchDeck did not start: out=%s err=%s", out.String(), errb.String())
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	var takeOut, takeErr bytes.Buffer
+	if code := RunTake([]string{"--done", id}, &takeOut, &takeErr); code != 0 {
+		testkit.Write(t, filepath.Join(r.fake, "list.release"), "go\n")
+		t.Fatalf("RunTake --done failed (%d): %s %s", code, takeOut.String(), takeErr.String())
+	}
+	testkit.Write(t, filepath.Join(r.fake, "list.release"), "go\n")
+	<-done
+
+	if mailTexts := testkit.ReadMailTexts(t, r.home, "lead-1"); strings.Contains(mailTexts, id) {
+		t.Fatalf("horde watch offered an already-done feedback event (%s)\nmail:\n%s\nout:\n%s", id, mailTexts, out.String())
 	}
 }
