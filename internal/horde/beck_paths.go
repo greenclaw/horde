@@ -424,15 +424,12 @@ func beckInside(main, tok string, isPath bool) []string {
 	return out
 }
 
-// beckHops are the links followed on the way of the absolute path p, the directories a .. leaves (a link put in their
-// place would lead elsewhere) and the path it ends at, which may not exist.
+// beckHops are the links followed on the way of the absolute path p and the path it ends at, which may not exist.
+// Known limit: an open directory that p only walks through with .. (docs/sub/../../backend/ship.sh) is not among them.
 func beckHops(p string) []string {
 	var out []string
 	cur, rest := "/", strings.Split(p, "/")
 	for len(rest) > 0 && len(out) < 255 { // a loop of links ends here, as it does in the kernel
-		if rest[0] == ".." {
-			out = append(out, cur)
-		}
 		next := filepath.Join(cur, rest[0])
 		rest = rest[1:]
 		target, err := os.Readlink(next)

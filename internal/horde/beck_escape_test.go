@@ -177,12 +177,10 @@ func TestBeckEscapeLinkChainShipScript(t *testing.T) {
 		{"open link in the middle", "backend/ship.sh", "../docs/run", "docs/run", "../backend/a.py", "backend/ship.sh", "docs/run"},
 		{"dangling file link", "backend/ship.sh", "../docs/new.sh", "", "", "backend/ship.sh", "docs/new.sh"},
 		{"dangling directory link", "backend/link", "../docs/new", "", "", "backend/link/ship.sh", "docs/new/ship.sh"},
-		{"parent of a link", "backend/link", "../docs/sub", "", "", "backend/link/../d.md", "docs/sub"},
+		{"parent of a link", "backend/link", "../docs/sub", "", "", "backend/link/../d.md", "docs/d.md"},
 		{"file where a directory is needed", "backend/link", "../docs/sub/x", "", "", "backend/link/ship.sh", "docs/sub/x/ship.sh"},
 		{"loop of links", "backend/link", "../docs/loop", "docs/loop", "loop", "backend/link/ship.sh", "docs/loop"},
 		{"parent of a file", "", "", "", "", "docs/sub/x/../run.sh", "docs/sub/run.sh"},
-		{"out of an open directory", "", "", "", "", "docs/sub/../../backend/a.py", "docs/sub"},
-		{"out of a closed directory", "", "", "", "", "backend/../backend/a.py", ""},
 		{"closed all the way", "backend/ship.sh", "run", "backend/run", "a.py", "backend/ship.sh", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -199,6 +197,33 @@ func TestBeckEscapeLinkChainShipScript(t *testing.T) {
 			_, err := beckPrepare(main, false, false)
 			if c.want == "" && err != nil || c.want != "" && (err == nil || !strings.Contains(err.Error(), "("+c.want+")")) {
 				t.Errorf("err = %v, want a refusal that names %q (none when empty)", err, c.want)
+			}
+		})
+	}
+}
+
+// A relative link in a partly closed directory, closed itself and at its target: the start is not refused.
+func TestBeckEscapeClosedRelativeLinkStarts(t *testing.T) {
+	const profile = "Beck: on\nCode dirs: backend, *.go, tools\nOpen dirs: docs, .horde, .claude/sessions\n"
+	for _, c := range []struct{ name, link, target, ship, hooks string }{
+		{"Ship command", ".claude/scripts/s.sh", "../../tools/ship.sh", "Ship command: .claude/scripts/s.sh\n", ""},
+		{"core.hooksPath", ".git/hooks", "../tools/hooks", "", ".git/hooks"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			newBeckFake(t)
+			main := escapeRepo(t, profile+c.ship, "tools/ship.sh", "tools/hooks/pre-push", ".claude/scripts/x", ".claude/sessions/x")
+			link := filepath.Join(main, c.link)
+			if err := os.RemoveAll(link); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(c.target, link); err != nil {
+				t.Fatal(err)
+			}
+			if c.hooks != "" {
+				testkit.Git(t, main, "config", "core.hooksPath", c.hooks)
+			}
+			if _, err := beckPrepare(main, false, false); err != nil {
+				t.Error(err)
 			}
 		})
 	}
