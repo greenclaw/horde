@@ -2334,3 +2334,35 @@ func TestWatchEscapesPastedContentOnlyForClaude(t *testing.T) {
 		t.Errorf("codex lead should receive raw unescaped tags, got:\n%s", gotCodex)
 	}
 }
+
+// A launch-queued.json left by an older version is ignored: not read, no notice, no warning, and not removed
+// (for either an open task or a finished one).
+func TestWatchIgnoresLeftoverLaunchQueuedFile(t *testing.T) {
+	r := newDeckRig(t)
+	r.registerRepos(r.main)
+	r.sessionsFull(
+		fakeFullSession{id: "lead-1", title: "my-lead", profile: "personal", path: r.main, status: "waiting"},
+	)
+	r.tick() // seed empty repo
+
+	openDir := r.writeBrief(r.main, "LQOPEN", "my-lead")
+	openMarker := filepath.Join(openDir, "launch-queued.json")
+	testkit.Write(t, openMarker, "{not json") // proves the file is not read either
+
+	doneDir := r.writeBrief(r.main, "LQDONE", "my-lead")
+	doneMarker := filepath.Join(doneDir, "launch-queued.json")
+	testkit.Write(t, doneMarker, `{"session":"gone","title":"LQDONE","profile":"personal","ts":"2026-12-14T08:00:00Z"}`)
+	testkit.Write(t, filepath.Join(doneDir, "ship.json"), `{"pr":1}`)
+
+	out := r.tick()
+	out += r.tick()
+	if r.sends() != 0 || strings.Contains(out, "launch-queued") {
+		t.Fatalf("watch reacted to leftover launch-queued.json (sends=%d):\n%s", r.sends(), out)
+	}
+	if got := testkit.Read(t, openMarker); got != "{not json" {
+		t.Errorf("open task marker changed or removed: %q", got)
+	}
+	if _, err := os.Stat(doneMarker); err != nil {
+		t.Errorf("finished task marker removed or missing: %v", err)
+	}
+}
