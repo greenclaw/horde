@@ -310,3 +310,33 @@ func TestGateRiskListUnrecordedDeliveryDoesNotClaimSent(t *testing.T) {
 		t.Errorf("sentCount = %d, want 1", sentCount)
 	}
 }
+
+func TestGateRiskListUnrecordedUncertainDoesNotSayNotDelivered(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores permissions")
+	}
+	r := newMinorRig(t, "none")
+	testkit.Write(t, filepath.Join(r.taskDir, riskName), RiskHeader+"b.txt: check input\n")
+	r.fakeDeck(t, `"session send") echo '{"send_id":"q-1"}' ;;
+"session send-status") echo '{"state":"uncertain","reason":"no verdict"}' ;;`)
+	t.Setenv("HORDE_HOME", t.TempDir())
+
+	sendsPath := filepath.Join(r.taskDir, "sends.jsonl")
+	if err := os.WriteFile(sendsPath, nil, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(sendsPath, 0o600) })
+
+	code, out, last := r.gate()
+	if code == 0 || strings.Contains(last, "risk list sent") {
+		t.Fatalf("gate exited %d saying %q:\n%s", code, last, out)
+	}
+	if strings.Contains(out, "not delivered:") {
+		t.Errorf("gate falsely said not delivered:\n%s", out)
+	}
+	for _, want := range []string{"MAY have been delivered", "row is missing", "do not send it again"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("gate output missing %q:\n%s", want, out)
+		}
+	}
+}

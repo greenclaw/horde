@@ -334,15 +334,18 @@ func runSend(args []string, stdout, stderr io.Writer, allowBusy bool) int {
 		at = time.Now()
 	}
 	row.At = at.UTC().Format(time.RFC3339)
-	if err := AppendSendRow(dir, row); err != nil {
-		fmt.Fprintln(stderr, "horde: sends.jsonl not written:", err)
-		if code == 0 {
+	if werr := AppendSendRow(dir, row); werr != nil {
+		fmt.Fprintln(stderr, "horde: sends.jsonl not written:", werr)
+		switch {
+		case code == 0:
 			what := "the message WAS delivered"
 			if row.Result == busyResult {
 				what = "the message WAS delivered to the mailbox"
 			}
 			fmt.Fprintf(stderr, "horde: %s, but its row is missing from sends.jsonl; do not send it again before looking at the session\n", what)
 			code = 1
+		case row.Result != "" && !strings.HasPrefix(row.Result, "refused") && !strings.HasPrefix(row.Result, "failed"):
+			fmt.Fprintf(stderr, "horde: the message MAY have been delivered (%s), and its row is missing from sends.jsonl; do not send it again before looking at the session\n", row.Result)
 		}
 	}
 	return code

@@ -444,3 +444,26 @@ func TestSendUnrecordedDeliveryExitsOne(t *testing.T) {
 		}
 	}
 }
+
+func TestSendUnrecordedUncertainWarnsDoNotResend(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores permissions")
+	}
+	shortLaunchProof(t)
+	r, _, _, _ := agyLaunchRig(t, func(string, string) string { return "" })
+	sendsPath := filepath.Join(r.taskDir, "sends.jsonl")
+	if err := os.WriteFile(sendsPath, nil, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(sendsPath, 0o600) })
+
+	code, said := r.sendLaunch()
+	if code != 1 {
+		t.Fatalf("expected exit 1, got %d:\n%s", code, said)
+	}
+	for _, want := range []string{"MAY have been delivered", "row is missing", "do not send it again"} {
+		if !strings.Contains(said, want) {
+			t.Errorf("missing %q in output:\n%s", want, said)
+		}
+	}
+}
