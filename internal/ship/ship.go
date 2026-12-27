@@ -328,8 +328,7 @@ func checkBaseMerge(main, base, acceptedHead, prHead string, pr int, merges, glo
 		return nil, baseMergeStep + "merge commit " + merges[0] + " in " + where + ", but the brief's Base line names no branch; " +
 			"write it as Base: <branch> @ <sha> and run horde ship again", true
 	}
-	// an explicit refspec: a single-branch clone or a custom fetch refspec would leave origin/<base> stale
-	if _, err := repo.DoneRunFor(NetTimeout, nil, main, "git", "fetch", "origin", "+refs/heads/"+base+":refs/remotes/origin/"+base); err != nil {
+	if err := fetchOriginBranch(NetTimeout, main, base); err != nil {
 		line, _, _ := strings.Cut(err.Error(), "\n")
 		return nil, baseMergeStep + "git fetch origin " + base + " failed (" + line + "); check the brief's Base branch and the fetch, then run horde ship again", true
 	}
@@ -894,4 +893,19 @@ func btoi(b bool) int {
 		return 1
 	}
 	return 0
+}
+
+// fetchOriginBranch fetches origin's branch into refs/remotes/origin/<branch> using an explicit refspec so a
+// single-branch clone or a custom fetch refspec still updates it. Errors keep the wording of `git fetch origin <branch>`.
+func fetchOriginBranch(timeout time.Duration, dir, branch string) error {
+	spec := "+refs/heads/" + branch + ":refs/remotes/origin/" + branch
+	if _, err := repo.DoneRunFor(timeout, nil, dir, "git", "fetch", "origin", spec); err != nil {
+		msg := err.Error()
+		if rest, ok := strings.CutPrefix(msg, "git fetch origin "+spec+": "); ok {
+			msg = "git fetch origin " + branch + ": " + rest
+		}
+		msg = strings.Replace(msg, "couldn't find remote ref refs/heads/"+branch, "couldn't find remote ref "+branch, 1)
+		return errors.New(msg)
+	}
+	return nil
 }

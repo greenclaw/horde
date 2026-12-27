@@ -236,7 +236,7 @@ func (m *prMerge) mergedTarget() (code int, why string) {
 		return err
 	})
 	if err == nil {
-		_, err = repo.DoneRunFor(NetTimeout, nil, m.main, "git", "fetch", "origin", "+refs/heads/"+m.base+":refs/remotes/origin/"+m.base)
+		err = fetchOriginBranch(NetTimeout, m.main, m.base)
 	}
 	if err == nil {
 		err = leftover{main: m.main}.ancestor(v.MergeCommit.Oid, "refs/remotes/origin/"+m.base)

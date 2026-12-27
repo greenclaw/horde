@@ -414,3 +414,34 @@ func TestCheckPostAcceptZeroPRNamesTip(t *testing.T) {
 		t.Errorf("no-base pr=7: got (%q, %v), want (%q, true)", reason7, lead7, want7)
 	}
 }
+
+// A single-branch clone tracking only main must still update origin/<base> when shipBuild fetches, so an
+// already-merged task on a non-default base is refused instead of integrated again.
+func TestShipBuildSingleBranchFetchSeesMergedTask(t *testing.T) {
+	r := newShipTasksRig(t, "echo DONE")
+	testkit.Git(t, r.main, "checkout", "-q", "-b", "dev")
+	base := r.commit(r.main, "dev.txt", "dev\n", "dev start")
+	testkit.Git(t, r.main, "push", "-q", "origin", "dev")
+	testkit.Git(t, r.main, "checkout", "-q", "main")
+	// Limit origin's default fetch refspec to main, as `git clone --single-branch --branch main` does.
+	testkit.Git(t, r.main, "config", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main")
+	r.start = base
+	a := r.task("A", "ta.txt", "a\n")
+	b := r.task("B", "tb.txt", "b\n")
+	for _, q := range []shipTasksItem{a, b} {
+		bp := filepath.Join(q.dir, "brief.md")
+		testkit.Write(t, bp, strings.Replace(testkit.Read(t, bp), "Base: main @ ", "Base: dev @ ", 1))
+	}
+	// Merge A into dev on origin after refs/remotes/origin/dev was captured at base.
+	seed := filepath.Join(t.TempDir(), "seed")
+	testkit.Git(t, r.main, "clone", "-q", "-b", "dev", r.origin, seed)
+	testkit.Git(t, seed, "fetch", "-q", r.main, "task/A")
+	testkit.Git(t, seed, "merge", "-q", "--no-ff", "-m", "merge A", a.head)
+	testkit.Git(t, seed, "push", "-q", "origin", "dev")
+
+	var out, errOut bytes.Buffer
+	code := RunShip([]string{"--tasks", a.dir, b.dir}, &out, &errOut)
+	if code != 1 || !strings.Contains(out.String(), "is already in origin/dev, there is nothing to integrate") {
+		t.Fatalf("code=%d stdout=%q stderr=%q", code, out.String(), errOut.String())
+	}
+}
