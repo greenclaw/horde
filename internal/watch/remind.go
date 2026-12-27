@@ -121,15 +121,7 @@ func recordReminder(r reminderRow) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	f, err := os.OpenFile(filepath.Join(dir, "reminders.jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
-	if err != nil {
-		return "", err
-	}
-	_, err = f.Write(append(line, '\n'))
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
+	if err := repo.AppendLine(filepath.Join(dir, "reminders.jsonl"), append(line, '\n')); err != nil {
 		return "", err
 	}
 	return reminderID(r), nil

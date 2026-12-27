@@ -145,3 +145,23 @@ func TestRemindIDIncludesRepo(t *testing.T) {
 		t.Fatalf("same id %s for two repos", reminderID(a))
 	}
 }
+
+func TestRemindAppendAfterMissingNewline(t *testing.T) {
+	dir := testkit.FbHome(t)
+	rPath := filepath.Join(dir, "reminders.jsonl")
+	testkit.Write(t, rPath, `{"ts":"2026-12-27T00:00:00Z","due":"2026-12-28","text":"half`)
+
+	tomorrow := time.Now().AddDate(0, 0, 1).Format("2006-01-02")
+	code, out := horde(t, "remind", tomorrow, "verify rollout")
+	if code != 0 {
+		t.Fatalf("remind: exit %d: %s", code, out)
+	}
+	id := strings.TrimSpace(out)
+	code, listed := horde(t, "remind", "list", "--all")
+	if code != 0 {
+		t.Fatalf("remind list: exit %d: %s", code, listed)
+	}
+	if !strings.Contains(listed, id) {
+		t.Fatalf("new reminder %s missing after missing trailing newline:\n%s\nfile:\n%s", id, listed, testkit.Read(t, rPath))
+	}
+}

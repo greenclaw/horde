@@ -305,15 +305,7 @@ func appendQuestion(dir string, row questionRow, check func(map[string]*question
 	if err != nil {
 		return "", err
 	}
-	f, err := os.OpenFile(filepath.Join(dir, "questions.jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
-	if err != nil {
-		return "", err
-	}
-	_, err = f.Write(append(line, '\n'))
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	return row.ID, err
+	return row.ID, repo.AppendLine(filepath.Join(dir, "questions.jsonl"), append(line, '\n'))
 }
 
 // callerTitle is the agent-deck title of the calling session, "" outside one; its id when the listing fails.
