@@ -69,7 +69,7 @@ func newDoneRig(t *testing.T) *doneRig {
 	bin := t.TempDir()
 	for name, script := range map[string]string{
 		"git": `echo "git $*" >> "$FAKE/log"
-if [ -n "$FAKE_FETCH_ONCE" ] && [ "$*" = "fetch origin main" ]; then
+if [ -n "$FAKE_FETCH_ONCE" ] && [ "$*" = "fetch origin +refs/heads/main:refs/remotes/origin/main" ]; then
   [ ! -e "$FAKE/fetched" ] || { echo "fetch broke" >&2; exit 128; }
   : > "$FAKE/fetched"
 fi
@@ -999,7 +999,7 @@ func TestDoneFetchesTheBaseOfTheBrief(t *testing.T) {
 		if code != 0 || r.hasBranch() {
 			t.Errorf("%q: %d %s", base, code, out)
 		}
-		if log := r.log(); !strings.Contains(log, "fetch origin dev\n") || strings.Contains(log, "pull") {
+		if log := r.log(); !strings.Contains(log, "fetch origin +refs/heads/dev:refs/remotes/origin/dev\n") || strings.Contains(log, "pull") {
 			t.Errorf("%q: %s", base, log)
 		}
 	}
@@ -1018,7 +1018,7 @@ func TestDoneBaseBranchIgnoresTitleText(t *testing.T) {
 	b := filepath.Join(r.task, "brief.md")
 	testkit.Write(t, b, strings.Replace(testkit.Read(t, b), "# Task T1: x", "# Task T1: tests on Base: a detached worktree", 1))
 	code, out := horde(t, "done", r.task)
-	if log := r.log(); code != 0 || !strings.Contains(log, "fetch origin dev\n") || strings.Contains(log, "fetch origin a\n") {
+	if log := r.log(); code != 0 || !strings.Contains(log, "fetch origin +refs/heads/dev:refs/remotes/origin/dev\n") || strings.Contains(log, "fetch origin +refs/heads/a:refs/remotes/origin/a\n") {
 		t.Errorf("%d %s\n%s", code, out, log)
 	}
 }
