@@ -563,8 +563,8 @@ func stopCompletionCheck(ev map[string]any, name string) string {
 		sc.OK, sc.ReportSHA256, sc.Head = true, report.FileSum(filepath.Join(taskDir, "report.json")), head
 		sc.Tree, _ = repo.GitOut("-C", cwd, "rev-parse", "--show-toplevel")
 		// Untracked files count (ignored ones do not): a new file never added is work the head does not hold.
-		st, err := repo.GitOut("-C", cwd, "status", "--porcelain", "--untracked-files=normal")
-		sc.Dirty = err != nil || st != ""
+		files, err := report.Uncommitted(cwd)
+		sc.Dirty = err != nil || len(files) > 0
 		_ = repo.WriteJSONMode(filepath.Join(taskDir, "stop-check.json"), sc, 0o600)
 		_ = os.Remove(guardPath)
 		return ""

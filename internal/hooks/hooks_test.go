@@ -255,3 +255,36 @@ func TestStopNothingCommittedOriginPrefixBase(t *testing.T) {
 		t.Fatalf("stop hook allowed fast-forwarded origin/main claim with uncommitted work: got %q", out)
 	}
 }
+
+func TestStopCheckDirtyOnGitStatusStderrWarning(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can read chmod 000 directories")
+	}
+	testkit.FbHome(t)
+	mainDir, taskDir := testkit.TaskFixture(t)
+	wt := filepath.Join(filepath.Dir(mainDir), "wt")
+	testkit.Git(t, wt, "commit", "-q", "--allow-empty", "-m", "work")
+
+	unreadable := filepath.Join(wt, "unreadable")
+	if err := os.Mkdir(unreadable, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(unreadable, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(unreadable, 0o755) })
+
+	testkit.Write(t, filepath.Join(taskDir, "report.json"), `{"task_id": "T1", "status": "success", "summary": "done",
+ "decisions_made": [], "deviations": [], "shared_file_requests": [], "residual_risk": [], "lessons": []}`)
+	_, out := hookRun(t, "stop", testkit.StopEvent(mainDir, testkit.ExecTranscript(t, mainDir), testkit.Claim, map[string]any{"cwd": wt}))
+	if out != "" {
+		t.Fatalf("expected stop hook to pass and record dirty=true, got block: %s", out)
+	}
+	sc, ok := readStopCheck(t, taskDir)
+	if !ok {
+		t.Fatal("stop-check.json not written")
+	}
+	if !sc.Dirty {
+		t.Fatalf("stop-check recorded dirty=false despite git status warning on stderr: %+v", sc)
+	}
+}
