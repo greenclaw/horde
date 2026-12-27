@@ -115,12 +115,7 @@ func shipMerge(t shipTask, keep bool, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "horde: %v\n", err)
 		return 1
 	}
-	locked := true
-	defer func() {
-		if locked {
-			lock.Close()
-		}
-	}()
+	defer lock.Close()
 	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); errors.Is(err, syscall.EWOULDBLOCK) {
 		return notAccepted(stdout, "task "+t.id+": another horde ship merge is in progress in "+t.main)
 	} else if err != nil {
@@ -148,7 +143,6 @@ func shipMerge(t shipTask, keep bool, stdout, stderr io.Writer) int {
 		return 1
 	}
 	// Release the merge lock before cleanup so a second ship is not refused during session/worktree removal.
-	locked = false
 	_ = lock.Close()
 	fmt.Fprintf(stdout, "merged %s into %s\n", t.tip[:min(12, len(t.tip))], t.base)
 	if keep {

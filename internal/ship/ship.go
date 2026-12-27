@@ -852,13 +852,7 @@ func shipPR(args []string, base string, stdout, stderr io.Writer) int {
 			}
 			return ""
 		}
-		if command == prMergeCommand {
-			if whys, _ := leadCheckRefusals(taskDir, main, sc, head, postAccept); len(whys) > 0 {
-				fmt.Fprintln(stdout, "not accepted, nothing was run:"+reasonList(whys))
-				return 1
-			}
-		}
-		if why := closedRefusal(taskDir); why != "" {
+		if why := beforeMerge(); why != "" {
 			return notAccepted(stdout, why)
 		}
 	}
