@@ -93,6 +93,58 @@ func TestGatePostAcceptLeadCheckRecordedBefore(t *testing.T) {
 	}
 }
 
+// A docs pass recorded on the claimed head in the exact same second as a later post-accept commit cannot prove it saw
+// that commit (git commit timestamps are whole seconds), nor can a fractional timestamp in that same second.
+func TestGatePostAcceptLeadCheckSameSecondBefore(t *testing.T) {
+	ts := time.Now().UTC().Truncate(time.Second)
+	for _, recTS := range []string{ts.Format(time.RFC3339), ts.Add(900 * time.Millisecond).Format(time.RFC3339Nano)} {
+		t.Run(recTS, func(t *testing.T) {
+			t.Setenv("GIT_COMMITTER_DATE", ts.Format(time.RFC3339))
+			t.Setenv("GIT_AUTHOR_DATE", ts.Format(time.RFC3339))
+			r, out, code := postAcceptRigWith(t, "Lead checks before ship: docs\n", func(r *minorRig) {
+				notes := filepath.Join(t.TempDir(), "docs.md")
+				testkit.Write(t, notes, "docs match\n")
+				if err := os.MkdirAll(filepath.Join(r.taskDir, "preship"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				testkit.Write(t, filepath.Join(r.taskDir, "preship", "docs.json"), testkit.JsonLine(t, PreshipRecord{
+					Check: "docs", Result: "pass", Head: r.headSHA, Started: r.headSHA, File: notes, TS: recTS,
+				}))
+			}, "docs/a.md")
+			if code != 3 || !strings.Contains(out, "lead check docs on ") || !strings.Contains(out, "its pass record is on "+r.headSHA[:7]+", not the head") {
+				t.Fatalf("stale docs pass accepted at %s: %d %s", recTS, code, out)
+			}
+		})
+	}
+}
+
+// A docs pass recorded on a post-accept tip sets made_on to that tip so it counts in the same second, and does not count
+// for a second docs commit made on top in that same second.
+func TestGatePostAcceptLeadCheckSameSecondOnTip(t *testing.T) {
+	ts := time.Now().UTC().Truncate(time.Second).Format(time.RFC3339)
+	t.Setenv("GIT_COMMITTER_DATE", ts)
+	t.Setenv("GIT_AUTHOR_DATE", ts)
+	r, _, _ := postAcceptRigWith(t, "Lead checks before ship: docs\n", nil, "docs/a.md")
+	tip := testkit.Git(t, r.worktree, "rev-parse", "HEAD")
+	if code, out := recordDocs(t, r); code != 0 || !strings.Contains(out, "gate: recorded docs pass on "+r.headSHA[:7]) {
+		t.Fatalf("record: %d %s", code, out)
+	}
+	if got := testkit.Read(t, filepath.Join(r.taskDir, "preship", "docs.json")); !strings.Contains(got, `"made_on": "`+tip+`"`) {
+		t.Fatalf("pass on tip lacks made_on %s: %s", tip, got)
+	}
+	var b strings.Builder
+	if code := RunGate([]string{r.taskDir}, strings.NewReader(""), &b, &b); code != 0 || !strings.HasSuffix(b.String(), "gate: clean, ready for the lead's ship\n") {
+		t.Fatalf("same-second pass on tip rejected: %d %s", code, b.String())
+	}
+	testkit.Write(t, filepath.Join(r.worktree, "docs", "b.md"), "b\n")
+	testkit.Git(t, r.worktree, "add", "docs/b.md")
+	testkit.Git(t, r.worktree, "commit", "-q", "-m", "docs: second")
+	b.Reset()
+	if code := RunGate([]string{r.taskDir}, strings.NewReader(""), &b, &b); code != 3 || !strings.Contains(b.String(), "lead check docs on ") {
+		t.Fatalf("pass on first tip counted for second tip: %d %s", code, b.String())
+	}
+}
+
 // After the lead's docs commit, horde gate --record still records on the claimed head, and the gate takes it.
 func TestGatePostAcceptLeadCheckRecordedAfter(t *testing.T) {
 	r, out, code := postAcceptRigWith(t, "Lead checks before ship: docs\n", nil, "docs/a.md")
