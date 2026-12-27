@@ -282,6 +282,18 @@ type errStoppedAfterCreate struct{ err error }
 
 func (e errStoppedAfterCreate) Error() string { return e.err.Error() }
 
+var (
+	openPRRetries = 3
+	openPRWait    = 2 * time.Second // between openPR calls when GitHub lists a new pull request late
+)
+
+// errNoPRListed: gh pr create exited 0, yet openPR still listed no pull request after retrying.
+type errNoPRListed struct{ branch string }
+
+func (e errNoPRListed) Error() string {
+	return fmt.Sprintf("GitHub lists no open pull request for %s after creating it; run the command again", e.branch)
+}
+
 // pushAndOpen pushes branch, never forced, and returns its open pull request, opening one when there is none. stop, when
 // given, is asked after the push and after a failed gh pr create (wait lets an in-flight signal reach the channel).
 func pushAndOpen(main, branch, base, title, body string, stop func(wait bool) bool) (int, error) {
@@ -322,10 +334,15 @@ func pushAndOpen(main, branch, base, title, body string, stop func(wait bool) bo
 		}
 		return 0, fmt.Errorf("%s is pushed but the pull request was not opened: %w", branch, err)
 	}
-	if pr, err = openPR(main, branch, base); err == nil && pr == 0 {
-		err = fmt.Errorf("GitHub lists no open pull request for %s after creating it; run the command again", branch)
+	for i := 0; ; i++ {
+		if pr, err = openPR(main, branch, base); err != nil || pr > 0 {
+			return pr, err
+		}
+		if i >= openPRRetries {
+			return 0, errNoPRListed{branch}
+		}
+		ShipSleep(openPRWait)
 	}
-	return pr, err
 }
 
 // bareNumber: digits are a pull request number given without what it needs, even when a directory has that name; a
@@ -590,6 +607,11 @@ func shipBuild(args []string, stdout, stderr io.Writer) int {
 			return interrupted(branch + " was pushed and deleted again; no pull request was listed")
 		}
 		return interrupted(branch + " was pushed and deleted again; no pull request was opened")
+	}
+	var noPR errNoPRListed
+	if errors.As(err, &noPR) {
+		return fail(fmt.Errorf("GitHub lists no open pull request for %s after creating it; do not build again: once GitHub lists it, review it and run horde ship --tasks %s <pr> --review <file> --head %s",
+			branch, strings.Join(dirs, " "), head))
 	}
 	if err != nil {
 		return fail(err)

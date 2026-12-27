@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/greenclaw/horde/internal/report"
 	"github.com/greenclaw/horde/internal/testkit"
@@ -29,6 +30,14 @@ case "$1 $2" in
   if [ -n "$FAKE_PR_LIST_FAIL_AFTER_CREATE" ] && [ -e "$FAKE/create_ran" ]; then
     echo "network error" >&2
     exit 1
+  fi
+  if [ -n "$FAKE_PR_LIST_LAG_AFTER_CREATE" ] && [ -e "$FAKE/create_ran" ]; then
+    n=$(cat "$FAKE/lag_n" 2>/dev/null || echo 0)
+    if [ "$FAKE_PR_LIST_LAG_AFTER_CREATE" = "always" ] || [ "$n" -lt "$FAKE_PR_LIST_LAG_AFTER_CREATE" ]; then
+      echo $((n+1)) > "$FAKE/lag_n"
+      echo '[]'
+      exit 0
+    fi
   fi
   head=$(arg --head "$@")
   for f in "$FAKE"/pr*.branch; do
@@ -106,6 +115,7 @@ func newShipTasksRig(t *testing.T, shipCmd string, extraProfile ...string) *ship
 	t.Setenv("FAKE_KILL_AFTER_OPEN", "")
 	t.Setenv("FAKE_CREATE_FAIL_AFTER_OPEN", "")
 	t.Setenv("FAKE_PR_LIST_FAIL_AFTER_CREATE", "")
+	t.Setenv("FAKE_PR_LIST_LAG_AFTER_CREATE", "")
 	for _, k := range []string{"GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"} {
 		t.Setenv(k, "t")
 	}
@@ -494,5 +504,71 @@ func TestShipTasksPRCreateAndOpenPRBothFailNamesBoth(t *testing.T) {
 		if !strings.Contains(stderr, want) {
 			t.Fatalf("stderr missing %q:\n%s", want, stderr)
 		}
+	}
+}
+
+func noShipSleep(t *testing.T) *int {
+	t.Helper()
+	sleeps := 0
+	old := ShipSleep
+	ShipSleep = func(time.Duration) { sleeps++ }
+	t.Cleanup(func() { ShipSleep = old })
+	return &sleeps
+}
+
+func TestShipTasksPRLagRetriesThenSucceeds(t *testing.T) {
+	r := newShipTasksRig(t, "echo DONE")
+	a, b := r.task("A", "a1.txt", "a\n"), r.task("B", "b1.txt", "b\n")
+	t.Setenv("FAKE_PR_LIST_LAG_AFTER_CREATE", "2")
+	sleeps := noShipSleep(t)
+
+	code, stdout, stderr := runShip("--tasks", a.dir, b.dir)
+	if code != 0 || !strings.Contains(stdout, "integration pull request pr:#7 at ") {
+		t.Fatalf("exit=%d stdout=%q stderr=%q (want exit 0 with integration pull request pr:#7)", code, stdout, stderr)
+	}
+	if *sleeps != 2 {
+		t.Fatalf("sleeps=%d, want 2", *sleeps)
+	}
+}
+
+func TestShipTasksPRLagExhaustedTellsNotToBuildAgain(t *testing.T) {
+	r := newShipTasksRig(t, "echo DONE")
+	a, b := r.task("A", "a1.txt", "a\n"), r.task("B", "b1.txt", "b\n")
+	t.Setenv("FAKE_PR_LIST_LAG_AFTER_CREATE", "always")
+	sleeps := noShipSleep(t)
+
+	code, stdout, stderr := runShip("--tasks", a.dir, b.dir)
+	if code != 1 {
+		t.Fatalf("exit=%d stdout=%q stderr=%q (want exit 1)", code, stdout, stderr)
+	}
+	branch := strings.TrimSpace(testkit.Read(t, filepath.Join(r.fake, "pr7.branch")))
+	head := r.originRef("refs/heads/" + branch)
+	if strings.Contains(stderr, "run the command again") {
+		t.Fatalf("stderr told user to run the command again:\n%s", stderr)
+	}
+	wantCmd := "horde ship --tasks " + a.dir + " " + b.dir + " <pr> --review <file> --head " + head
+	for _, want := range []string{branch, "do not build again", wantCmd} {
+		if !strings.Contains(stderr, want) {
+			t.Fatalf("stderr missing %q:\n%s", want, stderr)
+		}
+	}
+	if *sleeps == 0 {
+		t.Fatalf("expected retries with wait before giving up, got 0 sleeps")
+	}
+}
+
+func TestShipOpenPRLagKeepsWords(t *testing.T) {
+	r := newShipTasksRig(t, "echo DONE")
+	a := r.task("A", "a1.txt", "a\n")
+	t.Setenv("FAKE_PR_LIST_LAG_AFTER_CREATE", "always")
+	sleeps := noShipSleep(t)
+
+	code, stdout, stderr := runShip(a.dir)
+	want := "GitHub lists no open pull request for task/A after creating it; run the command again"
+	if code != 1 || !strings.Contains(stderr, want) {
+		t.Fatalf("exit=%d stdout=%q stderr=%q (want exit 1 containing %q)", code, stdout, stderr, want)
+	}
+	if *sleeps == 0 {
+		t.Fatalf("expected retries with wait before giving up, got 0 sleeps")
 	}
 }
