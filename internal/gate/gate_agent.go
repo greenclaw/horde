@@ -642,10 +642,6 @@ func (g *gateRun) lead(why string) int {
 	return 3
 }
 
-// fixRound writes fix-round-<N>.md and sends it as `horde send` does. N is the next free number; the gate's own round
-// that did not reach the executor is sent again as the file is now, never rewritten (the lead may have edited it): the
-// send row, not the file, says a round was sent. A round the lead wrote and delivered counts as the gate's own.
-// kind says whose findings these are; for a mergeRound, merge is its reason in the last line and findings its one [merge] line.
 // newRoundWhy reports why the gate must stop when a fix round appears in after that was not in before, "" otherwise.
 func newRoundWhy(before, after []sentRow, when string) string {
 	b, bok := lastRound(before)
@@ -659,6 +655,10 @@ func newRoundWhy(before, after []sentRow, when string) string {
 	return fmt.Sprintf("%s was delivered %s; wait for the executor's answers and new claim", filepath.Base(r.File), when)
 }
 
+// fixRound writes fix-round-<N>.md and sends it as `horde send` does. N is the next free number; the gate's own round
+// that did not reach the executor is sent again as the file is now, never rewritten (the lead may have edited it): the
+// send row, not the file, says a round was sent. A round the lead wrote and delivered counts as the gate's own.
+// kind says whose findings these are; for a mergeRound, merge is its reason in the last line and findings its one [merge] line.
 func (g *gateRun) fixRound(findings string, k int, delivered []sentRow, bad int, kind roundKind, merge string) int {
 	failed := func(why string) int {
 		why = executor.FoldLines(why)

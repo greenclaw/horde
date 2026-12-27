@@ -829,17 +829,28 @@ func shipPR(args []string, base string, stdout, stderr io.Writer) int {
 		}
 		printLines(stdout, "", notes)
 	}
-	var env, taskDirs []string
+	var env []string
+	var beforeMerge func() string
 	if !noTask { // a project's script reads the lead checks' records as $HORDE_TASK_DIR/preship/<check>.json
 		if why := closedRefusal(taskDir); why != "" {
 			return notAccepted(stdout, why)
 		}
-		taskDirs = []string{taskDir}
 		env = []string{"HORDE_TASK_DIR=" + taskDir, "HORDE_HEAD=" + sc.Head}
 		if !headOff { // else the lead commits work after sc.Head that no carried check saw
 			if err := gate.CarryLeadChecks(taskDir, main, sc.Head, PostAcceptPaths(profilePath)); err != nil {
 				fmt.Fprintf(stderr, "horde: warning: a lead check's pass is not carried to the accepted head: %v\n", err) // the script finds no record and decides
 			}
+		}
+		beforeMerge = func() string {
+			if why := closedRefusal(taskDir); why != "" {
+				return why
+			}
+			if command == prMergeCommand {
+				if whys, _ := leadCheckRefusals(taskDir, main, sc, head, postAccept); len(whys) > 0 {
+					return strings.Join(whys, "; ")
+				}
+			}
+			return ""
 		}
 		if command == prMergeCommand {
 			if whys, _ := leadCheckRefusals(taskDir, main, sc, head, postAccept); len(whys) > 0 {
@@ -851,7 +862,7 @@ func shipPR(args []string, base string, stdout, stderr io.Writer) int {
 			return notAccepted(stdout, why)
 		}
 	}
-	rec, out := runShipCommand(main, command, base, pr, head, stdout, stderr, taskDirs, env...)
+	rec, out := runShipCommand(main, command, base, pr, head, stdout, stderr, beforeMerge, env...)
 	rec.PostAccept, rec.Waited = postAccept, waited
 	code := rec.Exit
 	path := filepath.Join(taskDir, "ship.json")
@@ -887,7 +898,7 @@ func shipPR(args []string, base string, stdout, stderr io.Writer) int {
 // runShipCommand runs the profile's ship command for pr in the main checkout and returns its record; out holds a DONE
 // line that the caller releases after its cleanup. env is added to its environment (a task's HORDE_TASK_DIR and HORDE_HEAD).
 // The reserved pr-merge runs in this process (mergePR); base is the branch it may merge into.
-func runShipCommand(main, command, base string, pr int, head string, stdout, stderr io.Writer, taskDirs []string, env ...string) (rec ShipRecord, out *holdDone) {
+func runShipCommand(main, command, base string, pr int, head string, stdout, stderr io.Writer, beforeMerge func() string, env ...string) (rec ShipRecord, out *holdDone) {
 	command = strings.ReplaceAll(command, "{pr}", strconv.Itoa(pr))
 	last := &lastLine{}
 	out = &holdDone{w: stdout}
@@ -895,7 +906,7 @@ func runShipCommand(main, command, base string, pr int, head string, stdout, std
 	started := time.Now()
 	code := 0
 	if command == prMergeCommand {
-		code = mergePR(main, base, pr, head, both, taskDirs...)
+		code = mergePR(main, base, pr, head, both, beforeMerge)
 	} else {
 		cmd := exec.Command(Shell, "-c", command)
 		cmd.Dir = main

@@ -99,6 +99,15 @@ func (g *gateRun) afterBase(delivered []sentRow, bad int) int {
 		g.cleanNotes(profile) // the lead ships by hand: the clean verdict's notes are for that ship
 		return g.lead(fmt.Sprintf("%s; nothing ships on an unproven base: check that %s reached %s, then run horde ship %s yourself", b.Note, g.branch, b.Name, g.dir))
 	}
+	// Re-read after baseCheck/regenerate/preship so a clean verdict or Ship by gate never ships over a round sent meanwhile.
+	if fresh, fbad, ferr := deliveredRows(g.dir); ferr != nil {
+		fmt.Fprintf(g.stdout, "gate: incomplete (sends.jsonl: %s)\n", repo.OneLine(ferr.Error(), 200))
+		return 2
+	} else if fbad > bad {
+		return g.lead(fmt.Sprintf("sends.jsonl gained %d unreadable row(s) while the gate ran; one may be a round's delivery: repair or remove them", fbad-bad))
+	} else if why := newRoundWhy(delivered, fresh, "while the gate ran"); why != "" {
+		return g.lead(why)
+	}
 	return g.shipByGate()
 }
 

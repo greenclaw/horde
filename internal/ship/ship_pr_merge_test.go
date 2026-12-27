@@ -686,7 +686,27 @@ func TestPRMergeRefusesLeadCheckFailedDuringCarry(t *testing.T) {
 		"exec \"$REAL_GIT\" \"$@\"\n")
 
 	code, stdout, stderr := runShip("--keep", r.a.dir, "7")
-	if code == 0 || len(r.merges()) > 0 || !strings.Contains(stdout, "its record says \"fail\"") {
+	if code == 0 || len(r.merges()) > 0 || !strings.Contains(stdout, `its record says "fail"`) {
 		t.Fatalf("pr-merge merged over a fail recorded during CarryLeadChecks (code=%d merges=%q stdout=%q stderr=%q)", code, r.merges(), stdout, stderr)
+	}
+}
+
+// A lead check turned to fail while pr-merge waits for PR checks must refuse the merge.
+func TestPRMergeRefusesLeadCheckFailedDuringWait(t *testing.T) {
+	r := newPRMergeRig(t)
+	r.profile("Lead checks before ship: smoke")
+	r.leadCheck(r.a.dir, "smoke", "pass", r.a.head, time.Now())
+	testkit.Git(t, r.main, "push", "-q", "origin", "task/A")
+	testkit.Git(t, r.origin, "update-ref", "refs/pull/7/head", r.a.head)
+	r.set(files{"pr7.branch": "task/A", "pr7.base": "main", "pr7.title": "t"})
+	origSleep := ShipSleep
+	t.Cleanup(func() { ShipSleep = origSleep })
+	ShipSleep = func(d time.Duration) {
+		origSleep(d)
+		r.leadCheck(r.a.dir, "smoke", "fail", r.a.head, time.Now())
+	}
+	code, stdout, stderr := runShip("--keep", r.a.dir, "7")
+	if code == 0 || len(r.merges()) > 0 || !strings.Contains(stdout, `its record says "fail"`) {
+		t.Fatalf("pr-merge merged over a fail recorded during wait (code=%d merges=%q stdout=%q stderr=%q)", code, r.merges(), stdout, stderr)
 	}
 }

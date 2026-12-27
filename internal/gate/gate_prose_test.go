@@ -291,3 +291,35 @@ func TestFixRoundRereadsDeliveries(t *testing.T) {
 		t.Fatalf("fixRound acted on stale deliveries (code=%d), want exit 3 naming mid-gate delivery:\n%s", code, out)
 	}
 }
+
+// A fix round delivered during baseCheck/regenerate/preship must stop afterBase before printing clean or shipping.
+func TestAfterBaseStopsOnMidGateDelivery(t *testing.T) {
+	g, out, _ := proseRig(t, "session", testkit.GateClean)
+	roundPath := filepath.Join(g.dir, "fix-round-1.md")
+	testkit.Write(t, roundPath, "# Fix round 1\n- [review] F1 | important | b.txt:1 | bug\n")
+	if err := executor.AppendSendRow(g.dir, executor.SendRow{
+		At: time.Now().UTC().Format(time.RFC3339), Kind: "message", File: roundPath, Head: g.head, Result: "landed",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	code := g.afterBase(nil, 0)
+	if code != 3 || !strings.Contains(out.String(), "fix-round-1.md was delivered while the gate ran") {
+		t.Fatalf("afterBase went on over mid-gate delivery (code=%d):\n%s", code, out)
+	}
+}
+
+// A new unreadable row appended to sends.jsonl while reviewers run must stop the clean path instead of passing silently.
+func TestReviewPhaseStopsOnNewUnreadableRow(t *testing.T) {
+	g, out, _ := proseRig(t, "session", testkit.GateClean)
+	claudePath, err := exec.LookPath("claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	testkit.Executable(t, claudePath, testkit.Read(t, claudePath)+"\nprintf 'not-json\\n' >> \"$SENDS_FILE\"\n")
+	t.Setenv("SENDS_FILE", filepath.Join(g.dir, "sends.jsonl"))
+
+	code := g.reviewPhase([]string{"reviewer"}, "sonnet", nil, 0)
+	if code != 3 || !strings.Contains(out.String(), "sends.jsonl gained 1 unreadable row(s)") {
+		t.Fatalf("reviewPhase ignored new unreadable row (code=%d):\n%s", code, out)
+	}
+}

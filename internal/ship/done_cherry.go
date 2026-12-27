@@ -221,13 +221,8 @@ func recordMerged(task, baseSHA, base, into string, w io.Writer) (wrote bool, bl
 	if err != nil {
 		return writeFail(err)
 	}
-	var f *os.File
-	for i := 0; i < 100; i++ { // O_EXCL temp file, then os.Link so an existing ship.json is never overwritten
-		name := filepath.Join(task, fmt.Sprintf(".horde-tmp-%d-%d", os.Getpid(), time.Now().UnixNano()))
-		if f, err = os.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600); !errors.Is(err, os.ErrExist) { // one mode for ship.json, whoever writes it
-			break
-		}
-	}
+	// CreateTemp uses O_EXCL, mode 0600 and retries on clash; os.Link ensures an existing ship.json is never overwritten.
+	f, err := os.CreateTemp(task, ".horde-tmp-*")
 	if err != nil {
 		return writeFail(err)
 	}
@@ -243,7 +238,7 @@ func recordMerged(task, baseSHA, base, into string, w io.Writer) (wrote bool, bl
 	if _, err := os.Lstat(filepath.Join(task, "closed.json")); err == nil {
 		return true, nil
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return none(err)
+		return writeFail(err)
 	}
 	if err := os.Link(f.Name(), shipPath); errors.Is(err, os.ErrExist) {
 		return true, nil
