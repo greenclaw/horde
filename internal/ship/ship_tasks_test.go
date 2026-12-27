@@ -572,3 +572,33 @@ func TestShipOpenPRLagKeepsWords(t *testing.T) {
 		t.Fatalf("expected retries with wait before giving up, got 0 sleeps")
 	}
 }
+
+func TestShipTasksPushFailAfterLandNamesDeleteCommand(t *testing.T) {
+	r := newShipTasksRig(t, "echo DONE")
+	a, b := r.task("A", "a1.txt", "a\n"), r.task("B", "b1.txt", "b\n")
+
+	gitWrap := "#!/bin/sh\n" +
+		"if [ \"$1\" = \"-C\" ]; then c=\"$3\"; else c=\"$1\"; fi\n" +
+		"if [ \"$c\" = \"push\" ] && [ ! -e \"$FAKE/push_failed_once\" ]; then\n" +
+		"  : > \"$FAKE/push_failed_once\"\n" +
+		"  '" + testkit.RealGit + "' \"$@\"\n" +
+		"  echo 'fatal: the remote end hung up unexpectedly' >&2\n" +
+		"  exit 1\n" +
+		"fi\n" +
+		"exec '" + testkit.RealGit + "' \"$@\"\n"
+	testkit.Executable(t, filepath.Join(r.bin, "git"), gitWrap)
+
+	code, stdout, stderr := runShip("--tasks", a.dir, b.dir)
+	if code != 1 {
+		t.Fatalf("exit=%d stdout=%q stderr=%q (want exit 1)", code, stdout, stderr)
+	}
+	branch := strings.TrimPrefix(testkit.Git(t, r.origin, "for-each-ref", "--format=%(refname)", "refs/heads/integration/"), "refs/heads/")
+	if branch == "" {
+		t.Fatalf("integration branch should remain on origin (words only, no deletion); stderr:\n%s", stderr)
+	}
+	for _, want := range []string{"may stand on origin", "git push origin --delete refs/heads/" + branch} {
+		if !strings.Contains(stderr, want) {
+			t.Fatalf("stderr missing %q:\n%s", want, stderr)
+		}
+	}
+}

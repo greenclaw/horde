@@ -282,6 +282,12 @@ type errStoppedAfterCreate struct{ err error }
 
 func (e errStoppedAfterCreate) Error() string { return e.err.Error() }
 
+// errPushFailed wraps a failed git push so shipBuild can tell the caller the branch may stand on origin.
+type errPushFailed struct{ err error }
+
+func (e errPushFailed) Error() string { return e.err.Error() }
+func (e errPushFailed) Unwrap() error { return e.err }
+
 var (
 	openPRRetries = 3
 	openPRWait    = 2 * time.Second // between openPR calls when GitHub lists a new pull request late
@@ -312,7 +318,7 @@ func pushAndOpen(main, branch, base, title, body string, stop func(wait bool) bo
 		return 0, errStopped
 	}
 	if err != nil {
-		return 0, err
+		return 0, errPushFailed{err}
 	}
 	if pr > 0 {
 		return pr, nil
@@ -612,6 +618,10 @@ func shipBuild(args []string, stdout, stderr io.Writer) int {
 	if errors.As(err, &noPR) {
 		return fail(fmt.Errorf("GitHub lists no open pull request for %s after creating it; do not build again: once GitHub lists it, review it and run horde ship --tasks %s <pr> --review <file> --head %s",
 			branch, strings.Join(dirs, " "), head))
+	}
+	var pushErr errPushFailed
+	if errors.As(err, &pushErr) {
+		return fail(fmt.Errorf("%w (%s may stand on origin; delete it with: git push origin --delete refs/heads/%s)", pushErr.err, branch, branch))
 	}
 	if err != nil {
 		return fail(err)
