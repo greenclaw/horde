@@ -2419,3 +2419,55 @@ func TestWatchSkipsEventFinishedDuringDeckRead(t *testing.T) {
 		t.Fatalf("horde watch offered an already-done feedback event (%s)\nmail:\n%s\nout:\n%s", id, mailTexts, out.String())
 	}
 }
+
+func TestReadFreshClaimsSkipsOneBadClaimFile(t *testing.T) {
+	dir := t.TempDir()
+	claimsDir := filepath.Join(dir, "claims")
+	if err := os.MkdirAll(claimsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	// A directory at the claim path makes os.ReadFile fail even as root.
+	if err := os.Mkdir(filepath.Join(claimsDir, "fb-bad.json"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, filepath.Join(claimsDir, "fb-done.json"), `{"event":"fb-done","session":"s1","done_at":"`+now+`"}`)
+
+	var warns []string
+	got := readFreshClaims(dir, []watchEvent{{id: "fb-bad"}, {id: "fb-done"}}, func(format string, a ...any) {
+		warns = append(warns, fmt.Sprintf(format, a...))
+	}, "reading claims for feedback and reminder events")
+	if got["fb-done"].DoneAt == nil {
+		t.Fatalf("expected fb-done claim to be returned despite corrupt fb-bad: %+v", got)
+	}
+	if len(warns) != 1 || !strings.Contains(warns[0], "fb-bad") {
+		t.Fatalf("expected one warning naming fb-bad, got %q", warns)
+	}
+}
+
+func TestOfferAllSkipsEventFinishedBeforeMailSend(t *testing.T) {
+	r := newDeckRig(t)
+	r.registerRepos(r.main)
+	r.sessionsFull(fakeFullSession{id: "lead-1", title: "my-lead", profile: "personal", path: r.main, status: "waiting"})
+	id := r.note("done before mail send")
+	claimsDir := filepath.Join(r.home, "claims")
+	if err := os.MkdirAll(claimsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	testkit.Write(t, filepath.Join(claimsDir, id+".json"), `{"event":"`+id+`","session":"lead-1","done_at":"`+now+`"}`)
+
+	wd, err := readWatchDeck()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := watchState{Offers: map[string]map[string]*watchOffer{}}
+	ev := watchEvent{id: id, text: "done before mail send"}
+	// Pass an empty claims map to simulate horde take --done running during leadSessions/SessionLive.
+	if err := offerAll(r.main, []watchEvent{ev}, map[string]takeClaim{}, nil, nil, nil, wd, &state, func(string, ...any) {}, func(string, ...any) {}); err != nil {
+		t.Fatal(err)
+	}
+	if r.sends() != 0 {
+		t.Fatalf("offerAll sent already-done event %s (sends=%d)", id, r.sends())
+	}
+}
