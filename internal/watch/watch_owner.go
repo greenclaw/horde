@@ -52,15 +52,14 @@ func ownerEventID(slug, main, day string) string {
 
 // githubSlug is owner/repo of the repository's origin; "" when there is none or it is not on github.com.
 func githubSlug(repoMain string) string {
-	url, err := repo.DoneRun(repoMain, "git", "remote", "get-url", "origin")
-	if err != nil {
-		return ""
-	}
-	m := githubOriginRe.FindStringSubmatch(strings.TrimSpace(url))
-	if m == nil {
-		return ""
-	}
-	return m[1] + "/" + m[2]
+	slug, _ := repo.FromOrigin(repoMain, func(url string) (string, error) {
+		m := githubOriginRe.FindStringSubmatch(strings.TrimSpace(url))
+		if m == nil {
+			return "", nil
+		}
+		return m[1] + "/" + m[2], nil
+	})
+	return slug
 }
 
 type ownerIssue struct {
