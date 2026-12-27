@@ -523,8 +523,8 @@ func (b *effBase) resolve() repo.Base {
 }
 
 // baseBranch is the brief's Base branch as origin holds it (effBase), resolved once per run under the run's context
-// and printed through say; a gateRun built without one resolves its own branch and Base.
-func (g *gateRun) baseBranch() string { return g.effective().Name }
+// and printed through say, without an origin/ prefix; a gateRun built without one resolves its own branch and Base.
+func (g *gateRun) baseBranch() string { return strings.TrimPrefix(g.effective().Name, "origin/") }
 
 // effective is the run's effective base (effBase.resolve).
 func (g *gateRun) effective() repo.Base {
