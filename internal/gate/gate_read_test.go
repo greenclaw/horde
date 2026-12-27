@@ -114,6 +114,13 @@ func TestReadsRangeQuotedSpacePath(t *testing.T) {
 		"long flag quoted graph decoy":     {`git log -p --format="--graph" ` + from + `..` + head, true, false},
 		"long flag quoted output denied":   {`git diff --output="x" HEAD~1 HEAD`, false, false},
 		"empty double-dash flag quoted":    {`git log -p --="x" ` + from + `..` + head, false, false},
+		"long flag sub-prefix dquoted":     {`git log -p --pretty=format:"%h %s" ` + from + `..` + head, true, false},
+		"long flag sub-prefix squoted":     {`git log -p --format=format:'%H' ` + from + `..` + head, true, false},
+		"long flag date format squoted":    {`git log -p --date=format:'%Y' ` + from + `..` + head, true, false},
+		"short flag quoted value":          {`git log -p -S"foo" ` + from + `..` + head, true, false},
+		"short flag -C joined rejected":    {`git -C"` + spaceTree + `" diff ` + from + `..` + head, false, false},
+		"pathspec mixed quotes after --":   {`git diff ` + from + `..` + head + ` -- docs/"a b".md`, true, false},
+		"pathspec unclosed after --":       {`git diff ` + from + `..` + head + ` -- docs/"unclosed.md`, false, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			exact, wide := readsRange(tc.cmd, trees, from, head)

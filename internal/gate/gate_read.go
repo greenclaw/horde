@@ -309,19 +309,83 @@ func relTo(real, p string) string {
 	return ""
 }
 
+// readQuoted reads one '...' or "..." segment starting at cmd[*i] (inside double quotes only \" and \\ are unescaped).
+func readQuoted(cmd string, i *int) (string, bool) {
+	if cmd[*i] == '\'' {
+		*i++
+		start := *i
+		end := strings.IndexByte(cmd[start:], '\'')
+		if end < 0 {
+			return "", false
+		}
+		*i = start + end + 1
+		return cmd[start : start+end], true
+	}
+	*i++
+	var b strings.Builder
+	for *i < len(cmd) {
+		switch cmd[*i] {
+		case '\\':
+			if *i+1 >= len(cmd) || cmd[*i+1] != '"' && cmd[*i+1] != '\\' {
+				return "", false
+			}
+			b.WriteByte(cmd[*i+1])
+			*i += 2
+		case '"':
+			*i++
+			return b.String(), true
+		default:
+			b.WriteByte(cmd[*i])
+			*i++
+		}
+	}
+	return "", false
+}
+
+// allowedMixedPrefix reports whether a bare prefix before a quoted segment is a git long option value
+// (--name=[sub:]<quoted>) or short option value (-S<quoted>).
+func allowedMixedPrefix(p string) bool {
+	if strings.HasPrefix(p, "--") {
+		name, _, ok := strings.Cut(p[2:], "=")
+		return ok && name != ""
+	}
+	return len(p) == 2 && p[0] == '-' && (p[1] >= 'A' && p[1] <= 'Z' || p[1] >= 'a' && p[1] <= 'z')
+}
+
 // shellWords splits cmd on ASCII whitespace, keeping a single whole-word '...' or "..." segment together (inside
-// double quotes only \" and \\ are unescaped), and allowing --<flag>='...' or --<flag>="...". It returns nil on an
-// unclosed quote, a backslash outside quotes or before any other byte inside double quotes, or any other word that
-// mixes quoted and bare parts or joins two quoted segments.
+// double quotes only \" and \\ are unescaped), accepting --flag=[sub:]<quoted> and -X<quoted> before --, and
+// allowing bare/quoted segments in pathspecs after --. It returns nil on an unclosed quote, a backslash outside
+// quotes or before any other byte inside double quotes, or any other word mixing quoted and bare parts.
 func shellWords(cmd string) []string {
 	isSpace := func(c byte) bool { return c == ' ' || c == '\t' || c == '\r' || c == '\n' }
 	var words []string
+	afterDashDash := false
 	for i := 0; i < len(cmd); {
 		for i < len(cmd) && isSpace(cmd[i]) {
 			i++
 		}
 		if i == len(cmd) {
 			break
+		}
+		if afterDashDash {
+			var b strings.Builder
+			for i < len(cmd) && !isSpace(cmd[i]) {
+				switch cmd[i] {
+				case '\\':
+					return nil
+				case '\'', '"':
+					q, ok := readQuoted(cmd, &i)
+					if !ok {
+						return nil
+					}
+					b.WriteString(q)
+				default:
+					b.WriteByte(cmd[i])
+					i++
+				}
+			}
+			words = append(words, b.String())
+			continue
 		}
 		start := i
 		for i < len(cmd) && !isSpace(cmd[i]) && cmd[i] != '\'' && cmd[i] != '"' && cmd[i] != '\\' {
@@ -332,48 +396,17 @@ func shellWords(cmd string) []string {
 		}
 		prefix := cmd[start:i]
 		if i == len(cmd) || isSpace(cmd[i]) {
+			if prefix == "--" {
+				afterDashDash = true
+			}
 			words = append(words, prefix)
 			continue
 		}
-		if prefix != "" && !(strings.HasPrefix(prefix, "--") && len(prefix) > 3 && prefix[len(prefix)-1] == '=') {
+		if prefix != "" && !allowedMixedPrefix(prefix) {
 			return nil
 		}
-		var quoted string
-		if cmd[i] == '\'' {
-			i++
-			qs := i
-			end := strings.IndexByte(cmd[qs:], '\'')
-			if end < 0 {
-				return nil
-			}
-			quoted = cmd[qs : qs+end]
-			i = qs + end + 1
-		} else {
-			i++
-			var b strings.Builder
-			closed := false
-			for i < len(cmd) && !closed {
-				switch cmd[i] {
-				case '\\':
-					if i+1 >= len(cmd) || cmd[i+1] != '"' && cmd[i+1] != '\\' {
-						return nil
-					}
-					b.WriteByte(cmd[i+1])
-					i += 2
-				case '"':
-					closed = true
-					i++
-				default:
-					b.WriteByte(cmd[i])
-					i++
-				}
-			}
-			if !closed {
-				return nil
-			}
-			quoted = b.String()
-		}
-		if i < len(cmd) && !isSpace(cmd[i]) {
+		quoted, ok := readQuoted(cmd, &i)
+		if !ok || i < len(cmd) && !isSpace(cmd[i]) {
 			return nil
 		}
 		words = append(words, prefix+quoted)

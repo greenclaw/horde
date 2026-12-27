@@ -205,6 +205,42 @@ func TestLeadCheckRefusals(t *testing.T) {
 	}
 }
 
+// A smoke pass on the claimed head still carries when horde ship calls LeadCheckRefusals with merged=false after both
+// a base merge and a Post-accept docs commit (internal/ship/ship.go:637).
+func TestLeadCheckRefusalsBaseMergePlusDocs(t *testing.T) {
+	dir := preshipDir(t, "Lead checks before ship: smoke\nPost-accept paths: docs/**\n", "executor")
+	tree := filepath.Dir(filepath.Dir(filepath.Dir(dir)))
+	base := testkit.Git(t, tree, "rev-parse", "HEAD")
+	commit := func(file string) string {
+		if err := os.MkdirAll(filepath.Join(tree, filepath.Dir(file)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		testkit.Write(t, filepath.Join(tree, file), file+"\n")
+		testkit.Git(t, tree, "add", file)
+		testkit.Git(t, tree, "commit", "-q", "-m", file)
+		return testkit.Git(t, tree, "rev-parse", "HEAD")
+	}
+	claimed := commit("app.go")
+	testkit.Git(t, tree, "checkout", "-q", "-b", "base-side", base)
+	commit("other.go")
+	testkit.Git(t, tree, "checkout", "-q", "-")
+	testkit.Git(t, tree, "merge", "-q", "--no-ff", "-m", "merge base", "base-side")
+	head := commit("docs/a.md")
+	if err := os.MkdirAll(filepath.Join(dir, "preship"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, filepath.Join(dir, "preship", "smoke.json"), testkit.JsonLine(t, PreshipRecord{
+		Check: "smoke", Result: "pass", Head: claimed, MadeOn: claimed, Started: claimed,
+	}))
+	whys, notes := LeadCheckRefusals(dir, tree, claimed, head, false, []string{"docs/**"})
+	if len(whys) != 0 {
+		t.Fatalf("unexpected refusals for smoke after base merge + docs: %q", whys)
+	}
+	if len(notes) != 1 || !strings.Contains(notes[0], "made on "+claimed[:7]+", not on the head "+head[:7]) {
+		t.Fatalf("unexpected notes: %q", notes)
+	}
+}
+
 // The line for a lead check offers the executor's own run (t:#354), on the claimed head: not for smoke and
 // docs, not on a regenerated merge, where horde gate --record refuses that head, and not after any fail the lead recorded,
 // on whatever head: that run may be older than the fail.

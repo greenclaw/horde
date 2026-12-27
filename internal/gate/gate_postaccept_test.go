@@ -184,6 +184,44 @@ func TestGatePostAcceptDocsPassOnClaimedBackdatedTip(t *testing.T) {
 	}
 }
 
+// A docs pass recorded on a post-accept tip must not count if that tip is dropped and the tree returns to the claimed head.
+func TestGatePostAcceptDocsPassOnTipRejectedWhenTipDropped(t *testing.T) {
+	r, _, _ := postAcceptRigWith(t, "Lead checks before ship: docs\n", nil, "docs/a.md")
+	if code, out := recordDocs(t, r); code != 0 {
+		t.Fatalf("record on tip: %d %s", code, out)
+	}
+	testkit.Git(t, r.worktree, "reset", "-q", "--hard", r.headSHA)
+	var b strings.Builder
+	code := RunGate([]string{r.taskDir}, strings.NewReader(""), &b, &b)
+	if code != 3 || !strings.Contains(b.String(), "lead check docs on "+r.headSHA[:7]) {
+		t.Fatalf("docs pass from dropped tip accepted on claimed head: %d %s", code, b.String())
+	}
+}
+
+// A smoke pass begun on the claimed head and recorded on a post-accept tip keeps made_on=claimed, so LeadCheckRefusals
+// still reports that the pass was made on the claimed head rather than the tip.
+func TestGatePostAcceptSmokeStartedOnClaimedKeepsMadeOn(t *testing.T) {
+	r, _, _ := postAcceptRigWith(t, "Lead checks before ship: smoke\n", nil, "docs/a.md")
+	tip := testkit.Git(t, r.worktree, "rev-parse", "HEAD")
+	notes := filepath.Join(t.TempDir(), "smoke.md")
+	testkit.Write(t, notes, "smoke ok\n")
+	var b strings.Builder
+	if code := RunGate([]string{"--record", "smoke", r.taskDir, "pass", notes, "--started", r.headSHA}, strings.NewReader(""), &b, &b); code != 0 {
+		t.Fatalf("record: %d %s", code, b.String())
+	}
+	if got := testkit.Read(t, filepath.Join(r.taskDir, "preship", "smoke.json")); !strings.Contains(got, `"made_on": "`+r.headSHA+`"`) {
+		t.Fatalf("expected made_on=%s, got: %s", r.headSHA, got)
+	}
+	whys, notesOut := LeadCheckRefusals(r.taskDir, r.worktree, r.headSHA, tip, false, []string{"docs/**"})
+	if len(whys) != 0 {
+		t.Fatalf("unexpected refusals: %q", whys)
+	}
+	want := "made on " + r.headSHA[:7] + ", not on the head " + tip[:7] + " (" + postAcceptWhy + ")"
+	if len(notesOut) != 1 || !strings.Contains(notesOut[0], want) {
+		t.Fatalf("notes=%q, want substring %q", notesOut, want)
+	}
+}
+
 // After the lead's docs commit, horde gate --record still records on the claimed head, and the gate takes it.
 func TestGatePostAcceptLeadCheckRecordedAfter(t *testing.T) {
 	r, out, code := postAcceptRigWith(t, "Lead checks before ship: docs\n", nil, "docs/a.md")
