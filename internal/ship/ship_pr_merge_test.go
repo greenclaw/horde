@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/greenclaw/horde/internal/gate"
+	"github.com/greenclaw/horde/internal/report"
 	"github.com/greenclaw/horde/internal/testkit"
 )
 
@@ -640,5 +642,51 @@ func TestPRMergeRefusesClosedDuringWait(t *testing.T) {
 	code, stdout, stderr := runShip("--keep", r.a.dir, "7")
 	if code == 0 || len(r.merges()) > 0 || !strings.Contains(stdout, "closed during checks") || !strings.Contains(stdout, "remove "+closedPath) {
 		t.Fatalf("pr-merge merged a task closed during wait (code=%d merges=%q stdout=%q stderr=%q)", code, r.merges(), stdout, stderr)
+	}
+}
+
+// If a lead check's record turns to fail during CarryLeadChecks' git call, pr-merge must refuse instead of merging over it.
+func TestPRMergeRefusesLeadCheckFailedDuringCarry(t *testing.T) {
+	r := newPRMergeRig(t)
+	r.profile("Lead checks before ship: smoke\nPost-accept paths: docs/**")
+	if err := os.MkdirAll(filepath.Join(r.a.tree, "docs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, filepath.Join(r.a.tree, "docs", "n.md"), "note\n")
+	testkit.Git(t, r.a.tree, "add", "docs/n.md")
+	testkit.Git(t, r.a.tree, "commit", "-q", "-m", "docs")
+	h2 := testkit.Git(t, r.a.tree, "rev-parse", "HEAD")
+	r.leadCheck(r.a.dir, "smoke", "pass", r.a.head, time.Now())
+	r.a.head = h2
+	testkit.Write(t, filepath.Join(r.a.dir, "stop-check.json"), testkit.JsonLine(t, report.StopCheck{
+		OK: true, Head: h2, Tree: r.a.tree, ReportSHA256: report.FileSum(filepath.Join(r.a.dir, "report.json")),
+		CheckedAt: time.Now().UTC().Format(time.RFC3339Nano),
+	}))
+	testkit.Git(t, r.main, "push", "-q", "origin", "task/A")
+	testkit.Git(t, r.origin, "update-ref", "refs/pull/7/head", h2)
+	r.set(files{"pr7.branch": "task/A", "pr7.base": "main", "pr7.title": "t"})
+
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	preshipPath := filepath.Join(r.a.dir, "preship", "smoke.json")
+	failJSON := testkit.JsonLine(t, gate.PreshipRecord{Check: "smoke", Result: "fail", Head: h2, TS: time.Now().UTC().Format(time.RFC3339)})
+	bin := t.TempDir()
+	t.Setenv("REAL_GIT", realGit)
+	t.Setenv("PRESHIP_PATH", preshipPath)
+	t.Setenv("FAIL_JSON", failJSON)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	// CarryLeadChecks calls git rev-list after leadCheckRefusals already passed.
+	testkit.Executable(t, filepath.Join(bin, "git"), "#!/bin/sh\n"+
+		"if [ \"$1\" = \"-C\" ] && [ \"$3\" = \"rev-list\" ] && [ ! -e \"$PRESHIP_PATH.flipped\" ]; then\n"+
+		"  : > \"$PRESHIP_PATH.flipped\"\n"+
+		"  printf '%s\\n' \"$FAIL_JSON\" > \"$PRESHIP_PATH\"\n"+
+		"fi\n"+
+		"exec \"$REAL_GIT\" \"$@\"\n")
+
+	code, stdout, stderr := runShip("--keep", r.a.dir, "7")
+	if code == 0 || len(r.merges()) > 0 || !strings.Contains(stdout, "its record says \"fail\"") {
+		t.Fatalf("pr-merge merged over a fail recorded during CarryLeadChecks (code=%d merges=%q stdout=%q stderr=%q)", code, r.merges(), stdout, stderr)
 	}
 }

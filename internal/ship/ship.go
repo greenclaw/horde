@@ -841,6 +841,15 @@ func shipPR(args []string, base string, stdout, stderr io.Writer) int {
 				fmt.Fprintf(stderr, "horde: warning: a lead check's pass is not carried to the accepted head: %v\n", err) // the script finds no record and decides
 			}
 		}
+		if command == prMergeCommand {
+			if whys, _ := leadCheckRefusals(taskDir, main, sc, head, postAccept); len(whys) > 0 {
+				fmt.Fprintln(stdout, "not accepted, nothing was run:"+reasonList(whys))
+				return 1
+			}
+		}
+		if why := closedRefusal(taskDir); why != "" {
+			return notAccepted(stdout, why)
+		}
 	}
 	rec, out := runShipCommand(main, command, base, pr, head, stdout, stderr, taskDirs, env...)
 	rec.PostAccept, rec.Waited = postAccept, waited

@@ -1,6 +1,7 @@
 package gate
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -41,7 +42,9 @@ func CarryLeadChecks(dir, tree, claimed string, globs []string) error {
 			// Re-read right before writing so a concurrent horde gate --record (e.g. a fail) is not overwritten.
 			if cur, rerr := readPreship(dir, c); rerr != nil {
 				err = rerr
-			} else if cur == rec {
+			} else if cur != rec {
+				err = fmt.Errorf("preship/%s.json changed while carrying its pass (now %s); left unchanged", c, cmp.Or(cur.Result, "removed"))
+			} else {
 				rec.Head, rec.MadeOn = claimed, rec.madeOn()
 				err = repo.WriteJSONMode(filepath.Join(dir, "preship", c+".json"), rec, 0o600)
 			}

@@ -284,8 +284,9 @@ func TestCarryLeadChecksLeavesChangedRecord(t *testing.T) {
 		"done\n"+
 		"exec \"$REAL_GIT\" \"$@\"\n")
 
-	if err := CarryLeadChecks(dir, tree, h2, []string{"docs/**"}); err != nil {
-		t.Fatalf("CarryLeadChecks: %v", err)
+	err = CarryLeadChecks(dir, tree, h2, []string{"docs/**"})
+	if err == nil || !strings.Contains(err.Error(), "preship/smoke.json changed while carrying its pass") {
+		t.Fatalf("CarryLeadChecks err = %v, want warning naming changed preship/smoke.json", err)
 	}
 	got, err := readPreship(dir, "smoke")
 	if err != nil {
