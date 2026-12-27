@@ -2,6 +2,7 @@ package ship
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -357,4 +358,60 @@ func TestDoneWithExistingRecordOrClosedProceeds(t *testing.T) {
 			t.Fatalf("branch should be kept for closed task")
 		}
 	})
+}
+
+// A ship.json or closed.json created while recordMerged proves the merge must never be overwritten or ignored.
+func TestRecordMergedPreservesConcurrentShipOrClosed(t *testing.T) {
+	for _, tc := range []struct {
+		name, file, body string
+		wantShip         bool
+	}{
+		{"ship.json", "ship.json", `{"pr":42,"command":"echo DONE","ok":true}`, true},
+		{"closed.json", "closed.json", `{"reason":"abandoned"}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mainDir, _, taskDir, _ := newHooklessDoneRig(t)
+			realGit, err := exec.LookPath("git")
+			if err != nil {
+				t.Fatal(err)
+			}
+			base := testkit.Git(t, mainDir, "rev-parse", "main~1")
+			bin := t.TempDir()
+			t.Setenv("REAL_GIT", realGit)
+			t.Setenv("CONCURRENT_FILE", filepath.Join(taskDir, tc.file))
+			t.Setenv("CONCURRENT_BODY", tc.body)
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			testkit.Executable(t, filepath.Join(bin, "git"), "#!/bin/sh\n"+
+				"for a in \"$@\"; do\n"+
+				"  if [ \"$a\" = \"fetch\" ] && [ ! -e \"$CONCURRENT_FILE\" ]; then\n"+
+				"    printf '%s\\n' \"$CONCURRENT_BODY\" > \"$CONCURRENT_FILE\"\n"+
+				"    break\n"+
+				"  fi\n"+
+				"done\n"+
+				"exec \"$REAL_GIT\" \"$@\"\n")
+
+			var out bytes.Buffer
+			if wrote, blocked := recordMerged(taskDir, base, "main", "", &out); !wrote || blocked != nil {
+				t.Fatalf("recordMerged = (%v, %v); out=%s", wrote, blocked, out.String())
+			}
+			shipPath := filepath.Join(taskDir, "ship.json")
+			if !tc.wantShip {
+				if _, err := os.Stat(shipPath); err == nil {
+					t.Fatalf("recordMerged wrote ship.json after closed.json appeared: %s", testkit.Read(t, shipPath))
+				}
+				return
+			}
+			var rec ShipRecord
+			if err := json.Unmarshal([]byte(testkit.Read(t, shipPath)), &rec); err != nil {
+				t.Fatal(err)
+			}
+			if rec.PR != 42 || rec.Command != "echo DONE" {
+				t.Fatalf("ship.json overwritten (got pr=%d command=%q proof=%q, want pr=42 command=%q)",
+					rec.PR, rec.Command, rec.Proof, "echo DONE")
+			}
+			if strings.Contains(out.String(), "done: recorded as merged") {
+				t.Fatalf("recordMerged claimed it wrote ship.json when one already existed:\n%s", out.String())
+			}
+		})
+	}
 }
