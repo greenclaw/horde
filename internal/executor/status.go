@@ -329,11 +329,6 @@ func TaskExecutorLookup(id string, sc report.StopCheck, hasSC bool, wts []deck.W
 	return sess, true, nil
 }
 
-func antigravityActivity(taskID string, r StatusProfileRow) (time.Time, error) {
-	t, _, err := AntigravityActivityNote(taskID, r)
-	return t, err
-}
-
 // agyLookup is the conversation found for a task and what the caller should say about how: note is
 // shown in the state, WsErr is set when the workspace route failed (the title route answered).
 type agyLookup struct {

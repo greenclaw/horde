@@ -672,22 +672,6 @@ func ringAgy(l *Letter, send func(deck.DeckSession, string) (state, reason strin
 	return err
 }
 
-// ringNewSocket rings l on the target's current Claude messaging socket if it differs from every socket l was rung on.
-func ringNewSocket(l *Letter) bool {
-	if l.Tool != "claude" || l.Taken != "" {
-		return false
-	}
-	rec, ok := FindClaudeRecord(l.Profile, l.TargetID)
-	if !ok || l.hasSocket(rec.MessagingSocketPath) || !crossSessionInboundAccepted(rec.Cwd) {
-		return false
-	}
-	if err := sendFrame(rec.MessagingSocketPath, rec.SessionID, RingLine(*l)); err != nil {
-		return false
-	}
-	_ = saveRung(l, Rung{At: Now().UTC().Format(time.RFC3339), By: "socket", Socket: rec.MessagingSocketPath, State: "submitted"})
-	return true
-}
-
 // RingChangedSockets rings every untaken letter whose live Claude target now has another socket.
 // liveTarget returns true if (profile, targetID) is live and its tool is "claude".
 func RingChangedSockets(liveTarget func(profile, targetID string) bool, say func(string, ...any)) {
