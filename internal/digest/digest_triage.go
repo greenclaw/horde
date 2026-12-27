@@ -241,9 +241,15 @@ func runTriage(stdout, stderr io.Writer) int {
 	}
 	prompt := dg.String()
 	if empty {
-		_ = repo.WriteAtomic(seenPath, []byte(until.Format(time.RFC3339Nano)+"\n"))
+		if err := repo.WriteAtomic(seenPath, []byte(until.Format(time.RFC3339Nano)+"\n")); err != nil {
+			return failed(err.Error())
+		}
 		_ = os.Remove(flag)
-		logf("no new signals since %s; no claude run", since.Format(time.RFC3339))
+		note := windowNote
+		if extra := clip(hide, dgErr.String(), 200); extra != "" {
+			note += " (" + repo.OneLine(extra, 200) + ")"
+		}
+		logf("no new signals since %s%s; no claude run", since.Format(time.RFC3339), note)
 		return 0
 	}
 	premise := digest{} // before the claude run: the state the digest has just shown

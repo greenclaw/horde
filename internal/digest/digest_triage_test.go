@@ -233,6 +233,47 @@ func TestTriageLogAddsMissingNewline(t *testing.T) {
 	}
 }
 
+func TestTriageEmptyLogsWindowNoteAndStderr(t *testing.T) {
+	e := newDigestEnv(t)
+	e.register(t, "personal")
+	// An old mark triggers windowNote ("window cut to 7 days"); a denied result without tool_use triggers d.unkeyed on dgErr.
+	old := time.Now().Add(-30 * 24 * time.Hour).UTC().Format(time.RFC3339)
+	testkit.Write(t, filepath.Join(e.data, "digest-personal.seen"), old+"\n")
+	e.transcript(t, "personal", "s1.jsonl", refusal(time.Now().Add(-time.Hour).UTC().Format(time.RFC3339), "A", "ls: /srv: Operation not permitted"))
+	roundsTask(t, filepath.Join(e.repo("personal"), ".horde", "tasks", "OLD-1"),
+		map[string]string{"brief.md": "Model: sonnet\nMethodology: dev\n", "report.json": `{"status":"success"}`}, nil)
+
+	var out, errb bytes.Buffer
+	if code := run([]string{"digest", "--triage", "--side", "personal"}, &out, &errb); code != 0 {
+		t.Fatalf("exit %d: %s", code, errb.String())
+	}
+	got := errb.String()
+	if !strings.Contains(got, "window cut to 7 days") || !strings.Contains(got, "skipped 1 denied results") {
+		t.Fatalf("empty triage log dropped windowNote or unkeyed note:\n%s", got)
+	}
+}
+
+func TestTriageEmptySeenWriteFailure(t *testing.T) {
+	e := newDigestEnv(t)
+	seenPath := filepath.Join(e.data, "digest-personal.seen")
+	flagPath := filepath.Join(e.data, "digest-error.flag")
+	testkit.Write(t, seenPath, time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)+"\n")
+	testkit.Write(t, flagPath, "prior error\n")
+	if err := os.Chmod(e.data, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(e.data, 0o700) })
+
+	var out, errb bytes.Buffer
+	code := run([]string{"digest", "--triage", "--side", "personal"}, &out, &errb)
+	if code == 0 {
+		t.Fatalf("expected non-zero exit when seenPath cannot be written, got 0:\n%s", errb.String())
+	}
+	if _, err := os.Stat(flagPath); err != nil {
+		t.Errorf("digest-error.flag was removed despite failed seen write: %v", err)
+	}
+}
+
 func TestTriageRefusesWorkSide(t *testing.T) {
 	newDigestEnv(t)
 	for _, f := range []string{"--triage", "--plist"} {
