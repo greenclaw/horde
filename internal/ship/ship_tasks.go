@@ -277,78 +277,26 @@ var errStopped = errors.New("stopped after the push")
 // errStoppedNoneListed: a signal arrived during gh pr create and openPR listed no pull request.
 var errStoppedNoneListed = errors.New("stopped during pr create; no pull request listed")
 
-// errStoppedAfterCreate: a signal arrived during gh pr create or the post-create openPR retries; created is true
-// when gh pr create had already exited 0.
-type errStoppedAfterCreate struct {
-	err     error
-	created bool
-}
+// errStoppedAfterCreate: a signal arrived during gh pr create or the post-create openPR retries without knowing an open pull request.
+type errStoppedAfterCreate struct{ err error }
 
-func (e errStoppedAfterCreate) Error() string {
-	if e.err != nil {
-		return e.err.Error()
-	}
-	return "pull request was created but not yet listed"
-}
-
-// errCreateFailed: gh pr create failed without a signal and the single openPR check did not return an open or merged PR.
-type errCreateFailed struct {
-	branch    string
-	createErr error
-	listErr   error
-}
-
-func (e errCreateFailed) Error() string {
-	if e.listErr != nil {
-		return fmt.Sprintf("%s is pushed and gh pr create failed (%v); checking whether a pull request was opened failed too: %v", e.branch, e.createErr, e.listErr)
-	}
-	return fmt.Sprintf("%s is pushed and gh pr create failed (%v); GitHub lists no open pull request yet, check %s before opening another", e.branch, e.createErr, e.branch)
-}
-
-func (e errCreateFailed) Unwrap() error { return e.createErr }
-
-// errCreatedMerged: gh pr create succeeded (or failed after creating) and openPR reported the PR already merged.
-type errCreatedMerged struct {
-	branch    string
-	pr        int
-	createErr error
-}
-
-func (e errCreatedMerged) Error() string {
-	if e.createErr != nil {
-		return fmt.Sprintf("%s is pushed and gh pr create failed (%v), and GitHub reports it %v", e.branch, e.createErr, mergedPR(e.pr))
-	}
-	return fmt.Sprintf("pull request pr:#%d for %s was created and is already merged", e.pr, e.branch)
-}
-
-// errPushFailed wraps a failed git push so shipBuild can tell the caller the branch may stand on origin.
-type errPushFailed struct{ err error }
-
-func (e errPushFailed) Error() string { return e.err.Error() }
-func (e errPushFailed) Unwrap() error { return e.err }
+func (e errStoppedAfterCreate) Error() string { return e.err.Error() }
 
 var (
 	openPRRetries = 3
 	openPRWait    = 2 * time.Second // between openPR calls when GitHub lists a new pull request late
 )
 
-// errNoPRListed: gh pr create exited 0, yet openPR still listed no pull request after retrying.
-type errNoPRListed struct {
-	branch string
-	err    error
-}
-
-func (e errNoPRListed) Error() string {
-	if e.err != nil {
-		return fmt.Sprintf("GitHub could not list open pull requests for %s after creating it (%v); run the command again", e.branch, e.err)
-	}
-	return fmt.Sprintf("GitHub lists no open pull request for %s after creating it; run the command again", e.branch)
+// unknownPR is the one message whenever pushAndOpen leaves branch on origin without knowing an open pull request.
+func unknownPR(branch, next string, reasons ...string) error {
+	return fmt.Errorf("%s is on origin (%s); look on GitHub whether a pull request for it is open before you go on%s",
+		branch, strings.Join(reasons, "; "), next)
 }
 
 // pushAndOpen pushes branch, never forced, and returns its open pull request, opening one when there is none. stop, when
-// given, is asked after the push, after a failed gh pr create, and during post-create openPR retries (wait lets an
-// in-flight signal reach the channel).
-func pushAndOpen(main, branch, base, title, body string, stop func(wait bool) bool) (int, error) {
+// given, marks a --tasks build and is asked after the push, after a failed gh pr create, and during post-create openPR
+// retries (wait lets an in-flight signal reach the channel). next completes the unknown-PR message for the caller.
+func pushAndOpen(main, branch, base, title, body string, stop func(wait bool) bool, next string) (int, error) {
 	pr, err := openPR(main, branch, base) // before the push: a pull request into another branch refuses it
 	if err != nil {
 		return 0, err
@@ -364,10 +312,19 @@ func pushAndOpen(main, branch, base, title, body string, stop func(wait bool) bo
 		return 0, errStopped
 	}
 	if err != nil {
-		return 0, errPushFailed{err}
+		if stop != nil {
+			return 0, fmt.Errorf("%w (%s may stand on origin; delete it with: git push origin --delete %s)", err, branch, ref)
+		}
+		return 0, err
 	}
 	if pr > 0 {
 		return pr, nil
+	}
+	reason := func(err error) string {
+		if err != nil {
+			return err.Error()
+		}
+		return "no open pull request listed yet"
 	}
 	if _, err := repo.DoneRun(main, "gh", "pr", "create", "--base", base, "--head", branch, "--title", title, "--body", body); err != nil {
 		interrupted := stop != nil && stop(true) // Ctrl-C also kills gh, and its error is not the cause
@@ -380,15 +337,15 @@ func pushAndOpen(main, branch, base, title, body string, stop func(wait bool) bo
 		}
 		var merged mergedPR
 		if errors.As(perr, &merged) {
-			return 0, errCreatedMerged{branch: branch, pr: int(merged), createErr: err}
+			return 0, merged
 		}
 		if interrupted {
 			if perr != nil {
-				return 0, errStoppedAfterCreate{err: perr}
+				return 0, errStoppedAfterCreate{unknownPR(branch, next, perr.Error())}
 			}
 			return 0, errStoppedNoneListed
 		}
-		return 0, errCreateFailed{branch: branch, createErr: err, listErr: perr}
+		return 0, unknownPR(branch, next, err.Error(), reason(perr))
 	}
 	var lastErr error
 	for i := 0; ; i++ {
@@ -398,18 +355,18 @@ func pushAndOpen(main, branch, base, title, body string, stop func(wait bool) bo
 		}
 		var merged mergedPR
 		if errors.As(err, &merged) {
-			return 0, errCreatedMerged{branch: branch, pr: int(merged)}
+			return 0, merged
 		}
 		if stop != nil && stop(err != nil) {
-			return 0, errStoppedAfterCreate{err: err, created: true}
+			return 0, errStoppedAfterCreate{unknownPR(branch, next, reason(err))}
 		}
 		lastErr = err
 		if i >= openPRRetries {
-			return 0, errNoPRListed{branch: branch, err: lastErr}
+			return 0, unknownPR(branch, next, reason(lastErr))
 		}
 		ShipSleep(openPRWait)
 		if stop != nil && stop(false) {
-			return 0, errStoppedAfterCreate{err: lastErr, created: true}
+			return 0, errStoppedAfterCreate{unknownPR(branch, next, reason(lastErr))}
 		}
 	}
 }
@@ -436,15 +393,10 @@ func shipOpen(arg string, keep bool, stdout, stderr io.Writer) int {
 	if why, err := gate.ExtraBasesRefusal(t.main, t.base, t.tip); why != "" || err != nil {
 		return notAccepted(stdout, "task "+t.id+": "+cmp.Or(why, fmt.Sprint(err)))
 	}
-	pr, err := pushAndOpen(t.main, t.branch, t.base, t.title, prBody(t), nil)
+	pr, err := pushAndOpen(t.main, t.branch, t.base, t.title, prBody(t), nil, ", then run the command again")
 	var merged mergedPR
 	if errors.As(err, &merged) {
 		return notAccepted(stdout, fmt.Sprintf("%v; run horde ship %s %d", err, t.dir, int(merged)))
-	}
-	var cm errCreatedMerged
-	if errors.As(err, &cm) {
-		fmt.Fprintf(stderr, "horde: %v; run horde ship %s %d\n", cm, t.dir, cm.pr)
-		return 1
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "horde: %v\n", err)
@@ -661,18 +613,11 @@ func shipBuild(args []string, stdout, stderr io.Writer) int {
 	if stopped(false) {
 		return interrupted("nothing was pushed")
 	}
-	pr, err := pushAndOpen(main, branch, base, "Integration: "+strings.Join(ids, ", "), strings.Join(list, "\n"), stopped)
+	next := fmt.Sprintf("; if one is, review it and run horde ship --tasks %s <pr> --review <file> --head %s; if none is, build again", strings.Join(dirs, " "), head)
+	pr, err := pushAndOpen(main, branch, base, "Integration: "+strings.Join(ids, ", "), strings.Join(list, "\n"), stopped, next)
 	var afterCreate errStoppedAfterCreate
 	if errors.As(err, &afterCreate) {
-		if afterCreate.created {
-			msg := fmt.Sprintf("%s is on origin and its pull request was created", branch)
-			if afterCreate.err != nil {
-				msg += fmt.Sprintf(" (could not list it: %v)", afterCreate.err)
-			}
-			return interrupted(fmt.Sprintf("%s; do not build again: once GitHub lists it, review it and run horde ship --tasks %s <pr> --review <file> --head %s",
-				msg, strings.Join(dirs, " "), head))
-		}
-		return interrupted(fmt.Sprintf("%s is on origin and whether a pull request was opened is unknown: %v", branch, afterCreate.err))
+		return interrupted(afterCreate.err.Error())
 	}
 	if errors.Is(err, errStopped) || errors.Is(err, errStoppedNoneListed) { // the push may have reached origin, whatever its exit code
 		ref := "refs/heads/" + branch
@@ -689,33 +634,6 @@ func shipBuild(args []string, stdout, stderr io.Writer) int {
 			return interrupted(branch + " was pushed and deleted again; no pull request was listed")
 		}
 		return interrupted(branch + " was pushed and deleted again; no pull request was opened")
-	}
-	var cm errCreatedMerged
-	if errors.As(err, &cm) {
-		return fail(fmt.Errorf("%s; do not build again: review it and run horde ship --tasks %s %d --review <file> --head %s",
-			cm.Error(), strings.Join(dirs, " "), cm.pr, head))
-	}
-	var cf errCreateFailed
-	if errors.As(err, &cf) {
-		if cf.listErr != nil {
-			return fail(fmt.Errorf("%s; check %s on GitHub before building again: if a pull request is listed, review it and run horde ship --tasks %s <pr> --review <file> --head %s",
-				cf.Error(), branch, strings.Join(dirs, " "), head))
-		}
-		return fail(fmt.Errorf("%s is pushed and gh pr create failed (%v); GitHub lists no open pull request yet, check %s before building again",
-			branch, cf.createErr, branch))
-	}
-	var noPR errNoPRListed
-	if errors.As(err, &noPR) {
-		why := fmt.Sprintf("GitHub lists no open pull request for %s after creating it", branch)
-		if noPR.err != nil {
-			why = fmt.Sprintf("could not list open pull requests for %s after creating it (%v)", branch, noPR.err)
-		}
-		return fail(fmt.Errorf("%s; do not build again: once GitHub lists it, review it and run horde ship --tasks %s <pr> --review <file> --head %s",
-			why, strings.Join(dirs, " "), head))
-	}
-	var pushErr errPushFailed
-	if errors.As(err, &pushErr) {
-		return fail(fmt.Errorf("%w (%s may stand on origin; delete it with: git push origin --delete refs/heads/%s)", pushErr.err, branch, branch))
 	}
 	if err != nil {
 		return fail(err)

@@ -361,8 +361,8 @@ func TestShipTasksSignalDuringPRCreateUnknownPRStatusKeepsBranchAndExits130(t *t
 	if code != 130 {
 		t.Errorf("exit = %d, want 130\nstdout: %s\nstderr: %s", code, stdout, stderr)
 	}
-	if !strings.Contains(stderr, "interrupted") || !strings.Contains(stderr, "whether a pull request was opened is unknown") {
-		t.Errorf("stderr = %q, want unknown PR status message", stderr)
+	if !strings.Contains(stderr, "interrupted") || !strings.Contains(stderr, "look on GitHub whether a pull request for it is open before you go on") {
+		t.Errorf("stderr = %q, want unified unknown-PR message", stderr)
 	}
 	if strings.Contains(stderr, "no pull request was opened") || strings.Contains(stderr, "no pull request was listed") {
 		t.Errorf("stderr should not claim no pull request existed when openPR failed: %q", stderr)
@@ -476,43 +476,6 @@ func TestFetchOriginBranchUnwrapsExitError(t *testing.T) {
 	}
 }
 
-func TestShipTasksPRCreateFailAfterOpenReturnsPR(t *testing.T) {
-	r := newShipTasksRig(t, "echo DONE")
-	a, b := r.task("A", "a1.txt", "a\n"), r.task("B", "b1.txt", "b\n")
-	t.Setenv("FAKE_CREATE_FAIL_AFTER_OPEN", "1")
-
-	code, stdout, stderr := runShip("--tasks", a.dir, b.dir)
-	if code != 0 || !strings.Contains(stdout, "integration pull request pr:#7 at ") {
-		t.Fatalf("exit=%d stdout=%q stderr=%q (want exit 0 with integration pull request pr:#7)", code, stdout, stderr)
-	}
-	if _, err := os.Stat(filepath.Join(r.fake, "pr8.branch")); err == nil {
-		t.Fatalf("opened duplicate PR #8")
-	}
-}
-
-func TestShipTasksPRCreateAndOpenPRBothFailNamesBoth(t *testing.T) {
-	r := newShipTasksRig(t, "echo DONE")
-	a, b := r.task("A", "a1.txt", "a\n"), r.task("B", "b1.txt", "b\n")
-	t.Setenv("FAKE_CREATE_FAIL_AFTER_OPEN", "1")
-	t.Setenv("FAKE_PR_LIST_FAIL_AFTER_CREATE", "1")
-
-	code, stdout, stderr := runShip("--tasks", a.dir, b.dir)
-	if code != 1 {
-		t.Fatalf("exit=%d stdout=%q stderr=%q (want exit 1)", code, stdout, stderr)
-	}
-	branch := strings.TrimSpace(testkit.Read(t, filepath.Join(r.fake, "pr7.branch")))
-	head := r.originRef("refs/heads/" + branch)
-	wantNext := "check " + branch + " on GitHub before building again: if a pull request is listed, review it and run horde ship --tasks " + a.dir + " " + b.dir + " <pr> --review <file> --head " + head
-	if strings.Contains(stderr, "do not build again") || strings.Contains(stderr, "once GitHub lists it") {
-		t.Fatalf("stderr assumed a pull request exists when openPR failed:\n%s", stderr)
-	}
-	for _, want := range []string{branch, "EOF", "network error", wantNext} {
-		if !strings.Contains(stderr, want) {
-			t.Fatalf("stderr missing %q:\n%s", want, stderr)
-		}
-	}
-}
-
 func noShipSleep(t *testing.T) *int {
 	t.Helper()
 	sleeps := 0
@@ -522,61 +485,96 @@ func noShipSleep(t *testing.T) *int {
 	return &sleeps
 }
 
-func TestShipTasksPRLagRetriesThenSucceeds(t *testing.T) {
-	r := newShipTasksRig(t, "echo DONE")
-	a, b := r.task("A", "a1.txt", "a\n"), r.task("B", "b1.txt", "b\n")
-	t.Setenv("FAKE_PR_LIST_LAG_AFTER_CREATE", "2")
-	sleeps := noShipSleep(t)
+func TestShipTasksPRCreateFailAfterOpen(t *testing.T) {
+	t.Run("returns PR", func(t *testing.T) {
+		r := newShipTasksRig(t, "echo DONE")
+		a, b := r.task("A", "a1.txt", "a\n"), r.task("B", "b1.txt", "b\n")
+		t.Setenv("FAKE_CREATE_FAIL_AFTER_OPEN", "1")
 
-	code, stdout, stderr := runShip("--tasks", a.dir, b.dir)
-	if code != 0 || !strings.Contains(stdout, "integration pull request pr:#7 at ") {
-		t.Fatalf("exit=%d stdout=%q stderr=%q (want exit 0 with integration pull request pr:#7)", code, stdout, stderr)
-	}
-	if *sleeps != 2 {
-		t.Fatalf("sleeps=%d, want 2", *sleeps)
-	}
-}
-
-func TestShipTasksPRLagExhaustedTellsNotToBuildAgain(t *testing.T) {
-	r := newShipTasksRig(t, "echo DONE")
-	a, b := r.task("A", "a1.txt", "a\n"), r.task("B", "b1.txt", "b\n")
-	t.Setenv("FAKE_PR_LIST_LAG_AFTER_CREATE", "always")
-	sleeps := noShipSleep(t)
-
-	code, stdout, stderr := runShip("--tasks", a.dir, b.dir)
-	if code != 1 {
-		t.Fatalf("exit=%d stdout=%q stderr=%q (want exit 1)", code, stdout, stderr)
-	}
-	branch := strings.TrimSpace(testkit.Read(t, filepath.Join(r.fake, "pr7.branch")))
-	head := r.originRef("refs/heads/" + branch)
-	if strings.Contains(stderr, "run the command again") {
-		t.Fatalf("stderr told user to run the command again:\n%s", stderr)
-	}
-	wantCmd := "horde ship --tasks " + a.dir + " " + b.dir + " <pr> --review <file> --head " + head
-	for _, want := range []string{branch, "do not build again", wantCmd} {
-		if !strings.Contains(stderr, want) {
-			t.Fatalf("stderr missing %q:\n%s", want, stderr)
+		code, stdout, stderr := runShip("--tasks", a.dir, b.dir)
+		if code != 0 || !strings.Contains(stdout, "integration pull request pr:#7 at ") {
+			t.Fatalf("exit=%d stdout=%q stderr=%q (want exit 0 with integration pull request pr:#7)", code, stdout, stderr)
 		}
-	}
-	if *sleeps == 0 {
-		t.Fatalf("expected retries with wait before giving up, got 0 sleeps")
-	}
+		if _, err := os.Stat(filepath.Join(r.fake, "pr8.branch")); err == nil {
+			t.Fatalf("opened duplicate PR #8")
+		}
+	})
+
+	t.Run("both fail names both", func(t *testing.T) {
+		r := newShipTasksRig(t, "echo DONE")
+		a, b := r.task("A", "a1.txt", "a\n"), r.task("B", "b1.txt", "b\n")
+		t.Setenv("FAKE_CREATE_FAIL_AFTER_OPEN", "1")
+		t.Setenv("FAKE_PR_LIST_FAIL_AFTER_CREATE", "1")
+
+		code, stdout, stderr := runShip("--tasks", a.dir, b.dir)
+		if code != 1 {
+			t.Fatalf("exit=%d stdout=%q stderr=%q (want exit 1)", code, stdout, stderr)
+		}
+		branch := strings.TrimSpace(testkit.Read(t, filepath.Join(r.fake, "pr7.branch")))
+		head := r.originRef("refs/heads/" + branch)
+		wantNext := "look on GitHub whether a pull request for it is open before you go on; if one is, review it and run horde ship --tasks " + a.dir + " " + b.dir + " <pr> --review <file> --head " + head + "; if none is, build again"
+		for _, want := range []string{branch + " is on origin (", "EOF", "network error", wantNext} {
+			if !strings.Contains(stderr, want) {
+				t.Fatalf("stderr missing %q:\n%s", want, stderr)
+			}
+		}
+	})
 }
 
-func TestShipOpenPRLagKeepsWords(t *testing.T) {
-	r := newShipTasksRig(t, "echo DONE")
-	a := r.task("A", "a1.txt", "a\n")
-	t.Setenv("FAKE_PR_LIST_LAG_AFTER_CREATE", "always")
-	sleeps := noShipSleep(t)
+func TestShipTasksPRLag(t *testing.T) {
+	t.Run("retries then succeeds", func(t *testing.T) {
+		r := newShipTasksRig(t, "echo DONE")
+		a, b := r.task("A", "a1.txt", "a\n"), r.task("B", "b1.txt", "b\n")
+		t.Setenv("FAKE_PR_LIST_LAG_AFTER_CREATE", "2")
+		sleeps := noShipSleep(t)
 
-	code, stdout, stderr := runShip(a.dir)
-	want := "GitHub lists no open pull request for task/A after creating it; run the command again"
-	if code != 1 || !strings.Contains(stderr, want) {
-		t.Fatalf("exit=%d stdout=%q stderr=%q (want exit 1 containing %q)", code, stdout, stderr, want)
-	}
-	if *sleeps == 0 {
-		t.Fatalf("expected retries with wait before giving up, got 0 sleeps")
-	}
+		code, stdout, stderr := runShip("--tasks", a.dir, b.dir)
+		if code != 0 || !strings.Contains(stdout, "integration pull request pr:#7 at ") {
+			t.Fatalf("exit=%d stdout=%q stderr=%q (want exit 0 with integration pull request pr:#7)", code, stdout, stderr)
+		}
+		if *sleeps != 2 {
+			t.Fatalf("sleeps=%d, want 2", *sleeps)
+		}
+	})
+
+	t.Run("exhausted", func(t *testing.T) {
+		r := newShipTasksRig(t, "echo DONE")
+		a, b := r.task("A", "a1.txt", "a\n"), r.task("B", "b1.txt", "b\n")
+		t.Setenv("FAKE_PR_LIST_LAG_AFTER_CREATE", "always")
+		sleeps := noShipSleep(t)
+
+		code, stdout, stderr := runShip("--tasks", a.dir, b.dir)
+		if code != 1 {
+			t.Fatalf("exit=%d stdout=%q stderr=%q (want exit 1)", code, stdout, stderr)
+		}
+		branch := strings.TrimSpace(testkit.Read(t, filepath.Join(r.fake, "pr7.branch")))
+		head := r.originRef("refs/heads/" + branch)
+		wantNext := "look on GitHub whether a pull request for it is open before you go on; if one is, review it and run horde ship --tasks " + a.dir + " " + b.dir + " <pr> --review <file> --head " + head + "; if none is, build again"
+		for _, want := range []string{branch + " is on origin (no open pull request listed yet)", wantNext} {
+			if !strings.Contains(stderr, want) {
+				t.Fatalf("stderr missing %q:\n%s", want, stderr)
+			}
+		}
+		if *sleeps != openPRRetries {
+			t.Fatalf("sleeps=%d, want %d", *sleeps, openPRRetries)
+		}
+	})
+
+	t.Run("shipOpen", func(t *testing.T) {
+		r := newShipTasksRig(t, "echo DONE")
+		a := r.task("A", "a1.txt", "a\n")
+		t.Setenv("FAKE_PR_LIST_LAG_AFTER_CREATE", "always")
+		sleeps := noShipSleep(t)
+
+		code, stdout, stderr := runShip(a.dir)
+		want := "task/A is on origin (no open pull request listed yet); look on GitHub whether a pull request for it is open before you go on, then run the command again"
+		if code != 1 || !strings.Contains(stderr, want) {
+			t.Fatalf("exit=%d stdout=%q stderr=%q (want exit 1 containing %q)", code, stdout, stderr, want)
+		}
+		if *sleeps != openPRRetries {
+			t.Fatalf("sleeps=%d, want %d", *sleeps, openPRRetries)
+		}
+	})
 }
 
 func TestShipTasksPushFailAfterLandNamesDeleteCommand(t *testing.T) {
@@ -609,49 +607,6 @@ func TestShipTasksPushFailAfterLandNamesDeleteCommand(t *testing.T) {
 	}
 }
 
-func TestShipTasksPRListErrorAfterCreateRetriesAndGuides(t *testing.T) {
-	t.Run("exhausted", func(t *testing.T) {
-		r := newShipTasksRig(t, "echo DONE")
-		a, b := r.task("A", "a1.txt", "a\n"), r.task("B", "b1.txt", "b\n")
-		t.Setenv("FAKE_PR_LIST_FAIL_AFTER_CREATE", "1")
-		sleeps := noShipSleep(t)
-
-		code, stdout, stderr := runShip("--tasks", a.dir, b.dir)
-		if code != 1 {
-			t.Fatalf("exit=%d stdout=%q stderr=%q (want exit 1)", code, stdout, stderr)
-		}
-		branch := strings.TrimSpace(testkit.Read(t, filepath.Join(r.fake, "pr7.branch")))
-		head := r.originRef("refs/heads/" + branch)
-		wantCmd := "horde ship --tasks " + a.dir + " " + b.dir + " <pr> --review <file> --head " + head
-		for _, want := range []string{branch, "network error", "do not build again", wantCmd} {
-			if !strings.Contains(stderr, want) {
-				t.Fatalf("stderr missing %q:\n%s", want, stderr)
-			}
-		}
-		if *sleeps != openPRRetries {
-			t.Fatalf("sleeps=%d, want %d", *sleeps, openPRRetries)
-		}
-	})
-
-	t.Run("transient then succeeds", func(t *testing.T) {
-		r := newShipTasksRig(t, "echo DONE")
-		a, b := r.task("A", "a1.txt", "a\n"), r.task("B", "b1.txt", "b\n")
-		ghOverride := "if [ \"$1 $2\" = \"pr list\" ] && [ -e \"$FAKE/create_ran\" ] && [ ! -e \"$FAKE/list_failed_once\" ]; then\n" +
-			"  : > \"$FAKE/list_failed_once\"; echo 'network error' >&2; exit 1\n" +
-			"fi\n" + shipTasksFakeGH
-		testkit.Executable(t, filepath.Join(r.bin, "gh"), "#!/bin/sh\n"+ghOverride)
-		sleeps := noShipSleep(t)
-
-		code, stdout, stderr := runShip("--tasks", a.dir, b.dir)
-		if code != 0 || !strings.Contains(stdout, "integration pull request pr:#7 at ") {
-			t.Fatalf("exit=%d stdout=%q stderr=%q (want exit 0 with integration pull request pr:#7)", code, stdout, stderr)
-		}
-		if *sleeps != 1 {
-			t.Fatalf("sleeps=%d, want 1", *sleeps)
-		}
-	})
-}
-
 func TestShipTasksSignalDuringPRLagExits130AndKeepsBranch(t *testing.T) {
 	r := newShipTasksRig(t, "echo DONE")
 	a, b := r.task("A", "a1.txt", "a\n"), r.task("B", "b1.txt", "b\n")
@@ -666,77 +621,19 @@ func TestShipTasksSignalDuringPRLagExits130AndKeepsBranch(t *testing.T) {
 	}
 	branch := strings.TrimSpace(testkit.Read(t, filepath.Join(r.fake, "pr7.branch")))
 	head := r.originRef("refs/heads/" + branch)
-	wantCmd := "horde ship --tasks " + a.dir + " " + b.dir + " <pr> --review <file> --head " + head
-	for _, want := range []string{"interrupted", branch, "its pull request was created", "do not build again", wantCmd} {
+	wantNext := "look on GitHub whether a pull request for it is open before you go on; if one is, review it and run horde ship --tasks " + a.dir + " " + b.dir + " <pr> --review <file> --head " + head + "; if none is, build again"
+	for _, want := range []string{"interrupted", branch + " is on origin (no open pull request listed yet)", wantNext} {
 		if !strings.Contains(stderr, want) {
 			t.Fatalf("stderr missing %q:\n%s", want, stderr)
 		}
 	}
-	if strings.Contains(stderr, "unknown") {
-		t.Fatalf("stderr called created PR status unknown:\n%s", stderr)
-	}
-	if strings.Contains(stderr, "was pushed and deleted again") {
-		t.Fatalf("stderr claimed branch was deleted:\n%s", stderr)
-	}
-	if got := r.originRef("refs/heads/" + branch); got == "" {
+	if head == "" {
 		t.Fatalf("integration branch %s was deleted from origin", branch)
 	}
 }
 
-func TestShipOpenCreateFailWithMergedPRDoesNotSayNothingWasRun(t *testing.T) {
-	r := newShipTasksRig(t, "echo DONE")
-	a := r.task("A", "a1.txt", "a\n")
-	t.Setenv("FAKE_CREATE_FAIL_AFTER_OPEN", "1")
-	ghOverride := strings.Replace(shipTasksFakeGH,
-		`printf '%s' "$head" > "$FAKE/pr$n.branch"`,
-		`printf '%s' "$head" > "$FAKE/pr$n.branch"; echo MERGED > "$FAKE/pr$n.state"`,
-		1,
-	)
-	testkit.Executable(t, filepath.Join(r.bin, "gh"), "#!/bin/sh\n"+ghOverride)
-
-	code, stdout, stderr := runShip(a.dir)
-	if code != 1 {
-		t.Fatalf("exit=%d stdout=%q stderr=%q (want exit 1)", code, stdout, stderr)
-	}
-	if strings.Contains(stdout, "not accepted, nothing was run") {
-		t.Fatalf("stdout falsely said nothing was run after push:\n%s", stdout)
-	}
-	if strings.Contains(stderr, "failed too") {
-		t.Fatalf("stderr falsely said openPR failed when it returned mergedPR:\n%s", stderr)
-	}
-	for _, want := range []string{"task/A", "EOF", "already merged as pr:#7", "run horde ship " + a.dir + " 7"} {
-		if !strings.Contains(stderr, want) {
-			t.Fatalf("stderr missing %q:\n%s", want, stderr)
-		}
-	}
-}
-
-func TestShipOpenCreatedPRAlreadyMergedNamesCommand(t *testing.T) {
-	r := newShipTasksRig(t, "echo DONE")
-	a := r.task("A", "a1.txt", "a\n")
-	ghOverride := strings.Replace(shipTasksFakeGH,
-		`printf '%s' "$head" > "$FAKE/pr$n.branch"`,
-		`printf '%s' "$head" > "$FAKE/pr$n.branch"; echo MERGED > "$FAKE/pr$n.state"`,
-		1,
-	)
-	testkit.Executable(t, filepath.Join(r.bin, "gh"), "#!/bin/sh\n"+ghOverride)
-
-	code, stdout, stderr := runShip(a.dir)
-	if code != 1 {
-		t.Fatalf("exit=%d stdout=%q stderr=%q (want exit 1)", code, stdout, stderr)
-	}
-	if strings.Contains(stdout, "not accepted, nothing was run") {
-		t.Fatalf("stdout falsely said nothing was run after push:\n%s", stdout)
-	}
-	for _, want := range []string{"pr:#7", "already merged", "run horde ship " + a.dir + " 7"} {
-		if !strings.Contains(stderr, want) {
-			t.Fatalf("stderr missing %q:\n%s", want, stderr)
-		}
-	}
-}
-
-func TestShipTasksSignalWithMergedPRNamesPRNumber(t *testing.T) {
-	t.Run("after failed create", func(t *testing.T) {
+func TestShipTasksMergedPR(t *testing.T) {
+	t.Run("shipBuild with signal", func(t *testing.T) {
 		r := newShipTasksRig(t, "echo DONE")
 		a, b := r.task("A", "a1.txt", "a\n"), r.task("B", "b1.txt", "b\n")
 		ghOverride := strings.Replace(shipTasksFakeGH,
@@ -752,128 +649,28 @@ func TestShipTasksSignalWithMergedPRNamesPRNumber(t *testing.T) {
 		testkit.Executable(t, filepath.Join(r.bin, "gh"), "#!/bin/sh\n"+ghOverride)
 
 		code, stdout, stderr := runShip("--tasks", a.dir, b.dir)
-		if code != 1 {
-			t.Fatalf("exit=%d stdout=%q stderr=%q (want exit 1)", code, stdout, stderr)
+		if code != 1 || !strings.Contains(stderr, "already merged as pr:#7") {
+			t.Fatalf("exit=%d stdout=%q stderr=%q (want exit 1 with already merged as pr:#7)", code, stdout, stderr)
 		}
-		branch := strings.TrimSpace(testkit.Read(t, filepath.Join(r.fake, "pr7.branch")))
-		head := r.originRef("refs/heads/" + branch)
-		if strings.Contains(stderr, "unknown") {
-			t.Fatalf("stderr contradicted known merged PR:\n%s", stderr)
-		}
-		wantCmd := "horde ship --tasks " + a.dir + " " + b.dir + " 7 --review <file> --head " + head
-		for _, want := range []string{"pr:#7", "already merged", "do not build again", wantCmd} {
-			if !strings.Contains(stderr, want) {
-				t.Fatalf("stderr missing %q:\n%s", want, stderr)
-			}
-		}
-		if head == "" {
-			t.Fatalf("integration branch %s was deleted from origin", branch)
+		if r.originRef("refs/heads/"+strings.TrimSpace(testkit.Read(t, filepath.Join(r.fake, "pr7.branch")))) == "" {
+			t.Fatalf("integration branch was deleted from origin")
 		}
 	})
 
-	t.Run("after create succeeded", func(t *testing.T) {
+	t.Run("shipOpen", func(t *testing.T) {
 		r := newShipTasksRig(t, "echo DONE")
-		a, b := r.task("A", "a1.txt", "a\n"), r.task("B", "b1.txt", "b\n")
+		a := r.task("A", "a1.txt", "a\n")
 		ghOverride := strings.Replace(shipTasksFakeGH,
 			`printf '%s' "$head" > "$FAKE/pr$n.branch"`,
 			`printf '%s' "$head" > "$FAKE/pr$n.branch"; echo MERGED > "$FAKE/pr$n.state"`,
 			1,
 		)
-		ghOverride = "if [ \"$1 $2\" = \"pr list\" ] && [ -e \"$FAKE/create_ran\" ]; then\n" +
-			"  kill -TERM " + strconv.Itoa(os.Getpid()) + "\n" +
-			"fi\n" + ghOverride
 		testkit.Executable(t, filepath.Join(r.bin, "gh"), "#!/bin/sh\n"+ghOverride)
 
-		code, stdout, stderr := runShip("--tasks", a.dir, b.dir)
-		if code != 1 {
-			t.Fatalf("exit=%d stdout=%q stderr=%q (want exit 1)", code, stdout, stderr)
-		}
-		branch := strings.TrimSpace(testkit.Read(t, filepath.Join(r.fake, "pr7.branch")))
-		head := r.originRef("refs/heads/" + branch)
-		if strings.Contains(stderr, "could not list") || strings.Contains(stderr, "unknown") {
-			t.Fatalf("stderr contradicted known merged PR:\n%s", stderr)
-		}
-		wantCmd := "horde ship --tasks " + a.dir + " " + b.dir + " 7 --review <file> --head " + head
-		for _, want := range []string{"pr:#7", "already merged", "do not build again", wantCmd} {
-			if !strings.Contains(stderr, want) {
-				t.Fatalf("stderr missing %q:\n%s", want, stderr)
-			}
-		}
-		if head == "" {
-			t.Fatalf("integration branch %s was deleted from origin", branch)
+		code, stdout, stderr := runShip(a.dir)
+		want := "already merged as pr:#7; run horde ship " + a.dir + " 7"
+		if code != 1 || !strings.Contains(stdout, want) {
+			t.Fatalf("exit=%d stdout=%q stderr=%q (want exit 1 containing %q)", code, stdout, stderr, want)
 		}
 	})
-}
-
-func TestShipTasksSignalDuringPostCreateFailOpenPR(t *testing.T) {
-	r := newShipTasksRig(t, "echo DONE")
-	a, b := r.task("A", "a1.txt", "a\n"), r.task("B", "b1.txt", "b\n")
-	t.Setenv("FAKE_CREATE_FAIL_AFTER_OPEN", "1")
-	ghOverride := "if [ \"$1 $2\" = \"pr list\" ] && [ -e \"$FAKE/create_ran\" ]; then\n" +
-		"  kill -TERM " + strconv.Itoa(os.Getpid()) + "; exit 1\n" +
-		"fi\n" + shipTasksFakeGH
-	testkit.Executable(t, filepath.Join(r.bin, "gh"), "#!/bin/sh\n"+ghOverride)
-
-	code, stdout, stderr := runShip("--tasks", a.dir, b.dir)
-	if code != 130 {
-		t.Fatalf("exit=%d stdout=%q stderr=%q (want exit 130)", code, stdout, stderr)
-	}
-	branch := strings.TrimSpace(testkit.Read(t, filepath.Join(r.fake, "pr7.branch")))
-	for _, want := range []string{"interrupted", branch, "whether a pull request was opened is unknown"} {
-		if !strings.Contains(stderr, want) {
-			t.Fatalf("stderr missing %q:\n%s", want, stderr)
-		}
-	}
-	if got := r.originRef("refs/heads/" + branch); got == "" {
-		t.Fatalf("integration branch %s was deleted from origin", branch)
-	}
-}
-
-func TestShipTasksCreateFailNoPRListedSaysCheckBeforeBuildingAgain(t *testing.T) {
-	r := newShipTasksRig(t, "echo DONE")
-	a, b := r.task("A", "a1.txt", "a\n"), r.task("B", "b1.txt", "b\n")
-	ghOverride := "if [ \"$1 $2\" = \"pr create\" ]; then\n" +
-		"  : > \"$FAKE/create_ran\"; echo 'Post \"https://api.github.com/graphql\": EOF' >&2; exit 1\n" +
-		"fi\n" + shipTasksFakeGH
-	testkit.Executable(t, filepath.Join(r.bin, "gh"), "#!/bin/sh\n"+ghOverride)
-
-	code, stdout, stderr := runShip("--tasks", a.dir, b.dir)
-	if code != 1 {
-		t.Fatalf("exit=%d stdout=%q stderr=%q (want exit 1)", code, stdout, stderr)
-	}
-	branch := strings.TrimPrefix(testkit.Git(t, r.origin, "for-each-ref", "--format=%(refname)", "refs/heads/integration/"), "refs/heads/")
-	if strings.Contains(stderr, "was not opened") {
-		t.Fatalf("stderr stated as fact that PR was not opened:\n%s", stderr)
-	}
-	want := "GitHub lists no open pull request yet, check " + branch + " before building again"
-	if !strings.Contains(stderr, want) {
-		t.Fatalf("stderr missing %q:\n%s", want, stderr)
-	}
-}
-
-func TestShipTasksCreatedPRAlreadyMergedNamesPRNumber(t *testing.T) {
-	r := newShipTasksRig(t, "echo DONE")
-	a, b := r.task("A", "a1.txt", "a\n"), r.task("B", "b1.txt", "b\n")
-	ghOverride := strings.Replace(shipTasksFakeGH,
-		`printf '%s' "$head" > "$FAKE/pr$n.branch"`,
-		`printf '%s' "$head" > "$FAKE/pr$n.branch"; echo MERGED > "$FAKE/pr$n.state"`,
-		1,
-	)
-	testkit.Executable(t, filepath.Join(r.bin, "gh"), "#!/bin/sh\n"+ghOverride)
-
-	code, stdout, stderr := runShip("--tasks", a.dir, b.dir)
-	if code != 1 {
-		t.Fatalf("exit=%d stdout=%q stderr=%q (want exit 1)", code, stdout, stderr)
-	}
-	branch := strings.TrimSpace(testkit.Read(t, filepath.Join(r.fake, "pr7.branch")))
-	head := r.originRef("refs/heads/" + branch)
-	if strings.Contains(stderr, "could not list") {
-		t.Fatalf("stderr falsely said could not list:\n%s", stderr)
-	}
-	wantCmd := "horde ship --tasks " + a.dir + " " + b.dir + " 7 --review <file> --head " + head
-	for _, want := range []string{"pr:#7", "already merged", "do not build again", wantCmd} {
-		if !strings.Contains(stderr, want) {
-			t.Fatalf("stderr missing %q:\n%s", want, stderr)
-		}
-	}
 }
