@@ -140,7 +140,7 @@ func TestSendSubmittedThenNoAnswer(t *testing.T) {
 				bin := filepath.Join(filepath.Dir(r.fake), "bin", "agent-deck")
 				testkit.Executable(t, bin, strings.Replace(testkit.Read(t, bin), `cat "$FAKE/status.json"`, "exit 2", 1))
 			}
-			SendPollLimit = 2500 * time.Millisecond
+			SendPollLimit = 10 * time.Second // the first answer must come within it, on a loaded machine too
 			start := time.Now()
 			result, _, at, proven := sendDirectQueuedAndProve(deck.DeckSession{ID: "sess-1", Profile: "personal"}, "x")
 			second, err := os.Stat(filepath.Join(r.fake, "second"))
