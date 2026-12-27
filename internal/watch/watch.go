@@ -921,7 +921,7 @@ func offerAll(main string, open []watchEvent, claims map[string]takeClaim, execs
 			groups = append(groups, sendGroup{events: fresh})
 		}
 		for _, grp := range groups {
-			if grp.mailID == "" && claimsDir != "" {
+			if claimsDir != "" {
 				fresh := readFreshClaims(claimsDir, grp.events, warn, "reading claims before send")
 				grp.events = slices.DeleteFunc(grp.events, func(e watchEvent) bool {
 					return fresh[e.id].DoneAt != nil

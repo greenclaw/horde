@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/greenclaw/horde/internal/deck"
 	"github.com/greenclaw/horde/internal/feedback"
 	"github.com/greenclaw/horde/internal/hooks"
 	"github.com/greenclaw/horde/internal/mail"
@@ -2469,5 +2470,38 @@ func TestOfferAllSkipsEventFinishedBeforeMailSend(t *testing.T) {
 	}
 	if r.sends() != 0 {
 		t.Fatalf("offerAll sent already-done event %s (sends=%d)", id, r.sends())
+	}
+}
+
+func TestOfferAllSkipsRingForEventFinishedBeforeMailRing(t *testing.T) {
+	r := newDeckRig(t)
+	r.registerRepos(r.main)
+	r.sessionsFull(fakeFullSession{id: "lead-1", title: "my-lead", profile: "personal", path: r.main, status: "waiting"})
+	id := r.note("done before mail ring")
+	// Seed an existing untaken mailbox letter for lead-1.
+	l, err := mail.Store(deck.DeckSession{ID: "lead-1", Profile: "personal", Tool: "claude"}, "earlier notice", "", mail.SendOptions{Sender: "watch"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimsDir := filepath.Join(r.home, "claims")
+	if err := os.MkdirAll(claimsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	testkit.Write(t, filepath.Join(claimsDir, id+".json"), `{"event":"`+id+`","session":"lead-1","done_at":"`+now+`"}`)
+
+	wd, err := readWatchDeck()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := watchState{Offers: map[string]map[string]*watchOffer{
+		id: {"lead-1": {MailID: l.ID, Offered: time.Now().Add(-3 * time.Hour), Count: 1}},
+	}}
+	ev := watchEvent{id: id, text: "done before mail ring"}
+	if err := offerAll(r.main, []watchEvent{ev}, map[string]takeClaim{}, nil, nil, nil, wd, &state, func(string, ...any) {}, func(string, ...any) {}); err != nil {
+		t.Fatal(err)
+	}
+	if r.sends() != 0 {
+		t.Fatalf("offerAll rang already-done event %s through %s (sends=%d)", id, l.ID, r.sends())
 	}
 }

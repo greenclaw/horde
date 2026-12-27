@@ -684,6 +684,38 @@ func TestLaunchDuplicateSessionMarksOwnerNoteForDispatcher(t *testing.T) {
 	}
 }
 
+func TestLaunchCleanupNoteAtEndAndCustomBranchPrefix(t *testing.T) {
+	f, main, task := launchRepo(t)
+	cfg := filepath.Join(f.dir, "config.toml")
+	testkit.Write(t, cfg, "[worktree]\nbranch_prefix = \"me/\"\n")
+	t.Setenv("FAKE_CFG", cfg)
+	t.Setenv("FAKE_BRANCH", "me/task/T1")
+	t.Setenv("FAKE_TR_MODE", "empty")
+	t.Setenv(beckRepoEnv, main)
+	var out, errb bytes.Buffer
+	code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb)
+	got := errb.String()
+	const note = " (a dispatcher cannot run this: ask the owner to run it)"
+	if code != 1 {
+		t.Fatalf("exit %d: %s%s", code, out.String(), got)
+	}
+	// F3: non-standard branch_prefix falls back to session output with ownerNote.
+	wantLook := "look at it (agent-deck -p personal session output new-1" + note + ")"
+	if !strings.Contains(got, wantLook) {
+		t.Errorf("want %q in stderr:\n%s", wantLook, got)
+	}
+	// F1: cleanup chain puts one ownerNote after branch -D, never before it.
+	branchIdx := strings.Index(got, "branch -D me/task/T1")
+	chainEnd := strings.Index(got, ") and launch again")
+	if branchIdx < 0 || chainEnd < branchIdx {
+		t.Fatalf("missing cleanup chain in stderr:\n%s", got)
+	}
+	chain := got[strings.Index(got, "(agent-deck -p personal session stop new-1"):chainEnd]
+	if strings.Count(chain, note) != 1 || !strings.HasSuffix(chain, note) {
+		t.Errorf("cleanup chain must end with exactly one ownerNote:\n%s", chain)
+	}
+}
+
 func TestLaunchRefusesAnExistingSessionTitle(t *testing.T) {
 	for _, state := range []string{"running", "waiting", "idle", "stopped", "error", "archived"} {
 		t.Run(state, func(t *testing.T) {

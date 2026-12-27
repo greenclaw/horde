@@ -293,7 +293,7 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 			}
 			return refuse("agent-deck launch timed out after %s; session %s and a worktree for branch %s (under %s/.worktrees) may remain.\n"+
 				"check agent-deck list --json -all, then: agent-deck -p %s session stop %s; agent-deck -p %s remove %s; git -C %s worktree list; git -C %s worktree remove <that worktree>%s%s",
-				launchTimeout, id, branch, main, profile, id, profile, id, main, main, ownerNote(), cleanup)
+				launchTimeout, id, branch, main, profile, id, profile, id, main, main, cleanup, ownerNote())
 		}
 		if !agy && strings.Contains(seen.String()+errSeen.String(), "startup query cannot be queued") {
 			wtText := ""
@@ -307,7 +307,7 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 					if wtText == "" {
 						wtText = fmt.Sprintf("git -C %s worktree list; remove any worktree on it", main)
 					}
-					return refuse("the group is full: launch again when a session has ended (branch %s could not be removed: %v; %s%s%s)", branch, derr, wtText, ownerNote(), cleanup)
+					return refuse("the group is full: launch again when a session has ended (branch %s could not be removed: %v; %s%s%s)", branch, derr, wtText, cleanup, ownerNote())
 				}
 			}
 			if wtText != "" {
@@ -316,7 +316,7 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 			return refuse("the group is full: launch again when a session has ended")
 		}
 		if cleanup != "" {
-			cleanup = fmt.Sprintf("\nbranch %s may remain: git -C %s worktree list; remove any worktree on it%s%s", branch, main, ownerNote(), cleanup)
+			cleanup = fmt.Sprintf("\nbranch %s may remain: git -C %s worktree list; remove any worktree on it%s%s", branch, main, cleanup, ownerNote())
 		}
 		return refuse("agent-deck launch: %v%s", err, cleanup)
 	}
@@ -344,7 +344,6 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 		if out.Path == "" {
 			remove = fmt.Sprintf("git -C %s worktree list; git -C %s worktree remove <that worktree>", main, main)
 		}
-		remove += ownerNote()
 		state := "live with its message"
 		if agy { // its task line is sent only after this check
 			state = "live without its message"
@@ -353,8 +352,8 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 			state = "queued without its message"
 		}
 		fmt.Fprintf(stderr, "launch: MISMATCH: worktree %q of session %s is on branch %q at %s, not on %s at %s; the session is %s. "+
-			"Clean up: agent-deck -p %s session stop %s; agent-deck -p %s remove %s; %s%s\n",
-			out.Path, out.ID, out.Branch, head, branch, tip, state, profile, out.ID, profile, out.ID, remove, cleanup)
+			"Clean up: agent-deck -p %s session stop %s; agent-deck -p %s remove %s; %s%s%s\n",
+			out.Path, out.ID, out.Branch, head, branch, tip, state, profile, out.ID, profile, out.ID, remove, cleanup, ownerNote())
 		return 1
 	}
 	if queued { // unchanged: agy gets its line from horde send only (its transcript is not Claude's)
@@ -368,11 +367,11 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 				fmt.Fprintf(stderr, "launch: session %s started, its task line WAS delivered, but its row is missing from sends.jsonl; "+
 					"look at it (horde status %s) and do not run horde send again before checking; "+
 					"or clean up: agent-deck -p %s session stop %s; agent-deck -p %s remove %s; git -C %s worktree remove %s%s%s\n",
-					out.ID, dir, profile, out.ID, profile, out.ID, main, out.Path, ownerNote(), cleanup)
+					out.ID, dir, profile, out.ID, profile, out.ID, main, out.Path, cleanup, ownerNote())
 			} else {
 				fmt.Fprintf(stderr, "launch: session %s started, its task line is not proven delivered: look at it (horde status %s); "+
 					"if the line is not there, run horde send --anyway %s launch.txt; or clean up: agent-deck -p %s session stop %s; agent-deck -p %s remove %s; git -C %s worktree remove %s%s%s\n",
-					out.ID, dir, dir, profile, out.ID, profile, out.ID, main, out.Path, ownerNote(), cleanup)
+					out.ID, dir, dir, profile, out.ID, profile, out.ID, main, out.Path, cleanup, ownerNote())
 			}
 			return 1
 		}
@@ -384,10 +383,14 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 		if out.Path == "" {
 			remove = fmt.Sprintf("git -C %s worktree list; git -C %s worktree remove <that worktree>", main, main)
 		}
-		fmt.Fprintf(stderr, "launch: session %s started, its task line is not proven delivered (%s): look at it (horde status %s); "+
+		look := "horde status " + dir
+		if branch != "feature/task/"+id && branch != "task/"+id { // horde status finds a tree without stop-check.json only on those branches
+			look = fmt.Sprintf("agent-deck -p %s session output %s%s", profile, out.ID, ownerNote())
+		}
+		fmt.Fprintf(stderr, "launch: session %s started, its task line is not proven delivered (%s): look at it (%s); "+
 			"if it stands at an empty prompt and nothing comes, stop and remove it (agent-deck -p %s session stop %s; agent-deck -p %s remove %s; %s%s%s) and launch again; "+
 			"otherwise run horde send %s launch.txt (safe in every case: when the line stands in the transcript already it sends nothing and only switches transition records on)\n",
-			out.ID, reason, dir, profile, out.ID, profile, out.ID, remove, ownerNote(), cleanup, dir)
+			out.ID, reason, look, profile, out.ID, profile, out.ID, remove, cleanup, ownerNote(), dir)
 		return 1
 	}
 	// waitForLaunchLine proved the line stands in the session's transcript
@@ -623,8 +626,8 @@ func existingSession(profile, id string) string {
 	return ""
 }
 
-// ownerNote follows a git worktree command launch prints: a dispatcher (HORDE_BECK_REPO set) is refused git worktree
-// (beckGitDeny), so the owner runs it.
+// ownerNote follows commands that a dispatcher (HORDE_BECK_REPO set) cannot run outside its sandbox: git worktree
+// (beckGitDeny) and agent-deck -p commands in launch, existingSession, spawnWoke and adopt.
 func ownerNote() string {
 	if os.Getenv(beckRepoEnv) != "" {
 		return " (a dispatcher cannot run this: ask the owner to run it)"
