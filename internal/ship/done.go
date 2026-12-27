@@ -133,6 +133,9 @@ func cleanupRun(task, into string, onlyMerged bool, w io.Writer) (last string, r
 		}
 		recorded = true
 	}
+	if !wrote {
+		return refuse(errors.New("ship.json could not be written; nothing was removed"))
+	}
 	l, err := findLeftover(task, say)
 	if err != nil {
 		return refuse(err)
@@ -154,9 +157,6 @@ func cleanupRun(task, into string, onlyMerged bool, w io.Writer) (last string, r
 	}
 	left := l.remove(base, say)
 	recorded = recorded || l.proven
-	if !wrote {
-		left = append(left, "ship.json record")
-	}
 	if len(left) > 0 {
 		return "done: left " + strings.Join(left, ", "), recorded, false
 	}

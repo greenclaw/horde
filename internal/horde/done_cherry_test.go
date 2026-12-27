@@ -487,7 +487,7 @@ func TestDoneAgainAfterTheRecordRemovesLeftovers(t *testing.T) {
 	}
 }
 
-func TestDoneRecordNotWrittenStillCleansUpAndFails(t *testing.T) {
+func TestDoneRecordNotWrittenRemovesNothing(t *testing.T) {
 	r := newDoneRig(t)
 	r.merge()
 	if err := os.Chmod(r.task, 0o555); err != nil {
@@ -495,7 +495,7 @@ func TestDoneRecordNotWrittenStillCleansUpAndFails(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(r.task, 0o755) })
 	code, out := horde(t, "done", r.task)
-	if code != 1 || !strings.Contains(out, "done: record not written: ") || r.hasTree() || r.hasBranch() || lastOf(out) != "done: left ship.json record" {
+	if code != 1 || !strings.Contains(out, "done: record not written: ") || !r.hasTree() || !r.hasBranch() || lastOf(out) != "done: left everything: ship.json could not be written; nothing was removed" {
 		t.Errorf("%d tree %v branch %v\n%s", code, r.hasTree(), r.hasBranch(), out)
 	}
 }
