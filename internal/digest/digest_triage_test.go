@@ -217,6 +217,22 @@ func TestTriageSkipsClaudeWhenOnlyRoundsTableExists(t *testing.T) {
 	}
 }
 
+func TestTriageLogAddsMissingNewline(t *testing.T) {
+	e := newDigestEnv(t)
+	logPath := filepath.Join(e.data, "digest.log")
+	if err := os.WriteFile(logPath, []byte("previous line"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out, errb bytes.Buffer
+	if code := run([]string{"digest", "--triage", "--side", "personal"}, &out, &errb); code != 0 {
+		t.Fatalf("exit %d: %s", code, errb.String())
+	}
+	lines := strings.Split(strings.TrimSuffix(testkit.Read(t, logPath), "\n"), "\n")
+	if len(lines) != 2 || lines[0] != "previous line" || !strings.Contains(lines[1], "no claude run") {
+		t.Fatalf("digest.log = %q, want 2 lines with previous line first", testkit.Read(t, logPath))
+	}
+}
+
 func TestTriageRefusesWorkSide(t *testing.T) {
 	newDigestEnv(t)
 	for _, f := range []string{"--triage", "--plist"} {

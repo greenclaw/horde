@@ -194,10 +194,7 @@ func runTriage(stdout, stderr io.Writer) int {
 	home, _ := os.UserHomeDir()
 	logf := func(format string, a ...any) {
 		line := time.Now().Format(time.RFC3339) + " digest: " + fmt.Sprintf(format, a...) + "\n"
-		if f, err := os.OpenFile(filepath.Join(dir, "digest.log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
-			_, _ = f.WriteString(line)
-			_ = f.Close()
-		}
+		_ = repo.AppendLine(filepath.Join(dir, "digest.log"), []byte(line))
 		fmt.Fprint(stderr, "horde: "+line)
 	}
 	hide := workPathRe(home)
