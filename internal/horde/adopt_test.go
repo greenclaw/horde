@@ -349,3 +349,58 @@ func TestAdoptStripsAgentDeckProfileEnv(t *testing.T) {
 		"-p default session send ad-1 ",
 	)
 }
+
+func TestAdoptAfterLaunchArrivedDoesNotSuggestClear(t *testing.T) {
+	r := newAdoptRig(t)
+	bin := filepath.Join(filepath.Dir(r.fake), "bin")
+	fakeDeck := filepath.Join(bin, "agent-deck")
+	script := testkit.Read(t, fakeDeck)
+	oldLine := `[ -z "$FAKE_SEND_BLOCK" ] || exec sleep 30`
+	newLine := `if [ -n "$FAKE_SEND_BLOCK" ]; then printf '{"type":"user","isMeta":false,"message":{"role":"user","content":"%s"}}\n' "$4" >> "` + r.transcript + `"; exec sleep 30; fi`
+	if !strings.Contains(script, oldLine) {
+		t.Fatalf("adopt rig fake script changed")
+	}
+	testkit.Executable(t, fakeDeck, strings.Replace(script, oldLine, newLine, 1))
+
+	old := adoptSendTimeout
+	adoptSendTimeout = 2 * time.Second
+	t.Cleanup(func() { adoptSendTimeout = old })
+	t.Setenv("FAKE_SEND_BLOCK", "1")
+
+	code, out := horde(t, "adopt", r.task, "worker")
+	if code != 1 {
+		t.Fatalf("first run: expected exit 1, got %d:\n%s", code, out)
+	}
+	if _, err := os.Stat(r.transcript); err != nil {
+		t.Fatalf("transcript not written by fake send: %v", err)
+	}
+	if !strings.Contains(out, "agent-deck -p default session output ad-1") {
+		t.Errorf("first run did not warn to check session output with -p:\n%s", out)
+	}
+
+	t.Setenv("FAKE_SEND_BLOCK", "")
+	code2, out2 := horde(t, "adopt", r.task, "worker")
+	if code2 != 1 {
+		t.Fatalf("second run: expected exit 1, got %d:\n%s", code2, out2)
+	}
+	if strings.Contains(out2, "/clear") {
+		t.Fatalf("second run mentioned /clear despite launch message already standing in transcript:\n%s", out2)
+	}
+	for _, want := range []string{"horde status " + r.task, "horde send " + r.task} {
+		if !strings.Contains(out2, want) {
+			t.Errorf("second run missing %q:\n%s", want, out2)
+		}
+	}
+}
+
+func TestAdoptTranscriptUnreadableOnLaunchCheckRefuses(t *testing.T) {
+	r := newAdoptRig(t)
+	if err := os.Mkdir(r.transcript, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	code, out := horde(t, "adopt", r.task, "worker")
+	if code != 1 || !strings.Contains(out, "cannot read Claude transcript") || strings.Contains(out, "/clear") {
+		t.Fatalf("exit %d, want unreadable transcript refusal without /clear:\n%s", code, out)
+	}
+	r.untouched()
+}

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/greenclaw/horde/internal/deck"
+	"github.com/greenclaw/horde/internal/executor"
 	"github.com/greenclaw/horde/internal/gate"
 	"github.com/greenclaw/horde/internal/hooks"
 	"github.com/greenclaw/horde/internal/repo"
@@ -221,6 +222,13 @@ func runAdopt(args []string, stdout, stderr io.Writer) int {
 		return refuse("cannot read Claude transcript: %v", err)
 	}
 	if !fresh {
+		has, err := executor.TranscriptHasLine(transcript, launch)
+		if err != nil {
+			return refuse("cannot read Claude transcript: %v", err)
+		}
+		if has {
+			return refuse("session already has this task's launch message; inspect it with horde status %s and send further messages with horde send %s <file>", task, task)
+		}
 		return refuse("session already has a user message; run /clear in that session (or launch a new one) and adopt again")
 	}
 
@@ -239,7 +247,7 @@ func runAdopt(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	if err := adoptSend(tp, target.ID, launch); err != nil {
-		return refuse("%v; parent is already set", err)
+		return refuse("%v; parent is already set; check whether the launch message arrived (agent-deck -p %s session output %s) before adopting again", err, tp, target.ID)
 	}
 	fmt.Fprintln(stdout, "adopt: launch sent")
 	reportMissingIDs("adopt", main, briefPath, brief.Base, stdout, stdout)
