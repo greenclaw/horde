@@ -375,7 +375,7 @@ func TestLaunchDuplicateTicket(t *testing.T) {
 			var out, errb bytes.Buffer
 			code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb)
 			if c.refused {
-				want := "launch: refused ticket " + c.wantKey + " is already held by unfinished task OTHER (lead session " + c.wantLead + "): finish it, close it (horde close " + other + " <reason>) or give this brief its own ticket"
+				want := "launch: refused ticket " + c.wantKey + " is already held by unfinished task OTHER (lead session " + c.wantLead + "): finish it, close it (horde close " + other + " <reason>), cut a second part from its branch (Base: feature/task/OTHER @ <sha>) or give this brief its own ticket"
 				if code != 1 || !strings.Contains(errb.String(), want) {
 					t.Errorf("exit %d: got %q, want %q", code, errb.String(), want)
 				}
@@ -502,7 +502,7 @@ func TestAdoptDuplicateTicket(t *testing.T) {
 			var out, errb bytes.Buffer
 			code := run([]string{"adopt", r.task, "worker"}, &out, &errb)
 			if c.refused {
-				want := "adopt: refused ticket acme/widget#12 is already held by unfinished task OTHER (lead session other-lead): finish it, close it (horde close " + other + " <reason>) or give this brief its own ticket"
+				want := "adopt: refused ticket acme/widget#12 is already held by unfinished task OTHER (lead session other-lead): finish it, close it (horde close " + other + " <reason>), cut a second part from its branch (Base: feature/task/OTHER @ <sha>) or give this brief its own ticket"
 				if code != 1 || !strings.Contains(out.String(), want) {
 					t.Errorf("exit %d: stdout=%q stderr=%q, want %q", code, out.String(), errb.String(), want)
 				}
@@ -726,4 +726,94 @@ func TestDuplicateTicketWarnsOnStatError(t *testing.T) {
 	if !strings.Contains(errb.String(), "warning: cannot stat") || !strings.Contains(errb.String(), "LOOP") {
 		t.Errorf("expected stat warning naming LOOP, got %q", errb.String())
 	}
+}
+
+func TestDuplicateTicketAllowsStackedParts(t *testing.T) {
+	writeTask := func(t *testing.T, main, id, ticket, base string) string {
+		t.Helper()
+		dir := filepath.Join(main, ".horde", "tasks", id)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		testkit.Write(t, filepath.Join(dir, "brief.md"), "# Task "+id+": part\nTicket: "+ticket+"     Lead session: lead-a     Base: "+base+"\n\n## Run config\nMode: session\n")
+		return dir
+	}
+
+	t.Run("direct stack accepts all branch forms", func(t *testing.T) {
+		for _, base := range []string{
+			"feature/task/PART1 @ abc1234",
+			"origin/feature/task/PART1 @ abc1234",
+			"task/PART1 @ abc1234",
+			"origin/task/PART1 @ abc1234",
+		} {
+			t.Run(base, func(t *testing.T) {
+				main, _ := testkit.Repo(t)
+				writeTask(t, main, "PART1", "t:#12", "main @ abc1234")
+				part2 := filepath.Join(main, ".horde", "tasks", "PART2")
+				brief := []byte("# Task PART2: part\nTicket: t:#12     Lead session: lead-a     Base: " + base + "\n\n## Run config\nMode: session\n")
+				var errb bytes.Buffer
+				if why := duplicateTicketRefusal("launch", main, part2, brief, &errb); why != "" {
+					t.Fatalf("stacked brief on %q refused: %s", base, why)
+				}
+			})
+		}
+	})
+
+	t.Run("chain stack passes", func(t *testing.T) {
+		main, _ := testkit.Repo(t)
+		writeTask(t, main, "PART1", "t:#12", "main @ abc1234")
+		writeTask(t, main, "PART2", "t:#12", "task/PART1 @ def5678")
+		part3 := filepath.Join(main, ".horde", "tasks", "PART3")
+		brief := []byte("# Task PART3: part\nTicket: t:#12     Lead session: lead-a     Base: feature/task/PART2 @ 0123456\n")
+		var errb bytes.Buffer
+		if why := duplicateTicketRefusal("launch", main, part3, brief, &errb); why != "" {
+			t.Fatalf("chain-stacked PART3 refused: %s", why)
+		}
+	})
+
+	t.Run("cycle terminates and refuses unrelated holder", func(t *testing.T) {
+		main, _ := testkit.Repo(t)
+		writeTask(t, main, "PART1", "t:#12", "main @ abc1234")
+		writeTask(t, main, "PART2", "t:#12", "feature/task/PART3 @ def5678")
+		writeTask(t, main, "PART3", "t:#12", "feature/task/PART2 @ 0123456")
+		part4 := filepath.Join(main, ".horde", "tasks", "PART4")
+		brief := []byte("# Task PART4: part\nTicket: t:#12     Lead session: lead-a     Base: feature/task/PART2 @ 789abcd\n")
+		var errb bytes.Buffer
+		why := duplicateTicketRefusal("launch", main, part4, brief, &errb)
+		if !strings.Contains(why, "unfinished task PART1") || !strings.Contains(why, "Base: feature/task/PART1 @ <sha>") {
+			t.Fatalf("got %q, want refusal naming PART1 and Base hint", why)
+		}
+	})
+
+	t.Run("sibling on same base still refuses with Base hint", func(t *testing.T) {
+		main, _ := testkit.Repo(t)
+		writeTask(t, main, "PART1", "t:#12", "main @ abc1234")
+		writeTask(t, main, "PART2", "t:#12", "feature/task/PART1 @ def5678")
+		part3 := filepath.Join(main, ".horde", "tasks", "PART3")
+		brief := []byte("# Task PART3: part\nTicket: t:#12     Lead session: lead-a     Base: feature/task/PART1 @ def5678\n")
+		var errb bytes.Buffer
+		why := duplicateTicketRefusal("launch", main, part3, brief, &errb)
+		if !strings.Contains(why, "unfinished task PART2") || !strings.Contains(why, "Base: feature/task/PART2 @ <sha>") {
+			t.Fatalf("got %q, want refusal naming PART2 and Base hint", why)
+		}
+	})
+
+	t.Run("non-matching branch and body Base still refuse", func(t *testing.T) {
+		for name, briefText := range map[string]string{
+			"other prefix": "# Task PART2: p\nTicket: t:#12     Lead session: lead-a     Base: other/feature/task/PART1 @ abc1234\n",
+			"suffix id":    "# Task PART2: p\nTicket: t:#12     Lead session: lead-a     Base: feature/task/PART1-x @ abc1234\n",
+			"body Base":    "# Task PART2: p\nTicket: t:#12     Lead session: lead-a     Base: main @ abc1234\n\n## Context\nBase: feature/task/PART1 @ abc1234\n",
+		} {
+			t.Run(name, func(t *testing.T) {
+				main, _ := testkit.Repo(t)
+				writeTask(t, main, "PART1", "t:#12", "main @ abc1234")
+				part2 := filepath.Join(main, ".horde", "tasks", "PART2")
+				var errb bytes.Buffer
+				why := duplicateTicketRefusal("launch", main, part2, []byte(briefText), &errb)
+				if !strings.Contains(why, "unfinished task PART1") || !strings.Contains(why, "Base: feature/task/PART1 @ <sha>") {
+					t.Fatalf("got %q, want refusal naming PART1 and Base hint", why)
+				}
+			})
+		}
+	})
 }

@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/greenclaw/horde/internal/repo"
+	"github.com/greenclaw/horde/internal/report"
 	"github.com/greenclaw/horde/internal/ship"
 )
 
@@ -99,9 +100,11 @@ func ticketless(brief []byte) bool {
 }
 
 // duplicateTicketRefusal refuses a brief whose normalized header Ticket matches another unfinished task
-// in <main>/.horde/tasks. It skips the task's own directory (repo.SamePath) and finished tasks (ship.TaskState);
-// refuses an unreadable .horde/tasks directory (a missing one passes); prints a stderr warning and skips entries
-// with a non-ENOENT os.Stat error or an unreadable brief.md; and skips missing brief.md files silently.
+// in <main>/.horde/tasks, unless this brief is stacked on that holder (its header Base names feature/task/<ID>
+// or task/<ID>, with or without origin/, directly or through a chain of holding tasks). It skips the task's
+// own directory (repo.SamePath) and finished tasks (ship.TaskState); refuses an unreadable .horde/tasks directory
+// (a missing one passes); prints a stderr warning and skips entries with a non-ENOENT os.Stat error or an
+// unreadable brief.md; and skips missing brief.md files silently.
 func duplicateTicketRefusal(prefix, main, taskDir string, brief []byte, stderr io.Writer) string {
 	var originRead bool
 	var originSlug string
@@ -128,6 +131,11 @@ func duplicateTicketRefusal(prefix, main, taskDir string, brief []byte, stderr i
 		}
 		return fmt.Sprintf("cannot read %s to check for duplicate tickets: %v", tasksDir, err)
 	}
+	type holder struct {
+		id, dir, lead string
+	}
+	var holders []holder
+	holderBrief := map[string][]byte{}
 	for _, e := range entries {
 		other := filepath.Join(tasksDir, e.Name())
 		fi, err := os.Stat(other)
@@ -162,9 +170,54 @@ func duplicateTicketRefusal(prefix, main, taskDir string, brief []byte, stderr i
 		if lead == "" {
 			lead = "unknown"
 		}
-		return fmt.Sprintf("ticket %s is already held by unfinished task %s (lead session %s): finish it, close it (horde close %s <reason>) or give this brief its own ticket", key, e.Name(), lead, other)
+		holders = append(holders, holder{id: e.Name(), dir: other, lead: lead})
+		holderBrief[e.Name()] = otherBrief
+	}
+	stacked := map[string]bool{}
+	cur := brief
+	for {
+		baseID := stackedBaseTask(cur)
+		if baseID == "" || stacked[baseID] {
+			break
+		}
+		stacked[baseID] = true
+		next, ok := holderBrief[baseID]
+		if !ok {
+			break
+		}
+		cur = next
+	}
+	for _, h := range holders {
+		if stacked[h.id] {
+			continue
+		}
+		return fmt.Sprintf("ticket %s is already held by unfinished task %s (lead session %s): finish it, close it (horde close %s <reason>), cut a second part from its branch (Base: feature/task/%s @ <sha>) or give this brief its own ticket", key, h.id, h.lead, h.dir, h.id)
 	}
 	return ""
+}
+
+// stackedBaseTask returns the task ID when the brief header's Base branch is feature/task/<ID> or task/<ID>
+// (with or without origin/), else "".
+func stackedBaseTask(brief []byte) string {
+	header, _, _ := bytes.Cut(brief, []byte("\n## "))
+	m := report.BaseBranchRe.FindSubmatch(header)
+	if m == nil {
+		return ""
+	}
+	b := strings.TrimPrefix(string(m[1]), "origin/")
+	var id string
+	switch {
+	case strings.HasPrefix(b, "feature/task/"):
+		id = strings.TrimPrefix(b, "feature/task/")
+	case strings.HasPrefix(b, "task/"):
+		id = strings.TrimPrefix(b, "task/")
+	default:
+		return ""
+	}
+	if id == "" || strings.Contains(id, "/") {
+		return ""
+	}
+	return id
 }
 
 // ticketKey returns the normalized comparison key for a brief's header Ticket, or "" when it is never compared
