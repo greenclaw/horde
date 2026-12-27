@@ -288,3 +288,15 @@ func TestStopCheckDirtyOnGitStatusStderrWarning(t *testing.T) {
 		t.Fatalf("stop-check recorded dirty=false despite git status warning on stderr: %+v", sc)
 	}
 }
+
+func TestStopNothingCommittedIgnoresBaseOutsideHeader(t *testing.T) {
+	mainDir, taskDir := testkit.TaskFixture(t)
+	wt := filepath.Join(filepath.Dir(mainDir), "wt")
+	head := testkit.Git(t, wt, "rev-parse", "HEAD")
+	testkit.Write(t, filepath.Join(wt, "new.go"), "package p\n")
+	testkit.Write(t, filepath.Join(taskDir, "brief.md"), "# Task T1: test\n\n## Run config\nMode: session\nMethodology: dev\n\n## Context\nPrevious: Base: main @ "+head[:7]+"\n")
+
+	if probs := nothingCommitted(taskDir, wt, head); len(probs) != 0 {
+		t.Fatalf("nothingCommitted read Base sha from body instead of header: %v", probs)
+	}
+}
