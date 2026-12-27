@@ -1,6 +1,6 @@
 <h1>Horde</h1>
 
-<p><b>Parallel Claude Code sessions. Done means committed and reviewed.</b></p>
+<p><b>Parallel Claude Code sessions. Done means the checks passed.</b></p>
 
 <p>
   Horde lets one developer run many Claude Code sessions at once: a lead session writes the brief,

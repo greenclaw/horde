@@ -47,10 +47,6 @@ func launchRepo(t *testing.T, replace ...string) (f *beckFake, main, task string
 	}
 	testkit.Write(t, filepath.Join(task, "brief.md"), brief)
 	testkit.Write(t, filepath.Join(f.dir, "current.json"), `{"id":"beck-1","group":"g","profile":"personal"}`)
-	if err := os.MkdirAll(filepath.Join(f.home, ".local", "bin"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	testkit.Executable(t, filepath.Join(f.home, ".local", "bin", "ctx-500k"), "#!/bin/sh\nexec \"$@\"\n")
 	oldLimit, oldEvery := launchProofLimit, launchProofEvery
 	launchProofLimit, launchProofEvery = 150*time.Millisecond, 15*time.Millisecond
 	t.Cleanup(func() { launchProofLimit, launchProofEvery = oldLimit, oldEvery })
@@ -137,8 +133,8 @@ func TestLaunchArgv(t *testing.T) {
 		wrap  string
 		eff   string
 	}{
-		{"claude takes model and effort from the brief", []string{"--harness", "claude"}, "sonnet", "ctx-500k", "medium"},
-		{"claude flags win", []string{"--harness=claude", "--model", "haiku", "--effort", "low"}, "haiku", "ctx-500k", "low"},
+		{"claude takes model and effort from the brief", []string{"--harness", "claude"}, "sonnet", "", "medium"},
+		{"claude flags win", []string{"--harness=claude", "--model", "haiku", "--effort", "low"}, "haiku", "", "low"},
 		{"kimi", []string{"--harness", "kimi"}, "k3-256k", "kimi-k3-env", "medium"},
 	}
 	for _, c := range cases {
@@ -150,8 +146,11 @@ func TestLaunchArgv(t *testing.T) {
 			}
 			wantLine := "Task T1: implement. Brief: " + filepath.Join(task, "brief.md")
 			want := []string{"launch", "-c", "claude", "-t", "T1", "-w", "task/T1", "-location", "subdirectory",
-				"-startup-query", wantLine, "-wrapper", filepath.Join(f.home, ".local", "bin", c.wrap) + " {command}",
-				"-model", c.model, "-effort", c.eff, "-no-transition-notify", "-json", main}
+				"-startup-query", wantLine}
+			if c.wrap != "" {
+				want = append(want, "-wrapper", filepath.Join(f.home, ".local", "bin", c.wrap)+" {command}")
+			}
+			want = append(want, "-model", c.model, "-effort", c.eff, "-no-transition-notify", "-json", main)
 			calls := f.changes()
 			if len(calls) != 1 || !reflect.DeepEqual(calls[0], want) {
 				t.Errorf("calls = %q\nwant %q", calls, want)
@@ -178,23 +177,6 @@ func TestLaunchArgv(t *testing.T) {
 				t.Errorf("launch.json ts %q: %v", rec["ts"], err)
 			}
 		})
-	}
-}
-
-// ctx-500k is the maintainer's own script: without it the harness runs unwrapped; the Kimi wrapper always stays.
-func TestLaunchWithoutTheMaintainersWrapper(t *testing.T) {
-	f, main, task := launchRepo(t)
-	if err := os.Remove(filepath.Join(f.home, ".local", "bin", "ctx-500k")); err != nil {
-		t.Fatal(err)
-	}
-	var out, errb bytes.Buffer
-	if code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb); code != 0 {
-		t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
-	}
-	want := []string{"launch", "-c", "claude", "-t", "T1", "-w", "task/T1", "-location", "subdirectory",
-		"-startup-query", "Task T1: implement. Brief: " + filepath.Join(task, "brief.md"), "-model", "sonnet", "-effort", "medium", "-no-transition-notify", "-json", main}
-	if calls := f.changes(); len(calls) != 1 || !reflect.DeepEqual(calls[0], want) {
-		t.Errorf("calls = %q\nwant %q", calls, want)
 	}
 }
 

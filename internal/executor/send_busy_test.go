@@ -15,6 +15,8 @@ import (
 	"github.com/greenclaw/horde/internal/testkit"
 )
 
+// setBusyTimings sets the send's waits. A test of the early exit gives a limit of an hour: a send that returns at all
+// ended by the short one, however loaded the machine is, and one that does not is a test timeout.
 func setBusyTimings(t *testing.T, poll, busyAfter, busyEvery, limit time.Duration) {
 	t.Helper()
 	op, oa, oagy, oe, ol := SendPollEvery, SendBusyAfter, agyWorkingWindow, SendBusyCheckEvery, SendPollLimit
@@ -133,6 +135,57 @@ func (r *menuRig) setupClaudeSocket(t *testing.T) (string, <-chan struct{}) {
 	return sockPath, rung
 }
 
+// awaitBusyCheck returns once the send has asked for the profile's sessions three times more. A busy check of an idle
+// executor asks twice (whose ring it was, then the state) and the fake logs a call before it answers it, so only the
+// third ask, the next check's, says that one check has read the executor as it was.
+func (r *menuRig) awaitBusyCheck(stop <-chan struct{}) {
+	asked := func() int {
+		b, _ := os.ReadFile(filepath.Join(r.fake, "deck.log"))
+		n := 0
+		for _, l := range strings.Split(string(b), "\n") {
+			if strings.Contains(l, "list --json") && !strings.Contains(l, "-all") {
+				n++
+			}
+		}
+		return n
+	}
+	for n := asked(); asked() < n+3; {
+		select {
+		case <-stop:
+			return
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+}
+
+// afterRing puts content at path once the ring is recorded in the letter: the fake agent-deck does it itself, before it
+// answers its next list, so every busy check reads the new state however slow the machine is.
+func (r *menuRig) afterRing(path, content string) {
+	r.t.Helper()
+	next := filepath.Join(r.fake, "next")
+	testkit.Write(r.t, next, content)
+	bin := filepath.Join(filepath.Dir(r.fake), "bin", "agent-deck")
+	const arm = `"list --json") `
+	text := testkit.Read(r.t, bin)
+	if !strings.Contains(text, arm) {
+		r.t.Fatal("fixture: no list answer to change")
+	}
+	testkit.Executable(r.t, bin, strings.Replace(text, arm, arm+`grep -qs '"rung"' "$HORDE_HOME"/mail/sess-1/*.json && [ -f "$FAKE/next" ] && mv "$FAKE/next" '`+path+`'; `, 1))
+}
+
+// busyRows is profile.json with the executor in the given status.
+func busyRows(t *testing.T, status string) string {
+	t.Helper()
+	b, err := json.Marshal([]map[string]string{
+		{"id": "sess-1", "tool": "claude", "status": status, "status_source": "live", "tmux_session": "tm-1", "model": "opus"},
+		{"id": "lead-session", "tool": "claude", "status": "waiting", "status_source": "live"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
 func (r *menuRig) sendBusy(args ...string) (int, string, string) {
 	var out, errOut bytes.Buffer
 	code := RunSendAllowBusy(args, &out, &errOut)
@@ -160,16 +213,12 @@ func TestSendBusyWorkingClaudeSocket(t *testing.T) {
 	r := newMenuRig(t, "", "")
 	_, _ = r.setupClaudeSocket(t)
 	r.setProfileRow(map[string]string{"id": "sess-1", "tool": "claude", "status": "running", "status_source": "live", "tmux_session": "tm-1", "model": "opus"})
-	setBusyTimings(t, 10*time.Millisecond, 250*time.Millisecond, 50*time.Millisecond, 2*time.Second)
+	setBusyTimings(t, 10*time.Millisecond, 250*time.Millisecond, 50*time.Millisecond, time.Hour)
 
 	start := time.Now()
 	code, out, errOut := r.sendBusy(r.taskDir, r.msg)
-	elapsed := time.Since(start)
 	if code != 0 {
 		t.Fatalf("exit %d, want 0; out=%q err=%q", code, out, errOut)
-	}
-	if elapsed >= 1200*time.Millisecond {
-		t.Fatalf("took %s, expected early exit near 250ms (limit 2s)", elapsed)
 	}
 	if !strings.Contains(out, busyResult) {
 		t.Fatalf("stdout = %q, want %q", out, busyResult)
@@ -200,7 +249,7 @@ func TestSendBusyReadWithinWaitSaysLanded(t *testing.T) {
 	r := newMenuRig(t, "", "")
 	_, rung := r.setupClaudeSocket(t)
 	r.setProfileRow(map[string]string{"id": "sess-1", "tool": "claude", "status": "running", "status_source": "live", "tmux_session": "tm-1", "model": "opus"})
-	setBusyTimings(t, 10*time.Millisecond, 600*time.Millisecond, 50*time.Millisecond, 2*time.Second)
+	setBusyTimings(t, 10*time.Millisecond, time.Minute, 50*time.Millisecond, time.Hour)
 
 	mailDir := filepath.Join(os.Getenv("HORDE_HOME"), "mail", "sess-1")
 	stop, done := make(chan struct{}), make(chan struct{})
@@ -264,85 +313,45 @@ func TestSendBusyKeepsLongWaitCases(t *testing.T) {
 		},
 		"becomes idle before wait ends": {
 			setup: func(t *testing.T, r *menuRig) {
-				_, rung := r.setupClaudeSocket(t)
+				_, _ = r.setupClaudeSocket(t)
 				r.setProfileRow(map[string]string{"id": "sess-1", "tool": "claude", "status": "running", "status_source": "live", "tmux_session": "tm-1", "model": "opus"})
-				p := filepath.Join(r.fake, "profile.json")
-				stop, done := make(chan struct{}), make(chan struct{})
-				t.Cleanup(func() { close(stop); <-done })
-				go func() {
-					defer close(done)
-					select {
-					case <-rung:
-						writeProfileRowAsync(p, map[string]string{"id": "sess-1", "tool": "claude", "status": "waiting", "status_source": "live", "tmux_session": "tm-1", "model": "opus"})
-					case <-stop:
-					}
-				}()
+				r.afterRing(filepath.Join(r.fake, "profile.json"), busyRows(t, "waiting"))
 			},
 			args: func(r *menuRig) []string { return []string{r.taskDir, r.msg} },
 		},
 		"stopped after send": {
 			setup: func(t *testing.T, r *menuRig) {
-				_, rung := r.setupClaudeSocket(t)
+				_, _ = r.setupClaudeSocket(t)
 				r.setProfileRow(map[string]string{"id": "sess-1", "tool": "claude", "status": "running", "status_source": "live", "tmux_session": "tm-1", "model": "opus"})
-				p := filepath.Join(r.fake, "profile.json")
-				stop, done := make(chan struct{}), make(chan struct{})
-				t.Cleanup(func() { close(stop); <-done })
-				go func() {
-					defer close(done)
-					select {
-					case <-rung:
-						writeProfileRowAsync(p, map[string]string{"id": "sess-1", "tool": "claude", "status": "stopped", "status_source": "live", "tmux_session": "tm-1", "model": "opus"})
-					case <-stop:
-					}
-				}()
+				r.afterRing(filepath.Join(r.fake, "profile.json"), busyRows(t, "stopped"))
 			},
 			args: func(r *menuRig) []string { return []string{r.taskDir, r.msg} },
 		},
 		"socket process restarted after send": {
 			setup: func(t *testing.T, r *menuRig) {
-				sockPath, rung := r.setupClaudeSocket(t)
+				sockPath, _ := r.setupClaudeSocket(t)
 				r.setProfileRow(map[string]string{"id": "sess-1", "tool": "claude", "status": "running", "status_source": "live", "tmux_session": "tm-1", "model": "opus"})
-				recPath := filepath.Join(filepath.Dir(r.fake), "claude", "sessions", "4242.json")
-				wt := r.worktreePath()
-				stop, done := make(chan struct{}), make(chan struct{})
-				t.Cleanup(func() { close(stop); <-done })
-				go func() {
-					defer close(done)
-					select {
-					case <-rung:
-						rec := map[string]any{
-							"pid":                 4242,
-							"sessionId":           "cs-busy-2",
-							"messagingSocketPath": sockPath + ".new",
-							"tmux":                "tm-1",
-							"procStart":           "Fri Dec 25 10:00:00 2026",
-							"entrypoint":          "cli",
-							"cwd":                 wt,
-						}
-						if b, err := json.Marshal(rec); err == nil {
-							_ = os.WriteFile(recPath, b, 0o600)
-						}
-					case <-stop:
-					}
-				}()
+				rec, err := json.Marshal(map[string]any{
+					"pid":                 4242,
+					"sessionId":           "cs-busy-2",
+					"messagingSocketPath": sockPath + ".new",
+					"tmux":                "tm-1",
+					"procStart":           "Fri Dec 25 10:00:00 2026",
+					"entrypoint":          "cli",
+					"cwd":                 r.worktreePath(),
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				r.afterRing(filepath.Join(filepath.Dir(r.fake), "claude", "sessions", "4242.json"), string(rec))
 			},
 			args: func(r *menuRig) []string { return []string{r.taskDir, r.msg} },
 		},
 		"unreadable state after send": {
 			setup: func(t *testing.T, r *menuRig) {
-				_, rung := r.setupClaudeSocket(t)
+				_, _ = r.setupClaudeSocket(t)
 				r.setProfileRow(map[string]string{"id": "sess-1", "tool": "claude", "status": "running", "status_source": "live", "tmux_session": "tm-1", "model": "opus"})
-				p := filepath.Join(r.fake, "profile.json")
-				stop, done := make(chan struct{}), make(chan struct{})
-				t.Cleanup(func() { close(stop); <-done })
-				go func() {
-					defer close(done)
-					select {
-					case <-rung:
-						_ = os.WriteFile(p, []byte("{broken"), 0o600)
-					case <-stop:
-					}
-				}()
+				r.afterRing(filepath.Join(r.fake, "profile.json"), "{broken")
 			},
 			args: func(r *menuRig) []string { return []string{r.taskDir, r.msg} },
 		},
@@ -422,7 +431,7 @@ func TestSendBusyStartsWorkingAfterFirstWait(t *testing.T) {
 	r := newMenuRig(t, "", "")
 	_, rung := r.setupClaudeSocket(t)
 	r.setProfileRow(map[string]string{"id": "sess-1", "tool": "claude", "status": "waiting", "status_source": "live", "tmux_session": "tm-1", "model": "opus"})
-	setBusyTimings(t, 10*time.Millisecond, 150*time.Millisecond, 80*time.Millisecond, 2*time.Second)
+	setBusyTimings(t, 10*time.Millisecond, 10*time.Millisecond, 50*time.Millisecond, time.Hour)
 
 	p := filepath.Join(r.fake, "profile.json")
 	stop, done := make(chan struct{}), make(chan struct{})
@@ -431,21 +440,15 @@ func TestSendBusyStartsWorkingAfterFirstWait(t *testing.T) {
 		defer close(done)
 		select {
 		case <-rung:
-			// Still waiting at first check (~150ms), running before next check (~230ms).
-			time.Sleep(190 * time.Millisecond)
+			r.awaitBusyCheck(stop)
 			writeProfileRowAsync(p, map[string]string{"id": "sess-1", "tool": "claude", "status": "running", "status_source": "live", "tmux_session": "tm-1", "model": "opus"})
 		case <-stop:
 		}
 	}()
 
-	start := time.Now()
 	code, out, errOut := r.sendBusy(r.taskDir, r.msg)
-	elapsed := time.Since(start)
 	if code != 0 || !strings.Contains(out, busyResult) {
 		t.Fatalf("exit %d, out=%q err=%q, want 0 and %q", code, out, errOut, busyResult)
-	}
-	if elapsed < 200*time.Millisecond || elapsed >= 1200*time.Millisecond {
-		t.Fatalf("elapsed = %s, want between 200ms and 1200ms", elapsed)
 	}
 }
 
@@ -502,15 +505,10 @@ func TestSendBusyAntigravityDirect(t *testing.T) {
 	t.Run("working exits early 0", func(t *testing.T) {
 		r := setupAgy(t, 10*time.Second)
 		touchAgyDB(t, r)
-		setBusyTimings(t, 10*time.Millisecond, 250*time.Millisecond, 50*time.Millisecond, 3*time.Second)
-		start := time.Now()
+		setBusyTimings(t, 10*time.Millisecond, 250*time.Millisecond, 50*time.Millisecond, time.Hour)
 		code, out, errOut := r.sendBusy(r.taskDir, r.msg)
-		elapsed := time.Since(start)
 		if code != 0 || !strings.Contains(out, busyResult) {
 			t.Fatalf("exit %d, out=%q err=%q, want 0 and %q", code, out, errOut, busyResult)
-		}
-		if elapsed >= 2500*time.Millisecond {
-			t.Fatalf("elapsed = %s, expected early exit before 3s limit", elapsed)
 		}
 		if row := r.lastRow(); row.Result != busyResult || row.Proven() {
 			t.Fatalf("row = %+v", row)
@@ -636,15 +634,10 @@ func TestSendBusyAntigravityDirect(t *testing.T) {
 		for _, name := range []string{"cli-1.log", "cli-2.log", "cli-3.log"} {
 			testkit.Write(t, filepath.Join(logDir, name), "I"+ts+" 1 app.go:1] ok\n")
 		}
-		setBusyTimings(t, 10*time.Millisecond, 250*time.Millisecond, 50*time.Millisecond, 3*time.Second)
-		start := time.Now()
+		setBusyTimings(t, 10*time.Millisecond, 250*time.Millisecond, 50*time.Millisecond, time.Hour)
 		code, out, errOut := r.sendBusy(r.taskDir, r.msg)
-		elapsed := time.Since(start)
 		if code != 0 || !strings.Contains(out, busyResult) {
 			t.Fatalf("exit %d, out=%q err=%q, want 0 and %q", code, out, errOut, busyResult)
-		}
-		if elapsed >= 2500*time.Millisecond {
-			t.Fatalf("elapsed = %s, expected early exit before 3s limit", elapsed)
 		}
 	})
 
@@ -668,15 +661,10 @@ func TestSendBusyAntigravityDirect(t *testing.T) {
 		r.setProfileRow(map[string]string{
 			"id": "sess-1", "tool": "antigravity", "status": "waiting", "status_source": "live", "tmux_session": "tm-1",
 		})
-		setBusyTimings(t, 10*time.Millisecond, 250*time.Millisecond, 50*time.Millisecond, 3*time.Second)
-		start := time.Now()
+		setBusyTimings(t, 10*time.Millisecond, 250*time.Millisecond, 50*time.Millisecond, time.Hour)
 		code, out, errOut := r.sendBusy(r.taskDir, r.msg)
-		elapsed := time.Since(start)
 		if code != 0 || !strings.Contains(out, busyResult) {
 			t.Fatalf("exit %d, out=%q err=%q, want 0 and %q", code, out, errOut, busyResult)
-		}
-		if elapsed >= 2500*time.Millisecond {
-			t.Fatalf("elapsed = %s, expected early exit before 3s limit", elapsed)
 		}
 	})
 
@@ -703,22 +691,33 @@ func TestSendBusyAntigravityDirect(t *testing.T) {
 
 func TestSendBusyFirstSubmittedTimestampKept(t *testing.T) {
 	r := newMenuRig(t, "", "")
-	_, _ = r.setupClaudeSocket(t)
-	r.setProfileRow(map[string]string{"id": "sess-1", "tool": "claude", "status": "running", "status_source": "live", "tmux_session": "tm-1", "model": "opus"})
-	setBusyTimings(t, 10*time.Millisecond, 2200*time.Millisecond, 100*time.Millisecond, 5*time.Second)
+	_, rung := r.setupClaudeSocket(t)
+	r.setProfileRow(map[string]string{"id": "sess-1", "tool": "claude", "status": "waiting", "status_source": "live", "tmux_session": "tm-1", "model": "opus"})
+	setBusyTimings(t, 10*time.Millisecond, 10*time.Millisecond, 50*time.Millisecond, time.Hour)
 
-	start := time.Now()
+	p := filepath.Join(r.fake, "profile.json")
+	var busy time.Time
+	stop, done := make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() { close(stop); <-done })
+	go func() {
+		defer close(done)
+		select {
+		case <-rung:
+			r.awaitBusyCheck(stop)
+			time.Sleep(2 * time.Second) // apart in the row's whole seconds
+			busy = time.Now()
+			writeProfileRowAsync(p, map[string]string{"id": "sess-1", "tool": "claude", "status": "running", "status_source": "live", "tmux_session": "tm-1", "model": "opus"})
+		case <-stop:
+		}
+	}()
+
 	code, out, errOut := r.sendBusy(r.taskDir, r.msg)
-	elapsed := time.Since(start)
 	if code != 0 || !strings.Contains(out, busyResult) {
 		t.Fatalf("exit %d, out=%q err=%q", code, out, errOut)
 	}
-	if elapsed < 2100*time.Millisecond {
-		t.Fatalf("elapsed = %s, want >= 2.1s", elapsed)
-	}
-	at := rowTime(t, r.lastRow())
-	// First submitted was seen well before the busy exit (over 2s after start).
-	if !at.Before(start.Add(elapsed - time.Second)) {
-		t.Fatalf("row.At = %s, want well before exit %s (start %s)", at, start.Add(elapsed), start)
+	<-done
+	// Dated by the first sight of submitted, which was before the executor turned busy, not by the exit after it.
+	if at := rowTime(t, r.lastRow()); !at.Before(busy.Add(-time.Second)) {
+		t.Fatalf("row.At = %s, want well before the executor turned busy at %s", at, busy)
 	}
 }

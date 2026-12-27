@@ -51,7 +51,7 @@ func (r *modelRig) sends() string {
 }
 
 func TestModelSwitchRecordsReason(t *testing.T) {
-	r := newModelRig(t, "claude", "/x/ctx-500k {command}", "sonnet")
+	r := newModelRig(t, "claude", "/x/some-wrapper {command}", "sonnet")
 	brief := testkit.Read(t, filepath.Join(r.taskDir, "brief.md"))
 	code, out, errOut := r.model("opus", "hard", "task")
 	if code != 0 || !strings.Contains(out, "switched to opus") {
@@ -102,7 +102,7 @@ func TestModelRefusedBeforeAnySwitch(t *testing.T) {
 }
 
 func TestModelFullIdSwitchesAndSymlinkedTaskDir(t *testing.T) {
-	r := newModelRig(t, "claude", "/x/ctx-500k {command}", "claude-sonnet-5-5")
+	r := newModelRig(t, "claude", "/x/some-wrapper {command}", "claude-sonnet-5-5")
 	link := filepath.Join(t.TempDir(), "link")
 	if err := os.Symlink(r.taskDir, link); err != nil {
 		t.Fatal(err)

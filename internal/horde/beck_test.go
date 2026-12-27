@@ -620,6 +620,24 @@ func TestBeckOffAndOn(t *testing.T) {
 	}
 }
 
+// A last line without its newline (a write cut short) must not swallow the row that follows it.
+func TestBeckLogKeepsRowAfterUnfinishedLine(t *testing.T) {
+	newBeckFake(t)
+	log := filepath.Join(os.Getenv("HORDE_HOME"), "beck", "log.jsonl")
+	if err := os.MkdirAll(filepath.Dir(log), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, log, `{"repo":"/r","event":"on"}`)
+	if err := beckLog("/r", "revoke", "o-1", ""); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSuffix(testkit.Read(t, log), "\n"), "\n")
+	var row map[string]string
+	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &row); err != nil || len(lines) != 2 || row["event"] != "revoke" {
+		t.Errorf("the revoke row is lost (%v): %q", err, lines)
+	}
+}
+
 // --on on a TODO Code dirs classifies every tracked entry (a classification that closes nothing refuses:
 // TestBeckFirstStartRefusals)
 func TestBeckOnClassifiesTODOCodeDirs(t *testing.T) {
