@@ -305,3 +305,23 @@ func TestQuestionsAskIssueForms(t *testing.T) {
 		}
 	}
 }
+
+func TestQuestionsAppendAfterMissingNewline(t *testing.T) {
+	home, _, _ := qHome(t)
+	qPath := filepath.Join(home, "questions.jsonl")
+	id := qask(t, "ship now?")
+
+	testkit.Write(t, qPath, testkit.Read(t, qPath)+`{"id":"q-0000000000","kind":"ask","text":"half`)
+	if code, out := qrun(t, "answer", id, "yes"); code != 0 || !strings.Contains(out, "answered "+id) {
+		t.Fatalf("answer: exit %d: %s", code, out)
+	}
+	if _, listed := qrun(t, "questions", "--open"); strings.Contains(listed, id) {
+		t.Fatalf("answered question still open after missing trailing newline:\n%s\nfile:\n%s", listed, testkit.Read(t, qPath))
+	}
+
+	testkit.Write(t, qPath, testkit.Read(t, qPath)+`{"id":"q-1111111111","kind":"ask","text":"half`)
+	id2 := qask(t, "second question?")
+	if _, listed := qrun(t, "questions", "--open"); !strings.Contains(listed, id2) {
+		t.Fatalf("new question %s missing after missing trailing newline:\n%s", id2, listed)
+	}
+}
