@@ -471,13 +471,9 @@ func (d *Deck) SessionLive(id string) (bool, error) {
 	return d.Live(d.All[i])
 }
 
-// LeadSessions are the live sessions sitting in the main checkout or one of its worktrees, minus executors: those in
-// a worktree on a task branch whose task directory exists.
-func LeadSessions(main string, d *Deck, warn func(string, ...any)) ([]DeckSession, error) {
-	return LeadSessionsIn(main, "", d, warn)
-}
-
-// LeadSessionsIn is LeadSessions of one agent-deck profile ("" for every profile); another profile's statuses are not read.
+// LeadSessionsIn are the live sessions of one agent-deck profile ("" for every profile) sitting in the main checkout
+// or one of its worktrees, minus executors: those in a worktree on a task branch whose task directory exists. Another
+// profile's statuses are not read.
 func LeadSessionsIn(main, profile string, d *Deck, warn func(string, ...any)) ([]DeckSession, error) {
 	wts, err := ListWorktrees(main)
 	if err != nil {
