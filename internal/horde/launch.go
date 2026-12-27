@@ -49,7 +49,7 @@ var (
 // `-message-file`, refuses a full group (removing any branch it created), waits up to launchProofLimit for the line to
 // stand in the session's transcript (executor.LaunchTranscript, executor.TranscriptHasLine), and calls
 // deck.TransitionNotifyOn only once proven. It builds the agent-deck command itself (always -w task/<ID>, -location
-// subdirectory, harness wrapper when present or kimi-k3-env for kimi, -no-transition-notify), writes launch.json
+// subdirectory, kimi-k3-env wrapper for kimi, {command} --dangerously-skip-permissions wrapper for agy, -no-transition-notify), writes launch.json
 // (writeLaunchRecord) once started/queued or on timeout, prints reportMissingIDs (stdout), reportWriteOverlap and, except for agy, reportDenied (stderr),
 // checks the worktree HEAD matches Base (MISMATCH names the cleanup commands with `-p`), and handles queued agy
 // launches (resend line only).
@@ -164,10 +164,7 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return refuse("%v", err)
 	}
-	wrapper := filepath.Join(home, ".local", "bin", "ctx-500k") // the maintainer's own script: no file, no wrapper
-	if !repo.FileExists(wrapper) {
-		wrapper = ""
-	}
+	wrapper := ""
 	if harness == "kimi" {
 		if flagModel != "" && flagModel != "k3-256k" {
 			return refuse("kimi runs k3-256k, not %q", flagModel)
@@ -256,7 +253,7 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 	argv = append(argv, "-model", model, "-effort", effort, "-no-transition-notify", "-json")
 	if agy { // agent-deck never sees agy's composer behind a wrapper: a -message-file launch waits out its timeout
 		argv = []string{"launch", "-c", "antigravity", "-t", id, "-w", "task/" + id, "-location", "subdirectory",
-			"-wrapper", strings.TrimSpace(wrapper + " {command} --dangerously-skip-permissions"), "-model", model, "-no-wait", "-no-transition-notify", "-json"}
+			"-wrapper", "{command} --dangerously-skip-permissions", "-model", model, "-no-wait", "-no-transition-notify", "-json"}
 	}
 	// one nesting level: a launch from a sub-session names that session's parent, else completion events reach nobody
 	if cur, err := deck.Run(".", deck.DeckArgs(profile, "session", "current", "--json")...); err == nil {
