@@ -9,7 +9,9 @@ import (
 	"github.com/greenclaw/horde/internal/testkit"
 )
 
-const skeletonLine = "report.json is the unfilled skeleton: fill it (status, summary), then run horde report check; " + fillLine
+func skeletonLine(taskDir string) string {
+	return "report.json is the unfilled skeleton: fill it (status, summary), then run horde report check " + taskDir + "; " + fillLine
+}
 
 const fillLine = "fill: status one of success|partial_success|blocked|failed; success means that every Done-when line holds on the last commit and every stage of the executor is done; otherwise the status is partial_success and deviations names what does not hold or was not run"
 
@@ -83,7 +85,7 @@ func TestUnfilledSkeletonIsOneLine(t *testing.T) {
 		t.Fatal(out)
 	}
 	code, out := checkReport(t, taskDir)
-	if code != 1 || strings.TrimSpace(out) != skeletonLine {
+	if code != 1 || strings.TrimSpace(out) != skeletonLine(taskDir) {
 		t.Errorf("want exactly the skeleton line; got %d:\n%s", code, out)
 	}
 }
@@ -93,7 +95,7 @@ func TestStopSaysSkeletonInOneLine(t *testing.T) {
 	horde(t, "report", "new", taskDir)
 	_, out := hookRun(t, "stop", testkit.StopEvent(mainDir, testkit.ExecTranscript(t, mainDir), testkit.Claim, nil))
 	d, reason := decision(t, out)
-	if d != "block" || !strings.Contains(reason, skeletonLine) || strings.Contains(reason, "summary: ") {
+	if d != "block" || !strings.Contains(reason, skeletonLine(taskDir)) || strings.Contains(reason, "summary: ") {
 		t.Errorf("reason: %s", reason)
 	}
 }

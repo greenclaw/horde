@@ -331,12 +331,12 @@ func ReportProblems(dir string) []string {
 	}
 	r, ok := v.(map[string]any)
 	if !ok {
-		return []string{fmt.Sprintf(`report.json: expected an object, got %s; run "horde report new" for the skeleton`, typeName(v))}
+		return []string{fmt.Sprintf(`report.json: expected an object, got %s; remove %s, then run "horde report new %s" for the skeleton`, typeName(v), path, dir)}
 	}
 	if skel, typeErr := checkSkeleton(r); typeErr != "" {
 		return []string{typeErr}
 	} else if skel { // the untouched skeleton: one line, not one per empty field
-		return []string{"report.json is the unfilled skeleton: fill it (status, summary), then run horde report check; " + fillHint()}
+		return []string{fmt.Sprintf("report.json is the unfilled skeleton: fill it (status, summary), then run horde report check %s; %s", dir, fillHint())}
 	}
 	p := schemaProblems(r)
 	if id, ok := r["task_id"].(string); ok && id != filepath.Base(dir) {
