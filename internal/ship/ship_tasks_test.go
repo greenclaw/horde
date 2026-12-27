@@ -197,8 +197,9 @@ func runShip(args ...string) (int, string, string) {
 	return code, stdout.String(), stderr.String()
 }
 
-// Case 1 (#34): Ctrl-C (signal) while gh pr create runs and fails exits 130 with "interrupted" and deletes the pushed integration branch.
-func TestShipTasksSignalDuringPRCreateFailureExits130AndDeletesBranch(t *testing.T) {
+// Case 1 (#34, updated for FIX-SHIP2 round 3): Ctrl-C (signal) while gh pr create runs and fails exits 130 with the
+// unified unknown-PR message and keeps the pushed integration branch on origin so an un-listed PR is never closed.
+func TestShipTasksSignalDuringPRCreateFailureExits130AndKeepsBranch(t *testing.T) {
 	r := newShipTasksRig(t, "echo DONE")
 	a, b := r.task("A", "a1.txt", "a\n"), r.task("B", "b1.txt", "b\n")
 	t.Setenv("FAKE_KILL_FAIL", strconv.Itoa(os.Getpid()))
@@ -207,20 +208,44 @@ func TestShipTasksSignalDuringPRCreateFailureExits130AndDeletesBranch(t *testing
 	if code != 130 {
 		t.Errorf("exit = %d, want 130\nstdout: %s\nstderr: %s", code, stdout, stderr)
 	}
-	if !strings.Contains(stderr, "interrupted") || !strings.Contains(stderr, "was pushed and deleted again; no pull request was listed") {
-		t.Errorf("stderr = %q, want interrupted + deleted + none listed message", stderr)
+	if !strings.Contains(stderr, "interrupted") || !strings.Contains(stderr, "look on GitHub whether a pull request for it is open before you go on") {
+		t.Errorf("stderr = %q, want interrupted + unified unknown-PR message", stderr)
 	}
-	if strings.Contains(stderr, "is pushed but the pull request was not opened") {
-		t.Errorf("stderr should not report exit-1 push error on signal: %q", stderr)
+	if strings.Contains(stderr, "was pushed and deleted again") {
+		t.Errorf("stderr should not claim branch was deleted: %q", stderr)
 	}
-	if got := r.originRef("refs/heads/integration/*"); got != "" {
-		t.Errorf("integration branch left on origin: %s", got)
+	if got := r.originRef("refs/heads/integration/*"); got == "" {
+		t.Errorf("integration branch was deleted from origin")
 	}
 	if got := testkit.Git(t, r.main, "branch", "--list", "integration/*"); got != "" {
 		t.Errorf("local integration branch left: %s", got)
 	}
 	if list := testkit.Git(t, r.main, "worktree", "list"); len(strings.Split(list, "\n")) != 4 {
 		t.Errorf("want 4 worktrees:\n%s", list)
+	}
+}
+
+func TestShipTasksSignalDuringOpenPRAfterCreateFailKeepsBothReasons(t *testing.T) {
+	r := newShipTasksRig(t, "echo DONE")
+	a, b := r.task("A", "a1.txt", "a\n"), r.task("B", "b1.txt", "b\n")
+	t.Setenv("FAKE_CREATE_FAIL_AFTER_OPEN", "1")
+	ghOverride := "if [ \"$1 $2\" = \"pr list\" ] && [ -e \"$FAKE/create_ran\" ]; then\n" +
+		"  kill -TERM " + strconv.Itoa(os.Getpid()) + "; echo 'network error' >&2; exit 1\n" +
+		"fi\n" + shipTasksFakeGH
+	testkit.Executable(t, filepath.Join(r.bin, "gh"), "#!/bin/sh\n"+ghOverride)
+
+	code, stdout, stderr := runShip("--tasks", a.dir, b.dir)
+	if code != 130 {
+		t.Fatalf("exit=%d stdout=%q stderr=%q (want exit 130)", code, stdout, stderr)
+	}
+	branch := strings.TrimSpace(testkit.Read(t, filepath.Join(r.fake, "pr7.branch")))
+	for _, want := range []string{"interrupted", branch + " is on origin (", "EOF", "network error", "look on GitHub whether a pull request for it is open before you go on"} {
+		if !strings.Contains(stderr, want) {
+			t.Fatalf("stderr missing %q:\n%s", want, stderr)
+		}
+	}
+	if got := r.originRef("refs/heads/" + branch); got == "" {
+		t.Fatalf("integration branch %s was deleted from origin", branch)
 	}
 }
 
