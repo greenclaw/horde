@@ -672,6 +672,18 @@ func TestLaunchWithoutWorktreePathNamesTheList(t *testing.T) {
 	}
 }
 
+func TestLaunchDuplicateSessionMarksOwnerNoteForDispatcher(t *testing.T) {
+	f, main, task := launchRepo(t)
+	testkit.Write(t, filepath.Join(f.dir, "rows.json"), `[{"id":"x-2","title":"T1","status":"waiting"}]`)
+	t.Setenv(beckRepoEnv, main)
+	var out, errb bytes.Buffer
+	code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb)
+	want := "launch: refused session T1 exists (state waiting): agent-deck -p personal session stop T1; agent-deck -p personal remove T1 (a dispatcher cannot run this: ask the owner to run it)"
+	if code != 1 || !strings.Contains(errb.String(), want) {
+		t.Fatalf("exit %d: want %q\ngot: %s%s", code, want, out.String(), errb.String())
+	}
+}
+
 func TestLaunchRefusesAnExistingSessionTitle(t *testing.T) {
 	for _, state := range []string{"running", "waiting", "idle", "stopped", "error", "archived"} {
 		t.Run(state, func(t *testing.T) {

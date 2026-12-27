@@ -366,13 +366,13 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 		if executor.RunSend([]string{dir, launchPath}, stdout, io.MultiWriter(stderr, &sendErr)) != 0 {
 			if strings.Contains(sendErr.String(), "WAS delivered") {
 				fmt.Fprintf(stderr, "launch: session %s started, its task line WAS delivered, but its row is missing from sends.jsonl; "+
-					"look at it (agent-deck -p %s session output %s) and do not run horde send again before checking; "+
+					"look at it (horde status %s) and do not run horde send again before checking; "+
 					"or clean up: agent-deck -p %s session stop %s; agent-deck -p %s remove %s; git -C %s worktree remove %s%s%s\n",
-					out.ID, profile, out.ID, profile, out.ID, profile, out.ID, main, out.Path, ownerNote(), cleanup)
+					out.ID, dir, profile, out.ID, profile, out.ID, main, out.Path, ownerNote(), cleanup)
 			} else {
-				fmt.Fprintf(stderr, "launch: session %s started, its task line is not proven delivered: look at it (agent-deck -p %s session output %s); "+
+				fmt.Fprintf(stderr, "launch: session %s started, its task line is not proven delivered: look at it (horde status %s); "+
 					"if the line is not there, run horde send --anyway %s launch.txt; or clean up: agent-deck -p %s session stop %s; agent-deck -p %s remove %s; git -C %s worktree remove %s%s%s\n",
-					out.ID, profile, out.ID, dir, profile, out.ID, profile, out.ID, main, out.Path, ownerNote(), cleanup)
+					out.ID, dir, dir, profile, out.ID, profile, out.ID, main, out.Path, ownerNote(), cleanup)
 			}
 			return 1
 		}
@@ -384,10 +384,10 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 		if out.Path == "" {
 			remove = fmt.Sprintf("git -C %s worktree list; git -C %s worktree remove <that worktree>", main, main)
 		}
-		fmt.Fprintf(stderr, "launch: session %s started, its task line is not proven delivered (%s): look at it (agent-deck -p %s session output %s); "+
+		fmt.Fprintf(stderr, "launch: session %s started, its task line is not proven delivered (%s): look at it (horde status %s); "+
 			"if it stands at an empty prompt and nothing comes, stop and remove it (agent-deck -p %s session stop %s; agent-deck -p %s remove %s; %s%s%s) and launch again; "+
 			"otherwise run horde send %s launch.txt (safe in every case: when the line stands in the transcript already it sends nothing and only switches transition records on)\n",
-			out.ID, reason, profile, out.ID, profile, out.ID, profile, out.ID, remove, ownerNote(), cleanup, dir)
+			out.ID, reason, dir, profile, out.ID, profile, out.ID, remove, ownerNote(), cleanup, dir)
 		return 1
 	}
 	// waitForLaunchLine proved the line stands in the session's transcript
@@ -617,7 +617,7 @@ func existingSession(profile, id string) string {
 	}
 	for _, r := range rows {
 		if r.Title == id {
-			return fmt.Sprintf("session %s exists (state %s): agent-deck -p %s session stop %s; agent-deck -p %s remove %s", id, r.Status, profile, id, profile, id)
+			return fmt.Sprintf("session %s exists (state %s): agent-deck -p %s session stop %s; agent-deck -p %s remove %s%s", id, r.Status, profile, id, profile, id, ownerNote())
 		}
 	}
 	return ""

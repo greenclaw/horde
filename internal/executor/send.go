@@ -242,8 +242,8 @@ func runSend(args []string, stdout, stderr io.Writer, allowBusy bool) int {
 				if os.Getenv("HORDE_BECK_REPO") != "" {
 					wtRemove += " (a dispatcher cannot run this: ask the owner to run it)"
 				}
-				wayOut := fmt.Sprintf("look at it (agent-deck -p %s session output %s); if it stands at an empty prompt and nothing comes, stop and remove it (agent-deck -p %s session stop %s; agent-deck -p %s remove %s; %s) and launch again",
-					sess.Profile, sess.ID, sess.Profile, sess.ID, sess.Profile, sess.ID, wtRemove)
+				wayOut := fmt.Sprintf("look at it (horde status %s); if it stands at an empty prompt and nothing comes, stop and remove it (agent-deck -p %s session stop %s; agent-deck -p %s remove %s; %s) and launch again",
+					dir, sess.Profile, sess.ID, sess.Profile, sess.ID, wtRemove)
 				switch {
 				case trErr != nil:
 					refused = true
@@ -741,8 +741,8 @@ func agyUnprovenLaunchRefusal(dir, file string, sess deck.DeckSession) string {
 	if lastResult == "" {
 		return ""
 	}
-	return fmt.Sprintf("an earlier send of the task line to this session is not proven (%s): look at the session (agent-deck -p %s session output %s); if the line is not there, run horde send --anyway %s launch.txt",
-		lastResult, sess.Profile, sess.ID, dir)
+	return fmt.Sprintf("an earlier send of the task line to this session is not proven (%s): look at the session (horde status %s); if the line is not there, run horde send --anyway %s launch.txt",
+		lastResult, dir, dir)
 }
 
 // isClaudeOrKimiLaunch reports whether launch.txt must pass the Claude transcript check before sending.

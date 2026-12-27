@@ -206,7 +206,7 @@ func spawnWoke(s beckRow) string {
 	if at == "" {
 		return ""
 	}
-	return fmt.Sprintf("; horde spawn woke it at %s, so this order may have reached it already: read agent-deck -p %s session output %s first", at, s.profile, s.ID)
+	return fmt.Sprintf("; horde spawn woke it at %s, so this order may have reached it already: read agent-deck -p %s session output %s first%s", at, s.profile, s.ID, ownerNote())
 }
 
 // spawnExisting is horde spawn where the beck's session exists already. Two matching sessions are refused. A live one is

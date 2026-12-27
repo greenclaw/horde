@@ -374,8 +374,8 @@ func TestAdoptAfterLaunchArrivedDoesNotSuggestClear(t *testing.T) {
 	if _, err := os.Stat(r.transcript); err != nil {
 		t.Fatalf("transcript not written by fake send: %v", err)
 	}
-	if !strings.Contains(out, "agent-deck -p default session output ad-1") {
-		t.Errorf("first run did not warn to check session output with -p:\n%s", out)
+	if !strings.Contains(out, "horde status "+r.task) {
+		t.Errorf("first run did not warn to check horde status:\n%s", out)
 	}
 
 	t.Setenv("FAKE_SEND_BLOCK", "")

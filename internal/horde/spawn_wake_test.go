@@ -331,6 +331,11 @@ func TestSpawnWakeKilledWhileWaiting(t *testing.T) {
 	if code := run([]string{"spawn", main, "--message-file", msg}, &out, &errb); code != 1 || !strings.Contains(out.String(), "woke it at ") || !strings.Contains(out.String(), "session output d-1") {
 		t.Errorf("exit %d: %s", code, out.String())
 	}
+	t.Setenv(beckRepoEnv, t.TempDir())
+	out.Reset()
+	if code := run([]string{"spawn", main, "--message-file", msg}, &out, &errb); code != 1 || !strings.Contains(out.String(), "agent-deck -p personal session output d-1 first (a dispatcher cannot run this: ask the owner to run it)") {
+		t.Errorf("dispatcher spawnWoke exit %d: %s", code, out.String())
+	}
 	log := filepath.Join(os.Getenv("HORDE_HOME"), "beck", "log.jsonl")
 	testkit.Write(t, log, strings.ReplaceAll(testkit.Read(t, log), time.Now().Format("2006-"), "2001-"))
 	out.Reset()

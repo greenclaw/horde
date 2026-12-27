@@ -247,7 +247,7 @@ func runAdopt(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	if err := adoptSend(tp, target.ID, launch); err != nil {
-		return refuse("%v; parent is already set; check whether the launch message arrived (agent-deck -p %s session output %s) before adopting again", err, tp, target.ID)
+		return refuse("%v; parent is already set; check whether the launch message arrived (horde status %s) before adopting again", err, task)
 	}
 	fmt.Fprintln(stdout, "adopt: launch sent")
 	reportMissingIDs("adopt", main, briefPath, brief.Base, stdout, stdout)
