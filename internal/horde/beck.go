@@ -667,12 +667,7 @@ func beckLog(main, event, session, title string) error {
 
 // beckAppend appends one JSON row to <dir>/log.jsonl.
 func beckAppend(dir string, row []byte) error {
-	f, err := os.OpenFile(filepath.Join(dir, "log.jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
-	if err != nil {
-		return err
-	}
-	_, err = f.Write(append(row, '\n'))
-	return errors.Join(err, f.Close())
+	return repo.AppendLine(filepath.Join(dir, "log.jsonl"), append(row, '\n'))
 }
 
 // beckSessions are the repository's dispatcher sessions: every dispatcher title (<repo>-dispatcher and each
@@ -1021,7 +1016,8 @@ func beckRestrict(s deck.DeckSession, p beckPlan) error {
 // by --name or --session): on sets --settings and the role text, off clears both (agent-deck session set), then a live
 // session force-restarts and its conversation continues. It exits 1 without flipping when no session matches, except --on
 // without --session and --name while no dispatcher session exists, which flips the key on, writes an on log row with an
-// empty session, notes that no session was restricted, and names `horde dispatcher <dir>`.
+// empty session, notes that no session was restricted, and names `horde dispatcher <dir>`. A session that could not be
+// set or restarted is named, the others are still switched, the profile stays flipped, and the exit code is 1.
 func beckSwitch(main string, on bool, id, part string, force bool, stdout io.Writer, fail func(string, ...any) int) int {
 	event, value := "off", "off"
 	var p beckPlan
@@ -1063,6 +1059,7 @@ func beckSwitch(main string, on bool, id, part string, force bool, stdout io.Wri
 		fmt.Fprintf(stdout, "dispatcher: %s is on; no dispatcher session was restricted (no dispatcher session titled %s or %s-<part>-dispatcher in %s); start one: horde dispatcher %s\n", key, beckTitle(main, ""), filepath.Base(main), main, beckQuote(main))
 		return 0
 	}
+	code := 0
 	for _, s := range sessions {
 		live, lerr := d.Live(s)
 		var err error
@@ -1076,11 +1073,14 @@ func beckSwitch(main string, on bool, id, part string, force bool, stdout io.Wri
 		}
 		if err != nil {
 			fmt.Fprintf(stdout, "dispatcher: session %s (%s): %v; set extra-args and instructions-file and restart it by hand\n", s.ID, s.Title, err)
+			code = 1
 			continue
 		}
-		beckLog(main, event, s.ID, s.Title)
+		if err := beckLog(main, event, s.ID, s.Title); err != nil { // the on row is the owner's consent for horde spawn
+			fmt.Fprintf(stdout, "dispatcher: log row not written: %v\n", err)
+		}
 		fmt.Fprintf(stdout, "dispatcher: session %s (%s) %s", s.ID, s.Title, map[bool]string{true: "restricted", false: "unrestricted"}[on])
 		fmt.Fprintln(stdout, map[bool]string{true: ", restarted", false: ", not running: takes effect at its next start"}[live])
 	}
-	return 0
+	return code
 }
