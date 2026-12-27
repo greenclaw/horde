@@ -561,6 +561,23 @@ type ShipRecord struct {
 	Proof      string            `json:"proof,omitempty"` // no pull request: how horde done proved the merge, or the base Ship command merge merged into
 }
 
+// closedRefusal returns the refusal reason when taskDir holds closed.json, "" otherwise.
+func closedRefusal(taskDir string) string {
+	path := filepath.Join(taskDir, "closed.json")
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return ""
+	}
+	if err != nil {
+		return fmt.Sprintf("the task is closed (closed.json unreadable: %v); remove %s to make it shippable again", err, path)
+	}
+	var c struct{ Reason string }
+	if err := json.Unmarshal(data, &c); err == nil && strings.TrimSpace(c.Reason) != "" {
+		return fmt.Sprintf("the task is closed (%s); remove %s to make it shippable again", repo.OneLine(strings.TrimSpace(c.Reason), 200), path)
+	}
+	return fmt.Sprintf("the task is closed (closed.json exists); remove %s to make it shippable again", path)
+}
+
 // preShip runs every pre-ship check that needs no pull request and returns all their refusal reasons, in order, with
 // the number of checks run; profile, when given, adds the check that it names a ship command. The checks that need the
 // pull request head run after it, in RunShip.
@@ -573,6 +590,7 @@ func preShip(taskDir, profile string, stderr io.Writer) (sc report.StopCheck, su
 	}
 	accepted := false // a stop check that does not accept the work names no accepted head for the review check
 	all := []func() []string{
+		func() []string { return one(closedRefusal(taskDir)) },
 		func() []string {
 			var problems []string
 			sc, problems = report.AcceptCheck(taskDir)
@@ -811,8 +829,12 @@ func shipPR(args []string, base string, stdout, stderr io.Writer) int {
 		}
 		printLines(stdout, "", notes)
 	}
-	var env []string
+	var env, taskDirs []string
 	if !noTask { // a project's script reads the lead checks' records as $HORDE_TASK_DIR/preship/<check>.json
+		if why := closedRefusal(taskDir); why != "" {
+			return notAccepted(stdout, why)
+		}
+		taskDirs = []string{taskDir}
 		env = []string{"HORDE_TASK_DIR=" + taskDir, "HORDE_HEAD=" + sc.Head}
 		if !headOff { // else the lead commits work after sc.Head that no carried check saw
 			if err := gate.CarryLeadChecks(taskDir, main, sc.Head, PostAcceptPaths(profilePath)); err != nil {
@@ -820,7 +842,7 @@ func shipPR(args []string, base string, stdout, stderr io.Writer) int {
 			}
 		}
 	}
-	rec, out := runShipCommand(main, command, base, pr, head, stdout, stderr, env...)
+	rec, out := runShipCommand(main, command, base, pr, head, stdout, stderr, taskDirs, env...)
 	rec.PostAccept, rec.Waited = postAccept, waited
 	code := rec.Exit
 	path := filepath.Join(taskDir, "ship.json")
@@ -856,7 +878,7 @@ func shipPR(args []string, base string, stdout, stderr io.Writer) int {
 // runShipCommand runs the profile's ship command for pr in the main checkout and returns its record; out holds a DONE
 // line that the caller releases after its cleanup. env is added to its environment (a task's HORDE_TASK_DIR and HORDE_HEAD).
 // The reserved pr-merge runs in this process (mergePR); base is the branch it may merge into.
-func runShipCommand(main, command, base string, pr int, head string, stdout, stderr io.Writer, env ...string) (rec ShipRecord, out *holdDone) {
+func runShipCommand(main, command, base string, pr int, head string, stdout, stderr io.Writer, taskDirs []string, env ...string) (rec ShipRecord, out *holdDone) {
 	command = strings.ReplaceAll(command, "{pr}", strconv.Itoa(pr))
 	last := &lastLine{}
 	out = &holdDone{w: stdout}
@@ -864,7 +886,7 @@ func runShipCommand(main, command, base string, pr int, head string, stdout, std
 	started := time.Now()
 	code := 0
 	if command == prMergeCommand {
-		code = mergePR(main, base, pr, head, both)
+		code = mergePR(main, base, pr, head, both, taskDirs...)
 	} else {
 		cmd := exec.Command(Shell, "-c", command)
 		cmd.Dir = main

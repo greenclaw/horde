@@ -64,6 +64,9 @@ func reservedCommand(arg string) string {
 // mergeReady is what Ship command merge needs before it merges t's tip: no origin remote, the brief's Base checked out
 // and clean in the main checkout with no merge in progress, and a clean executor tree; "" when all hold.
 func mergeReady(t shipTask, stderr io.Writer) string {
+	if why := closedRefusal(t.dir); why != "" {
+		return why
+	}
 	// with an origin, horde done proves the merge against origin/<base>, which a local merge never reaches
 	switch origin, err := hasOrigin(t.main); {
 	case err != nil:

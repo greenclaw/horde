@@ -623,3 +623,22 @@ func TestPRMergeLeadChecksAfterABaseMerge(t *testing.T) {
 		t.Errorf("merges %q", r.merges())
 	}
 }
+
+// A task closed while pr-merge waits for checks must not be merged.
+func TestPRMergeRefusesClosedDuringWait(t *testing.T) {
+	r := newPRMergeRig(t)
+	testkit.Git(t, r.main, "push", "-q", "origin", "task/A")
+	testkit.Git(t, r.origin, "update-ref", "refs/pull/7/head", r.a.head)
+	r.set(files{"pr7.branch": "task/A", "pr7.base": "main", "pr7.title": "t"})
+	closedPath := filepath.Join(r.a.dir, "closed.json")
+	origSleep := ShipSleep
+	t.Cleanup(func() { ShipSleep = origSleep })
+	ShipSleep = func(d time.Duration) {
+		origSleep(d)
+		testkit.Write(t, closedPath, `{"reason":"closed during checks"}`)
+	}
+	code, stdout, stderr := runShip("--keep", r.a.dir, "7")
+	if code == 0 || len(r.merges()) > 0 || !strings.Contains(stdout, "closed during checks") || !strings.Contains(stdout, "remove "+closedPath) {
+		t.Fatalf("pr-merge merged a task closed during wait (code=%d merges=%q stdout=%q stderr=%q)", code, r.merges(), stdout, stderr)
+	}
+}

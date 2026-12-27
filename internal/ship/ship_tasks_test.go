@@ -699,3 +699,44 @@ func TestShipTasksMergedPR(t *testing.T) {
 		}
 	})
 }
+
+// A closed task (closed.json) is refused by preShip, --tasks, and right before the ship command runs.
+func TestShipRefusesClosedTask(t *testing.T) {
+	t.Run("check and tasks", func(t *testing.T) {
+		r := newShipTasksRig(t, "echo DONE")
+		a := r.task("A", "a1.txt", "a\n")
+		b := r.task("B", "b1.txt", "b\n")
+		closedPath := filepath.Join(a.dir, "closed.json")
+		testkit.Write(t, closedPath, `{"reason":"superseded by C"}`)
+
+		for _, args := range [][]string{{"--check", a.dir}, {"--tasks", a.dir, b.dir}, {"--tasks", b.dir, a.dir}} {
+			code, stdout, stderr := runShip(args...)
+			if code != 1 || !strings.Contains(stdout, "superseded by C") || !strings.Contains(stdout, "remove "+closedPath) {
+				t.Fatalf("%v: exit=%d stdout=%q stderr=%q (want exit 1 naming reason and removal)", args, code, stdout, stderr)
+			}
+		}
+	})
+
+	t.Run("closed during gh pr view", func(t *testing.T) {
+		marker := filepath.Join(t.TempDir(), "shipped.marker")
+		r := newShipTasksRig(t, "sh -c 'echo ran > "+marker+"; echo DONE'")
+		a := r.task("A", "a1.txt", "a\n")
+		testkit.Git(t, r.main, "push", "-q", "origin", "task/A")
+		testkit.Write(t, filepath.Join(r.fake, "pr7.branch"), "task/A")
+		testkit.Write(t, filepath.Join(r.fake, "pr7.base"), "main")
+		testkit.Write(t, filepath.Join(r.fake, "pr7.title"), "task A")
+		closedPath := filepath.Join(a.dir, "closed.json")
+		ghOverride := strings.Replace(shipTasksFakeGH,
+			`title,body)`,
+			`title,body) printf '{"reason":"abandoned"}' > "$CLOSED_PATH";`,
+			1,
+		)
+		t.Setenv("CLOSED_PATH", closedPath)
+		testkit.Executable(t, filepath.Join(r.bin, "gh"), "#!/bin/sh\n"+ghOverride)
+
+		code, stdout, stderr := runShip("--keep", a.dir, "7")
+		if _, err := os.Stat(marker); code != 1 || err == nil || !strings.Contains(stdout, "abandoned") || !strings.Contains(stdout, "remove "+closedPath) {
+			t.Fatalf("ship ran on a task closed during gh pr view (exit=%d ran=%v stdout=%q stderr=%q)", code, err == nil, stdout, stderr)
+		}
+	})
+}
