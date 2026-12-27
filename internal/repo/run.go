@@ -46,6 +46,14 @@ func DoneRunFor(timeout time.Duration, env []string, dir, name string, args ...s
 	return strings.TrimRight(string(out), "\n"), err
 }
 
+// ShellWord quotes s for a copyable shell command line when it is empty or holds anything but plain path characters.
+func ShellWord(s string) string {
+	if s != "" && strings.Trim(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/._-+=@:,") == "" {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
 // SamePath reports whether two paths name the same place; a path that no longer exists is resolved through its parent.
 func SamePath(a, b string) bool {
 	x, errA := os.Stat(a)
