@@ -2,6 +2,7 @@ package mail
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -75,7 +76,7 @@ func Status(profile, id string) (deck.SendState, error) {
 						return deck.SendState{State: "landed", LandedAt: fresh.Taken, Settled: true}, nil
 					}
 				}
-				return deck.SendState{}, uerr
+				return deck.SendState{}, fmt.Errorf("agent-deck says failed (%s), not recorded: %w", dst.Reason, uerr)
 			}
 			if updated.Taken != "" {
 				return deck.SendState{State: "landed", LandedAt: updated.Taken, Settled: true}, nil

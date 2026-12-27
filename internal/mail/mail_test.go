@@ -1045,6 +1045,7 @@ func TestUpdateLetterSerializesConcurrentUpdates(t *testing.T) {
 			<-frameSeen
 			select {
 			case rerr := <-ringDone:
+				ringDone <- rerr // put back so the caller's read after RunMail never blocks
 				t.Errorf("Ring finished updateLetter while runRead held the lock (err=%v)", rerr)
 			case <-time.After(300 * time.Millisecond):
 			}
@@ -1311,10 +1312,16 @@ func TestCrossSessionInboundChecksWorktreeAndRepoRoot(t *testing.T) {
 	if crossSessionInboundAccepted(badSub) {
 		t.Fatalf("crossSessionInboundAccepted(%s) = true, want false (malformed .git file)", badSub)
 	}
+	// Case 3b: missing gitdir target with no hold in the worktree itself must still fail closed.
+	missingWt := t.TempDir()
+	missingSub := filepath.Join(missingWt, "sub")
+	if err := os.MkdirAll(missingSub, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	missingGitDir := filepath.Join(t.TempDir(), "missing-admin-dir")
-	testkit.Write(t, filepath.Join(badGit, ".git"), "gitdir: "+missingGitDir+"\n")
-	if crossSessionInboundAccepted(badSub) {
-		t.Fatalf("crossSessionInboundAccepted(%s) = true, want false (missing gitdir target)", badSub)
+	testkit.Write(t, filepath.Join(missingWt, ".git"), "gitdir: "+missingGitDir+"\n")
+	if crossSessionInboundAccepted(missingSub) {
+		t.Fatalf("crossSessionInboundAccepted(%s) = true, want false (missing gitdir target)", missingSub)
 	}
 	if os.Geteuid() != 0 {
 		if err := os.Chmod(filepath.Join(badGit, ".git"), 0); err != nil {
@@ -1371,8 +1378,9 @@ func TestStatusReturnsErrorWhenFailedRungUpdateTimesOut(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if st, serr := Status(l.Profile, l.ID); serr == nil {
-		t.Fatalf("Status = %+v with nil error, want lock timeout error", st)
+	st, serr := Status(l.Profile, l.ID)
+	if serr == nil || !strings.Contains(serr.Error(), "composer_blocked") {
+		t.Fatalf("Status = (%+v, %v), want error naming composer_blocked", st, serr)
 	}
 	if got, _ := ResolveRow(l.ID, "submitted", time.Now().UTC()); got != "submitted" {
 		t.Fatalf("ResolveRow = %q, want %q", got, "submitted")
