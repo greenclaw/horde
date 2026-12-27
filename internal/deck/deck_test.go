@@ -165,3 +165,20 @@ func TestListAllPopulatesTool(t *testing.T) {
 		t.Fatalf("got %+v, want tools claude and antigravity", rows)
 	}
 }
+
+func TestTransitionNotifyOnMarksOwnerForDispatcher(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Executable(t, filepath.Join(bin, "agent-deck"), "#!/bin/sh\necho 'boom' >&2\nexit 1\n")
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("HORDE_BECK_REPO", dir)
+
+	err := TransitionNotifyOn("personal", "new-1", "T1")
+	want := "; the owner runs agent-deck -p personal session set-transition-notify new-1 on"
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("TransitionNotifyOn err = %v, want substring %q", err, want)
+	}
+}

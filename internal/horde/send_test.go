@@ -1497,7 +1497,7 @@ func TestSendLaunchChecksTranscriptFirst(t *testing.T) {
 		if code != 1 || len(r.sends()) != 0 || !strings.Contains(errOut, "transcript cannot be found") {
 			t.Fatalf("exit %d, sends %q: %q %q", code, r.sends(), out, errOut)
 		}
-		for _, w := range []string{"agent-deck -p personal session output sess-1", "agent-deck -p personal session stop sess-1", "agent-deck -p personal remove sess-1", "git -C " + mainDir + " worktree remove " + r.worktree, "launch again"} {
+		for _, w := range []string{"horde status " + r.taskDir, "agent-deck -p personal session stop sess-1", "agent-deck -p personal remove sess-1", "git -C " + mainDir + " worktree remove " + r.worktree, "launch again"} {
 			if !strings.Contains(errOut, w) {
 				t.Errorf("stderr lacks %q:\n%s", w, errOut)
 			}
@@ -1537,4 +1537,19 @@ func TestSendLaunchChecksTranscriptFirst(t *testing.T) {
 			t.Fatalf("exit %d, sends %q: %q %q", code, r.sends(), out, errOut)
 		}
 	})
+}
+
+func TestSendWayOutUsesHordeStatusInsteadOfSessionOutput(t *testing.T) {
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	t.Setenv(beckRepoEnv, "/some/repo")
+	r := newSendRig(t, "claude")
+	testkit.Write(t, filepath.Join(r.taskDir, "launch.txt"), "Task SD-1: implement.\n")
+	row := map[string]string{"id": "sess-1", "tool": "claude", "status": "waiting", "status_source": "live", "tmux_session": "tm-1", "claude_session_id": "cid-missing"}
+	bp, _ := json.Marshal([]map[string]string{row})
+	testkit.Write(t, filepath.Join(r.fake, "profile.json"), string(bp))
+	r.looked(0)
+	code, _, errOut := r.send(r.taskDir, "launch.txt")
+	if code != 1 || !strings.Contains(errOut, "horde status "+r.taskDir) || strings.Contains(errOut, "session output") {
+		t.Fatalf("exit %d: want horde status and no session output:\n%s", code, errOut)
+	}
 }

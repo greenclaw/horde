@@ -375,7 +375,7 @@ func TestAdoptAfterLaunchArrivedDoesNotSuggestClear(t *testing.T) {
 		t.Fatalf("transcript not written by fake send: %v", err)
 	}
 	if !strings.Contains(out, "agent-deck -p default session output ad-1") {
-		t.Errorf("first run did not warn to check session output with -p:\n%s", out)
+		t.Errorf("first run for non-task-branch session did not warn with session output:\n%s", out)
 	}
 
 	t.Setenv("FAKE_SEND_BLOCK", "")
@@ -390,5 +390,30 @@ func TestAdoptAfterLaunchArrivedDoesNotSuggestClear(t *testing.T) {
 		if !strings.Contains(out2, want) {
 			t.Errorf("second run missing %q:\n%s", want, out2)
 		}
+	}
+}
+
+func TestAdoptSendTimeoutUsesHordeStatusForTaskWorktree(t *testing.T) {
+	r := newAdoptRig(t)
+	mainDir := filepath.Dir(filepath.Dir(filepath.Dir(r.task)))
+	wt := filepath.Join(t.TempDir(), "wt-T1")
+	testkit.Git(t, mainDir, "worktree", "add", "-q", wt, "-b", "feature/task/T1")
+	r.targetPath = wt
+	r.session("ad-1", "claude", "default")
+	bin := filepath.Join(filepath.Dir(r.fake), "bin")
+	fakeDeck := filepath.Join(bin, "agent-deck")
+	script := testkit.Read(t, fakeDeck)
+	oldLine := `[ -z "$FAKE_SEND_BLOCK" ] || exec sleep 30`
+	newLine := `if [ -n "$FAKE_SEND_BLOCK" ]; then exec sleep 30; fi`
+	testkit.Executable(t, fakeDeck, strings.Replace(script, oldLine, newLine, 1))
+
+	old := adoptSendTimeout
+	adoptSendTimeout = 2 * time.Second
+	t.Cleanup(func() { adoptSendTimeout = old })
+	t.Setenv("FAKE_SEND_BLOCK", "1")
+
+	code, out := horde(t, "adopt", r.task, "worker")
+	if code != 1 || !strings.Contains(out, "horde status "+r.task) || strings.Contains(out, "session output") {
+		t.Fatalf("expected horde status for task-branch worktree (exit %d):\n%s", code, out)
 	}
 }

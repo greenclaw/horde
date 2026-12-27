@@ -334,7 +334,7 @@ func watchTick(main string, say, warn func(string, ...any)) error {
 			openAll = append(openAll, re.event)
 		}
 		state.prune(openAll, erroredTasks, erroredRepos, repoErr != nil)
-		// ex- and ow- events are not in allOpen: a done claim on one stops its offer too
+		// ex- and ow- events are not in allOpen
 		var notices []watchEvent
 		for _, ee := range execs {
 			notices = append(notices, ee.event)
@@ -348,6 +348,9 @@ func watchTick(main string, say, warn func(string, ...any)) error {
 			warn("reading claims for executor and owner notices: %v", cerr)
 		}
 		maps.Copy(claims, nc)
+		// re-read feedback and reminder claims separately so a failing ex-/ow- claim cannot leave a finished event offered
+		maps.Copy(claims, readFreshClaims(dir, events, warn, "reading claims for feedback and reminder events"))
+		events = slices.DeleteFunc(events, func(e watchEvent) bool { return claims[e.id].DoneAt != nil })
 		err = offerAll(main, events, claims, execs, owners, releases, wd, &state, say, warn)
 	} else {
 		state.prune(allOpen, nil, erroredRepos, repoErr != nil)
@@ -677,9 +680,38 @@ func claimBeforeFailedShip(ee execEvent, state *watchState, say func(string, ...
 	return true
 }
 
+// readFreshClaims re-reads claims for events, falling back to per-event reads if the batch fails on one claim file.
+func readFreshClaims(dir string, events []watchEvent, warn func(string, ...any), label string) map[string]takeClaim {
+	if len(events) == 0 {
+		return nil
+	}
+	if c, err := readClaims(dir, events); err == nil {
+		return c
+	} else if len(events) == 1 {
+		warn("%s: %v", label, err)
+		return nil
+	}
+	// If the claims directory itself cannot be created/locked, avoid repeating the same error per event.
+	if fi, err := os.Stat(filepath.Join(dir, "claims")); err == nil && !fi.IsDir() {
+		warn("%s: %s is not a directory", label, filepath.Join(dir, "claims"))
+		return nil
+	}
+	out := map[string]takeClaim{}
+	for _, e := range events {
+		c, err := readClaims(dir, []watchEvent{e})
+		if err != nil {
+			warn("%s (%s): %v", label, e.id, err)
+			continue
+		}
+		maps.Copy(out, c)
+	}
+	return out
+}
+
 // offerAll sends every due recipient one message combining feedback/reminder events (for main's live leads) and
 // executor events (for each task's brief lead, or fallback to that task repo's live leads), and records the sends.
 func offerAll(main string, open []watchEvent, claims map[string]takeClaim, execs []execEvent, owners []ownerEvent, releases []releaseEvent, wd *watchDeck, state *watchState, say, warn func(string, ...any)) error {
+	claimsDir, _ := repo.DataDir()
 	var order []deck.DeckSession
 	bySession := map[string][]watchEvent{}
 	taskByID := map[string]string{}
@@ -889,6 +921,15 @@ func offerAll(main string, open []watchEvent, claims map[string]takeClaim, execs
 			groups = append(groups, sendGroup{events: fresh})
 		}
 		for _, grp := range groups {
+			if claimsDir != "" {
+				fresh := readFreshClaims(claimsDir, grp.events, warn, "reading claims before send")
+				grp.events = slices.DeleteFunc(grp.events, func(e watchEvent) bool {
+					return fresh[e.id].DoneAt != nil
+				})
+				if len(grp.events) == 0 {
+					continue
+				}
+			}
 			ids := make([]string, len(grp.events))
 			whys := make([]string, len(grp.events))
 			for i, e := range grp.events {

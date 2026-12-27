@@ -1,9 +1,13 @@
 package report
 
 import (
+	"bytes"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/greenclaw/horde/internal/testkit"
 )
 
 func TestResolveTaskMissingPathNamedAsGiven(t *testing.T) {
@@ -41,5 +45,38 @@ func TestIsSkeleton(t *testing.T) {
 				t.Errorf("IsSkeleton(%v) = %v, want %v", tc.r, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestReportNonObjectAndSkeletonNameTaskDir(t *testing.T) {
+	_, taskDir := testkit.TaskFixture(t)
+	reportPath := filepath.Join(taskDir, "report.json")
+	testkit.Write(t, reportPath, "[]\n")
+
+	var out, errOut bytes.Buffer
+	if code := RunReport([]string{"check", taskDir}, strings.NewReader(""), &out, &errOut); code == 0 {
+		t.Fatalf("expected check to refuse array report.json")
+	}
+	wantNonObj := `remove ` + reportPath + `, then run "horde report new ` + taskDir + `"`
+	if !strings.Contains(out.String(), wantNonObj) {
+		t.Errorf("non-object check output = %q, want substring %q", out.String(), wantNonObj)
+	}
+
+	if err := os.Remove(reportPath); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	errOut.Reset()
+	if code := RunReport([]string{"new", taskDir}, strings.NewReader(""), &out, &errOut); code != 0 {
+		t.Fatalf("report new failed (%d): %s %s", code, out.String(), errOut.String())
+	}
+	out.Reset()
+	errOut.Reset()
+	if code := RunReport([]string{"check", taskDir}, strings.NewReader(""), &out, &errOut); code == 0 {
+		t.Fatalf("expected check to refuse unfilled skeleton")
+	}
+	wantSkel := `then run horde report check ` + taskDir + `;`
+	if !strings.Contains(out.String(), wantSkel) {
+		t.Errorf("skeleton check output = %q, want substring %q", out.String(), wantSkel)
 	}
 }

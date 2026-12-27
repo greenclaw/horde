@@ -331,6 +331,11 @@ func TestSpawnWakeKilledWhileWaiting(t *testing.T) {
 	if code := run([]string{"spawn", main, "--message-file", msg}, &out, &errb); code != 1 || !strings.Contains(out.String(), "woke it at ") || !strings.Contains(out.String(), "session output d-1") {
 		t.Errorf("exit %d: %s", code, out.String())
 	}
+	t.Setenv(beckRepoEnv, t.TempDir())
+	out.Reset()
+	if code := run([]string{"spawn", main, "--message-file", msg}, &out, &errb); code != 1 || !strings.Contains(out.String(), "agent-deck -p personal session output d-1 first (a dispatcher cannot run this: ask the owner to run it)") {
+		t.Errorf("dispatcher spawnWoke exit %d: %s", code, out.String())
+	}
 	log := filepath.Join(os.Getenv("HORDE_HOME"), "beck", "log.jsonl")
 	testkit.Write(t, log, strings.ReplaceAll(testkit.Read(t, log), time.Now().Format("2006-"), "2001-"))
 	out.Reset()
@@ -349,6 +354,20 @@ func TestDispatcherStartNamesTheRestart(t *testing.T) {
 		if code != 1 || has != want || len(f.changes()) != 0 {
 			t.Errorf("%s: exit %d: %s", status, code, out.String())
 		}
+	}
+}
+
+func TestSpawnMailRingHasNoOwnerNoteForDispatcher(t *testing.T) {
+	f, main, msg, _, _ := wakeSpawn(t, "-dispatcher", "stopped")
+	testkit.Write(t, filepath.Join(f.dir, "start.json"), `{"success":true,"id":"d-1","status":"queued"}`)
+	t.Setenv(beckRepoEnv, t.TempDir())
+	var out, errb bytes.Buffer
+	code := run([]string{"spawn", main, "--message-file", msg}, &out, &errb)
+	if code != 1 || !strings.Contains(out.String(), "horde mail ring ") {
+		t.Fatalf("exit %d: stdout=%q stderr=%q", code, out.String(), errb.String())
+	}
+	if strings.Contains(out.String(), "a dispatcher cannot run this") {
+		t.Fatalf("spawn falsely told dispatcher it cannot run horde mail ring: %q", out.String())
 	}
 }
 

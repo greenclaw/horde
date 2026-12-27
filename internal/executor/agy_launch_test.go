@@ -220,7 +220,7 @@ func TestAgyLaunchResendGuard(t *testing.T) {
 		}
 		for _, want := range []string{
 			"an earlier send of the task line to this session is not proven",
-			"agent-deck -p personal session output sess-1",
+			"horde status " + r.taskDir,
 			"horde send --anyway " + r.taskDir + " launch.txt",
 		} {
 			if !strings.Contains(said2, want) {
