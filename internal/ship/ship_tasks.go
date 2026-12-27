@@ -306,16 +306,19 @@ func pushAndOpen(main, branch, base, title, body string, stop func(wait bool) bo
 		return pr, nil
 	}
 	if _, err := repo.DoneRun(main, "gh", "pr", "create", "--base", base, "--head", branch, "--title", title, "--body", body); err != nil {
-		if stop != nil && stop(true) { // Ctrl-C also kills gh, and its error is not the cause
-			pr, perr := openPR(main, branch, base)
-			switch {
-			case perr != nil:
+		interrupted := stop != nil && stop(true) // Ctrl-C also kills gh, and its error is not the cause
+		pr, perr := openPR(main, branch, base)
+		if pr > 0 && perr == nil {
+			return pr, nil // GitHub already opened the pull request before gh failed
+		}
+		if interrupted {
+			if perr != nil {
 				return 0, errStoppedAfterCreate{perr}
-			case pr > 0:
-				return pr, nil // GitHub already opened the pull request before the signal
-			default:
-				return 0, errStoppedNoneListed
 			}
+			return 0, errStoppedNoneListed
+		}
+		if perr != nil {
+			return 0, fmt.Errorf("%s is pushed and gh pr create failed (%w); checking whether a pull request was opened failed too: %w", branch, err, perr)
 		}
 		return 0, fmt.Errorf("%s is pushed but the pull request was not opened: %w", branch, err)
 	}

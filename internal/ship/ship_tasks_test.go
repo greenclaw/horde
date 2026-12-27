@@ -51,6 +51,10 @@ case "$1 $2" in
     kill -TERM "$FAKE_KILL_AFTER_OPEN"
     exit 1
   fi
+  if [ -n "$FAKE_CREATE_FAIL_AFTER_OPEN" ]; then
+    echo 'Post "https://api.github.com/graphql": EOF' >&2
+    exit 1
+  fi
   echo "https://example.invalid/pull/$n" ;;
 "pr view") n=$3; br=$(cat "$FAKE/pr$n.branch")
   case "$5" in
@@ -100,6 +104,7 @@ func newShipTasksRig(t *testing.T, shipCmd string, extraProfile ...string) *ship
 	t.Setenv("ORIGIN", r.origin)
 	t.Setenv("FAKE_KILL_FAIL", "")
 	t.Setenv("FAKE_KILL_AFTER_OPEN", "")
+	t.Setenv("FAKE_CREATE_FAIL_AFTER_OPEN", "")
 	t.Setenv("FAKE_PR_LIST_FAIL_AFTER_CREATE", "")
 	for _, k := range []string{"GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"} {
 		t.Setenv(k, "t")
@@ -457,5 +462,37 @@ func TestFetchOriginBranchUnwrapsExitError(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "git fetch origin missing:") || !strings.Contains(err.Error(), "couldn't find remote ref missing") {
 		t.Fatalf("unexpected error text: %v", err)
+	}
+}
+
+func TestShipTasksPRCreateFailAfterOpenReturnsPR(t *testing.T) {
+	r := newShipTasksRig(t, "echo DONE")
+	a, b := r.task("A", "a1.txt", "a\n"), r.task("B", "b1.txt", "b\n")
+	t.Setenv("FAKE_CREATE_FAIL_AFTER_OPEN", "1")
+
+	code, stdout, stderr := runShip("--tasks", a.dir, b.dir)
+	if code != 0 || !strings.Contains(stdout, "integration pull request pr:#7 at ") {
+		t.Fatalf("exit=%d stdout=%q stderr=%q (want exit 0 with integration pull request pr:#7)", code, stdout, stderr)
+	}
+	if _, err := os.Stat(filepath.Join(r.fake, "pr8.branch")); err == nil {
+		t.Fatalf("opened duplicate PR #8")
+	}
+}
+
+func TestShipTasksPRCreateAndOpenPRBothFailNamesBoth(t *testing.T) {
+	r := newShipTasksRig(t, "echo DONE")
+	a, b := r.task("A", "a1.txt", "a\n"), r.task("B", "b1.txt", "b\n")
+	t.Setenv("FAKE_CREATE_FAIL_AFTER_OPEN", "1")
+	t.Setenv("FAKE_PR_LIST_FAIL_AFTER_CREATE", "1")
+
+	code, stdout, stderr := runShip("--tasks", a.dir, b.dir)
+	if code != 1 {
+		t.Fatalf("exit=%d stdout=%q stderr=%q (want exit 1)", code, stdout, stderr)
+	}
+	branch := strings.TrimSpace(testkit.Read(t, filepath.Join(r.fake, "pr7.branch")))
+	for _, want := range []string{branch, "EOF", "network error"} {
+		if !strings.Contains(stderr, want) {
+			t.Fatalf("stderr missing %q:\n%s", want, stderr)
+		}
 	}
 }
