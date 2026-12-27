@@ -880,8 +880,8 @@ func unusable(args []string, stdout string) string {
 }
 
 // waitForChecks polls until the checks are green (0) or returns the exit code of the failure; the whole wait has one
-// deadline. As in waitForMergeable, CONFLICTING counts only for head and when it is read twice; for another head it is
-// no answer yet, as UNKNOWN.
+// deadline. As in waitForMergeable, CONFLICTING counts only for head and when it is read twice; for another head it
+// counts as an unreadable answer, so green is not accepted and five in a row end the wait with GH UNREACHABLE (exit 3).
 func waitForChecks(pr, repo, head string, out io.Writer) int {
 	limit := 30 * time.Minute
 	if s, err := strconv.Atoi(os.Getenv("SHIP_WAIT_SECONDS")); err == nil && s > 0 {
@@ -909,7 +909,7 @@ func waitForChecks(pr, repo, head string, out io.Writer) int {
 			}
 			viewOK = false
 		}
-		if viewOK && view.Mergeable != "UNKNOWN" && view.Mergeable != "CONFLICTING" {
+		if viewOK && view.Mergeable != "UNKNOWN" {
 			conflicts = 0
 		}
 		o, e, _ := run("gh", checksArgs(pr, repo)...)
