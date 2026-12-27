@@ -1378,22 +1378,20 @@ func (c transcriptContext) tokens() (int, bool) {
 }
 
 func readSessionContext(sess deck.DeckSession, meta StatusProfileRow) (transcriptContext, error) {
-	trPath := meta.TranscriptPath
-	if trPath == "" && sess.Claude != "" {
-		home, _ := os.UserHomeDir()
-		if home != "" {
-			matches, _ := filepath.Glob(filepath.Join(home, ".claude", "projects", "*", sess.Claude+".jsonl"))
-			if len(matches) > 0 {
-				trPath = matches[0]
-			}
-		}
+	claudeID := sess.Claude
+	if claudeID == "" {
+		claudeID = meta.Claude
+	}
+	trPath, _, err := LaunchTranscript(meta.TranscriptPath, claudeID)
+	if err != nil {
+		return transcriptContext{}, err
 	}
 	if trPath == "" {
 		return transcriptContext{}, errors.New("transcript path is unknown")
 	}
 	var c transcriptContext
 	boundaryAt := ""
-	err := repo.EachLine(trPath, make([]byte, 1<<20), func(line []byte) bool {
+	err = repo.EachLine(trPath, make([]byte, 1<<20), func(line []byte) bool {
 		call := bytes.Contains(line, []byte(`"assistant"`)) && bytes.Contains(line, []byte(`"usage"`))
 		if !call && !bytes.Contains(line, []byte(`"compact_boundary"`)) {
 			return true
