@@ -37,7 +37,7 @@ type PreshipRecord struct {
 	Check   string `json:"check"`
 	Result  string `json:"result"` // pass or fail
 	Head    string `json:"head"`
-	MadeOn  string `json:"made_on,omitempty"` // the head the check ran on, when horde ship moved the pass to Head or it ran on a regenerated merge or Post-accept tip of Head
+	MadeOn  string `json:"made_on,omitempty"` // the head the check ran on (set on every pass recorded by horde gate --record, and when horde ship moves a pass to Head)
 	Started string `json:"started,omitempty"` // the head the check began on (--started); for the reader, no rule reads it
 	File    string `json:"file"`              // the lead's notes, absolute
 	SHA256  string `json:"sha256"`
@@ -125,7 +125,11 @@ func leadCheckOnHead(tree, check string, rec PreshipRecord, claimed, head string
 	if rec.Head == head || rec.Head != "" && rec.Head == claimed && (merged || rec.Result == "pass" && (rec.MadeOn == head || rec.MadeOn == "" && recordedAfter(tree, head, rec.TS))) {
 		return true, false
 	}
-	carried = passCarries(tree, check, rec, claimed, globs)
+	carryTo := head
+	if merged {
+		carryTo = claimed // a base merge is not Post-accept-only: check the commits up to the accepted head
+	}
+	carried = passCarries(tree, check, rec, carryTo, globs)
 	return carried, carried
 }
 
@@ -385,7 +389,7 @@ func runRecord(args []string, stdout, stderr io.Writer) int {
 	// the claimed head, the HORDE_HEAD a ship command reads it by; the gate carries it to the merge or the tip.
 	at, err := repo.GitOut("-C", sc.Tree, "rev-parse", "HEAD")
 	moved, head := err != nil || at != sc.Head, sc.Head
-	madeOn := "" // the regenerated merge or Post-accept tip the check ran on, so equal-second timestamps never confuse it with an older pass on the claimed head
+	madeOn := "" // the head a pass ran on (claimed head, Post-accept tip or regenerated merge), so it never stands for a later docs tip
 	regen, next := "", "wait for its claim, then check that head"
 	profile, perr := os.ReadFile(filepath.Join(dir, "..", "..", "profile.md"))
 	if perr != nil && !errors.Is(perr, os.ErrNotExist) {
@@ -396,8 +400,6 @@ func runRecord(args []string, stdout, stderr io.Writer) int {
 		moved = postAcceptTip(sc, globs) != at
 		if !moved && result == "fail" {
 			head = at // a fail on the tip is the tip's, so the gate sends it; a pass stays on the claimed head (HORDE_HEAD)
-		} else if !moved {
-			madeOn = at
 		}
 	}
 	if moved && err == nil {
@@ -414,6 +416,9 @@ func runRecord(args []string, stdout, stderr io.Writer) int {
 	}
 	if moved {
 		return refuse("the executor's tree %s is not at the claimed head %.7s (%s)%s: %s", sc.Tree, sc.Head, cmpOr(at, err), regen, next)
+	}
+	if result == "pass" {
+		madeOn = at
 	}
 	started, err := startedAt(sc.Tree, args[5])
 	if err != nil {

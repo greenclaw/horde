@@ -145,6 +145,45 @@ func TestGatePostAcceptLeadCheckSameSecondOnTip(t *testing.T) {
 	}
 }
 
+// A smoke pass recorded on a first post-accept tip carries over to a second docs-only tip on top.
+func TestGatePostAcceptSmokePassOnTipCarriesToNextTip(t *testing.T) {
+	r, _, _ := postAcceptRigWith(t, "Lead checks before ship: smoke\n", nil, "docs/a.md")
+	tip1 := testkit.Git(t, r.worktree, "rev-parse", "HEAD")
+	notes := filepath.Join(t.TempDir(), "smoke.md")
+	testkit.Write(t, notes, "smoke ok\n")
+	var b strings.Builder
+	if code := RunGate([]string{"--record", "smoke", r.taskDir, "pass", notes, "--started", tip1}, strings.NewReader(""), &b, &b); code != 0 {
+		t.Fatalf("record on tip1: %d %s", code, b.String())
+	}
+	testkit.Write(t, filepath.Join(r.worktree, "docs", "b.md"), "b\n")
+	testkit.Git(t, r.worktree, "add", "docs/b.md")
+	testkit.Git(t, r.worktree, "commit", "-q", "-m", "docs: second")
+	b.Reset()
+	code := RunGate([]string{r.taskDir}, strings.NewReader(""), &b, &b)
+	if code != 0 || !strings.Contains(b.String(), "lead check smoke: carried over from "+tip1[:7]+" (later commits touch only Post-accept paths)") {
+		t.Fatalf("smoke pass on tip1 did not carry to tip2: %d %s", code, b.String())
+	}
+}
+
+// A docs pass recorded on the claimed head sets made_on to that head, so a later docs tip with an earlier committer
+// date (clock skew or backdated commit) is still refused.
+func TestGatePostAcceptDocsPassOnClaimedBackdatedTip(t *testing.T) {
+	past := time.Now().UTC().Add(-time.Hour).Truncate(time.Second).Format(time.RFC3339)
+	_, out, code := postAcceptRigWith(t, "Lead checks before ship: docs\n", func(r *minorRig) {
+		if code, out := recordDocs(t, r); code != 0 {
+			t.Fatalf("record: %d %s", code, out)
+		}
+		if got := testkit.Read(t, filepath.Join(r.taskDir, "preship", "docs.json")); !strings.Contains(got, `"made_on": "`+r.headSHA+`"`) {
+			t.Fatalf("pass on claimed head lacks made_on %s: %s", r.headSHA, got)
+		}
+		t.Setenv("GIT_COMMITTER_DATE", past)
+		t.Setenv("GIT_AUTHOR_DATE", past)
+	}, "docs/a.md")
+	if code != 3 || !strings.Contains(out, "lead check docs on ") {
+		t.Fatalf("docs pass on claimed head counted for backdated tip: %d %s", code, out)
+	}
+}
+
 // After the lead's docs commit, horde gate --record still records on the claimed head, and the gate takes it.
 func TestGatePostAcceptLeadCheckRecordedAfter(t *testing.T) {
 	r, out, code := postAcceptRigWith(t, "Lead checks before ship: docs\n", nil, "docs/a.md")
