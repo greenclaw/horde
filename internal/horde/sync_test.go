@@ -68,7 +68,7 @@ func TestSyncRefuses(t *testing.T) {
 		name, want string
 		prep       func(t *testing.T, mainDir string)
 	}{
-		{"dirty tracked file", "tracked files are changed", func(t *testing.T, m string) {
+		{"dirty tracked file", ":  M a.txt", func(t *testing.T, m string) {
 			testkit.Write(t, filepath.Join(m, "a.txt"), "dirty\n")
 		}},
 		{"another branch", "not on origin's default branch main", func(t *testing.T, m string) {
@@ -164,6 +164,36 @@ func TestSyncSandboxedNewPath(t *testing.T) {
 	}
 	if got := testkit.Read(t, filepath.Join(mainDir, "a.txt")); got != "a\n" {
 		t.Errorf("a.txt = %q", got)
+	}
+}
+
+func TestSyncRefusesUnwritableLeadingSpace(t *testing.T) {
+	mainDir, _ := testkit.Repo(t)
+	base := filepath.Dir(mainDir)
+	origin, other := filepath.Join(base, "origin.git"), filepath.Join(base, "other")
+	spaced := " notes.md"
+	testkit.Write(t, filepath.Join(mainDir, spaced), "v1\n")
+	testkit.Git(t, mainDir, "add", "--", spaced)
+	testkit.Git(t, mainDir, "commit", "-q", "-m", "spaced")
+	testkit.Git(t, base, "clone", "-q", "--bare", mainDir, origin)
+	testkit.Git(t, mainDir, "remote", "add", "origin", origin)
+	testkit.Git(t, base, "clone", "-q", origin, other)
+	testkit.Write(t, filepath.Join(other, spaced), "v2\n")
+	testkit.Git(t, other, "add", "--", spaced)
+	testkit.Git(t, other, "commit", "-q", "-m", "update spaced")
+	testkit.Git(t, other, "push", "-q", "origin", "main")
+	if err := os.Chmod(filepath.Join(mainDir, spaced), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(filepath.Join(mainDir, spaced), 0o644) })
+
+	head := testkit.Git(t, mainDir, "rev-parse", "HEAD")
+	code, out := runSyncCmd(t, mainDir)
+	if code != 1 || !strings.Contains(out, "cannot write "+spaced) {
+		t.Fatalf("exit %d, want 1 naming %q: %s", code, "cannot write "+spaced, out)
+	}
+	if h := testkit.Git(t, mainDir, "rev-parse", "HEAD"); h != head {
+		t.Errorf("HEAD moved to %s", h)
 	}
 }
 

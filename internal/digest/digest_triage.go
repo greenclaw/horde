@@ -194,10 +194,7 @@ func runTriage(stdout, stderr io.Writer) int {
 	home, _ := os.UserHomeDir()
 	logf := func(format string, a ...any) {
 		line := time.Now().Format(time.RFC3339) + " digest: " + fmt.Sprintf(format, a...) + "\n"
-		if f, err := os.OpenFile(filepath.Join(dir, "digest.log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
-			_, _ = f.WriteString(line)
-			_ = f.Close()
-		}
+		_ = repo.AppendLine(filepath.Join(dir, "digest.log"), []byte(line))
 		fmt.Fprint(stderr, "horde: "+line)
 	}
 	hide := workPathRe(home)
@@ -238,14 +235,29 @@ func runTriage(stdout, stderr io.Writer) int {
 	}
 	var dg, dgErr bytes.Buffer
 	args := []string{"--side", "personal", "--prompt", "--since", since.Format(time.RFC3339Nano), "--until", until.Format(time.RFC3339Nano)}
-	if code := RunDigest(args, &dg, &dgErr); code != 0 {
+	code, empty := runDigest(args, &dg, &dgErr)
+	if code != 0 {
 		return failed(fmt.Sprintf("digest exit %d: %s", code, clip(hide, dgErr.String(), 200)))
 	}
 	prompt := dg.String()
-	if strings.Contains(prompt, "no new signals for") && !strings.Contains(prompt, "## ") {
-		_ = repo.WriteAtomic(seenPath, []byte(until.Format(time.RFC3339Nano)+"\n"))
+	if empty {
+		if err := repo.WriteAtomic(seenPath, []byte(until.Format(time.RFC3339Nano)+"\n")); err != nil {
+			return failed(err.Error())
+		}
 		_ = os.Remove(flag)
-		logf("no new signals since %s; no claude run", since.Format(time.RFC3339))
+		note := windowNote
+		if raw := strings.TrimSpace(dgErr.String()); raw != "" {
+			var lines []string
+			for _, l := range strings.Split(raw, "\n") {
+				if l = strings.TrimPrefix(l, "horde: "); l != "" {
+					lines = append(lines, l)
+				}
+			}
+			if len(lines) > 0 {
+				note += " (" + strings.Join(lines, "; ") + ")"
+			}
+		}
+		logf("no new signals since %s%s; no claude run", since.Format(time.RFC3339), note)
 		return 0
 	}
 	premise := digest{} // before the claude run: the state the digest has just shown

@@ -263,6 +263,11 @@ func readSeen(path string) (t time.Time, ok bool, err error) {
 }
 
 func RunDigest(args []string, stdout, stderr io.Writer) int {
+	code, _ := runDigest(args, stdout, stderr)
+	return code
+}
+
+func runDigest(args []string, stdout, stderr io.Writer) (code int, empty bool) {
 	fs := flag.NewFlagSet("digest", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	side := fs.String("side", "", "")
@@ -274,14 +279,14 @@ func RunDigest(args []string, stdout, stderr io.Writer) int {
 	premise := fs.String("premise-state", "", "")
 	triage := fs.Bool("triage", false, "")
 	plist := fs.Bool("plist", false, "")
-	usage := func(why string) int {
+	usage := func(why string) (int, bool) {
 		fmt.Fprintf(stderr, "horde: %s\n%s\n", why, digestUsage)
-		return 64
+		return 64, false
 	}
 	switch err := fs.Parse(args); {
 	case errors.Is(err, flag.ErrHelp):
 		fmt.Fprintln(stdout, digestUsage)
-		return 0
+		return 0, false
 	case err != nil:
 		return usage(err.Error())
 	case fs.NArg() > 0:
@@ -303,13 +308,13 @@ func RunDigest(args []string, stdout, stderr io.Writer) int {
 		text, err := digestPlist()
 		if err != nil {
 			fmt.Fprintln(stderr, "horde:", err)
-			return 1
+			return 1, false
 		}
 		fmt.Fprint(stdout, text)
-		return 0
+		return 0, false
 	}
 	if *triage {
-		return runTriage(stdout, stderr)
+		return runTriage(stdout, stderr), false
 	}
 	d := &digest{Side: *side, Until: time.Now(), Premise: []premiseRule{}, Groups: map[string]*group{},
 		Feedback: []feedbackKind{}, BriefFindings: []briefFinding{}, Lessons: []lesson{}, Rounds: []roundsRow{}, Notes: []string{}}
@@ -324,9 +329,9 @@ func RunDigest(args []string, stdout, stderr io.Writer) int {
 			return usage("--since: " + err.Error())
 		}
 	}
-	fail := func(err error) int {
+	fail := func(err error) (int, bool) {
 		fmt.Fprintln(stderr, "horde:", err)
-		return 1
+		return 1, false
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -389,7 +394,7 @@ func RunDigest(args []string, stdout, stderr io.Writer) int {
 		if moveMark {
 			fmt.Fprintln(stderr, "horde: the digest is incomplete, so", seenPath, "was not moved")
 		}
-		return 1
+		return 1, false
 	}
 	if moveMark {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -399,5 +404,5 @@ func RunDigest(args []string, stdout, stderr io.Writer) int {
 			return fail(err)
 		}
 	}
-	return 0
+	return 0, d.empty()
 }
