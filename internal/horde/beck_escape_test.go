@@ -147,6 +147,30 @@ func TestBeckEscapeDotDotPrefixedShipScriptRefuses(t *testing.T) {
 	}
 }
 
+// The main checkout named in another letter case is still the main checkout where the file system says so (macOS).
+func TestBeckEscapeOtherLetterCaseShipScriptRefuses(t *testing.T) {
+	newBeckFake(t)
+	main := escapeRepo(t, "", "docs/ship.sh")
+	other := filepath.Join(filepath.Dir(main), strings.ToUpper(filepath.Base(main)))
+	testkit.Write(t, filepath.Join(main, ".horde", "profile.md"), beckOn+"Ship command: "+other+"/docs/ship.sh\n")
+	_, serr := os.Stat(other)
+	if _, err := beckPrepare(main, false, false); (serr == nil) != (err != nil && strings.Contains(err.Error(), "Ship command names")) {
+		t.Errorf("%s is the main checkout: %v; err = %v", other, serr == nil, err)
+	}
+}
+
+// A script that does not exist yet, under a closed link to an open directory: the dispatcher could create it.
+func TestBeckEscapeMissingShipScriptUnderLinkRefuses(t *testing.T) {
+	newBeckFake(t)
+	main := escapeRepo(t, beckOn+"Ship command: backend/link/new.sh\n")
+	if err := os.Symlink(filepath.Join(main, "docs"), filepath.Join(main, "backend", "link")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := beckPrepare(main, false, false); err == nil || !strings.Contains(err.Error(), "docs/new.sh") {
+		t.Errorf("err = %v, want a refusal that names docs/new.sh", err)
+	}
+}
+
 func TestBeckEscapeImplicitAndWorktreeTokens(t *testing.T) {
 	newBeckFake(t)
 	// make reads the Makefile without naming it: an Open Makefile refuses

@@ -390,7 +390,7 @@ func beckCovered(rel string, deny []string) bool {
 
 // beckInside are the paths inside main (relative, slash-separated) a command token names: the token as written and,
 // symlinks resolved, what it points to (a writable link could be pointed elsewhere, a writable target rewritten). A
-// missing path counts as written when path says the token is one (the beck could create it before horde runs it).
+// missing path counts when isPath says the token is one (the beck could create it before horde runs it).
 func beckInside(main, tok string, isPath bool) []string {
 	p := tok
 	if strings.HasPrefix(p, "~/") {
@@ -406,12 +406,20 @@ func beckInside(main, tok string, isPath bool) []string {
 		if !isPath || !errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
-		cands = cands[:1]
 	}
 	var out []string
 	for _, c := range cands {
-		rel, err := filepath.Rel(main, c)
-		if err == nil && rel != "." && filepath.IsLocal(rel) && !slices.Contains(out, filepath.ToSlash(rel)) {
+		// by file identity, since macOS takes main in any letter case; the outermost match, so a link back to main stays named
+		rel := "."
+		for d := c; ; d = filepath.Dir(d) {
+			if repo.SamePath(main, d) {
+				rel, _ = filepath.Rel(d, c)
+			}
+			if d == filepath.Dir(d) {
+				break
+			}
+		}
+		if rel != "." && !slices.Contains(out, filepath.ToSlash(rel)) {
 			out = append(out, filepath.ToSlash(rel))
 		}
 	}
