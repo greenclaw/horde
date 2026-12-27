@@ -50,7 +50,7 @@ CLI router, repository setup, dispatcher sandbox, owner consent windows, cross-p
 - `horde launch --harness agy` checks `executor.AgyModelCheck`, trusts the worktree in `~/.gemini/antigravity-cli/settings.json` before branch creation, launches without `-message-file`, and sends `launch.txt` via `executor.RunSend` after the HEAD check (typed by tmux, proven by agy's own record).
 - `horde adopt` refuses cross-profile targets and `--profile` differing from the lead's profile; every target command and refusal output names the target's `-p` profile.
 - `horde launch` and `horde adopt` print `reportMissingIDs` only after session creation/adoption; `reportWriteOverlap` and `reportDenied` (not for `agy`) go to stderr for `launch` and stdout for `adopt`.
-- `ownerNote` appends a dispatcher-only note when `HORDE_BECK_REPO` is set: `launch` uses it on `git worktree` cleanup commands, `spawn` on its `horde mail ring <id>` repeat command (`beckExcluded` includes `horde mail *`).
+- `ownerNote` appends a dispatcher-only note when `HORDE_BECK_REPO` is set: `launch` uses it on cleanup chains and `existingSession`, and `spawn` uses it on `spawnWoke`'s `agent-deck -p ... session output` hint (`horde mail ring <id>` is open to dispatchers since `beckExcluded` includes `horde mail *`).
 
 ## Tests
 

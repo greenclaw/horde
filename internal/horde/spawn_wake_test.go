@@ -357,6 +357,20 @@ func TestDispatcherStartNamesTheRestart(t *testing.T) {
 	}
 }
 
+func TestSpawnMailRingHasNoOwnerNoteForDispatcher(t *testing.T) {
+	f, main, msg, _, _ := wakeSpawn(t, "-dispatcher", "stopped")
+	testkit.Write(t, filepath.Join(f.dir, "start.json"), `{"success":true,"id":"d-1","status":"queued"}`)
+	t.Setenv(beckRepoEnv, t.TempDir())
+	var out, errb bytes.Buffer
+	code := run([]string{"spawn", main, "--message-file", msg}, &out, &errb)
+	if code != 1 || !strings.Contains(out.String(), "horde mail ring ") {
+		t.Fatalf("exit %d: stdout=%q stderr=%q", code, out.String(), errb.String())
+	}
+	if strings.Contains(out.String(), "a dispatcher cannot run this") {
+		t.Fatalf("spawn falsely told dispatcher it cannot run horde mail ring: %q", out.String())
+	}
+}
+
 // othersDeny are the Edit deny rules of main's settings that name a path outside main.
 func othersDeny(t *testing.T, main string) ([]string, error) {
 	t.Helper()

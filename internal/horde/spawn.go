@@ -302,13 +302,13 @@ func spawnWake(main string, s beckRow, live bool, text string, opts mail.SendOpt
 	var st struct{ Status string }
 	_ = json.Unmarshal([]byte(out), &st) // the send below is the proof; only a queued start needs this answer
 	if st.Status == "queued" {
-		fmt.Fprintf(stdout, "spawn: session %s (%s) is queued to start: its group is at its session cap; the message was not sent and is not proven delivered; once the session runs, this command sends it, never twice%s: %s\n",
-			s.Title, s.ID, ownerNote(), repeat())
+		fmt.Fprintf(stdout, "spawn: session %s (%s) is queued to start: its group is at its session cap; the message was not sent and is not proven delivered; once the session runs, this command sends it, never twice: %s\n",
+			s.Title, s.ID, repeat())
 		return 1
 	}
 	fmt.Fprintf(stdout, "spawn: %s session %s (%s) with %s\n", verb, s.Title, s.ID, with)
 	// before the wait: a caller killed in it still has the letter id
-	fmt.Fprintf(stdout, "spawn: sending the message, its result follows; only if no result line comes, repeat it with this command (horde tell would send it twice)%s: %s\n", ownerNote(), repeat())
+	fmt.Fprintf(stdout, "spawn: sending the message, its result follows; only if no result line comes, repeat it with this command (horde tell would send it twice): %s\n", repeat())
 	done := make(chan [2]string, 1)
 	go func() {
 		if _, err := mail.Ring(letter.ID); err != nil {
@@ -334,8 +334,8 @@ func spawnWake(main string, s beckRow, live bool, text string, opts mail.SendOpt
 		fmt.Fprintf(stdout, "spawn: %s %s, message delivered\n", map[bool]string{false: "woke", true: "restarted"}[live], s.Title)
 		return 0
 	}
-	fmt.Fprintf(stdout, "spawn: the session was %s, but the message is not proven delivered: %s; the letter waits in the mailbox, this command rings it again and never sends it twice%s: %s%s\n",
-		verb, result[0], ownerNote(), repeat(), result[1])
+	fmt.Fprintf(stdout, "spawn: the session was %s, but the message is not proven delivered: %s; the letter waits in the mailbox, this command rings it again and never sends it twice: %s%s\n",
+		verb, result[0], repeat(), result[1])
 	return 1
 }
 
