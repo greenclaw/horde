@@ -2,6 +2,7 @@ package ship
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -443,5 +444,18 @@ func TestShipBuildSingleBranchFetchSeesMergedTask(t *testing.T) {
 	code := RunShip([]string{"--tasks", a.dir, b.dir}, &out, &errOut)
 	if code != 1 || !strings.Contains(out.String(), "is already in origin/dev, there is nothing to integrate") {
 		t.Fatalf("code=%d stdout=%q stderr=%q", code, out.String(), errOut.String())
+	}
+}
+
+// fetchOriginBranch preserves the underlying *exec.ExitError chain while keeping the short error wording.
+func TestFetchOriginBranchUnwrapsExitError(t *testing.T) {
+	r := newShipTasksRig(t, "echo DONE")
+	err := fetchOriginBranch(NetTimeout, r.main, "missing")
+	var ee *exec.ExitError
+	if err == nil || !errors.As(err, &ee) || ee.ExitCode() != 128 {
+		t.Fatalf("err=%v (want *exec.ExitError with exit code 128)", err)
+	}
+	if !strings.Contains(err.Error(), "git fetch origin missing:") || !strings.Contains(err.Error(), "couldn't find remote ref missing") {
+		t.Fatalf("unexpected error text: %v", err)
 	}
 }

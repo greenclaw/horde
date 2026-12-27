@@ -895,6 +895,14 @@ func btoi(b bool) int {
 	return 0
 }
 
+type fetchError struct {
+	msg string
+	err error
+}
+
+func (e fetchError) Error() string { return e.msg }
+func (e fetchError) Unwrap() error { return e.err }
+
 // fetchOriginBranch fetches origin's branch into refs/remotes/origin/<branch> using an explicit refspec so a
 // single-branch clone or a custom fetch refspec still updates it. Errors keep the wording of `git fetch origin <branch>`.
 func fetchOriginBranch(timeout time.Duration, dir, branch string) error {
@@ -905,7 +913,7 @@ func fetchOriginBranch(timeout time.Duration, dir, branch string) error {
 			msg = "git fetch origin " + branch + ": " + rest
 		}
 		msg = strings.Replace(msg, "couldn't find remote ref refs/heads/"+branch, "couldn't find remote ref "+branch, 1)
-		return errors.New(msg)
+		return fetchError{msg: msg, err: err}
 	}
 	return nil
 }
