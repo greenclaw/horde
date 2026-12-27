@@ -452,16 +452,21 @@ func launchTask(text, main string) (string, bool) {
 	if m == nil {
 		return "", false
 	}
-	re := regexp.MustCompile("Brief:(?:\\s*\\[[^\\]\\n]*\\]\\()?[\\s\"'`*_(<\\[]*((?:(?:/|~/)[^\\n]*?/|[^\\s\"'`*<>()\\[\\]]*/)?\\.horde/tasks/" + regexp.QuoteMeta(m[1]) + "/brief\\.md)")
+	re := regexp.MustCompile("Brief:(?:\\s*\\[[^\\]]*\\]\\()?[\\s\"'`*_(<\\[]*((?:(?:/|~/)[^\\n]*?/|[^\\s\"'`*<>()\\[\\]]*/)?\\.horde/tasks/" + regexp.QuoteMeta(m[1]) + "/brief\\.md)")
+	linkRe := regexp.MustCompile(`^Brief:\s*\[[^\]]*\]\(`)
 	for rest := text; ; {
 		i := strings.Index(rest, "Brief:")
 		if i < 0 {
 			return "", false
 		}
 		seg := rest[i:]
-		rest = seg[len("Brief:"):]
+		skip := len("Brief:")
+		if loc := linkRe.FindStringIndex(seg); loc != nil {
+			skip = loc[1]
+		}
+		rest = seg[skip:]
 		if next := strings.Index(rest, "Brief:"); next >= 0 {
-			seg = seg[:len("Brief:")+next]
+			seg = seg[:skip+next]
 		}
 		b := re.FindStringSubmatch(seg)
 		if b == nil {
@@ -478,9 +483,7 @@ func launchTask(text, main string) (string, bool) {
 		if !filepath.IsAbs(path) {
 			path = filepath.Join(main, path)
 		}
-		if dir, ok := ownTask(filepath.Clean(path), main, m[1]); ok {
-			return dir, true
-		}
+		return ownTask(filepath.Clean(path), main, m[1])
 	}
 }
 

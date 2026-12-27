@@ -197,9 +197,11 @@ func TestStopGaveUpRecordsTreeAndSession(t *testing.T) {
 func TestLaunchTaskPathWithSpace(t *testing.T) {
 	parent := t.TempDir()
 	mainDir := filepath.Join(parent, "my repo")
+	otherDir := filepath.Join(parent, "other")
 	taskDir := filepath.Join(mainDir, ".horde", "tasks", "T1")
 	task2Dir := filepath.Join(mainDir, ".horde", "tasks", "T2")
-	for _, d := range []string{taskDir, task2Dir} {
+	otherTaskDir := filepath.Join(otherDir, ".horde", "tasks", "T1")
+	for _, d := range []string{taskDir, task2Dir, otherTaskDir} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -207,6 +209,7 @@ func TestLaunchTaskPathWithSpace(t *testing.T) {
 	}
 	brief := filepath.Join(taskDir, "brief.md")
 	brief2 := filepath.Join(task2Dir, "brief.md")
+	otherBrief := filepath.Join(otherTaskDir, "brief.md")
 	t.Setenv("HOME", parent)
 	tilde := "~/my repo/.horde/tasks/T1/brief.md"
 
@@ -217,6 +220,9 @@ func TestLaunchTaskPathWithSpace(t *testing.T) {
 	}{
 		{"space in path", "Task T1: implement. Brief: " + brief, true},
 		{"space in markdown link", "Task T1: implement. Brief: [x](" + brief + ")", true},
+		{"newline in link text", "Task T1: implement. Brief: [the\nbrief](" + brief + ")", true},
+		{"Brief: in link text", "Task T1: implement. Brief: [Brief: T1](" + brief + ")", true},
+		{"Brief: in link text then second Brief:", "Task T1: implement. Brief: [Brief: T1](/docs/a.md) Brief: " + brief, true},
 		{"space in quoted path", `Task T1: implement. Brief: "` + brief + `"`, true},
 		{"space in brackets", "Task T1: implement. Brief: [" + brief + "]", true},
 		{"space in underscore emphasis", "Task T1: implement. Brief: _" + brief + "_", true},
@@ -227,6 +233,7 @@ func TestLaunchTaskPathWithSpace(t *testing.T) {
 		{"newline after Brief:", "Task T1: implement. Brief:\n" + brief, true},
 		{"newline inside path after Brief:", "Task T1: implement. Brief: /docs/a.md\n" + brief, false},
 		{"two Brief: labels on one line", "Task T1: implement. Brief: /docs/a.md Brief: " + brief, true},
+		{"other repo T1 then main T1 stops at first match", "Task T1: implement. Brief: " + otherBrief + "\nBrief: " + brief, false},
 		{"two briefs T2 then T1 same line", "Task T1: implement. Brief: " + brief2 + " Context: " + brief, false},
 		{"two briefs T2 line then T1 line", "Task T1: implement. Brief: " + brief2 + "\nBrief: " + brief, true},
 		{"two briefs T1 then T2", "Task T1: implement. Brief: " + brief + "\nBrief: " + brief2, true},
