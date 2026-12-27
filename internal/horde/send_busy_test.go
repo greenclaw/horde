@@ -112,19 +112,15 @@ func TestSendCLIBusyWorkingSession(t *testing.T) {
 	r.looked(0)
 
 	op, oa, oe, ol := executor.SendPollEvery, executor.SendBusyAfter, executor.SendBusyCheckEvery, executor.SendPollLimit
-	executor.SendPollEvery, executor.SendBusyAfter, executor.SendBusyCheckEvery, executor.SendPollLimit = 10*time.Millisecond, 200*time.Millisecond, 50*time.Millisecond, 2*time.Second
+	executor.SendPollEvery, executor.SendBusyAfter, executor.SendBusyCheckEvery, executor.SendPollLimit = 10*time.Millisecond, 200*time.Millisecond, 50*time.Millisecond, time.Hour
 	t.Cleanup(func() {
 		executor.SendPollEvery, executor.SendBusyAfter, executor.SendBusyCheckEvery, executor.SendPollLimit = op, oa, oe, ol
 	})
 
-	start := time.Now()
+	// The long limit is an hour: a send that returns ended by the short one, one that does not is a test timeout.
 	code, out, errOut := r.send(r.taskDir, r.msg)
-	elapsed := time.Since(start)
 	if code != 0 || !strings.Contains(out, want) {
-		t.Fatalf("exit %d, elapsed %s, out=%q err=%q", code, elapsed, out, errOut)
-	}
-	if elapsed >= 1200*time.Millisecond {
-		t.Fatalf("elapsed %s, want early exit before 2s limit", elapsed)
+		t.Fatalf("exit %d, out=%q err=%q", code, out, errOut)
 	}
 	row := r.onlyRow()
 	if row.Result != want || row.Proven() {
