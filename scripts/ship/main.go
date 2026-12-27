@@ -894,17 +894,20 @@ func waitForChecks(pr, repo, head string, out io.Writer) int {
 		// UNKNOWN (still computing) is no conflict; an unreadable mergeable answer counts like unreadable checks,
 		// except that a real failure of the checks still shows
 		view, viewOut, viewOK := mergeable(pr, repo)
-		if viewOK && view.Mergeable == "CONFLICTING" && view.HeadRefOid == head {
-			if conflicts++; conflicts > 1 {
-				return conflicting(pr, view, out)
+		if viewOK && view.Mergeable == "CONFLICTING" {
+			if view.HeadRefOid == head {
+				if conflicts++; conflicts > 1 {
+					return conflicting(pr, view, out)
+				}
+				unknown = 0
+				if now().Sub(start) >= limit {
+					fmt.Fprintln(out, "CHECKS TIMED OUT")
+					return 3
+				}
+				sleep(pollEvery)
+				continue
 			}
-			unknown = 0
-			if now().Sub(start) >= limit {
-				fmt.Fprintln(out, "CHECKS TIMED OUT")
-				return 3
-			}
-			sleep(pollEvery)
-			continue
+			viewOK = false
 		}
 		if viewOK && view.Mergeable != "UNKNOWN" && view.Mergeable != "CONFLICTING" {
 			conflicts = 0

@@ -1140,16 +1140,27 @@ func TestWaitForChecksRequiresTwoConflictsForHead(t *testing.T) {
 	}
 }
 
-// A PR whose head really changed while waiting (CONFLICTING for the new head) is still refused at merge time.
+// A PR whose head really changed while waiting (CONFLICTING for the new head) is refused without merging on unconfirmed checks.
 func TestHeadChangeDuringChecksWaitRefused(t *testing.T) {
 	r := newRig(t)
 	other := strings.Repeat("2", 40)
 	t.Setenv("FAKE_MERGEABLE", "MERGEABLE CONFLICTING")
 	t.Setenv("FAKE_VIEW_HEAD", prHead+" "+other)
-	t.Setenv("FAKE_MERGE_RC", "1")
-	t.Setenv("FAKE_MERGE_ERR", "GraphQL: Head branch was modified. Review and try the merge again.")
-	r.do(2, "MERGE FAILED")
-	if r.count("gh pr merge 7 -R o/r --merge --delete-branch --match-head-commit "+prHead) != 1 {
+	r.do(3, "GH UNREACHABLE")
+	if r.count("gh pr merge") != 0 || r.count("gh pr view 7 -R o/r --json mergeable") != 1+maxFailures {
+		t.Errorf("calls:\n%s", strings.Join(r.calls(), "\n"))
+	}
+}
+
+// Stale CONFLICTING for another head with green checks in the same poll waits for a confirming poll instead of merging on possibly stale checks.
+func TestWaitForChecksStaleConflictDoesNotAcceptGreen(t *testing.T) {
+	r := newRig(t)
+	other := strings.Repeat("2", 40)
+	t.Setenv("FAKE_MERGEABLE", "MERGEABLE CONFLICTING MERGEABLE")
+	t.Setenv("FAKE_VIEW_HEAD", prHead+" "+other+" "+prHead)
+	r.checks(`[{"name":"a","state":"SUCCESS","bucket":"pass"}]`)
+	r.do(0, "DONE")
+	if r.count("gh pr view 7 -R o/r --json mergeable") != 3 || r.count("gh pr merge") != 1 {
 		t.Errorf("calls:\n%s", strings.Join(r.calls(), "\n"))
 	}
 }

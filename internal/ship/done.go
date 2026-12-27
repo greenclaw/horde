@@ -444,7 +444,7 @@ func (l *leftover) deleteBranch(base string, say func(string, ...any)) error {
 			prErr = err
 		}
 	}
-	if ship.PR == 0 || prErr != nil {
+	if ship.PR <= 0 || prErr != nil {
 		var berr error
 		if proof, berr = l.inBase(base, tip); berr != nil && l.head != "" {
 			if origin, oerr := l.hasOrigin(); oerr == nil && origin { // the pull request proof runs only with an origin
@@ -464,6 +464,9 @@ func (l *leftover) deleteBranch(base string, say func(string, ...any)) error {
 		if berr != nil && prErr != nil {
 			err = fmt.Errorf("%w; %w", prErr, berr)
 		} else {
+			if prErr != nil {
+				say("ignoring failed record's pull request (%v): another proof succeeded", prErr)
+			}
 			err = berr
 		}
 	}

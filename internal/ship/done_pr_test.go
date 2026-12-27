@@ -165,7 +165,7 @@ func TestDoneFailedPRFallsThroughToOtherProofs(t *testing.T) {
 	t.Run("failed record merged in base deletes branch", func(t *testing.T) {
 		taskDir, _ := setup(t, false, true)
 		var out, errOut bytes.Buffer
-		if code := RunDone([]string{"--into", "main", taskDir}, &out, &errOut); code != 0 || !strings.Contains(out.String(), "done: ok") {
+		if code := RunDone([]string{"--into", "main", taskDir}, &out, &errOut); code != 0 || !strings.Contains(out.String(), "done: ok") || !strings.Contains(out.String(), `pull request pr:#42 is "CLOSED", not MERGED`) {
 			t.Fatalf("code=%d stdout=%q stderr=%q", code, out.String(), errOut.String())
 		}
 	})
@@ -187,6 +187,18 @@ func TestDoneFailedPRFallsThroughToOtherProofs(t *testing.T) {
 		got := out.String()
 		if code != 1 || !strings.Contains(got, `kept branch feature/task/T-PR: pull request pr:#42 is "CLOSED", not MERGED`+"\n") {
 			t.Fatalf("code=%d stdout=%q stderr=%q", code, got, errOut.String())
+		}
+	})
+
+	t.Run("negative pr still requires base proof", func(t *testing.T) {
+		taskDir, head := setup(t, false, false)
+		testkit.Write(t, filepath.Join(taskDir, "ship.json"), testkit.JsonLine(t, ShipRecord{
+			PR: -1, Command: "echo fail", Exit: 1, LastLine: "failed", OK: false, PRHead: head, Head: head,
+		}))
+		var out, errOut bytes.Buffer
+		code := RunDone([]string{"--into", "main", taskDir}, &out, &errOut)
+		if code != 1 || !strings.Contains(out.String(), head+" is not proven to be in refs/remotes/origin/main") {
+			t.Fatalf("code=%d stdout=%q stderr=%q", code, out.String(), errOut.String())
 		}
 	})
 }
