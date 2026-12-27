@@ -129,6 +129,24 @@ func TestBeckEscapeCommandChecks(t *testing.T) {
 	}
 }
 
+// A name that only begins with two dots (..ship.sh, ..tools/) lies inside the repository; ../ship.sh does not.
+func TestBeckEscapeDotDotPrefixedShipScriptRefuses(t *testing.T) {
+	newBeckFake(t)
+	main := escapeRepo(t, "", "..ship.sh", "..tools/s.sh")
+	for _, script := range []string{"..ship.sh", "..tools/s.sh"} {
+		entry, _, _ := strings.Cut(script, "/")
+		testkit.Write(t, filepath.Join(main, ".horde", "profile.md"), "Beck: on\nCode dirs: backend, *.go\nOpen dirs: docs, .horde, "+entry+"\nShip command: ./"+script+"\n")
+		if _, err := beckPrepare(main, false, false); err == nil || !strings.Contains(err.Error(), "Ship command names") || !strings.Contains(err.Error(), script) {
+			t.Errorf("a writable Ship command %s: err = %v, want a refusal that names it", script, err)
+		}
+	}
+	testkit.Write(t, filepath.Join(filepath.Dir(main), "ship.sh"), "x\n")
+	testkit.Write(t, filepath.Join(main, ".horde", "profile.md"), beckOn+"Ship command: ../ship.sh\n")
+	if _, err := beckPrepare(main, false, false); err != nil {
+		t.Errorf("a Ship command outside the repository: %v", err)
+	}
+}
+
 func TestBeckEscapeImplicitAndWorktreeTokens(t *testing.T) {
 	newBeckFake(t)
 	// make reads the Makefile without naming it: an Open Makefile refuses

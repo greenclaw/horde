@@ -411,7 +411,7 @@ func beckInside(main, tok string, isPath bool) []string {
 	var out []string
 	for _, c := range cands {
 		rel, err := filepath.Rel(main, c)
-		if err == nil && rel != "." && !strings.HasPrefix(rel, "..") && !slices.Contains(out, filepath.ToSlash(rel)) {
+		if err == nil && rel != "." && filepath.IsLocal(rel) && !slices.Contains(out, filepath.ToSlash(rel)) {
 			out = append(out, filepath.ToSlash(rel))
 		}
 	}
