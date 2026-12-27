@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -1143,6 +1144,90 @@ func TestPruneOldRemovesLockFileAndMissingSkipsLock(t *testing.T) {
 	}
 	if fileExists(mp + ".lock") {
 		t.Fatalf("updateLetter created orphan lock file %s for missing letter", mp+".lock")
+	}
+}
+
+func TestUpdateLetterTimesOutAndMailReadStillPrints(t *testing.T) {
+	setupEnv(t)
+	origTimeout := updateLockTimeout
+	updateLockTimeout = 50 * time.Millisecond
+	defer func() { updateLockTimeout = origTimeout }()
+
+	l, err := Store(deck.DeckSession{ID: "tgt-1", Profile: "personal", Tool: "claude"}, "still readable", "", SendOptions{Sender: "lead"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := letterPath("tgt-1", l.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lf, err := os.OpenFile(p+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lf.Close()
+	if err := syscall.Flock(int(lf.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("AGENTDECK_INSTANCE_ID", "tgt-1")
+	t.Setenv("CLAUDE_CODE_MESSAGING_SOCKET", "")
+	done := make(chan struct{})
+	var code int
+	var out, errOut bytes.Buffer
+	go func() {
+		code = RunMail([]string{"read", l.ID}, &out, &errOut)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("RunMail read hung waiting for locked letter")
+	}
+	if code != 0 {
+		t.Fatalf("RunMail read exit %d: %s", code, errOut.String())
+	}
+	if want := readHeader(l) + "\nstill readable"; out.String() != want {
+		t.Fatalf("stdout = %q, want %q", out.String(), want)
+	}
+	after, err := loadLetter(p)
+	if err != nil || after.Taken != "" {
+		t.Fatalf("after = %+v, err = %v; want Taken empty", after, err)
+	}
+}
+
+func TestPruneOldSkipsLockedLetter(t *testing.T) {
+	setupEnv(t)
+	origNow := Now
+	defer func() { Now = origNow }()
+
+	old := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	Now = func() time.Time { return old }
+	l, err := Store(deck.DeckSession{ID: "tgt-1", Profile: "personal", Tool: "claude"}, "old", "", SendOptions{Sender: "lead"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := updateLetter("tgt-1", l.ID, func(disk *Letter) bool {
+		disk.Taken = old.Format(time.RFC3339)
+		return true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	p, _ := letterPath("tgt-1", l.ID)
+	lockPath := p + ".lock"
+	lf, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lf.Close()
+	if err := syscall.Flock(int(lf.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+
+	Now = func() time.Time { return old.Add(KeepTakenFor + time.Hour) }
+	PruneOld()
+	if !fileExists(p) || !fileExists(lockPath) {
+		t.Fatalf("PruneOld removed locked letter=%v lock=%v", !fileExists(p), !fileExists(lockPath))
 	}
 }
 

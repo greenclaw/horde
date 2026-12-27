@@ -32,6 +32,10 @@ const (
 // Now returns the current time; tests override it.
 var Now = time.Now
 
+// updateLockTimeout bounds how long updateLetter waits for another process's letter lock, so a suspended lock holder
+// cannot hang `horde mail read` or the Stop/PostToolUse hooks. Uses wall clock (time.Now), not Now.
+var updateLockTimeout = 5 * time.Second
+
 // Rung records one attempt to ring the target for a letter.
 type Rung struct {
 	At     string `json:"at"`
@@ -287,9 +291,18 @@ func PruneOld() {
 				continue
 			}
 			if t.Before(cutoff) {
-				if os.Remove(p) == nil {
-					_ = os.Remove(p + ".lock")
+				lf, lerr := lockLetter(p, 0)
+				if lerr != nil {
+					continue
 				}
+				if fresh, rerr := loadLetter(p); rerr == nil && fresh.Taken != "" {
+					if ft, perr := time.Parse(time.RFC3339Nano, fresh.Taken); perr == nil && ft.Before(cutoff) {
+						if os.Remove(p) == nil {
+							_ = os.Remove(p + ".lock")
+						}
+					}
+				}
+				lf.Close()
 			}
 		}
 	}
@@ -479,30 +492,78 @@ func ringErrState(err error) string {
 	return "failed"
 }
 
+// lockLetter opens p+".lock" and waits up to timeout for an exclusive flock (non-blocking when timeout == 0).
+// It verifies the locked fd still matches p+".lock" on disk so a concurrent PruneOld unlink cannot split two writers
+// onto different inodes, returning os.ErrNotExist when p itself is gone.
+func lockLetter(p string, timeout time.Duration) (*os.File, error) {
+	lockPath := p + ".lock"
+	deadline := time.Now().Add(timeout)
+	for {
+		if _, err := os.Stat(p); err != nil {
+			return nil, err
+		}
+		lf, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
+		if err != nil {
+			return nil, err
+		}
+		if err := flockEXWait(int(lf.Fd()), deadline, timeout == 0); err != nil {
+			lf.Close()
+			return nil, fmt.Errorf("lock %s: %w", lockPath, err)
+		}
+		fiFD, err1 := lf.Stat()
+		fiPath, err2 := os.Lstat(lockPath)
+		if err1 == nil && err2 == nil && os.SameFile(fiFD, fiPath) {
+			return lf, nil
+		}
+		lf.Close()
+		if timeout == 0 || time.Now().After(deadline) {
+			return nil, fmt.Errorf("lock %s: replaced while waiting", lockPath)
+		}
+	}
+}
+
+func flockEXWait(fd int, deadline time.Time, nonBlock bool) error {
+	for {
+		err := syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			return nil
+		}
+		if errors.Is(err, syscall.EINTR) {
+			continue
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EAGAIN) {
+			return err
+		}
+		if nonBlock {
+			return err
+		}
+		rem := time.Until(deadline)
+		if rem <= 0 {
+			return fmt.Errorf("timed out: %w", err)
+		}
+		sleep := 10 * time.Millisecond
+		if rem < sleep {
+			sleep = rem
+		}
+		time.Sleep(sleep)
+	}
+}
+
 // updateLetter reloads (targetID, id) from disk, applies fn, and writes back atomically when fn returns true, holding
-// an exclusive flock on <letter>.json.lock across load, fn and save (nothing slow may run in fn or Now). Lock order:
-// callers that also take lockRings always take lockRings before updateLetter's letter lock; updateLetter never takes
-// lockRings, so the two cannot deadlock. Every letter writer uses this helper so concurrent updates to Rung, Taken,
-// and Offers never clobber one another.
+// an exclusive flock on <letter>.json.lock across load, fn and save (nothing slow may run in fn or Now), bounded by
+// updateLockTimeout. Lock order: callers that also take lockRings always take lockRings before updateLetter's letter
+// lock; updateLetter never takes lockRings, so the two cannot deadlock. Every letter writer uses this helper so
+// concurrent updates to Rung, Taken, and Offers never clobber one another.
 func updateLetter(targetID, id string, fn func(*Letter) bool) (Letter, error) {
 	p, err := letterPath(targetID, id)
 	if err != nil {
 		return Letter{}, err
 	}
-	if _, err := os.Stat(p); err != nil {
-		return Letter{}, err
-	}
-	lf, err := os.OpenFile(p+".lock", os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
+	lf, err := lockLetter(p, updateLockTimeout)
 	if err != nil {
 		return Letter{}, err
 	}
 	defer lf.Close()
-	for err = syscall.EINTR; errors.Is(err, syscall.EINTR); {
-		err = syscall.Flock(int(lf.Fd()), syscall.LOCK_EX)
-	}
-	if err != nil {
-		return Letter{}, fmt.Errorf("lock %s: %w", lf.Name(), err)
-	}
 	disk, err := loadLetter(p)
 	if err != nil {
 		return Letter{}, err
