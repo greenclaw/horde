@@ -513,6 +513,13 @@ func lockLetter(p string, timeout time.Duration) (*os.File, error) {
 		fiFD, err1 := lf.Stat()
 		fiPath, err2 := os.Lstat(lockPath)
 		if err1 == nil && err2 == nil && os.SameFile(fiFD, fiPath) {
+			if _, err := os.Stat(p); err != nil {
+				if errors.Is(err, os.ErrNotExist) {
+					_ = os.Remove(lockPath)
+				}
+				lf.Close()
+				return nil, err
+			}
 			return lf, nil
 		}
 		lf.Close()

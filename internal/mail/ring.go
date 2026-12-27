@@ -258,7 +258,12 @@ func gitCommonDirUnreadable(dir string) bool {
 	}
 	common := filepath.Join(gitdir, "commondir")
 	if _, err := os.Lstat(common); err != nil {
-		return !errors.Is(err, os.ErrNotExist)
+		if !errors.Is(err, os.ErrNotExist) {
+			return true
+		}
+		// A submodule's gitdir exists without commondir; a missing gitdir means a moved or pruned main checkout.
+		fi, gerr := os.Stat(gitdir)
+		return gerr != nil || !fi.IsDir()
 	}
 	_, err = os.ReadFile(common)
 	return err != nil

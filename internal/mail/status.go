@@ -57,7 +57,7 @@ func Status(profile, id string) (deck.SendState, error) {
 		}
 		if dst.State == "failed" {
 			// Reload before recording the failed verdict: only update this rung if it is still the last rung and untaken.
-			updated, _ := updateLetter(l.TargetID, l.ID, func(disk *Letter) bool {
+			updated, uerr := updateLetter(l.TargetID, l.ID, func(disk *Letter) bool {
 				if disk.Taken != "" || len(disk.Rung) == 0 {
 					return false
 				}
@@ -69,6 +69,14 @@ func Status(profile, id string) (deck.SendState, error) {
 				disk.Rung[idx].Reason = dst.Reason
 				return true
 			})
+			if uerr != nil {
+				if p, perr := letterPath(l.TargetID, l.ID); perr == nil {
+					if fresh, lerr := loadLetter(p); lerr == nil && fresh.Taken != "" {
+						return deck.SendState{State: "landed", LandedAt: fresh.Taken, Settled: true}, nil
+					}
+				}
+				return deck.SendState{}, uerr
+			}
 			if updated.Taken != "" {
 				return deck.SendState{State: "landed", LandedAt: updated.Taken, Settled: true}, nil
 			}

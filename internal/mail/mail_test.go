@@ -10,7 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -1034,20 +1034,21 @@ func TestUpdateLetterSerializesConcurrentUpdates(t *testing.T) {
 
 	origNow := Now
 	defer func() { Now = origNow }()
-	var once sync.Once
+	var entered atomic.Bool
 	ringDone := make(chan error, 1)
 	Now = func() time.Time {
-		once.Do(func() {
+		if entered.CompareAndSwap(false, true) {
 			go func() {
 				_, rerr := Ring(id)
 				ringDone <- rerr
 			}()
 			<-frameSeen
 			select {
-			case <-ringDone:
-			case <-time.After(1 * time.Second):
+			case rerr := <-ringDone:
+				t.Errorf("Ring finished updateLetter while runRead held the lock (err=%v)", rerr)
+			case <-time.After(300 * time.Millisecond):
 			}
-		})
+		}
 		return time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)
 	}
 
@@ -1310,6 +1311,11 @@ func TestCrossSessionInboundChecksWorktreeAndRepoRoot(t *testing.T) {
 	if crossSessionInboundAccepted(badSub) {
 		t.Fatalf("crossSessionInboundAccepted(%s) = true, want false (malformed .git file)", badSub)
 	}
+	missingGitDir := filepath.Join(t.TempDir(), "missing-admin-dir")
+	testkit.Write(t, filepath.Join(badGit, ".git"), "gitdir: "+missingGitDir+"\n")
+	if crossSessionInboundAccepted(badSub) {
+		t.Fatalf("crossSessionInboundAccepted(%s) = true, want false (missing gitdir target)", badSub)
+	}
 	if os.Geteuid() != 0 {
 		if err := os.Chmod(filepath.Join(badGit, ".git"), 0); err != nil {
 			t.Fatal(err)
@@ -1335,5 +1341,40 @@ func TestResolveRowReportsUnrungLetterAsQueued(t *testing.T) {
 	got, gotAt := ResolveRow(l.ID, "queued", at)
 	if got != "queued" || !gotAt.Equal(at) {
 		t.Fatalf("ResolveRow = (%q, %v), want (%q, %v)", got, gotAt, "queued", at)
+	}
+}
+
+func TestStatusReturnsErrorWhenFailedRungUpdateTimesOut(t *testing.T) {
+	e := setupEnv(t)
+	origTimeout := updateLockTimeout
+	updateLockTimeout = 50 * time.Millisecond
+	defer func() { updateLockTimeout = origTimeout }()
+
+	testkit.Write(t, filepath.Join(e.fakeDir, "status.json"), `{"state":"failed","reason":"composer_blocked"}`)
+	l, err := Store(deck.DeckSession{ID: "tgt-1", Profile: "personal", Tool: "claude"}, "hello", "", SendOptions{Sender: "lead"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := saveRung(&l, Rung{At: Now().UTC().Format(time.RFC3339), By: "typed", SendID: "q-1", State: "submitted"}); err != nil {
+		t.Fatal(err)
+	}
+	p, err := letterPath("tgt-1", l.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lf, err := os.OpenFile(p+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lf.Close()
+	if err := syscall.Flock(int(lf.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+
+	if st, serr := Status(l.Profile, l.ID); serr == nil {
+		t.Fatalf("Status = %+v with nil error, want lock timeout error", st)
+	}
+	if got, _ := ResolveRow(l.ID, "submitted", time.Now().UTC()); got != "submitted" {
+		t.Fatalf("ResolveRow = %q, want %q", got, "submitted")
 	}
 }
