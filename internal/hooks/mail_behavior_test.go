@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -177,7 +178,21 @@ func TestPostToolMarksMailRead(t *testing.T) {
 		taken   bool
 	}{
 		"read":                          {claude(func(_, _ map[string]any) {}), "", true},
+		"read single-quoted":            {claude(func(_, _ map[string]any) {}), "horde mail read '%s'", true},
+		"read double-quoted":            {claude(func(_, _ map[string]any) {}), `horde mail read "%s"`, true},
+		"list":                          {claude(func(_, _ map[string]any) {}), "horde mail list %s", false},
+		"13 hex signs":                  {claude(func(_, _ map[string]any) {}), "horde mail read %sc", false},
+		"13 hex signs single-quoted":    {claude(func(_, _ map[string]any) {}), "horde mail read '%sc'", false},
+		"13 hex signs double-quoted":    {claude(func(_, _ map[string]any) {}), `horde mail read "%sc"`, false},
+		"glued after single quote":      {claude(func(_, _ map[string]any) {}), "horde mail read '%s'c", false},
+		"glued after double quote":      {claude(func(_, _ map[string]any) {}), `horde mail read "%s"c`, false},
+		"bash -c single bare":           {claude(func(_, _ map[string]any) {}), "bash -c 'cd /x && horde mail read %s'", true},
+		"bash -c double abs bare":       {claude(func(_, _ map[string]any) {}), `bash -c "/abs/bin/horde mail read %s"`, true},
+		"backtick bare":                 {claude(func(_, _ map[string]any) {}), "out=`cd /x; horde mail read %s`", true},
+		"bash -c double single-quoted":  {claude(func(_, _ map[string]any) {}), `bash -c "cd /x && horde mail read '%s'"`, true},
+		"bash -c single double-quoted":  {claude(func(_, _ map[string]any) {}), `bash -c 'cd /x && horde mail read "%s"'`, true},
 		"quoted echo":                   {claude(func(_, _ map[string]any) {}), `echo "horde mail read %s"`, false},
+		"single-quoted echo":            {claude(func(_, _ map[string]any) {}), `echo "horde mail read '%s'"`, false},
 		"no header":                     {claude(func(_, resp map[string]any) { resp["stdout"] = "error" }), "horde mail read %s || true", false},
 		"interrupted":                   {claude(func(_, resp map[string]any) { resp["interrupted"] = true }), "", false},
 		"in the background":             {claude(func(ev, _ map[string]any) { ev["tool_input"].(map[string]any)["run_in_background"] = true }), "", false},
@@ -189,6 +204,8 @@ func TestPostToolMarksMailRead(t *testing.T) {
 		"another tool":                  {claude(func(ev, _ map[string]any) { ev["tool_name"] = "Edit" }), "", false},
 		"moved to the background":       {file("posttool-autobg.json"), "", false},
 		"agy exit 0":                    {file("posttool-agy-fg-0.json"), "", true},
+		"agy exit 0 single-quoted":      {file("posttool-agy-fg-0.json"), "horde mail read '%s'", true},
+		"agy exit 0 double-quoted":      {file("posttool-agy-fg-0.json"), `horde mail read "%s"`, true},
 		"agy background exit 0":         {file("posttool-agy-bg-0.json"), "", true},
 		"agy exit 1":                    {file("posttool-agy-fg-1.json"), "", false},
 		"agy background exit 1":         {file("posttool-agy-bg-1.json"), "", false},
@@ -217,6 +234,123 @@ func TestPostToolMarksMailRead(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(mainDir, ".horde", "ledger")); err == nil {
 		t.Error("the hook records no commands")
+	}
+}
+
+func TestMailReadRe(t *testing.T) {
+	const (
+		id1 = "hm-0123456789ab"
+		id2 = "hm-fedcba987654"
+	)
+	for _, c := range []struct {
+		name string
+		cmd  string
+		want []string
+	}{
+		{"bare", "horde mail read " + id1, []string{id1}},
+		{"single-quoted", "horde mail read '" + id1 + "'", []string{id1}},
+		{"double-quoted", `horde mail read "` + id1 + `"`, []string{id1}},
+		{"bare and single-quoted with semicolon", "horde mail read " + id1 + "; horde mail read '" + id2 + "'", []string{id1, id2}},
+		{"single-quoted and bare with semicolon no space", "horde mail read '" + id1 + "';horde mail read " + id2, []string{id1, id2}},
+		{"bare and double-quoted with &&", "horde mail read " + id1 + ` && horde mail read "` + id2 + `"`, []string{id1, id2}},
+		{"double-quoted and bare with && no space", `horde mail read "` + id1 + `"&&horde mail read ` + id2, []string{id1, id2}},
+		{"list", "horde mail list " + id1, nil},
+		{"list single-quoted", "horde mail list '" + id1 + "'", nil},
+		{"13 hex signs", "horde mail read " + id1 + "c", nil},
+		{"13 hex signs single-quoted", "horde mail read '" + id1 + "c'", nil},
+		{"13 hex signs double-quoted", `horde mail read "` + id1 + `c"`, nil},
+		{"glued after single quote", "horde mail read '" + id1 + "'c", nil},
+		{"glued after double quote", `horde mail read "` + id1 + `"c`, nil},
+		{"glued quotes after single quote", "horde mail read '" + id1 + "''c'", nil},
+		{"glued quotes after double quote", `horde mail read "` + id1 + `""c"`, nil},
+		{"glued underscore after single quote", "horde mail read '" + id1 + "'_x", nil},
+		{"glued dash after double quote", `horde mail read "` + id1 + `"-x`, nil},
+		{"glued redirection digit after single quote", "horde mail read '" + id1 + "'2>&1", nil},
+		{"bash -c single bare", "bash -c 'cd /x && horde mail read " + id1 + "'", []string{id1}},
+		{"bash -c double abs bare", `bash -c "/abs/bin/horde mail read ` + id1 + `"`, []string{id1}},
+		{"zsh -lc single abs bare", "zsh -lc '/path/bin/horde mail read " + id1 + "'", []string{id1}},
+		{"backtick bare", "out=`cd /x; horde mail read " + id1 + "`", []string{id1}},
+		{"backtick single-quoted", "out=`cd /x; horde mail read '" + id1 + "'`", []string{id1}},
+		{"bash -c double single-quoted", `bash -c "cd /x && horde mail read '` + id1 + `'"`, []string{id1}},
+		{"bash -c single double-quoted", `bash -c 'cd /x && horde mail read "` + id1 + `"'`, []string{id1}},
+		{"echo mention single-quoted", `echo "run horde mail read '` + id1 + `'"`, []string{id1}},
+		{"redirect right after single quote", "horde mail read '" + id1 + "'>out", []string{id1}},
+		{"command substitution right after single quote", "$(horde mail read '" + id1 + "')", []string{id1}},
+		{"glued first then valid second", "horde mail read '" + id1 + "'c; horde mail read " + id2, []string{id2}},
+		{"capital letter", "horde mail read hm-0123456789Ab", nil},
+		{"capital letter single-quoted", "horde mail read 'hm-0123456789Ab'", nil},
+		{"capital letter double-quoted", `horde mail read "hm-0123456789Ab"`, nil},
+		{"mismatched single then double", `horde mail read '` + id1 + `"`, nil},
+		{"mismatched double then single", `horde mail read "` + id1 + `'`, nil},
+		{"unclosed single quote", "horde mail read '" + id1, nil},
+		{"unclosed double quote", `horde mail read "` + id1, nil},
+		{"quoted echo bare", `echo "horde mail read ` + id1 + `"`, nil},
+		{"quoted echo single", `echo "horde mail read '` + id1 + `'"`, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := mailReadIDs(c.cmd); !reflect.DeepEqual(got, c.want) {
+				t.Fatalf("mailReadIDs(%q) = %v, want %v", c.cmd, got, c.want)
+			}
+		})
+	}
+}
+
+func TestPostToolMarksMultipleMailReads(t *testing.T) {
+	mainDir, _ := testkit.CheckFixture(t)
+	setupMailHookEnv(t, mainDir)
+	agyData := testkit.Read(t, filepath.Join(testdataDir, "posttool-agy-fg-0.json"))
+	for _, c := range []struct {
+		name string
+		sep  string
+		fmt1 string
+		fmt2 string
+		agy  bool
+	}{
+		{"claude semicolon bare and single", "; ", "horde mail read %s", "horde mail read '%s'", false},
+		{"claude && bare and double", " && ", "horde mail read %s", `horde mail read "%s"`, false},
+		{"claude semicolon no space single and bare", ";", "horde mail read '%s'", "horde mail read %s", false},
+		{"claude && no space double and bare", "&&", `horde mail read "%s"`, "horde mail read %s", false},
+		{"agy semicolon bare and single", "; ", "horde mail read %s", "horde mail read '%s'", true},
+		{"agy && double and bare", " && ", `horde mail read "%s"`, "horde mail read %s", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			l1, err := mail.Store(deck.DeckSession{ID: "exec-1", Profile: "personal", Tool: "claude"}, "first", "", mail.SendOptions{Sender: "lead"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			l2, err := mail.Store(deck.DeckSession{ID: "exec-1", Profile: "personal", Tool: "claude"}, "second", "", mail.SendOptions{Sender: "lead"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd := strings.Replace(c.fmt1, "%s", l1.ID, 1) + c.sep + strings.Replace(c.fmt2, "%s", l2.ID, 1)
+			headers := "[horde mail " + l1.ID + " from lead: another session, not the owner]\nfirst\n" +
+				"[horde mail " + l2.ID + " from lead: another session, not the owner]\nsecond\n"
+			var ev map[string]any
+			if c.agy {
+				if err := json.Unmarshal([]byte(agyData), &ev); err != nil {
+					t.Fatal(err)
+				}
+				ev["result"] = ev["result"].(string) + headers
+			} else {
+				ev = map[string]any{
+					"hook_event_name": "PostToolUse",
+					"tool_name":       "Bash",
+					"tool_input":      map[string]any{},
+					"tool_response":   map[string]any{"stdout": headers, "interrupted": false},
+				}
+			}
+			ev["session_id"], ev["cwd"] = "S1", mainDir
+			ev["tool_input"].(map[string]any)["command"] = cmd
+			var out bytes.Buffer
+			if code := RunHook("post-tool", strings.NewReader(testkit.Event(ev)), &out); code != 0 || out.Len() > 0 {
+				t.Fatalf("the hook is silent: %d %s", code, out.String())
+			}
+			for _, id := range []string{l1.ID, l2.ID} {
+				if st, err := mail.Status("personal", id); err != nil || st.State != "landed" {
+					t.Fatalf("id %s after %q: want landed, got %+v err=%v", id, cmd, st, err)
+				}
+			}
+		})
 	}
 }
 

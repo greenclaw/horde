@@ -28,7 +28,7 @@ const maxBlocks = 3 // identical refusals in a row before the stop hook gives up
 
 var (
 	LaunchRe      = regexp.MustCompile(`^\s*(?:(?:\[agent-deck from:[^\]]*\]|<teammate-message\b(?:"[^"]*"|'[^']*'|[^>"'])*>)\s*)*Task ([A-Za-z0-9][A-Za-z0-9._-]*):`)
-	mailReadRe    = regexp.MustCompile(`(?:^|[\s;&|(/])horde\s+mail\s+read\s+(hm-[0-9a-f]{12})\b`)
+	mailReadRe    = regexp.MustCompile(`(?:^|[\s;&|(/])horde\s+mail\s+read\s+(?:'(hm-[0-9a-f]{12})'|"(hm-[0-9a-f]{12})"|(hm-[0-9a-f]{12})\b)`)
 	agyDurationRe = regexp.MustCompile(`^Duration:\s+([0-9]+(?:\.[0-9]+)?(?:ns|us|µs|ms|s|m|h)(?:[0-9]+(?:\.[0-9]+)?(?:ns|us|µs|ms|s|m|h))*)$`)
 	agyExitRe     = regexp.MustCompile(`^Command exited with code (-?\d+)\.$`)
 	// claimRe is the line that claims completion; it never crosses a line end, and a path must end in /report.json. Tried on
@@ -294,11 +294,41 @@ func postTool(ev map[string]any) {
 			return
 		}
 	}
-	for _, m := range mailReadRe.FindAllStringSubmatch(repo.Str(ev, "tool_input", "command"), -1) {
-		if strings.Contains(outText, "[horde mail "+m[1]+" from ") {
-			mail.MarkTakenFromHook(self, m[1], repo.Str(ev, "session_id"))
+	for _, id := range mailReadIDs(repo.Str(ev, "tool_input", "command")) {
+		if strings.Contains(outText, "[horde mail "+id+" from ") {
+			mail.MarkTakenFromHook(self, id, repo.Str(ev, "session_id"))
 		}
 	}
+}
+
+// mailReadIDs returns every mailbox id passed as the argument to `horde mail read` in cmd (bare, single-quoted, or
+// double-quoted). Bare ids keep `\b` (so `bash -c '... && horde mail read hm-...'` and backtick forms still match);
+// quoted ids also refuse a byte that continues the word (a letter, digit, `_`, `-`, or the same quote) without
+// consuming the delimiter, so `'hm-...'c` is rejected while adjacent `;`/`&&` chains and wrapped commands still match.
+func mailReadIDs(cmd string) []string {
+	var ids []string
+	for _, idx := range mailReadRe.FindAllStringSubmatchIndex(cmd, -1) {
+		var id string
+		var quote byte
+		switch {
+		case idx[2] >= 0:
+			id, quote = cmd[idx[2]:idx[3]], '\''
+		case idx[4] >= 0:
+			id, quote = cmd[idx[4]:idx[5]], '"'
+		case idx[6] >= 0:
+			id = cmd[idx[6]:idx[7]]
+		}
+		if quote != 0 && idx[1] < len(cmd) && continuesQuotedWord(cmd[idx[1]], quote) {
+			continue
+		}
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+func continuesQuotedWord(b, quote byte) bool {
+	return b == quote || b == '_' || b == '-' ||
+		b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9'
 }
 
 // isAgyRunCommand reports whether ev came from Antigravity's run_command PostToolUse hook.
