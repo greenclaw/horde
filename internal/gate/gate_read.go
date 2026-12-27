@@ -215,10 +215,7 @@ func readsSaved(saved map[string]savedRead, path, text string, headers []string)
 
 // isGraphLog reports whether a command accepted by readsRange is git log with --graph before --.
 func isGraphLog(cmd string) bool {
-	f := strings.Fields(cmd)
-	for i := range f {
-		f[i] = repo.Unquote(f[i])
-	}
+	f := shellWords(cmd)
 	if len(f) > 3 && f[0] == "git" && f[1] == "-C" {
 		f = append([]string{"git"}, f[3:]...)
 	}
@@ -312,17 +309,78 @@ func relTo(real, p string) string {
 	return ""
 }
 
-// gitWords are the words of cmd, one plain git command (git -C <tree> made plain git); nil for a pipe or a second
-// command, which may cut the output.
+// shellWords splits cmd on ASCII whitespace, keeping a single whole-word '...' or "..." segment together (inside
+// double quotes only \" and \\ are unescaped). It returns nil on an unclosed quote, a backslash outside quotes or before
+// any other byte inside double quotes, or a word that mixes quoted and bare parts or joins two quoted segments.
+func shellWords(cmd string) []string {
+	isSpace := func(c byte) bool { return c == ' ' || c == '\t' || c == '\r' || c == '\n' }
+	var words []string
+	for i := 0; i < len(cmd); {
+		for i < len(cmd) && isSpace(cmd[i]) {
+			i++
+		}
+		if i == len(cmd) {
+			break
+		}
+		switch cmd[i] {
+		case '\'':
+			i++
+			start := i
+			end := strings.IndexByte(cmd[start:], '\'')
+			if end < 0 {
+				return nil
+			}
+			i = start + end + 1
+			if i < len(cmd) && !isSpace(cmd[i]) {
+				return nil
+			}
+			words = append(words, cmd[start:start+end])
+		case '"':
+			i++
+			var b strings.Builder
+			closed := false
+			for i < len(cmd) && !closed {
+				switch cmd[i] {
+				case '\\':
+					if i+1 >= len(cmd) || cmd[i+1] != '"' && cmd[i+1] != '\\' {
+						return nil
+					}
+					b.WriteByte(cmd[i+1])
+					i += 2
+				case '"':
+					closed = true
+					i++
+				default:
+					b.WriteByte(cmd[i])
+					i++
+				}
+			}
+			if !closed || i < len(cmd) && !isSpace(cmd[i]) {
+				return nil
+			}
+			words = append(words, b.String())
+		default:
+			start := i
+			for i < len(cmd) && !isSpace(cmd[i]) {
+				if cmd[i] == '\'' || cmd[i] == '"' || cmd[i] == '\\' {
+					return nil
+				}
+				i++
+			}
+			words = append(words, cmd[start:i])
+		}
+	}
+	return words
+}
+
+// gitWords are the words of cmd, one plain git command (git -C <tree> made plain git); nil for a pipe, a second
+// command, or quoting shellWords rejects.
 func gitWords(cmd string, trees []string) []string {
 	cmd = strings.ReplaceAll(cmd, " 2>&1", "") // stderr joined to the output cuts nothing
-	if strings.ContainsAny(cmd, "|;&<>`$\n") {
+	if strings.ContainsAny(cmd, "|;&<>`$\r\n") {
 		return nil
 	}
-	f := strings.Fields(cmd)
-	for i := range f {
-		f[i] = repo.Unquote(f[i])
-	}
+	f := shellWords(cmd)
 	if len(f) > 3 && f[0] == "git" && f[1] == "-C" && slices.Contains(trees, filepath.Clean(f[2])) {
 		f = append([]string{"git"}, f[3:]...)
 	}
