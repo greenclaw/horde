@@ -771,6 +771,18 @@ func TestDuplicateTicketAllowsStackedParts(t *testing.T) {
 		}
 	})
 
+	t.Run("relaunching base task passes when stacked parts exist", func(t *testing.T) {
+		main, _ := testkit.Repo(t)
+		part1 := writeTask(t, main, "PART1", "t:#12", "main @ abc1234")
+		writeTask(t, main, "PART2", "t:#12", "feature/task/PART1 @ def5678")
+		writeTask(t, main, "PART3", "t:#12", "task/PART2 @ 0123456")
+		brief := []byte("# Task PART1: part\nTicket: t:#12     Lead session: lead-a     Base: main @ abc1234\n")
+		var errb bytes.Buffer
+		if why := duplicateTicketRefusal("launch", main, part1, brief, &errb); why != "" {
+			t.Fatalf("relaunching PART1 with stacked PART2/PART3 refused: %s", why)
+		}
+	})
+
 	t.Run("cycle terminates and refuses unrelated holder", func(t *testing.T) {
 		main, _ := testkit.Repo(t)
 		writeTask(t, main, "PART1", "t:#12", "main @ abc1234")

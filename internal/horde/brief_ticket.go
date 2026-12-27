@@ -136,6 +136,7 @@ func duplicateTicketRefusal(prefix, main, taskDir string, brief []byte, stderr i
 	}
 	var holders []holder
 	holderBrief := map[string][]byte{}
+	selfID := filepath.Base(taskDir)
 	for _, e := range entries {
 		other := filepath.Join(tasksDir, e.Name())
 		fi, err := os.Stat(other)
@@ -149,6 +150,7 @@ func duplicateTicketRefusal(prefix, main, taskDir string, brief []byte, stderr i
 			continue
 		}
 		if repo.SamePath(other, taskDir) {
+			selfID = e.Name()
 			continue
 		}
 		if _, _, _, finished := ship.TaskState(other); finished {
@@ -188,12 +190,33 @@ func duplicateTicketRefusal(prefix, main, taskDir string, brief []byte, stderr i
 		cur = next
 	}
 	for _, h := range holders {
-		if stacked[h.id] {
+		if stacked[h.id] || reachesTask(holderBrief[h.id], selfID, holderBrief) {
 			continue
 		}
 		return fmt.Sprintf("ticket %s is already held by unfinished task %s (lead session %s): finish it, close it (horde close %s <reason>), cut a second part from its branch (Base: feature/task/%s @ <sha>) or give this brief its own ticket", key, h.id, h.lead, h.dir, h.id)
 	}
 	return ""
+}
+
+// reachesTask reports whether walking header Base links from start through holders reaches target, visiting each task once.
+func reachesTask(start []byte, target string, holders map[string][]byte) bool {
+	seen := map[string]bool{}
+	cur := start
+	for {
+		baseID := stackedBaseTask(cur)
+		if baseID == "" || seen[baseID] {
+			return false
+		}
+		if baseID == target {
+			return true
+		}
+		seen[baseID] = true
+		next, ok := holders[baseID]
+		if !ok {
+			return false
+		}
+		cur = next
+	}
 }
 
 // stackedBaseTask returns the task ID when the brief header's Base branch is feature/task/<ID> or task/<ID>
