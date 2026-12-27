@@ -667,12 +667,7 @@ func beckLog(main, event, session, title string) error {
 
 // beckAppend appends one JSON row to <dir>/log.jsonl.
 func beckAppend(dir string, row []byte) error {
-	f, err := os.OpenFile(filepath.Join(dir, "log.jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
-	if err != nil {
-		return err
-	}
-	_, err = f.Write(append(row, '\n'))
-	return errors.Join(err, f.Close())
+	return repo.AppendLine(filepath.Join(dir, "log.jsonl"), append(row, '\n'))
 }
 
 // beckSessions are the repository's dispatcher sessions: every dispatcher title (<repo>-dispatcher and each
