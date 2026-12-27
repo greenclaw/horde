@@ -246,8 +246,16 @@ func runTriage(stdout, stderr io.Writer) int {
 		}
 		_ = os.Remove(flag)
 		note := windowNote
-		if extra := clip(hide, dgErr.String(), 200); extra != "" {
-			note += " (" + repo.OneLine(extra, 200) + ")"
+		if raw := strings.TrimSpace(dgErr.String()); raw != "" {
+			var lines []string
+			for _, l := range strings.Split(raw, "\n") {
+				if l = strings.TrimPrefix(l, "horde: "); l != "" {
+					lines = append(lines, l)
+				}
+			}
+			if len(lines) > 0 {
+				note += " (" + strings.Join(lines, "; ") + ")"
+			}
 		}
 		logf("no new signals since %s%s; no claude run", since.Format(time.RFC3339), note)
 		return 0
