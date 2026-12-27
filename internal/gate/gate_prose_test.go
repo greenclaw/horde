@@ -292,9 +292,11 @@ func TestFixRoundRereadsDeliveries(t *testing.T) {
 	}
 }
 
-// A fix round delivered during baseCheck/regenerate/preship must stop afterBase before printing clean or shipping.
+// A fix round delivered during baseCheck or regenerate must stop afterBase before preship, the Unproven-base exit, or shipByGate acts.
 func TestAfterBaseStopsOnMidGateDelivery(t *testing.T) {
 	g, out, _ := proseRig(t, "session", testkit.GateClean)
+	mainDir := filepath.Dir(filepath.Dir(filepath.Dir(g.dir)))
+	testkit.Write(t, filepath.Join(mainDir, ".horde", "profile.md"), "Lead checks before ship: smoke\n")
 	roundPath := filepath.Join(g.dir, "fix-round-1.md")
 	testkit.Write(t, roundPath, "# Fix round 1\n- [review] F1 | important | b.txt:1 | bug\n")
 	if err := executor.AppendSendRow(g.dir, executor.SendRow{
