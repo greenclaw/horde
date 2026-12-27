@@ -630,7 +630,8 @@ func nothingCommitted(taskDir, cwd, head string) []string {
 	own := !strings.HasPrefix(head, base)
 	header, _, _ := bytes.Cut(brief, []byte("\n## ")) // only the header names the branch, as in gate, ship and done
 	if b := report.BaseBranchRe.FindSubmatch(header); own && b != nil && len(b[1]) > 0 {
-		for _, ref := range []string{"refs/remotes/origin/" + string(b[1]), "refs/heads/" + string(b[1])} {
+		branch := strings.TrimPrefix(string(b[1]), "origin/")
+		for _, ref := range []string{"refs/remotes/origin/" + branch, "refs/heads/" + branch} {
 			if _, err := repo.GitOut("-C", cwd, "merge-base", "--is-ancestor", head, ref); err == nil {
 				own = false
 				break

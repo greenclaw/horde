@@ -230,3 +230,28 @@ func TestLaunchTaskPathWithSpace(t *testing.T) {
 		}
 	}
 }
+
+func TestStopNothingCommittedOriginPrefixBase(t *testing.T) {
+	testkit.FbHome(t)
+	mainDir, taskDir := testkit.TaskFixture(t)
+	wt := filepath.Join(filepath.Dir(mainDir), "wt")
+	base := testkit.Git(t, wt, "rev-parse", "HEAD")
+
+	origin := filepath.Join(t.TempDir(), "origin.git")
+	testkit.Git(t, mainDir, "init", "--bare", "-q", "-b", "main", origin)
+	testkit.Git(t, mainDir, "remote", "add", "origin", origin)
+	testkit.Git(t, mainDir, "commit", "-q", "--allow-empty", "-m", "main moved")
+	testkit.Git(t, mainDir, "push", "-q", "origin", "main")
+	testkit.Git(t, wt, "merge", "-q", "--ff-only", "origin/main")
+	testkit.Write(t, filepath.Join(wt, "new.go"), "package p\n")
+
+	brief := filepath.Join(taskDir, "brief.md")
+	testkit.Write(t, brief, "# Task T1: test\nBase: origin/main @ "+base[:7]+"\n## Run config\nMode: session\nMethodology: dev\n")
+	testkit.Write(t, filepath.Join(taskDir, "report.json"), `{"task_id": "T1", "status": "success", "summary": "done",
+ "decisions_made": [], "deviations": [], "shared_file_requests": [], "residual_risk": [], "lessons": []}`)
+
+	_, out := hookRun(t, "stop", testkit.StopEvent(mainDir, testkit.ExecTranscript(t, mainDir), testkit.Claim, map[string]any{"cwd": wt}))
+	if !strings.Contains(out, "nothing committed") {
+		t.Fatalf("stop hook allowed fast-forwarded origin/main claim with uncommitted work: got %q", out)
+	}
+}
