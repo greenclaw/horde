@@ -166,17 +166,56 @@ func crossSessionInboundAccepted(targetDirs ...string) bool {
 		return false
 	}
 	// Check target project and local settings; they can hold/refuse (never grant accept on their own).
+	// For each target dir (and its symlink-resolved path), walk parents with repo.CheckoutAt so a linked worktree root
+	// or a repository without .horde/ is checked as well as the main checkout.
 	seenDirs := map[string]bool{}
+	var roots []string
+	addRoot := func(d string) {
+		if d == "" {
+			return
+		}
+		clean := filepath.Clean(d)
+		if !filepath.IsAbs(clean) {
+			if abs, err := filepath.Abs(clean); err == nil {
+				clean = abs
+			}
+		}
+		if !seenDirs[clean] {
+			seenDirs[clean] = true
+			roots = append(roots, clean)
+		}
+	}
 	for _, d := range targetDirs {
-		if d == "" || seenDirs[d] {
+		if d == "" {
 			continue
 		}
-		seenDirs[d] = true
+		addRoot(d)
+		if real, err := filepath.EvalSymlinks(d); err == nil {
+			addRoot(real)
+		}
+	}
+	checked := map[string]bool{}
+	for _, d := range roots {
 		dirs := []string{d}
-		if main, ok := repo.MainCheckout(d); ok && !repo.SamePath(main, d) {
-			dirs = append(dirs, main)
+		for cur := d; ; cur = filepath.Dir(cur) {
+			if main, found := repo.CheckoutAt(cur); found {
+				if !repo.SamePath(cur, d) {
+					dirs = append(dirs, cur)
+				}
+				if !repo.SamePath(main, cur) {
+					dirs = append(dirs, main)
+				}
+				break
+			}
+			if filepath.Dir(cur) == cur {
+				break
+			}
 		}
 		for _, dir := range dirs {
+			if checked[dir] {
+				continue
+			}
+			checked[dir] = true
 			for _, name := range []string{"settings.json", "settings.local.json"} {
 				val, present, ok := readInboundSetting(filepath.Join(dir, ".claude", name))
 				if !ok {

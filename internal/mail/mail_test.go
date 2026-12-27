@@ -1145,3 +1145,69 @@ func TestPruneOldRemovesLockFileAndMissingSkipsLock(t *testing.T) {
 		t.Fatalf("updateLetter created orphan lock file %s for missing letter", mp+".lock")
 	}
 }
+
+func TestCrossSessionInboundChecksWorktreeAndRepoRoot(t *testing.T) {
+	e := setupEnv(t)
+	e.writeUserSettings(t, `{"crossSessionInbound":"accept"}`)
+
+	// Case 1: linked worktree with .horde in main checkout; hold in worktree root, cwd is worktree subdir.
+	mainDir, _ := testkit.Repo(t)
+	baseSHA := testkit.Git(t, mainDir, "rev-parse", "HEAD")
+	wt := filepath.Join(t.TempDir(), "wt-sub")
+	testkit.Git(t, mainDir, "worktree", "add", "-b", "feature/task/SUB-1", wt, baseSHA)
+	sub := filepath.Join(wt, "sub")
+	if err := os.MkdirAll(sub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(wt, ".claude"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, filepath.Join(wt, ".claude", "settings.local.json"), `{"crossSessionInbound":"hold"}`)
+
+	if crossSessionInboundAccepted(sub) {
+		t.Fatalf("crossSessionInboundAccepted(%s) = true, want false (worktree root says hold)", sub)
+	}
+
+	// Case 1b: symlink pointing directly to worktree subdir.
+	linkSub := filepath.Join(t.TempDir(), "link-to-sub")
+	if err := os.Symlink(sub, linkSub); err != nil {
+		t.Fatal(err)
+	}
+	if crossSessionInboundAccepted(linkSub) {
+		t.Fatalf("crossSessionInboundAccepted(%s) = true, want false (symlink to held worktree subdir)", linkSub)
+	}
+
+	// Case 1c: hold in main checkout, clean worktree subdir.
+	if err := os.Remove(filepath.Join(wt, ".claude", "settings.local.json")); err != nil {
+		t.Fatal(err)
+	}
+	if !crossSessionInboundAccepted(sub) {
+		t.Fatalf("crossSessionInboundAccepted(%s) = false, want true (no hold anywhere)", sub)
+	}
+	if err := os.MkdirAll(filepath.Join(mainDir, ".claude"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, filepath.Join(mainDir, ".claude", "settings.json"), `{"crossSessionInbound":"refuse"}`)
+	if crossSessionInboundAccepted(sub) {
+		t.Fatalf("crossSessionInboundAccepted(%s) = true, want false (main checkout says refuse)", sub)
+	}
+
+	// Case 2: git repo WITHOUT .horde/ directory; hold and corrupt JSON in repo root, cwd is subdir.
+	bareMain := t.TempDir()
+	testkit.Git(t, bareMain, "init")
+	bareSub := filepath.Join(bareMain, "deep", "sub")
+	if err := os.MkdirAll(bareSub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(bareMain, ".claude"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, filepath.Join(bareMain, ".claude", "settings.json"), `{"crossSessionInbound":"hold"}`)
+	if crossSessionInboundAccepted(bareSub) {
+		t.Fatalf("crossSessionInboundAccepted(%s) = true, want false (repo without .horde says hold)", bareSub)
+	}
+	testkit.Write(t, filepath.Join(bareMain, ".claude", "settings.json"), `{not json`)
+	if crossSessionInboundAccepted(bareSub) {
+		t.Fatalf("crossSessionInboundAccepted(%s) = true, want false (repo without .horde has corrupt settings)", bareSub)
+	}
+}
