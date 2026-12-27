@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -200,280 +199,105 @@ func TestAgyLaunchNotProven(t *testing.T) {
 	})
 }
 
-func TestAgyLaunchResendAfterUnprovenFindsRecord(t *testing.T) {
-	t.Run("after unreadable index on first run", func(t *testing.T) {
+func TestAgyLaunchResendGuard(t *testing.T) {
+	t.Run("same session unproven refuses and types nothing", func(t *testing.T) {
 		shortLaunchProof(t)
-		r, cli, _, line := agyLaunchRig(t, func(cli, tree string) string {
-			return testkit.AgyRecord(cli, tree, "conv-1") + "\nchmod 000 '" + filepath.Join(cli, "conversation_summaries.db") + "'\n"
-		})
-		db := filepath.Join(cli, "conversation_summaries.db")
-		t.Cleanup(func() { _ = os.Chmod(db, 0o644) })
-		code, said := r.sendLaunch()
-		if code != 1 || !strings.Contains(said, "not proven: submitted, but agy's records cannot all be read") {
-			t.Fatalf("first run: exit %d: %s", code, said)
+		r, _, _, line := agyLaunchRig(t, func(string, string) string { return "" })
+		code1, said1 := r.sendLaunch()
+		if code1 != 1 || !strings.Contains(said1, "not proven: submitted") {
+			t.Fatalf("first run: exit %d: %s", code1, said1)
 		}
-		if err := os.Chmod(db, 0o644); err != nil {
-			t.Fatal(err)
+		if got := r.lastRow().Session; got != "sess-1" {
+			t.Fatalf("first row session = %q, want sess-1", got)
 		}
 		code2, said2 := r.sendLaunch()
 		typed := testkit.Read(t, filepath.Join(r.fake, "typed.log"))
 		if count := strings.Count(typed, line); count != 1 {
-			t.Fatalf("launch line typed %d times after retry (exit %d: %s)", count, code2, said2)
+			t.Fatalf("launch line typed %d times (want 1); exit %d:\n%s", count, code2, said2)
 		}
-		if code2 != 0 || !strings.Contains(said2, "delivered: agy already recorded it in conversation conv-1") || !r.lastRow().Proven() {
-			t.Fatalf("second run: exit %d: %s", code2, said2)
+		if code2 != 1 {
+			t.Fatalf("second run: exit %d, want 1:\n%s", code2, said2)
+		}
+		for _, want := range []string{
+			"an earlier send of the task line to this session is not proven",
+			"agent-deck -p personal session output sess-1",
+			"horde send --anyway " + r.taskDir + " launch.txt",
+		} {
+			if !strings.Contains(said2, want) {
+				t.Errorf("second run missing %q:\n%s", want, said2)
+			}
 		}
 	})
 
-	t.Run("after uncertain row beside unreadable conversation", func(t *testing.T) {
+	t.Run("same session with --anyway types and proves", func(t *testing.T) {
 		shortLaunchProof(t)
-		r, cli, tree, line := agyLaunchRig(t, func(string, string) string { return "" })
-		launchPath := filepath.Join(r.taskDir, "launch.txt")
+		r, _, _, _ := agyLaunchRig(t, func(cli, tree string) string { return testkit.AgyRecord(cli, tree, "conv-1") })
 		if err := AppendSendRow(r.taskDir, SendRow{
-			At: time.Now().UTC().Format(time.RFC3339), Kind: "message", File: launchPath,
-			Result: "not proven: uncertain: typed, no Enter, but agy recorded no new user message within 1m0s",
+			At: time.Now().UTC().Format(time.RFC3339), Kind: "message",
+			File: filepath.Join(r.taskDir, "launch.txt"), Session: "sess-1",
+			Result: "not proven: submitted, but agy recorded no new user message",
 		}); err != nil {
 			t.Fatal(err)
 		}
-		testkit.AgySummariesDBAdd(t, cli, "conv-bad", tree)
-		if err := os.MkdirAll(filepath.Join(cli, "brain", "conv-bad", ".system_generated", "logs", "transcript_full.jsonl"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		testkit.AgySummariesDBAdd(t, cli, "conv-1", tree)
-		writeAgyTranscript(t, cli, "conv-1", agySaid(t, 0, time.Now(), line))
-		code, said := r.sendLaunch()
-		if r.sent() {
-			t.Fatalf("launch line typed again after uncertain row (exit %d: %s)", code, said)
-		}
-		if code != 0 || !strings.Contains(said, "delivered: agy already recorded it in conversation conv-1") || !r.lastRow().Proven() {
-			t.Fatalf("exit %d: %s", code, said)
+		var out, errOut bytes.Buffer
+		code := RunSend([]string{"--anyway", r.taskDir, "launch.txt"}, &out, &errOut)
+		said := out.String() + errOut.String()
+		if code != 0 || !r.sent() || !strings.Contains(said, "delivered: agy recorded it in conversation conv-1") {
+			t.Fatalf("exit %d, typed %v:\n%s", code, r.sent(), said)
 		}
 	})
 
-	t.Run("after launch.txt touched forward", func(t *testing.T) {
-		shortLaunchProof(t)
-		r, cli, tree, line := agyLaunchRig(t, func(string, string) string { return "" })
-		launchPath := filepath.Join(r.taskDir, "launch.txt")
-		attemptAt := time.Now().Add(-2 * time.Minute).Truncate(time.Second)
-		if err := AppendSendRow(r.taskDir, SendRow{
-			At: attemptAt.UTC().Format(time.RFC3339), Kind: "message", File: launchPath,
-			Result: "not proven: submitted, but agy's records cannot all be read",
-		}); err != nil {
-			t.Fatal(err)
-		}
-		later := time.Now().Add(time.Minute)
-		if err := os.Chtimes(launchPath, later, later); err != nil {
-			t.Fatal(err)
-		}
-		testkit.AgySummariesDBAdd(t, cli, "conv-1", tree)
-		writeAgyTranscript(t, cli, "conv-1", agySaid(t, 0, attemptAt, line))
-		code, said := r.sendLaunch()
-		if r.sent() {
-			t.Fatalf("launch line typed again after launch.txt was touched (exit %d: %s)", code, said)
-		}
-		if code != 0 || !strings.Contains(said, "delivered: agy already recorded it in conversation conv-1") || !r.lastRow().Proven() {
-			t.Fatalf("exit %d: %s", code, said)
-		}
-	})
-}
-
-func TestAgyLaunchResendUnreadableRecordsRefuses(t *testing.T) {
-	nothing := func(string, string) string { return "" }
-	seedUnproven := func(t *testing.T, taskDir string) {
-		t.Helper()
-		if err := AppendSendRow(taskDir, SendRow{
-			At: time.Now().UTC().Format(time.RFC3339), Kind: "message", File: filepath.Join(taskDir, "launch.txt"),
-			Result: "not proven: submitted, but agy's records cannot all be read",
-		}); err != nil {
-			t.Fatal(err)
-		}
+	for name, row := range map[string]SendRow{
+		"another session": {
+			At: time.Now().UTC().Format(time.RFC3339), Kind: "message",
+			Session: "sess-old", Result: "not proven: submitted",
+		},
+		"row without session id": {
+			At: time.Now().UTC().Format(time.RFC3339), Kind: "message",
+			Result: "not proven: submitted",
+		},
+		"failed row same session": {
+			At: time.Now().UTC().Format(time.RFC3339), Kind: "message",
+			Session: "sess-1", Result: "failed: the input box holds text",
+		},
+		"refused row same session": {
+			At: time.Now().UTC().Format(time.RFC3339), Kind: "message",
+			Session: "sess-1", Result: "refused: something",
+		},
+	} {
+		t.Run(name+" types without --anyway", func(t *testing.T) {
+			shortLaunchProof(t)
+			r, _, _, _ := agyLaunchRig(t, func(cli, tree string) string { return testkit.AgyRecord(cli, tree, "conv-1") })
+			row.File = filepath.Join(r.taskDir, "launch.txt")
+			if err := AppendSendRow(r.taskDir, row); err != nil {
+				t.Fatal(err)
+			}
+			code, said := r.sendLaunch()
+			if code != 0 || !r.sent() || !strings.Contains(said, "delivered: agy recorded it in conversation conv-1") {
+				t.Fatalf("exit %d, typed %v:\n%s", code, r.sent(), said)
+			}
+		})
 	}
 
-	t.Run("unreadable sends.jsonl", func(t *testing.T) {
+	t.Run("unreadable line in sends.jsonl does not block", func(t *testing.T) {
 		shortLaunchProof(t)
-		r, _, _, _ := agyLaunchRig(t, nothing)
-		sendsPath := filepath.Join(r.taskDir, "sends.jsonl")
-		if err := os.Mkdir(sendsPath, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		code, said := r.sendLaunch()
-		if code != 1 || r.sent() || !strings.Contains(said, "sends.jsonl") {
-			t.Fatalf("exit %d, typed %v: %s", code, r.sent(), said)
-		}
-	})
-
-	t.Run("corrupt sends.jsonl", func(t *testing.T) {
-		shortLaunchProof(t)
-		r, _, _, _ := agyLaunchRig(t, nothing)
+		r, _, _, _ := agyLaunchRig(t, func(cli, tree string) string { return testkit.AgyRecord(cli, tree, "conv-1") })
 		testkit.Write(t, filepath.Join(r.taskDir, "sends.jsonl"), "{not json\n")
 		code, said := r.sendLaunch()
-		if code != 1 || r.sent() || !strings.Contains(said, "sends.jsonl") {
-			t.Fatalf("exit %d, typed %v: %s", code, r.sent(), said)
+		if code != 0 || !r.sent() || !strings.Contains(said, "delivered: agy recorded it in conversation conv-1") {
+			t.Fatalf("exit %d, typed %v:\n%s", code, r.sent(), said)
 		}
 	})
 
-	t.Run("unreadable conversation transcript after unproven attempt", func(t *testing.T) {
+	t.Run("unreadable sends.jsonl refuses with reason", func(t *testing.T) {
 		shortLaunchProof(t)
-		r, cli, tree, _ := agyLaunchRig(t, nothing)
-		seedUnproven(t, r.taskDir)
-		testkit.AgySummariesDBAdd(t, cli, "conv-bad", tree)
-		if err := os.MkdirAll(filepath.Join(cli, "brain", "conv-bad", ".system_generated", "logs", "transcript_full.jsonl"), 0o755); err != nil {
+		r, _, _, _ := agyLaunchRig(t, func(string, string) string { return "" })
+		if err := os.Mkdir(filepath.Join(r.taskDir, "sends.jsonl"), 0o755); err != nil {
 			t.Fatal(err)
 		}
 		code, said := r.sendLaunch()
-		if code != 1 || r.sent() || !strings.Contains(said, "agy's records cannot all be read") || !strings.Contains(said, "conv-bad") {
-			t.Fatalf("exit %d, typed %v: %s", code, r.sent(), said)
-		}
-	})
-
-	t.Run("missing conversation index after unproven attempt", func(t *testing.T) {
-		shortLaunchProof(t)
-		r, cli, _, _ := agyLaunchRig(t, nothing)
-		seedUnproven(t, r.taskDir)
-		for _, s := range []string{"", "-wal"} {
-			_ = os.Remove(filepath.Join(cli, "conversation_summaries.db"+s))
-		}
-		code, said := r.sendLaunch()
-		if code != 1 || r.sent() || !strings.Contains(said, "conversation_summaries.db") {
-			t.Fatalf("exit %d, typed %v: %s", code, r.sent(), said)
-		}
-	})
-
-	t.Run("unreadable workspace_uris row in index", func(t *testing.T) {
-		shortLaunchProof(t)
-		r, cli, tree, _ := agyLaunchRig(t, nothing)
-		seedUnproven(t, r.taskDir)
-		testkit.AgySummariesDBAdd(t, cli, "conv-ok", tree)
-		writeAgyTranscript(t, cli, "conv-ok", agySaid(t, 0, time.Now(), "unrelated"))
-		db := filepath.Join(cli, "conversation_summaries.db")
-		if out, err := exec.Command("sqlite3", db, "insert into conversation_summaries values ('conv-bad','','not-json',0)").CombinedOutput(); err != nil {
-			t.Fatalf("sqlite3: %v: %s", err, out)
-		}
-		code, said := r.sendLaunch()
-		if code != 1 || r.sent() || !strings.Contains(said, "conversation_summaries.db") || !strings.Contains(said, "conv-bad") {
-			t.Fatalf("exit %d, typed %v: %s", code, r.sent(), said)
-		}
-	})
-
-	t.Run("empty workspace_uris row in index does not block retry", func(t *testing.T) {
-		shortLaunchProof(t)
-		r, cli, _, _ := agyLaunchRig(t, func(cli, tree string) string { return testkit.AgyRecord(cli, tree, "conv-new") })
-		seedUnproven(t, r.taskDir)
-		db := filepath.Join(cli, "conversation_summaries.db")
-		if out, err := exec.Command("sqlite3", db, "insert into conversation_summaries values ('conv-no-ws','no workspace','',0)").CombinedOutput(); err != nil {
-			t.Fatalf("sqlite3: %v: %s", err, out)
-		}
-		code, said := r.sendLaunch()
-		if !r.sent() || code != 0 || !strings.Contains(said, "delivered: agy recorded it in conversation conv-new") {
-			t.Fatalf("expected retry to ignore empty workspace_uris and type; exit %d, typed %v:\n%s", code, r.sent(), said)
-		}
-	})
-
-	t.Run("unparsable last USER_INPUT line", func(t *testing.T) {
-		shortLaunchProof(t)
-		r, cli, tree, _ := agyLaunchRig(t, nothing)
-		seedUnproven(t, r.taskDir)
-		testkit.AgySummariesDBAdd(t, cli, "conv-1", tree)
-		writeAgyTranscript(t, cli, "conv-1", `{"step_index":"bad","type":"USER_INPUT","created_at":1,"content":"x"}`)
-		code, said := r.sendLaunch()
-		if code != 1 || r.sent() || !strings.Contains(said, "conv-1") {
-			t.Fatalf("exit %d, typed %v: %s", code, r.sent(), said)
-		}
-	})
-
-	t.Run("listed conversation without transcript file", func(t *testing.T) {
-		shortLaunchProof(t)
-		r, cli, tree, _ := agyLaunchRig(t, nothing)
-		seedUnproven(t, r.taskDir)
-		testkit.AgySummariesDBAdd(t, cli, "conv-empty", tree)
-		code, said := r.sendLaunch()
-		if code != 1 || r.sent() || !strings.Contains(said, "conv-empty") {
-			t.Fatalf("exit %d, typed %v: %s", code, r.sent(), said)
-		}
-	})
-}
-
-func TestAgyLaunchRelaunchIgnoresOldSession(t *testing.T) {
-	now := time.Now().Truncate(time.Second)
-
-	t.Run("legacy unproven row older than launch.json ts", func(t *testing.T) {
-		shortLaunchProof(t)
-		r, cli, tree, line := agyLaunchRig(t, func(cli, tree string) string { return testkit.AgyRecord(cli, tree, "conv-new") })
-		oldAt := now.Add(-2 * time.Minute)
-		testkit.Write(t, filepath.Join(r.taskDir, "launch.json"), testkit.JsonLine(t, map[string]string{
-			"harness": "agy", "session": "sess-1", "ts": now.UTC().Format(time.RFC3339),
-		})+"\n")
-		if err := AppendSendRow(r.taskDir, SendRow{
-			At: oldAt.UTC().Format(time.RFC3339), Kind: "message", File: filepath.Join(r.taskDir, "launch.txt"),
-			Result: "not proven: submitted, but agy's records cannot all be read",
-		}); err != nil {
-			t.Fatal(err)
-		}
-		testkit.AgySummariesDBAdd(t, cli, "conv-old", tree)
-		writeAgyTranscript(t, cli, "conv-old", agySaid(t, 0, oldAt, line))
-
-		code, said := r.sendLaunch()
-		if !r.sent() || code != 0 || !strings.Contains(said, "delivered: agy recorded it in conversation conv-new") {
-			t.Fatalf("expected launch to type into new session and prove conv-new; exit %d, typed %v:\n%s", code, r.sent(), said)
-		}
-	})
-
-	t.Run("same-second relaunch distinguished by row session", func(t *testing.T) {
-		shortLaunchProof(t)
-		r, cli, tree, line := agyLaunchRig(t, func(cli, tree string) string { return testkit.AgyRecord(cli, tree, "conv-new") })
-		testkit.Write(t, filepath.Join(r.taskDir, "launch.json"), testkit.JsonLine(t, map[string]string{
-			"harness": "agy", "session": "sess-1", "ts": now.UTC().Format(time.RFC3339),
-		})+"\n")
-		if err := AppendSendRow(r.taskDir, SendRow{
-			At: now.UTC().Format(time.RFC3339), Kind: "message", File: filepath.Join(r.taskDir, "launch.txt"),
-			Result: "not proven: submitted, but agy's records cannot all be read", Session: "sess-old",
-		}); err != nil {
-			t.Fatal(err)
-		}
-		testkit.AgySummariesDBAdd(t, cli, "conv-old", tree)
-		writeAgyTranscript(t, cli, "conv-old", agySaid(t, 0, now, line))
-
-		code, said := r.sendLaunch()
-		if !r.sent() || code != 0 || !strings.Contains(said, "delivered: agy recorded it in conversation conv-new") {
-			t.Fatalf("expected relaunch to ignore sess-old row and type into sess-1; exit %d, typed %v:\n%s", code, r.sent(), said)
-		}
-	})
-
-	t.Run("old launch.txt mtime does not match earlier session", func(t *testing.T) {
-		shortLaunchProof(t)
-		r, cli, tree, line := agyLaunchRig(t, func(cli, tree string) string { return testkit.AgyRecord(cli, tree, "conv-new") })
-		oldAt := now.Add(-10 * time.Minute)
-		launchPath := filepath.Join(r.taskDir, "launch.txt")
-		if err := os.Chtimes(launchPath, oldAt, oldAt); err != nil {
-			t.Fatal(err)
-		}
-		testkit.Write(t, filepath.Join(r.taskDir, "launch.json"), testkit.JsonLine(t, map[string]string{
-			"harness": "agy", "session": "sess-1", "ts": now.UTC().Format(time.RFC3339),
-		})+"\n")
-		if err := AppendSendRow(r.taskDir, SendRow{
-			At: now.UTC().Format(time.RFC3339), Kind: "message", File: launchPath,
-			Result: "not proven: submitted, but agy recorded no new user message", Session: "sess-1",
-		}); err != nil {
-			t.Fatal(err)
-		}
-		testkit.AgySummariesDBAdd(t, cli, "conv-old", tree)
-		writeAgyTranscript(t, cli, "conv-old", agySaid(t, 0, oldAt, line))
-
-		code, said := r.sendLaunch()
-		if !r.sent() || code != 0 || !strings.Contains(said, "delivered: agy recorded it in conversation conv-new") {
-			t.Fatalf("expected old launch.txt mtime not to match conv-old; exit %d, typed %v:\n%s", code, r.sent(), said)
-		}
-	})
-
-	t.Run("first send ignores unreadable launch.json", func(t *testing.T) {
-		shortLaunchProof(t)
-		r, _, _, _ := agyLaunchRig(t, func(cli, tree string) string { return testkit.AgyRecord(cli, tree, "conv-new") })
-		if err := os.Mkdir(filepath.Join(r.taskDir, "launch.json"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		code, said := r.sendLaunch()
-		if !r.sent() || code != 0 || !strings.Contains(said, "delivered: agy recorded it in conversation conv-new") {
-			t.Fatalf("expected first send to ignore unreadable launch.json; exit %d, typed %v:\n%s", code, r.sent(), said)
+		if code != 1 || r.sent() || !strings.Contains(said, "sends.jsonl cannot be read") {
+			t.Fatalf("exit %d, typed %v:\n%s", code, r.sent(), said)
 		}
 	})
 }

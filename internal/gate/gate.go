@@ -599,6 +599,15 @@ func riskDeliveredByLead(dir string, stdout, stderr io.Writer) int {
 	return 0
 }
 
+// sendFailText omits prefix when runSend already reported that the message WAS delivered or MAY have been delivered
+// (missing sends.jsonl row), so gate output never contradicts itself.
+func sendFailText(prefix, sendErr string) string {
+	if strings.Contains(sendErr, "WAS delivered") || strings.Contains(sendErr, "MAY have been delivered") {
+		return sendErr
+	}
+	return prefix + sendErr
+}
+
 func (g *gateRun) riskPhase() int {
 	failed := func(why string) int {
 		why = executor.FoldLines(why)
@@ -662,10 +671,7 @@ func (g *gateRun) riskPhase() int {
 			fmt.Fprintln(g.stdout, "interrupted")
 			return 130
 		}
-		if strings.Contains(sendErr.String(), "WAS delivered") || strings.Contains(sendErr.String(), "MAY have been delivered") {
-			return failed(sendErr.String())
-		}
-		return failed("not delivered: " + sendErr.String())
+		return failed(sendFailText("not delivered: ", sendErr.String()))
 	}
 	fmt.Fprintln(g.stdout, "risk list: sent\ngate: risk list sent")
 	return 0

@@ -401,10 +401,6 @@ type agyConv struct{ id, title string }
 // is written next to agy's files, and no -shm is needed there. The two copies are not atomic: a
 // checkpoint between them gives an error here, and the caller falls back to the title with a note.
 func agyWorkspaceConvs(convDir, tree string) ([]agyConv, error) {
-	return agyWorkspaceConvsRead(convDir, tree, false)
-}
-
-func agyWorkspaceConvsRead(convDir, tree string, strict bool) ([]agyConv, error) {
 	src := filepath.Join(filepath.Dir(convDir), "conversation_summaries.db")
 	tmp, err := os.MkdirTemp("", "horde-agy-")
 	if err != nil {
@@ -441,29 +437,15 @@ func agyWorkspaceConvsRead(convDir, tree string, strict bool) ([]agyConv, error)
 	}
 	var found []agyConv
 	parsed := 0
-	var skipped []string
 	for _, row := range rows {
-		if row.ID != "" && strings.TrimSpace(row.URIs) == "" { // ordinary agy row with no workspace
-			parsed++
-			continue
-		}
 		var list []string
 		if row.ID == "" || json.Unmarshal([]byte(row.URIs), &list) != nil {
-			id := row.ID
-			if id == "" {
-				id = "<empty id>"
-			}
-			skipped = append(skipped, id)
 			continue
 		}
 		parsed++
 		for _, raw := range list {
 			u, err := url.Parse(raw)
-			if err != nil {
-				skipped = append(skipped, row.ID)
-				continue
-			}
-			if u.Scheme != "file" || (u.Host != "" && u.Host != "localhost") {
+			if err != nil || u.Scheme != "file" || (u.Host != "" && u.Host != "localhost") {
 				continue
 			}
 			if repo.SamePath(u.Path, tree) {
@@ -474,9 +456,6 @@ func agyWorkspaceConvsRead(convDir, tree string, strict bool) ([]agyConv, error)
 	}
 	if len(rows) > 0 && parsed == 0 {
 		return nil, fmt.Errorf("conversation_summaries.db: %d rows, none with readable workspace_uris (format changed?)", len(rows))
-	}
-	if strict && len(skipped) > 0 {
-		return found, fmt.Errorf("conversation_summaries.db: %d row(s) or URI(s) cannot be read (%s; format changed?)", len(skipped), strings.Join(skipped, ", "))
 	}
 	return found, nil
 }
@@ -621,140 +600,11 @@ var (
 	agyLaunchProofEvery = time.Second
 )
 
-// agySessionStart returns the current session's start time from launch.json (when it matches sessionID) or createdAt.
-// An unreadable or unparseable launch.json returns an error so the caller does not guess across sessions.
-func agySessionStart(dir, sessionID, createdAt string) (time.Time, error) {
-	data, err := os.ReadFile(filepath.Join(dir, "launch.json"))
-	if err == nil {
-		var rec struct {
-			Session string `json:"session"`
-			TS      string `json:"ts"`
-		}
-		if jerr := json.Unmarshal(data, &rec); jerr != nil {
-			return time.Time{}, fmt.Errorf("launch.json cannot be read: %w", jerr)
-		}
-		if rec.Session == "" || sessionID == "" || rec.Session == sessionID {
-			if rec.TS == "" {
-				return time.Time{}, nil
-			}
-			ts, perr := time.Parse(time.RFC3339Nano, rec.TS)
-			if perr != nil {
-				return time.Time{}, fmt.Errorf("launch.json has an unreadable ts: %w", perr)
-			}
-			return ts, nil
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return time.Time{}, fmt.Errorf("launch.json cannot be read: %w", err)
-	}
-	if createdAt != "" {
-		if ts, perr := time.Parse(time.RFC3339Nano, createdAt); perr == nil {
-			return ts, nil
-		}
-	}
-	return time.Time{}, nil
-}
-
-// unprovenAgyLaunchSince returns a cutoff time when sends.jsonl already holds an unproven submitted or uncertain row
-// for file belonging to the current session, the zero time when it holds none, or an error when launch.json,
-// sends.jsonl, or (when no matching row carries a readable timestamp) file cannot be read. Rows from another session
-// (by Session ID or recorded before sessionStart) are skipped, and file's mtime is used only when no matching row has
-// a readable timestamp; the returned cutoff is never before sessionStart.
-func unprovenAgyLaunchSince(dir, file, sessionID, createdAt string) (time.Time, error) {
-	data, err := os.ReadFile(filepath.Join(dir, "sends.jsonl"))
-	if errors.Is(err, os.ErrNotExist) {
-		return time.Time{}, nil
-	}
-	if err != nil {
-		return time.Time{}, fmt.Errorf("sends.jsonl cannot be read: %w", err)
-	}
-	var candidates []SendRow
-	for i, line := range strings.Split(string(data), "\n") {
-		if strings.TrimSpace(line) == "" {
-			continue
-		}
-		var r SendRow
-		if err := json.Unmarshal([]byte(line), &r); err != nil {
-			return time.Time{}, fmt.Errorf("sends.jsonl line %d cannot be read: %w", i+1, err)
-		}
-		if (r.Kind != "" && r.Kind != "message") || r.File == "" || !repo.SamePath(r.File, file) || r.Proven() {
-			continue
-		}
-		if r.Session != "" && sessionID != "" && r.Session != sessionID {
-			continue
-		}
-		if !strings.HasPrefix(r.Result, "not proven: submitted") && !strings.HasPrefix(r.Result, "not proven: uncertain") &&
-			!strings.HasPrefix(r.Result, "submitted") && !strings.HasPrefix(r.Result, "uncertain") {
-			continue
-		}
-		candidates = append(candidates, r)
-	}
-	if len(candidates) == 0 {
-		return time.Time{}, nil
-	}
-	sessionStart, err := agySessionStart(dir, sessionID, createdAt)
-	if err != nil {
-		return time.Time{}, err
-	}
-	found := false
-	var since time.Time
-	attemptSpan := deck.AgyTiming.Lock + deck.AgyTiming.Wait + 2*deck.AgyTiming.Render + max(AgyLaunchProofLimit, 60*time.Second)
-	for _, r := range candidates {
-		attemptAt, perr := time.Parse(time.RFC3339Nano, r.At)
-		if perr == nil {
-			if !sessionStart.IsZero() && attemptAt.Before(sessionStart) {
-				continue
-			}
-			found = true
-			start := attemptAt.Add(-attemptSpan)
-			if !sessionStart.IsZero() && start.Before(sessionStart) {
-				start = sessionStart
-			}
-			if since.IsZero() || start.Before(since) {
-				since = start
-			}
-		} else {
-			found = true
-		}
-	}
-	if !found {
-		return time.Time{}, nil
-	}
-	if since.IsZero() {
-		if fi, err := os.Stat(file); err == nil {
-			since = fi.ModTime()
-		} else if !sessionStart.IsZero() {
-			since = sessionStart
-		} else {
-			return time.Time{}, fmt.Errorf("cannot stat %s: %w", file, err)
-		}
-	}
-	since = since.Add(-time.Second).Truncate(time.Second)
-	if !sessionStart.IsZero() {
-		floor := sessionStart.Truncate(time.Second)
-		if since.Before(floor) {
-			since = floor
-		}
-	}
-	return since, nil
-}
-
 // sendAgyLaunch types the launch line into an Antigravity session and proves it by agy's own record: a user message
 // that holds the line, in a conversation of the session's tree, newer than anything noted there before the typing.
-// When retrySince is non-zero (a prior attempt of launch.txt for this session was submitted or uncertain and not
-// proven), it first checks agy's records strictly at or after retrySince and refuses to type if any record could not
-// be read.
-func sendAgyLaunch(s deck.DeckSession, msg string, retrySince time.Time) (result string, proven bool) {
+func sendAgyLaunch(s deck.DeckSession, msg string) (result string, proven bool) {
 	line := FoldLines(msg)
 	started := time.Now().Truncate(time.Second) // agy records whole seconds
-	if !retrySince.IsZero() {
-		id, err := agyConvHoldingRead(s.Path, line, nil, retrySince, true)
-		if id != "" {
-			return "delivered: agy already recorded it in conversation " + id, true
-		}
-		if err != nil {
-			return "failed: nothing typed, agy's records cannot all be read, so the earlier attempt cannot be checked: " + FoldLines(err.Error()), false
-		}
-	}
 	seen, err := agyLastUserSteps(s.Path)
 	if err != nil {
 		return "failed: nothing typed, agy's conversations cannot be read, so nothing could prove the launch line: " + FoldLines(err.Error()), false
@@ -812,15 +662,11 @@ func agyLastUserSteps(tree string) (map[string]int, error) {
 // agyConvHolding is the conversation of tree with a user message that holds line, is after the step seen names for it
 // and not older than since. An unreadable conversation does not hide another one.
 func agyConvHolding(tree, line string, seen map[string]int, since time.Time) (string, error) {
-	return agyConvHoldingRead(tree, line, seen, since, false)
-}
-
-func agyConvHoldingRead(tree, line string, seen map[string]int, since time.Time, strict bool) (string, error) {
-	cli, convs, err := agyTreeConvsRead(tree, strict)
+	cli, convs, err := agyTreeConvs(tree)
 	for _, c := range convs {
-		msgs, merr := agyUserMsgsRead(cli, c.id, strict)
+		msgs, merr := agyUserMsgs(cli, c.id)
 		if merr != nil {
-			err = errors.Join(err, merr)
+			err = merr
 		}
 		last, old := seen[c.id]
 		for _, m := range msgs {
@@ -834,10 +680,6 @@ func agyConvHoldingRead(tree, line string, seen map[string]int, since time.Time,
 
 // agyTreeConvs is agyWorkspaceConvs under the home directory's agy, whose directory is cli.
 func agyTreeConvs(tree string) (cli string, convs []agyConv, err error) {
-	return agyTreeConvsRead(tree, false)
-}
-
-func agyTreeConvsRead(tree string, strict bool) (cli string, convs []agyConv, err error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", nil, err
@@ -846,7 +688,7 @@ func agyTreeConvsRead(tree string, strict bool) (cli string, convs []agyConv, er
 		return "", nil, errors.New("the session names no directory")
 	}
 	cli = filepath.Join(home, ".gemini", "antigravity-cli")
-	convs, err = agyWorkspaceConvsRead(filepath.Join(cli, "conversations"), tree, strict)
+	convs, err = agyWorkspaceConvs(filepath.Join(cli, "conversations"), tree)
 	return cli, convs, err
 }
 
@@ -856,19 +698,12 @@ var agyUserReqRe = regexp.MustCompile(`(?s)<USER_REQUEST>\s*(.*?)\s*</USER_REQUE
 // (the agy hook adapter reads them the same way). A conversation without a transcript has none.
 // A user row it cannot read is an error beside the messages it can; the last line may be half written and is none.
 func agyUserMsgs(cli, conv string) ([]agyUserMsg, error) {
-	return agyUserMsgsRead(cli, conv, false)
-}
-
-func agyUserMsgsRead(cli, conv string, strict bool) ([]agyUserMsg, error) {
 	logs := filepath.Join(cli, "brain", conv, ".system_generated", "logs")
 	data, err := os.ReadFile(filepath.Join(logs, "transcript_full.jsonl"))
 	if errors.Is(err, os.ErrNotExist) {
 		data, err = os.ReadFile(filepath.Join(logs, "transcript.jsonl"))
 	}
 	if errors.Is(err, os.ErrNotExist) {
-		if strict {
-			return nil, fmt.Errorf("conversation %s: transcript file not found", conv)
-		}
 		return nil, nil
 	}
 	if err != nil {
@@ -888,7 +723,7 @@ func agyUserMsgsRead(cli, conv string, strict bool) ([]agyUserMsg, error) {
 			continue
 		}
 		if err := json.Unmarshal([]byte(l), &row); err != nil || row.Type == "USER_INPUT" && row.At.IsZero() {
-			if strict || i < len(lines)-1 {
+			if i < len(lines)-1 {
 				bad++
 			}
 			continue

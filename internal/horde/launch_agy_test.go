@@ -235,7 +235,7 @@ func TestLaunchAgyUndelivered(t *testing.T) {
 	if code := run([]string{"launch", task, "--harness", "agy"}, &out, &errb); code != 1 {
 		t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
 	}
-	for _, want := range []string{"horde send " + task + " launch.txt", "agent-deck -p personal session stop new-1", "agent-deck -p personal remove new-1",
+	for _, want := range []string{"horde send --anyway " + task + " launch.txt", "agent-deck -p personal session stop new-1", "agent-deck -p personal remove new-1",
 		"git -C " + main + " worktree remove " + filepath.Join(main, ".worktrees", "feature-task-T1"), "branch -D feature/task/T1"} {
 		if !strings.Contains(errb.String(), want) {
 			t.Errorf("stderr lacks %q: %s", want, errb.String())
@@ -243,6 +243,31 @@ func TestLaunchAgyUndelivered(t *testing.T) {
 	}
 	if n := f.notifyCalls(); n != 0 {
 		t.Errorf("set-transition-notify on after an unproven send: %q", f.calls())
+	}
+}
+
+// When the agy launch line WAS delivered but sends.jsonl could not be written, launch exits 1 without saying "not proven delivered".
+func TestLaunchAgyUnrecordedDelivery(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores permissions")
+	}
+	_, _, task, _ := agyRepo(t, "")
+	sendsPath := filepath.Join(task, "sends.jsonl")
+	if err := os.WriteFile(sendsPath, nil, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(sendsPath, 0o600) })
+	var out, errb bytes.Buffer
+	if code := run([]string{"launch", task, "--harness", "agy"}, &out, &errb); code != 1 {
+		t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
+	}
+	if strings.Contains(errb.String(), "not proven delivered") {
+		t.Errorf("stderr falsely said not proven delivered:\n%s", errb.String())
+	}
+	for _, want := range []string{"WAS delivered", "row is missing", "do not run horde send again"} {
+		if !strings.Contains(errb.String(), want) {
+			t.Errorf("stderr lacks %q:\n%s", want, errb.String())
+		}
 	}
 }
 

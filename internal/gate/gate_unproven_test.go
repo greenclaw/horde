@@ -340,3 +340,41 @@ func TestGateRiskListUnrecordedUncertainDoesNotSayNotDelivered(t *testing.T) {
 		}
 	}
 }
+
+func TestGateSendRoundUnrecordedDeliveryDoesNotSayNotDelivered(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores permissions")
+	}
+	r := newMinorRig(t, "none")
+	r.fakeDeck(t, `"session send") `+testkit.FakeMailMark("true")+`echo '{"send_id":"q-1"}' ;;
+"session send-status") echo '{"state":"landed"}' ;;`)
+	t.Setenv("HORDE_HOME", t.TempDir())
+	roundPath := filepath.Join(r.taskDir, "fix-round-1.md")
+	testkit.Write(t, roundPath, "- [review] F1 | minor | b.txt:1 | x\n")
+	sendsPath := filepath.Join(r.taskDir, "sends.jsonl")
+	if err := os.WriteFile(sendsPath, nil, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(sendsPath, 0o600) })
+
+	var stdout, stderr bytes.Buffer
+	g := &gateRun{ctx: t.Context(), dir: r.taskDir, stdout: &stdout, stderr: &stderr}
+	failed := func(why string) int {
+		why = executor.FoldLines(why)
+		stdout.WriteString("fix round: failed (" + why + ")\ngate: incomplete (fix round: " + why + ")\n")
+		return 2
+	}
+	code := g.sendRound(roundPath, 1, "fix round 1 sent (1 findings)", failed)
+	out := stdout.String() + stderr.String()
+	if code != 2 || strings.Contains(out, "fix round 1 sent") {
+		t.Fatalf("sendRound exited %d:\n%s", code, out)
+	}
+	if strings.Contains(out, "not delivered:") {
+		t.Errorf("sendRound falsely said not delivered:\n%s", out)
+	}
+	for _, want := range []string{"WAS delivered", "row is missing", "do not send it again"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("sendRound output missing %q:\n%s", want, out)
+		}
+	}
+}
