@@ -12,7 +12,7 @@ import (
 
 func TestDeriveProfileEmptyDirDefaults(t *testing.T) {
 	dir := t.TempDir()
-	got := deriveProfile(dir, profileMD)
+	got := applyDerived(profileMD, deriveLines(dir))
 	for _, want := range []string{
 		"\nSetup: none <!-- derived: no lock file found -->\n",
 		"\nDispatcher: on <!-- derived: a new profile; the first dispatcher launch is still the owner's -->\n",
@@ -54,7 +54,7 @@ func TestDeriveProfilePythonAndRuff(t *testing.T) {
 	t.Run("pyproject without ruff", func(t *testing.T) {
 		dir := t.TempDir()
 		testkit.Write(t, filepath.Join(dir, "pyproject.toml"), "[project]\nname = \"demo\"\n")
-		got := deriveProfile(dir, profileMD)
+		got := applyDerived(profileMD, deriveLines(dir))
 		if !strings.Contains(got, "\nTests: uv run pytest -q <!-- derived: pyproject.toml -->\n") {
 			t.Errorf("missing pytest:\n%s", got)
 		}
@@ -66,7 +66,7 @@ func TestDeriveProfilePythonAndRuff(t *testing.T) {
 	t.Run("pyproject with ruff", func(t *testing.T) {
 		dir := t.TempDir()
 		testkit.Write(t, filepath.Join(dir, "pyproject.toml"), "[tool.ruff]\nline-length = 100\n")
-		got := deriveProfile(dir, profileMD)
+		got := applyDerived(profileMD, deriveLines(dir))
 		if !strings.Contains(got, "\nTests: uv run pytest -q <!-- derived: pyproject.toml -->\n") {
 			t.Errorf("missing pytest:\n%s", got)
 		}
@@ -83,7 +83,7 @@ func TestDeriveProfilePythonAndRuff(t *testing.T) {
 			t.Fatal(err)
 		}
 		testkit.Write(t, filepath.Join(wf, "ci.yml"), "run: uv run ruff check .\n")
-		got := deriveProfile(dir, profileMD)
+		got := applyDerived(profileMD, deriveLines(dir))
 		if !strings.Contains(got, "\nLint: uvx ruff check . <!-- derived: ruff in pyproject.toml or CI, not a dependency -->\n") {
 			t.Errorf("missing ruff lint from workflow:\n%s", got)
 		}
@@ -108,7 +108,7 @@ func TestDeriveProfilePythonAndRuff(t *testing.T) {
 				t.Fatal(err)
 			}
 			testkit.Write(t, filepath.Join(wf, "ci.yml"), "jobs:\n  lint:\n    steps:\n      - uses: astral-sh/ruff-action@v3\n")
-			got := deriveProfile(dir, profileMD)
+			got := applyDerived(profileMD, deriveLines(dir))
 			if !strings.Contains(got, "\nLint: "+c.want+"\n") {
 				t.Errorf("want Lint %q:\n%s", c.want, got)
 			}
@@ -127,7 +127,7 @@ func TestDeriveProfileNodeAndShipWatch(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got := deriveProfile(dir, profileMD)
+	got := applyDerived(profileMD, deriveLines(dir))
 	for _, want := range []string{
 		"\nTests: pnpm test <!-- derived: package.json -->\n",
 		"\nLint: pnpm lint <!-- derived: package.json -->\n",

@@ -424,7 +424,7 @@ func tellSettle(profile, sendID string, wait time.Duration) string {
 }
 
 // tellExecutor names why t is a task executor of a registered repository: its title is a task id (the title horde launch
-// gives it), it sits in a worktree on a task's branch (deck.LeadSessions' rule, true before any claim), or a task's stop
+// gives it), it sits in a worktree on a task's branch (deck.LeadSessionsIn's rule, true before any claim), or a task's stop
 // check names its Claude session or its tree (deck.ExecutorSession's rules).
 func tellExecutor(t tellRow, own string) (string, error) {
 	repos, err := repo.ReadRepos()

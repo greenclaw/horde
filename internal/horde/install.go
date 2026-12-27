@@ -288,12 +288,6 @@ func deriveLines(repoRoot string) []derived {
 	return out
 }
 
-// deriveProfile fills tmpl with deriveLines: each line gets its value and a derived reason comment, the template's
-// comment kept; the Other line is deleted.
-func deriveProfile(repoRoot, tmpl string) string {
-	return applyDerived(tmpl, deriveLines(repoRoot))
-}
-
 // applyDerived writes lines into tmpl; an unconfirmed line gets the "derived: <why>" comment a lead confirms later.
 func applyDerived(tmpl string, lines []derived) string {
 	var out []string

@@ -208,7 +208,7 @@ func TestShipCandidatesListExecutableScripts(t *testing.T) {
 	if got, origin := shipCandidates(dir); strings.Join(got, ",") != ".claude/scripts/ship-watch.sh,scripts/ship.sh" || origin {
 		t.Errorf("candidates %q origin %v", got, origin)
 	}
-	got := deriveProfile(dir, profileMD)
+	got := applyDerived(profileMD, deriveLines(dir))
 	if !strings.Contains(got, "pull request number): merge <!-- derived: no origin remote; candidates to confirm: .claude/scripts/ship-watch.sh, scripts/ship.sh --> <!-- merge:") {
 		t.Errorf("a candidate must never be the value:\n%s", got)
 	}
@@ -504,7 +504,7 @@ func TestInitDerivesEveryCIRunCommand(t *testing.T) {
 			"        run: print('ok')",
 			"",
 		}, "\n"))
-		got := deriveProfile(dir, profileMD)
+		got := applyDerived(profileMD, deriveLines(dir))
 		wantLines(t, got,
 			"Tests: go vet ./... && go test ./... <!-- derived: .github/workflows/ci.yml job test; omitted: gofmt (multi-line), upload on failure (conditional), matrix shard (CI expression), subdir check (working-directory), python script (shell) -->",
 		)
@@ -530,7 +530,7 @@ func TestInitDerivesEveryCIRunCommand(t *testing.T) {
 			"        src",
 			"",
 		}, "\n"))
-		got := deriveProfile(dir, profileMD)
+		got := applyDerived(profileMD, deriveLines(dir))
 		wantLines(t, got,
 			"Lint: uv run ruff format --check . && uv run ruff check . && uv run mypy src <!-- derived: .github/workflows/ci.yaml job lint -->",
 			"Tests: uv run pytest -q <!-- derived: pyproject.toml -->",
@@ -550,7 +550,7 @@ func TestInitDerivesEveryCIRunCommand(t *testing.T) {
 			"          uv run mypy .",
 			"",
 		}, "\n"))
-		got := deriveProfile(dir, profileMD)
+		got := applyDerived(profileMD, deriveLines(dir))
 		wantLines(t, got,
 			"Lint: uvx ruff check . <!-- derived: ruff in pyproject.toml or CI, not a dependency; .github/workflows/ci.yml job lint omitted: Check all (multi-line) -->",
 		)
@@ -574,7 +574,7 @@ func TestInitDerivesEveryCIRunCommand(t *testing.T) {
 			"        run: \"echo \u009bhi\"",
 			"",
 		}, "\n"))
-		got := deriveProfile(dir, profileMD)
+		got := applyDerived(profileMD, deriveLines(dir))
 		wantLines(t, got,
 			"Lint: go vet ./... <!-- derived: .github/workflows/lint.yml job lint; omitted: step 2 (multi-line), c1 (unsafe) -->",
 		)
@@ -602,7 +602,7 @@ func TestInitDerivesEveryCIRunCommand(t *testing.T) {
 			"        run: uv run pytest -q",
 			"",
 		}, "\n"))
-		got := deriveProfile(dir, profileMD)
+		got := applyDerived(profileMD, deriveLines(dir))
 		wantLines(t, got,
 			"Lint: uv run ruff format --check . <!-- derived: .github/workflows/checks.yml job quality; omitted: commented (comment) -->",
 			"Tests: uv run pytest -q <!-- derived: .github/workflows/checks.yml job unit -->",
@@ -621,7 +621,7 @@ func TestInitDerivesEveryCIRunCommand(t *testing.T) {
 			"    working-directory: sub",
 			"",
 		}, "\n"))
-		got2 := deriveProfile(dir2, profileMD)
+		got2 := applyDerived(profileMD, deriveLines(dir2))
 		wantLines(t, got2,
 			"Lint: go vet ./... <!-- derived: go.mod; .github/workflows/ci.yml job lint omitted: vet (working-directory) -->",
 		)
@@ -667,7 +667,7 @@ func TestInitDerivesEveryCIRunCommand(t *testing.T) {
 			"        run: go test ./...",
 			"",
 		}, "\n"))
-		got := deriveProfile(dir, profileMD)
+		got := applyDerived(profileMD, deriveLines(dir))
 		wantLines(t, got,
 			"Lint: CGO_ENABLED=0 go vet ./... 2>&1 && (cd tools && go vet ./...) <!-- derived: .github/workflows/ci.yml job lint; omitted: cd step (shell state), export step (shell state), source step (shell state), semicolon step (compound shell), bg step (compound shell), env step (env), tolerant step (continue-on-error) -->",
 			"Tests: go test ./... <!-- derived: .github/workflows/ci.yml job test; omitted: pwsh default (shell) -->",
@@ -692,7 +692,7 @@ func TestInitDerivesEveryCIRunCommand(t *testing.T) {
 			"        run: go test ./...",
 			"",
 		}, "\n"))
-		got2 := deriveProfile(dir2, profileMD)
+		got2 := applyDerived(profileMD, deriveLines(dir2))
 		wantLines(t, got2,
 			"Lint: go vet ./... <!-- derived: go.mod; .github/workflows/ci.yml job lint omitted: nightly lint (conditional) -->",
 			"Tests: go test ./... <!-- derived: go.mod; .github/workflows/ci.yml job test omitted: win test (shell) -->",
@@ -729,7 +729,7 @@ func TestInitDerivesEveryCIRunCommand(t *testing.T) {
 			"        run: go test ./...",
 			"",
 		}, "\n"))
-		got := deriveProfile(dir, profileMD)
+		got := applyDerived(profileMD, deriveLines(dir))
 		wantLines(t, got,
 			"Tests: go vet ./... && go test ./... <!-- derived: .github/workflows/ci.yml job test; omitted: or-true (compound shell), early-exit (shell state), exec-step (shell state), eval-step (shell state), trap-step (shell state), short-hash-block (multi-line), step 8 (unsafe) -->",
 		)
@@ -757,7 +757,7 @@ func TestInitDerivesEveryCIRunCommand(t *testing.T) {
 			"      - run: ./deploy.sh",
 			"",
 		}, "\n"))
-		gotPub := deriveProfile(dirPub, profileMD)
+		gotPub := applyDerived(profileMD, deriveLines(dirPub))
 		if strings.Contains(gotPub, "twine upload") || strings.Contains(gotPub, "fastlane") || strings.Contains(gotPub, "./deploy.sh") {
 			t.Errorf("publish/deploy job matched Tests:\n%s", gotPub)
 		}
@@ -778,7 +778,7 @@ func TestInitDerivesEveryCIRunCommand(t *testing.T) {
 			"        run: markdownlint .",
 			"",
 		}, "\n"))
-		gotOmit := deriveProfile(dirOmit, profileMD)
+		gotOmit := applyDerived(profileMD, deriveLines(dirOmit))
 		wantLines(t, gotOmit,
 			"Lint: TODO <!-- derived: .github/workflows/ci.yml job lint omitted: Check all (multi-line) -->",
 		)
@@ -799,7 +799,7 @@ func TestInitDerivesEveryCIRunCommand(t *testing.T) {
 			"        run: make test",
 			"",
 		}, "\n"))
-		gotEqTier := deriveProfile(dirEqTier, profileMD)
+		gotEqTier := applyDerived(profileMD, deriveLines(dirEqTier))
 		wantLines(t, gotEqTier,
 			"Tests: make test <!-- derived: .github/workflows/ci.yml job test-linux -->",
 		)
@@ -813,7 +813,7 @@ func TestInitDerivesEveryCIRunCommand(t *testing.T) {
 		if err := os.Symlink(filepath.Join(outside, ".github"), filepath.Join(dirSymGH, ".github")); err != nil {
 			t.Fatal(err)
 		}
-		if gotSym := deriveProfile(dirSymGH, profileMD); !strings.Contains(gotSym, "\nLint: TODO, CI's exact command") || strings.Contains(gotSym, "outside-linter") {
+		if gotSym := applyDerived(profileMD, deriveLines(dirSymGH)); !strings.Contains(gotSym, "\nLint: TODO, CI's exact command") || strings.Contains(gotSym, "outside-linter") {
 			t.Errorf("symlinked .github was followed:\n%s", gotSym)
 		}
 
@@ -825,7 +825,7 @@ func TestInitDerivesEveryCIRunCommand(t *testing.T) {
 		if err := os.Symlink(filepath.Join(outside, ".github", "workflows"), filepath.Join(dirSymWF, ".github", "workflows")); err != nil {
 			t.Fatal(err)
 		}
-		if gotSym := deriveProfile(dirSymWF, profileMD); !strings.Contains(gotSym, "\nLint: TODO, CI's exact command") || strings.Contains(gotSym, "outside-linter") {
+		if gotSym := applyDerived(profileMD, deriveLines(dirSymWF)); !strings.Contains(gotSym, "\nLint: TODO, CI's exact command") || strings.Contains(gotSym, "outside-linter") {
 			t.Errorf("symlinked .github/workflows was followed:\n%s", gotSym)
 		}
 	})

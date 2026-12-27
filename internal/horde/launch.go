@@ -51,8 +51,8 @@ var (
 // deck.TransitionNotifyOn only once proven. It builds the agent-deck command itself (always -w task/<ID>, -location
 // subdirectory, harness wrapper when present or kimi-k3-env for kimi, -no-transition-notify), writes launch.json
 // (writeLaunchRecord) once started/queued or on timeout, prints reportMissingIDs (stdout), reportWriteOverlap and, except for agy, reportDenied (stderr),
-// checks the worktree HEAD matches Base (MISMATCH names the cleanup commands with `-p`), and handles queued launches
-// (launch-queued.json for claude/kimi; resend line only for agy).
+// checks the worktree HEAD matches Base (MISMATCH names the cleanup commands with `-p`), and handles queued agy
+// launches (resend line only).
 func runLaunch(args []string, stdout, stderr io.Writer) int {
 	var task, harness, model, effort, profileFlag string
 	for i := 0; i < len(args); i++ {
@@ -247,7 +247,7 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 	}
 
 	// the start stays silent: agent-deck's idle record of a session without its task line reads as a fault to the lead;
-	// records go on once the line is proven delivered (below, horde send of launch.txt, horde watch for a queued launch)
+	// records go on once the line is proven delivered (below, or horde send of launch.txt)
 	argv := []string{"launch", "-c", "claude", "-t", id, "-w", "task/" + id, "-location", "subdirectory",
 		"-startup-query", launch}
 	if wrapper != "" {
@@ -333,7 +333,7 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 		out.Path = filepath.Join(main, out.Path)
 	}
 	writeLaunchRecord(dir, harness, model, out.ID, id, profile, stderr)
-	queued := out.Status == "queued" || out.Pending
+	queued := agy && (out.Status == "queued" || out.Pending)
 	head := "unknown"
 	if _, err := os.Stat(out.Path); queued && (out.Path == "" || err != nil) {
 		head, out.Branch = tip, branch // ponytail: a queued session may have no worktree yet, nothing to check
@@ -360,18 +360,8 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 			out.Path, out.ID, out.Branch, head, branch, tip, state, profile, out.ID, profile, out.ID, remove, cleanup)
 		return 1
 	}
-	if queued && agy { // unchanged: agy gets its line from horde send only (its transcript is not Claude's)
+	if queued { // unchanged: agy gets its line from horde send only (its transcript is not Claude's)
 		fmt.Fprintf(stdout, "launch: queued; agent-deck starts it without its message: when it starts, run horde send %s launch.txt\n", dir)
-		return 0
-	}
-	if queued { // the executor has no task yet: horde watch delivers it (internal/watch/watch_launch.go), never wait
-		marker := map[string]string{"session": out.ID, "title": id, "profile": profile, "ts": time.Now().UTC().Format(time.RFC3339)}
-		if err := repo.WriteJSON(filepath.Join(dir, "launch-queued.json"), marker); err != nil {
-			fmt.Fprintf(stderr, "launch: warning: launch-queued.json not written, horde watch will not send the task line: %v\n", err)
-			fmt.Fprintf(stdout, "launch: queued; agent-deck starts it without its message: when it starts, run horde send %s launch.txt\n", dir)
-			return 0
-		}
-		fmt.Fprintf(stdout, "launch: queued; horde watch sends the task line when the session starts (or run horde send %s launch.txt yourself)\n", dir)
 		return 0
 	}
 	if agy {
@@ -391,7 +381,7 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 		}
 		fmt.Fprintf(stderr, "launch: session %s started, its task line is not proven delivered (%s): look at it (agent-deck -p %s session output %s); "+
 			"if it stands at an empty prompt and nothing comes, stop and remove it (agent-deck -p %s session stop %s; agent-deck -p %s remove %s; %s%s%s) and launch again; "+
-			"only if it has a transcript without the line, run horde send %s launch.txt\n",
+			"otherwise run horde send %s launch.txt (safe in every case: when the line stands in the transcript already it sends nothing and only switches transition records on)\n",
 			out.ID, reason, profile, out.ID, profile, out.ID, profile, out.ID, remove, ownerNote(), cleanup, dir)
 		return 1
 	}

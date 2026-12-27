@@ -86,7 +86,7 @@ func TestWatchStaleClaimCorruptSendsWarnsAndOffers(t *testing.T) {
 	}
 }
 
-// horde watch's own queued-launch row (launch.txt) is not the lead answering the claim.
+// A send of the task line (launch.txt) is not the lead answering the claim.
 func TestWatchStaleClaimLaunchRowDoesNotCount(t *testing.T) {
 	claimAt := time.Now().Add(-10 * time.Minute)
 	after := claimAt.Add(2 * time.Minute).UTC().Format(time.RFC3339)
