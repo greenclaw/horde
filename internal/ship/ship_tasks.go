@@ -378,15 +378,15 @@ func pushAndOpen(main, branch, base, title, body string, stop func(wait bool) bo
 		if pr > 0 && perr == nil {
 			return pr, nil // GitHub already opened the pull request before gh failed
 		}
+		var merged mergedPR
+		if errors.As(perr, &merged) {
+			return 0, errCreatedMerged{branch: branch, pr: int(merged), createErr: err}
+		}
 		if interrupted {
 			if perr != nil {
 				return 0, errStoppedAfterCreate{err: perr}
 			}
 			return 0, errStoppedNoneListed
-		}
-		var merged mergedPR
-		if errors.As(perr, &merged) {
-			return 0, errCreatedMerged{branch: branch, pr: int(merged), createErr: err}
 		}
 		return 0, errCreateFailed{branch: branch, createErr: err, listErr: perr}
 	}
@@ -396,12 +396,12 @@ func pushAndOpen(main, branch, base, title, body string, stop func(wait bool) bo
 		if pr > 0 && err == nil {
 			return pr, nil
 		}
-		if stop != nil && stop(err != nil) {
-			return 0, errStoppedAfterCreate{err: err, created: true}
-		}
 		var merged mergedPR
 		if errors.As(err, &merged) {
 			return 0, errCreatedMerged{branch: branch, pr: int(merged)}
+		}
+		if stop != nil && stop(err != nil) {
+			return 0, errStoppedAfterCreate{err: err, created: true}
 		}
 		lastErr = err
 		if i >= openPRRetries {
@@ -440,6 +440,11 @@ func shipOpen(arg string, keep bool, stdout, stderr io.Writer) int {
 	var merged mergedPR
 	if errors.As(err, &merged) {
 		return notAccepted(stdout, fmt.Sprintf("%v; run horde ship %s %d", err, t.dir, int(merged)))
+	}
+	var cm errCreatedMerged
+	if errors.As(err, &cm) {
+		fmt.Fprintf(stderr, "horde: %v; run horde ship %s %d\n", cm, t.dir, cm.pr)
+		return 1
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "horde: %v\n", err)
@@ -693,8 +698,8 @@ func shipBuild(args []string, stdout, stderr io.Writer) int {
 	var cf errCreateFailed
 	if errors.As(err, &cf) {
 		if cf.listErr != nil {
-			return fail(fmt.Errorf("%s; do not build again: once GitHub lists it, review it and run horde ship --tasks %s <pr> --review <file> --head %s",
-				cf.Error(), strings.Join(dirs, " "), head))
+			return fail(fmt.Errorf("%s; check %s on GitHub before building again: if a pull request is listed, review it and run horde ship --tasks %s <pr> --review <file> --head %s",
+				cf.Error(), branch, strings.Join(dirs, " "), head))
 		}
 		return fail(fmt.Errorf("%s is pushed and gh pr create failed (%v); GitHub lists no open pull request yet, check %s before building again",
 			branch, cf.createErr, branch))
