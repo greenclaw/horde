@@ -96,6 +96,9 @@ func runSend(args []string, stdout, stderr io.Writer, allowBusy bool) int {
 			fmt.Fprintln(stderr, "horde:", err)
 			return 1
 		}
+		if real, err := filepath.EvalSymlinks(dir); err == nil { // the task id is the directory's name, not a link's
+			dir = real
+		}
 		if fi, statErr := os.Lstat(filepath.Join(dir, "brief.md")); statErr != nil || !fi.Mode().IsRegular() {
 			fmt.Fprintf(stderr, "horde: send refused: %s is not a task directory (no brief.md)\n", dir)
 			return 1
@@ -134,6 +137,9 @@ func runSend(args []string, stdout, stderr io.Writer, allowBusy bool) int {
 	if err != nil {
 		fmt.Fprintln(stderr, "horde:", err)
 		return 1
+	}
+	if real, err := filepath.EvalSymlinks(dir); err == nil { // the task id is the directory's name, not a link's
+		dir = real
 	}
 	if !pause {
 		row.File = file
@@ -327,9 +333,10 @@ func runSend(args []string, stdout, stderr io.Writer, allowBusy bool) int {
 	return code
 }
 
-// lookAgain checks the executor afresh after a slash command (during names it), which can take minutes: a commit that
-// landed meanwhile is a head the lead never saw (with anyway only a note, and row takes the new head), and the command
-// can leave a picker or prompt open. False when the send is refused; the refusal is said and recorded.
+// lookAgain checks the executor afresh after a slash command (during names it), which can take minutes: the session
+// must still be live, a commit that landed meanwhile is a head the lead never saw (with anyway only a note, and row
+// takes the new head), and the command can leave a picker or prompt open. False when the send is refused; the refusal
+// is said and recorded.
 func lookAgain(dir string, sess deck.DeckSession, row *SendRow, anyway bool, during string, stdout, stderr io.Writer) bool {
 	v, err := freshStatus(dir)
 	next := ""
@@ -337,17 +344,24 @@ func lookAgain(dir string, sess deck.DeckSession, row *SendRow, anyway bool, dur
 	case err != nil:
 		showStatus(dir, v, row, stdout)
 		row.StatusAt = ""
+	case v.sess.ID != sess.ID || v.sess.Profile != sess.Profile:
+		showStatus(dir, v, row, stdout)
+		err = fmt.Errorf("the executor's session changed during the %s (%s -> %s)", during, sess.ID, v.sess.ID)
 	case v.head == row.Head:
-		if err = menuOpen(dir, sess, v.row); err == nil {
-			return true
+		if err = checkLive(sess, v.row); err == nil {
+			if err = menuOpen(dir, sess, v.row); err == nil {
+				return true
+			}
 		}
 	case anyway && v.head != "unknown":
 		old := row.Head
 		showStatus(dir, v, row, stdout)
-		if err = menuOpen(dir, sess, v.row); err == nil {
-			if err = recordStatus(dir, v, row); err == nil {
-				movedNote(stdout, old, v.head)
-				return true
+		if err = checkLive(sess, v.row); err == nil {
+			if err = menuOpen(dir, sess, v.row); err == nil {
+				if err = recordStatus(dir, v, row); err == nil {
+					movedNote(stdout, old, v.head)
+					return true
+				}
 			}
 		}
 	default:
@@ -358,6 +372,19 @@ func lookAgain(dir string, sess deck.DeckSession, row *SendRow, anyway bool, dur
 	}
 	refuseSend(dir, *row, err, next, stderr)
 	return false
+}
+
+// checkLive checks that sess is live according to r, without rereading agent-deck (freshStatus already settled a live error).
+func checkLive(sess deck.DeckSession, r StatusProfileRow) error {
+	d := &deck.Deck{Profiles: map[string]deck.DeckProfile{sess.Profile: {Rows: map[string]deck.DeckRow{sess.ID: r.DeckRow}}}}
+	live, err := d.Live(sess)
+	switch {
+	case err != nil:
+		return fmt.Errorf("the executor's session %s cannot be shown to be live: %w", sess.ID, err)
+	case !live:
+		return fmt.Errorf("the executor's session %s is not live (status %s, source %s)", sess.ID, r.Status, r.StatusSource)
+	}
+	return nil
 }
 
 // movedNext is what a lead does about a fix round refused over a moved head.
@@ -470,14 +497,8 @@ func prepareSend(dir string, row *SendRow, anyway bool, stdout io.Writer) (sess 
 		return sess, meta, fmt.Errorf("the executor committed since its last report and your last look (%.7s -> %.7s)"+movedNext, seen[0], v.head)
 	}
 	sess, r := v.sess, v.row
-	// no Reread: collecting the status above already settled a live error
-	d := &deck.Deck{Profiles: map[string]deck.DeckProfile{sess.Profile: {Rows: map[string]deck.DeckRow{sess.ID: r.DeckRow}}}}
-	live, err := d.Live(sess)
-	switch {
-	case err != nil:
-		return sess, meta, fmt.Errorf("the executor's session %s cannot be shown to be live: %w", sess.ID, err)
-	case !live:
-		return sess, meta, fmt.Errorf("the executor's session %s is not live (status %s, source %s)", sess.ID, r.Status, r.StatusSource)
+	if err := checkLive(sess, r); err != nil {
+		return sess, meta, err
 	}
 	if err := menuOpen(dir, sess, r); err != nil {
 		return sess, meta, err
@@ -766,18 +787,26 @@ func launchLinePrefix(dir string) string {
 // FoldLines folds any text, such as another program's stderr, into one line.
 func FoldLines(s string) string { return strings.Join(strings.Fields(s), " ") }
 
-// AppendSendRow adds one line with a single O_APPEND write, so concurrent sends do not interleave. A symlinked
-// sends.jsonl is refused (O_NOFOLLOW): horde send and horde menu run outside a beck's sandbox.
+// AppendSendRow adds one line with a single O_APPEND write, so concurrent sends do not interleave. Like
+// repo.AppendLine, a file that does not end in a newline gets one first in the same write. A symlinked sends.jsonl is
+// refused (O_NOFOLLOW): horde send and horde menu run outside a beck's sandbox.
 func AppendSendRow(dir string, row SendRow) error {
 	data, err := json.Marshal(row)
 	if err != nil {
 		return err
 	}
-	f, err := os.OpenFile(filepath.Join(dir, "sends.jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY|syscall.O_NOFOLLOW, 0o600)
+	line := append(data, '\n')
+	f, err := os.OpenFile(filepath.Join(dir, "sends.jsonl"), os.O_APPEND|os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return err
 	}
-	_, err = f.Write(append(data, '\n'))
+	if fi, serr := f.Stat(); serr == nil && fi.Size() > 0 {
+		last := make([]byte, 1)
+		if _, rerr := f.ReadAt(last, fi.Size()-1); rerr == nil && last[0] != '\n' {
+			line = append([]byte{'\n'}, line...)
+		}
+	}
+	_, err = f.Write(line)
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}

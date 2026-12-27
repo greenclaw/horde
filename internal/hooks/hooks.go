@@ -444,29 +444,52 @@ func messageText(content any) string {
 	return strings.Join(parts, "\n")
 }
 
-// launchTask checks the launch form. The brief path may be wrapped in quotes, backticks or emphasis, may start with
-// ~, and may be relative to the main checkout; the agent is an executor only when it names that checkout's own brief.
+// launchTask checks the launch form. The brief path may be wrapped in quotes, backticks, angle brackets or emphasis, may
+// start with ~, and may be relative to the main checkout; the agent is an executor only when it names that checkout's
+// own brief. Spaces inside a path are matched only from "/" or "~/" on, within one line and one "Brief:" span.
 func launchTask(text, main string) (string, bool) {
 	m := LaunchRe.FindStringSubmatch(text)
 	if m == nil {
 		return "", false
 	}
-	b := regexp.MustCompile("Brief:(?:\\s*\\[[^\\]]*\\]\\()?[\\s\"'`*_(<\\[]*((?:[^\\s\"'`*<>()\\[\\]]*/)?\\.horde/tasks/" + regexp.QuoteMeta(m[1]) + `/brief\.md)`).FindStringSubmatch(text)
-	if b == nil {
-		return "", false
-	}
-	path := b[1]
-	if rest, ok := strings.CutPrefix(path, "~/"); ok {
-		home, err := os.UserHomeDir()
-		if err != nil {
+	re := regexp.MustCompile("Brief:(?:\\s*\\[[^\\]]*\\]\\()?[\\s\"'`*_(<\\[]*((?:(?:/|~/)[^\\n]*?/|[^\\s\"'`*<>()\\[\\]]*/)?\\.horde/tasks/" + regexp.QuoteMeta(m[1]) + "/brief\\.md)")
+	linkRe := regexp.MustCompile(`^Brief:\s*\[[^\]]*\]\(`)
+	for rest := text; ; {
+		i := strings.Index(rest, "Brief:")
+		if i < 0 {
 			return "", false
 		}
-		path = filepath.Join(home, rest)
+		seg := rest[i:]
+		skip := len("Brief:")
+		if loc := linkRe.FindStringIndex(seg); loc != nil {
+			skip = loc[1]
+		}
+		rest = seg[skip:]
+		if next := strings.Index(rest, "Brief:"); next >= 0 {
+			seg = seg[:skip+next]
+		}
+		b := re.FindStringSubmatch(seg)
+		if b == nil {
+			continue
+		}
+		path := b[1]
+		if r, ok := strings.CutPrefix(path, "~/"); ok {
+			home, err := os.UserHomeDir()
+			if err != nil {
+				return "", false
+			}
+			path = filepath.Join(home, r)
+		}
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(main, path)
+		}
+		dir, ok := ownTask(filepath.Clean(path), main, m[1])
+		// Stop on a match Base would also have made (no character excluded by Base's path class); continue past any
+		// rejected match containing one so a later Brief: line is still read.
+		if ok || !strings.ContainsAny(b[1], " \t\r\f\n\"'`*<>()[]") {
+			return dir, ok
+		}
 	}
-	if !filepath.IsAbs(path) {
-		path = filepath.Join(main, path)
-	}
-	return ownTask(filepath.Clean(path), main, m[1])
 }
 
 // ownTask returns main's task directory for id when brief is that task's brief.md, however the path is spelled
@@ -562,8 +585,8 @@ func stopCompletionCheck(ev map[string]any, name string) string {
 		sc.OK, sc.ReportSHA256, sc.Head = true, report.FileSum(filepath.Join(taskDir, "report.json")), head
 		sc.Tree, _ = repo.GitOut("-C", cwd, "rev-parse", "--show-toplevel")
 		// Untracked files count (ignored ones do not): a new file never added is work the head does not hold.
-		st, err := repo.GitOut("-C", cwd, "status", "--porcelain", "--untracked-files=normal")
-		sc.Dirty = err != nil || st != ""
+		files, err := report.Uncommitted(cwd)
+		sc.Dirty = err != nil || len(files) > 0
 		_ = repo.WriteJSONMode(filepath.Join(taskDir, "stop-check.json"), sc, 0o600)
 		_ = os.Remove(guardPath)
 		return ""
@@ -618,7 +641,8 @@ func nothingCommitted(taskDir, cwd, head string) []string {
 	if method, _, _ := strings.Cut(info.Methodology, " "); err != nil || method == "research" || method == "review" {
 		return nil
 	}
-	m := report.BaseRe.FindSubmatch(brief)
+	header, _, _ := bytes.Cut(brief, []byte("\n## ")) // only the header names Base and its branch, as in gate, ship and done
+	m := report.BaseRe.FindSubmatch(header)
 	if m == nil {
 		return nil
 	}
@@ -627,9 +651,9 @@ func nothingCommitted(taskDir, cwd, head string) []string {
 	// matches; a Base object that is missing cannot be head), or head is already in the Base branch, as after a
 	// fast-forward merge of it.
 	own := !strings.HasPrefix(head, base)
-	header, _, _ := bytes.Cut(brief, []byte("\n## ")) // only the header names the branch, as in gate, ship and done
 	if b := report.BaseBranchRe.FindSubmatch(header); own && b != nil && len(b[1]) > 0 {
-		for _, ref := range []string{"refs/remotes/origin/" + string(b[1]), "refs/heads/" + string(b[1])} {
+		branch := strings.TrimPrefix(string(b[1]), "origin/")
+		for _, ref := range []string{"refs/remotes/origin/" + branch, "refs/heads/" + branch} {
 			if _, err := repo.GitOut("-C", cwd, "merge-base", "--is-ancestor", head, ref); err == nil {
 				own = false
 				break

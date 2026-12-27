@@ -203,7 +203,7 @@ func shipRun(args []string, out io.Writer) (code int) {
 		if tested, c = testMerged(root, prHead, out); c != 0 {
 			return c
 		}
-		if c := waitForChecks(pr, repo, out); c != 0 {
+		if c := waitForChecks(pr, repo, prHead, out); c != 0 {
 			return c
 		}
 		say("merging pr:#%s at head %s", pr, prHead)
@@ -229,7 +229,7 @@ func shipRun(args []string, out io.Writer) (code int) {
 		}
 	}
 	say("checking that the merge is in origin/main")
-	if _, e, c := run("git", "-C", root, "fetch", "--tags", "origin"); c != 0 {
+	if _, e, c := run("git", "-C", root, "fetch", "--tags", "origin", "+refs/heads/main:refs/remotes/origin/main"); c != 0 {
 		fmt.Fprint(out, e)
 		return fail("FETCH FAILED", 3)
 	}
@@ -538,7 +538,7 @@ func release(args []string, out io.Writer) int {
 	}
 	// git's reason is shown: a local v* tag naming another commit than origin's ("would clobber existing tag") fails here.
 	// No -q on any fetch: at negative verbosity git prints no ref status line, so a rejection would name no tag (output is shown only on failure).
-	if _, e, c := run("git", "-C", root, "fetch", "--tags", "origin"); c != 0 {
+	if _, e, c := run("git", "-C", root, "fetch", "--tags", "origin", "+refs/heads/main:refs/remotes/origin/main"); c != 0 {
 		fmt.Fprint(out, e)
 		return fail("FETCH FAILED", 3)
 	}
@@ -880,21 +880,37 @@ func unusable(args []string, stdout string) string {
 }
 
 // waitForChecks polls until the checks are green (0) or returns the exit code of the failure; the whole wait has one
-// deadline.
-func waitForChecks(pr, repo string, out io.Writer) int {
+// deadline. As in waitForMergeable, CONFLICTING counts only for head and when it is read twice; for another head it
+// counts as an unreadable answer, so green is not accepted and five in a row end the wait with GH UNREACHABLE (exit 3).
+func waitForChecks(pr, repo, head string, out io.Writer) int {
 	limit := 30 * time.Minute
 	if s, err := strconv.Atoi(os.Getenv("SHIP_WAIT_SECONDS")); err == nil && s > 0 {
 		limit = time.Duration(s) * time.Second
 	}
 	start := now()
 	lastSay := start.Add(-sayEvery)
-	unknown := 0
+	unknown, conflicts := 0, 0
 	for ctx.Err() == nil {
 		// UNKNOWN (still computing) is no conflict; an unreadable mergeable answer counts like unreadable checks,
 		// except that a real failure of the checks still shows
 		view, viewOut, viewOK := mergeable(pr, repo)
 		if viewOK && view.Mergeable == "CONFLICTING" {
-			return conflicting(pr, view, out)
+			if view.HeadRefOid == head {
+				if conflicts++; conflicts > 1 {
+					return conflicting(pr, view, out)
+				}
+				unknown = 0
+				if now().Sub(start) >= limit {
+					fmt.Fprintln(out, "CHECKS TIMED OUT")
+					return 3
+				}
+				sleep(pollEvery)
+				continue
+			}
+			viewOK = false
+		}
+		if viewOK && view.Mergeable != "UNKNOWN" {
+			conflicts = 0
 		}
 		o, e, _ := run("gh", checksArgs(pr, repo)...)
 		checked, pending := verdict(o, e)

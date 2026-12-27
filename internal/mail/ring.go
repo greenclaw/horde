@@ -166,17 +166,63 @@ func crossSessionInboundAccepted(targetDirs ...string) bool {
 		return false
 	}
 	// Check target project and local settings; they can hold/refuse (never grant accept on their own).
+	// For each target dir (and its symlink-resolved path), walk parents with repo.CheckoutAt so a linked worktree root
+	// or a repository without .horde/ is checked as well as the main checkout.
 	seenDirs := map[string]bool{}
+	var roots []string
+	addRoot := func(d string) {
+		if d == "" {
+			return
+		}
+		clean := filepath.Clean(d)
+		if !filepath.IsAbs(clean) {
+			if abs, err := filepath.Abs(clean); err == nil {
+				clean = abs
+			}
+		}
+		if !seenDirs[clean] {
+			seenDirs[clean] = true
+			roots = append(roots, clean)
+		}
+	}
 	for _, d := range targetDirs {
-		if d == "" || seenDirs[d] {
+		if d == "" {
 			continue
 		}
-		seenDirs[d] = true
+		addRoot(d)
+		if real, err := filepath.EvalSymlinks(d); err == nil {
+			addRoot(real)
+		}
+	}
+	checked := map[string]bool{}
+	for _, d := range roots {
 		dirs := []string{d}
-		if main, ok := repo.MainCheckout(d); ok && !repo.SamePath(main, d) {
-			dirs = append(dirs, main)
+		for cur := d; ; cur = filepath.Dir(cur) {
+			if main, found := repo.CheckoutAt(cur); found {
+				if gitCommonDirUnreadable(cur) {
+					return false
+				}
+				if !repo.SamePath(cur, d) {
+					dirs = append(dirs, cur)
+				}
+				if !repo.SamePath(main, cur) {
+					dirs = append(dirs, main)
+				}
+				break
+			}
+			// If .git exists at cur (or cannot be stat'd) and CheckoutAt failed, fail closed.
+			if _, statErr := os.Lstat(filepath.Join(cur, ".git")); !errors.Is(statErr, os.ErrNotExist) {
+				return false
+			}
+			if filepath.Dir(cur) == cur {
+				break
+			}
 		}
 		for _, dir := range dirs {
+			if checked[dir] {
+				continue
+			}
+			checked[dir] = true
 			for _, name := range []string{"settings.json", "settings.local.json"} {
 				val, present, ok := readInboundSetting(filepath.Join(dir, ".claude", name))
 				if !ok {
@@ -189,6 +235,38 @@ func crossSessionInboundAccepted(targetDirs ...string) bool {
 		}
 	}
 	return true
+}
+
+// gitCommonDirUnreadable reports whether a .git pointer file at dir has a commondir file that exists but cannot be read.
+func gitCommonDirUnreadable(dir string) bool {
+	git := filepath.Join(dir, ".git")
+	fi, err := os.Lstat(git)
+	if err != nil || fi.IsDir() {
+		return false
+	}
+	data, err := os.ReadFile(git)
+	if err != nil {
+		return true
+	}
+	gitdir, ok := strings.CutPrefix(strings.TrimSpace(string(data)), "gitdir:")
+	if !ok {
+		return true
+	}
+	gitdir = strings.TrimSpace(gitdir)
+	if !filepath.IsAbs(gitdir) {
+		gitdir = filepath.Join(dir, gitdir)
+	}
+	common := filepath.Join(gitdir, "commondir")
+	if _, err := os.Lstat(common); err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			return true
+		}
+		// A submodule's gitdir exists without commondir; a missing gitdir means a moved or pruned main checkout.
+		fi, gerr := os.Stat(gitdir)
+		return gerr != nil || !fi.IsDir()
+	}
+	_, err = os.ReadFile(common)
+	return err != nil
 }
 
 // FindClaudeRecord reads Claude Code's session records anew across caller and home config dirs and returns the unique

@@ -434,24 +434,40 @@ func (l *leftover) deleteBranch(base string, say func(string, ...any)) error {
 	if data, err := os.ReadFile(filepath.Join(l.task, "ship.json")); err == nil {
 		_ = json.Unmarshal(data, &ship) // unreadable: no pull request, the base has to prove the merge
 	}
+	var prErr error
 	if ship.PR > 0 {
 		err = l.mergedPR(ship, tip)
 		if err == nil && l.into != "" {
 			say("--into %s is ignored: pull request pr:#%d proves the merge", l.into, ship.PR)
 		}
-	} else if proof, err = l.inBase(base, tip); err != nil && l.head != "" {
-		if origin, oerr := l.hasOrigin(); oerr == nil && origin { // the pull request proof runs only with an origin
-			// every task branch in one pull request, as recordMerged's ownPRProof requires
-			own := taskBranches(filepath.Base(l.task))
-			if !slices.Contains(own, l.branch) {
-				own = append(own, l.branch)
+		if err != nil && !ship.OK {
+			prErr = err
+		}
+	}
+	if ship.PR <= 0 || prErr != nil {
+		var berr error
+		if proof, berr = l.inBase(base, tip); berr != nil && l.head != "" {
+			if origin, oerr := l.hasOrigin(); oerr == nil && origin { // the pull request proof runs only with an origin
+				// every task branch in one pull request, as recordMerged's ownPRProof requires
+				own := taskBranches(filepath.Base(l.task))
+				if !slices.Contains(own, l.branch) {
+					own = append(own, l.branch)
+				}
+				m, perr := l.ownPRProof(own, base)
+				if perr == nil {
+					proof, berr = m.proof(), nil
+				} else {
+					berr = fmt.Errorf("%w; pull request: %w", berr, perr)
+				}
 			}
-			m, perr := l.ownPRProof(own, base)
-			if perr == nil {
-				proof, err = m.proof(), nil
-			} else {
-				err = fmt.Errorf("%w; pull request: %w", err, perr)
+		}
+		if berr != nil && prErr != nil {
+			err = fmt.Errorf("%w; %w", prErr, berr)
+		} else {
+			if prErr != nil {
+				say("ignoring failed record's pull request (%v): another proof succeeded", prErr)
 			}
+			err = berr
 		}
 	}
 	if err != nil {

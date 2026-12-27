@@ -455,8 +455,8 @@ func shipBuild(args []string, stdout, stderr io.Writer) int {
 		}
 		dirs, ids, list = append(dirs, t.dir), append(ids, t.id), append(list, "- "+t.id+": "+t.title)
 	}
-	// the fetch moves only remote-tracking refs; the refusal below needs origin/<base> as it is now
-	if _, err := repo.DoneRunFor(NetTimeout, nil, main, "git", "fetch", "origin"); err != nil {
+	// the fetch updates origin/<base> explicitly so a single-branch clone still sees already-merged tasks
+	if err := fetchOriginBranch(NetTimeout, main, base); err != nil {
 		return fail(err)
 	}
 	onto := "refs/remotes/origin/" + base

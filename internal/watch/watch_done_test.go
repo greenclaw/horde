@@ -49,6 +49,7 @@ func doneWatchRig(t *testing.T) (r *deckRig, taskDir, tree, tip, origin string) 
 	testkit.Executable(t, filepath.Join(r.bin, "gh"), `#!/bin/sh
 echo "gh $*" >> "$FAKE/gh.log"
 case "$1 $2" in
+"issue list") echo "[]" ;;
 "pr list") cat "$FAKE/prs.json" 2>/dev/null || echo "[]" ;;
 *) echo '{"state":"MERGED"}' ;;
 esac
@@ -79,7 +80,7 @@ func squashMerge(t *testing.T, r *deckRig, origin, tip string) {
 
 func (r *deckRig) doneGhCalls() int {
 	b, _ := os.ReadFile(filepath.Join(r.fake, "gh.log"))
-	return strings.Count(string(b), "gh ")
+	return strings.Count(string(b), "gh pr ")
 }
 
 func (r *deckRig) deckLog() string {
