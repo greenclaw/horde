@@ -302,23 +302,33 @@ func postTool(ev map[string]any) {
 }
 
 // mailReadIDs returns every mailbox id passed as the argument to `horde mail read` in cmd (bare, single-quoted, or
-// double-quoted). A match must end at a shell word boundary without consuming it, so glued text like `'hm-...'c` is
-// rejected while adjacent `;` or `&&` chains without spaces still match both reads.
+// double-quoted). Bare ids keep `\b` (so `bash -c '... && horde mail read hm-...'` and backtick forms still match);
+// quoted ids also refuse a byte that continues the word (a letter, digit, `_`, `-`, or the same quote) without
+// consuming the delimiter, so `'hm-...'c` is rejected while adjacent `;`/`&&` chains and wrapped commands still match.
 func mailReadIDs(cmd string) []string {
 	var ids []string
 	for _, idx := range mailReadRe.FindAllStringSubmatchIndex(cmd, -1) {
-		end := idx[1]
-		if end < len(cmd) && strings.IndexByte(" \t\r\n;&|)<>", cmd[end]) < 0 {
+		var id string
+		var quote byte
+		switch {
+		case idx[2] >= 0:
+			id, quote = cmd[idx[2]:idx[3]], '\''
+		case idx[4] >= 0:
+			id, quote = cmd[idx[4]:idx[5]], '"'
+		case idx[6] >= 0:
+			id = cmd[idx[6]:idx[7]]
+		}
+		if quote != 0 && idx[1] < len(cmd) && continuesQuotedWord(cmd[idx[1]], quote) {
 			continue
 		}
-		for i := 2; i < len(idx); i += 2 {
-			if idx[i] >= 0 {
-				ids = append(ids, cmd[idx[i]:idx[i+1]])
-				break
-			}
-		}
+		ids = append(ids, id)
 	}
 	return ids
+}
+
+func continuesQuotedWord(b, quote byte) bool {
+	return b == quote || b == '_' || b == '-' ||
+		b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9'
 }
 
 // isAgyRunCommand reports whether ev came from Antigravity's run_command PostToolUse hook.
