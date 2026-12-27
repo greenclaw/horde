@@ -36,7 +36,7 @@ func claimAnswered(taskDir string, claimAt time.Time) (string, error) {
 		if err := json.Unmarshal([]byte(line), &r); err != nil {
 			return "", fmt.Errorf("line %d: %w", i+1, err)
 		}
-		// launch.txt is the task line (horde watch's queued launch or a resend of it), never an answer to a claim
+		// launch.txt is the task line (or a resend of it), never an answer to a claim
 		if r.Kind != "message" && r.Kind != "fix-round" || filepath.Base(r.File) == "launch.txt" {
 			continue
 		}

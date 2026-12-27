@@ -1170,7 +1170,7 @@ type execEvent struct {
 	claimAtOK bool
 	sc        report.StopCheck // kind claimed: the stop check claimed
 	noForward bool             // asks for no action: the profile fallback skips it (watch_route.go)
-	srcAt     time.Time        // when its source record (stop check, stall, API error, launch marker, closed task) was made; zero: unknown
+	srcAt     time.Time        // when its source record (stop check, stall, API error, closed task) was made; zero: unknown
 }
 
 func isClaudeSession(s watchSession) bool {
