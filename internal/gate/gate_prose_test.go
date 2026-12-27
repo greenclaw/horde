@@ -5,10 +5,13 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/greenclaw/horde/internal/executor"
 	"github.com/greenclaw/horde/internal/testkit"
 )
 
@@ -226,5 +229,35 @@ func TestGateRerunStillDueOnTheSameTree(t *testing.T) {
 	rows, err := ReadReviewRows(g.dir)
 	if err != nil || len(rows) != 2 || rows[1].Head != g.head || rows[1].From != g.base {
 		t.Errorf("rows %+v %v, want the re-run on the new head over the whole range", rows, err)
+	}
+}
+
+// A fix round delivered while the reviewers run must be seen before decide acts, never sent a second time.
+func TestReviewPhaseRereadsDeliveries(t *testing.T) {
+	g, out, _ := proseRig(t, "session", "- F1 | important | b.txt:1 | bug found\nVerdict: fix first")
+	roundPath := filepath.Join(g.dir, "fix-round-1.md")
+	testkit.Write(t, roundPath, "# Fix round 1\n- [review] F1 | important | b.txt:1 | old finding\n")
+	if err := executor.AppendSendRow(g.dir, executor.SendRow{
+		At: time.Now().UTC().Add(-5 * time.Second).Format(time.RFC3339), Kind: "fix-round", File: roundPath, Head: g.head, Result: "written", By: "gate",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	landed := testkit.JsonLine(t, executor.SendRow{
+		At: time.Now().UTC().Format(time.RFC3339), Kind: "message", File: roundPath, Head: g.head, Result: "landed",
+	})
+	claudePath, err := exec.LookPath("claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Dir(claudePath)
+	// Append the landed row while the reviewer runs, simulating a concurrent horde send.
+	testkit.Executable(t, claudePath, testkit.Read(t, claudePath)+"\nprintf '%s\\n' \"$LANDED_ROW\" >> \"$SENDS_FILE\"\n")
+	testkit.Executable(t, filepath.Join(bin, "agent-deck"), "#!/bin/sh\necho 'unexpected resend via agent-deck' >&2\nexit 1\n")
+	t.Setenv("LANDED_ROW", landed)
+	t.Setenv("SENDS_FILE", filepath.Join(g.dir, "sends.jsonl"))
+
+	code := g.reviewPhase([]string{"reviewer"}, "sonnet", nil, 0)
+	if code != 3 || !strings.Contains(out.String(), "without a commit after fix-round-1.md") {
+		t.Fatalf("reviewPhase acted on stale deliveries (code=%d), want exit 3 lead decides after fix-round-1.md:\n%s", code, out)
 	}
 }
