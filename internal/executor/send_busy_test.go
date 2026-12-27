@@ -15,6 +15,8 @@ import (
 	"github.com/greenclaw/horde/internal/testkit"
 )
 
+// setBusyTimings sets the send's waits. A test of the early exit gives a limit of an hour: a send that returns at all
+// ended by the short one, however loaded the machine is, and one that does not is a test timeout.
 func setBusyTimings(t *testing.T, poll, busyAfter, busyEvery, limit time.Duration) {
 	t.Helper()
 	op, oa, oagy, oe, ol := SendPollEvery, SendBusyAfter, agyWorkingWindow, SendBusyCheckEvery, SendPollLimit
@@ -160,16 +162,12 @@ func TestSendBusyWorkingClaudeSocket(t *testing.T) {
 	r := newMenuRig(t, "", "")
 	_, _ = r.setupClaudeSocket(t)
 	r.setProfileRow(map[string]string{"id": "sess-1", "tool": "claude", "status": "running", "status_source": "live", "tmux_session": "tm-1", "model": "opus"})
-	setBusyTimings(t, 10*time.Millisecond, 250*time.Millisecond, 50*time.Millisecond, 2*time.Second)
+	setBusyTimings(t, 10*time.Millisecond, 250*time.Millisecond, 50*time.Millisecond, time.Hour)
 
 	start := time.Now()
 	code, out, errOut := r.sendBusy(r.taskDir, r.msg)
-	elapsed := time.Since(start)
 	if code != 0 {
 		t.Fatalf("exit %d, want 0; out=%q err=%q", code, out, errOut)
-	}
-	if elapsed >= 1200*time.Millisecond {
-		t.Fatalf("took %s, expected early exit near 250ms (limit 2s)", elapsed)
 	}
 	if !strings.Contains(out, busyResult) {
 		t.Fatalf("stdout = %q, want %q", out, busyResult)
@@ -200,7 +198,7 @@ func TestSendBusyReadWithinWaitSaysLanded(t *testing.T) {
 	r := newMenuRig(t, "", "")
 	_, rung := r.setupClaudeSocket(t)
 	r.setProfileRow(map[string]string{"id": "sess-1", "tool": "claude", "status": "running", "status_source": "live", "tmux_session": "tm-1", "model": "opus"})
-	setBusyTimings(t, 10*time.Millisecond, 600*time.Millisecond, 50*time.Millisecond, 2*time.Second)
+	setBusyTimings(t, 10*time.Millisecond, time.Minute, 50*time.Millisecond, time.Hour)
 
 	mailDir := filepath.Join(os.Getenv("HORDE_HOME"), "mail", "sess-1")
 	stop, done := make(chan struct{}), make(chan struct{})
@@ -422,7 +420,7 @@ func TestSendBusyStartsWorkingAfterFirstWait(t *testing.T) {
 	r := newMenuRig(t, "", "")
 	_, rung := r.setupClaudeSocket(t)
 	r.setProfileRow(map[string]string{"id": "sess-1", "tool": "claude", "status": "waiting", "status_source": "live", "tmux_session": "tm-1", "model": "opus"})
-	setBusyTimings(t, 10*time.Millisecond, 150*time.Millisecond, 80*time.Millisecond, 2*time.Second)
+	setBusyTimings(t, 10*time.Millisecond, 150*time.Millisecond, 80*time.Millisecond, time.Hour)
 
 	p := filepath.Join(r.fake, "profile.json")
 	stop, done := make(chan struct{}), make(chan struct{})
@@ -444,8 +442,8 @@ func TestSendBusyStartsWorkingAfterFirstWait(t *testing.T) {
 	if code != 0 || !strings.Contains(out, busyResult) {
 		t.Fatalf("exit %d, out=%q err=%q, want 0 and %q", code, out, errOut, busyResult)
 	}
-	if elapsed < 200*time.Millisecond || elapsed >= 1200*time.Millisecond {
-		t.Fatalf("elapsed = %s, want between 200ms and 1200ms", elapsed)
+	if elapsed < 200*time.Millisecond {
+		t.Fatalf("elapsed = %s, want >= 200ms", elapsed)
 	}
 }
 
@@ -502,15 +500,10 @@ func TestSendBusyAntigravityDirect(t *testing.T) {
 	t.Run("working exits early 0", func(t *testing.T) {
 		r := setupAgy(t, 10*time.Second)
 		touchAgyDB(t, r)
-		setBusyTimings(t, 10*time.Millisecond, 250*time.Millisecond, 50*time.Millisecond, 3*time.Second)
-		start := time.Now()
+		setBusyTimings(t, 10*time.Millisecond, 250*time.Millisecond, 50*time.Millisecond, time.Hour)
 		code, out, errOut := r.sendBusy(r.taskDir, r.msg)
-		elapsed := time.Since(start)
 		if code != 0 || !strings.Contains(out, busyResult) {
 			t.Fatalf("exit %d, out=%q err=%q, want 0 and %q", code, out, errOut, busyResult)
-		}
-		if elapsed >= 2500*time.Millisecond {
-			t.Fatalf("elapsed = %s, expected early exit before 3s limit", elapsed)
 		}
 		if row := r.lastRow(); row.Result != busyResult || row.Proven() {
 			t.Fatalf("row = %+v", row)
@@ -636,15 +629,10 @@ func TestSendBusyAntigravityDirect(t *testing.T) {
 		for _, name := range []string{"cli-1.log", "cli-2.log", "cli-3.log"} {
 			testkit.Write(t, filepath.Join(logDir, name), "I"+ts+" 1 app.go:1] ok\n")
 		}
-		setBusyTimings(t, 10*time.Millisecond, 250*time.Millisecond, 50*time.Millisecond, 3*time.Second)
-		start := time.Now()
+		setBusyTimings(t, 10*time.Millisecond, 250*time.Millisecond, 50*time.Millisecond, time.Hour)
 		code, out, errOut := r.sendBusy(r.taskDir, r.msg)
-		elapsed := time.Since(start)
 		if code != 0 || !strings.Contains(out, busyResult) {
 			t.Fatalf("exit %d, out=%q err=%q, want 0 and %q", code, out, errOut, busyResult)
-		}
-		if elapsed >= 2500*time.Millisecond {
-			t.Fatalf("elapsed = %s, expected early exit before 3s limit", elapsed)
 		}
 	})
 
@@ -668,15 +656,10 @@ func TestSendBusyAntigravityDirect(t *testing.T) {
 		r.setProfileRow(map[string]string{
 			"id": "sess-1", "tool": "antigravity", "status": "waiting", "status_source": "live", "tmux_session": "tm-1",
 		})
-		setBusyTimings(t, 10*time.Millisecond, 250*time.Millisecond, 50*time.Millisecond, 3*time.Second)
-		start := time.Now()
+		setBusyTimings(t, 10*time.Millisecond, 250*time.Millisecond, 50*time.Millisecond, time.Hour)
 		code, out, errOut := r.sendBusy(r.taskDir, r.msg)
-		elapsed := time.Since(start)
 		if code != 0 || !strings.Contains(out, busyResult) {
 			t.Fatalf("exit %d, out=%q err=%q, want 0 and %q", code, out, errOut, busyResult)
-		}
-		if elapsed >= 2500*time.Millisecond {
-			t.Fatalf("elapsed = %s, expected early exit before 3s limit", elapsed)
 		}
 	})
 
@@ -705,7 +688,7 @@ func TestSendBusyFirstSubmittedTimestampKept(t *testing.T) {
 	r := newMenuRig(t, "", "")
 	_, _ = r.setupClaudeSocket(t)
 	r.setProfileRow(map[string]string{"id": "sess-1", "tool": "claude", "status": "running", "status_source": "live", "tmux_session": "tm-1", "model": "opus"})
-	setBusyTimings(t, 10*time.Millisecond, 2200*time.Millisecond, 100*time.Millisecond, 5*time.Second)
+	setBusyTimings(t, 10*time.Millisecond, 2200*time.Millisecond, 100*time.Millisecond, time.Hour)
 
 	start := time.Now()
 	code, out, errOut := r.sendBusy(r.taskDir, r.msg)

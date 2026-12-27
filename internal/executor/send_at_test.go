@@ -1,6 +1,8 @@
 package executor
 
 import (
+	"bytes"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -23,7 +25,7 @@ func statusRig(t *testing.T, first string) *menuRig {
 		t.Fatal("fixture: no send-status answer to replace")
 	}
 	text = strings.Replace(text, testkit.FakeMailMark("true"), "", 1)
-	testkit.Executable(t, bin, strings.Replace(text, fixed, `"session send-status") if [ -f "$FAKE/first.json" ]; then cat "$FAKE/first.json"; rm "$FAKE/first.json"; else cat "$FAKE/status.json"; fi ;;`, 1))
+	testkit.Executable(t, bin, strings.Replace(text, fixed, `"session send-status") if [ -f "$FAKE/first.json" ]; then cat "$FAKE/first.json"; rm "$FAKE/first.json"; else [ -f "$FAKE/second" ] || : > "$FAKE/second"; cat "$FAKE/status.json"; echo . >> "$FAKE/served"; fi ;;`, 1))
 	// These tests cover the direct agent-deck polling loop (launch.txt, which bypasses the mailbox).
 	testkit.Write(t, filepath.Join(r.taskDir, "launch.txt"), testkit.Read(t, r.msg))
 	tr := filepath.Join(r.fake, "transcript.jsonl")
@@ -31,6 +33,12 @@ func statusRig(t *testing.T, first string) *menuRig {
 	r.setProfileRow(map[string]string{"id": "sess-1", "tool": "claude", "status": "waiting", "status_source": "live", "tmux_session": "tm-1", "model": "opus", "transcript_path": tr})
 	r.answer(first)
 	return r
+}
+
+// served counts the answers given from status.json.
+func (r *menuRig) served() int {
+	b, _ := os.ReadFile(filepath.Join(r.fake, "served"))
+	return bytes.Count(b, []byte("\n"))
 }
 
 func (r *menuRig) answer(status string) {
@@ -69,8 +77,14 @@ func TestSendRowDatedByArrival(t *testing.T) {
 				defer close(done)
 				time.Sleep(1500 * time.Millisecond)
 				arrived = time.Now()
+				n := r.served()
 				r.answer(fill(c.arrived, arrived))
-				time.Sleep(3 * time.Second)
+				// Two answers later the polling has seen the arrival, however slowly; the pause then keeps its date and
+				// the verdict's apart.
+				for end := time.Now().Add(time.Minute); r.served() < n+2 && time.Now().Before(end); {
+					time.Sleep(10 * time.Millisecond)
+				}
+				time.Sleep(2 * time.Second)
 				verdict = time.Now()
 				r.answer(fill(c.done, arrived))
 			}()
@@ -124,13 +138,18 @@ func TestSendSubmittedThenNoAnswer(t *testing.T) {
 			testkit.Write(t, filepath.Join(r.fake, "first.json"), `{"state":"submitted"}`)
 			if last == "" {
 				bin := filepath.Join(filepath.Dir(r.fake), "bin", "agent-deck")
-				testkit.Executable(t, bin, strings.Replace(testkit.Read(t, bin), `cat "$FAKE/status.json"; fi`, "exit 2; fi", 1))
+				testkit.Executable(t, bin, strings.Replace(testkit.Read(t, bin), `cat "$FAKE/status.json"`, "exit 2", 1))
 			}
 			SendPollLimit = 2500 * time.Millisecond
 			start := time.Now()
 			result, _, at, proven := sendDirectQueuedAndProve(deck.DeckSession{ID: "sess-1", Profile: "personal"}, "x")
-			if proven || !strings.HasPrefix(result, "uncertain: ") || at.Before(start) || at.After(start.Add(2*time.Second)) {
-				t.Errorf("result %q at %s, start %s", result, at, start)
+			second, err := os.Stat(filepath.Join(r.fake, "second"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Dated by the first answer: not after the second was asked for (20ms: coarse file times).
+			if proven || !strings.HasPrefix(result, "uncertain: ") || at.Before(start) || at.After(second.ModTime().Add(20*time.Millisecond)) {
+				t.Errorf("result %q at %s, start %s, second ask %s", result, at, start, second.ModTime())
 			}
 		})
 	}
