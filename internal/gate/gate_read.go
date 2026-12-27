@@ -310,8 +310,9 @@ func relTo(real, p string) string {
 }
 
 // shellWords splits cmd on ASCII whitespace, keeping a single whole-word '...' or "..." segment together (inside
-// double quotes only \" and \\ are unescaped). It returns nil on an unclosed quote, a backslash outside quotes or before
-// any other byte inside double quotes, or a word that mixes quoted and bare parts or joins two quoted segments.
+// double quotes only \" and \\ are unescaped), and allowing --<flag>='...' or --<flag>="...". It returns nil on an
+// unclosed quote, a backslash outside quotes or before any other byte inside double quotes, or any other word that
+// mixes quoted and bare parts or joins two quoted segments.
 func shellWords(cmd string) []string {
 	isSpace := func(c byte) bool { return c == ' ' || c == '\t' || c == '\r' || c == '\n' }
 	var words []string
@@ -322,20 +323,32 @@ func shellWords(cmd string) []string {
 		if i == len(cmd) {
 			break
 		}
-		switch cmd[i] {
-		case '\'':
+		start := i
+		for i < len(cmd) && !isSpace(cmd[i]) && cmd[i] != '\'' && cmd[i] != '"' && cmd[i] != '\\' {
 			i++
-			start := i
-			end := strings.IndexByte(cmd[start:], '\'')
+		}
+		if i < len(cmd) && cmd[i] == '\\' {
+			return nil
+		}
+		prefix := cmd[start:i]
+		if i == len(cmd) || isSpace(cmd[i]) {
+			words = append(words, prefix)
+			continue
+		}
+		if prefix != "" && !(strings.HasPrefix(prefix, "--") && len(prefix) > 3 && prefix[len(prefix)-1] == '=') {
+			return nil
+		}
+		var quoted string
+		if cmd[i] == '\'' {
+			i++
+			qs := i
+			end := strings.IndexByte(cmd[qs:], '\'')
 			if end < 0 {
 				return nil
 			}
-			i = start + end + 1
-			if i < len(cmd) && !isSpace(cmd[i]) {
-				return nil
-			}
-			words = append(words, cmd[start:start+end])
-		case '"':
+			quoted = cmd[qs : qs+end]
+			i = qs + end + 1
+		} else {
 			i++
 			var b strings.Builder
 			closed := false
@@ -355,20 +368,15 @@ func shellWords(cmd string) []string {
 					i++
 				}
 			}
-			if !closed || i < len(cmd) && !isSpace(cmd[i]) {
+			if !closed {
 				return nil
 			}
-			words = append(words, b.String())
-		default:
-			start := i
-			for i < len(cmd) && !isSpace(cmd[i]) {
-				if cmd[i] == '\'' || cmd[i] == '"' || cmd[i] == '\\' {
-					return nil
-				}
-				i++
-			}
-			words = append(words, cmd[start:i])
+			quoted = b.String()
 		}
+		if i < len(cmd) && !isSpace(cmd[i]) {
+			return nil
+		}
+		words = append(words, prefix+quoted)
 	}
 	return words
 }

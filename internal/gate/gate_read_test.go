@@ -108,6 +108,12 @@ func TestReadsRangeQuotedSpacePath(t *testing.T) {
 		"double-quoted space with 2>&1":   {`git -C "` + spaceTree + `" diff ` + from + `..` + head + ` 2>&1`, true, false},
 		"unclosed double quote on range":  {`git -C "` + spaceTree + `" diff "` + from + `..` + head, false, false},
 		"escaped quote inside path":       {`git -C "/w/my \"repo\"" diff ` + from + `..` + head, true, false},
+		"long flag with double-quoted val": {`git log -p --format="%H" ` + from + `..` + head, true, false},
+		"long flag with single-quoted val": {`git log -p --format='%h %s' --graph ` + from + `..` + head, true, true},
+		"long flag quoted trailing junk":   {`git log -p --format="%H"x ` + from + `..` + head, false, false},
+		"long flag quoted graph decoy":     {`git log -p --format="--graph" ` + from + `..` + head, true, false},
+		"long flag quoted output denied":   {`git diff --output="x" HEAD~1 HEAD`, false, false},
+		"empty double-dash flag quoted":    {`git log -p --="x" ` + from + `..` + head, false, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			exact, wide := readsRange(tc.cmd, trees, from, head)
