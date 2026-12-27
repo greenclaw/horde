@@ -362,10 +362,18 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	if agy {
-		if executor.RunSend([]string{dir, launchPath}, stdout, stderr) != 0 {
-			fmt.Fprintf(stderr, "launch: session %s started, its task line is not proven delivered: look at it (agent-deck -p %s session output %s), "+
-				"then horde send %s launch.txt; or clean up: agent-deck -p %s session stop %s; agent-deck -p %s remove %s; git -C %s worktree remove %s%s%s\n",
-				out.ID, profile, out.ID, dir, profile, out.ID, profile, out.ID, main, out.Path, ownerNote(), cleanup)
+		var sendErr bytes.Buffer
+		if executor.RunSend([]string{dir, launchPath}, stdout, io.MultiWriter(stderr, &sendErr)) != 0 {
+			if strings.Contains(sendErr.String(), "WAS delivered") {
+				fmt.Fprintf(stderr, "launch: session %s started, its task line WAS delivered, but its row is missing from sends.jsonl; "+
+					"look at it (agent-deck -p %s session output %s) and do not run horde send again before checking; "+
+					"or clean up: agent-deck -p %s session stop %s; agent-deck -p %s remove %s; git -C %s worktree remove %s%s%s\n",
+					out.ID, profile, out.ID, profile, out.ID, profile, out.ID, main, out.Path, ownerNote(), cleanup)
+			} else {
+				fmt.Fprintf(stderr, "launch: session %s started, its task line is not proven delivered: look at it (agent-deck -p %s session output %s); "+
+					"if the line is not there, run horde send --anyway %s launch.txt; or clean up: agent-deck -p %s session stop %s; agent-deck -p %s remove %s; git -C %s worktree remove %s%s%s\n",
+					out.ID, profile, out.ID, dir, profile, out.ID, profile, out.ID, main, out.Path, ownerNote(), cleanup)
+			}
 			return 1
 		}
 		fmt.Fprintf(stdout, "launch: ok (agy on %s, task line delivered)\n", model)

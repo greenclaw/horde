@@ -198,3 +198,106 @@ func TestAgyLaunchNotProven(t *testing.T) {
 		}
 	})
 }
+
+func TestAgyLaunchResendGuard(t *testing.T) {
+	t.Run("same session unproven refuses and types nothing", func(t *testing.T) {
+		shortLaunchProof(t)
+		r, _, _, line := agyLaunchRig(t, func(string, string) string { return "" })
+		code1, said1 := r.sendLaunch()
+		if code1 != 1 || !strings.Contains(said1, "not proven: submitted") {
+			t.Fatalf("first run: exit %d: %s", code1, said1)
+		}
+		if got := r.lastRow().Session; got != "sess-1" {
+			t.Fatalf("first row session = %q, want sess-1", got)
+		}
+		code2, said2 := r.sendLaunch()
+		typed := testkit.Read(t, filepath.Join(r.fake, "typed.log"))
+		if count := strings.Count(typed, line); count != 1 {
+			t.Fatalf("launch line typed %d times (want 1); exit %d:\n%s", count, code2, said2)
+		}
+		if code2 != 1 {
+			t.Fatalf("second run: exit %d, want 1:\n%s", code2, said2)
+		}
+		for _, want := range []string{
+			"an earlier send of the task line to this session is not proven",
+			"agent-deck -p personal session output sess-1",
+			"horde send --anyway " + r.taskDir + " launch.txt",
+		} {
+			if !strings.Contains(said2, want) {
+				t.Errorf("second run missing %q:\n%s", want, said2)
+			}
+		}
+	})
+
+	t.Run("same session with --anyway types and proves", func(t *testing.T) {
+		shortLaunchProof(t)
+		r, _, _, _ := agyLaunchRig(t, func(cli, tree string) string { return testkit.AgyRecord(cli, tree, "conv-1") })
+		if err := AppendSendRow(r.taskDir, SendRow{
+			At: time.Now().UTC().Format(time.RFC3339), Kind: "message",
+			File: filepath.Join(r.taskDir, "launch.txt"), Session: "sess-1",
+			Result: "not proven: submitted, but agy recorded no new user message",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		var out, errOut bytes.Buffer
+		code := RunSend([]string{"--anyway", r.taskDir, "launch.txt"}, &out, &errOut)
+		said := out.String() + errOut.String()
+		if code != 0 || !r.sent() || !strings.Contains(said, "delivered: agy recorded it in conversation conv-1") {
+			t.Fatalf("exit %d, typed %v:\n%s", code, r.sent(), said)
+		}
+	})
+
+	for name, row := range map[string]SendRow{
+		"another session": {
+			At: time.Now().UTC().Format(time.RFC3339), Kind: "message",
+			Session: "sess-old", Result: "not proven: submitted",
+		},
+		"row without session id": {
+			At: time.Now().UTC().Format(time.RFC3339), Kind: "message",
+			Result: "not proven: submitted",
+		},
+		"failed row same session": {
+			At: time.Now().UTC().Format(time.RFC3339), Kind: "message",
+			Session: "sess-1", Result: "failed: the input box holds text",
+		},
+		"refused row same session": {
+			At: time.Now().UTC().Format(time.RFC3339), Kind: "message",
+			Session: "sess-1", Result: "refused: something",
+		},
+	} {
+		t.Run(name+" types without --anyway", func(t *testing.T) {
+			shortLaunchProof(t)
+			r, _, _, _ := agyLaunchRig(t, func(cli, tree string) string { return testkit.AgyRecord(cli, tree, "conv-1") })
+			row.File = filepath.Join(r.taskDir, "launch.txt")
+			if err := AppendSendRow(r.taskDir, row); err != nil {
+				t.Fatal(err)
+			}
+			code, said := r.sendLaunch()
+			if code != 0 || !r.sent() || !strings.Contains(said, "delivered: agy recorded it in conversation conv-1") {
+				t.Fatalf("exit %d, typed %v:\n%s", code, r.sent(), said)
+			}
+		})
+	}
+
+	t.Run("unreadable line in sends.jsonl does not block", func(t *testing.T) {
+		shortLaunchProof(t)
+		r, _, _, _ := agyLaunchRig(t, func(cli, tree string) string { return testkit.AgyRecord(cli, tree, "conv-1") })
+		testkit.Write(t, filepath.Join(r.taskDir, "sends.jsonl"), "{not json\n")
+		code, said := r.sendLaunch()
+		if code != 0 || !r.sent() || !strings.Contains(said, "delivered: agy recorded it in conversation conv-1") {
+			t.Fatalf("exit %d, typed %v:\n%s", code, r.sent(), said)
+		}
+	})
+
+	t.Run("unreadable sends.jsonl refuses with reason", func(t *testing.T) {
+		shortLaunchProof(t)
+		r, _, _, _ := agyLaunchRig(t, func(string, string) string { return "" })
+		if err := os.Mkdir(filepath.Join(r.taskDir, "sends.jsonl"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		code, said := r.sendLaunch()
+		if code != 1 || r.sent() || !strings.Contains(said, "sends.jsonl cannot be read") {
+			t.Fatalf("exit %d, typed %v:\n%s", code, r.sent(), said)
+		}
+	})
+}

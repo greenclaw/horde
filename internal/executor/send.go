@@ -65,6 +65,7 @@ type SendRow struct {
 	Key      string `json:"key,omitempty"`            // kind menu: the key sent (a digit or Escape); empty when the menu was only shown
 	PaneSHA  string `json:"pane_sha256,omitempty"`    // kind menu: sha256 of the pane text shown
 	Context  int    `json:"context_tokens,omitempty"` // kind compact: the context before it
+	Session  string `json:"session,omitempty"`        // antigravity launch.txt: the agent-deck session targeted
 }
 
 // Proven: agent-deck, or the lead for a subagent, says the message reached the executor.
@@ -123,8 +124,8 @@ func runSend(args []string, stdout, stderr io.Writer, allowBusy bool) int {
 		fmt.Fprintln(stderr, "horde: "+keepModelFlag+" goes with a fix-round-<N>.md file")
 		return 64
 	}
-	if anyway && (pause || !FixRoundFile.MatchString(filepath.Base(args[1]))) { // nothing else waits for a moved head
-		fmt.Fprintln(stderr, "horde: "+anywayFlag+" goes with a fix-round-<N>.md file")
+	if anyway && (pause || !FixRoundFile.MatchString(filepath.Base(args[1])) && filepath.Base(args[1]) != "launch.txt") {
+		fmt.Fprintln(stderr, "horde: "+anywayFlag+" goes with a fix-round-<N>.md or launch.txt file")
 		return 64
 	}
 	task, file := args[0], args[1]
@@ -211,7 +212,17 @@ func runSend(args []string, stdout, stderr io.Writer, allowBusy bool) int {
 		if isLaunchLine {
 			// The task's first line is NOT sent through the mailbox: the stop hook and TranscriptHasLine look for it directly.
 			if meta.Tool == "antigravity" {
-				row.Result, proven = sendAgyLaunch(sess, msg)
+				row.Session = sess.ID
+				if !anyway {
+					if why := agyUnprovenLaunchRefusal(dir, row.File, sess); why != "" {
+						refused = true
+						row.Result = "refused: " + FoldLines(why)
+						fmt.Fprintf(stderr, "horde: send %s\n", row.Result)
+					}
+				}
+				if !refused {
+					row.Result, proven = sendAgyLaunch(sess, msg)
+				}
 			} else if checkTr, checkErr := isClaudeOrKimiLaunch(dir, sess, meta); checkErr != nil {
 				refused = true
 				row.Result = "refused: " + FoldLines(checkErr.Error())
@@ -327,8 +338,19 @@ func runSend(args []string, stdout, stderr io.Writer, allowBusy bool) int {
 		at = time.Now()
 	}
 	row.At = at.UTC().Format(time.RFC3339)
-	if err := AppendSendRow(dir, row); err != nil {
-		fmt.Fprintln(stderr, "horde: sends.jsonl not written:", err)
+	if werr := AppendSendRow(dir, row); werr != nil {
+		fmt.Fprintln(stderr, "horde: sends.jsonl not written:", werr)
+		switch {
+		case code == 0:
+			what := "the message WAS delivered"
+			if row.Result == busyResult {
+				what = "the message WAS delivered to the mailbox"
+			}
+			fmt.Fprintf(stderr, "horde: %s, but its row is missing from sends.jsonl; do not send it again before looking at the session\n", what)
+			code = 1
+		case row.Result != "" && !strings.HasPrefix(row.Result, "refused") && !strings.HasPrefix(row.Result, "failed"):
+			fmt.Fprintf(stderr, "horde: the message MAY have been delivered (%s), and its row is missing from sends.jsonl; do not send it again before looking at the session\n", row.Result)
+		}
 	}
 	return code
 }
@@ -686,6 +708,41 @@ func sendAndProveOpts(s deck.DeckSession, msg string, opts mail.SendOptions, bus
 		return "failed: " + e, sendID, at, false
 	}
 	return pollStatus(s.Profile, sendID, asked, mail.Status, busyCheck)
+}
+
+// agyUnprovenLaunchRefusal returns a refusal when sends.jsonl cannot be read at all or already holds a launch.txt row
+// for this same session id that may have arrived (not proven, neither refused nor failed). Rows of another session,
+// rows without a session id, and unparseable lines do not count.
+func agyUnprovenLaunchRefusal(dir, file string, sess deck.DeckSession) string {
+	data, err := os.ReadFile(filepath.Join(dir, "sends.jsonl"))
+	if errors.Is(err, os.ErrNotExist) {
+		return ""
+	}
+	if err != nil {
+		return fmt.Sprintf("sends.jsonl cannot be read: %v", err)
+	}
+	lastResult := ""
+	for _, line := range strings.Split(string(data), "\n") {
+		var r SendRow
+		if strings.TrimSpace(line) == "" || json.Unmarshal([]byte(line), &r) != nil {
+			continue
+		}
+		if (r.Kind != "" && r.Kind != "message") || r.File == "" || !repo.SamePath(r.File, file) {
+			continue
+		}
+		if r.Session == "" || r.Session != sess.ID || r.Proven() {
+			continue
+		}
+		if strings.HasPrefix(r.Result, "refused") || strings.HasPrefix(r.Result, "failed") {
+			continue
+		}
+		lastResult = r.Result
+	}
+	if lastResult == "" {
+		return ""
+	}
+	return fmt.Sprintf("an earlier send of the task line to this session is not proven (%s): look at the session (agent-deck -p %s session output %s); if the line is not there, run horde send --anyway %s launch.txt",
+		lastResult, sess.Profile, sess.ID, dir)
 }
 
 // isClaudeOrKimiLaunch reports whether launch.txt must pass the Claude transcript check before sending.

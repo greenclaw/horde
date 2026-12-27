@@ -780,7 +780,7 @@ func (g *gateRun) sendRound(path string, n int, sent string, failed func(string)
 			fmt.Fprintln(g.stdout, "interrupted")
 			return 130
 		}
-		return failed(fmt.Sprintf("fix-round-%d.md not delivered: %s", n, sendErr.String()))
+		return failed(sendFailText(fmt.Sprintf("fix-round-%d.md not delivered: ", n), sendErr.String()))
 	}
 	fmt.Fprintln(g.stdout, "gate: "+sent+g.sentNote)
 	return 0
