@@ -135,8 +135,9 @@ func (r *menuRig) setupClaudeSocket(t *testing.T) (string, <-chan struct{}) {
 	return sockPath, rung
 }
 
-// awaitBusyCheck returns once the send has asked for the profile's sessions twice more: at least one busy check has
-// then read the executor as it was, so a message was already seen submitted and the next exit needs another check.
+// awaitBusyCheck returns once the send has asked for the profile's sessions three times more. A busy check of an idle
+// executor asks twice (whose ring it was, then the state) and the fake logs a call before it answers it, so only the
+// third ask, the next check's, says that one check has read the executor as it was.
 func (r *menuRig) awaitBusyCheck(stop <-chan struct{}) {
 	asked := func() int {
 		b, _ := os.ReadFile(filepath.Join(r.fake, "deck.log"))
@@ -148,13 +149,41 @@ func (r *menuRig) awaitBusyCheck(stop <-chan struct{}) {
 		}
 		return n
 	}
-	for n := asked(); asked() < n+2; {
+	for n := asked(); asked() < n+3; {
 		select {
 		case <-stop:
 			return
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
+}
+
+// afterRing puts content at path once the ring is recorded in the letter: the fake agent-deck does it itself, before it
+// answers its next list, so every busy check reads the new state however slow the machine is.
+func (r *menuRig) afterRing(path, content string) {
+	r.t.Helper()
+	next := filepath.Join(r.fake, "next")
+	testkit.Write(r.t, next, content)
+	bin := filepath.Join(filepath.Dir(r.fake), "bin", "agent-deck")
+	const arm = `"list --json") `
+	text := testkit.Read(r.t, bin)
+	if !strings.Contains(text, arm) {
+		r.t.Fatal("fixture: no list answer to change")
+	}
+	testkit.Executable(r.t, bin, strings.Replace(text, arm, arm+`grep -qs '"rung"' "$HORDE_HOME"/mail/sess-1/*.json && [ -f "$FAKE/next" ] && mv "$FAKE/next" '`+path+`'; `, 1))
+}
+
+// busyRows is profile.json with the executor in the given status.
+func busyRows(t *testing.T, status string) string {
+	t.Helper()
+	b, err := json.Marshal([]map[string]string{
+		{"id": "sess-1", "tool": "claude", "status": status, "status_source": "live", "tmux_session": "tm-1", "model": "opus"},
+		{"id": "lead-session", "tool": "claude", "status": "waiting", "status_source": "live"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
 }
 
 func (r *menuRig) sendBusy(args ...string) (int, string, string) {
@@ -284,85 +313,45 @@ func TestSendBusyKeepsLongWaitCases(t *testing.T) {
 		},
 		"becomes idle before wait ends": {
 			setup: func(t *testing.T, r *menuRig) {
-				_, rung := r.setupClaudeSocket(t)
+				_, _ = r.setupClaudeSocket(t)
 				r.setProfileRow(map[string]string{"id": "sess-1", "tool": "claude", "status": "running", "status_source": "live", "tmux_session": "tm-1", "model": "opus"})
-				p := filepath.Join(r.fake, "profile.json")
-				stop, done := make(chan struct{}), make(chan struct{})
-				t.Cleanup(func() { close(stop); <-done })
-				go func() {
-					defer close(done)
-					select {
-					case <-rung:
-						writeProfileRowAsync(p, map[string]string{"id": "sess-1", "tool": "claude", "status": "waiting", "status_source": "live", "tmux_session": "tm-1", "model": "opus"})
-					case <-stop:
-					}
-				}()
+				r.afterRing(filepath.Join(r.fake, "profile.json"), busyRows(t, "waiting"))
 			},
 			args: func(r *menuRig) []string { return []string{r.taskDir, r.msg} },
 		},
 		"stopped after send": {
 			setup: func(t *testing.T, r *menuRig) {
-				_, rung := r.setupClaudeSocket(t)
+				_, _ = r.setupClaudeSocket(t)
 				r.setProfileRow(map[string]string{"id": "sess-1", "tool": "claude", "status": "running", "status_source": "live", "tmux_session": "tm-1", "model": "opus"})
-				p := filepath.Join(r.fake, "profile.json")
-				stop, done := make(chan struct{}), make(chan struct{})
-				t.Cleanup(func() { close(stop); <-done })
-				go func() {
-					defer close(done)
-					select {
-					case <-rung:
-						writeProfileRowAsync(p, map[string]string{"id": "sess-1", "tool": "claude", "status": "stopped", "status_source": "live", "tmux_session": "tm-1", "model": "opus"})
-					case <-stop:
-					}
-				}()
+				r.afterRing(filepath.Join(r.fake, "profile.json"), busyRows(t, "stopped"))
 			},
 			args: func(r *menuRig) []string { return []string{r.taskDir, r.msg} },
 		},
 		"socket process restarted after send": {
 			setup: func(t *testing.T, r *menuRig) {
-				sockPath, rung := r.setupClaudeSocket(t)
+				sockPath, _ := r.setupClaudeSocket(t)
 				r.setProfileRow(map[string]string{"id": "sess-1", "tool": "claude", "status": "running", "status_source": "live", "tmux_session": "tm-1", "model": "opus"})
-				recPath := filepath.Join(filepath.Dir(r.fake), "claude", "sessions", "4242.json")
-				wt := r.worktreePath()
-				stop, done := make(chan struct{}), make(chan struct{})
-				t.Cleanup(func() { close(stop); <-done })
-				go func() {
-					defer close(done)
-					select {
-					case <-rung:
-						rec := map[string]any{
-							"pid":                 4242,
-							"sessionId":           "cs-busy-2",
-							"messagingSocketPath": sockPath + ".new",
-							"tmux":                "tm-1",
-							"procStart":           "Fri Dec 25 10:00:00 2026",
-							"entrypoint":          "cli",
-							"cwd":                 wt,
-						}
-						if b, err := json.Marshal(rec); err == nil {
-							_ = os.WriteFile(recPath, b, 0o600)
-						}
-					case <-stop:
-					}
-				}()
+				rec, err := json.Marshal(map[string]any{
+					"pid":                 4242,
+					"sessionId":           "cs-busy-2",
+					"messagingSocketPath": sockPath + ".new",
+					"tmux":                "tm-1",
+					"procStart":           "Fri Dec 25 10:00:00 2026",
+					"entrypoint":          "cli",
+					"cwd":                 r.worktreePath(),
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				r.afterRing(filepath.Join(filepath.Dir(r.fake), "claude", "sessions", "4242.json"), string(rec))
 			},
 			args: func(r *menuRig) []string { return []string{r.taskDir, r.msg} },
 		},
 		"unreadable state after send": {
 			setup: func(t *testing.T, r *menuRig) {
-				_, rung := r.setupClaudeSocket(t)
+				_, _ = r.setupClaudeSocket(t)
 				r.setProfileRow(map[string]string{"id": "sess-1", "tool": "claude", "status": "running", "status_source": "live", "tmux_session": "tm-1", "model": "opus"})
-				p := filepath.Join(r.fake, "profile.json")
-				stop, done := make(chan struct{}), make(chan struct{})
-				t.Cleanup(func() { close(stop); <-done })
-				go func() {
-					defer close(done)
-					select {
-					case <-rung:
-						_ = os.WriteFile(p, []byte("{broken"), 0o600)
-					case <-stop:
-					}
-				}()
+				r.afterRing(filepath.Join(r.fake, "profile.json"), "{broken")
 			},
 			args: func(r *menuRig) []string { return []string{r.taskDir, r.msg} },
 		},
