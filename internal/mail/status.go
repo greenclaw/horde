@@ -132,14 +132,15 @@ func ResolveRow(sendID, result string, at time.Time) (string, time.Time) {
 		}
 		return "landed", at
 	}
-	if len(l.Rung) > 0 {
-		last := l.Rung[len(l.Rung)-1]
-		switch last.State {
-		case "failed":
-			return strings.TrimSuffix("failed: "+last.Reason, ": "), at
-		case "uncertain":
-			return strings.TrimSuffix("uncertain: "+last.Reason, ": "), at
-		}
+	if len(l.Rung) == 0 {
+		return "queued", at
+	}
+	last := l.Rung[len(l.Rung)-1]
+	switch last.State {
+	case "failed":
+		return strings.TrimSuffix("failed: "+last.Reason, ": "), at
+	case "uncertain":
+		return strings.TrimSuffix("uncertain: "+last.Reason, ": "), at
 	}
 	return "submitted", at
 }

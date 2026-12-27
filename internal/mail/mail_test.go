@@ -1211,3 +1211,20 @@ func TestCrossSessionInboundChecksWorktreeAndRepoRoot(t *testing.T) {
 		t.Fatalf("crossSessionInboundAccepted(%s) = true, want false (repo without .horde has corrupt settings)", bareSub)
 	}
 }
+
+func TestResolveRowReportsUnrungLetterAsQueued(t *testing.T) {
+	setupEnv(t)
+	l, err := Store(deck.DeckSession{ID: "tgt-1", Profile: "personal", Tool: "claude"}, "hello", "", SendOptions{Sender: "lead"})
+	if err != nil {
+		t.Fatalf("Store: %v", err)
+	}
+	at := time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)
+	st, serr := Status(l.Profile, l.ID)
+	if serr != nil || st.State != "queued" {
+		t.Fatalf("Status = (%+v, %v), want queued", st, serr)
+	}
+	got, gotAt := ResolveRow(l.ID, "queued", at)
+	if got != "queued" || !gotAt.Equal(at) {
+		t.Fatalf("ResolveRow = (%q, %v), want (%q, %v)", got, gotAt, "queued", at)
+	}
+}
