@@ -740,3 +740,22 @@ func TestShipRefusesClosedTask(t *testing.T) {
 		}
 	})
 }
+
+// When ship --tasks refuses PR text before pushing, its temporary integration branch is removed, so it must not
+// tell the caller to open the PR by hand with that branch.
+func TestShipTasksTextRefusalWording(t *testing.T) {
+	r := newShipTasksRig(t, "true")
+	a := r.task("A", "a1.txt", "a\n")
+	b := r.task("B", "b1.txt", "b\n")
+	bp := filepath.Join(a.dir, "brief.md")
+	testkit.Write(t, bp, strings.Replace(testkit.Read(t, bp), "title of A", "see ~/work/private/notes.md", 1))
+
+	code, stdout, stderr := runShip("--tasks", a.dir, b.dir)
+	combined := stdout + stderr
+	if code != 1 || !strings.Contains(combined, "PR text:") {
+		t.Fatalf("expected PR text refusal (exit 1), got exit %d: %q", code, combined)
+	}
+	if strings.Contains(combined, "open the pull request yourself with a clean text and run horde ship with its number") {
+		t.Fatalf("ship --tasks told user to open a PR from the deleted integration branch: %q", combined)
+	}
+}
