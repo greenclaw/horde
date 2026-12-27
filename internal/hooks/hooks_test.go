@@ -207,6 +207,8 @@ func TestLaunchTaskPathWithSpace(t *testing.T) {
 	}
 	brief := filepath.Join(taskDir, "brief.md")
 	brief2 := filepath.Join(task2Dir, "brief.md")
+	t.Setenv("HOME", parent)
+	tilde := "~/my repo/.horde/tasks/T1/brief.md"
 
 	cases := []struct {
 		name string
@@ -217,8 +219,14 @@ func TestLaunchTaskPathWithSpace(t *testing.T) {
 		{"space in markdown link", "Task T1: implement. Brief: [x](" + brief + ")", true},
 		{"space in quoted path", `Task T1: implement. Brief: "` + brief + `"`, true},
 		{"space in brackets", "Task T1: implement. Brief: [" + brief + "]", true},
+		{"space in underscore emphasis", "Task T1: implement. Brief: _" + brief + "_", true},
+		{"space in tilde path", "Task T1: implement. Brief: " + tilde, true},
+		{"angle-bracketed relative path", "Task T1: implement. Brief: <.horde/tasks/T1/brief.md>", true},
+		{"angle-bracketed tilde path", "Task T1: implement. Brief: <" + tilde + ">", true},
 		{"sentence with slash before relative path", "Task T1: implement. Brief: read docs/a.md, then .horde/tasks/T1/brief.md", false},
-		{"newline after Brief:", "Task T1: implement. Brief:\n" + brief, false},
+		{"newline after Brief:", "Task T1: implement. Brief:\n" + brief, true},
+		{"newline inside path after Brief:", "Task T1: implement. Brief: /docs/a.md\n" + brief, false},
+		{"two Brief: labels on one line", "Task T1: implement. Brief: /docs/a.md Brief: " + brief, true},
 		{"two briefs T2 then T1 same line", "Task T1: implement. Brief: " + brief2 + " Context: " + brief, false},
 		{"two briefs T2 line then T1 line", "Task T1: implement. Brief: " + brief2 + "\nBrief: " + brief, true},
 		{"two briefs T1 then T2", "Task T1: implement. Brief: " + brief + "\nBrief: " + brief2, true},

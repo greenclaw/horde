@@ -444,21 +444,36 @@ func messageText(content any) string {
 	return strings.Join(parts, "\n")
 }
 
-// launchTask checks the launch form. The brief path may be wrapped in quotes, backticks or emphasis, may start with
-// ~, and may be relative to the main checkout; the agent is an executor only when it names that checkout's own brief.
+// launchTask checks the launch form. The brief path may be wrapped in quotes, backticks, angle brackets or emphasis, may
+// start with ~, and may be relative to the main checkout; the agent is an executor only when it names that checkout's
+// own brief. Spaces inside a path are matched only from "/" or "~/" on, within one line and one "Brief:" span.
 func launchTask(text, main string) (string, bool) {
 	m := LaunchRe.FindStringSubmatch(text)
 	if m == nil {
 		return "", false
 	}
-	for _, b := range briefLineRe.FindAllStringSubmatch(text, -1) {
-		path := b[1] + b[2]
-		if rest, ok := strings.CutPrefix(path, "~/"); ok {
+	re := regexp.MustCompile("Brief:(?:\\s*\\[[^\\]\\n]*\\]\\()?[\\s\"'`*_(<\\[]*((?:(?:/|~/)[^\\n]*?/|[^\\s\"'`*<>()\\[\\]]*/)?\\.horde/tasks/" + regexp.QuoteMeta(m[1]) + "/brief\\.md)")
+	for rest := text; ; {
+		i := strings.Index(rest, "Brief:")
+		if i < 0 {
+			return "", false
+		}
+		seg := rest[i:]
+		rest = seg[len("Brief:"):]
+		if next := strings.Index(rest, "Brief:"); next >= 0 {
+			seg = seg[:len("Brief:")+next]
+		}
+		b := re.FindStringSubmatch(seg)
+		if b == nil {
+			continue
+		}
+		path := b[1]
+		if r, ok := strings.CutPrefix(path, "~/"); ok {
 			home, err := os.UserHomeDir()
 			if err != nil {
 				return "", false
 			}
-			path = filepath.Join(home, rest)
+			path = filepath.Join(home, r)
 		}
 		if !filepath.IsAbs(path) {
 			path = filepath.Join(main, path)
@@ -467,7 +482,6 @@ func launchTask(text, main string) (string, bool) {
 			return dir, true
 		}
 	}
-	return "", false
 }
 
 // ownTask returns main's task directory for id when brief is that task's brief.md, however the path is spelled
