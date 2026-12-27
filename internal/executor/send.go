@@ -788,18 +788,26 @@ func launchLinePrefix(dir string) string {
 // FoldLines folds any text, such as another program's stderr, into one line.
 func FoldLines(s string) string { return strings.Join(strings.Fields(s), " ") }
 
-// AppendSendRow adds one line with a single O_APPEND write, so concurrent sends do not interleave. A symlinked
-// sends.jsonl is refused (O_NOFOLLOW): horde send and horde menu run outside a beck's sandbox.
+// AppendSendRow adds one line with a single O_APPEND write, so concurrent sends do not interleave. Like
+// repo.AppendLine, a file that does not end in a newline gets one first in the same write. A symlinked sends.jsonl is
+// refused (O_NOFOLLOW): horde send and horde menu run outside a beck's sandbox.
 func AppendSendRow(dir string, row SendRow) error {
 	data, err := json.Marshal(row)
 	if err != nil {
 		return err
 	}
-	f, err := os.OpenFile(filepath.Join(dir, "sends.jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY|syscall.O_NOFOLLOW, 0o600)
+	line := append(data, '\n')
+	f, err := os.OpenFile(filepath.Join(dir, "sends.jsonl"), os.O_APPEND|os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return err
 	}
-	_, err = f.Write(append(data, '\n'))
+	if fi, serr := f.Stat(); serr == nil && fi.Size() > 0 {
+		last := make([]byte, 1)
+		if _, rerr := f.ReadAt(last, fi.Size()-1); rerr == nil && last[0] != '\n' {
+			line = append([]byte{'\n'}, line...)
+		}
+	}
+	_, err = f.Write(line)
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
