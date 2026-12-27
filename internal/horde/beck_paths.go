@@ -388,8 +388,8 @@ func beckCovered(rel string, deny []string) bool {
 	return false
 }
 
-// beckInside are the paths inside main (relative, slash-separated) a command token names: the token as written and,
-// symlinks resolved, what it points to (a writable link could be pointed elsewhere, a writable target rewritten). A
+// beckInside are the paths inside main (relative, slash-separated) a command token names: the token as written,
+// every link on its way and what it ends at (a writable link could be pointed elsewhere, a writable target rewritten). A
 // missing path counts when isPath says the token is one (the beck could create it before horde runs it).
 func beckInside(main, tok string, isPath bool) []string {
 	p := tok
@@ -399,9 +399,9 @@ func beckInside(main, tok string, isPath bool) []string {
 		}
 	}
 	if !filepath.IsAbs(p) {
-		p = filepath.Join(main, p)
+		p = main + "/" + p // not cleaned: .. after a link leaves the link's target
 	}
-	cands := []string{filepath.Clean(p), repo.RealPath(p)}
+	cands := append([]string{filepath.Clean(p)}, beckHops(p)...)
 	if _, err := os.Lstat(p); err != nil {
 		if !isPath || !errors.Is(err, os.ErrNotExist) {
 			return nil
@@ -424,6 +424,27 @@ func beckInside(main, tok string, isPath bool) []string {
 		}
 	}
 	return out
+}
+
+// beckHops are the links followed on the way of the absolute path p and the path it ends at, which may not exist.
+func beckHops(p string) []string {
+	var out []string
+	cur, rest := "/", strings.Split(p, "/")
+	for len(rest) > 0 && len(out) < 255 { // a loop of links ends here, as it does in the kernel
+		next := filepath.Join(cur, rest[0])
+		rest = rest[1:]
+		target, err := os.Readlink(next)
+		if err != nil {
+			cur = next
+			continue
+		}
+		out = append(out, next)
+		if filepath.IsAbs(target) {
+			cur = "/"
+		}
+		rest = append(strings.Split(target, "/"), rest...)
+	}
+	return append(out, cur)
 }
 
 // beckTokens split a shell command into words on blanks and shell operators, quotes stripped, plus the value of every

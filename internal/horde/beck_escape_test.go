@@ -171,6 +171,34 @@ func TestBeckEscapeMissingShipScriptUnderLinkRefuses(t *testing.T) {
 	}
 }
 
+// Every link on the way to the program counts: an open one could be pointed elsewhere, a missing target created.
+func TestBeckEscapeLinkChainShipScript(t *testing.T) {
+	for _, c := range []struct{ name, link, target, link2, target2, ship, want string }{
+		{"open link in the middle", "backend/ship.sh", "../docs/run", "docs/run", "../backend/a.py", "backend/ship.sh", "docs/run"},
+		{"dangling file link", "backend/ship.sh", "../docs/new.sh", "", "", "backend/ship.sh", "docs/new.sh"},
+		{"dangling directory link", "backend/link", "../docs/new", "", "", "backend/link/ship.sh", "docs/new/ship.sh"},
+		{"parent of a link", "backend/link", "../docs/sub", "", "", "backend/link/../d.md", "docs/d.md"},
+		{"closed all the way", "backend/ship.sh", "run", "backend/run", "a.py", "backend/ship.sh", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			newBeckFake(t)
+			main := escapeRepo(t, beckOn+"Ship command: "+c.ship+"\n", "docs/sub/x")
+			for link, target := range map[string]string{c.link: c.target, c.link2: c.target2} {
+				if link == "" {
+					continue
+				}
+				if err := os.Symlink(target, filepath.Join(main, link)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, err := beckPrepare(main, false, false)
+			if c.want == "" && err != nil || c.want != "" && (err == nil || !strings.Contains(err.Error(), "("+c.want+")")) {
+				t.Errorf("err = %v, want a refusal that names %q (none when empty)", err, c.want)
+			}
+		})
+	}
+}
+
 func TestBeckEscapeImplicitAndWorktreeTokens(t *testing.T) {
 	newBeckFake(t)
 	// make reads the Makefile without naming it: an Open Makefile refuses
