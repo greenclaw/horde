@@ -568,13 +568,17 @@ func regenHead(dir string, sc report.StopCheck, base func() repo.Base) (string, 
 	}
 	header, _, _ := strings.Cut(string(brief), "\n## ") // only the header names the branch, as in RunGate
 	m := report.BaseBranchRe.FindStringSubmatch(header)
-	if m == nil || !usableRef(m[1]) {
+	branch := ""
+	if m != nil {
+		branch = strings.TrimPrefix(m[1], "origin/")
+	}
+	if !usableRef(branch) {
 		return "", fmt.Errorf("it merged %q, and the brief's Base line names no branch", rec.Ref)
 	}
-	if rec.Ref != "origin/"+m[1] {
-		if b := base(); rec.Ref != "origin/"+b.Name {
+	if rec.Ref != "origin/"+branch {
+		if b := base(); rec.Ref != "origin/"+strings.TrimPrefix(b.Name, "origin/") {
 			if b.Err != nil { // a network failure is not a bad record
-				return "", fmt.Errorf("it merged %q, not origin/%s, and %w (%s)", rec.Ref, m[1], errBaseUnresolved, repo.OneLine(b.Err.Error(), 200))
+				return "", fmt.Errorf("it merged %q, not origin/%s, and %w (%s)", rec.Ref, branch, errBaseUnresolved, repo.OneLine(b.Err.Error(), 200))
 			}
 			return "", fmt.Errorf("it merged %q, not origin's branch of the brief's Base line", rec.Ref)
 		}
