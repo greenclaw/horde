@@ -54,7 +54,7 @@ func TestRecordStartedTreeMovedDuringTheCheck(t *testing.T) {
 	if code, out := r.recordFrom("smoke", "pass", "ok\n", "--started", r.headSHA[:7]); code != 0 {
 		t.Fatalf("begun on the new head: %d %s", code, out)
 	}
-	if rec := r.preshipRecord("smoke"); rec.Head != r.headSHA || rec.Started != r.headSHA || rec.MadeOn != r.headSHA {
+	if rec := r.preshipRecord("smoke"); rec.Head != r.headSHA || rec.Started != r.headSHA || rec.MadeOn != "" {
 		t.Errorf("%+v", rec)
 	}
 }

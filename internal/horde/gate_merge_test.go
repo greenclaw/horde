@@ -489,7 +489,7 @@ func TestGateBaseCheckLeadCalls(t *testing.T) {
 	r = newGateRig(t, testkit.GateClean)
 	r.answered()
 	brief := filepath.Join(r.taskDir, "brief.md")
-	testkit.Write(t, brief, strings.Replace(testkit.Read(t, brief), "Base: main @", "Base: @", 1))
+	testkit.Write(t, brief, strings.Replace(testkit.Read(t, brief), "Base: main @", "Base: @", 1)+"\n## Context\nBase: x @ "+r.baseSHA+"\n")
 	if code, out, last := r.gate(); code != 3 || last != "gate: lead decides (base check: the brief's Base line names no branch; write it as Base: <branch> @ <sha>)" {
 		t.Fatalf("no branch: %d %s", code, out)
 	}

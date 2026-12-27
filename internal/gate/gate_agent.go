@@ -613,7 +613,7 @@ func smokeTiming(dir string) string {
 // smokeResult is the smoke result the dev-review-gate call passes: "pass" when the executor owns the smoke (the
 // brief's Live smoke owner starts with "executor", or there is no Live smoke line), the brief has a Smoke bullet that is
 // not none and the report's status is success, or when the owner is "lead before ship" and the lead recorded a pass on
-// the claimed head or one it carries from (horde gate --record smoke, leadCheckOnHead); else "pending".
+// the claimed head or one it carries from (horde gate --record smoke, passCarries); else "pending".
 func smokeResult(dir string, globs []string) string {
 	brief, err := os.ReadFile(filepath.Join(dir, "brief.md"))
 	if err != nil {
@@ -623,10 +623,8 @@ func smokeResult(dir string, globs []string) string {
 	if leadBeforeShip(owner) {
 		sc, err := report.ReadStopCheck(dir)
 		rec, rerr := readPreship(dir, "smoke")
-		if err == nil && rerr == nil && sc.Head != "" && rec.Result == "pass" {
-			if on, _ := leadCheckOnHead(sc.Tree, "smoke", rec, sc.Head, sc.Head, false, globs); on {
-				return "pass"
-			}
+		if err == nil && rerr == nil && sc.Head != "" && rec.Result == "pass" && (rec.Head == sc.Head || passCarries(sc.Tree, "smoke", rec, sc.Head, globs)) {
+			return "pass"
 		}
 		return "pending"
 	}
