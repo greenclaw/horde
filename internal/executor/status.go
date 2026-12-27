@@ -600,11 +600,61 @@ var (
 	agyLaunchProofEvery = time.Second
 )
 
+// unprovenAgyLaunchSince returns a cutoff time (launch.txt mtime minus 1s, truncated to whole seconds) when
+// sends.jsonl already holds an unproven submitted or uncertain row for file, the zero time when it holds none, or an
+// error when sends.jsonl or file cannot be read.
+func unprovenAgyLaunchSince(dir, file string) (time.Time, error) {
+	data, err := os.ReadFile(filepath.Join(dir, "sends.jsonl"))
+	if errors.Is(err, os.ErrNotExist) {
+		return time.Time{}, nil
+	}
+	if err != nil {
+		return time.Time{}, fmt.Errorf("sends.jsonl cannot be read: %w", err)
+	}
+	found := false
+	for i, line := range strings.Split(string(data), "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		var r SendRow
+		if err := json.Unmarshal([]byte(line), &r); err != nil {
+			return time.Time{}, fmt.Errorf("sends.jsonl line %d cannot be read: %w", i+1, err)
+		}
+		if (r.Kind != "" && r.Kind != "message") || r.File == "" || !repo.SamePath(r.File, file) || r.Proven() {
+			continue
+		}
+		if strings.HasPrefix(r.Result, "not proven: submitted") || strings.HasPrefix(r.Result, "not proven: uncertain") ||
+			strings.HasPrefix(r.Result, "submitted") || strings.HasPrefix(r.Result, "uncertain") {
+			found = true
+		}
+	}
+	if !found {
+		return time.Time{}, nil
+	}
+	fi, err := os.Stat(file)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("cannot stat %s: %w", file, err)
+	}
+	return fi.ModTime().Add(-time.Second).Truncate(time.Second), nil
+}
+
 // sendAgyLaunch types the launch line into an Antigravity session and proves it by agy's own record: a user message
 // that holds the line, in a conversation of the session's tree, newer than anything noted there before the typing.
-func sendAgyLaunch(s deck.DeckSession, msg string) (result string, proven bool) {
+// When retrySince is non-zero (a prior attempt of launch.txt was submitted or uncertain and not proven), it first checks
+// whether the line already stands in agy's records at or after retrySince and refuses to type when those records cannot
+// all be read.
+func sendAgyLaunch(s deck.DeckSession, msg string, retrySince time.Time) (result string, proven bool) {
 	line := FoldLines(msg)
 	started := time.Now().Truncate(time.Second) // agy records whole seconds
+	if !retrySince.IsZero() {
+		id, err := agyConvHolding(s.Path, line, nil, retrySince)
+		if id != "" {
+			return "delivered: agy already recorded it in conversation " + id, true
+		}
+		if err != nil {
+			return "failed: nothing typed, agy's records cannot all be read, so the earlier attempt cannot be checked: " + FoldLines(err.Error()), false
+		}
+	}
 	seen, err := agyLastUserSteps(s.Path)
 	if err != nil {
 		return "failed: nothing typed, agy's conversations cannot be read, so nothing could prove the launch line: " + FoldLines(err.Error()), false

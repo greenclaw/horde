@@ -211,7 +211,14 @@ func runSend(args []string, stdout, stderr io.Writer, allowBusy bool) int {
 		if isLaunchLine {
 			// The task's first line is NOT sent through the mailbox: the stop hook and TranscriptHasLine look for it directly.
 			if meta.Tool == "antigravity" {
-				row.Result, proven = sendAgyLaunch(sess, msg)
+				retrySince, retryErr := unprovenAgyLaunchSince(dir, row.File)
+				if retryErr != nil {
+					refused = true
+					row.Result = "refused: nothing typed, " + FoldLines(retryErr.Error())
+					fmt.Fprintf(stderr, "horde: send %s\n", row.Result)
+				} else {
+					row.Result, proven = sendAgyLaunch(sess, msg, retrySince)
+				}
 			} else if checkTr, checkErr := isClaudeOrKimiLaunch(dir, sess, meta); checkErr != nil {
 				refused = true
 				row.Result = "refused: " + FoldLines(checkErr.Error())
