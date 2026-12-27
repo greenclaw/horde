@@ -600,9 +600,11 @@ var (
 	agyLaunchProofEvery = time.Second
 )
 
-// unprovenAgyLaunchSince returns a cutoff time (launch.txt mtime minus 1s, truncated to whole seconds) when
-// sends.jsonl already holds an unproven submitted or uncertain row for file, the zero time when it holds none, or an
-// error when sends.jsonl or file cannot be read.
+// unprovenAgyLaunchSince returns a cutoff time (minus 1s, truncated to whole seconds) when sends.jsonl already holds an
+// unproven submitted or uncertain row for file, the zero time when it holds none, or an error when sends.jsonl (or file,
+// when no matching row carries a readable timestamp) cannot be read. The cutoff uses the earliest of file's mtime and
+// each matching row's recorded time minus the upper bound of a sendAgyLaunch attempt, so touching or rewriting
+// launch.txt cannot hide a message that arrived during an earlier attempt.
 func unprovenAgyLaunchSince(dir, file string) (time.Time, error) {
 	data, err := os.ReadFile(filepath.Join(dir, "sends.jsonl"))
 	if errors.Is(err, os.ErrNotExist) {
@@ -612,6 +614,8 @@ func unprovenAgyLaunchSince(dir, file string) (time.Time, error) {
 		return time.Time{}, fmt.Errorf("sends.jsonl cannot be read: %w", err)
 	}
 	found := false
+	var since time.Time
+	attemptSpan := deck.AgyTiming.Lock + deck.AgyTiming.Wait + 2*deck.AgyTiming.Render + max(AgyLaunchProofLimit, 60*time.Second)
 	for i, line := range strings.Split(string(data), "\n") {
 		if strings.TrimSpace(line) == "" {
 			continue
@@ -626,16 +630,25 @@ func unprovenAgyLaunchSince(dir, file string) (time.Time, error) {
 		if strings.HasPrefix(r.Result, "not proven: submitted") || strings.HasPrefix(r.Result, "not proven: uncertain") ||
 			strings.HasPrefix(r.Result, "submitted") || strings.HasPrefix(r.Result, "uncertain") {
 			found = true
+			if attemptAt, perr := time.Parse(time.RFC3339Nano, r.At); perr == nil {
+				start := attemptAt.Add(-attemptSpan)
+				if since.IsZero() || start.Before(since) {
+					since = start
+				}
+			}
 		}
 	}
 	if !found {
 		return time.Time{}, nil
 	}
-	fi, err := os.Stat(file)
-	if err != nil {
+	if fi, err := os.Stat(file); err == nil {
+		if since.IsZero() || fi.ModTime().Before(since) {
+			since = fi.ModTime()
+		}
+	} else if since.IsZero() {
 		return time.Time{}, fmt.Errorf("cannot stat %s: %w", file, err)
 	}
-	return fi.ModTime().Add(-time.Second).Truncate(time.Second), nil
+	return since.Add(-time.Second).Truncate(time.Second), nil
 }
 
 // sendAgyLaunch types the launch line into an Antigravity session and proves it by agy's own record: a user message

@@ -248,6 +248,32 @@ func TestAgyLaunchResendAfterUnprovenFindsRecord(t *testing.T) {
 			t.Fatalf("exit %d: %s", code, said)
 		}
 	})
+
+	t.Run("after launch.txt touched forward", func(t *testing.T) {
+		shortLaunchProof(t)
+		r, cli, tree, line := agyLaunchRig(t, func(string, string) string { return "" })
+		launchPath := filepath.Join(r.taskDir, "launch.txt")
+		attemptAt := time.Now().Add(-2 * time.Minute).Truncate(time.Second)
+		if err := AppendSendRow(r.taskDir, SendRow{
+			At: attemptAt.UTC().Format(time.RFC3339), Kind: "message", File: launchPath,
+			Result: "not proven: submitted, but agy's records cannot all be read",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		later := time.Now().Add(time.Minute)
+		if err := os.Chtimes(launchPath, later, later); err != nil {
+			t.Fatal(err)
+		}
+		testkit.AgySummariesDBAdd(t, cli, "conv-1", tree)
+		writeAgyTranscript(t, cli, "conv-1", agySaid(t, 0, attemptAt, line))
+		code, said := r.sendLaunch()
+		if r.sent() {
+			t.Fatalf("launch line typed again after launch.txt was touched (exit %d: %s)", code, said)
+		}
+		if code != 0 || !strings.Contains(said, "delivered: agy already recorded it in conversation conv-1") || !r.lastRow().Proven() {
+			t.Fatalf("exit %d: %s", code, said)
+		}
+	})
 }
 
 func TestAgyLaunchResendUnreadableRecordsRefuses(t *testing.T) {
