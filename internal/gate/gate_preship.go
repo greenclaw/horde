@@ -103,7 +103,9 @@ func readPreship(dir, check string) (PreshipRecord, error) {
 	return rec, nil
 }
 
-// recordedAfter reports whether ts (RFC 3339) is not earlier than head's committer time; false when either cannot be read.
+// recordedAfter reports whether ts (RFC 3339) is strictly later than head's committer time (both truncated to whole
+// seconds, since git commit timestamps have whole-second precision); false when either cannot be read. A pass recorded
+// on the tip within the second of its commit is asked for again.
 func recordedAfter(tree, head, ts string) bool {
 	at, err := time.Parse(time.RFC3339, ts)
 	if err != nil {
@@ -111,7 +113,7 @@ func recordedAfter(tree, head, ts string) bool {
 	}
 	c, err := repo.GitOut("-C", tree, "log", "-1", "--format=%cI", head)
 	ct, cerr := time.Parse(time.RFC3339, c)
-	return err == nil && cerr == nil && !at.Before(ct)
+	return err == nil && cerr == nil && at.Truncate(time.Second).After(ct.Truncate(time.Second))
 }
 
 // leadCheckOnHead reports whether rec, the record of check, is about head, the commit to ship, where claimed is the

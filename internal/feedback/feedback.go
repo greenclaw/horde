@@ -80,15 +80,7 @@ func appendRow(dir string, r FeedbackRow) error {
 	if err != nil {
 		return err
 	}
-	f, err := os.OpenFile(filepath.Join(dir, "feedback.jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
-	if err != nil {
-		return err
-	}
-	_, err = f.Write(append(line, '\n'))
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	return err
+	return repo.AppendLine(filepath.Join(dir, "feedback.jsonl"), append(line, '\n'))
 }
 
 // writeFullText puts full at path, never over another text: two long texts with the same first MaxText bytes in the

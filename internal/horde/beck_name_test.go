@@ -129,6 +129,48 @@ func TestBeckSwitchTwoBecks(t *testing.T) {
 	}
 }
 
+// A session that could not be switched makes the exit code 1; the others are still tried and the profile stays switched.
+func TestBeckSwitchFailedSessionExitsOne(t *testing.T) {
+	for _, mode := range []string{"off", "on"} {
+		for _, call := range []string{"set", "restart", "list"} { // list: whether the session runs cannot be read
+			t.Run(mode+" "+call, func(t *testing.T) {
+				f := newBeckFake(t)
+				main := beckRepo(t, strings.Replace(beckOn, "Beck: on", "Beck: "+map[string]string{"off": "on", "on": "off"}[mode], 1))
+				base := filepath.Base(main)
+				testkit.Write(t, filepath.Join(f.dir, "sessions.json"), fmt.Sprintf(`[
+{"id":"b-main","title":%q,"path":%q,"profile":"work"},
+{"id":"b-site","title":%q,"path":%q,"profile":"personal"}]`, base+"-dispatcher", main, base+"-site-dispatcher", main))
+				testkit.Write(t, filepath.Join(f.dir, "rows.json"), `[{"id":"b-main","status":"waiting","status_source":"live"},{"id":"b-site","status":"waiting","status_source":"live"}]`)
+				deckWrapped(t, f, "case \"$*\" in '-p work session "+call+" '*|'-p work "+call+" --json') echo 'session locked' >&2; exit 1 ;; esac")
+				var out, errb bytes.Buffer
+				if code := run([]string{"dispatcher", "--" + mode, main}, &out, &errb); code != 1 {
+					t.Errorf("exit %d, want 1: %s%s", code, out.String(), errb.String())
+				}
+				if s := out.String(); !strings.Contains(s, "session locked; set extra-args and instructions-file and restart it by hand") || !strings.Contains(s, "b-site ("+base+"-site-dispatcher) "+map[string]string{"off": "unrestricted", "on": "restricted"}[mode]+", restarted") {
+					t.Errorf("output: %s", s)
+				}
+				if p := testkit.Read(t, filepath.Join(main, ".horde", "profile.md")); !strings.Contains(p, "Beck: "+mode+"\n") {
+					t.Errorf("profile:\n%s", p)
+				}
+			})
+		}
+	}
+}
+
+// The on row is the owner's consent for horde spawn: one that was not written is said.
+func TestBeckSwitchSaysLogRowNotWritten(t *testing.T) {
+	f := newBeckFake(t)
+	main := beckRepo(t, beckOn)
+	testkit.Write(t, filepath.Join(f.dir, "sessions.json"), fmt.Sprintf(`[{"id":"b-main","title":%q,"path":%q,"profile":"personal"}]`, filepath.Base(main)+"-dispatcher", main))
+	if err := os.MkdirAll(filepath.Join(os.Getenv("HORDE_HOME"), "beck", "log.jsonl"), 0o700); err != nil { // a directory cannot be appended to
+		t.Fatal(err)
+	}
+	var out, errb bytes.Buffer
+	if code := run([]string{"dispatcher", "--on", main}, &out, &errb); code != 0 || !strings.Contains(out.String(), "dispatcher: log row not written: ") || !strings.Contains(out.String(), " restricted, ") {
+		t.Errorf("exit %d: %s%s", code, out.String(), errb.String())
+	}
+}
+
 func TestSpawnName(t *testing.T) {
 	f, main, msg := spawnRepo(t, beckOn)
 	base := filepath.Base(main)

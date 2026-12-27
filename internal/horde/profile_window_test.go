@@ -304,6 +304,63 @@ func TestProfileSetNamesTheRestartAgain(t *testing.T) {
 	}
 }
 
+func TestProfileRestartsStripsSingleDispatcherSuffix(t *testing.T) {
+	f, own, main, _ := windowRepo(t, beckOnKeys)
+	rows := []map[string]any{
+		wakeRow("d-new", beckTitle(main, "beck"), main, "idle"),
+		wakeRow("d-old", beckOldTitle(main, "beck"), main, "waiting"),
+	}
+	allowRows(t, f, own, rows...)
+	for _, r := range rows {
+		r["profile"] = "personal"
+	}
+	writeJSONFile(t, filepath.Join(f.dir, "sessions.json"), rows)
+
+	code, out := profileSet(main, "Docker", "clean-up acme-*")
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+	for _, id := range []string{"d-new", "d-old"} {
+		want := "(" + id + ") takes the new settings for certain after a restart: horde spawn " + main + " --name beck --restart --message-file <file>"
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+
+	// Repos named app-beck or app-dispatcher with default (new and old) or --name beck titles must keep their repo suffix.
+	for _, repoName := range []string{"app-beck", "app-dispatcher"} {
+		named := filepath.Join(t.TempDir(), repoName)
+		if err := os.MkdirAll(named, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		testkit.Git(t, named, "init", "-q", "-b", "main")
+		named = repo.RealPath(named)
+		rRows := []map[string]any{
+			wakeRow("d-new", beckTitle(named, ""), named, "idle"),
+			wakeRow("d-old", beckOldTitle(named, ""), named, "waiting"),
+			wakeRow("d-part-new", beckTitle(named, "beck"), named, "idle"),
+			wakeRow("d-part-old", beckOldTitle(named, "beck"), named, "waiting"),
+		}
+		allowRows(t, f, own, rRows...)
+		for _, r := range rRows {
+			r["profile"] = "personal"
+		}
+		writeJSONFile(t, filepath.Join(f.dir, "sessions.json"), rRows)
+		got := profileRestarts("profile", named, "personal", tellRow{})
+		for _, tc := range []struct{ id, want string }{
+			{"d-new", "horde spawn " + named + " --restart --message-file <file>"},
+			{"d-old", "horde spawn " + named + " --restart --message-file <file>"},
+			{"d-part-new", "horde spawn " + named + " --name beck --restart --message-file <file>"},
+			{"d-part-old", "horde spawn " + named + " --name beck --restart --message-file <file>"},
+		} {
+			line := "(" + tc.id + ") takes the new settings for certain after a restart: " + tc.want
+			if !strings.Contains(got, line) {
+				t.Errorf("%s %s restart hint missing %q:\n%s", repoName, tc.id, line, got)
+			}
+		}
+	}
+}
+
 // a session of another agent-deck profile gets no window for a repository of this one, dispatcher or not; its own
 // repository stays open to it even with sessions of both profiles there
 func TestProfileSetPlainSessionOfAnotherProfile(t *testing.T) {

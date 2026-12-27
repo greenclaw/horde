@@ -26,6 +26,9 @@ var exeDir string
 // git and HORDE_HOME. Only opt-in live tests (HORDE_LIVE_*), which drive the owner's real agent-deck, may use it.
 var RealEnv []string
 
+// processHome is the HORDE_HOME of Setup: one per process. Repo gives a test still on it a data dir of its own.
+var processHome string
+
 // Setup is the start of every TestMain: a temporary HORDE_HOME (no test may write the real data dir), a temporary
 // HOME and CLAUDE_CONFIG_DIR (no test may read or write the real home or Claude config: on 2026-12-13 a test run
 // linked the real ~/.claude/skills/delegate into a temp dir), hermetic git and the repository template Repo copies.
@@ -53,6 +56,7 @@ func Setup() (root string) {
 		panic(err)
 	}
 	os.Setenv("HORDE_HOME", home)
+	processHome = home
 	os.Setenv("HORDE_AWAKE", "1") // no test may start the real caffeinate
 	isolateHome(filepath.Join(root, "userhome"))
 	TestRoot = filepath.Join(root, "shared") // what is built once per process, outside the data dir tests read
@@ -164,6 +168,11 @@ var repoTemplate string
 // Repo returns a main checkout with one commit and a worktree of it.
 func Repo(t *testing.T) (mainDir, worktree string) {
 	t.Helper()
+	// With HORDE_TEST_PROCS=1 (ci-serial) the tests of a package share a process: without this one test reads the
+	// mailbox of another. A data dir the test has set itself stays.
+	if os.Getenv("HORDE_HOME") == processHome {
+		t.Setenv("HORDE_HOME", t.TempDir())
+	}
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)

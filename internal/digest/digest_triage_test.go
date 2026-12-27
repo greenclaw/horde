@@ -197,6 +197,86 @@ func TestTriageNoSignalsSkipsClaude(t *testing.T) {
 	}
 }
 
+func TestTriageSkipsClaudeWhenOnlyRoundsTableExists(t *testing.T) {
+	e := newDigestEnv(t)
+	e.register(t, "personal")
+	bin := t.TempDir()
+	called := filepath.Join(bin, "claude-called")
+	testkit.Executable(t, filepath.Join(bin, "claude"), "#!/bin/sh\necho called > \""+called+"\"\nexit 1\n")
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	roundsTask(t, filepath.Join(e.repo("personal"), ".horde", "tasks", "OLD-1"),
+		map[string]string{"brief.md": "Model: sonnet\nMethodology: dev\n", "report.json": `{"status":"success"}`}, nil)
+
+	var out, errb bytes.Buffer
+	code := run([]string{"digest", "--triage", "--side", "personal"}, &out, &errb)
+	if _, err := os.Stat(called); err == nil {
+		t.Fatalf("triage called claude -p despite no new signals (exit %d): %s", code, errb.String())
+	}
+	if code != 0 || !strings.Contains(errb.String(), "no claude run") {
+		t.Fatalf("exit %d, want 0 with no claude run: %s", code, errb.String())
+	}
+}
+
+func TestTriageLogAddsMissingNewline(t *testing.T) {
+	e := newDigestEnv(t)
+	logPath := filepath.Join(e.data, "digest.log")
+	if err := os.WriteFile(logPath, []byte("previous line"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out, errb bytes.Buffer
+	if code := run([]string{"digest", "--triage", "--side", "personal"}, &out, &errb); code != 0 {
+		t.Fatalf("exit %d: %s", code, errb.String())
+	}
+	lines := strings.Split(strings.TrimSuffix(testkit.Read(t, logPath), "\n"), "\n")
+	if len(lines) != 2 || lines[0] != "previous line" || !strings.Contains(lines[1], "no claude run") {
+		t.Fatalf("digest.log = %q, want 2 lines with previous line first", testkit.Read(t, logPath))
+	}
+}
+
+func TestTriageEmptyLogsWindowNoteAndStderr(t *testing.T) {
+	e := newDigestEnv(t)
+	e.register(t, "personal")
+	// An old mark triggers windowNote ("window cut to 7 days"); an unkeyed denied result triggers d.unkeyed;
+	// a broken sends.jsonl in a long-named old task exceeds 200 chars before noteSkips ("skipped in transcripts:").
+	old := time.Now().Add(-30 * 24 * time.Hour).UTC().Format(time.RFC3339)
+	testkit.Write(t, filepath.Join(e.data, "digest-personal.seen"), old+"\n")
+	e.transcript(t, "personal", "s1.jsonl", refusal(time.Now().Add(-time.Hour).UTC().Format(time.RFC3339), "A", "ls: /srv: Operation not permitted"))
+	appendFile(t, filepath.Join(e.projectDir("personal"), "s1.jsonl"), "not-json hook error\n")
+	longTask := "OLD-" + strings.Repeat("X", 220)
+	roundsTask(t, filepath.Join(e.repo("personal"), ".horde", "tasks", longTask),
+		map[string]string{"brief.md": "Model: sonnet\nMethodology: dev\n", "report.json": `{"status":"success"}`, "sends.jsonl": "{bad\n"}, nil)
+
+	var out, errb bytes.Buffer
+	if code := run([]string{"digest", "--triage", "--side", "personal"}, &out, &errb); code != 0 {
+		t.Fatalf("exit %d: %s", code, errb.String())
+	}
+	got := errb.String()
+	for _, want := range []string{"window cut to 7 days", "(skipped 1 denied results whose call is not in their transcript; ", "skipped in transcripts: 1 rows"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("empty triage log missing %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "⏎") || strings.Contains(got, "(horde: ") {
+		t.Errorf("empty triage log contains stray prefix or newline marker:\n%s", got)
+	}
+}
+
+func TestTriageEmptySeenWriteFailure(t *testing.T) {
+	e := newDigestEnv(t)
+	seenPath := filepath.Join(e.data, "digest-personal.seen")
+	testkit.Write(t, seenPath, time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)+"\n")
+	if err := os.Chmod(e.data, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(e.data, 0o700) })
+
+	var out, errb bytes.Buffer
+	code := run([]string{"digest", "--triage", "--side", "personal"}, &out, &errb)
+	if code == 0 || !strings.Contains(errb.String(), "digest: error:") {
+		t.Fatalf("expected non-zero exit with digest error when seenPath cannot be written, got exit %d:\n%s", code, errb.String())
+	}
+}
+
 func TestTriageRefusesWorkSide(t *testing.T) {
 	newDigestEnv(t)
 	for _, f := range []string{"--triage", "--plist"} {

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"strings"
 
 	"github.com/greenclaw/horde/internal/repo"
 )
@@ -70,7 +69,7 @@ func (g *gateRun) baseMergeSame(from string) (bool, error) {
 	if merges, err := repo.GitOut("-C", g.tree, "rev-list", "--merges", from+".."+g.head); err != nil || merges == "" {
 		return false, err
 	}
-	branch := strings.TrimPrefix(g.baseBranch(), "origin/") // a Base written as origin/<b>
+	branch := g.baseBranch()
 	if !usableRef(branch) {
 		return false, fmt.Errorf("the brief's Base line names no branch")
 	}

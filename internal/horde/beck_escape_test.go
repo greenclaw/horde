@@ -129,6 +129,106 @@ func TestBeckEscapeCommandChecks(t *testing.T) {
 	}
 }
 
+// A name that only begins with two dots (..ship.sh, ..tools/) lies inside the repository; ../ship.sh does not.
+func TestBeckEscapeDotDotPrefixedShipScriptRefuses(t *testing.T) {
+	newBeckFake(t)
+	main := escapeRepo(t, "", "..ship.sh", "..tools/s.sh")
+	for _, script := range []string{"..ship.sh", "..tools/s.sh"} {
+		entry, _, _ := strings.Cut(script, "/")
+		testkit.Write(t, filepath.Join(main, ".horde", "profile.md"), "Beck: on\nCode dirs: backend, *.go\nOpen dirs: docs, .horde, "+entry+"\nShip command: ./"+script+"\n")
+		if _, err := beckPrepare(main, false, false); err == nil || !strings.Contains(err.Error(), "Ship command names") || !strings.Contains(err.Error(), script) {
+			t.Errorf("a writable Ship command %s: err = %v, want a refusal that names it", script, err)
+		}
+	}
+	testkit.Write(t, filepath.Join(filepath.Dir(main), "ship.sh"), "x\n")
+	testkit.Write(t, filepath.Join(main, ".horde", "profile.md"), beckOn+"Ship command: ../ship.sh\n")
+	if _, err := beckPrepare(main, false, false); err != nil {
+		t.Errorf("a Ship command outside the repository: %v", err)
+	}
+}
+
+// The main checkout named in another letter case is still the main checkout where the file system says so (macOS).
+func TestBeckEscapeOtherLetterCaseShipScriptRefuses(t *testing.T) {
+	newBeckFake(t)
+	main := escapeRepo(t, "", "docs/ship.sh")
+	other := filepath.Join(filepath.Dir(main), strings.ToUpper(filepath.Base(main)))
+	testkit.Write(t, filepath.Join(main, ".horde", "profile.md"), beckOn+"Ship command: "+other+"/docs/ship.sh\n")
+	_, serr := os.Stat(other)
+	if _, err := beckPrepare(main, false, false); (serr == nil) != (err != nil && strings.Contains(err.Error(), "Ship command names")) {
+		t.Errorf("%s is the main checkout: %v; err = %v", other, serr == nil, err)
+	}
+}
+
+// A script that does not exist yet, under a closed link to an open directory: the dispatcher could create it.
+func TestBeckEscapeMissingShipScriptUnderLinkRefuses(t *testing.T) {
+	newBeckFake(t)
+	main := escapeRepo(t, beckOn+"Ship command: backend/link/new.sh\n")
+	if err := os.Symlink(filepath.Join(main, "docs"), filepath.Join(main, "backend", "link")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := beckPrepare(main, false, false); err == nil || !strings.Contains(err.Error(), "docs/new.sh") {
+		t.Errorf("err = %v, want a refusal that names docs/new.sh", err)
+	}
+}
+
+// Every link on the way to the program counts: an open one could be pointed elsewhere, a missing target created.
+func TestBeckEscapeLinkChainShipScript(t *testing.T) {
+	for _, c := range []struct{ name, link, target, link2, target2, ship, want string }{
+		{"open link in the middle", "backend/ship.sh", "../docs/run", "docs/run", "../backend/a.py", "backend/ship.sh", "docs/run"},
+		{"dangling file link", "backend/ship.sh", "../docs/new.sh", "", "", "backend/ship.sh", "docs/new.sh"},
+		{"dangling directory link", "backend/link", "../docs/new", "", "", "backend/link/ship.sh", "docs/new/ship.sh"},
+		{"parent of a link", "backend/link", "../docs/sub", "", "", "backend/link/../d.md", "docs/d.md"},
+		{"file where a directory is needed", "backend/link", "../docs/sub/x", "", "", "backend/link/ship.sh", "docs/sub/x/ship.sh"},
+		{"loop of links", "backend/link", "../docs/loop", "docs/loop", "loop", "backend/link/ship.sh", "docs/loop"},
+		{"parent of a file", "", "", "", "", "docs/sub/x/../run.sh", "docs/sub/run.sh"},
+		{"closed all the way", "backend/ship.sh", "run", "backend/run", "a.py", "backend/ship.sh", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			newBeckFake(t)
+			main := escapeRepo(t, beckOn+"Ship command: "+c.ship+"\n", "docs/sub/x")
+			for link, target := range map[string]string{c.link: c.target, c.link2: c.target2} {
+				if link == "" {
+					continue
+				}
+				if err := os.Symlink(target, filepath.Join(main, link)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, err := beckPrepare(main, false, false)
+			if c.want == "" && err != nil || c.want != "" && (err == nil || !strings.Contains(err.Error(), "("+c.want+")")) {
+				t.Errorf("err = %v, want a refusal that names %q (none when empty)", err, c.want)
+			}
+		})
+	}
+}
+
+// A relative link in a partly closed directory, closed itself and at its target: the start is not refused.
+func TestBeckEscapeClosedRelativeLinkStarts(t *testing.T) {
+	const profile = "Beck: on\nCode dirs: backend, *.go, tools\nOpen dirs: docs, .horde, .claude/sessions\n"
+	for _, c := range []struct{ name, link, target, ship, hooks string }{
+		{"Ship command", ".claude/scripts/s.sh", "../../tools/ship.sh", "Ship command: .claude/scripts/s.sh\n", ""},
+		{"core.hooksPath", ".git/hooks", "../tools/hooks", "", ".git/hooks"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			newBeckFake(t)
+			main := escapeRepo(t, profile+c.ship, "tools/ship.sh", "tools/hooks/pre-push", ".claude/scripts/x", ".claude/sessions/x")
+			link := filepath.Join(main, c.link)
+			if err := os.RemoveAll(link); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(c.target, link); err != nil {
+				t.Fatal(err)
+			}
+			if c.hooks != "" {
+				testkit.Git(t, main, "config", "core.hooksPath", c.hooks)
+			}
+			if _, err := beckPrepare(main, false, false); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+}
+
 func TestBeckEscapeImplicitAndWorktreeTokens(t *testing.T) {
 	newBeckFake(t)
 	// make reads the Makefile without naming it: an Open Makefile refuses
