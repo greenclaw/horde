@@ -718,6 +718,16 @@ func RingChangedSockets(liveTarget func(profile, targetID string) bool, say func
 			if l.hasSocket(rec.MessagingSocketPath) {
 				continue
 			}
+			// Re-read before ringing: horde mail read may have taken the letter while liveTarget ran.
+			p, perr := letterPath(l.TargetID, l.ID)
+			if perr != nil {
+				continue
+			}
+			fresh, rerr := loadLetter(p)
+			if rerr != nil || fresh.Taken != "" || fresh.hasSocket(rec.MessagingSocketPath) {
+				continue
+			}
+			*l = fresh
 			if err := sendFrame(rec.MessagingSocketPath, rec.SessionID, RingLine(*l)); err != nil {
 				continue
 			}

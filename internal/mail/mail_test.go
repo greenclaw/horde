@@ -1386,3 +1386,52 @@ func TestStatusReturnsErrorWhenFailedRungUpdateTimesOut(t *testing.T) {
 		t.Fatalf("ResolveRow = %q, want %q", got, "submitted")
 	}
 }
+
+func TestRingChangedSocketsSkipsLetterReadDuringLiveCheck(t *testing.T) {
+	e := setupEnv(t)
+	e.writeUserSettings(t, `{"crossSessionInbound":"accept"}`)
+	e.writeRows(t, `[{"id":"tgt-1","title":"target","tool":"claude","status":"idle","status_source":"live","tmux_session":"agentdeck_tgt"}]`)
+	t.Setenv("AGENTDECK_INSTANCE_ID", "tgt-1")
+	t.Setenv("AGENTDECK_PROFILE", "personal")
+
+	sock1 := filepath.Join(e.sockDir, "old.sock")
+	sock2 := filepath.Join(e.sockDir, "new.sock")
+	f2, c2 := listenSocket(t, sock2)
+	defer c2()
+
+	e.writeSessionRecord(t, "100.json", SessionRecord{PID: 100, SessionID: "sid-2", MessagingSocketPath: sock2, Tmux: "agentdeck_tgt:@0.%0", Entrypoint: "cli"})
+	l, err := Store(deck.DeckSession{ID: "tgt-1", Profile: "personal", Tool: "claude"}, "hello", "", SendOptions{Sender: "lead"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := saveRung(&l, Rung{At: Now().UTC().Format(time.RFC3339), By: "socket", Socket: sock1, State: "submitted"}); err != nil {
+		t.Fatal(err)
+	}
+
+	liveStarted := make(chan struct{})
+	liveRelease := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		RingChangedSockets(func(profile, targetID string) bool {
+			close(liveStarted)
+			<-liveRelease
+			return true
+		}, nil)
+	}()
+
+	<-liveStarted
+	var readOut, readErr bytes.Buffer
+	if code := RunMail([]string{"read", l.ID}, &readOut, &readErr); code != 0 {
+		close(liveRelease)
+		t.Fatalf("horde mail read failed (%d): %s %s", code, readOut.String(), readErr.String())
+	}
+	close(liveRelease)
+	<-done
+
+	select {
+	case msg := <-f2:
+		t.Fatalf("RingChangedSockets rang an already-read letter (%s): %s", l.ID, msg)
+	case <-time.After(100 * time.Millisecond):
+	}
+}
