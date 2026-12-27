@@ -193,3 +193,40 @@ func TestStopGaveUpRecordsTreeAndSession(t *testing.T) {
 		}
 	})
 }
+
+func TestLaunchTaskPathWithSpace(t *testing.T) {
+	parent := t.TempDir()
+	mainDir := filepath.Join(parent, "my repo")
+	taskDir := filepath.Join(mainDir, ".horde", "tasks", "T1")
+	task2Dir := filepath.Join(mainDir, ".horde", "tasks", "T2")
+	for _, d := range []string{taskDir, task2Dir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		testkit.Write(t, filepath.Join(d, "brief.md"), "# Task "+filepath.Base(d)+"\n")
+	}
+	brief := filepath.Join(taskDir, "brief.md")
+	brief2 := filepath.Join(task2Dir, "brief.md")
+
+	cases := []struct {
+		name string
+		text string
+		want bool
+	}{
+		{"space in path", "Task T1: implement. Brief: " + brief, true},
+		{"space in markdown link", "Task T1: implement. Brief: [x](" + brief + ")", true},
+		{"space in quoted path", `Task T1: implement. Brief: "` + brief + `"`, true},
+		{"space in brackets", "Task T1: implement. Brief: [" + brief + "]", true},
+		{"sentence with slash before relative path", "Task T1: implement. Brief: read docs/a.md, then .horde/tasks/T1/brief.md", false},
+		{"newline after Brief:", "Task T1: implement. Brief:\n" + brief, false},
+		{"two briefs T2 then T1 same line", "Task T1: implement. Brief: " + brief2 + " Context: " + brief, false},
+		{"two briefs T2 line then T1 line", "Task T1: implement. Brief: " + brief2 + "\nBrief: " + brief, true},
+		{"two briefs T1 then T2", "Task T1: implement. Brief: " + brief + "\nBrief: " + brief2, true},
+	}
+	for _, c := range cases {
+		got, ok := launchTask(c.text, mainDir)
+		if ok != c.want || (ok && got != taskDir) {
+			t.Errorf("%s: got (%q, %v), want ok=%v", c.name, got, ok, c.want)
+		}
+	}
+}

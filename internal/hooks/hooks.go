@@ -451,22 +451,23 @@ func launchTask(text, main string) (string, bool) {
 	if m == nil {
 		return "", false
 	}
-	b := regexp.MustCompile("Brief:(?:\\s*\\[[^\\]]*\\]\\()?[\\s\"'`*_(<\\[]*((?:[^\\s\"'`*<>()\\[\\]]*/)?\\.horde/tasks/" + regexp.QuoteMeta(m[1]) + `/brief\.md)`).FindStringSubmatch(text)
-	if b == nil {
-		return "", false
-	}
-	path := b[1]
-	if rest, ok := strings.CutPrefix(path, "~/"); ok {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", false
+	for _, b := range briefLineRe.FindAllStringSubmatch(text, -1) {
+		path := b[1] + b[2]
+		if rest, ok := strings.CutPrefix(path, "~/"); ok {
+			home, err := os.UserHomeDir()
+			if err != nil {
+				return "", false
+			}
+			path = filepath.Join(home, rest)
 		}
-		path = filepath.Join(home, rest)
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(main, path)
+		}
+		if dir, ok := ownTask(filepath.Clean(path), main, m[1]); ok {
+			return dir, true
+		}
 	}
-	if !filepath.IsAbs(path) {
-		path = filepath.Join(main, path)
-	}
-	return ownTask(filepath.Clean(path), main, m[1])
+	return "", false
 }
 
 // ownTask returns main's task directory for id when brief is that task's brief.md, however the path is spelled
