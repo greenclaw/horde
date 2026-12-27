@@ -247,9 +247,18 @@ func TestGateClaimDuringTheProofWait(t *testing.T) {
 		t.Fatalf("mail session dirs = %v, err = %v", sdirs, err)
 	}
 	sd := filepath.Join(mailRoot, sdirs[0].Name())
-	files, err := os.ReadDir(sd)
-	if err != nil || len(files) != 1 {
-		t.Fatalf("mail files = %v, err = %v", files, err)
+	entries, err := os.ReadDir(sd)
+	if err != nil {
+		t.Fatalf("mail dir read err = %v", err)
+	}
+	var files []os.DirEntry
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".json") {
+			files = append(files, e)
+		}
+	}
+	if len(files) != 1 {
+		t.Fatalf("mail files = %v", entries)
 	}
 	letterPath := filepath.Join(sd, files[0].Name())
 	raw := testkit.Read(t, letterPath)

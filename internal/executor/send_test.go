@@ -390,3 +390,35 @@ func TestSendBareNameLookupErrorDoesNotFallBack(t *testing.T) {
 		t.Errorf("want a refusal naming the task-dir file, got stderr %q", errb.String())
 	}
 }
+
+func TestAppendSendRowAddsMissingNewlineAndRefusesSymlink(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "sends.jsonl")
+	testkit.Write(t, path, `{"kind":"message","result":"landed"}`)
+
+	row := SendRow{Kind: "message", Result: "landed"}
+	if err := AppendSendRow(dir, row); err != nil {
+		t.Fatalf("AppendSendRow: %v", err)
+	}
+	lines := strings.Split(strings.TrimSuffix(testkit.Read(t, path), "\n"), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("got %d lines, want 2: %q", len(lines), testkit.Read(t, path))
+	}
+	for i, line := range lines {
+		var got SendRow
+		if err := json.Unmarshal([]byte(line), &got); err != nil {
+			t.Fatalf("line %d invalid JSON %q: %v", i+1, line, err)
+		}
+	}
+
+	// A symlinked sends.jsonl must still be refused.
+	symDir := t.TempDir()
+	target := filepath.Join(t.TempDir(), "target.jsonl")
+	testkit.Write(t, target, "")
+	if err := os.Symlink(target, filepath.Join(symDir, "sends.jsonl")); err != nil {
+		t.Fatal(err)
+	}
+	if err := AppendSendRow(symDir, row); err == nil {
+		t.Fatalf("AppendSendRow followed symlinked sends.jsonl")
+	}
+}
