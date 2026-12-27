@@ -129,6 +129,34 @@ func TestBeckSwitchTwoBecks(t *testing.T) {
 	}
 }
 
+// A session that could not be switched makes the exit code 1; the others are still tried and the profile stays switched.
+func TestBeckSwitchFailedSessionExitsOne(t *testing.T) {
+	for _, mode := range []string{"off", "on"} {
+		for _, call := range []string{"set", "restart"} {
+			t.Run(mode+" "+call, func(t *testing.T) {
+				f := newBeckFake(t)
+				main := beckRepo(t, strings.Replace(beckOn, "Beck: on", "Beck: "+map[string]string{"off": "on", "on": "off"}[mode], 1))
+				base := filepath.Base(main)
+				testkit.Write(t, filepath.Join(f.dir, "sessions.json"), fmt.Sprintf(`[
+{"id":"b-main","title":%q,"path":%q,"profile":"personal"},
+{"id":"b-site","title":%q,"path":%q,"profile":"personal"}]`, base+"-dispatcher", main, base+"-site-dispatcher", main))
+				testkit.Write(t, filepath.Join(f.dir, "rows.json"), `[{"id":"b-main","status":"waiting","status_source":"live"},{"id":"b-site","status":"waiting","status_source":"live"}]`)
+				deckWrapped(t, f, "case \"$4 $*\" in \""+call+" \"*b-main*) echo 'session locked' >&2; exit 1 ;; esac")
+				var out, errb bytes.Buffer
+				if code := run([]string{"dispatcher", "--" + mode, main}, &out, &errb); code != 1 {
+					t.Errorf("exit %d, want 1: %s%s", code, out.String(), errb.String())
+				}
+				if s := out.String(); !strings.Contains(s, "session locked; set extra-args and instructions-file and restart it by hand") || !strings.Contains(s, "b-site ("+base+"-site-dispatcher) "+map[string]string{"off": "unrestricted", "on": "restricted"}[mode]+", restarted") {
+					t.Errorf("output: %s", s)
+				}
+				if p := testkit.Read(t, filepath.Join(main, ".horde", "profile.md")); !strings.Contains(p, "Beck: "+mode+"\n") {
+					t.Errorf("profile:\n%s", p)
+				}
+			})
+		}
+	}
+}
+
 func TestSpawnName(t *testing.T) {
 	f, main, msg := spawnRepo(t, beckOn)
 	base := filepath.Base(main)
