@@ -127,3 +127,66 @@ func TestDoneSingleBranchFetchProvesIntoMerge(t *testing.T) {
 		t.Fatalf("code=%d stdout=%q stderr=%q", code, out.String(), errOut.String())
 	}
 }
+
+// With a failed ship.json (ok: false) whose PR is not merged, deleteBranch asks the other proofs (base, --into, own
+// PR) and names both reasons if they fail too; with ok: true everything stays as before.
+func TestDoneFailedPRFallsThroughToOtherProofs(t *testing.T) {
+	setup := func(t *testing.T, ok, mergeToMain bool) (taskDir, head string) {
+		t.Helper()
+		fakeDoneTools(t, `if [ "$1 $2 $3" = "pr view 42" ]; then echo '{"state":"CLOSED"}'; exit 0; fi; exit 1`+"\n")
+		main, wt := testkit.Repo(t)
+		origin := filepath.Join(t.TempDir(), "origin.git")
+		testkit.Git(t, main, "init", "-q", "--bare", "-b", "main", origin)
+		testkit.Git(t, main, "remote", "add", "origin", origin)
+		testkit.Git(t, main, "push", "-q", "origin", "main")
+		base := testkit.Git(t, main, "rev-parse", "HEAD")
+
+		testkit.Git(t, wt, "checkout", "-q", "-b", "feature/task/T-PR")
+		testkit.Write(t, filepath.Join(wt, "work.txt"), "done\n")
+		testkit.Git(t, wt, "add", "work.txt")
+		testkit.Git(t, wt, "commit", "-q", "-m", "work")
+		head = testkit.Git(t, wt, "rev-parse", "HEAD")
+		if mergeToMain {
+			testkit.Git(t, main, "merge", "-q", "--no-ff", "-m", "merge direct", head)
+			testkit.Git(t, main, "push", "-q", "origin", "main")
+		}
+		taskDir = filepath.Join(main, ".horde", "tasks", "T-PR")
+		if err := os.MkdirAll(taskDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		testkit.Write(t, filepath.Join(taskDir, "brief.md"), "# Task T-PR: failed PR\nBase: main @ "+base+"\nMode: session\n")
+		testkit.Write(t, filepath.Join(taskDir, "stop-check.json"), testkit.JsonLine(t, report.StopCheck{OK: true, Head: head, Tree: wt}))
+		testkit.Write(t, filepath.Join(taskDir, "ship.json"), testkit.JsonLine(t, ShipRecord{
+			PR: 42, Command: "echo fail", Exit: 1, LastLine: "failed", OK: ok, PRHead: head, Head: head,
+		}))
+		return taskDir, head
+	}
+
+	t.Run("failed record merged in base deletes branch", func(t *testing.T) {
+		taskDir, _ := setup(t, false, true)
+		var out, errOut bytes.Buffer
+		if code := RunDone([]string{"--into", "main", taskDir}, &out, &errOut); code != 0 || !strings.Contains(out.String(), "done: ok") {
+			t.Fatalf("code=%d stdout=%q stderr=%q", code, out.String(), errOut.String())
+		}
+	})
+
+	t.Run("failed record unmerged names both reasons", func(t *testing.T) {
+		taskDir, head := setup(t, false, false)
+		var out, errOut bytes.Buffer
+		code := RunDone([]string{"--into", "main", taskDir}, &out, &errOut)
+		got := out.String()
+		if code != 1 || !strings.Contains(got, `pull request pr:#42 is "CLOSED", not MERGED`) || !strings.Contains(got, head+" is not proven to be in refs/remotes/origin/main") {
+			t.Fatalf("code=%d stdout=%q stderr=%q", code, got, errOut.String())
+		}
+	})
+
+	t.Run("ok record stays refused on closed PR", func(t *testing.T) {
+		taskDir, _ := setup(t, true, true)
+		var out, errOut bytes.Buffer
+		code := RunDone([]string{"--into", "main", taskDir}, &out, &errOut)
+		got := out.String()
+		if code != 1 || !strings.Contains(got, `kept branch feature/task/T-PR: pull request pr:#42 is "CLOSED", not MERGED`+"\n") {
+			t.Fatalf("code=%d stdout=%q stderr=%q", code, got, errOut.String())
+		}
+	})
+}
