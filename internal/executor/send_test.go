@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/greenclaw/horde/internal/deck"
 	"github.com/greenclaw/horde/internal/testkit"
 )
 
@@ -465,5 +467,49 @@ func TestSendUnrecordedUncertainWarnsDoNotResend(t *testing.T) {
 		if !strings.Contains(said, want) {
 			t.Errorf("missing %q in output:\n%s", want, said)
 		}
+	}
+}
+
+func TestSendPrintedCommandsQuoteSpacedPath(t *testing.T) {
+	split := func(s string) []string {
+		out, err := exec.Command("sh", "-c", `printf '%s\0' `+s).Output()
+		if err != nil {
+			t.Fatalf("sh split %q failed: %v", s, err)
+		}
+		return strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
+	}
+	dir := filepath.Join(t.TempDir(), "my repo", ".horde", "tasks", "T1")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, filepath.Join(dir, "sends.jsonl"), testkit.JsonLine(t, SendRow{
+		File: "launch.txt", Session: "s-1", Result: "uncertain",
+	}))
+	sess := deck.DeckSession{ID: "s-1", Title: "T1", Profile: "personal"}
+	msg := agyUnprovenLaunchRefusal(dir, "launch.txt", sess)
+	for _, tc := range []struct{ prefix, suffix string }{
+		{"look at the session (horde status ", ")"},
+		{"run horde send --anyway ", " launch.txt"},
+	} {
+		_, rest, ok := strings.Cut(msg, tc.prefix)
+		if !ok {
+			t.Fatalf("missing %q in %q", tc.prefix, msg)
+		}
+		arg, _, _ := strings.Cut(rest, tc.suffix)
+		if got := split(arg); len(got) != 1 || got[0] != dir {
+			t.Errorf("%s%s split to %q, want [%q]", tc.prefix, arg, got, dir)
+		}
+	}
+	err := menuOpen(dir, sess, StatusProfileRow{Substate: "interactive-menu", Tool: "claude", WaitingSince: "now"})
+	if err == nil {
+		t.Fatal("menuOpen returned nil")
+	}
+	_, rest, ok := strings.Cut(err.Error(), "read it: horde menu ")
+	if !ok {
+		t.Fatalf("missing menu hint in %q", err.Error())
+	}
+	arg, _, _ := strings.Cut(rest, ";")
+	if got := split(arg); len(got) != 1 || got[0] != dir {
+		t.Errorf("horde menu %s split to %q, want [%q]", arg, got, dir)
 	}
 }

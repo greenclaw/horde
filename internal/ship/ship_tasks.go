@@ -397,7 +397,7 @@ func shipOpen(arg string, keep bool, stdout, stderr io.Writer) int {
 	pr, err := pushAndOpen(t.main, t.branch, t.base, t.title, prBody(t), nil, ", then run the command again")
 	var merged mergedPR
 	if errors.As(err, &merged) {
-		return notAccepted(stdout, fmt.Sprintf("%v; run horde ship %s %d", err, t.dir, int(merged)))
+		return notAccepted(stdout, fmt.Sprintf("%v; run horde ship %s %d", err, repo.ShellWord(t.dir), int(merged)))
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "horde: %v\n", err)
@@ -590,6 +590,11 @@ func shipBuild(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(err)
 	}
+	quoted := make([]string, len(dirs))
+	for i, d := range dirs {
+		quoted[i] = repo.ShellWord(d)
+	}
+	quotedDirs := strings.Join(quoted, " ")
 	for _, t := range tasks {
 		// rerere off: a remembered resolution would resolve a conflict
 		_, err := repo.DoneRun(tree, "git", "-c", "rerere.enabled=false", "merge", "--no-ff", "-m", "Merge task "+t.id+": "+t.title, t.tip)
@@ -604,7 +609,7 @@ func shipBuild(args []string, stdout, stderr io.Writer) int {
 			return fail(fmt.Errorf("task %s: %w", t.id, err))
 		}
 		fmt.Fprintf(stdout, "CONFLICT %s: %s\nbuild the integration branch by hand, then ship it with horde ship --tasks %s <pr> --review <file> --head <sha>\n",
-			t.id, strings.ReplaceAll(files, "\n", ", "), strings.Join(dirs, " "))
+			t.id, strings.ReplaceAll(files, "\n", ", "), quotedDirs)
 		return 1
 	}
 	head, err := repo.DoneRun(tree, "git", "rev-parse", "HEAD")
@@ -614,7 +619,7 @@ func shipBuild(args []string, stdout, stderr io.Writer) int {
 	if stopped(false) {
 		return interrupted("nothing was pushed")
 	}
-	next := fmt.Sprintf("; if one is, review it and run horde ship --tasks %s <pr> --review <file> --head %s; if none is, build again", strings.Join(dirs, " "), head)
+	next := fmt.Sprintf("; if one is, review it and run horde ship --tasks %s <pr> --review <file> --head %s; if none is, build again", quotedDirs, head)
 	pr, err := pushAndOpen(main, branch, base, "Integration: "+strings.Join(ids, ", "), strings.Join(list, "\n"), stopped, next)
 	var afterCreate errStoppedAfterCreate
 	if errors.As(err, &afterCreate) {
@@ -638,6 +643,6 @@ func shipBuild(args []string, stdout, stderr io.Writer) int {
 	}
 	// the pull request is the result: a signal from here on is still caught, so the cleanup above finishes, and ignored
 	fmt.Fprintf(stdout, "integration pull request pr:#%d at %s: review it, then run horde ship --tasks %s %d --review <file> --head %s\n",
-		pr, head, strings.Join(dirs, " "), pr, head)
+		pr, head, quotedDirs, pr, head)
 	return 0
 }

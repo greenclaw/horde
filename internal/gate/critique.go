@@ -266,7 +266,7 @@ func CritiqueRefusal(taskDir string) string {
 	if line == "" {
 		return ""
 	}
-	hint := "; record it with horde critique " + taskDir + " <run>"
+	hint := "; record it with horde critique " + repo.ShellWord(taskDir) + " <run>"
 	path := filepath.Join(taskDir, "plan-critique.json")
 	raw, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {

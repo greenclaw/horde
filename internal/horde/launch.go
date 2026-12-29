@@ -212,7 +212,7 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 		var seen struct{ Head string }
 		statusPath := filepath.Join(dir, "status.json")
 		if data, err := os.ReadFile(statusPath); err == nil && json.Unmarshal(data, &seen) == nil && seen.Head != "" && seen.Head != "unknown" && seen.Head != tip {
-			return refuse("status.json is an earlier executor's look at %.7s, not the new start %.7s, and horde send would refuse the task line on it: move it away (trash %s), then launch again", seen.Head, tip, statusPath)
+			return refuse("status.json is an earlier executor's look at %.7s, not the new start %.7s, and horde send would refuse the task line on it: move it away (trash %s), then launch again", seen.Head, tip, repo.ShellWord(statusPath))
 		}
 	}
 
@@ -240,7 +240,7 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 		if _, err := repo.GitOut("-C", main, "branch", branch, tip); err != nil {
 			return refuse("%v", err)
 		}
-		cleanup = fmt.Sprintf("; then git -C %s branch -D %s (horde created it at %s)", main, branch, tip)
+		cleanup = fmt.Sprintf("; then git -C %s branch -D %s (horde created it at %s)", repo.ShellWord(main), branch, tip)
 	}
 
 	// the start stays silent: agent-deck's idle record of a session without its task line reads as a fault to the lead;
@@ -293,19 +293,19 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 			}
 			return refuse("agent-deck launch timed out after %s; session %s and a worktree for branch %s (under %s/.worktrees) may remain.\n"+
 				"check agent-deck list --json -all, then: agent-deck -p %s session stop %s; agent-deck -p %s remove %s; git -C %s worktree list; git -C %s worktree remove <that worktree>%s%s",
-				launchTimeout, id, branch, main, profile, id, profile, id, main, main, cleanup, ownerNote())
+				launchTimeout, id, branch, main, profile, id, profile, id, repo.ShellWord(main), repo.ShellWord(main), cleanup, ownerNote())
 		}
 		if !agy && strings.Contains(seen.String()+errSeen.String(), "startup query cannot be queued") {
 			wtText := ""
 			if _, wtErr := os.Lstat(wtPath); wtErr == nil {
-				wtText = fmt.Sprintf("worktree %s remains: git -C %s worktree remove %s", wtPath, main, wtPath)
+				wtText = fmt.Sprintf("worktree %s remains: git -C %s worktree remove %s", wtPath, repo.ShellWord(main), repo.ShellWord(wtPath))
 			} else if !errors.Is(wtErr, os.ErrNotExist) {
 				wtText = fmt.Sprintf("cannot check worktree %s: %v", wtPath, wtErr)
 			}
 			if create {
 				if _, derr := repo.GitOut("-C", main, "branch", "-D", branch); derr != nil {
 					if wtText == "" {
-						wtText = fmt.Sprintf("git -C %s worktree list; remove any worktree on it", main)
+						wtText = fmt.Sprintf("git -C %s worktree list; remove any worktree on it", repo.ShellWord(main))
 					}
 					return refuse("the group is full: launch again when a session has ended (branch %s could not be removed: %v; %s%s%s)", branch, derr, wtText, cleanup, ownerNote())
 				}
@@ -316,7 +316,7 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 			return refuse("the group is full: launch again when a session has ended")
 		}
 		if cleanup != "" {
-			cleanup = fmt.Sprintf("\nbranch %s may remain: git -C %s worktree list; remove any worktree on it%s%s", branch, main, cleanup, ownerNote())
+			cleanup = fmt.Sprintf("\nbranch %s may remain: git -C %s worktree list; remove any worktree on it%s%s", branch, repo.ShellWord(main), cleanup, ownerNote())
 		}
 		return refuse("agent-deck launch: %v%s", err, cleanup)
 	}
@@ -340,9 +340,9 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	if head != tip || out.Branch != branch {
-		remove := fmt.Sprintf("git -C %s worktree remove %s", main, out.Path)
+		remove := fmt.Sprintf("git -C %s worktree remove %s", repo.ShellWord(main), repo.ShellWord(out.Path))
 		if out.Path == "" {
-			remove = fmt.Sprintf("git -C %s worktree list; git -C %s worktree remove <that worktree>", main, main)
+			remove = fmt.Sprintf("git -C %s worktree list; git -C %s worktree remove <that worktree>", repo.ShellWord(main), repo.ShellWord(main))
 		}
 		state := "live with its message"
 		if agy { // its task line is sent only after this check
@@ -357,7 +357,7 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	if queued { // unchanged: agy gets its line from horde send only (its transcript is not Claude's)
-		fmt.Fprintf(stdout, "launch: queued; agent-deck starts it without its message: when it starts, run horde send %s launch.txt\n", dir)
+		fmt.Fprintf(stdout, "launch: queued; agent-deck starts it without its message: when it starts, run horde send %s launch.txt\n", repo.ShellWord(dir))
 		return 0
 	}
 	if agy {
@@ -367,11 +367,11 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 				fmt.Fprintf(stderr, "launch: session %s started, its task line WAS delivered, but its row is missing from sends.jsonl; "+
 					"look at it (horde status %s) and do not run horde send again before checking; "+
 					"or clean up: agent-deck -p %s session stop %s; agent-deck -p %s remove %s; git -C %s worktree remove %s%s%s\n",
-					out.ID, dir, profile, out.ID, profile, out.ID, main, out.Path, cleanup, ownerNote())
+					out.ID, repo.ShellWord(dir), profile, out.ID, profile, out.ID, repo.ShellWord(main), repo.ShellWord(out.Path), cleanup, ownerNote())
 			} else {
 				fmt.Fprintf(stderr, "launch: session %s started, its task line is not proven delivered: look at it (horde status %s); "+
 					"if the line is not there, run horde send --anyway %s launch.txt; or clean up: agent-deck -p %s session stop %s; agent-deck -p %s remove %s; git -C %s worktree remove %s%s%s\n",
-					out.ID, dir, dir, profile, out.ID, profile, out.ID, main, out.Path, cleanup, ownerNote())
+					out.ID, repo.ShellWord(dir), repo.ShellWord(dir), profile, out.ID, profile, out.ID, repo.ShellWord(main), repo.ShellWord(out.Path), cleanup, ownerNote())
 			}
 			return 1
 		}
@@ -379,18 +379,18 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	if reason := waitForLaunchLine(profile, out.ID, id, launch); reason != "" {
-		remove := fmt.Sprintf("git -C %s worktree remove %s", main, out.Path)
+		remove := fmt.Sprintf("git -C %s worktree remove %s", repo.ShellWord(main), repo.ShellWord(out.Path))
 		if out.Path == "" {
-			remove = fmt.Sprintf("git -C %s worktree list; git -C %s worktree remove <that worktree>", main, main)
+			remove = fmt.Sprintf("git -C %s worktree list; git -C %s worktree remove <that worktree>", repo.ShellWord(main), repo.ShellWord(main))
 		}
-		look := "horde status " + dir
+		look := "horde status " + repo.ShellWord(dir)
 		if branch != "feature/task/"+id && branch != "task/"+id { // horde status finds a tree without stop-check.json only on those branches
 			look = fmt.Sprintf("agent-deck -p %s session output %s%s", profile, out.ID, ownerNote())
 		}
 		fmt.Fprintf(stderr, "launch: session %s started, its task line is not proven delivered (%s): look at it (%s); "+
 			"if it stands at an empty prompt and nothing comes, stop and remove it (agent-deck -p %s session stop %s; agent-deck -p %s remove %s; %s%s%s) and launch again; "+
 			"otherwise run horde send %s launch.txt (safe in every case: when the line stands in the transcript already it sends nothing and only switches transition records on)\n",
-			out.ID, reason, look, profile, out.ID, profile, out.ID, remove, cleanup, ownerNote(), dir)
+			out.ID, reason, look, profile, out.ID, profile, out.ID, remove, cleanup, ownerNote(), repo.ShellWord(dir))
 		return 1
 	}
 	// waitForLaunchLine proved the line stands in the session's transcript
@@ -531,9 +531,9 @@ func launchBranch(main, base, branch string, stderr io.Writer) (tip string, crea
 			continue
 		}
 		if strings.Contains(stanza, "\nprunable") { // its directory is gone, git still holds the branch for it
-			return "", false, fmt.Sprintf("branch %s is held by the stale worktree entry %s: git -C %s worktree prune%s", branch, wt, main, ownerNote())
+			return "", false, fmt.Sprintf("branch %s is held by the stale worktree entry %s: git -C %s worktree prune%s", branch, wt, repo.ShellWord(main), ownerNote())
 		}
-		return "", false, fmt.Sprintf("branch %s is checked out in worktree %s: git -C %s worktree remove %s%s", branch, wt, main, wt, ownerNote())
+		return "", false, fmt.Sprintf("branch %s is checked out in worktree %s: git -C %s worktree remove %s%s", branch, wt, repo.ShellWord(main), repo.ShellWord(wt), ownerNote())
 	}
 	tip, err = repo.GitOut("-C", main, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch)
 	if err != nil {
@@ -645,8 +645,8 @@ func existingWorktree(main, path string) string {
 	}
 	for _, line := range strings.Split(wts, "\n") {
 		if wt, ok := strings.CutPrefix(line, "worktree "); ok && repo.SamePath(wt, path) { // git lists resolved paths
-			return fmt.Sprintf("worktree %s exists: git -C %s worktree remove %s%s", wt, main, wt, ownerNote())
+			return fmt.Sprintf("worktree %s exists: git -C %s worktree remove %s%s", wt, repo.ShellWord(main), repo.ShellWord(wt), ownerNote())
 		}
 	}
-	return fmt.Sprintf("worktree path %s exists and is not a git worktree: move it away (trash %s)", path, path)
+	return fmt.Sprintf("worktree path %s exists and is not a git worktree: move it away (trash %s)", path, repo.ShellWord(path))
 }

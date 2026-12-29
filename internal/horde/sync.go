@@ -137,7 +137,7 @@ func syncMain(dir string) (string, error) {
 		return "", err
 	}
 	if bad := syncUnwritable(main, strings.Split(strings.Trim(names, "\x00"), "\x00")); len(bad) > 0 {
-		return "", fmt.Errorf("cannot write %s (a sandboxed run cannot write the closed entries: run horde sync %s bare); nothing changed", strings.Join(bad, ", "), main)
+		return "", fmt.Errorf("cannot write %s (a sandboxed run cannot write the closed entries: run horde sync %s bare); nothing changed", strings.Join(bad, ", "), repo.ShellWord(main))
 	}
 	if _, err := git("merge", "--ff-only", "-q", remote); err != nil {
 		return "", err

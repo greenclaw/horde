@@ -238,12 +238,12 @@ func runSend(args []string, stdout, stderr io.Writer, allowBusy bool) int {
 					_, statErr = os.Stat(tr)
 				}
 				mainDir, _ := repo.MainCheckout(dir)
-				wtRemove := fmt.Sprintf("git -C %s worktree remove %s", mainDir, sess.Path)
+				wtRemove := fmt.Sprintf("git -C %s worktree remove %s", repo.ShellWord(mainDir), repo.ShellWord(sess.Path))
 				if os.Getenv("HORDE_BECK_REPO") != "" {
 					wtRemove += " (a dispatcher cannot run this: ask the owner to run it)"
 				}
 				wayOut := fmt.Sprintf("look at it (horde status %s); if it stands at an empty prompt and nothing comes, stop and remove it (agent-deck -p %s session stop %s; agent-deck -p %s remove %s; %s) and launch again",
-					dir, sess.Profile, sess.ID, sess.Profile, sess.ID, wtRemove)
+					repo.ShellWord(dir), sess.Profile, sess.ID, sess.Profile, sess.ID, wtRemove)
 				switch {
 				case trErr != nil:
 					refused = true
@@ -581,7 +581,7 @@ func menuOpen(dir string, sess deck.DeckSession, r StatusProfileRow) error {
 	if r.Tool != "claude" { // horde menu answers Claude sessions only
 		return fmt.Errorf("the executor waits on a prompt since %s in session %s: the owner must answer it (horde menu reads Claude sessions only); send again after it is answered", since, title)
 	}
-	return fmt.Errorf("the executor waits on a prompt since %s in session %s: read it: horde menu %s; send again after it is answered", since, title, dir)
+	return fmt.Errorf("the executor waits on a prompt since %s in session %s: read it: horde menu %s; send again after it is answered", since, title, repo.ShellWord(dir))
 }
 
 type sendExecutor struct {
@@ -742,7 +742,7 @@ func agyUnprovenLaunchRefusal(dir, file string, sess deck.DeckSession) string {
 		return ""
 	}
 	return fmt.Sprintf("an earlier send of the task line to this session is not proven (%s): look at the session (horde status %s); if the line is not there, run horde send --anyway %s launch.txt",
-		lastResult, dir, dir)
+		lastResult, repo.ShellWord(dir), repo.ShellWord(dir))
 }
 
 // isClaudeOrKimiLaunch reports whether launch.txt must pass the Claude transcript check before sending.

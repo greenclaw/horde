@@ -108,7 +108,7 @@ func (g *gateRun) afterBase(delivered []sentRow, bad int) int {
 	if b := g.effective(); b.Unproven {
 		_, profile, _ := g.shipKey()
 		g.cleanNotes(profile) // the lead ships by hand: the clean verdict's notes are for that ship
-		return g.lead(fmt.Sprintf("%s; nothing ships on an unproven base: check that %s reached %s, then run horde ship %s yourself", b.Note, g.branch, b.Name, g.dir))
+		return g.lead(fmt.Sprintf("%s; nothing ships on an unproven base: check that %s reached %s, then run horde ship %s yourself", b.Note, g.branch, b.Name, repo.ShellWord(g.dir)))
 	}
 	return g.shipByGate()
 }

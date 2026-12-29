@@ -81,7 +81,7 @@ func resumeExecutor(taskID, taskDir, repoCanon string, sc report.StopCheck, hasS
 			id:       resumeNoticeID(taskDir, rs.ErrorAt),
 			repo:     filepath.Base(repoCanon),
 			repoPath: repoCanon,
-			text:     fmt.Sprintf("%s: executor stopped on a temporary API error and was not resumed (%s); look: horde status %s", taskID, rs.Notice, taskDir),
+			text:     fmt.Sprintf("%s: executor stopped on a temporary API error and was not resumed (%s); look: horde status %s", taskID, rs.Notice, repo.ShellWord(taskDir)),
 			oneShot:  true,
 		}
 		at, err := time.Parse(time.RFC3339Nano, rs.ErrorAt)

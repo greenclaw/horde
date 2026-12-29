@@ -272,7 +272,7 @@ func RunTasks(args []string, stdout, stderr io.Writer) int {
 			if r.detail != "" {
 				r.detail += ", "
 			}
-			r.detail += "cleanup pending: horde done " + r.td
+			r.detail += "cleanup pending: horde done " + repo.ShellWord(r.td)
 		}
 		if r.finished && !all {
 			continue

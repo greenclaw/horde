@@ -73,7 +73,7 @@ func stallExecutor(taskID, taskDir, repoCanon string, execSess watchSession, has
 		case time.Since(since) > stallAfter:
 			menuKey, menuAt = "menu:"+row.WaitingSince, since
 			menuText = fmt.Sprintf("executor %s waits on a prompt for %d min (agent-deck shows an interactive menu); read it: horde menu %s",
-				taskID, int(time.Since(since).Minutes()), taskDir)
+				taskID, int(time.Since(since).Minutes()), repo.ShellWord(taskDir))
 		}
 	}
 	// agent-deck's own transcript_path only: a Claude id guessed by glob may name an older conversation

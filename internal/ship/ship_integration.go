@@ -142,7 +142,7 @@ func shipIntegration(args []string, pr int, review, reviewed string, keep bool, 
 	}
 	for _, t := range tasks {
 		if keep {
-			fmt.Fprintf(stdout, "cleanup skipped (--keep): run horde done %s when the worktree is no longer needed\n", t.dir)
+			fmt.Fprintf(stdout, "cleanup skipped (--keep): run horde done %s when the worktree is no longer needed\n", repo.ShellWord(t.dir))
 			continue
 		}
 		fmt.Fprintf(stdout, "task %s:\n", t.id)

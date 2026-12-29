@@ -409,7 +409,7 @@ func ReviewGate(taskDir string, head string, skipHead bool) string {
 	if len(missing) == 0 {
 		return ""
 	}
-	return strings.Join(missing, "; ") + "; record it with horde review " + taskDir + " <kind> <file>"
+	return strings.Join(missing, "; ") + "; record it with horde review " + repo.ShellWord(taskDir) + " <kind> <file>"
 }
 
 // unverifiedDecisions are the lines of the brief's "Decisions already made" section that contain "unverified" (any

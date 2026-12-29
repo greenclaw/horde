@@ -805,3 +805,92 @@ func TestShipTasksTextRefusalWording(t *testing.T) {
 		t.Fatalf("ship --tasks told user to open a PR from the deleted integration branch: %q", combined)
 	}
 }
+
+func TestShipPrintedCommandsQuoteSpacedPath(t *testing.T) {
+	split := func(s string) []string {
+		out, err := exec.Command("sh", "-c", `printf '%s\0' `+s).Output()
+		if err != nil {
+			t.Fatalf("sh split %q failed: %v", s, err)
+		}
+		return strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
+	}
+	parent := filepath.Join(t.TempDir(), "my repo")
+	origin := filepath.Join(t.TempDir(), "origin.git")
+	main := filepath.Join(parent, "main")
+	if err := os.MkdirAll(parent, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Git(t, ".", "init", "-q", "--bare", "-b", "main", origin)
+	testkit.Git(t, ".", "clone", "-q", origin, main)
+	testkit.Git(t, main, "config", "user.email", "t@example.invalid")
+	testkit.Git(t, main, "config", "user.name", "Test")
+	testkit.Write(t, filepath.Join(main, "base.txt"), "base\n")
+	testkit.Git(t, main, "add", "base.txt")
+	testkit.Git(t, main, "commit", "-q", "-m", "base")
+	testkit.Git(t, main, "push", "-q", "-u", "origin", "main")
+	base := testkit.Git(t, main, "rev-parse", "HEAD")
+	if err := os.MkdirAll(filepath.Join(main, ".horde"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, filepath.Join(main, ".git", "info", "exclude"), ".horde/\n.worktrees/\n")
+	testkit.Write(t, filepath.Join(main, ".horde", "profile.md"), "## Ship\nShip command: true\n## Review\nPackage review: none\n")
+
+	makeTask := func(id, file string) string {
+		wt := filepath.Join(main, ".worktrees", "feature-task-"+id)
+		testkit.Git(t, main, "worktree", "add", "-q", "-b", "feature/task/"+id, wt, base)
+		testkit.Write(t, filepath.Join(wt, file), id+"\n")
+		testkit.Git(t, wt, "add", file)
+		testkit.Git(t, wt, "commit", "-q", "-m", "feat: "+id)
+		head := testkit.Git(t, wt, "rev-parse", "HEAD")
+		dir := filepath.Join(main, ".horde", "tasks", id)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		testkit.Write(t, filepath.Join(dir, "brief.md"),
+			"# Task "+id+": clean title\nBase: main @ "+base+"\n\n## Run config\nMode: session\nMethodology: dev\n\n## Stage owners\nImplement: executor\nPackage review: none\n\n## Done when\n- Behaviour: ok\n")
+		testkit.Write(t, filepath.Join(dir, "report.json"), testkit.JsonLine(t, map[string]any{
+			"task_id": id, "status": "success", "summary": "done",
+			"decisions_made": []any{}, "deviations": []any{}, "shared_file_requests": []any{},
+			"residual_risk": []any{}, "lessons": []any{},
+		}))
+		testkit.Write(t, filepath.Join(dir, "stop-check.json"), testkit.JsonLine(t, report.StopCheck{
+			OK: true, Head: head, Tree: wt, ReportSHA256: report.FileSum(filepath.Join(dir, "report.json")),
+			CheckedAt: "2026-12-27T10:00:00Z",
+		}))
+		return dir
+	}
+	dirA := makeTask("SP-A", "a.txt")
+	dirB := makeTask("SP-B", "b.txt")
+
+	if got := mergeRefusal(main, ""); !strings.Contains(got, "run horde ship <task dir>") {
+		t.Errorf("mergeRefusal empty task changed placeholder: %q", got)
+	}
+	mr := mergeRefusal(main, dirA)
+	_, rest, ok := strings.Cut(mr, "run horde ship ")
+	if !ok {
+		t.Fatalf("missing horde ship in %q", mr)
+	}
+	arg, _, _ := strings.Cut(rest, " (")
+	arg, _, _ = strings.Cut(arg, ";")
+	if got := split(arg); len(got) != 1 || got[0] != dirA {
+		t.Errorf("mergeRefusal split %q to %q, want [%q]", arg, got, dirA)
+	}
+
+	fake, bin := t.TempDir(), t.TempDir()
+	testkit.Executable(t, filepath.Join(bin, "gh"), "#!/bin/sh\n"+shipTasksFakeGH)
+	t.Setenv("FAKE", fake)
+	t.Setenv("ORIGIN", origin)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	var out, errb bytes.Buffer
+	if code := RunShip([]string{"--tasks", dirA, dirB}, &out, &errb); code != 0 {
+		t.Fatalf("ship --tasks failed (%d): %s%s", code, out.String(), errb.String())
+	}
+	_, rest, ok = strings.Cut(out.String(), "run horde ship --tasks ")
+	if !ok {
+		t.Fatalf("missing ship --tasks hint in %q", out.String())
+	}
+	args, _, _ := strings.Cut(rest, " --review")
+	if got := split(args); len(got) != 3 || got[0] != dirA || got[1] != dirB {
+		t.Errorf("ship --tasks split %q to %q, want [%q %q <pr>]", args, got, dirA, dirB)
+	}
+}

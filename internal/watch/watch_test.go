@@ -2303,7 +2303,7 @@ func TestWatchExecClaimedGaveUp(t *testing.T) {
 	if r.sends() != 1 {
 		t.Fatalf("want 1 send, got %d:\n%s", r.sends(), tickOut)
 	}
-	wantHint := "read: horde report check " + shellWord(repo.Canon(taskDir))
+	wantHint := "read: horde report check " + repo.ShellWord(repo.Canon(taskDir))
 	if msg := r.sent("lead-1"); !strings.Contains(msg, "G1: executor claimed completion, stop check refused (") || !strings.Contains(msg, wantHint) {
 		t.Fatalf("watch notice missing refused claim hint %q:\n%s", wantHint, msg)
 	}
@@ -2504,4 +2504,93 @@ func TestOfferAllSkipsRingForEventFinishedBeforeMailRing(t *testing.T) {
 	if r.sends() != 0 {
 		t.Fatalf("offerAll rang already-done event %s through %s (sends=%d)", id, l.ID, r.sends())
 	}
+}
+
+func TestWatchPrintedCommandsQuoteSpacedPath(t *testing.T) {
+	split := func(s string) []string {
+		out, err := exec.Command("sh", "-c", `printf '%s\0' `+s).Output()
+		if err != nil {
+			t.Fatalf("sh split %q failed: %v", s, err)
+		}
+		return strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
+	}
+	assertArg := func(name, msg, prefix, suffix, want string) {
+		t.Helper()
+		_, rest, ok := strings.Cut(msg, prefix)
+		if !ok {
+			t.Fatalf("%s: missing %q in %q", name, prefix, msg)
+		}
+		arg := rest
+		if suffix != "" {
+			arg, _, _ = strings.Cut(rest, suffix)
+		}
+		if got := split(arg); len(got) != 1 || got[0] != want {
+			t.Errorf("%s: %s%s split to %q, want [%q]", name, prefix, arg, got, want)
+		}
+	}
+
+	parent, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	main := filepath.Join(parent, "my repo")
+	if err := os.MkdirAll(main, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Git(t, main, "init", "-q", "-b", "main")
+	testkit.Git(t, main, "config", "user.email", "t@example.com")
+	testkit.Git(t, main, "config", "user.name", "t")
+	testkit.Write(t, filepath.Join(main, "a.txt"), "a\n")
+	testkit.Git(t, main, "add", "a.txt")
+	testkit.Git(t, main, "commit", "-q", "-m", "init")
+	taskDir := filepath.Join(main, ".horde", "tasks", "T1")
+	if err := os.MkdirAll(taskDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, filepath.Join(taskDir, "brief.md"), "# Task T1\nMode: session\n")
+
+	assertArg("claimedEventText", claimedEventText("T1", taskDir, report.StopCheck{OK: true}), "horde report check ", "", taskDir)
+
+	tr := filepath.Join(t.TempDir(), "tr.jsonl")
+	testkit.Write(t, tr, `{"type":"assistant","timestamp":"2026-12-27T10:00:00Z","message":{"content":[{"type":"tool_use","id":"u1","name":"Bash"}]}}`+"\n")
+	r := newDeckRig(t)
+	rows := []map[string]string{
+		{"id": "exec-1", "path": main, "status": "waiting", "status_source": "live", "tmux_session": "ad_e",
+			"tool": "claude", "transcript_path": tr, "substate": "interactive-menu", "waiting_since": ago(6 * time.Minute)},
+	}
+	b, _ := json.Marshal(rows)
+	testkit.Write(t, filepath.Join(r.fake, "profile.personal.json"), string(b))
+	wd := &watchDeck{
+		Deck:        &deck.Deck{Profiles: map[string]deck.DeckProfile{}},
+		statusProfs: map[string]watchStatusProfile{},
+		worktrees:   map[string][]deck.WorktreeEntry{},
+	}
+	execSess := watchSession{DeckSession: deck.DeckSession{ID: "exec-1", Profile: "personal", Tool: "claude"}}
+	ev, ok, _ := stallExecutor("T1", taskDir, main, execSess, true, wd, func(string, ...any) {})
+	if !ok {
+		t.Fatal("stallExecutor produced no event")
+	}
+	assertArg("stallExecutor", ev.event.text, "read it: horde menu ", "", taskDir)
+
+	testkit.Write(t, filepath.Join(taskDir, "sends.jsonl"), `{"kind":"message","result":"sent","at":"2026-12-07T07:00:00Z"}`+"\n")
+	testkit.Write(t, tr, overloadEntry+"\n")
+	state := &watchState{Resume: map[string]*resumeState{
+		taskDir: {ErrorAt: "2026-12-07T07:39:38.927Z", Notice: "limit reached", Resumes: []time.Time{time.Now(), time.Now(), time.Now()}},
+	}}
+	rev, rok, _ := resumeExecutor("T1", taskDir, main, report.StopCheck{}, false, filepath.Join(taskDir, "stop-check.json"), execSess, true, wd, state, func(f string, a ...any) { t.Logf("say: "+f, a...) }, func(f string, a ...any) { t.Logf("warn: "+f, a...) })
+	if !rok {
+		t.Fatalf("resumeExecutor produced no event (state=%+v)", state.Resume[taskDir])
+	}
+	assertArg("resumeExecutor", rev.event.text, "look: horde status ", "", taskDir)
+
+	var out, errb bytes.Buffer
+	if code := RunQuestions("ask", []string{"--repo", main, "ship it?"}, &out, &errb); code != 0 {
+		t.Fatalf("ask failed (%d): %s%s", code, out.String(), errb.String())
+	}
+	wd.leads = map[string]leadsResult{repo.Canon(main) + "\x00": {sessions: []deck.DeckSession{{ID: "lead-1", Profile: "personal", Path: main}}}}
+	oevs := ownerEvents([]ownerRepo{{main: main, id: "ow-test"}}, wd, &watchState{}, func(string, ...any) {})
+	if len(oevs) != 1 {
+		t.Fatalf("expected 1 ownerEvent, got %d", len(oevs))
+	}
+	assertArg("ownerEvents", oevs[0].event.hint, "horde questions --repo ", "", main)
 }

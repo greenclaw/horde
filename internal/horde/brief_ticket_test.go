@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/greenclaw/horde/internal/repo"
 	"github.com/greenclaw/horde/internal/testkit"
 )
 
@@ -375,7 +376,7 @@ func TestLaunchDuplicateTicket(t *testing.T) {
 			var out, errb bytes.Buffer
 			code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb)
 			if c.refused {
-				want := "launch: refused ticket " + c.wantKey + " is already held by unfinished task OTHER (lead session " + c.wantLead + "): finish it, close it (horde close " + other + " <reason>), cut a second part from its branch (Base: feature/task/OTHER @ <sha>) or give this brief its own ticket"
+				want := "launch: refused ticket " + c.wantKey + " is already held by unfinished task OTHER (lead session " + c.wantLead + "): finish it, close it (horde close " + repo.ShellWord(other) + " <reason>), cut a second part from its branch (Base: feature/task/OTHER @ <sha>) or give this brief its own ticket"
 				if code != 1 || !strings.Contains(errb.String(), want) {
 					t.Errorf("exit %d: got %q, want %q", code, errb.String(), want)
 				}
@@ -502,7 +503,7 @@ func TestAdoptDuplicateTicket(t *testing.T) {
 			var out, errb bytes.Buffer
 			code := run([]string{"adopt", r.task, "worker"}, &out, &errb)
 			if c.refused {
-				want := "adopt: refused ticket acme/widget#12 is already held by unfinished task OTHER (lead session other-lead): finish it, close it (horde close " + other + " <reason>), cut a second part from its branch (Base: feature/task/OTHER @ <sha>) or give this brief its own ticket"
+				want := "adopt: refused ticket acme/widget#12 is already held by unfinished task OTHER (lead session other-lead): finish it, close it (horde close " + repo.ShellWord(other) + " <reason>), cut a second part from its branch (Base: feature/task/OTHER @ <sha>) or give this brief its own ticket"
 				if code != 1 || !strings.Contains(out.String(), want) {
 					t.Errorf("exit %d: stdout=%q stderr=%q, want %q", code, out.String(), errb.String(), want)
 				}

@@ -491,9 +491,9 @@ func mergedInstead(main, taskDir, branch, base string, pr int, head, reason stri
 	})
 	switch {
 	case err != nil:
-		return fmt.Sprintf("%s (whether its pull request is merged is unknown: %v; if it is, finish with horde done %s)", reason, err, taskDir)
+		return fmt.Sprintf("%s (whether its pull request is merged is unknown: %v; if it is, finish with horde done %s)", reason, err, repo.ShellWord(taskDir))
 	case s.State != "MERGED" || s.HeadRefOid != head:
 		return reason
 	}
-	return fmt.Sprintf("%s, and pr:#%d is merged at this head: finish with horde done %s", start, m.pr, taskDir)
+	return fmt.Sprintf("%s, and pr:#%d is merged at this head: finish with horde done %s", start, m.pr, repo.ShellWord(taskDir))
 }

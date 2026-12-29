@@ -193,7 +193,7 @@ func duplicateTicketRefusal(prefix, main, taskDir string, brief []byte, stderr i
 		if stacked[h.id] || reachesTask(holderBrief[h.id], selfID, holderBrief) {
 			continue
 		}
-		return fmt.Sprintf("ticket %s is already held by unfinished task %s (lead session %s): finish it, close it (horde close %s <reason>), cut a second part from its branch (Base: feature/task/%s @ <sha>) or give this brief its own ticket", key, h.id, h.lead, h.dir, h.id)
+		return fmt.Sprintf("ticket %s is already held by unfinished task %s (lead session %s): finish it, close it (horde close %s <reason>), cut a second part from its branch (Base: feature/task/%s @ <sha>) or give this brief its own ticket", key, h.id, h.lead, repo.ShellWord(h.dir), h.id)
 	}
 	return ""
 }

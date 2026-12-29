@@ -218,7 +218,7 @@ func ownerEvents(cands []ownerRepo, wd *watchDeck, state *watchState, warn func(
 		if len(issues) == 0 && len(qs) == 0 {
 			continue
 		}
-		hint, text := "horde questions --repo "+c.main, ownerQuestionsText(qs)
+		hint, text := "horde questions --repo "+repo.ShellWord(c.main), ownerQuestionsText(qs)
 		switch {
 		case c.slug == "":
 		case len(qs) == 0:
