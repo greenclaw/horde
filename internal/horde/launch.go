@@ -196,8 +196,8 @@ func runLaunch(args []string, stdout, stderr io.Writer) int {
 	if agy && branch != "feature/task/"+id && branch != "task/"+id { // the task line goes out through horde send's lookup
 		return refuse("agent-deck branch_prefix %q: horde send finds an executor tree only on feature/task/%s or task/%s (deck.WorktreeByTask), so agy's task line could not be sent", prefix, id, id)
 	}
-	// agent-deck silently drops a session whose title or worktree already exists (any state), so it never launches one
-	if msg := existingSession(profile, id); msg != "" {
+	// agent-deck refuses a title only together with the same directory; horde refuses it in the whole profile because its printed commands name a session by title
+	if msg := existingSession(profile, main, id); msg != "" {
 		return refuse("%s", msg)
 	}
 	wtPath := filepath.Join(main, ".worktrees", strings.ReplaceAll(branch, "/", "-"))
@@ -602,9 +602,9 @@ func worktreeBranchPrefix(profile string) (string, error) {
 
 // existingSession is the refusal for a session titled id in profile's agent-deck list (the profile the launch names),
 // in any state; a list that cannot be read is a refusal too, never a pass.
-func existingSession(profile, id string) string {
+func existingSession(profile, main, id string) string {
 	data, err := deck.Run(".", deck.DeckArgs(profile, "list", "--json")...)
-	var rows []struct{ ID, Title, Status string }
+	var rows []struct{ ID, Title, Status, Path string }
 	if err == nil {
 		err = json.Unmarshal([]byte(data), &rows)
 	}
@@ -618,10 +618,23 @@ func existingSession(profile, id string) string {
 	if err != nil {
 		return fmt.Sprintf("cannot list agent-deck sessions: %v", err)
 	}
+	otherStatus, otherPath := "", ""
 	for _, r := range rows {
-		if r.Title == id {
-			return fmt.Sprintf("session %s exists (state %s): agent-deck -p %s session stop %s; agent-deck -p %s remove %s%s", id, r.Status, profile, id, profile, id, ownerNote())
+		if r.Title != id {
+			continue
 		}
+		if r.Path != "" {
+			if at, _ := repo.MainCheckout(repo.RealPath(r.Path)); at == "" || !repo.SamePath(at, main) {
+				if otherPath == "" {
+					otherStatus, otherPath = r.Status, r.Path
+				}
+				continue
+			}
+		}
+		return fmt.Sprintf("session %s exists (state %s): agent-deck -p %s session stop %s; agent-deck -p %s remove %s%s", id, r.Status, profile, id, profile, id, ownerNote())
+	}
+	if otherPath != "" {
+		return fmt.Sprintf("session %s exists (state %s) in %s, not in this repository: leave it alone and give this task another id (rename the task directory and the id in the brief)", id, otherStatus, otherPath)
 	}
 	return ""
 }
