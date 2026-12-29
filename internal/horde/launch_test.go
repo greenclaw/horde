@@ -678,7 +678,7 @@ func TestLaunchDuplicateSessionMarksOwnerNoteForDispatcher(t *testing.T) {
 	t.Setenv(beckRepoEnv, main)
 	var out, errb bytes.Buffer
 	code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb)
-	want := "launch: refused session T1 exists (state waiting): agent-deck -p personal session stop T1; agent-deck -p personal remove T1 (a dispatcher cannot run this: ask the owner to run it)"
+	want := "launch: refused session T1 exists (state waiting): agent-deck -p personal session stop x-2; agent-deck -p personal remove x-2 (a dispatcher cannot run this: ask the owner to run it)"
 	if code != 1 || !strings.Contains(errb.String(), want) {
 		t.Fatalf("exit %d: want %q\ngot: %s%s", code, want, out.String(), errb.String())
 	}
@@ -720,7 +720,7 @@ func TestLaunchRefusesAnExistingSessionTitle(t *testing.T) {
 			f, main, task := launchRepo(t)
 			testkit.Write(t, filepath.Join(f.dir, "rows.json"), `[{"id":"x-1","title":"T10","status":"idle"},{"id":"x-2","title":"T1","status":"`+state+`"}]`)
 			var out, errb bytes.Buffer
-			want := "launch: refused session T1 exists (state " + state + "): agent-deck -p personal session stop T1; agent-deck -p personal remove T1"
+			want := "launch: refused session T1 exists (state " + state + "): agent-deck -p personal session stop x-2; agent-deck -p personal remove x-2"
 			if code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb); code != 1 || !strings.Contains(errb.String(), want) {
 				t.Errorf("exit %d: %s%s", code, out.String(), errb.String())
 			}
@@ -738,6 +738,86 @@ func TestLaunchRefusesAnExistingSessionTitle(t *testing.T) {
 	var out, errb bytes.Buffer
 	if code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb); code != 0 || len(f.changes()) != 1 {
 		t.Errorf("exit %d: %s%s", code, out.String(), errb.String())
+	}
+}
+
+func TestLaunchRefusesExistingSessionInAnotherRepo(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		rows     func(main, other string) (path, json string)
+		other    bool
+		wantText func(path string) string
+	}{
+		{
+			name: "other repo",
+			rows: func(main, other string) (string, string) {
+				return other, `[{"id":"x-2","title":"T1","status":"running","path":"` + other + `"}]`
+			},
+			other: true,
+			wantText: func(path string) string {
+				return "launch: refused session T1 exists (state running) in " + path + ", not in this repository: leave it alone and give this task another id (rename the task directory and the id in the brief)"
+			},
+		},
+		{
+			name: "gone worktree under other repo",
+			rows: func(main, other string) (string, string) {
+				gone := filepath.Join(other, ".worktrees", "feature-task-T1")
+				return gone, `[{"id":"x-2","title":"T1","status":"stopped","path":"` + gone + `"}]`
+			},
+			other: true,
+			wantText: func(path string) string {
+				return "launch: refused session T1 exists (state stopped) in " + path + ", not in this repository: leave it alone and give this task another id (rename the task directory and the id in the brief)"
+			},
+		},
+		{
+			name: "gone worktree under this repo",
+			rows: func(main, other string) (string, string) {
+				gone := filepath.Join(main, ".worktrees", "feature-task-T1")
+				return gone, `[{"id":"x-2","title":"T1","status":"stopped","path":"` + gone + `"}]`
+			},
+			wantText: func(string) string {
+				return "launch: refused session T1 exists (state stopped): agent-deck -p personal session stop x-2; agent-deck -p personal remove x-2"
+			},
+		},
+		{
+			name: "this repo after other repo",
+			rows: func(main, other string) (string, string) {
+				return main, `[{"id":"x-1","title":"T1","status":"running","path":"` + other + `"},{"id":"x-2","title":"T1","status":"waiting","path":"` + main + `"}]`
+			},
+			wantText: func(string) string {
+				return "launch: refused session T1 exists (state waiting): agent-deck -p personal session stop x-2; agent-deck -p personal remove x-2"
+			},
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f, main, task := launchRepo(t)
+			other, _ := testkit.Repo(t)
+			path, rows := c.rows(main, other)
+			testkit.Write(t, filepath.Join(f.dir, "rows.json"), rows)
+			var out, errb bytes.Buffer
+			code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb)
+			got := errb.String()
+			want := c.wantText(path)
+			if code != 1 || strings.TrimSpace(got) != want {
+				t.Errorf("exit %d:\ngot:  %q\nwant: %q", code, got, want)
+			}
+			if c.other {
+				if !strings.Contains(got, path) {
+					t.Errorf("stderr lacks path %q:\n%s", path, got)
+				}
+				for _, bad := range []string{"session stop", "remove T1"} {
+					if strings.Contains(got, bad) {
+						t.Errorf("stderr holds %q:\n%s", bad, got)
+					}
+				}
+			}
+			if ch := f.changes(); len(ch) != 0 {
+				t.Errorf("agent-deck launched: %q", ch)
+			}
+			if b := testkit.Git(t, main, "branch", "--list", "*task/T1"); b != "" {
+				t.Errorf("branch created: %q", b)
+			}
+		})
 	}
 }
 
