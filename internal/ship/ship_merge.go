@@ -33,6 +33,8 @@ func hasOrigin(main string) (bool, error) {
 func mergeRefusal(main, task string) string {
 	if task == "" {
 		task = "<task dir>"
+	} else {
+		task = repo.ShellWord(task)
 	}
 	why := "Ship command: merge ships a task without a pull request: run horde ship " + task
 	switch origin, err := hasOrigin(main); {
@@ -146,7 +148,7 @@ func shipMerge(t shipTask, keep bool, stdout, stderr io.Writer) int {
 	_ = lock.Close()
 	fmt.Fprintf(stdout, "merged %s into %s\n", t.tip[:min(12, len(t.tip))], t.base)
 	if keep {
-		fmt.Fprintf(stdout, "cleanup skipped (--keep): run horde done %s when the worktree is no longer needed\n", t.dir)
+		fmt.Fprintf(stdout, "cleanup skipped (--keep): run horde done %s when the worktree is no longer needed\n", repo.ShellWord(t.dir))
 	} else {
 		cleanup(t.dir, stdout) // what it leaves behind is printed and never changes the result of the ship
 	}

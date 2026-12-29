@@ -278,6 +278,9 @@ func toolRules(tree string) (allow, deny []string) {
 		allow = append(allow, "Bash(git "+c+":*)")
 		for _, t := range trees {
 			allow = append(allow, "Bash(git -C "+t+" "+c+":*)")
+			if q := repo.ShellWord(t); q != t {
+				allow = append(allow, "Bash(git -C "+q+" "+c+":*)")
+			}
 		}
 		deny = append(deny, "Bash(git "+c+"*--output*)")
 	}
@@ -288,7 +291,7 @@ var gitReads = []string{"diff", "log", "show", "status", "blame", "ls-files"} //
 
 // allowedText tells an agent what will run, so that it does not try a call that is refused.
 func (g *gateRun) allowedText() string {
-	return "the Read, Grep and Glob tools; git " + strings.Join(gitReads, ", ") + ", also as git -C " + g.tree +
+	return "the Read, Grep and Glob tools; git " + strings.Join(gitReads, ", ") + ", also as git -C " + repo.ShellWord(g.tree) +
 		" <command> (never --output); one command per call, without a pipe, ; or &&"
 }
 
@@ -569,7 +572,7 @@ func (g *gateRun) devReviewCall() string {
 		"in place of name for a session started before a workflow edit, then horde review %s dev-review-gate <file>, the file holding one line "+
 		"per confirmed finding, \"- F<n> | important|minor | <file>:<line> | <text>\" (none: the line \"No findings.\"), then a last line "+
 		"\"Verdict: ship\" or \"Verdict: fix first\" (a result incomplete only because the smoke is pending, with no confirmed finding, "+
-		"is Verdict: ship: %s)", args, saved, dir, smokeTiming(dir))
+		"is Verdict: ship: %s)", args, saved, repo.ShellWord(dir), smokeTiming(dir))
 }
 
 // briefSmoke is the brief's Live smoke owner ("executor" when there is no Live smoke line) and its Smoke bullets that are not none.

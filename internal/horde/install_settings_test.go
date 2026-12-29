@@ -428,4 +428,8 @@ func TestInstallRewritesHomeAndApostrophePaths(t *testing.T) {
 			t.Errorf("isHordeHook(%q) = true", c)
 		}
 	}
+	eq := hordeHooks("/opt/a=b/horde").Hooks.Stop[0].Hooks[0].Command
+	if eq != "'/opt/a=b/horde' hook stop" || !isHordeHook(eq, "hook stop") {
+		t.Errorf("hordeHooks(/opt/a=b/horde) = %q, want quoted and accepted by isHordeHook", eq)
+	}
 }

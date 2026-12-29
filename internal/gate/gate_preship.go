@@ -278,7 +278,7 @@ func (g *gateRun) awaiting(check string, rec PreshipRecord) string {
 		other = ", or for the executor's own run of the check's exact command on " + short(g.claimed) + ": record that one with --started " +
 			short(g.claimed) + " and name it in the notes as the executor's own word; repeat any other earlier or a refused run"
 	}
-	return fmt.Sprintf("lead check %s on %.7s: %s%s; run it (--started is true only for a run begun after this line on that head%s), then horde gate --record %s %s pass|fail <notes file> --started %s", check, g.head, g.noPass(rec), what, other, check, g.dir, short(g.head))
+	return fmt.Sprintf("lead check %s on %.7s: %s%s; run it (--started is true only for a run begun after this line on that head%s), then horde gate --record %s %s pass|fail <notes file> --started %s", check, g.head, g.noPass(rec), what, other, check, repo.ShellWord(g.dir), short(g.head))
 }
 
 // leadFinding is one finding of a failed check: [smoke] and [docs] by name, [check] <name>: for any other; the notes'
@@ -366,7 +366,7 @@ func runRecord(args []string, stdout, stderr io.Writer) int {
 		return refuse("stop-check.json names no head or no tree: the executor must claim completion first")
 	}
 	if len(args) == 4 {
-		return refuse("--started <sha> is missing: the head of the executor's tree when the check began. Run git -C %s rev-parse --short HEAD before the check starts, then the check, then record it with that sha; a check begun without it is run again", sc.Tree)
+		return refuse("--started <sha> is missing: the head of the executor's tree when the check began. Run git -C %s rev-parse --short HEAD before the check starts, then the check, then record it with that sha; a check begun without it is run again", repo.ShellWord(sc.Tree))
 	}
 	// before HEAD is read, so a commit made in between shows as a moved HEAD
 	dirty, err := report.Uncommitted(sc.Tree, "--ignore-submodules=none") // a changed submodule counts whatever the repository's config says

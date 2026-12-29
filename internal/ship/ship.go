@@ -875,7 +875,7 @@ func shipPR(args []string, base string, stdout, stderr io.Writer) int {
 	}
 	switch {
 	case keep:
-		fmt.Fprintf(stdout, "cleanup skipped (--keep): run horde done %s when the worktree is no longer needed\n", taskDir)
+		fmt.Fprintf(stdout, "cleanup skipped (--keep): run horde done %s when the worktree is no longer needed\n", repo.ShellWord(taskDir))
 	case !noTask:
 		cleanup(taskDir, stdout) // what it leaves behind is printed and never changes the result of the ship
 	}

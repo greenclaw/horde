@@ -227,7 +227,7 @@ func runAdopt(args []string, stdout, stderr io.Writer) int {
 			return refuse("cannot read Claude transcript: %v", err)
 		}
 		if has {
-			return refuse("session already has this task's launch message; inspect it with horde status %s and send further messages with horde send %s <file>", task, task)
+			return refuse("session already has this task's launch message; inspect it with horde status %s and send further messages with horde send %s <file>", repo.ShellWord(task), repo.ShellWord(task))
 		}
 		return refuse("session already has a user message; run /clear in that session (or launch a new one) and adopt again")
 	}
@@ -252,7 +252,7 @@ func runAdopt(args []string, stdout, stderr io.Writer) int {
 		look := fmt.Sprintf("agent-deck -p %s session output %s%s", tp, target.ID, ownerNote())
 		if wts, werr := deck.ListWorktrees(main); werr == nil {
 			if wt, berr := deck.WorktreeByTask(wts, id); berr == nil && repo.SamePath(wt.Path, target.Path) {
-				look = "horde status " + task
+				look = "horde status " + repo.ShellWord(task)
 			}
 		}
 		return refuse("%v; parent is already set; check whether the launch message arrived (%s) before adopting again", err, look)

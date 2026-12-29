@@ -1,7 +1,9 @@
 package hooks
 
 import (
+	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -142,6 +144,48 @@ func TestStopDirtyCountsUntrackedNotIgnored(t *testing.T) {
 		}
 		if sc, ok := readStopCheck(t, taskDir); !ok || !sc.OK || sc.Dirty != dirty {
 			t.Errorf("%s: stop-check %+v, want ok and dirty=%v", file, sc, dirty)
+		}
+	}
+}
+
+func TestStopHookQuotesReportCommandsForSpacedPath(t *testing.T) {
+	testkit.FbHome(t)
+	parent, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	mainDir := filepath.Join(parent, "my repo")
+	if err := os.MkdirAll(mainDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Git(t, mainDir, "init", "-q", "-b", "main")
+	testkit.Git(t, mainDir, "config", "user.email", "t@example.com")
+	testkit.Git(t, mainDir, "config", "user.name", "t")
+	testkit.Write(t, filepath.Join(mainDir, "a.txt"), "a\n")
+	testkit.Git(t, mainDir, "add", "a.txt")
+	testkit.Git(t, mainDir, "commit", "-q", "-m", "init")
+	taskDir := filepath.Join(mainDir, ".horde", "tasks", "T1")
+	if err := os.MkdirAll(taskDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, filepath.Join(taskDir, "brief.md"), "# Task T1\nMode: session\nMethodology: dev\n## Stage owners\nImplement: executor\n## Done when\n- ok\n")
+	_, out := hookRun(t, "stop", testkit.StopEvent(mainDir, testkit.ExecTranscript(t, mainDir), testkit.Claim, map[string]any{"cwd": mainDir}))
+	var dec struct{ Reason string }
+	if err := json.Unmarshal([]byte(out), &dec); err != nil {
+		t.Fatalf("bad hook JSON %q: %v", out, err)
+	}
+	for _, prefix := range []string{"`horde report new ", "`horde report check "} {
+		_, rest, ok := strings.Cut(dec.Reason, prefix)
+		if !ok {
+			t.Fatalf("missing %q in %q", prefix, dec.Reason)
+		}
+		arg, _, _ := strings.Cut(rest, "`")
+		split, err := exec.Command("sh", "-c", `printf '%s\0' `+arg).Output()
+		if err != nil {
+			t.Fatalf("sh split %q failed: %v", arg, err)
+		}
+		if got := strings.Split(strings.TrimSuffix(string(split), "\x00"), "\x00"); len(got) != 1 || got[0] != taskDir {
+			t.Errorf("%s%s split to %q, want [%q]", prefix, arg, got, taskDir)
 		}
 	}
 }

@@ -3,6 +3,7 @@ package report
 import (
 	"bytes"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -78,5 +79,43 @@ func TestReportNonObjectAndSkeletonNameTaskDir(t *testing.T) {
 	wantSkel := `then run horde report check ` + taskDir + `;`
 	if !strings.Contains(out.String(), wantSkel) {
 		t.Errorf("skeleton check output = %q, want substring %q", out.String(), wantSkel)
+	}
+}
+
+func TestReportProblemsQuotesCommandsForSpacedPath(t *testing.T) {
+	split := func(s string) []string {
+		out, err := exec.Command("sh", "-c", `printf '%s\0' `+s).Output()
+		if err != nil {
+			t.Fatalf("sh split %q failed: %v", s, err)
+		}
+		return strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
+	}
+	dir := filepath.Join(t.TempDir(), "my repo", ".horde", "tasks", "T1")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name, content, prefix, suffix string
+	}{
+		{"missing", "", `run "horde report new `, `"`},
+		{"non-object", "[]", `run "horde report new `, `"`},
+		{"skeleton", "{}", "then run horde report check ", ";"},
+	}
+	for _, tc := range cases {
+		p := filepath.Join(dir, "report.json")
+		if tc.content == "" {
+			_ = os.Remove(p)
+		} else {
+			testkit.Write(t, p, tc.content)
+		}
+		msg := strings.Join(ReportProblems(dir), "\n")
+		_, rest, ok := strings.Cut(msg, tc.prefix)
+		if !ok {
+			t.Fatalf("%s: missing %q in %q", tc.name, tc.prefix, msg)
+		}
+		arg, _, _ := strings.Cut(rest, tc.suffix)
+		if got := split(arg); len(got) != 1 || got[0] != dir {
+			t.Errorf("%s: %s%s split to %q, want [%q]", tc.name, tc.prefix, arg, got, dir)
+		}
 	}
 }

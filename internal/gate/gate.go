@@ -658,7 +658,7 @@ func (g *gateRun) riskPhase() int {
 		return failed(err.Error())
 	}
 	if g.mode == "subagent" {
-		fmt.Fprintf(g.stdout, "send risk-check.md to the executor with SendMessage, then run horde gate --risk-delivered %s\n", g.dir)
+		fmt.Fprintf(g.stdout, "send risk-check.md to the executor with SendMessage, then run horde gate --risk-delivered %s\n", repo.ShellWord(g.dir))
 		return 2
 	}
 	if g.ctx.Err() != nil {

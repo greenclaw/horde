@@ -1230,16 +1230,8 @@ func claimedEventID(taskDir string, sc report.StopCheck) string {
 	return "ex-" + repo.Sum(fmt.Sprintf("%s\n%t\n%t\n%s\n%s", taskDir, sc.OK, sc.GaveUp, sc.ReportSHA256, sc.Head))[:10]
 }
 
-// shellWord quotes s for a copyable command line when it holds anything but plain path characters.
-func shellWord(s string) string {
-	if s != "" && strings.Trim(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/._-+=@:,") == "" {
-		return s
-	}
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
-}
-
 func claimedEventText(taskID, taskDir string, sc report.StopCheck) string {
-	read := "horde report check " + shellWord(taskDir)
+	read := "horde report check " + repo.ShellWord(taskDir)
 	if sc.OK {
 		return fmt.Sprintf("%s: executor claimed completion, stop check ok; read: %s", taskID, read)
 	}
@@ -1446,7 +1438,7 @@ func collectExecutorEvents(repoTasks map[string][]string, wd *watchDeck, state *
 						}
 						if !newerSC && !scTimeErr {
 							evID := stalledEventID(taskDir, mtime)
-							text := fmt.Sprintf("%s: Antigravity executor idle since %s without a completion claim; look: horde status %s", taskID, mtime.Format(time.RFC3339), taskDir)
+							text := fmt.Sprintf("%s: Antigravity executor idle since %s without a completion claim; look: horde status %s", taskID, mtime.Format(time.RFC3339), repo.ShellWord(taskDir))
 							// agy logs are read only while the one-shot notice has not yet been seeded or delivered (a notice
 							// still in flight or exhausted for one lead may still be offered to another recipient)
 							needLimit := slices.Contains(state.SeededRepos, repoCanon) &&

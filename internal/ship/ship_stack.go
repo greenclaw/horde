@@ -66,7 +66,7 @@ func stackRefusal(taskDir string) string {
 	case state == "closed":
 		return fmt.Sprintf("task %s was closed and will not ship: %s", id, rebase)
 	case !finished:
-		return fmt.Sprintf("ship %s first: %s is cut from its branch (when it is merged already: horde done %s)", id, who, p.Dir)
+		return fmt.Sprintf("ship %s first: %s is cut from its branch (when it is merged already: horde done %s)", id, who, repo.ShellWord(p.Dir))
 	}
 	return fmt.Sprintf("task %s shipped %.12s, which does not hold the commit %.12s %s was cut from, and neither does %s: it was rewritten after that: %s", id, p.Head, sha, who, p.Base, rebase)
 }

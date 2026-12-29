@@ -65,7 +65,7 @@ func releaseHint(task string, w io.Writer) {
 	for _, line := range strings.Split(sym, "\n") {
 		if ref, ok := strings.CutPrefix(line, "ref: refs/heads/"); ok {
 			if def, _, _ := strings.Cut(ref, "\t"); def != "" && def != base {
-				fmt.Fprintf(w, "hint: a check that needs the next release: horde remind --on-release %s --task %s <text>\n", main, task)
+				fmt.Fprintf(w, "hint: a check that needs the next release: horde remind --on-release %s --task %s <text>\n", repo.ShellWord(main), repo.ShellWord(task))
 			}
 			return
 		}

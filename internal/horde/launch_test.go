@@ -1132,3 +1132,60 @@ func TestLaunchStartupQueryProvenByClaudeID(t *testing.T) {
 		t.Errorf("set-transition-notify called %d times, want 1", n)
 	}
 }
+
+func TestLaunchPrintedCommandsQuoteSpacedPath(t *testing.T) {
+	split := func(s string) []string {
+		out, err := exec.Command("sh", "-c", `printf '%s\0' `+s).Output()
+		if err != nil {
+			t.Fatalf("sh split %q failed: %v", s, err)
+		}
+		return strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
+	}
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	main := filepath.Join(base, "my repo")
+	if err := os.MkdirAll(main, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Git(t, main, "init", "-q", "-b", "main")
+	testkit.Git(t, main, "config", "user.email", "t@example.com")
+	testkit.Git(t, main, "config", "user.name", "t")
+	testkit.Write(t, filepath.Join(main, "a.txt"), "a\n")
+	testkit.Git(t, main, "add", "a.txt")
+	testkit.Git(t, main, "commit", "-q", "-m", "init")
+	wt := filepath.Join(main, ".worktrees", "wt 1")
+	testkit.Git(t, main, "worktree", "add", "-q", "-b", "feature/task/T1", wt, "HEAD")
+
+	msg := existingWorktree(main, wt)
+	_, rest, ok := strings.Cut(msg, "git -C ")
+	if !ok {
+		t.Fatalf("missing git -C in %q", msg)
+	}
+	if got := split(rest); len(got) != 4 || got[0] != main || got[1] != "worktree" || got[2] != "remove" || got[3] != wt {
+		t.Errorf("existingWorktree split %q to %q, want [%q worktree remove %q]", rest, got, main, wt)
+	}
+	plain := filepath.Join(base, "my plain dir")
+	if err := os.MkdirAll(plain, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, filepath.Join(plain, "x"), "x")
+	msg = existingWorktree(main, plain)
+	_, rest, ok = strings.Cut(msg, "(trash ")
+	if !ok {
+		t.Fatalf("missing trash in %q", msg)
+	}
+	arg, _, _ := strings.Cut(rest, ")")
+	if got := split(arg); len(got) != 1 || got[0] != plain {
+		t.Errorf("trash %s split to %q, want [%q]", arg, got, plain)
+	}
+	_, _, bmsg := launchBranch(main, "HEAD", "feature/task/T1", &bytes.Buffer{})
+	_, rest, ok = strings.Cut(bmsg, "git -C ")
+	if !ok {
+		t.Fatalf("missing git -C in %q", bmsg)
+	}
+	if got := split(rest); len(got) != 4 || got[0] != main || got[1] != "worktree" || got[2] != "remove" || got[3] != wt {
+		t.Errorf("launchBranch split %q to %q, want [%q worktree remove %q]", rest, got, main, wt)
+	}
+}

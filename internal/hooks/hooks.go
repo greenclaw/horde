@@ -611,8 +611,9 @@ func stopCompletionCheck(ev map[string]any, name string) string {
 	g.Count++
 	_ = os.MkdirAll(sessions, 0o700)
 	_ = repo.WriteJSONMode(guardPath, g, 0o600)
+	q := repo.ShellWord(taskDir)
 	reason := fmt.Sprintf("Stop refused: %s is missing or invalid.\n- %s\n`horde report new %s` creates the skeleton; fill it, then re-check with `horde report check %s` before you finish.",
-		filepath.Join(taskDir, "report.json"), strings.Join(problems, "\n- "), taskDir, taskDir)
+		filepath.Join(taskDir, "report.json"), strings.Join(problems, "\n- "), q, q)
 	if uncommitted { // the report is valid: the report advice above would send the executor in a circle
 		reason = "Stop refused: " + problems[0]
 	}

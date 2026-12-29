@@ -301,3 +301,66 @@ esac
 		t.Fatalf("sibling review not recorded: rows=%+v err=%v", rows, err)
 	}
 }
+
+func TestGatePrintedCommandsQuoteSpacedPath(t *testing.T) {
+	split := func(s string) []string {
+		out, err := exec.Command("sh", "-c", `printf '%s\0' `+s).Output()
+		if err != nil {
+			t.Fatalf("sh split %q failed: %v", s, err)
+		}
+		return strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
+	}
+	dir := filepath.Join(t.TempDir(), "my repo", ".horde", "tasks", "T1")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, filepath.Join(dir, "brief.md"), "# Task T1\n## Stage owners\nPlan critique: lead-done\nPackage review: lead (fresh reviewer)\n")
+	cases := []struct {
+		name, msg, prefix, suffix string
+	}{
+		{"review", ReviewGate(dir, "abc1234", true), "record it with horde review ", " <kind> <file>"},
+		{"critique", CritiqueRefusal(dir), "record it with horde critique ", " <run>"},
+		{"allowedText", (&gateRun{tree: dir}).allowedText(), "also as git -C ", " <command>"},
+	}
+	for _, tc := range cases {
+		_, rest, ok := strings.Cut(tc.msg, tc.prefix)
+		if !ok {
+			t.Fatalf("%s: missing %q in %q", tc.name, tc.prefix, tc.msg)
+		}
+		arg, _, _ := strings.Cut(rest, tc.suffix)
+		if got := split(arg); len(got) != 1 || got[0] != dir {
+			t.Errorf("%s: %s%s split to %q, want [%q]", tc.name, tc.prefix, arg, got, dir)
+		}
+		if tc.name == "allowedText" {
+			allow, _ := toolRules(dir)
+			wantRule := "Bash(git -C " + arg + " diff:*)"
+			found := false
+			for _, r := range allow {
+				if r == wantRule {
+					found = true
+					break
+				}
+			}
+			if !found {
+				t.Errorf("allowedText rule %q missing from toolRules(dir): %q", wantRule, allow)
+			}
+			const from, head = "aaaaaaa1111111", "bbbbbbb2222222"
+			if exact, wide := readsRange("git -C "+arg+" diff "+from+".."+head, []string{dir}, from, head); !exact || wide {
+				t.Errorf("readsRange rejected allowedText command for %q: exact=%v wide=%v", dir, exact, wide)
+			}
+		}
+	}
+	for _, extra := range []string{"it's repo", "R&D;a|b<c>d`e$f"} {
+		ed := filepath.Join(t.TempDir(), extra)
+		em := (&gateRun{tree: ed}).allowedText()
+		_, rest, ok := strings.Cut(em, "also as git -C ")
+		if !ok {
+			t.Fatalf("missing git -C in %q", em)
+		}
+		ea, _, _ := strings.Cut(rest, " <command>")
+		const from, head = "aaaaaaa1111111", "bbbbbbb2222222"
+		if exact, wide := readsRange("git -C "+ea+" diff "+from+".."+head, []string{ed}, from, head); !exact || wide {
+			t.Errorf("readsRange rejected allowedText command for %q (%s): exact=%v wide=%v", ed, ea, exact, wide)
+		}
+	}
+}

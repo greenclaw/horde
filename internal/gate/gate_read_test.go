@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/greenclaw/horde/internal/repo"
 	"github.com/greenclaw/horde/internal/testkit"
 )
 
@@ -74,8 +75,8 @@ func TestReadsRange(t *testing.T) {
 
 func TestReadsRangeQuotedSpacePath(t *testing.T) {
 	from, head := "aaaaaaa1111111", "bbbbbbb2222222"
-	spaceTree, plainTree, quoteTree := "/w/my repo", "/w/t", `/w/my "repo"`
-	trees := []string{spaceTree, plainTree, quoteTree}
+	spaceTree, plainTree, quoteTree, aposTree, metaTree, aposMetaTree := "/w/my repo", "/w/t", `/w/my "repo"`, "/w/it's/repo", "/w/R&D;a|b<c>d`e$f/repo", "/w/it's&co/repo"
+	trees := []string{spaceTree, plainTree, quoteTree, aposTree, metaTree, aposMetaTree}
 	for name, tc := range map[string]struct {
 		cmd   string
 		exact bool
@@ -83,6 +84,12 @@ func TestReadsRangeQuotedSpacePath(t *testing.T) {
 	}{
 		"double-quoted space path":         {`git -C "` + spaceTree + `" diff ` + from + `..` + head, true, false},
 		"single-quoted space path":         {`git -C '` + spaceTree + `' diff ` + from + `..` + head, true, false},
+		"single-quoted apostrophe path":    {`git -C ` + repo.ShellWord(aposTree) + ` diff ` + from + `..` + head, true, false},
+		"single-quoted apos graph log":     {`git -C ` + repo.ShellWord(aposTree) + ` log --graph -p ` + from + `..` + head, true, true},
+		"single-quoted metachar path":      {`git -C ` + repo.ShellWord(metaTree) + ` diff ` + from + `..` + head, true, false},
+		"single-quoted apos+meta path":     {`git -C ` + repo.ShellWord(aposMetaTree) + ` diff ` + from + `..` + head, true, false},
+		"single-quoted meta then &&":       {`git -C ` + repo.ShellWord(metaTree) + ` diff ` + from + `..` + head + ` && echo x`, false, false},
+		"single-quoted meta then pipe":     {`git -C ` + repo.ShellWord(metaTree) + ` diff ` + from + `..` + head + ` | head`, false, false},
 		"unquoted path without space":      {`git -C ` + plainTree + ` diff ` + from + `..` + head, true, false},
 		"double-quoted space graph log":    {`git -C "` + spaceTree + `" log --graph -p ` + from + `..` + head, true, true},
 		"single-quoted space graph log":    {`git -C '` + spaceTree + `' log --graph -p ` + from + `..` + head, true, true},
@@ -127,7 +134,7 @@ func TestReadsRangeQuotedSpacePath(t *testing.T) {
 			if exact != tc.exact || wide {
 				t.Errorf("readsRange(%q) = (exact=%v, wide=%v), want (exact=%v, wide=false)", tc.cmd, exact, wide, tc.exact)
 			}
-			if tc.exact && isGraphLog(tc.cmd) != tc.graph {
+			if tc.exact && isGraphLog(tc.cmd, trees) != tc.graph {
 				t.Errorf("isGraphLog(%q) = %v, want %v", tc.cmd, !tc.graph, tc.graph)
 			}
 		})

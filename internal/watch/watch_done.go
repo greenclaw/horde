@@ -157,7 +157,7 @@ func (s *watchState) unproven(taskDir, repoCanon, id, why string, say func(strin
 		return
 	}
 	u.Noticed = true
-	w := shellWord(taskDir)
+	w := repo.ShellWord(taskDir)
 	text := fmt.Sprintf("%s: merge not proven for %d days (horde watch tries every %s): %s. Not merged yet: merge it, horde watch closes it after. "+
 		"Merged into a branch other than the base or default branch: horde done --into <branch> %s. "+
 		"Merged with a rewritten (rebased) head, the recorded head missing from every ref, or work that will not ship: horde close %s <reason>",
@@ -225,7 +225,7 @@ func closeMerged(repoTasks map[string][]string, state *watchState, readDeck func
 						state.DoneTried = map[string]time.Time{}
 					}
 					state.DoneTried[taskDir] = time.Now()
-					warn("%s: no stop check and no agent-deck session names its executor's tool (removed?), so watch cannot tell a hookless executor from an unclaimed Claude one: merge not tried; end it by hand (horde done or horde close %s <reason>)", id, shellWord(taskDir))
+					warn("%s: no stop check and no agent-deck session names its executor's tool (removed?), so watch cannot tell a hookless executor from an unclaimed Claude one: merge not tried; end it by hand (horde done or horde close %s <reason>)", id, repo.ShellWord(taskDir))
 				}
 				if !idle {
 					open = append(open, id)
@@ -271,7 +271,7 @@ func closeMerged(repoTasks map[string][]string, state *watchState, readDeck func
 			if !clean {
 				info = false
 				text = fmt.Sprintf("%s: merged into %s; horde watch ran horde done, which %s; finish it: horde done %s",
-					id, proof, strings.TrimPrefix(lines[len(lines)-1], "done: "), shellWord(taskDir))
+					id, proof, strings.TrimPrefix(lines[len(lines)-1], "done: "), repo.ShellWord(taskDir))
 			}
 			if state.DoneNotices == nil {
 				state.DoneNotices = map[string]doneNotice{}

@@ -321,7 +321,7 @@ func ReportProblems(dir string) []string {
 	path := filepath.Join(dir, "report.json")
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return []string{fmt.Sprintf(`report.json: not found at %s; run "horde report new %s" for the skeleton`, path, dir)}
+		return []string{fmt.Sprintf(`report.json: not found at %s; run "horde report new %s" for the skeleton`, path, repo.ShellWord(dir))}
 	} else if err != nil {
 		return []string{"report.json: " + err.Error()}
 	}
@@ -331,12 +331,12 @@ func ReportProblems(dir string) []string {
 	}
 	r, ok := v.(map[string]any)
 	if !ok {
-		return []string{fmt.Sprintf(`report.json: expected an object, got %s; remove %s, then run "horde report new %s" for the skeleton`, typeName(v), path, dir)}
+		return []string{fmt.Sprintf(`report.json: expected an object, got %s; remove %s, then run "horde report new %s" for the skeleton`, typeName(v), path, repo.ShellWord(dir))}
 	}
 	if skel, typeErr := checkSkeleton(r); typeErr != "" {
 		return []string{typeErr}
 	} else if skel { // the untouched skeleton: one line, not one per empty field
-		return []string{fmt.Sprintf("report.json is the unfilled skeleton: fill it (status, summary), then run horde report check %s; %s", dir, fillHint())}
+		return []string{fmt.Sprintf("report.json is the unfilled skeleton: fill it (status, summary), then run horde report check %s; %s", repo.ShellWord(dir), fillHint())}
 	}
 	p := schemaProblems(r)
 	if id, ok := r["task_id"].(string); ok && id != filepath.Base(dir) {
