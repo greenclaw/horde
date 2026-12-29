@@ -19,7 +19,8 @@ func TestShellWord(t *testing.T) {
 	}{
 		{"", "''"},
 		{"/tmp/repo/.horde/tasks/T1", "/tmp/repo/.horde/tasks/T1"},
-		{"a_b-c+d=e@f:g,h.i/j", "a_b-c+d=e@f:g,h.i/j"},
+		{"a_b-c+d@e:f,g.h/i", "a_b-c+d@e:f,g.h/i"},
+		{"/tmp/a=b/horde", "'/tmp/a=b/horde'"},
 		{"/tmp/my repo/.horde/tasks/T1", "'/tmp/my repo/.horde/tasks/T1'"},
 		{"/tmp/it's here", `'/tmp/it'\''s here'`},
 		{"/tmp/$HOME/`id`", "'/tmp/$HOME/`id`'"},

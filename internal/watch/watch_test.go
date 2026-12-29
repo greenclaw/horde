@@ -2593,4 +2593,8 @@ func TestWatchPrintedCommandsQuoteSpacedPath(t *testing.T) {
 		t.Fatalf("expected 1 ownerEvent, got %d", len(oevs))
 	}
 	assertArg("ownerEvents", oevs[0].event.hint, "horde questions --repo ", "", main)
+
+	spaced := filepath.Join(parent, "my  repo", ".horde", "tasks", "T2")
+	msg := watchMessage([]watchEvent{{id: "ex-1", repo: "my  repo", text: "it's stalled; read: horde menu " + repo.ShellWord(spaced), oneShot: true}})
+	assertArg("watchMessage", msg, "read: horde menu ", "\n", spaced)
 }

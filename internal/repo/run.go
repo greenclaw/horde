@@ -47,8 +47,9 @@ func DoneRunFor(timeout time.Duration, env []string, dir, name string, args ...s
 }
 
 // ShellWord quotes s for a copyable shell command line when it is empty or holds anything but plain path characters.
+// '=' is quoted so values like a=b cannot look like assignments or zsh =cmd lookups (and matches isHordeHook).
 func ShellWord(s string) string {
-	if s != "" && strings.Trim(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/._-+=@:,") == "" {
+	if s != "" && strings.Trim(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/._-+@:,") == "" {
 		return s
 	}
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"

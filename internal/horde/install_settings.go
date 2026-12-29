@@ -108,13 +108,9 @@ func managedHooksOnly(dir string) (string, []string) {
 }
 
 // hordeHooks is the hook set horde needs, in the snippet's form, for the binary at bin (timeouts: 10 s, Stop and
-// SubagentStop 60 s). A binary path containing any character outside [A-Za-z0-9/._+-] is single-quoted.
+// SubagentStop 60 s). bin is quoted with repo.ShellWord for the shell command line.
 func hordeHooks(bin string) hooksSnippet {
-	if strings.ContainsFunc(bin, func(r rune) bool {
-		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("/._-+", r))
-	}) {
-		bin = "'" + strings.ReplaceAll(bin, "'", `'\''`) + "'" // the command runs through a shell
-	}
+	bin = repo.ShellWord(bin)
 	cmd := func(name string, timeout int) []hookCmd {
 		return []hookCmd{{Type: "command", Command: bin + " hook " + name, Timeout: timeout}}
 	}

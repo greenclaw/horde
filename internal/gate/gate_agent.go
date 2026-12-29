@@ -278,6 +278,9 @@ func toolRules(tree string) (allow, deny []string) {
 		allow = append(allow, "Bash(git "+c+":*)")
 		for _, t := range trees {
 			allow = append(allow, "Bash(git -C "+t+" "+c+":*)")
+			if q := repo.ShellWord(t); q != t {
+				allow = append(allow, "Bash(git -C "+q+" "+c+":*)")
+			}
 		}
 		deny = append(deny, "Bash(git "+c+"*--output*)")
 	}

@@ -331,5 +331,19 @@ func TestGatePrintedCommandsQuoteSpacedPath(t *testing.T) {
 		if got := split(arg); len(got) != 1 || got[0] != dir {
 			t.Errorf("%s: %s%s split to %q, want [%q]", tc.name, tc.prefix, arg, got, dir)
 		}
+		if tc.name == "allowedText" {
+			allow, _ := toolRules(dir)
+			wantRule := "Bash(git -C " + arg + " diff:*)"
+			found := false
+			for _, r := range allow {
+				if r == wantRule {
+					found = true
+					break
+				}
+			}
+			if !found {
+				t.Errorf("allowedText rule %q missing from toolRules(dir): %q", wantRule, allow)
+			}
+		}
 	}
 }

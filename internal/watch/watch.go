@@ -1611,6 +1611,8 @@ func saveWatchState(path string, s watchState) error {
 }
 
 // watchMessage is typed into another session's prompt, so event text keeps only what prints.
+// Runs of spaces inside single-quoted shell words (started at a word boundary, including '\'' escapes) stay intact;
+// control whitespace such as tabs or newlines still becomes a single space so raw control keys never reach the prompt.
 func watchMessage(events []watchEvent) string {
 	clean := func(s string) string {
 		s = strings.Map(func(r rune) rune {
@@ -1622,7 +1624,37 @@ func watchMessage(events []watchEvent) string {
 			}
 			return r
 		}, s)
-		return strings.Join(strings.Fields(s), " ")
+		s = strings.Trim(s, " ")
+		var out strings.Builder
+		inQuote, prevSpace := false, true
+		for i := 0; i < len(s); i++ {
+			c := s[i]
+			switch {
+			case inQuote && c == '\'':
+				if strings.HasPrefix(s[i:], `'\''`) {
+					out.WriteString(`'\''`)
+					i += 3
+					prevSpace = false
+					continue
+				}
+				inQuote = false
+				out.WriteByte(c)
+				prevSpace = false
+			case !inQuote && c == '\'' && prevSpace:
+				inQuote = true
+				out.WriteByte(c)
+				prevSpace = false
+			case !inQuote && c == ' ':
+				if !prevSpace {
+					out.WriteByte(' ')
+				}
+				prevSpace = true
+			default:
+				out.WriteByte(c)
+				prevSpace = c == ' '
+			}
+		}
+		return out.String()
 	}
 	var regular, execs, owners, releases []watchEvent
 	for _, e := range events {
