@@ -770,6 +770,16 @@ func TestLaunchRefusesExistingSessionInAnotherRepo(t *testing.T) {
 			},
 		},
 		{
+			name: "gone worktree under this repo",
+			rows: func(main, other string) (string, string) {
+				gone := filepath.Join(main, ".worktrees", "feature-task-T1")
+				return gone, `[{"id":"x-2","title":"T1","status":"stopped","path":"` + gone + `"}]`
+			},
+			wantText: func(string) string {
+				return "launch: refused session T1 exists (state stopped): agent-deck -p personal session stop T1; agent-deck -p personal remove T1"
+			},
+		},
+		{
 			name: "this repo after other repo",
 			rows: func(main, other string) (string, string) {
 				return main, `[{"id":"x-1","title":"T1","status":"running","path":"` + other + `"},{"id":"x-2","title":"T1","status":"waiting","path":"` + main + `"}]`
