@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/greenclaw/horde/internal/repo"
 	"github.com/greenclaw/horde/internal/testkit"
 )
 
@@ -116,6 +117,9 @@ func TestSendRefusedOnInteractiveMenu(t *testing.T) {
 					want = "the executor waits on a prompt since an unknown time in session MN-1: read it: horde menu "
 				}
 				tail := filepath.Join(".horde", "tasks", "MN-1") + "; send again after it is answered"
+				if repo.ShellWord(r.taskDir) != r.taskDir {
+					tail = filepath.Join(".horde", "tasks", "MN-1") + "'; send again after it is answered"
+				}
 				if code == 0 || !strings.Contains(errOut, want) || !strings.Contains(errOut, tail) {
 					t.Fatalf("exit %d, stderr %q, want %q", code, errOut, want)
 				}
