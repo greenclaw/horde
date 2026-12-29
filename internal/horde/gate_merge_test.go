@@ -157,7 +157,7 @@ func TestGateMergeRoundOnTwoMergeBases(t *testing.T) {
 	}
 	text := testkit.Read(t, filepath.Join(r.taskDir, "fix-round-1.md"))
 	if !strings.Contains(text, "\n- [merge] the head "+r.headSHA+" has 2 merge bases with origin/main") || !strings.Contains(text, "Merge origin/main once") ||
-		!strings.Contains(text, "no rebase") || strings.Contains(text, "conflicts with your head") || strings.Count(text, "\n- [") != 1 {
+		!strings.Contains(text, "no rebase") || !strings.Contains(text, "rerun every Done-when command") || strings.Contains(text, "conflicts with your head") || strings.Count(text, "\n- [") != 1 {
 		t.Errorf("%q", text)
 	}
 	r.shiftSends(time.Minute)
