@@ -74,8 +74,8 @@ func TestReadsRange(t *testing.T) {
 
 func TestReadsRangeQuotedSpacePath(t *testing.T) {
 	from, head := "aaaaaaa1111111", "bbbbbbb2222222"
-	spaceTree, plainTree, quoteTree := "/w/my repo", "/w/t", `/w/my "repo"`
-	trees := []string{spaceTree, plainTree, quoteTree}
+	spaceTree, plainTree, quoteTree, aposTree := "/w/my repo", "/w/t", `/w/my "repo"`, "/w/it's/repo"
+	trees := []string{spaceTree, plainTree, quoteTree, aposTree}
 	for name, tc := range map[string]struct {
 		cmd   string
 		exact bool
@@ -83,6 +83,10 @@ func TestReadsRangeQuotedSpacePath(t *testing.T) {
 	}{
 		"double-quoted space path":         {`git -C "` + spaceTree + `" diff ` + from + `..` + head, true, false},
 		"single-quoted space path":         {`git -C '` + spaceTree + `' diff ` + from + `..` + head, true, false},
+		"single-quoted apostrophe path":    {`git -C '/w/it'\''s/repo' diff ` + from + `..` + head, true, false},
+		"single-quoted apos missing quote": {`git -C '/w/it'\'s/repo' diff ` + from + `..` + head, false, false},
+		"single-quoted apos trailing junk": {`git -C '/w/it'\''s/repo'x diff ` + from + `..` + head, false, false},
+		"double-quoted apos escape denied": {`git -C "/w/it"\''s/repo' diff ` + from + `..` + head, false, false},
 		"unquoted path without space":      {`git -C ` + plainTree + ` diff ` + from + `..` + head, true, false},
 		"double-quoted space graph log":    {`git -C "` + spaceTree + `" log --graph -p ` + from + `..` + head, true, true},
 		"single-quoted space graph log":    {`git -C '` + spaceTree + `' log --graph -p ` + from + `..` + head, true, true},

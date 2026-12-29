@@ -344,6 +344,21 @@ func TestGatePrintedCommandsQuoteSpacedPath(t *testing.T) {
 			if !found {
 				t.Errorf("allowedText rule %q missing from toolRules(dir): %q", wantRule, allow)
 			}
+			const from, head = "aaaaaaa1111111", "bbbbbbb2222222"
+			if exact, wide := readsRange("git -C "+arg+" diff "+from+".."+head, []string{dir}, from, head); !exact || wide {
+				t.Errorf("readsRange rejected allowedText command for %q: exact=%v wide=%v", dir, exact, wide)
+			}
 		}
+	}
+	aposDir := filepath.Join(t.TempDir(), "it's repo")
+	aposMsg := (&gateRun{tree: aposDir}).allowedText()
+	_, rest, ok := strings.Cut(aposMsg, "also as git -C ")
+	if !ok {
+		t.Fatalf("missing git -C in %q", aposMsg)
+	}
+	aposArg, _, _ := strings.Cut(rest, " <command>")
+	const from, head = "aaaaaaa1111111", "bbbbbbb2222222"
+	if exact, wide := readsRange("git -C "+aposArg+" diff "+from+".."+head, []string{aposDir}, from, head); !exact || wide {
+		t.Errorf("readsRange rejected allowedText command for %q (%s): exact=%v wide=%v", aposDir, aposArg, exact, wide)
 	}
 }

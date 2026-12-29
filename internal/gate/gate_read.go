@@ -353,9 +353,10 @@ func allowedMixedPrefix(p string) bool {
 }
 
 // shellWords splits cmd on ASCII whitespace, keeping a single whole-word '...' or "..." segment together (inside
-// double quotes only \" and \\ are unescaped), accepting --flag=[sub:]<quoted> and -X<quoted> before --, and
-// allowing bare/quoted segments in pathspecs after --. It returns nil on an unclosed quote, a backslash outside
-// quotes or before any other byte inside double quotes, or any other word mixing quoted and bare parts.
+// double quotes only \" and \\ are unescaped; single-quoted segments may chain POSIX escaped apostrophes), accepting
+// --flag=[sub:]<quoted> and -X<quoted> before --, and allowing bare/quoted segments in pathspecs after --. It returns
+// nil on an unclosed quote, a backslash outside quotes or before any other byte inside double quotes, or any other word
+// mixing quoted and bare parts.
 func shellWords(cmd string) []string {
 	isSpace := func(c byte) bool { return c == ' ' || c == '\t' || c == '\r' || c == '\n' }
 	var words []string
@@ -405,11 +406,27 @@ func shellWords(cmd string) []string {
 		if prefix != "" && !allowedMixedPrefix(prefix) {
 			return nil
 		}
+		wasSingle := cmd[i] == '\''
 		quoted, ok := readQuoted(cmd, &i)
-		if !ok || i < len(cmd) && !isSpace(cmd[i]) {
+		if !ok {
 			return nil
 		}
-		words = append(words, prefix+quoted)
+		var b strings.Builder
+		b.WriteString(prefix)
+		b.WriteString(quoted)
+		for wasSingle && strings.HasPrefix(cmd[i:], "\\''") {
+			b.WriteByte('\'')
+			i += 2
+			quoted, ok = readQuoted(cmd, &i)
+			if !ok {
+				return nil
+			}
+			b.WriteString(quoted)
+		}
+		if i < len(cmd) && !isSpace(cmd[i]) {
+			return nil
+		}
+		words = append(words, b.String())
 	}
 	return words
 }
