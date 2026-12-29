@@ -80,3 +80,20 @@ func TestRoundHeadersNameReportCheckTaskDir(t *testing.T) {
 		}
 	}
 }
+
+// A passed check stays valid until a commit can change its result: risk lists, fix rounds and failed lead checks ask
+// only for commands a later commit can affect, never for every Done-when command unconditionally.
+func TestRiskListAndRoundsAskOnlyForChangedChecks(t *testing.T) {
+	for _, tc := range []struct{ name, header, want string }{
+		{"RiskHeader", RiskHeader, "Then commit what you changed, " + rerunChanged + " and "},
+		{"FixRoundHeader", FixRoundHeader, "Make one commit, " + rerunChanged + ", run horde report check "},
+		{"LeadCheckRoundHeader", LeadCheckRoundHeader, "Make one commit, " + rerunChanged + ", run horde report check "},
+	} {
+		if !strings.Contains(tc.header, tc.want) {
+			t.Errorf("%s lacks %q: %s", tc.name, tc.want, tc.header)
+		}
+		if strings.Contains(tc.header, "rerun every Done-when command") {
+			t.Errorf("%s still asks to rerun every Done-when command: %s", tc.name, tc.header)
+		}
+	}
+}

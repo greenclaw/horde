@@ -43,7 +43,7 @@ func (r *gateRig) mergeRound(n string) {
 	r.t.Helper()
 	text := testkit.Read(r.t, filepath.Join(r.taskDir, "fix-round-"+n+".md"))
 	m := mergeLineRe.FindStringSubmatch(text)
-	if m == nil || !strings.HasPrefix(r.headSHA, m[1]) || m[2] != "b.txt" || strings.Count(text, "\n- [") != 1 {
+	if m == nil || !strings.HasPrefix(r.headSHA, m[1]) || m[2] != "b.txt" || strings.Count(text, "\n- [") != 1 || !strings.Contains(text, "rerun every Done-when command") {
 		r.t.Fatalf("fix-round-%s.md: %q", n, text)
 	}
 	if got := testkit.ReadMailTexts(r.t, os.Getenv("HORDE_HOME"), "sess-1"); !strings.Contains(got, text) {

@@ -1,4 +1,4 @@
-<!-- horde-version: 26 -->
+<!-- horde-version: 27 -->
 # Task <ID>: <one-line objective>
 Ticket: <board link or t:#N, or none; with a Board in the profile: none - <why>>     Lead session: <agent-deck title>     Base: <branch> @ <short sha>
 
@@ -57,4 +57,4 @@ Stop and report what is missing. Do not mock, substitute or guess.
 <only what the executor cannot find itself: links, prior reports, error text>
 
 ## Report
-Run `horde report new <task dir>` for the skeleton and fill it in a file of your own; hand it in with `horde report put <task dir> < <your file>` (or edit `<task dir>/report.json` directly when you can write there). `success` means that every Done-when line holds on the last commit and every stage of the executor is done; otherwise the status is `partial_success` and `deviations` names what does not hold or was not run. Run `horde report check <task dir>` before you say you are done. Put any lessons or proposed rules in the report's "lessons" array (do not run /handover or /retro and do not write a session-log entry). End your final message with `Report: <path to report.json>`. A claim of completion without a valid report is refused.
+Run `horde report new <task dir>` for the skeleton and fill it in a file of your own; hand it in with `horde report put <task dir> < <your file>` (or edit `<task dir>/report.json` directly when you can write there). `success` means that every Done-when line holds on the last commit (a passed command holds until a later commit can change its result: do not run it again before that) and every stage of the executor is done; otherwise the status is `partial_success` and `deviations` names what does not hold or was not run. Run `horde report check <task dir>` before you say you are done. Put any lessons or proposed rules in the report's "lessons" array (do not run /handover or /retro and do not write a session-log entry). End your final message with `Report: <path to report.json>`. A claim of completion without a valid report is refused.
