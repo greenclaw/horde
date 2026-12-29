@@ -46,12 +46,15 @@ var reviewSchema string
 // claimAgain ends the instructions of every risk list and round: only that line is a claim (hooks.completionClaim).
 const claimAgain = "claim completion again with the line `Report: <path to report.json>`"
 
+// rerunChanged tells an executor to skip a passed Done-when command when no commit since can change its result.
+const rerunChanged = "run again every Done-when command whose result a commit since its last passed run can change (no commit since: none)"
+
 const (
 	gateUsage  = "usage: horde gate [--reviewer-model sonnet|opus] <task dir> | --risk-delivered <task dir> | --record <check> <task dir> pass|fail <file> --started <sha>"
 	riskName   = "risk-check.md"
 	RiskHeader = "# Risk list: a self-check, not a fix round\n\n" +
 		"Answer every item below in report.json as a decisions_made or deviations entry: fixed (with the commit), or not a\n" +
-		"defect (with the reason). Then recommit, rerun every Done-when command and " + claimAgain + ". This is not a\n" +
+		"defect (with the reason). Then commit what you changed, " + rerunChanged + " and " + claimAgain + ". This is not a\n" +
 		"fix round.\n\n"
 )
 

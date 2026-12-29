@@ -426,7 +426,7 @@ func (r agentRun) trace() string {
 
 const FixRoundHeader = "# Fix round %d: every finding of the reviews of %.7s, written by horde gate\n\n" +
 	"Fix or answer each finding below in report.json, naming it by kind and number (reviewer F1): fixed (with the\n" +
-	"commit) or not a defect (with the reason). Make one commit, rerun every Done-when command, run horde report check with the directory of this task\n" +
+	"commit) or not a defect (with the reason). Make one commit, " + rerunChanged + ", run horde report check with the directory of this task\n" +
 	"and " + claimAgain + ". The severity is the reviewer's own; it decides nothing.\n"
 
 // decide reads the report of every kind on the head and does what they call for: hand the task to the lead, say it
