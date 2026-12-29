@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/greenclaw/horde/internal/repo"
 	"github.com/greenclaw/horde/internal/testkit"
 )
 
@@ -83,13 +84,11 @@ func TestReadsRangeQuotedSpacePath(t *testing.T) {
 	}{
 		"double-quoted space path":         {`git -C "` + spaceTree + `" diff ` + from + `..` + head, true, false},
 		"single-quoted space path":         {`git -C '` + spaceTree + `' diff ` + from + `..` + head, true, false},
-		"single-quoted apostrophe path":    {`git -C '/w/it'\''s/repo' diff ` + from + `..` + head, true, false},
-		"single-quoted metachar path":      {`git -C '` + metaTree + `' diff ` + from + `..` + head, true, false},
-		"single-quoted apos+meta path":     {`git -C '/w/it'\''s&co/repo' diff ` + from + `..` + head, true, false},
-		"single-quoted meta then &&":       {`git -C '/w/R&D/repo' diff ` + from + `..` + head + ` && echo x`, false, false},
-		"single-quoted apos missing quote": {`git -C '/w/it'\'s/repo' diff ` + from + `..` + head, false, false},
-		"single-quoted apos trailing junk": {`git -C '/w/it'\''s/repo'x diff ` + from + `..` + head, false, false},
-		"double-quoted apos escape denied": {`git -C "/w/it"\''s/repo' diff ` + from + `..` + head, false, false},
+		"single-quoted apostrophe path":    {`git -C ` + repo.ShellWord(aposTree) + ` diff ` + from + `..` + head, true, false},
+		"single-quoted metachar path":      {`git -C ` + repo.ShellWord(metaTree) + ` diff ` + from + `..` + head, true, false},
+		"single-quoted apos+meta path":     {`git -C ` + repo.ShellWord(aposMetaTree) + ` diff ` + from + `..` + head, true, false},
+		"single-quoted meta then &&":       {`git -C ` + repo.ShellWord(metaTree) + ` diff ` + from + `..` + head + ` && echo x`, false, false},
+		"single-quoted meta then pipe":     {`git -C ` + repo.ShellWord(metaTree) + ` diff ` + from + `..` + head + ` | head`, false, false},
 		"unquoted path without space":      {`git -C ` + plainTree + ` diff ` + from + `..` + head, true, false},
 		"double-quoted space graph log":    {`git -C "` + spaceTree + `" log --graph -p ` + from + `..` + head, true, true},
 		"single-quoted space graph log":    {`git -C '` + spaceTree + `' log --graph -p ` + from + `..` + head, true, true},

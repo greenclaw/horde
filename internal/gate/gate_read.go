@@ -353,10 +353,9 @@ func allowedMixedPrefix(p string) bool {
 }
 
 // shellWords splits cmd on ASCII whitespace, keeping a single whole-word '...' or "..." segment together (inside
-// double quotes only \" and \\ are unescaped; single-quoted segments may chain POSIX escaped apostrophes), accepting
-// --flag=[sub:]<quoted> and -X<quoted> before --, and allowing bare/quoted segments in pathspecs after --. It returns
-// nil on an unclosed quote, a backslash outside quotes or before any other byte inside double quotes, or any other word
-// mixing quoted and bare parts.
+// double quotes only \" and \\ are unescaped), accepting --flag=[sub:]<quoted> and -X<quoted> before --, and
+// allowing bare/quoted segments in pathspecs after --. It returns nil on an unclosed quote, a backslash outside
+// quotes or before any other byte inside double quotes, or any other word mixing quoted and bare parts.
 func shellWords(cmd string) []string {
 	isSpace := func(c byte) bool { return c == ' ' || c == '\t' || c == '\r' || c == '\n' }
 	var words []string
@@ -406,76 +405,26 @@ func shellWords(cmd string) []string {
 		if prefix != "" && !allowedMixedPrefix(prefix) {
 			return nil
 		}
-		wasSingle := cmd[i] == '\''
 		quoted, ok := readQuoted(cmd, &i)
-		if !ok {
+		if !ok || i < len(cmd) && !isSpace(cmd[i]) {
 			return nil
 		}
-		var b strings.Builder
-		b.WriteString(prefix)
-		b.WriteString(quoted)
-		for wasSingle && strings.HasPrefix(cmd[i:], "\\''") {
-			b.WriteByte('\'')
-			i += 2
-			quoted, ok = readQuoted(cmd, &i)
-			if !ok {
-				return nil
-			}
-			b.WriteString(quoted)
-		}
-		if i < len(cmd) && !isSpace(cmd[i]) {
-			return nil
-		}
-		words = append(words, b.String())
+		words = append(words, prefix+quoted)
 	}
 	return words
-}
-
-// hasShellMeta reports whether cmd contains a shell separator, redirect, command substitution, or line break
-// outside quotes (or command substitution/line breaks inside double quotes, or line breaks anywhere).
-func hasShellMeta(cmd string) bool {
-	inSingle, inDouble := false, false
-	for i := 0; i < len(cmd); i++ {
-		c := cmd[i]
-		switch {
-		case c == '\r' || c == '\n':
-			return true
-		case inSingle:
-			if c == '\'' {
-				if strings.HasPrefix(cmd[i:], "'\\''") {
-					i += 3
-					continue
-				}
-				inSingle = false
-			}
-		case inDouble:
-			switch c {
-			case '\\':
-				i++ // skip escaped byte; shellWords validates the escape
-			case '"':
-				inDouble = false
-			case '`', '$':
-				return true
-			}
-		default:
-			switch c {
-			case '\'':
-				inSingle = true
-			case '"':
-				inDouble = true
-			case '|', ';', '&', '<', '>', '`', '$':
-				return true
-			}
-		}
-	}
-	return false
 }
 
 // gitWords are the words of cmd, one plain git command (git -C <tree> made plain git); nil for a pipe, a second
 // command, or quoting shellWords rejects.
 func gitWords(cmd string, trees []string) []string {
+	for _, t := range trees {
+		if rest, ok := strings.CutPrefix(cmd, "git -C "+repo.ShellWord(t)+" "); ok {
+			cmd = "git " + rest
+			break
+		}
+	}
 	cmd = strings.ReplaceAll(cmd, " 2>&1", "") // stderr joined to the output cuts nothing
-	if hasShellMeta(cmd) {
+	if strings.ContainsAny(cmd, "|;&<>`$\r\n") {
 		return nil
 	}
 	f := shellWords(cmd)
