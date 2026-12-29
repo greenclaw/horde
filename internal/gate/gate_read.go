@@ -431,11 +431,51 @@ func shellWords(cmd string) []string {
 	return words
 }
 
+// hasShellMeta reports whether cmd contains a shell separator, redirect, command substitution, or line break
+// outside quotes (or command substitution/line breaks inside double quotes, or line breaks anywhere).
+func hasShellMeta(cmd string) bool {
+	inSingle, inDouble := false, false
+	for i := 0; i < len(cmd); i++ {
+		c := cmd[i]
+		switch {
+		case c == '\r' || c == '\n':
+			return true
+		case inSingle:
+			if c == '\'' {
+				if strings.HasPrefix(cmd[i:], "'\\''") {
+					i += 3
+					continue
+				}
+				inSingle = false
+			}
+		case inDouble:
+			switch c {
+			case '\\':
+				i++ // skip escaped byte; shellWords validates the escape
+			case '"':
+				inDouble = false
+			case '`', '$':
+				return true
+			}
+		default:
+			switch c {
+			case '\'':
+				inSingle = true
+			case '"':
+				inDouble = true
+			case '|', ';', '&', '<', '>', '`', '$':
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // gitWords are the words of cmd, one plain git command (git -C <tree> made plain git); nil for a pipe, a second
 // command, or quoting shellWords rejects.
 func gitWords(cmd string, trees []string) []string {
 	cmd = strings.ReplaceAll(cmd, " 2>&1", "") // stderr joined to the output cuts nothing
-	if strings.ContainsAny(cmd, "|;&<>`$\r\n") {
+	if hasShellMeta(cmd) {
 		return nil
 	}
 	f := shellWords(cmd)
