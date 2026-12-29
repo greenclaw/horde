@@ -85,6 +85,7 @@ func TestReadsRangeQuotedSpacePath(t *testing.T) {
 		"double-quoted space path":         {`git -C "` + spaceTree + `" diff ` + from + `..` + head, true, false},
 		"single-quoted space path":         {`git -C '` + spaceTree + `' diff ` + from + `..` + head, true, false},
 		"single-quoted apostrophe path":    {`git -C ` + repo.ShellWord(aposTree) + ` diff ` + from + `..` + head, true, false},
+		"single-quoted apos graph log":     {`git -C ` + repo.ShellWord(aposTree) + ` log --graph -p ` + from + `..` + head, true, true},
 		"single-quoted metachar path":      {`git -C ` + repo.ShellWord(metaTree) + ` diff ` + from + `..` + head, true, false},
 		"single-quoted apos+meta path":     {`git -C ` + repo.ShellWord(aposMetaTree) + ` diff ` + from + `..` + head, true, false},
 		"single-quoted meta then &&":       {`git -C ` + repo.ShellWord(metaTree) + ` diff ` + from + `..` + head + ` && echo x`, false, false},
@@ -133,7 +134,7 @@ func TestReadsRangeQuotedSpacePath(t *testing.T) {
 			if exact != tc.exact || wide {
 				t.Errorf("readsRange(%q) = (exact=%v, wide=%v), want (exact=%v, wide=false)", tc.cmd, exact, wide, tc.exact)
 			}
-			if tc.exact && isGraphLog(tc.cmd) != tc.graph {
+			if tc.exact && isGraphLog(tc.cmd, trees) != tc.graph {
 				t.Errorf("isGraphLog(%q) = %v, want %v", tc.cmd, !tc.graph, tc.graph)
 			}
 		})

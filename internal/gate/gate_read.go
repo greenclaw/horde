@@ -186,7 +186,7 @@ func readTheChange(tree, id, from, head string, merges []string) error {
 					Saved string `json:"persistedOutputPath"`
 				}
 				text := resultText(it.Content)
-				graph := exact && isGraphLog(c.Input.Command)
+				graph := exact && isGraphLog(c.Input.Command, trees)
 				if json.Unmarshal(e.ToolUseResult, &out) == nil && out.Saved != "" { // the preview may end before the patch
 					saved[filepath.Clean(out.Saved)] = savedRead{wide: !exact, graph: graph, merge: merge}
 				} else if (exact && hasPatch(text, false, graph) || !exact && patchOf(text, headers, false)) && seen(merge) {
@@ -214,11 +214,8 @@ func readsSaved(saved map[string]savedRead, path, text string, headers []string)
 }
 
 // isGraphLog reports whether a command accepted by readsRange is git log with --graph before --.
-func isGraphLog(cmd string) bool {
-	f := shellWords(cmd)
-	if len(f) > 3 && f[0] == "git" && f[1] == "-C" {
-		f = append([]string{"git"}, f[3:]...)
-	}
+func isGraphLog(cmd string, trees []string) bool {
+	f := gitWords(cmd, trees)
 	if len(f) < 3 || f[0] != "git" || f[1] != "log" {
 		return false
 	}
