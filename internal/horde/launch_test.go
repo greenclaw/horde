@@ -678,7 +678,7 @@ func TestLaunchDuplicateSessionMarksOwnerNoteForDispatcher(t *testing.T) {
 	t.Setenv(beckRepoEnv, main)
 	var out, errb bytes.Buffer
 	code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb)
-	want := "launch: refused session T1 exists (state waiting): agent-deck -p personal session stop T1; agent-deck -p personal remove T1 (a dispatcher cannot run this: ask the owner to run it)"
+	want := "launch: refused session T1 exists (state waiting): agent-deck -p personal session stop x-2; agent-deck -p personal remove x-2 (a dispatcher cannot run this: ask the owner to run it)"
 	if code != 1 || !strings.Contains(errb.String(), want) {
 		t.Fatalf("exit %d: want %q\ngot: %s%s", code, want, out.String(), errb.String())
 	}
@@ -720,7 +720,7 @@ func TestLaunchRefusesAnExistingSessionTitle(t *testing.T) {
 			f, main, task := launchRepo(t)
 			testkit.Write(t, filepath.Join(f.dir, "rows.json"), `[{"id":"x-1","title":"T10","status":"idle"},{"id":"x-2","title":"T1","status":"`+state+`"}]`)
 			var out, errb bytes.Buffer
-			want := "launch: refused session T1 exists (state " + state + "): agent-deck -p personal session stop T1; agent-deck -p personal remove T1"
+			want := "launch: refused session T1 exists (state " + state + "): agent-deck -p personal session stop x-2; agent-deck -p personal remove x-2"
 			if code := run([]string{"launch", task, "--harness", "claude"}, &out, &errb); code != 1 || !strings.Contains(errb.String(), want) {
 				t.Errorf("exit %d: %s%s", code, out.String(), errb.String())
 			}
@@ -776,7 +776,7 @@ func TestLaunchRefusesExistingSessionInAnotherRepo(t *testing.T) {
 				return gone, `[{"id":"x-2","title":"T1","status":"stopped","path":"` + gone + `"}]`
 			},
 			wantText: func(string) string {
-				return "launch: refused session T1 exists (state stopped): agent-deck -p personal session stop T1; agent-deck -p personal remove T1"
+				return "launch: refused session T1 exists (state stopped): agent-deck -p personal session stop x-2; agent-deck -p personal remove x-2"
 			},
 		},
 		{
@@ -785,7 +785,7 @@ func TestLaunchRefusesExistingSessionInAnotherRepo(t *testing.T) {
 				return main, `[{"id":"x-1","title":"T1","status":"running","path":"` + other + `"},{"id":"x-2","title":"T1","status":"waiting","path":"` + main + `"}]`
 			},
 			wantText: func(string) string {
-				return "launch: refused session T1 exists (state waiting): agent-deck -p personal session stop T1; agent-deck -p personal remove T1"
+				return "launch: refused session T1 exists (state waiting): agent-deck -p personal session stop x-2; agent-deck -p personal remove x-2"
 			},
 		},
 	} {

@@ -631,7 +631,7 @@ func existingSession(profile, main, id string) string {
 				continue
 			}
 		}
-		return fmt.Sprintf("session %s exists (state %s): agent-deck -p %s session stop %s; agent-deck -p %s remove %s%s", id, r.Status, profile, id, profile, id, ownerNote())
+		return fmt.Sprintf("session %s exists (state %s): agent-deck -p %s session stop %s; agent-deck -p %s remove %s%s", id, r.Status, profile, r.ID, profile, r.ID, ownerNote())
 	}
 	if otherPath != "" {
 		return fmt.Sprintf("session %s exists (state %s) in %s, not in this repository: leave it alone and give this task another id (rename the task directory and the id in the brief)", id, otherStatus, otherPath)
