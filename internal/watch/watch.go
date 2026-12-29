@@ -1611,7 +1611,7 @@ func saveWatchState(path string, s watchState) error {
 }
 
 // watchMessage is typed into another session's prompt, so event text keeps only what prints.
-// Runs of spaces inside single-quoted shell words (started at a word boundary, including '\'' escapes) stay intact;
+// Runs of spaces inside single-quoted shell words (started at a word boundary, including escaped apostrophes) stay intact;
 // control whitespace such as tabs or newlines still becomes a single space so raw control keys never reach the prompt.
 func watchMessage(events []watchEvent) string {
 	clean := func(s string) string {
